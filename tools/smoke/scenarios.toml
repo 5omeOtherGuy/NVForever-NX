@@ -2320,16 +2320,16 @@ forbid = [
 [[scenario]]
 name = "advanced-movement-menu"
 source = "owner 2026-11-15 (\"simplify the Advanced Movement menu\"; engine/nvf-play/src/settings_layout.rs, settings_view.rs; docs/design/player-body.md §1.4a.3): the NVF Features tab lists the Global Toggle and Movement Weight (owner 2026-11-15) under Advanced Movement, then an empty line, Gameplay's three switches, an empty line and Visual Only's three, in the owner's order"
-note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 26. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the empty line before Visual Only, so lines 1-10 are drawn, ending at Pip-Boy glance"
+note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 27. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
 areas = ["player-body", "settings"]
 paths = ["engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:15", NVF_PLAY_TEST_SETTINGS = "11:tab:NVF Features", NVF_PLAY_TEST_PAUSE_MENU = "12:inspect", NVF_PLAY_TEST_SHOTS = "13:advanced_movement_menu.png" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
-  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Pip-Boy glance (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-10 of 26$', label = "twenty-six lines in the tab, 24, Sprint and Pip-Boy glance; lines 1 to 10 drawn (the note)" },
-  { text = "pause menu: inspect: window 11 lines, 10 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing ten: its last would be the empty line before Visual Only" },
+  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 27$', label = "twenty-seven lines in the tab, 24, Sprint, Poker tables and Pip-Boy glance; lines 1 to 11 drawn (the note)" },
+  { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
 [[scenario]]
@@ -6767,6 +6767,32 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "2:flashligh
 args = ["--cell", "GSHouseInterior03", "--play", "--hour", "23", "--no-voice"]
 run_seconds = 28
 order = [["flashlight: on", "flashlight: off"]]
+
+[[scenario]]
+name = "flashlight-settings"
+source = "Tweaks > Flashlight rows (nvforever flashlight.rs, settings.rs): with the flashlight on (at 7 s, after the start scripts' ResetPipboyManager turns it off; the base game's plugin alone, as a DLC's start script calls ResetPipboyManager again and puts the light off in the settings changes' time), it is the default warm white spot; Type remakes it as a point light and back as a spot, Beam width takes it to its narrowest (10 degrees across), Colour Pip-Boy gives it the Pip-Boy's amber and then the Pip-Boy colour's green; the rows are put back (its home keeps them for the next run) and the flashlight goes off; in a dark interior, with a home of its own so a player's settings are untouched"
+areas = ["flashlight", "settings"]
+paths = ["engine/nvforever/src/flashlight.rs", "engine/nvforever/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVFOREVER_HOME = "flashlight-settings-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "7:flashlight,22:flashlight", NVF_PLAY_TEST_PAUSE = "10:18", NVF_PLAY_TEST_SETTINGS = "11:flashlight-type=Point,13:flashlight-type=Spot,15:flashlight-beam-width=0.0625,16:flashlight-colour=Pip-Boy,17:pipboy-colour=Green,17.4:flashlight-beam-width=0.375,17.6:flashlight-colour=Warm white,17.8:pipboy-colour=Amber" }
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "23", "--no-voice", "--plugins", "FalloutNV.esm"]
+run_seconds = 28
+order = [[
+  "flashlight: on",
+  { re = 'flashlight light: Spot, shadows on, colour \[1\.0, 0\.949\d*, 0\.858\d*\], range 2800, brightness 2\.00, cone 14\.0/30\.0 degrees', label = "the default light: warm white, 40 m, 60 degrees" },
+  "settings: flashlight-type Point",
+  { re = 'flashlight light: Point, shadows on', label = "the light made again as a point light" },
+  "settings: flashlight-type Spot",
+  { re = 'flashlight light: Spot, shadows on', label = "and as a spot again" },
+  "settings: flashlight-beam-width 10",
+  { re = 'flashlight light: Spot, .*cone [0-9.]+/5\.0 degrees', label = "the narrowest beam: 10 degrees across" },
+  "settings: flashlight-colour Pip-Boy",
+  { re = 'flashlight light: Spot, shadows on, colour \[1\.0, 0\.713\d*, 0\.258\d*\]', label = "Pip-Boy: the Pip-Boy's colour, amber by default" },
+  "settings: pipboy-colour Green",
+  { re = 'flashlight light: Spot, shadows on, colour \[0\.101\d*, 1\.0, 0\.501\d*\]', label = "and it follows the Pip-Boy colour to green" },
+  "settings: pipboy-colour Amber",
+  "flashlight: off",
+]]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the light changes type" }]
 
 [[scenario]]
 name = "flashlight-aimed-weapon"
@@ -37795,6 +37821,53 @@ forbid = [
 note = "Written 2026-11-26 (the volumetric rows under Physical lighting), replacing physical-lighting-no-volumetric; first run 2026-11-26 on vanilla data: PASS."
 
 [[scenario]]
+name = "emote-wheel-hosted"
+source = "the emote wheel [design]: emotes from the game's idles played on the player's third-person body (engine/nvforever/src/emote_play.rs), the wheel and the loadout (engine/nvf-play/src/emotes.rs)"
+areas = ["coop", "animation"]
+paths = ["engine/nvf-play/src/emotes.rs", "engine/nvforever/src/emote_play.rs", "engine/nvf-play/src/coop_tables.rs"]
+note = "In a co-op session (a lobby hosted on UDP port 27995 with the matchmaking service in the game, NVF_COOP_SIGNAL=local; no guest needed): the emotes work only in one (owner decision 2026-11-28, #4875; emote-wheel-single-player shows them doing nothing outside). Goodsprings outside, solo: from first person a wave (one-shot; the view goes to third person and back), a sit ended by the aid after 6 s (entry, loop, exit), push-ups ended after 5 s, then the wheel opened, pointed at slot 3 (Sit) and let go, and the sit ended by Emote tapped"
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27995", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_EMOTE = "10:1st,12:wave,16:sit:6,28:pushups:5,40:wheel,40.5:pick=3,41:release,46:cancel" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 52
+expect = [
+  { re = 'co-op: hosting on UDP port 27995 \(encrypted', label = "the lobby opens: a co-op session" },
+  { re = 'emotes: \d+ of \d+ available', label = "the emote list at startup" },
+  { re = 'emotes: start wave .*the view goes to third person', label = "a wave from first person goes to third" },
+  { re = 'emotes: end wave \(done\).*first person again', label = "the wave ends, first person again" },
+  { text = "emotes: sit loop 0", label = "the sit's entry, then its loop" },
+  { re = 'emotes: sit exit \(test aid\)', label = "the sit's exit" },
+  { re = 'emotes: end sit \(done\)', label = "the sit ends after its exit" },
+  { re = 'emotes: pushups exit \(test aid\)', label = "the push-ups get up" },
+  { text = "emotes: wheel: slot 3 plays sit", label = "the wheel's slot 3 plays Sit" },
+  { re = 'emotes: sit exit \(asked\)', label = "Emote tapped ends the sit" },
+]
+
+[[scenario]]
+name = "emote-wheel-single-player"
+source = "owner decision 2026-11-28 (#4875): nothing in the social layer works in single player; the emote wheel and pings are for co-op sessions only (engine/nvf-play/src/emotes.rs, world_marks.rs)"
+areas = ["coop", "animation"]
+paths = ["engine/nvf-play/src/emotes.rs", "engine/nvf-play/src/world_marks.rs", "engine/nvf-play/src/coop_tables.rs", "engine/nvforever/src/emote_play.rs"]
+note = "Goodsprings outside, single player (no lobby): the steps emote-wheel-hosted plays (a wave, a sit, the wheel opened, slot 3 picked and let go) each do nothing, and no emote starts."
+env = { NVF_PLAY_TEST_EMOTE = "10:1st,12:wave,16:sit:6,20:wheel,20.5:pick=3,21:release,24:cancel" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 30
+expect = [
+  { re = 'emotes: \d+ of \d+ available', label = "the emote list at startup" },
+  { text = "emotes: wave: does nothing, not in a co-op session", label = "a wave does nothing" },
+  { text = "emotes: sit: does nothing, not in a co-op session", label = "a sit does nothing" },
+  { text = "emotes: wheel: does nothing, not in a co-op session", label = "the wheel does not open" },
+  { text = "emotes: pick=3: does nothing, not in a co-op session", label = "no slot is picked" },
+  { text = "emotes: release: does nothing, not in a co-op session", label = "letting go plays nothing" },
+]
+forbid = [
+  { text = "emotes: start ", label = "no emote starts" },
+  { text = "emotes: wheel open", label = "the wheel never opens" },
+  { text = "emotes: wheel: slot", label = "no slot plays" },
+  { text = "co-op: hosting", label = "no lobby: single player" },
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
 name = "created-fire-light"
 source = "a light a script places (PlaceAtMe of a LIGH) sheds its light with its flicker (nvf-play dropped.rs DroppedLight, nvforever lights.rs dropped_lights); before, created lights drew nothing. Here the vanilla flickering FireBrightOrange is placed at the player at night outside Goodsprings"
 areas = ["lights", "scripts"]
@@ -37913,3 +37986,63 @@ expect = [
 forbid = [
   { re = 'room beam census:', label = "the census is idle" },
 ]
+
+[[scenario]]
+name = "poker-tables-ultraluxe"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in ULCasino the row off leaves every blackjack table; turned on, its two northmost tables (0x0011887B, 0x00171653) become poker tables drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x0011887B from 260 units south; no AI packages, or the White Glove greeter talks to the player and turns the view. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_ultraluxe_off.png,11:poker_ultraluxe_on.png,18:poker_ultraluxe_off_again.png" }
+args = ["--cell", "ULCasino", "--play", "--no-voice", "--no-messages", "--no-npc-packages", "--pos=2677,3147,7656", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: The Ultra-Luxe poker table 0x(0011887B|00171653) drawn in its blackjack table', count = 2, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: The Ultra-Luxe poker table 0x(0011887B|00171653) taken down', count = 2, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!The Ultra-Luxe )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_ultraluxe_off.png and poker_ultraluxe_off_again.png: the blackjack table; poker_ultraluxe_on.png: the oval poker top in its place"
+
+[[scenario]]
+name = "poker-tables-gomorrah"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in Gomorrah01 the row off leaves every blackjack table; turned on, its westmost table (0x001711A6) becomes a poker table drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x001711A6 from 260 units south. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_gomorrah_off.png,11:poker_gomorrah_on.png,18:poker_gomorrah_off_again.png" }
+args = ["--cell", "Gomorrah01", "--play", "--no-voice", "--no-messages", "--pos=3004,2751,6376", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: Gomorrah poker table 0x(001711A6) drawn in its blackjack table', count = 1, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: Gomorrah poker table 0x(001711A6) taken down', count = 1, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!Gomorrah )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_gomorrah_off.png and poker_gomorrah_off_again.png: the blackjack table; poker_gomorrah_on.png: the oval poker top in its place"
+
+[[scenario]]
+name = "poker-tables-tops"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in TOPSCasino the row off leaves every blackjack table; turned on, its southmost table (0x00151E68) becomes a poker table drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x00151E68 from 260 units south. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_tops_off.png,11:poker_tops_on.png,18:poker_tops_off_again.png" }
+args = ["--cell", "TOPSCasino", "--play", "--no-voice", "--no-messages", "--pos=2660,783,8103", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: The Tops poker table 0x(00151E68) drawn in its blackjack table', count = 1, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: The Tops poker table 0x(00151E68) taken down', count = 1, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!The Tops )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_tops_off.png and poker_tops_off_again.png: the blackjack table; poker_tops_on.png: the oval poker top in its place"

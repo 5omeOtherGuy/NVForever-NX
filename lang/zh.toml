@@ -2084,6 +2084,11 @@ name = "简体中文"
 "Player 2's controller unplugged" = "玩家 2 的手柄已拔出"
 "Player 2's controller is {name}: A pressed" = "玩家 2 的手柄是 {name}：已按下 A"
 "No loopback port to join from." = "没有可用于加入的本地端口。"
+# [design; engine/nvf-play/src/campfire.rs] Lighting a campfire: the settings row, and the two words on the prompt (not in the original).
+"Light campfires" = "点燃营火"
+"On: at a campfire with no fire, Ready Item lights it; Activate still opens crafting. Off: campfires are the original's. Not in the original." = "开：在没有火的营火旁，“准备物品”键会将其点燃；“互动”键仍打开制作界面。关：营火与原版一致。原版中没有此功能。"
+"Light fire" = "点燃营火"
+"Craft" = "制作"
 # [design; engine/nvf-play/src/coop_progress.rs and crates/fnv-game/src/coop_joint.rs] Co-op shared progress: the corner lines about quest rewards, shared quest stages, hand-outs, players that dropped, everyone down, and a story NPC waiting for the other players. {host}, {name}, {names}, {quest}, {item}, {xp}, {n} and {secs} are filled in.
 "{name} dropped {secs} s ago: they get {quest} when they are back" = "{name} 在 {secs} 秒前掉线：回来后会获得 {quest}"
 "Back with {host}: caught up on what you missed" = "已回到 {host} 身边：错过的内容已补上"

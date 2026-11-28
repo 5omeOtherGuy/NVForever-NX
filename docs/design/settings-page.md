@@ -30,8 +30,9 @@ one is broken. Read §1–§4 for how the page works.
    latency; Graphics holds what the picture shows (shadows, lighting and effects, water,
    detail and distance). No Graphics row or preset touches a Display row.
 3. **NVF Features** holds only what the owner named (`NVF_FEATURES_KEYS`: Advanced Movement,
-   Grass Fires). A bigger gameplay change is *offered* to the owner for that tab; never put a
-   row there without the owner's word (`settings_layout::check` refuses another key).
+   Grass Fires, Quick Loot, Light Campfires: owner 2026-11-28, #4885). A bigger gameplay
+   change is *offered* to the owner for that tab; never put a row there without the
+   owner's word (`settings_layout::check` refuses another key).
 4. **Within a category**: the main switch first; a row that only matters with another right
    after it; otherwise lists, then switches, then sliders. No row is indented: every label is
    on the left edge.

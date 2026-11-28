@@ -1,7 +1,7 @@
 //! Lighting the base game's cold campfires (docs/design/campfires.md, `fnv_game::campfire`)
 //! [design: NVForever's own, not in the original].
 //!
-//! With the Gameplay switch `light-campfires` on (off by default, kept in the INI), a
+//! With the NVF Features switch `light-campfires` on (off by default, kept in the INI), a
 //! campfire under the crosshair with no fire at it ([`fnv_game::game::Game::is_campfire`],
 //! [`fnv_game::game::Game::campfire_burns`]) gets a second action: the prompt reads
 //! "[E] Craft   [R] Light fire" (both through `tr`, `lang/`), the keys as Activate and Ready Item are bound

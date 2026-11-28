@@ -834,14 +834,16 @@ mod tests {
         let (_, corner, side) = l.glyph.expect("a glyph");
         assert!(corner.x + side <= l.texts[0].x && l.texts[0].x < l.texts[1].x);
         let open = l.texts.last().unwrap();
-        assert_eq!((open.line.text(), open.x + open.line.width < corner.x), ("[", true), "the \"[\" before the glyph");
+        assert_eq!(open.line.text(), "[", "the \"[\" before the glyph");
+        assert!(open.x + open.line.width < corner.x);
         assert_eq!(l.glyph2, None, "a keyboard letter for the second key has no glyph");
         // The second key too: "[", a glyph, "]", the pair still centred.
         let both = Prompt { key: "[Cross]".into(), second: Some(("[Triangle]".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
         let l = layout(&both, &font());
         let [_, action, key2, action2, _, open, open2] = &l.texts[..] else { panic!("{:?}", l.texts) };
         assert_eq!(key2.line.text(), "]");
-        assert_eq!((open.line.text(), open2.line.text()), ("[", "["));
+        assert_eq!(open.line.text(), "[");
+        assert_eq!(open2.line.text(), "[");
         let (g, corner, side) = l.glyph2.expect("a glyph for the second key");
         assert_eq!(g, crate::pad::Glyph::Triangle);
         assert!(corner.x + side <= key2.x && action.x + action.line.width < open2.x && open2.x + open2.line.width < corner.x && side > 0.0);

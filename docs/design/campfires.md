@@ -55,7 +55,8 @@ camp.
 
 ## The switch
 
-The Gameplay › Game row `light-campfires`, "Light campfires", off by default and kept in the
+The NVF Features › World Interaction row `light-campfires` (the owner's word, 2026-11-28,
+#4885), "Light campfires", off by default and kept in the
 INI (docs/settings-reference.md). It gates one thing only: the campfire-lighting action. Off,
 there is no second action and nothing is placed (`Game::light_campfires`;
 `Game::light_campfire` does nothing while it is off).
@@ -64,5 +65,6 @@ there is no second action and nothing is placed (`Game::light_campfires`;
 for every player, switch on or off: a light a script places (`PlaceAtMe` of a LIGH)
 now sheds its light, and every created model's add-on nodes (flames, sparks) now give off
 particles (`nvf-play` `dropped.rs`, `nvforever` `lights.rs` and `particles.rs`). This is a
-fix towards the original, which draws both, and it changes single player for everyone: any
-script that places a light or a model with flames now shows them.
+fix towards the original, which we take to draw both [hypothesis: not checked in the
+original; observer check 4884-placeatme-light-sheds-light], and it changes single player
+for everyone: any script that places a light or a model with flames now shows them.

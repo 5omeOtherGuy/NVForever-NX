@@ -242,7 +242,9 @@ type Cells<'w, 's> = Query<'w, 's, (Entity, &'static RenderCell, &'static Transf
 /// An add-on node (`BSValueNode`) of a created reference's model, ADDN node `index`:
 /// nvforever's particles (`particles.rs`) make it emit that add-on's particle effect, as
 /// a placed reference's does. Without it a fire a script places (the vanilla
-/// `FXFireSmall01`, whose flames are its add-on node's) showed no flames.
+/// `FXFireSmall01`, whose flames are its add-on node's) showed no flames. In single player
+/// too [hypothesis: the original's created references emit as its placed ones do;
+/// observer check 4884-placeatme-light-sheds-light].
 #[derive(Component, Debug, Clone, Copy)]
 pub struct AddonNode {
     pub reference: u32,
@@ -252,7 +254,8 @@ pub struct AddonNode {
 /// On the root of a created reference whose base is a light (LIGH): nvforever's lights
 /// (`lights::dropped_lights`) give it the light a placed reference of that base sheds,
 /// flicker included. Without it a light a script places (`PlaceAtMe FireBrightOrange`)
-/// lit nothing.
+/// lit nothing. In single player too [hypothesis: the original's created lights shed
+/// light as its placed ones do; observer check 4884-placeatme-light-sheds-light].
 #[derive(Component, Debug, Clone, Copy)]
 pub struct DroppedLight {
     pub reference: u32,

@@ -139,7 +139,9 @@ struct DroppedLightDone;
 /// `PlaceAtMe` of a LIGH) sheds the light a placed reference of its base would
 /// ([`spawn_light`]: colour, radius, flicker, the model's `AttachLight` node), hung from
 /// the root nvf-play draws it under, so it moves with it and goes when the script deletes
-/// it or its cell unloads [design].
+/// it or its cell unloads [design]. That it lights at all, in single player as in co-op, is
+/// [hypothesis: the original lights created references as placed ones; observer check
+/// 4884-placeatme-light-sheds-light].
 #[allow(clippy::too_many_arguments)]
 fn dropped_lights(
     mut commands: Commands,

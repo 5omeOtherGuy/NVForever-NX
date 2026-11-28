@@ -3761,7 +3761,7 @@ forbid = [
 
 [[scenario]]
 name = "sun-shadow-hold-flashlight"
-source = "#2182 review (vendored bevy_pbr light.rs prepare_lights, nvforever shadow_rate.rs): the player's flashlight casts shadows, so switching it on or off gives the sun a new shadow texture; that frame draws every cascade instead of holding one, outdoors at noon with the staggered schedule"
+source = "#2182 review, #3779, #4955 (vendored bevy_pbr light.rs prepare_lights, nvforever shadow_rate.rs): the player's flashlight casts shadows, so switching it on grows the sun's shadow texture by a layer; that frame draws every cascade instead of holding one, outdoors at noon with the staggered schedule. Switching it off keeps that texture (#3779's high-water layer count, no reallocation per toggle), so no new texture, and the hold goes on without a rendering error"
 areas = ["renderer", "flashlight"]
 paths = ["engine/nvforever/src/shadow_rate.rs", "engine/nvforever/src/shadow_anchor.rs", "engine/vendor/bevy_pbr/src/render/light.rs", "engine/nvforever/src/flashlight.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "8:flashlight,14:flashlight" }
@@ -3772,9 +3772,9 @@ order = [[
   "flashlight: on",
   { text = "held shadow maps: a new directional shadow texture", label = "the flashlight on: a new shadow texture, every cascade drawn" },
   "flashlight: off",
-  { text = "held shadow maps: a new directional shadow texture", label = "the flashlight off: a new shadow texture, every cascade drawn" },
 ]]
-forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the shadow texture changes under held cascades" }]
+expect = [{ text = "held shadow maps: a new directional shadow texture", count = 1, label = "the flashlight off keeps the grown texture (#3779): one new texture in the run, the flashlight on's" }]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the shadow texture changes or is kept under held cascades" }]
 
 [[scenario]]
 name = "sun-shadow-stagger-off"

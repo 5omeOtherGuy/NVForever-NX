@@ -1564,6 +1564,34 @@ mod tga_consumer_tests;
 pub(crate) mod tests {
     use super::*;
 
+    /// Outside split screen a HUD system's [`HudRebuild`] is never stale, frame after
+    /// frame, with or without a [`HudBuild`]: a single player's HUD is never made again
+    /// for split screen. One new build makes it stale once.
+    #[test]
+    fn a_hud_rebuild_is_stale_only_after_a_new_build() {
+        #[derive(Resource, Default)]
+        struct Stale(u32);
+        let mut app = App::new();
+        app.init_resource::<Stale>().add_systems(Update, |mut r: HudRebuild, mut s: ResMut<Stale>| {
+            if r.stale() {
+                s.0 += 1;
+            }
+        });
+        for _ in 0..3 {
+            app.update();
+        }
+        app.init_resource::<HudBuild>();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Stale>().0, 0, "no split screen: never stale");
+        app.world_mut().resource_mut::<HudBuild>().0 += 1;
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Stale>().0, 1, "a new build: stale once");
+    }
+
     #[test]
     fn split_halves_grow_the_hud_when_wide_and_fit_the_menus_when_narrow() {
         // Top and bottom on a 2560x1440 screen: the HUD 1.25 times, the menus as they are.

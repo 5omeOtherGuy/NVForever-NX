@@ -33,8 +33,14 @@ host's checks (`nvf_coop::guard`, `crate::coop::checks`) like any guest's. When 
 game restarts for a load it opens the lobby again with the same secret; player 2's game
 sees the new port in `p1.txt` and follows it (`Session::move_host`).
 
-The lobby ends with split screen. This part opens no other lobby: a game that is a guest in
-another player's lobby cannot start split screen.
+The lobby ends with split screen. It sits beside the network lobbies of
+docs/design/coop-networking.md (`crate::coop::connect`, the encrypted `nvf_coop::stack::Stack`):
+a join code of the form `127.0.0.1:<port>#<secret>` goes to the loopback lobby, any other code
+to the network join. A game that is a guest in another player's lobby, or hosts a network
+lobby, cannot start split screen (its entry is not offered): player 2 would join that lobby
+through player 1's game, #3910's relay, which is not ported yet (coop-networking.md §17). A
+load's restart hands a network lobby to the new run (`connect::hand_over`) but never split
+screen's: `split.rs` opens it again itself with the secret it kept [design].
 
 ## Input
 
@@ -69,7 +75,8 @@ taskbar is lowered by marking player 1's window full screen for it.
 
 ## Not in this part
 
-- Player 2 joining a lobby of another player through player 1's game.
+- Player 2 joining a lobby of another player, or player 1's network lobby, through player 1's
+  game (#3910's relay: `Msg::Relayed` and a guest that takes games behind it).
 - The XP catch-up and progress kept with the host save.
 - Premade characters to pick from (player 2 continues as the current character).
 - A cover over the windows while a load restarts: the backdrop's black shows meanwhile.

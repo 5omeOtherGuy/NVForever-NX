@@ -696,14 +696,15 @@ fn split_asks(
     for d in saved.read().filter(|d| d.result.is_ok()) {
         *last_save = d.path.file_stem().map(|s| s.to_string_lossy().into_owned());
     }
-    // Not in another player's lobby: player 2 would have to join that host through this game
-    // (not in this part).
-    let guest = coop.as_deref().is_some_and(|c| c.is_guest());
-    if split.available == guest {
-        split.available = !guest;
+    // Not in another player's lobby, nor hosting a network one: player 2 would have to join
+    // that lobby through this game's relay (not in this part, docs/design/coop-networking.md
+    // §17). The lobby split screen opens for this PC only does not count.
+    let elsewhere = coop.as_deref().is_some_and(|c| c.is_guest() || (c.is_host() && !c.local_only()));
+    if split.available == elsewhere {
+        split.available = !elsewhere;
     }
     match split.ask.take() {
-        Some(true) if guest => warn!("split: this game is a guest in another player's lobby: no split screen here"),
+        Some(true) if elsewhere => warn!("split: this game is in a network lobby (a guest, or its host): no split screen here"),
         Some(true) if p1.is_none() => {
             // Co-op is off by default: starting split screen from the command line turns
             // it on for this run (not kept).

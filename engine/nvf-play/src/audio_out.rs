@@ -1067,7 +1067,7 @@ impl Plugin for AudioOutPlugin {
             .init_resource::<SoundSpeed>()
             .init_resource::<SoundStops>()
             .add_systems(Update, test_reopen)
-            .add_systems(PostUpdate, (follow_sound_speed, follow_split_sound).before(AudioOutSystems))
+            .add_systems(PostUpdate, (follow_sound_speed, follow_split_sound.run_if(resource_exists::<SplitSound>)).before(AudioOutSystems))
             .add_systems(Last, report)
             .add_audio_source::<AudioSource>()
             .init_asset_loader::<AudioLoader>();
@@ -1498,6 +1498,36 @@ mod tests {
         ] {
             assert_eq!(SoundCategory::of_effect(edid), c, "{edid:?}");
         }
+    }
+
+    /// Outside split screen the duck stays at 1 and the gain is the master's times the
+    /// category's, to the bit: nothing of split screen reaches a single player's sound
+    /// (only split screen's `split/sound.rs` sets the duck).
+    #[test]
+    fn without_split_screen_the_duck_changes_no_gain() {
+        let volumes = SoundVolumes::default();
+        volumes.set_master(0.73);
+        volumes.set(SoundCategory::Voice, 0.41);
+        assert_eq!(volumes.duck(), 1.0);
+        for c in SoundCategory::ALL {
+            assert_eq!(volumes.gain(c).to_bits(), (volumes.master() * volumes.get(c)).to_bits(), "{c:?}");
+        }
+        assert!(!SplitSound::mutes(None, false, false), "no SplitSound: no sound is muted");
+    }
+
+    /// `follow_split_sound` runs only in split screen's player 2 (the one game with a
+    /// [`SplitSound`]): a single player's app never runs it.
+    #[test]
+    fn a_single_players_app_never_runs_follow_split_sound() {
+        #[derive(Resource, Default)]
+        struct Ran(u32);
+        let mut app = App::new();
+        app.init_resource::<Ran>().add_systems(Update, (|mut r: ResMut<Ran>| r.0 += 1).run_if(resource_exists::<SplitSound>));
+        app.update();
+        assert_eq!(app.world().resource::<Ran>().0, 0);
+        app.insert_resource(SplitSound::default());
+        app.update();
+        assert_eq!(app.world().resource::<Ran>().0, 1);
     }
 
     #[test]

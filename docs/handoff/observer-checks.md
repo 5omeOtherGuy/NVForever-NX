@@ -4253,3 +4253,18 @@ capture setup, so every part of a check that needs an interior is still open.
      and note the lowest value at which it still reads 1. Then `SetDisposition` towards
      another actor at 100 with the player's at 0: does it read 1 (not towards the player
      only)?
+
+## Added 2026-11-28 (ySI mode-1 direct targets and weapon sound level, #4803)
+
+293. **How does yUI classify direct mode-1 targets, missing IDs and missing weapon sound levels?**
+     (P2; #4803, ysi-filename.md, "Source mapping".) In a separate staging copy of
+     Fallout: New Vegas 1.4.0.525 with xNVSE 6.4.9 and yUI 1.4d (140), enable sorting
+     icons and use a small Sorting Icons JSON fixture with a distinctive fallback tag.
+     Read `ySIGetTrait "tag"` on inventory items with these high-priority rules:
+     (a) `formlist: 1` pointing at an armor record directly, with that armor and a
+     different armor as controls; (b) `formlist: 1` pointing at an unused local ID in
+     the same loaded plugin, with a real `FLST` as a control; (c) `weaponSoundLevel: 0`
+     and then `weaponSoundLevel: 2` on a test weapon without `VNAM`, with authored
+     `VNAM` 0 and 2 weapons as controls. Record the winning tag or refusal in each
+     case. Ours [hypothesis]: direct matching for (a), fallback for (b), and the 0
+     rule wins while the 2 rule falls through for (c).

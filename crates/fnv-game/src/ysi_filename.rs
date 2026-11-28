@@ -658,11 +658,8 @@ impl Rule {
                         Match::No
                     }
                 }
-                // Modded ySI patch packs (e.g. rules using `"formlist": 1` on direct item forms
-                // or optional plugin IDs) pass non-FLST forms or absent local IDs: evaluate live
-                // non-FLST targets by direct equality and absent local IDs as `Match::No`
-                // (matching `ysi_predicates::formlist_mode2`) so they do not poison lower-priority
-                // tag and category rules with `Match::Unknown` [design].
+                // [hypothesis: ysi-filename.md, observer check 293] Compare live non-FLST
+                // targets by direct equality and let absent local IDs fall through, as mode 2 does.
                 Some(_) => {
                     if item == target || orig_item == target {
                         Match::Yes

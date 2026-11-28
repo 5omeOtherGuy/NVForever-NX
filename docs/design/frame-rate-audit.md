@@ -1487,8 +1487,12 @@ can be made to run on weaker hardware.
 [observed 2026-11-28 throughout unless said otherwise: main aeb0c677c, release build; laptop
 with an i7-7700HQ (4 cores, 8 threads), GTX 1050 4 GB (Vulkan, NVIDIA 528.79), Intel HD 630,
 32 GB; 1920 × 1080 windowed, `--log-frame-times 5` (no vsync), god mode and unseen (the stress
-aids), standing views. Per launch, the median of the 5-s windows after the first 15 s. No other
-session ran on the machine. Each config was a complete NVForever.ini in the launch's own home:
+aids), standing views. Per launch, the median of the 5-s windows from the first in which the
+world is fully drawn (`main_opaque_pass_3d` within 10 % of the run's last three windows): a
+launch starts with no pipeline cache, and on the first launches the opaque pass grew for 20-45 s
+after the loading screen went down while pipelines were still compiling (Goodsprings, Very High
++ enhanced: 4 → 22 ms), so the windows before that understate the frame. Launches with fewer
+than five such windows were run again for 90 s. No other session ran on the machine. Each config was a complete NVForever.ini in the launch's own home:
 the Low, Medium and High rows as the install's low.ini, medium.ini and high.ini set them
 (written by a launch that picked the preset on the settings page; a fresh install already
 reads Very High), every other row at a fresh install's value (4x MSAA, the effects off). Two
@@ -1501,9 +1505,9 @@ Frames a second, the GPU's time (the sum of the top-level passes, `gpu time`) in
 
 | View | Low | Medium | High | Very High | Very High + enhanced | Max |
 |---|---|---|---|---|---|---|
-| Goodsprings 12:00 | 58 (15.2) | 40 (21.2) | 35 (25.0) | 35 (25.5) | 39 (18.1) | 10 (93) |
-| Novac 12:00 | 45 (18.7) | 35 (23.9) | 36 (23.1) | 34 (25.8) | 28 (31.2) | 12 (70) |
-| Freeside 22:00 | 60 (14.4) | 48 (18.0) | 43 (19.9) | 35 (25.2) | 36 (24.3) | 9 (107) |
+| Goodsprings 12:00 | 58 (15.2) | 40 (21.2) | 35 (25.0) | 35 (25.5) | 27 (33.9) | 10 (94) |
+| Novac 12:00 | 45 (18.7) | 35 (23.9) | 36 (23.1) | 34 (25.8) | 28 (31.2) | 13 (69) |
+| Freeside 22:00 | 60 (14.4) | 48 (18.0) | 43 (19.9) | 35 (25.2) | 36 (24.3) | 9 (104) |
 | The Strip 22:00 | 58 (9.3) | 56 (14.3) | 53 (14.0) | 55 (14.0) | 43 (20.2) | 10 (102) |
 | Prospector Saloon 20:00 | 84 (6.3) | 82 (9.1) | 84 (9.1) | 85 (9.1) | 68 (12.4) | 50 (17.6) |
 
@@ -1513,8 +1517,7 @@ blend, anti-tiling and parallax). "Max" adds every row added since: volumetric c
 volumetric light at 100 %, cloud and terrain shadows, heat haze, desert haze, aerial
 perspective, night sky detail, distant lights, ALCS Quality, the mesh terrain blend, full
 detail 9 × 9, distant objects 12 cells and 4096 shadow maps. Physical lighting on top of Max
-ran at 9.6, 9.6 and 8.2 fps (Goodsprings, Novac, Freeside). Goodsprings' enhanced column
-reading faster than Very High is not explained; Novac, Freeside and the Strip show it dearer.
+ran at 9.7, 11.1 and 8.4 fps (Goodsprings, Novac, Freeside).
 
 - **The GPU holds the frame** in every view: the main thread took 8-17 ms of processor time a
   frame (Max 19-31), the GPU 15-26 ms.
@@ -1565,7 +1568,7 @@ Low with one change, frames a second:
 | View | Low 1080p | 1280 × 720 | MSAA off | FXAA | FSR 3.1 Performance | High + FSR Performance (High) |
 |---|---|---|---|---|---|---|
 | Goodsprings 12:00 | 58 | 69 | 61 | 61 | 57 | 44 (35) |
-| Novac 12:00 | 45 | 57 | 52 | 54 | 50 | 37 (36) |
+| Novac 12:00 | 45 | 57 | 49 | 54 | 50 | 37 (36) |
 | Freeside 22:00 | 60 | 72 | 60 | 70 | 69 | 57 (43) |
 
 - **A lower resolution is the strongest lever** (+19-27 %); MSAA off or FXAA adds 0-17 %.
@@ -1574,13 +1577,39 @@ Low with one change, frames a second:
 - **The processor**: the process used 33-140 ms of processor time a frame (2.5-5 of the 8
   threads busy) where the GPU held the frame. On a 4-thread processor that work would hold it
   instead [hypothesis: not measured on one].
-- **The Intel HD 630** (`WGPU_POWER_PREF=low`, Intel driver 27.20.100.9664): 5 of 6 launches
-  stopped with a native access violation about 4 s in, after the adapter was created and before
-  the first frame; the one that ran (Novac, Medium, 720p, MSAA off) gave 18.6 fps, the sun's
-  shadow pass 22.9 of its 29.3 ms of GPU time.
 - **One GPU device lost** (a driver reset) at Freeside 22:00 with Very High + enhanced, 14 s in
   while the cells streamed in; the panic that followed is in bevy_pbr's clustering upload
   (`prepare_clusters_for_cpu_clustering`). The same config ran clean the second time.
+
+### The Intel HD 630
+
+[observed: the same laptop's integrated GPU (`WGPU_POWER_PREF=low`, Intel driver
+27.20.100.9664, Vulkan), main aeb0c677c with #4952's fix (wgpu-hal creates no descriptor pool
+without pool sizes), release build.] Without the fix 5 of 6 launches stopped with a native
+access violation before the first frame (#4951); with it all 29 ran. Frames a second:
+
+| View | Very High, 1080p, 4x MSAA (a fresh install) | Low, 1080p, 4x MSAA | Low, 720p, MSAA off | Low, 720p, MSAA off, no grass | Medium, 720p, MSAA off |
+|---|---|---|---|---|---|
+| Goodsprings 12:00 | 5.7 | 10.2 | 21.9 | 23.0 | 15.3 |
+| Novac 12:00 | 5.8 | 11.7 | 26.3 | 25.5 | 9.9 |
+| Freeside 22:00 | 5.9 | 7.6 | 32.1 | 32.3 | 21.1 |
+| The Strip 22:00 | 10.1 | 13.6 | 41.1 | 41.1 | 25.0 |
+| Prospector Saloon 20:00 | 14.2 | 21.9 | 59.0 | 58.9 | 31.3 |
+
+- **Out of the box it is a slide show** (6-14 fps); Low at 720p without MSAA, 2-4 times Low at
+  1080p with 4x MSAA, is the one playable setting outdoors (22-41 fps, about 26 at Novac).
+  Grass changes nothing measurable.
+- **Medium's sun shadows**: Medium over Low (sun shadows on, light glow, mirrored water) costs
+  15-63 ms here (Novac 26 → 10 fps); the earlier Novac launch on Medium put the shadow pass at
+  22.9 of 29.3 ms of GPU time.
+- **Where Low's GPU time goes** (Goodsprings, 720p): opaque 20.5, transparent 12.9, prepass 9.6
+  of 44 ms. The transparent pass is 2.0 ms on the GTX 1050 at 1080p: grass and leaf cards weigh
+  much more on this GPU [hypothesis: by the pass; no grass took only 2 ms off].
+- **The first launch's pipelines**: in the batch's first launch (Goodsprings, Very High,
+  1080p) the loading screen gave up on 188 pipelines after 15 s ("pipelines not ready after 15
+  s; going on without them") and the world was not drawn for another 36 s. In the later
+  launches, with the driver's own shader cache warm, it was fully drawn 0-25 s after the
+  loading screen went down.
 
 ### Left, largest first
 
@@ -1593,4 +1622,8 @@ Low with one change, frames a second:
   own 7.2 ms eats its gain at Low.
 - **Volumetric clouds High** (+21.6 ms) and the medium's trace by night (50 ms at Freeside):
   the row's note could say what it costs on a mid-range GPU; Performance is +7.3 (#3032).
-- **The Intel HD 630 start-up crash** (investigated in its own issue) and the device lost above.
+- **An integrated GPU's first start**: with 6-14 fps at a fresh install's settings and the
+  world undrawn for up to 36 s after the loading screen while pipelines compile, a first start
+  on Low at 720p without MSAA, and a loading screen that waits for the world's own pipelines
+  longer than 15 s on a slow GPU, would decide whether the game looks broken there.
+- **The GPU device lost above** (once in two launches).

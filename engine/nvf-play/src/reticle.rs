@@ -5,7 +5,7 @@
 //!   something under it the player can use, `glow_crosshair_filled.dds`, the same arrows
 //!   in a box [documented: the HUD's template names the two; observed: the owner's
 //!   screenshots, §2, §3].
-//! - Under it, the key and the action ("E) Take"), the target's name, and for an item a
+//! - Under it, the key and the action ("[E] Take"), the target's name, and for an item a
 //!   line across with its weight and value either side of a stem (§3). [`layout`] sets
 //!   them out (pure, tested) from the measurements of §3, in the HUD's font 7.
 //! - **Spread**: while a weapon with a firing cycle is drawn the plain crosshair's two
@@ -109,11 +109,11 @@ const WEIGHT_END: f32 = -21.0;
 const VAL_X: f32 = 9.5;
 const VALUE_END: f32 = 135.0;
 
-/// The key that activates when no binding says [hypothesis: the key's name and ")", as
-/// the screenshots show for E, the Activate control's default (bindings.rs)]. The prompt
-/// names the Activate control's own key, or its controller button while a controller
-/// works the controls (`crate::bindings::Bindings::prompt`: "A)").
-const KEY: &str = "E)";
+/// The key that activates when no binding says: E, the Activate control's default
+/// (bindings.rs), in brackets as every hint is [design, #4495]. The prompt names the
+/// Activate control's own key, or its controller button while a controller works the
+/// controls (`crate::bindings::Bindings::prompt`: "[A]").
+const KEY: &str = "[E]";
 /// The least room between a figure's word and the figure, when a long word or figure
 /// would otherwise meet it [design].
 const FIGURE_GAP: f32 = 8.0;
@@ -139,13 +139,13 @@ pub struct Prompt {
     pub figures: Option<[String; 2]>,
     /// Drawn in the crime colour: someone else owns the target (`crate::crime`).
     pub crime: bool,
-    /// The Activate control's key or button and ")"; empty: [`KEY`].
+    /// The Activate control's key or button in brackets; empty: [`KEY`].
     pub key: String,
     /// A line under the name: [`EMPTY`] for a container or body with nothing in it.
     pub note: Option<String>,
     /// Drawn greyed: E would do nothing (a co-op revive with nothing to revive with).
     pub grey: bool,
-    /// A second action on the action line, its key ("R)") and word: a cold campfire's
+    /// A second action on the action line, its key ("[R]") and word: a cold campfire's
     /// "Light fire" (`crate::campfire`).
     pub second: Option<(String, String)>,
 }
@@ -264,8 +264,9 @@ pub fn value_text(v: Option<i32>) -> String {
 pub struct Layout {
     pub texts: Vec<Set>,
     pub divider: Option<Vec2>,
-    /// A PlayStation face button's glyph in the key's place ("Cross)" drawn as the cross
-    /// and ")"): the glyph, its top left corner and its side [design, #1452].
+    /// A PlayStation face button's glyph in the key's place ("[Cross]" drawn as "[", the
+    /// cross and "]"): the glyph, its top left corner and its side [design, #1452]. The
+    /// "[" follows the other [`Layout::texts`] (the second key's "[" after it).
     pub glyph: Option<(crate::pad::Glyph, Vec2, f32)>,
     /// The same for the second action's key, when it has one.
     pub glyph2: Option<(crate::pad::Glyph, Vec2, f32)>,
@@ -275,21 +276,21 @@ pub fn layout(p: &Prompt, font: &Font) -> Layout {
     let line = |s: &str| font.lines(s, None).into_iter().next().unwrap_or_default();
     let set = |line: Line, x: f32, base: f32| Set { line, x, base };
     let action = line(&p.action);
-    // A face button under the PlayStation names: its glyph, then ")" [design, #1452]. The
+    // A face button under the PlayStation names: "[", its glyph, "]" [design, #1452]. The
     // labelled buttons (L1, Select…) are drawn by the menu hints, not the crosshair.
-    let glyph = p.key_text().strip_suffix(')').and_then(crate::pad::Glyph::named).filter(|g| g.is_face()).filter(|_| !p.action.is_empty());
-    let key = line(if glyph.is_some() { ")" } else { p.key_text() });
+    let glyph = p.key_text().strip_prefix('[').and_then(|k| k.strip_suffix(']')).and_then(crate::pad::Glyph::named).filter(|g| g.is_face()).filter(|_| !p.action.is_empty());
+    let key = line(if glyph.is_some() { "]" } else { p.key_text() });
     let name = line(&p.name);
     let name_base = ACTION_BASE + LINE_PITCH;
     // The second action's key and word, when there is one (a cold campfire).
     // Its key gets a glyph the same way as the first [design, #1452].
-    let face = |k: &str| k.strip_suffix(')').and_then(crate::pad::Glyph::named).filter(|g| g.is_face());
+    let face = |k: &str| k.strip_prefix('[').and_then(|k| k.strip_suffix(']')).and_then(crate::pad::Glyph::named).filter(|g| g.is_face());
     let glyph2 = p.second.as_ref().and_then(|(k, a)| face(k).filter(|_| !a.is_empty()));
-    let second = p.second.as_ref().map(|(k, a)| (line(if glyph2.is_some() { ")" } else { k }), line(a)));
-    // A glyph before the second key needs room beside the gap: the first action's word
-    // must not run under it.
-    let gap2 = SECOND_GAP + if glyph2.is_some() { font.size * GLYPH_SHARE + GLYPH_GAP } else { 0.0 };
-    // One action: its word centred, the key before it. Two: "E) Craft   R) Light fire",
+    let second = p.second.as_ref().map(|(k, a)| (line(if glyph2.is_some() { "]" } else { k }), line(a)));
+    // A glyph and its "[" before the second key need room beside the gap: the first
+    // action's word must not run under them.
+    let gap2 = SECOND_GAP + if glyph2.is_some() { font.size * GLYPH_SHARE + 2.0 * GLYPH_GAP + line("[").width } else { 0.0 };
+    // One action: its word centred, the key before it. Two: "[E] Craft   [R] Light fire",
     // the pair centred where the one action is [design].
     let action_x = match &second {
         None => ACTION_X - action.width / 2.0,
@@ -337,18 +338,23 @@ pub fn layout(p: &Prompt, font: &Font) -> Layout {
     let glyph = glyph.map(|g| {
         let side = font.size * GLYPH_SHARE;
         let x = key_x - GLYPH_GAP - side;
+        let open = line("[");
+        texts.push(set(open.clone(), x - GLYPH_GAP - open.width, ACTION_BASE));
         (g, Vec2::new(x, ACTION_BASE - side * GLYPH_RISE), side)
     });
     let glyph2 = glyph2.and_then(|g| {
         let key2_x = texts.get(2).filter(|_| !p.action.is_empty())?.x;
         let side = font.size * GLYPH_SHARE;
-        Some((g, Vec2::new(key2_x - GLYPH_GAP - side, ACTION_BASE - side * GLYPH_RISE), side))
+        let x = key2_x - GLYPH_GAP - side;
+        let open = line("[");
+        texts.push(set(open.clone(), x - GLYPH_GAP - open.width, ACTION_BASE));
+        Some((g, Vec2::new(x, ACTION_BASE - side * GLYPH_RISE), side))
     });
     Layout { texts, divider, glyph, glyph2 }
 }
 
 /// A glyph's side as a share of the font's size, how much of it stands above the line
-/// and the room between it and its ")" [design, #1452].
+/// and the room between it and its brackets [design, #1452].
 const GLYPH_SHARE: f32 = 0.7;
 const GLYPH_RISE: f32 = 0.92;
 const GLYPH_GAP: f32 = 0.5;
@@ -809,10 +815,10 @@ mod tests {
     #[test]
     fn two_actions_stand_side_by_side_centred_where_one_stands() {
         let one = layout(&prompt("Craft", "Campfire", None), &font());
-        let two = Prompt { second: Some(("R)".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
+        let two = Prompt { second: Some(("[R]".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
         let l = layout(&two, &font());
         let [key, action, key2, action2, name] = &l.texts[..] else { panic!("{:?}", l.texts) };
-        assert_eq!(key2.line.text(), "R)");
+        assert_eq!(key2.line.text(), "[R]");
         assert_eq!(action2.line.text().replace(" ", ""), "Lightfire", "the words of the second action");
         // All four on the action line, left to right, with the gaps of the one action.
         assert!([key, action, key2, action2].iter().all(|t| t.base == ACTION_BASE));
@@ -823,19 +829,22 @@ mod tests {
         assert!(((key.x + action2.x + action2.line.width) / 2.0 - ACTION_X).abs() < 0.01);
         assert_eq!(name, &one.texts[2]);
         // The first key moves left with the pair: a PlayStation glyph stays before it.
-        let ps = Prompt { key: "Cross)".into(), ..two };
+        let ps = Prompt { key: "[Cross]".into(), ..two };
         let l = layout(&ps, &font());
         let (_, corner, side) = l.glyph.expect("a glyph");
         assert!(corner.x + side <= l.texts[0].x && l.texts[0].x < l.texts[1].x);
+        let open = l.texts.last().unwrap();
+        assert_eq!((open.line.text(), open.x + open.line.width < corner.x), ("[", true), "the \"[\" before the glyph");
         assert_eq!(l.glyph2, None, "a keyboard letter for the second key has no glyph");
-        // The second key too: a glyph before its ")", the pair still centred.
-        let both = Prompt { key: "Cross)".into(), second: Some(("Triangle)".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
+        // The second key too: "[", a glyph, "]", the pair still centred.
+        let both = Prompt { key: "[Cross]".into(), second: Some(("[Triangle]".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
         let l = layout(&both, &font());
-        let [_, action, key2, action2, _] = &l.texts[..] else { panic!("{:?}", l.texts) };
-        assert_eq!(key2.line.text(), ")");
+        let [_, action, key2, action2, _, open, open2] = &l.texts[..] else { panic!("{:?}", l.texts) };
+        assert_eq!(key2.line.text(), "]");
+        assert_eq!((open.line.text(), open2.line.text()), ("[", "["));
         let (g, corner, side) = l.glyph2.expect("a glyph for the second key");
         assert_eq!(g, crate::pad::Glyph::Triangle);
-        assert!(corner.x + side <= key2.x && action.x + action.line.width < corner.x && side > 0.0);
+        assert!(corner.x + side <= key2.x && action.x + action.line.width < open2.x && open2.x + open2.line.width < corner.x && side > 0.0);
         assert_eq!(l.glyph.map(|g| g.0), Some(crate::pad::Glyph::Cross));
         assert!(((l.texts[0].x + action2.x + action2.line.width) / 2.0 - ACTION_X).abs() < 0.01);
         // Without a second action the line is as before.
@@ -860,15 +869,18 @@ mod tests {
         assert_eq!((note.x + note.line.width / 2.0, note.base), (NAME_X, name.base + LINE_PITCH));
         assert_eq!(layout(&prompt("Open", "Footlocker", None), &font()).texts.len(), 3);
         assert_eq!(layout(&prompt("Open", "Footlocker", None), &font()).glyph, None);
-        // A PlayStation face button: its glyph left of a lone ")" (#1452).
-        let ps = Prompt { key: "Cross)".into(), ..prompt("Open", "Footlocker", None) };
+        // A PlayStation face button: its glyph between a "[" and a "]" (#1452).
+        let ps = Prompt { key: "[Cross]".into(), ..prompt("Open", "Footlocker", None) };
         let l = layout(&ps, &font());
         let (g, corner, side) = l.glyph.expect("a glyph");
         assert_eq!(g, crate::pad::Glyph::Cross);
-        assert_eq!(l.texts[0].line.text(), ")");
+        assert_eq!(l.texts[0].line.text(), "]");
         assert!(corner.x + side <= l.texts[0].x && side > 0.0);
-        // "L2)" has no glyph: written as it is.
-        let l2 = Prompt { key: "L2)".into(), ..prompt("Open", "Footlocker", None) };
+        let open = l.texts.last().unwrap();
+        assert_eq!(open.line.text(), "[");
+        assert!(open.x + open.line.width <= corner.x);
+        // "[L2]" has no glyph: written as it is.
+        let l2 = Prompt { key: "[L2]".into(), ..prompt("Open", "Footlocker", None) };
         assert_eq!(layout(&l2, &font()).glyph, None);
     }
 

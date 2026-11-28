@@ -43,7 +43,7 @@ camp.
 
 ## In play [design]
 
-- Over a cold campfire the prompt reads "E) Craft   R) Light fire" (the keys as Activate and
+- Over a cold campfire the prompt reads "[E] Craft   [R] Light fire" (the keys as Activate and
   Ready Item are bound), the pair centred where the one action stands.
 - Activate still runs the campfire's script (the recipe menu). Ready Item lights it and, that
   frame, neither draws, reloads nor holsters the weapon. Nothing happens while a script has

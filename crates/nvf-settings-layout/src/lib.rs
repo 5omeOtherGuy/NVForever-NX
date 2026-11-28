@@ -130,7 +130,7 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 16] = [
+pub const NVF_FEATURES_KEYS: [&str; 17] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
@@ -141,6 +141,8 @@ pub const NVF_FEATURES_KEYS: [&str; 16] = [
     "animation-smoothing",
     "camera-motion",
     "grass-fire",
+    // Lighting cold campfires (#4884) [owner 2026-11-28, #4885].
+    "light-campfires",
     // The Quick Loot menu and its columns [design, #2933].
     "quick-loot",
     "quick-loot-scale",
@@ -168,7 +170,8 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Combat"), &["localized-dt-dr"]),
     section("Gameplay", Some("Menus"), &["quantity-select-short-keys"]),
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
-    section("Gameplay", Some("Co-op"), &["coop"]),
+    // Co-op, and its networking (docs/design/coop-networking.md §10).
+    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask"]),
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
@@ -276,7 +279,7 @@ pub const SECTIONS: &[Section] = &[
     // Sprint after Advanced Recoil (#3000).
     section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint"]),
     section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion"]),
-    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire"]),
+    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires"]),
     // The Quick Loot menu (docs/design/quick-loot.md) [design, #2933].
     section(NVF_FEATURES_TAB, Some("Quick Loot"), &["quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]),
     // The Tweaks tab (#1892), placed ahead of it: Stewie's Tweaks' groups, each in its
@@ -1137,6 +1140,8 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     ("dialogue-background-tint-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
     ("dialogue-frame-opacity-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
     ("dialogue-hints-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
+    ("coop-router-port", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
+    ("coop-relay", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
 ];
 
 /// What a row needs of another row to apply: `parent` on (a switch on, a list past its first

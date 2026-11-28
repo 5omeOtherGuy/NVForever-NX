@@ -118,18 +118,18 @@ fn split_skin_composes_with_its_diffuse_share() {
                 assert!(has_fn(&compiled, "nvf_skin_transmittance_profile"), "{defs:?}: transmittance kept");
                 assert!(has_fn(&compiled, "nvf_skin_post_scatter"), "{defs:?}: the colour split");
                 assert!(has_fn(&compiled, "skin_strand_noise"), "{defs:?}: the hairline's strand noise");
-                assert!(binds(&compiled, 50), "{defs:?}: the skin's colour buffer");
-                assert!(binds(&compiled, 51), "{defs:?}: the skin's specular buffer");
+                assert!(binds(&compiled, 51), "{defs:?}: the skin's colour buffer");
+                assert!(binds(&compiled, 52), "{defs:?}: the skin's specular buffer");
                 assert_eq!(has_fn(&compiled, "nvf_skin_sky"), env_map, "{defs:?}: the sky's light on skin");
             }
         }
     }
     let unsplit = compiler.compile("nvf_assets/nif_material.wesl", &["NVF_SKIN_SSS", "NVF_PHYSICAL_PBR", "DEPTH_PREPASS"]);
-    assert!(!binds(&unsplit, 50) && !binds(&unsplit, 51) && !has_fn(&unsplit, "nvf_skin_post_scatter"), "no colour buffer without the split");
+    assert!(!binds(&unsplit, 51) && !binds(&unsplit, 52) && !has_fn(&unsplit, "nvf_skin_post_scatter"), "no colour buffer without the split");
 }
 
 /// Hair in a view with the skin's colour buffer marks its pixels for the hairline's shade
-/// (nvforever sss.wesl `nvf_hair_mark`, binding 50); without the buffer it does not.
+/// (nvforever sss.wesl `nvf_hair_mark`, binding 51); without the buffer it does not.
 #[test]
 fn hair_marks_the_hairline_with_the_colour_buffer() {
     let mut compiler = Compiler::with_sss(true);
@@ -141,10 +141,10 @@ fn hair_marks_the_hairline_with_the_colour_buffer() {
             defs.push("BLEND_ALPHA");
         }
         let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
-        assert!(has_fn(&compiled, "nvf_hair_mark") && binds(&compiled, 50), "{defs:?}: hair marks its pixels");
+        assert!(has_fn(&compiled, "nvf_hair_mark") && binds(&compiled, 51), "{defs:?}: hair marks its pixels");
     }
     let unbound = compiler.compile("nvf_assets/nif_material.wesl", &hair);
-    assert!(!has_fn(&unbound, "nvf_hair_mark") && !binds(&unbound, 50), "no mark without the buffer");
+    assert!(!has_fn(&unbound, "nvf_hair_mark") && !binds(&unbound, 51), "no mark without the buffer");
 }
 
 /// The screen-space skin scattering's two passes (nvforever sss_screen.wesl).

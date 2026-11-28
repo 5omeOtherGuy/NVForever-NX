@@ -445,7 +445,7 @@ pub fn ambient_occlusion_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_
 /// opaque skin shape (no blending, no alpha to coverage) of a perspective view with a depth
 /// prepass, one sample and tone mapping after the main pass (the views that pass runs on;
 /// a multisampled view's samples cannot be read back, sss/screen.rs) and the skin's colour
-/// buffer bound (bevy_pbr `NvfSkinAlbedoBindings`, binding 50, which the split's fragments
+/// buffer bound (bevy_pbr `NvfSkinAlbedoBindings`, binding 51, which the split's fragments
 /// write; sss.wesl `nvf_skin_post_scatter`), not the first-person arms (their
 /// `SHADE_LIGHT` takes the light apart) nor an eye, and not under an input view
 /// (`NVF_PBR_VIEW`), whose colour is no light.
@@ -473,6 +473,29 @@ fn push_shader_def_once(defs: &mut Vec<ShaderDefVal>, def: &ShaderDefVal) {
     if !defs.contains(def) {
         defs.push(def.clone());
     }
+}
+
+fn push_canopy_def(descriptor: &mut RenderPipelineDescriptor, name: &'static str) {
+    let def = ShaderDefVal::from(name);
+    if !descriptor.vertex.shader_defs.contains(&def) {
+        descriptor.vertex.shader_defs.push(def.clone());
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        if !fragment.shader_defs.contains(&def) {
+            fragment.shader_defs.push(def);
+        }
+    }
+}
+
+/// Canopy shading (part 3b of #3828's split, graphics-enhanced.md §3.25) on the game's own
+/// foliage materials (grass, SpeedTree leaf cards and billboards) outside prepass pipelines:
+/// `NVF_CANOPY` and `NVF_PHYSICAL_PBR`, under Physical lighting only.
+pub fn enable_foliage_canopy(descriptor: &mut RenderPipelineDescriptor) {
+    if descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) || !crate::authored::physical_pbr() {
+        return;
+    }
+    push_canopy_def(descriptor, "NVF_CANOPY");
+    push_canopy_def(descriptor, "NVF_PHYSICAL_PBR");
 }
 
 /// The shader def under which the lighting takes the bounce light of a probe volume

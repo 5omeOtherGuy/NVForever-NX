@@ -3191,7 +3191,7 @@ bitflags::bitflags! {
         // them pushes its own.
         const NVF_RTGI_VOLUME                   = 1 << 30;
         // NVForever skin colour (engine/vendor/README.md): the view has
-        // `NvfSkinAlbedoBindings` (binding 50).
+        // `NvfSkinAlbedoBindings` (binding 51).
         const NVF_SKIN_ALBEDO                   = 1 << 31;
         const LAST_FLAG                         = Self::NVF_SKIN_ALBEDO.bits();
 
@@ -3812,7 +3812,7 @@ impl SpecializedMeshPipeline for MeshPipeline {
             shader_defs.push("NVF_AMBIENT_OCCLUSION".into());
         }
 
-        // NVForever skin colour (engine/vendor/README.md): bindings 50-51 are in the layout.
+        // NVForever skin colour (engine/vendor/README.md): bindings 51-52 are in the layout.
         if key.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
             shader_defs.push("NVF_SKIN_ALBEDO".into());
         }

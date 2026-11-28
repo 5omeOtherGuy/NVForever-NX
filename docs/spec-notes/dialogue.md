@@ -607,9 +607,12 @@ All of it is in `GameSnapshot`.
 - **StartConversation from afar walks up first** (issue #1544, 2026-11-05). "The actor
   will walk to the target" before the conversation [documented: GECK wiki
   StartConversation]. With the AI running, a speaker more than 300 units from the
-  player, or in another space, records a walk-up (`Game::walk_up_greet`). The AI runs it
-  to the player, planning the way again as the player moves, and opens the conversation
-  within 150 units (`Ai::walk_up_step`). With no way there, or at the end of its way, it
+  player, or in another space, records a walk-up (`Game::walk_up_greet`). The AI walks it
+  to the player at its walking pace, planning the way again as the player moves, and
+  opens the conversation within 150 units (`Ai::walk_up_step`) [observed: the original's
+  Goodsprings settler walked at about 85 units/s, #4935; it ran before]. The walk goes on
+  inside the actor's own package radius: before #4935 a sandboxer standing in its
+  sandbox "arrived" on the walk's first frame and talked from where it stood. With no way there, or at the end of its way, it
   opens it where it is. Its package waits meanwhile, and a change of package plans the
   walk-up again. A speaker the AI does not walk (its cell not loaded) talks once it is
   within 300 units of the player, never from afar; out of the loaded area (the low
@@ -638,8 +641,8 @@ All of it is in `GameSnapshot`.
   Ours: the script's EvaluatePackage drops the actor's pending walk-up
   (`functions::actor::evaluate_package`; the engine's own package choices keep it
   [hypothesis]), so the explorers stay (smoke `nelson-explorers-stay`). The settler's
-  walk-up itself gives up on its first step in ours (#4935; smoke
-  `start-conversation-walks-up`, now on that settler, known failing).
+  walk-up gave up on its first step in ours until #4935 (smoke
+  `start-conversation-walks-up`, now on that settler).
 - **The rule above is for the player talking to the actor. When the actor starts the
   conversation** (a force greet: StartConversation with the player, or the actor's
   Dialogue package that is not Say To), a greeting with the Goodbye flag **opens a

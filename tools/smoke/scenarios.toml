@@ -37715,6 +37715,24 @@ order = [["pipboy glance: up", "crosshair: hidden under the Pip-Boy", "crosshair
 manual = "glance_up.png: no crosshair over the world above the raised Pip-Boy; glance_before.png and glance_down.png have it"
 
 [[scenario]]
+name = "pipboy-glance-tabs"
+source = "[design, #4748] engine/nvf-play/src/pipboy/glance.rs: the glance comes up on its live map, Right steps to the wrist inventory's Weapons and Apparel tabs, and its key puts it down; the stills show the screen (the review of 2026-11-27 asked for them)"
+note = "First person in NCR trooper armour on the Goodsprings road at noon. The glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s; G at 6 s, Right at 8.5 and 10.5 s, G at 12.5 s"
+areas = ["pipboy", "hud"]
+paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy/data.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g,8.5:right,10.5:right,12.5:g", NVF_PLAY_TEST_SHOTS = "8:glance_map.png,10:glance_weapons.png,12:glance_apparel.png,14.5:glance_put_away.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 16
+expect = [
+  { text = "pipboy glance: up, MAP", label = "the glance comes up on its map" },
+  { text = "pipboy glance: WEAPONS", label = "Right steps to the wrist inventory" },
+  { text = "pipboy glance: APPAREL", label = "and on to Apparel" },
+  { re = 'pipboy glance: down(?! \()', label = "its key puts it down" },
+]
+order = [["pipboy glance: up, MAP", "pipboy glance: WEAPONS", "pipboy glance: APPAREL", "pipboy glance: down"]]
+manual = "glance_map.png: the raised Pip-Boy's live map around the player; glance_weapons.png / glance_apparel.png: the wrist inventory's rows with weight; glance_put_away.png: the arm down, the crosshair back"
+
+[[scenario]]
 name = "pipboy-check-lets-go"
 source = "[observed: buckallobill, in game]: a glance put away before 0.6 s left the third-person check's arm raised the clip's next several seconds (pipboyexamine.kf, 7.37 s, its arm up at 0.6 s); the check now goes within its out-blend however early the glance is put away"
 note = "Third person in NCR trooper armour on the Goodsprings road: G held 0.4 s and 2 s (the glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s, so the view switch is at 4.5 s). Each check must be gone within its out-blend: 0.5 s faded where it is before the arm is up, else the clip from AccessDown to its end (0.64 s). The full Tab Pip-Boy has no check clip (unit test `the_normal_pipboy_has_no_check`)"

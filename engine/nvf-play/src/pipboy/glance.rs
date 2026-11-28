@@ -13,7 +13,7 @@
 //!   back to what it was. Attacking or aiming puts it down [design].
 //! - **When.** Only while playing: no menu open, the game not paused, a Pip-Boy worn
 //!   and the Use Pip-Boy setting on (otherwise there is no arm to raise), and the
-//!   Gameplay setting Pip-Boy Glance on. Opening the full Pip-Boy takes the arm over.
+//!   NVF Features setting Pip-Boy Glance on. Opening the full Pip-Boy takes the arm over.
 //! - **The screen** shows two kinds of tab, along its foot: **MAP**, a live local map
 //!   centred on the player and turned with the player's heading (forward is up), with
 //!   the outline of the place, the doors leading elsewhere, the known map markers, the
@@ -130,7 +130,7 @@ pub struct LiveMap {
 /// The glance's state.
 #[derive(Resource, Debug)]
 pub struct Glance {
-    /// The setting (Gameplay: Pip-Boy Glance).
+    /// The setting (NVF Features: Pip-Boy Glance).
     pub on: bool,
     pub phase: Phase,
     /// Seconds into the raise clip ([`GLANCE_HOLD`] while up).

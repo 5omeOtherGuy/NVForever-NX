@@ -256,18 +256,6 @@ pub fn ray_meets_body(eye: [f32; 3], dir: [f32; 3], feet: [f32; 3], reach: f32) 
     (off <= BODY_RADIUS && pz >= feet[2] - 4.0 && pz <= feet[2] + BODY_HEIGHT && along <= reach).then_some(along)
 }
 
-/// The co-op rows of the settings page (Gameplay > Co-op): greyed, their values kept,
-/// while the Co-op switch is off (`crate::lobby::CoopSwitch`) [design: what only a co-op
-/// game uses].
-pub const COOP_ROWS: [&str; 4] = ["name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation"];
-
-/// Grey [`COOP_ROWS`] while the Co-op switch is off.
-pub fn grey_outside_coop(app: &mut App) {
-    for key in COOP_ROWS {
-        crate::settings::set_disabled_status(app, key, |w| (!w.get_resource::<crate::lobby::CoopSwitch>().is_some_and(|s| s.on)).then_some("Needs the Co-op switch on."));
-    }
-}
-
 pub struct CoopSocialPlugin;
 
 impl Plugin for CoopSocialPlugin {
@@ -286,12 +274,6 @@ impl Plugin for CoopSocialPlugin {
             .add_systems(Update, trade_screen.in_set(PlaySet::Ui).after(crate::menu::MenuSystems).after(trade_step))
             .add_systems(Last, report);
         draw::build(app);
-    }
-
-    /// The rows are added by their plugins' `build` (`crate::world_marks`,
-    /// `crate::coop_talk`); greyed once they are all there.
-    fn finish(&self, app: &mut App) {
-        grey_outside_coop(app);
     }
 }
 

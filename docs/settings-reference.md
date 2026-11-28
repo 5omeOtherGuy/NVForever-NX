@@ -377,9 +377,9 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
-The rows after the switch are what only a co-op game uses; each is greyed while the Co-op switch (the main
-menu's Co-op entry) is off, its value kept (`engine/nvf-play/src/coop_social.rs`
-`grey_outside_coop`).
+The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
+table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
 
 ### `name-tags`: Player name tags
 

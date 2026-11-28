@@ -171,7 +171,7 @@ pub const SECTIONS: &[Section] = &[
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
     // a co-op game uses: the name tags (their switch first, its two distances right after),
     // then who may hurt an NPC in a conversation. Those last are greyed while the Co-op switch
-    // is off (nvf-play `coop_social::grey_outside_coop`).
+    // is off ([`NEEDS`]: the launcher greys them too).
     section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask", "name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation"]),
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
@@ -1025,6 +1025,12 @@ pub const SECTIONS: &[Section] = &[
 /// reads it; a row of a missing module is passed over.
 pub const NEEDS: &[(&str, &str, &str)] = &[
     ("dialogue-recentre", "dialogue-look", "Needs Turn to Each Other."),
+    // What only a co-op game uses greys with the Co-op switch off (#4875); a name tag's
+    // distances say Co-op first, then the name tags' own switch.
+    ("name-tags", "coop", "Needs Co-op."),
+    ("name-tag-near", "coop", "Needs Co-op."),
+    ("name-tag-far", "coop", "Needs Co-op."),
+    ("kill-in-conversation", "coop", "Needs Co-op."),
     ("name-tag-near", "name-tags", "Needs Player name tags."),
     ("name-tag-far", "name-tags", "Needs Player name tags."),
     ("volume-music", "music", "Needs Play Music."),

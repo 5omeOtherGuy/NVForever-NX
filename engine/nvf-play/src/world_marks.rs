@@ -10,14 +10,16 @@
 //!   None for a player in another interior or worldspace (its `here`), so none through a
 //!   door. In full up to the setting `name-tag-near` ([`NEAR_DEFAULT`]), then smaller and
 //!   fainter, gone at `name-tag-far` ([`FAR_DEFAULT`]) [design: fade away, get smaller and then disappear; [`tag_fade`]].
-//! - **Pings** (control Ping, C or the mouse's back button [design]): the point under the
+//! - **Pings** (control Ping, unbound until the player binds it [design]): the point under the
 //!   crosshair, out to [`PING_REACH`], is marked for every player for [`PING_SECONDS`],
 //!   the pinger's name over it, with the thing pinged when it has a name ("Player 2:
 //!   Sunny Smiles"); a ping on an actor follows the actor. A player's new ping takes the
 //!   place of its last; pinging again within [`PING_UNDO_SECONDS`] near the last takes it
-//!   away. A ping off screen stays at the screen's nearest edge. In co-op the pings ride the
-//!   players' actions ([`crate::coop_tables::game::PING`], table [`EVERYONE`]); alone
-//!   they are this game's only.
+//!   away. A ping off screen stays at the screen's nearest edge. The pings ride the
+//!   players' actions ([`crate::coop_tables::game::PING`], table [`EVERYONE`]). Only in a
+//!   co-op session: in single player Ping does nothing, and the session ending takes every
+//!   ping away [owner decision 2026-11-28, #4875: nothing in the social layer works in
+//!   single player].
 //!
 //! Log lines: `world marks: ping at (x, y, z)[ on <name>]` and `world marks: <player>
 //! pinged …`; `world marks: name tags on/off`.
@@ -426,6 +428,14 @@ fn label(who: &str, thing: Option<&str>) -> String {
 /// The other players' pings, and the end of old ones.
 fn take_pings(real: Res<Time<Real>>, mut pings: ResMut<Pings>, mut tables: ResMut<Tables>, sim: Option<Res<SimState>>, script: Option<Res<crate::script::ScriptState>>) {
     let now = real.elapsed_secs();
+    // Outside a session no ping stays up (module notes).
+    if !tables.on {
+        if !pings.0.is_empty() {
+            pings.0.clear();
+            info!("world marks: pings taken away: not in a co-op session");
+        }
+        return;
+    }
     let actions = tables.take_actions(game::PING);
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     for (from, table, blob) in actions {

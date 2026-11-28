@@ -335,6 +335,8 @@ pub fn list_choices() -> HashMap<&'static str, &'static [&'static str]> {
         ("ambient-occlusion", &["Off", "Performance", "Quality"][..]),
         // volumetric_clouds.rs `CLOUD_CHOICES` (2026-11-23); the engine also reads its older 1/0.
         ("volumetric-clouds", &["Off", "Performance", "Normal", "High"][..]),
+        // nvforever flashlight.rs `LightKind::name` (the Tweaks › Flashlight Type row, #3280).
+        ("flashlight-type", &["Spot", "Point"][..]),
     ])
 }
 
@@ -557,6 +559,11 @@ mod tests {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/volumetric_clouds.rs")).unwrap();
         let listed = list_choices()["volumetric-clouds"].iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
         assert!(src.contains(&format!("pub const CLOUD_CHOICES: [&str; 4] = [{listed}];")), "volumetric-clouds: the engine's CLOUD_CHOICES are no longer {listed}");
+        // The Flashlight Type row's (flashlight.rs `LightKind::name`).
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/flashlight.rs")).unwrap();
+        for name in list_choices()["flashlight-type"] {
+            assert!(src.contains(&format!("=> \"{name}\"")), "flashlight-type: {name} is no longer a light type in flashlight.rs");
+        }
     }
 
     /// The Smooth terrain row's older on/off reads as its choices (4x4 and off), the Ambient

@@ -1798,6 +1798,12 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Off by default.
 - Registered in `engine/nvf-play/src/player.rs`
 
+### `poker-tables`: Poker tables
+
+- On the page: On: a few of the Strip casinos' blackjack tables become poker tables. Off:
+  every table plays blackjack, as in the original.
+- Registered in `engine/nvf-play/src/poker_tables.rs`
+
 ## NVF Features › Visual Only
 
 ### `weapon-inertia`: Weapon Inertia

@@ -403,7 +403,7 @@ mod tests {
         }
         // A Tweaks row stays unlisted until the game's menu names it. The label is words, not the key.
         assert_eq!(at("dlss-model").shown_with.as_ref().map(|r| r.parent.as_str()), Some("upscaler"), "the game's rules built in too");
-        for gone in ["volume-master", "aim-lock", "grass-fire", "light-campfires", "god-mode"] {
+        for gone in ["volume-master", "aim-lock", "grass-fire", "light-campfires", "poker-tables", "god-mode"] {
             assert!(c.rows.iter().all(|r| r.key != gone), "{gone}: its tab is the game's only");
         }
         if let Some(t) = c.rows.iter().find(|r| r.tab == TWEAKS_TAB) {

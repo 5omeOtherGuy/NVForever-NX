@@ -2320,16 +2320,16 @@ forbid = [
 [[scenario]]
 name = "advanced-movement-menu"
 source = "owner 2026-11-15 (\"simplify the Advanced Movement menu\"; engine/nvf-play/src/settings_layout.rs, settings_view.rs; docs/design/player-body.md §1.4a.3): the NVF Features tab lists the Global Toggle and Movement Weight (owner 2026-11-15) under Advanced Movement, then an empty line, Gameplay's three switches, an empty line and Visual Only's three, in the owner's order"
-note = "With Sprint (#3000) the tab is main's 24 lines and Sprint's row: 25. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): lines 10 and 11 are now the empty line before Visual Only and Visual Only's heading, so lines 1-9 are drawn, ending at Sprint. On main, line 11 is Weapon Inertia's row and all 11 are drawn"
+note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Poker tables after Sprint (the owner's word, 2026-11-27) 26. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the empty line before Visual Only, so lines 1-10 are drawn, ending at Poker tables"
 areas = ["player-body", "settings"]
 paths = ["engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:15", NVF_PLAY_TEST_SETTINGS = "11:tab:NVF Features", NVF_PLAY_TEST_PAUSE_MENU = "12:inspect", NVF_PLAY_TEST_SHOTS = "13:advanced_movement_menu.png" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
-  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint last (#3000), in the owner's order, and nothing after Sprint in this window (the note: why nine lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-9 of 25$', label = "twenty-five lines in the tab, main's 24 and Sprint; lines 1 to 9 drawn (the note)" },
-  { text = "pause menu: inspect: window 11 lines, 9 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing nine: its last two would be an empty line and Visual Only's heading without its first row" },
+  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-10 of 26$', label = "twenty-six lines in the tab, 24, Sprint and Poker tables; lines 1 to 10 drawn (the note)" },
+  { text = "pause menu: inspect: window 11 lines, 10 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing ten: its last would be the empty line before Visual Only" },
 ]
 
 [[scenario]]
@@ -37884,3 +37884,63 @@ expect = [
 forbid = [
   { re = 'room beam census:', label = "the census is idle" },
 ]
+
+[[scenario]]
+name = "poker-tables-ultraluxe"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in ULCasino the row off leaves every blackjack table; turned on, its two northmost tables (0x0011887B, 0x00171653) become poker tables drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x0011887B from 260 units south; no AI packages, or the White Glove greeter talks to the player and turns the view. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_ultraluxe_off.png,11:poker_ultraluxe_on.png,18:poker_ultraluxe_off_again.png" }
+args = ["--cell", "ULCasino", "--play", "--no-voice", "--no-messages", "--no-npc-packages", "--pos=2677,3147,7656", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: The Ultra-Luxe poker table 0x(0011887B|00171653) drawn in its blackjack table', count = 2, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: The Ultra-Luxe poker table 0x(0011887B|00171653) taken down', count = 2, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!The Ultra-Luxe )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_ultraluxe_off.png and poker_ultraluxe_off_again.png: the blackjack table; poker_ultraluxe_on.png: the oval poker top in its place"
+
+[[scenario]]
+name = "poker-tables-gomorrah"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in Gomorrah01 the row off leaves every blackjack table; turned on, its westmost table (0x001711A6) becomes a poker table drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x001711A6 from 260 units south. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_gomorrah_off.png,11:poker_gomorrah_on.png,18:poker_gomorrah_off_again.png" }
+args = ["--cell", "Gomorrah01", "--play", "--no-voice", "--no-messages", "--pos=3004,2751,6376", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: Gomorrah poker table 0x(001711A6) drawn in its blackjack table', count = 1, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: Gomorrah poker table 0x(001711A6) taken down', count = 1, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!Gomorrah )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_gomorrah_off.png and poker_gomorrah_off_again.png: the blackjack table; poker_gomorrah_on.png: the oval poker top in its place"
+
+[[scenario]]
+name = "poker-tables-tops"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in TOPSCasino the row off leaves every blackjack table; turned on, its southmost table (0x00151E68) becomes a poker table drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x00151E68 from 260 units south. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_tops_off.png,11:poker_tops_on.png,18:poker_tops_off_again.png" }
+args = ["--cell", "TOPSCasino", "--play", "--no-voice", "--no-messages", "--pos=2660,783,8103", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: The Tops poker table 0x(00151E68) drawn in its blackjack table', count = 1, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: The Tops poker table 0x(00151E68) taken down', count = 1, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!The Tops )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_tops_off.png and poker_tops_off_again.png: the blackjack table; poker_tops_on.png: the oval poker top in its place"

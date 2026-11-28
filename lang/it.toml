@@ -827,6 +827,11 @@ name = "Italiano"
 # [design; engine/nvforever/src/coop/leave.rs] The message a guest sees at the main menu after the host ended the lobby, and its button.
 "Host has ended the lobby." = "L'host ha chiuso la lobby."
 "OK" = "OK"
+# [design; engine/nvf-play/src/campfire.rs] Lighting a campfire: the settings row, and the two words on the prompt (not in the original).
+"Light campfires" = "Accendi i falò"
+"On: at a campfire with no fire, Ready Item lights it; Activate still opens crafting. Off: campfires are the original's. Not in the original." = "Sì: a un falò spento, Prepara oggetto lo accende; Attiva apre ancora la fabbricazione. No: i falò sono come nell'originale. Non presente nell'originale."
+"Light fire" = "Accendi il fuoco"
+"Craft" = "Fabbrica"
 # [design; engine/nvf-play/src/coop_progress.rs and crates/fnv-game/src/coop_joint.rs] Co-op shared progress: the corner lines about quest rewards, shared quest stages, hand-outs, players that dropped, everyone down, and a story NPC waiting for the other players. {host}, {name}, {names}, {quest}, {item}, {xp}, {n} and {secs} are filled in.
 "{name} dropped {secs} s ago: they get {quest} when they are back" = "{name} si è disconnesso {secs} s fa: riceverà {quest} al ritorno"
 "Back with {host}: caught up on what you missed" = "Di nuovo con {host}: hai recuperato quello che ti eri perso"

@@ -20,12 +20,7 @@ fn addr() -> impl Strategy<Value = SocketAddr> {
 }
 
 fn op() -> impl Strategy<Value = Op> {
-    // Every op byte the relay knows, found by decoding each byte value.
-    (0u8..=255).prop_filter_map("an op the relay knows", |b| {
-        let mut v = hosted::encode(Op::Data, &[0; 16], Side::Host, &[]);
-        v[5] = b;
-        hosted::decode(&v).map(|f| f.op)
-    })
+    prop::sample::select(vec![Op::Bind, Op::Bound, Op::Refused, Op::Data, Op::Challenge])
 }
 
 /// A valid message with one byte replaced, or cut short, or with bytes added.

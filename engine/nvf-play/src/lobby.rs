@@ -125,6 +125,8 @@ pub struct PublicLobby {
     pub favourite: bool,
     /// Why this game cannot join it (another version, another load order), if it cannot.
     pub cannot: Option<String>,
+    /// The host's build origin when it is not the main repository's (#4939; self-reported).
+    pub unofficial: Option<String>,
 }
 
 /// The Browse tab's list.
@@ -1278,6 +1280,9 @@ fn browse_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) -
         let region = if r.region.is_empty() { tr("unknown").to_string() } else { r.region.clone() };
         let about = trf("Region: {region}. Ping: {ping}. Friendly fire: {state}.", &[("region", &region), ("ping", &ping), ("state", &on_off(r.friendly_fire))]);
         v.push(Line(if r.locked { format!("{about}{}", tr(" It has a password.")) } else { about }, Shade::Dim));
+        if let Some(origin) = &r.unofficial {
+            v.push(Line(trf("The host runs a build from {origin}, not the main NVForever project's. Join only if you trust the host.", &[("origin", origin)]), Shade::Dim));
+        }
         if let Some(why) = &r.cannot {
             v.push(Line(why.clone(), Shade::Bright));
         }

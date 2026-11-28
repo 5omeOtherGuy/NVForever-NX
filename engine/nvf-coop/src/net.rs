@@ -78,8 +78,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// world's messages (kinds 9, 10, 12-14, 17, 19, 20, 23, 24, 31), with a hit carried as
 /// its fields ([`HitView`]) rather than the game's own bytes. 140 is the internet transport
 /// under it ([`crate::stack`]: every packet sealed with Noise, its own kinds 0xE0-0xE8 under
-/// the same magic and version) and the host's Kick ([`Msg::Kicked`], kind 40).
-pub const VERSION: u8 = 140;
+/// the same magic and version) and the host's Kick ([`Msg::Kicked`], kind 40). 141 adds
+/// the players' actions for each other on the reliable stream (item kind
+/// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
+pub const VERSION: u8 = 141;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

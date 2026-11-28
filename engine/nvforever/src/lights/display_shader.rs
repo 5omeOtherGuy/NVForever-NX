@@ -91,14 +91,29 @@ fn nvf_eon_G(mu: f32) -> f32 {
     return x * (0.0571085289 + x * (0.491881867 + x * (-0.332181442 + x * 0.0714429953)));
 }
 
-/// Directional dielectric specular albedo E_spec(mu) including GGX multiscatter.
-fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f32> {
-    let fab = F_AB(perceptual_roughness, max(mu, 0.0001));
+/// Directional dielectric specular albedo E_spec from a precomputed F_AB(r, mu) pair.
+fn nvf_dielectric_E_from_fab(F0: vec3<f32>, fab: vec2<f32>) -> vec3<f32> {
     let Fss = F0 * fab.x + vec3(fab.y);
     let Ems = max(1.0 - (fab.x + fab.y), 0.0);
     let Favg = F0 + (vec3(1.0) - F0) * (1.0 / 21.0);
     let Fms = Fss * Favg / max(vec3(1.0) - Ems * Favg, vec3(1e-4)) * Ems;
     return min(Fss + Fms, vec3(0.999));
+}
+
+/// Directional dielectric specular albedo E_spec(mu) including GGX multiscatter.
+fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f32> {
+    return nvf_dielectric_E_from_fab(F0, F_AB(perceptual_roughness, max(mu, 0.0001)));
+}
+
+/// View-invariant EON dielectric transmission scale `(1 - E_spec_o) / max(1 - E_spec_avg, 1e-4)`
+/// computed once per fragment before the light loops, reusing the already-computed `F_ab` [design].
+fn nvf_eon_precompute(F0_dielectric: vec3<f32>, perceptual_roughness: f32, F_ab: vec2<f32>) -> vec3<f32> {
+    let r = saturate(perceptual_roughness);
+    let E_spec_o = nvf_dielectric_E_from_fab(F0_dielectric, F_ab);
+    let E_spec_avg = (5.0 / 18.0) * (2.0 * 0.11270167) * nvf_dielectric_E(F0_dielectric, r, 0.11270167)
+        + (8.0 / 18.0) * (2.0 * 0.5) * nvf_dielectric_E(F0_dielectric, r, 0.5)
+        + (5.0 / 18.0) * (2.0 * 0.88729833) * nvf_dielectric_E(F0_dielectric, r, 0.88729833);
+    return (vec3(1.0) - E_spec_o) / max(vec3(1.0) - E_spec_avg, vec3(1e-4));
 }
 
 /// OpenPBR / Blender 4.3+ Energy-Conserving Oren-Nayar (EON) diffuse BRDF
@@ -131,15 +146,16 @@ fn Fd_OrenNayar(
     let ms_factor = select(0.0, (1.0 - E_i) * (1.0 - E_o) / max(1.0 - E_avg, 1e-5), r > 1e-5);
     let f_eon = f_ss + rho_ms * (ms_factor * (1.0 / PI));
 
-    // Reciprocal Kulla-Conty / OpenPBR dielectric specular-diffuse energy coupling.
+    // Reciprocal Kulla-Conty / OpenPBR dielectric specular-diffuse energy coupling,
+    // using the view-invariant `(1 - E_spec_o) / max(1 - E_spec_avg, 1e-4)` precomputed
+    // once per fragment before the light loops [design].
     let F0_d = (*input).F0_dielectric;
-    let E_spec_o = nvf_dielectric_E(F0_d, r, NdotV);
+    var o_over_avg = (*input).nvf_eon_o_over_avg;
+    if !(o_over_avg.x > 0.0) {
+        o_over_avg = nvf_eon_precompute(F0_d, r, (*input).F_ab);
+    }
     let E_spec_i = nvf_dielectric_E(F0_d, r, NdotL);
-    // 3-point Gauss-Legendre on mu in [0, 1] for 2*mu*E_spec(mu).
-    let E_spec_avg = (5.0 / 18.0) * (2.0 * 0.11270167) * nvf_dielectric_E(F0_d, r, 0.11270167)
-        + (8.0 / 18.0) * (2.0 * 0.5) * nvf_dielectric_E(F0_d, r, 0.5)
-        + (5.0 / 18.0) * (2.0 * 0.88729833) * nvf_dielectric_E(F0_d, r, 0.88729833);
-    let T_d = ((vec3(1.0) - E_spec_i) * (vec3(1.0) - E_spec_o)) / max(vec3(1.0) - E_spec_avg, vec3(1e-4));
+    let T_d = (vec3(1.0) - E_spec_i) * o_over_avg;
     return f_eon * T_d;
 }
 
@@ -428,12 +444,17 @@ fn nvf_apply_pbr_lighting(
 /// diffuse and specular loops active, routes world indirect lighting through procedural sky
 /// `ENVIRONMENT_MAP` IBL (without double-counting flat `ambient::ambient_light`), and keeps a
 /// fallback linear ambient path when `ENVIRONMENT_MAP` is absent.
-const PHYSICAL_EDITS: [(&str, &str); 8] = [
+const PHYSICAL_EDITS: [(&str, &str); 9] = [
     ("@if(!PREPASS_FRAGMENT)\nfn apply_pbr_lighting(\n    in: pbr_types::PbrInput,\n) -> vec4<f32> {", PHYSICAL_HELPERS),
     (
         "    lighting_input.diffuse_color = diffuse_color;",
         "    let nvf_display = nvf_display_lighting();
     lighting_input.diffuse_color = diffuse_color;",
+    ),
+    (
+        "    lighting_input.F_ab = F_ab;",
+        "    lighting_input.F_ab = F_ab;
+    lighting_input.nvf_eon_o_over_avg = lighting::nvf_eon_precompute(lighting_input.F0_dielectric, perceptual_roughness, F_ab);",
     ),
     (
         "        direct_light += light_contrib * shadow;",

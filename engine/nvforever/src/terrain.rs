@@ -3285,7 +3285,7 @@ mod tests {
         // worked out once at the plain place and shared by the march and the drawn blend; the
         // drawn reads at the moved place with the plain place's gradients.
         let terrain = include_str!("terrain.wesl").replace("\r\n", "\n");
-        let shift = terrain.find("        in.uv += parallax_shift(").expect("the coordinate moved");
+        let shift = terrain.find("        let parallax_delta = parallax_shift(").expect("the coordinate moved");
         let setup = terrain.find("    @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING) var pbr_input = terrain_pbr_begin(in, is_front, standard_material(in.instance_index));").expect("parallax's own set-up");
         assert!(shift < setup, "before the surface set-up reads the base");
         assert!(terrain.contains("    @if(!TERRAIN_ANTI_TILING && !TERRAIN_PARALLAX) var pbr_input = pbr_input_from_standard_material(in, is_front);"), "Bevy's set-up without it");
@@ -3305,14 +3305,15 @@ mod tests {
         ] {
             assert!(terrain.find(line).unwrap_or_else(|| panic!("{line}")) < shift, "{line}: before the shift");
         }
-        assert!(terrain.contains("        in.uv += parallax_shift(in.instance_index, in.uv, in.world_position, calculate_tbn_mikktspace(in.world_normal, in.world_tangent), parallax_w, parallax_n, parallax_footprint);"));
-        assert!(terrain.contains("                @if(TERRAIN_PARALLAX) let share = saturate(opacity[k]);"), "the ordinary blend by the march's shares");
-        assert!(terrain.contains("            @if(TERRAIN_PARALLAX) f = parallax_w;"), "the height blend by the march's weights");
+        assert!(terrain.contains("        let parallax_delta = parallax_shift(in.instance_index, in.uv, in.world_position, calculate_tbn_mikktspace(in.world_normal, in.world_tangent), parallax_w, parallax_n, parallax_footprint);"));
+        assert!(terrain.contains("        in.uv += parallax_delta;"));
+        assert!(terrain.contains("                    let share = saturate(opacity[k]);"), "the ordinary blend by the march's shares");
+        assert!(terrain.contains("                let f = parallax_w;"), "the height blend by the march's weights");
         // The drawn reads: at the moved place with the plain place's gradients, base included.
         assert!(terrain.contains("            parallax_ddx = parallax_dx * exp2(view.mip_bias);"));
         assert!(terrain.contains("    @if(TERRAIN_PARALLAX && VERTEX_UVS_A) let parallax_fp = TerrainFootprint((standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy, parallax_ddx, parallax_ddy);"));
-        assert!(terrain.contains("        pbr_input.material.base_color = pbr_input.material.base_color * terrain_base_diffuse(in.instance_index, parallax_flags, parallax_taps, parallax_fp);"));
-        assert_eq!(terrain.matches("@if(TERRAIN_PARALLAX) let texel = layer_diffuse_antitiled(k, in.instance_index, parallax_taps, parallax_fp);").count(), 2, "both blend paths");
+        assert!(terrain.contains("terrain_base_diffuse(in.instance_index, parallax_flags, parallax_taps, parallax_fp)"));
+        assert_eq!(terrain.matches("layer_diffuse_antitiled(k, in.instance_index, parallax_taps, parallax_fp)").count(), 2, "both blend paths");
         assert!(terrain.contains("    let tap = TerrainTap(uv, mat2x2<f32>(1.0, 0.0, 0.0, 1.0), 1.0);"), "one unturned tap");
         assert!(terrain.contains("@if(TERRAIN_PARALLAX && !TERRAIN_HEIGHT_BLEND) import nvforever::terrain_weights::terrain_ordered_shares;"));
         // The march itself: none head-on, none over flat ground, some when tilted.

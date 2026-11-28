@@ -842,7 +842,7 @@ fn won(outcomes: &[(Outcome, u32)]) -> Option<bool> {
 
 /// The highlight of a hand won.
 fn win_flourish(natural: bool) -> Flourish {
-    let text = if natural { "BLACKJACK" } else { "YOU WIN THE HAND" };
+    let text = if natural { tr("BLACKJACK") } else { tr("YOU WIN THE HAND") };
     Flourish { kind: Highlight::HandWon, text: text.into() }
 }
 

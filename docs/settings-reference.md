@@ -1864,6 +1864,18 @@ graphics preset leaves the switch off. Enhanced turns it on.
   leave the area. Off: fire stays where it hits, as in the original.
 - Registered in `engine/nvf-play/src/grass_fire.rs`
 
+### `light-campfires`: Light campfires
+
+- On the page: On: at a campfire with no fire, Ready Item lights it; Activate still opens
+  crafting. Off: campfires are the original's. Not in the original.
+- In full: On: over a campfire with no fire burning at it, the prompt shows a second
+  action, Ready Item's "Light fire", beside Activate's "Craft"; Ready Item then places a
+  small fire and its light at the campfire instead of drawing or holstering the weapon.
+  The fire is saved with the game and stays lit. Campfires that already burn are left as
+  they are. Off: the prompt and Ready Item are the original's. Not in the original
+  (docs/design/campfires.md).
+- Registered in `engine/nvf-play/src/campfire.rs`
+
 ## NVF Features › Quick Loot
 
 ### `quick-loot`: Enabled

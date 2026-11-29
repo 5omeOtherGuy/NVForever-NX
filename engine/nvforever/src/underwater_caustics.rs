@@ -114,7 +114,8 @@ impl Plugin for UnderwaterCausticsPlugin {
                     .in_set(Core3dSystems::EarlyPostProcess)
                     .after(crate::ssao::ao_before_fsr)
                     .before(crate::fsr::fsr_pass)
-                    .before(crate::dlss::dlss_pass),
+                    .before(crate::dlss::dlss_pass)
+                    .before(crate::upscaler::sgsr2::sgsr2_pass),
             );
     }
 }

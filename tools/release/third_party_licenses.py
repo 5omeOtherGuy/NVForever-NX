@@ -66,6 +66,14 @@ NOTICES = (
         source="https://github.com/google/fonts/tree/main/ofl/robotocondensed",
         file=REPO / "engine" / "nvf-play" / "assets" / "fonts" / "OFL.txt",
     ),
+    Notice(
+        name="Qualcomm Snapdragon Game Super Resolution 2",
+        what="two-pass compute shaders ported to WGSL in engine/vendor/sgsr2/. "
+             "Copyright (c) 2024, Qualcomm Innovation Center, Inc. All rights reserved.",
+        licence="BSD-3-Clause",
+        source="https://github.com/SnapdragonGameStudios/snapdragon-gsr/tree/d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e/sgsr/v2",
+        file=REPO / "engine" / "vendor" / "sgsr2" / "LICENSE",
+    ),
 )
 
 

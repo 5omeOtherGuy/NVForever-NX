@@ -3011,7 +3011,7 @@ impl App {
             ui.add(egui::Label::new(RichText::new(heading).heading())).on_hover_text(help);
             ui.add(egui::Label::new(RichText::new("drag to reorder; lower mods win a shared file").small().color(WEAK)).truncate()).on_hover_text(help);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button("⋯", |ui| {
+                ui.menu_button("…", |ui| {
                     if let Some(h) = &self.home {
                         if ui.button("Open mods folder").clicked() {
                             let _ = std::fs::create_dir_all(h.mods());
@@ -3688,8 +3688,7 @@ impl App {
     }
 
     /// The mod table's header: the column names, and the menu for the optional columns.
-    fn mod_header(&mut self, ui: &mut egui::Ui) {
-        let name_w = self.mod_name_width(ui.available_width());
+    fn mod_header(&mut self, ui: &mut egui::Ui, name_w: f32) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
             ui.add_space(MOD_COL_MARGIN + MOD_COL_GRIP + MOD_COL_BOX + 2.0 * MOD_COL_GAP);
@@ -3702,27 +3701,42 @@ impl App {
             mod_cell(ui, MOD_COL_TAGS, |ui| {
                 ui.label(RichText::new("Tags").small().color(GOLD));
             });
+            // The columns menu sits inside the last fixed cell, so the header is no wider
+            // than a row: a wider header widens the scroll area and every row after it.
+            let last = !self.mod_col_priority && !self.mod_col_plugins;
             mod_cell(ui, MOD_COL_CONFLICTS, |ui| {
                 ui.label(RichText::new("Conflicts").small().color(GOLD));
+                if last {
+                    self.mod_columns_menu(ui);
+                }
             });
             if self.mod_col_priority {
+                let last = !self.mod_col_plugins;
                 mod_cell(ui, MOD_COL_PRIORITY, |ui| {
                     ui.label(RichText::new("Priority").small().color(GOLD));
+                    if last {
+                        self.mod_columns_menu(ui);
+                    }
                 });
             }
             if self.mod_col_plugins {
                 mod_cell(ui, MOD_COL_PLUGINS, |ui| {
                     ui.label(RichText::new("Plugins").small().color(GOLD));
+                    self.mod_columns_menu(ui);
                 });
             }
-            ui.menu_button("⋯", |ui| {
-                ui.checkbox(&mut self.mod_col_priority, "Priority");
-                ui.checkbox(&mut self.mod_col_plugins, "Plugin count");
-            })
-            .response
-            .on_hover_text("Columns. Priority and plugin count start hidden.");
         });
         ui.separator();
+    }
+
+    /// The header's menu for the optional columns.
+    fn mod_columns_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("…", |ui| {
+            ui.checkbox(&mut self.mod_col_priority, "Priority");
+            ui.checkbox(&mut self.mod_col_plugins, "Plugin count");
+        })
+        .response
+        .on_hover_text("Columns. Priority and plugin count start hidden.");
     }
 
     fn mod_column(&mut self, ui: &mut egui::Ui) {
@@ -3762,12 +3776,15 @@ impl App {
                 _ => None,
             }
         });
+        // One name width for the header and every row, from the room outside the scroll area:
+        // inside it the width follows the last frame's content, so it drifts row to row.
+        let name_w = self.mod_name_width(ui.available_width() - ui.spacing().scroll.allocated_width());
         egui::ScrollArea::both().id_salt("mod-folders").auto_shrink([false, false]).show(ui, |ui| {
             if self.mod_rows.is_empty() {
                 ui.label(RichText::new("No mods in the mods folder.").small().color(WEAK));
                 return;
             }
-            self.mod_header(ui);
+            self.mod_header(ui, name_w);
             let n = self.mod_rows.len();
             let mut moved: Option<(usize, usize)> = None;
             let mut menu: Option<ModAct> = None;
@@ -3788,7 +3805,6 @@ impl App {
                 let stroke = if dragged || shown || selected { Stroke::new(1.0, if (shown || selected) && !dragged { GOLD } else { theme::GOLD_DIM }) } else { Stroke::NONE };
                 let mut box_changed = false;
                 let mut fold_toggle = false;
-                let name_w = self.mod_name_width(ui.available_width());
                 let warning = crate::modlist::folder_kind(self.folder_files.get(&name).map(Vec::as_slice).unwrap_or(&[]));
                 let kind = self.folder_types.get(&name).copied().unwrap_or("");
                 let count = self.folder_counts.get(&name).copied().unwrap_or(0);

@@ -706,6 +706,12 @@ pub(crate) type Visuals<'w, 's> = Query<'w, 's, (Entity, &'static RefVisual, Opt
 #[derive(Component)]
 pub(crate) struct RenamedNifNode;
 
+/// Marks a node entity created by `InsertNode` so `PlayerBody`'s `Animator` can bind
+/// KF tracks targeting inserted attachment points (e.g. B42 Inject's `B42AttachPointL`)
+/// without clobbering script-posed nodes that no clip drives [design].
+#[derive(Component)]
+pub(crate) struct InsertedNode;
+
 pub(crate) type NodeQuery<'w, 's> = Query<'w, 's, (Option<&'static Name>, &'static mut Transform, Option<&'static Children>, Has<NifHidden>, Has<RenamedNifNode>, Option<&'static crate::nif_attachments::AttachedNode>)>;
 
 /// The actors' rigs and both built player models.
@@ -1478,7 +1484,7 @@ fn mirror_game_impl(
             }
             SceneEdit::Insert { name, as_parent, .. } => {
                 let Some(t) = entity else { continue };
-                let new = commands.spawn((Name::new(name), Transform::IDENTITY, Visibility::Inherited)).id();
+                let new = commands.spawn((Name::new(name), Transform::IDENTITY, Visibility::Inherited, InsertedNode)).id();
                 if as_parent {
                     let above = parents.get(t).map(|p| p.parent()).unwrap_or(root);
                     commands.entity(above).add_child(new);
@@ -1564,14 +1570,14 @@ fn mirror_game_impl(
                 });
             }
             // Live NiAlphaProperty override (JohnnyGuitar's SetAlphaPropertyValue):
-            // updates the drawn shape's private NifMaterial `alpha_mode`.
+            // updates the drawn shape's private NifMaterial `alpha_mode` across items 0..=5.
             SceneEdit::AlphaProperty { node, item, v, .. } => {
-                if item >= 2 { continue; }
+                if item >= 6 { continue; }
                 let attached = entity.and_then(|e| nodes.get(e).ok()).and_then(|n| n.5).cloned();
                 let vals = if let Some(attached) = attached {
                     let Some(initial) = attached.source.alpha else { continue };
                     let values = attachment_alpha.entry(entity.expect("attached entity")).or_insert(initial);
-                    values[item] = v;
+                    if !fnv_game::nif_blocks::alpha_item_set(values, item, v) { continue; }
                     *values
                 } else {
                     if view == ModelView::FirstPerson { continue; }
@@ -1581,7 +1587,7 @@ fn mirror_game_impl(
                     let base = node.split(':').next().unwrap_or(&node);
                     let Some(start) = table.get(&node).or_else(|| table.get(base)).and_then(|p| p.0) else { continue };
                     let vals = alpha_props.entry((r.0, view, node.clone())).or_insert(start);
-                    vals[item] = v;
+                    if !fnv_game::nif_blocks::alpha_item_set(vals, item, v) { continue; }
                     *vals
                 };
                 let Some(e) = entity else { continue };
@@ -1591,14 +1597,14 @@ fn mirror_game_impl(
             }
             // Live NiStencilProperty override (JohnnyGuitar's SetStencilPropertyValue):
             // updates the drawn shape's private NifMaterial `double_sided` / `cull_mode`
-            // when flags (item 0) change; reference/mask (items 1-2) stay mirrored.
+            // when drawMode (item 1) changes; other items (0, 2..=7) stay mirrored.
             SceneEdit::StencilProperty { node, item, v, .. } => {
-                if item >= 3 { continue; }
+                if item >= 8 { continue; }
                 let attached = entity.and_then(|e| nodes.get(e).ok()).and_then(|n| n.5).cloned();
                 let vals = if let Some(attached) = attached {
                     let Some(initial) = attached.source.stencil else { continue };
                     let values = attachment_stencil.entry(entity.expect("attached entity")).or_insert(initial);
-                    values[item] = v;
+                    if !fnv_game::nif_blocks::stencil_item_set(values, item, v) { continue; }
                     *values
                 } else {
                     if view == ModelView::FirstPerson { continue; }
@@ -1608,10 +1614,10 @@ fn mirror_game_impl(
                     let base = node.split(':').next().unwrap_or(&node);
                     let Some(start) = table.get(&node).or_else(|| table.get(base)).and_then(|p| p.1) else { continue };
                     let vals = stencil_props.entry((r.0, view, node.clone())).or_insert(start);
-                    vals[item] = v;
+                    if !fnv_game::nif_blocks::stencil_item_set(vals, item, v) { continue; }
                     *vals
                 };
-                if item == 0 {
+                if item == 1 {
                     if let Some(e) = entity {
                         mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, &mut made_now, &mut commands, |m| {
                             set_stencil_property(m, &vals);

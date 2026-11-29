@@ -147,12 +147,38 @@ fn answer<T: serde::de::DeserializeOwned>(resp: Result<ureq::http::Response<ureq
         429 => Err("Too many tries: wait a minute and try again.".into()),
         _ => {
             let why = serde_json::from_str::<ErrorBody>(&text).map(|b| b.error).unwrap_or_default();
-            Err(match why.as_str() {
-                "protocol" => "The matchmaking service has turned this game version off: update NVForever.".into(),
-                "wire_version" => "This game's matchmaking is too old for the service: update NVForever.".into(),
-                _ => format!("The matchmaking service said no ({status} {why})."),
-            })
+            Err(refusal(status, &why))
         }
+    }
+}
+
+/// What to tell the player for a refusal: the HTTP status and the body's `error`.
+fn refusal(status: u16, error: &str) -> String {
+    match error {
+        "protocol" => "The matchmaking service has turned this game version off: update NVForever.".into(),
+        "wire_version" => "This game's matchmaking is too old for the service: update NVForever.".into(),
+        // A moderator blocked this player (its address or its game's key) for a while
+        // [documented: docs/design/coop-signal-wire.md, Moderation]. Not tried again.
+        "blocked" => BLOCKED.into(),
+        "origin_blocked" => "The matchmaking service does not take this build of NVForever: use an official download.".into(),
+        _ => format!("The matchmaking service said no ({status} {error})."),
+    }
+}
+
+/// A moderator's block, as the player is told it.
+pub const BLOCKED: &str = "You can't host or join co-op games right now: a moderator has blocked this game or network for a while.";
+
+/// What to tell the player when the lobby's socket could not open.
+fn socket_refusal(e: &tungstenite::Error) -> String {
+    match e {
+        tungstenite::Error::Http(resp) => {
+            let why = resp.body().as_deref().and_then(|b| serde_json::from_slice::<ErrorBody>(b).ok()).map(|b| b.error).unwrap_or_default();
+            match why.as_str() {
+                "" => format!("Cannot open the lobby's connection (http {}).", resp.status()),
+                _ => refusal(resp.status().as_u16(), &why),
+            }
+        }
+        _ => format!("Cannot open the lobby's connection ({e})."),
     }
 }
 
@@ -215,7 +241,7 @@ fn run(service: &str, start: Start, out: &Sender<FromIo>, cmds: &Receiver<ToIo>)
     };
     let mut ws = match connect(&ws_url(service, &code)) {
         Ok(ws) => ws,
-        Err(e) => return fail(format!("Cannot open the lobby's connection ({e}).")),
+        Err(e) => return fail(socket_refusal(&e)),
     };
     set_read_wait(&ws);
     let _ = out.send(FromIo::Open);
@@ -358,6 +384,21 @@ fn set_read_wait(ws: &WebSocket<MaybeTlsStream<TcpStream>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The service's refusals, as the player is told them (#5005).
+    #[test]
+    fn refusals_are_explained() {
+        assert_eq!(refusal(403, "blocked"), BLOCKED);
+        assert!(refusal(403, "origin_blocked").contains("official download"));
+        assert_eq!(refusal(403, "something_new"), "The matchmaking service said no (403 something_new).");
+        let resp = |body: Option<&str>| {
+            let mut r = tungstenite::http::Response::new(body.map(|b| b.as_bytes().to_vec()));
+            *r.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+            tungstenite::Error::Http(Box::new(r))
+        };
+        assert_eq!(socket_refusal(&resp(Some(r#"{"error":"blocked","message":"m"}"#))), BLOCKED);
+        assert_eq!(socket_refusal(&resp(None)), "Cannot open the lobby's connection (http 403 Forbidden).");
+    }
 
     /// A socket with nothing to send pings the service after the keepalive, and frames still
     /// pass both ways.

@@ -3047,3 +3047,36 @@ mod blend_census_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod late_mesh_tests {
+    use super::*;
+
+    #[test]
+    fn respecialize_late_meshes_retries_a_late_spawn_with_an_old_asset() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_resource::<LateMeshes>()
+            .insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame { max_bytes: Some(24 << 20) })
+            .add_systems(PreUpdate, respecialize_late_meshes);
+
+        let cached = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        // Allow the asset-added message to arrive before aging out the old mesh.
+        let max_retry_age = *LATE_MESH_FRAMES.last().unwrap();
+        for _ in 0..(2 * max_retry_age) {
+            app.update();
+        }
+
+        // An asset's age does not tell us whether it made it through the render upload queue.
+        let entity = app.world_mut().spawn(Mesh3d(cached)).id();
+        app.update();
+        for _ in 0..LATE_MESH_FRAMES[0] {
+            app.update();
+        }
+
+        let late = app.world().resource::<LateMeshes>();
+        assert!(late.waiting.iter().any(|&(waiting, _)| waiting == entity));
+        assert_eq!(late.marked, 1);
+    }
+}

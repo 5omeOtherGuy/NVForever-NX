@@ -1228,7 +1228,7 @@ impl PhysWorld {
             // Hit-volume-only dirty marks (`NO_CONTACTS` capsules, standalone or attached)
             // can update their BVH leaves directly via `BroadPhaseBvh::set_aabb` without
             // running a full zero-dt narrow-phase and island repair pass [design].
-            if self.dirty_by == (1 << DirtyBy::HitVolume as u8)
+            if self.dirty_by == HITVOL
                 && self.new_bodies.is_empty()
                 && self.pending_sleep.is_empty()
                 && self.struck.is_empty()

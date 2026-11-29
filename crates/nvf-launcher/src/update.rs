@@ -1104,6 +1104,7 @@ mod tests {
     /// fixture release on a local server into a fixture install; then the same with a
     /// checksum list that does not match, which must leave the install alone.
     #[test]
+    #[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
     fn update_from_a_local_release() {
         let Some(target) = target() else { return };
         let d = tmp("served");

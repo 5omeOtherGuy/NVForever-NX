@@ -27,7 +27,7 @@ pub(super) type BrowseJob = Mutex<Receiver<Result<BrowseAnswer, String>>>;
 /// Ask the service for the public lobbies, on a thread. `None`: there is no service (LAN
 /// only, or turned off).
 pub(super) fn start(q: &BrowseQuery) -> Option<BrowseJob> {
-    let service = nvf_coop::signal_io::service()?;
+    let service = super::test_service::service()?;
     let query = wire::BrowseQuery {
         protocol: (!q.all_versions).then_some(nvf_coop::net::VERSION as u32),
         load_order: None,
@@ -67,7 +67,7 @@ pub(super) type ReportJob = Mutex<Receiver<Result<(), String>>>;
 /// Report lobby `code` to the service (docs/design/coop-lobby-browser.md §6: enough reports
 /// from enough addresses hide it from browse), on a thread. `None`: there is no service.
 pub(super) fn report(code: &str) -> Option<ReportJob> {
-    let service = nvf_coop::signal_io::service()?;
+    let service = super::test_service::service()?;
     let code = code.to_string();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()

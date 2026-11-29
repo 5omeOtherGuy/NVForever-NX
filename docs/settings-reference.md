@@ -477,6 +477,14 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - Command-line switches: `--window`
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `split-layout`: Split screen layout
+
+- On the page: How the screen is shared with player 2. Top and bottom: player 1 above, player
+  2 below. Side by side: player 1 left, player 2 right. Changes at once.
+- A list of two, Top and bottom (the default) and Side by side; greyed while Co-op is off
+  [design].
+- Registered in `engine/nvf-play/src/split_screen.rs` (player 1's game: `engine/nvforever/src/split.rs`)
+
 ## Display › Frame Rate
 
 ### `display-sync`: Display sync
@@ -1377,8 +1385,7 @@ below cover them all.
 ### `physical-pbr`: Physical lighting (experimental)
 
 - On the page: On: light, sky, fog and exposure follow physical rules instead of the
-  original's display values. Still being tuned. Takes effect at the next start. Not in the
-  original.
+  original's display values. Takes effect at the next start. Not in the original.
 - In full: The world is lit with Oren-Nayar diffuse and Cook-Torrance GGX specular with
   Schlick Fresnel, lamps fall off with the square of the distance, the sky lights everything
   as image-based light, the game's fog fades into the physical sky's horizon, the picture
@@ -1393,9 +1400,9 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: A look laid on the tonemapper: exposure, contrast and highlight roll-off.
-  Default keeps the shipped look. Presets are files in the Tonemapping folder of
-  NVForever's home. Not in the original.
+- On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
+  the shipped look. Presets are files in NVForever's Tonemapping folder. Not in the
+  original.
 - In full: Default and the presets found in `<NVForever home>\Tonemapping\` at the start,
   one TOML file each (docs/design/tonemapping-presets.md has the format). The pick takes
   effect at once, in either lighting mode and with HDR output, and is kept by its name; a
@@ -1837,6 +1844,19 @@ graphics preset leaves the switch off. Enhanced turns it on.
   every table plays blackjack, as in the original.
 - Registered in `engine/nvf-play/src/poker_tables.rs`
 
+### `PipBoyGlance`: Pip-Boy glance
+
+- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as
+  you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down
+  rows, Enter uses.
+- In full: On: the Pip-Boy Glance key raises the arm while you keep moving: a live map and
+  a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
+  Additional Features). Left and Right change the tab, Up and Down the row (on the map,
+  the zoom), Enter uses the item and Backspace drops it (the D-pad, X and Y on a
+  controller). Off by default, as every NVF Features part; once on, its key is still unbound until you bind it.
+  Not in the original.
+- Registered in `engine/nvf-play/src/pipboy/glance.rs`
+
 ## NVF Features › Visual Only
 
 ### `weapon-inertia`: Weapon Inertia
@@ -1934,6 +1954,11 @@ tab's Quality of Life group. None is in the original, whose Pip-Boy light is no 
 other games commonly offer. They apply at once: the light is made again each time one of
 them changes. At their defaults it is the light the flashlight had before them: warm white,
 about 40 m of reach, a cone 60 degrees across that casts shadows.
+
+In co-op each player's rows are their own: the other players see that player's light as
+that player has set it (type, colour, with Pip-Boy their own Pip-Boy's colour, reach,
+brightness, beam and shadows), on their body, and see it change as they change the rows
+(#3279; `PlayerState::light`, engine/nvf-coop net.rs).
 
 ### `flashlight-shadows`: Shadows
 

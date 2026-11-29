@@ -64,6 +64,14 @@ pub const MAX_PITCH: f32 = 89.0 * std::f32::consts::PI / 180.0;
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ViewDriven(pub bool);
 
+/// Whether the view takes the look input: the pointer is captured, or this is split
+/// screen's player 2 (`crate::split_screen::PlayerTwo`), whose window never takes the
+/// focus, so its pointer is never captured; its view turns with the right stick all the
+/// same [design].
+pub fn look_input_on(cursor: &Query<&CursorOptions, With<PrimaryWindow>>, without_focus: bool) -> bool {
+    without_focus || cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None)
+}
+
 /// The console's ToggleCollision (`tcl`, `crate::console`): the character passes through
 /// everything, falls no more and flies where the player looks, by the swimming rule
 /// (forward and back along the view, sideways level) at the walking and running speeds [hypothesis: as the
@@ -798,10 +806,14 @@ pub fn read_input(
 }
 
 /// Actors walked by another system whose moves are planned on the compute pool when at
-/// least this many move, in chunks of [`MOVE_CHUNK`] [engineering choice: fewer are
-/// cheaper on this thread].
-const PARALLEL_MOVES: usize = 8;
-const MOVE_CHUNK: usize = 4;
+/// least this many move, one actor a task ([`MOVE_CHUNK`]). A plan costs far more than a
+/// task on the pool: about 0.44 ms on a Steam Deck in Novac (parry's hull queries against
+/// the town's collision), where 6.3 actors were walked a step and, from 8 in chunks of 4,
+/// all planned in turn on this thread: `phys::npc_plan` 2.76 ms a frame, 1.66 ms from 1
+/// actor in chunks of 1, 1.76 ms in chunks of 2 [observed, #3924]. One actor a task also
+/// keeps a slow move (#1797) from holding others in its chunk [design].
+const PARALLEL_MOVES: usize = 2;
+const MOVE_CHUNK: usize = 1;
 
 /// While the player aims (Block held with a weapon out) they move at walking speed, not
 /// running, and the body walks [design: the owner's wish, playtest of 2026-10-11, "reduced
@@ -1103,12 +1115,12 @@ pub(crate) fn mouse_look(
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
     assist: Option<Res<crate::aim_assist::AimAssistState>>,
     (talk, switches, mut mouse_guard, gyro, platform, touch_switch, controller_aim, ads): LookContext<'_, '_>,
-    (tweaks, mut smooth): (Option<Res<crate::tweaks::TweakSettings>>, Local<Vec2>),
+    (tweaks, mut smooth, without_focus): (Option<Res<crate::tweaks::TweakSettings>>, Local<Vec2>, Option<Res<crate::split_screen::PlayerTwo>>),
 ) {
     if platform.as_deref().is_some_and(|gate| !gate.allows_actions()) { *smooth = Vec2::ZERO; return; }
     let dialogue = *state.get() == PlayState::Dialogue;
     // Android touch-look is available without an unsupported OS cursor lock.
-    let grabbed = cfg!(target_os = "android") || cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None);
+    let grabbed = cfg!(target_os = "android") || look_input_on(&cursor, without_focus.is_some());
     let playing = *state.get() == PlayState::Playing || look.is_some_and(|l| l.0);
     let mouse_delta = mouse_guard.filter(motion.delta, grabbed && playing, dialogue);
     // A zoomed conversation locks the view: the mouse moves only the cursor, even if the

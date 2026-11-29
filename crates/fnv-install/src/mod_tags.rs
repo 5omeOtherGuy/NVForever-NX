@@ -40,6 +40,12 @@ pub fn split_tags(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether [`tags_text`] writes `name` and every one of `tags` as given: a name with a tab,
+/// or a tag with a comma or a tab, is left out of the file.
+pub fn writes_whole(name: &str, tags: &[String]) -> bool {
+    !name.trim().is_empty() && !name.contains('\t') && tags.iter().all(|tag| !tag.contains(',') && !tag.contains('\t'))
+}
+
 /// The file's text from each mod's name and tags: one line a mod, sorted by name without
 /// case, its tags in the order they were given. A name with a tab, or a tag with a comma or
 /// a tab, is left out rather than written wrong; a mod with no tags gets no line.
@@ -64,6 +70,14 @@ pub fn tags_text(rows: &[(String, Vec<String>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_in_a_name_or_tag_is_not_written_whole() {
+        assert!(writes_whole("Weapons", &["guns".to_string()]));
+        assert!(!writes_whole("Wea\tpons", &["guns".to_string()]));
+        assert!(!writes_whole("Weapons", &["gu\tns".to_string()]));
+        assert!(tags_text(&[("Wea\tpons".to_string(), vec!["guns".to_string()])]).is_empty());
+    }
 
     #[test]
     fn the_tags_file_round_trips() {

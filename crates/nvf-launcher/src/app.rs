@@ -6330,6 +6330,7 @@ impl App {
         let Some(name) = self.tags_for.clone() else { return };
         let tags = fnv_install::mod_tags::split_tags(&self.tags_edit);
         let key = name.to_ascii_lowercase();
+        let whole = tags.is_empty() || fnv_install::mod_tags::writes_whole(&name, &tags);
         if tags.is_empty() {
             self.mod_tags.remove(&key);
         } else {
@@ -6339,6 +6340,7 @@ impl App {
             return;
         }
         match self.write_mod_tags() {
+            Ok(()) if !whole => self.message = Some((format!("Tags for {name} were not saved: the tags file cannot hold a tab in a mod name or a tag."), true)),
             Ok(()) => self.message = Some((format!("Tags saved for {name}. One file holds every mod's tags, in every profile."), false)),
             Err(e) => self.message = Some((e, true)),
         }

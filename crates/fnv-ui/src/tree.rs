@@ -1569,6 +1569,7 @@ impl Ui {
         tr.seen_valid = false;
         self.tiles[slot].mark_expr_trait(k as u32);
         self.dirty = true;
+        self.dirty_all = true;
     }
 
     /// [design] The setting whose built-in label `name` of `tile` still holds as the file wrote

@@ -42,6 +42,7 @@ mod fos_start;
 mod reports;
 mod native_crash;
 mod exit_watch;
+mod run_end;
 #[cfg(target_os = "linux")]
 mod native_crash_unix;
 mod camera_overlay;
@@ -55,6 +56,7 @@ mod authored_test_records;
 mod anim_paths;
 mod actor_feet;
 mod tumble;
+mod menu_view;
 mod turret_aim;
 mod actor_jumps;
 mod actor_materials;
@@ -73,6 +75,7 @@ mod medium;
 mod medium_air;
 mod medium_air_compose;
 mod medium_air_grid;
+mod mesh_asset_sync;
 mod medium_air_light;
 mod volumetric_clouds;
 mod volumetric_clouds_light;
@@ -98,6 +101,9 @@ mod dismember;
 mod distant_lights;
 mod knockouts;
 mod coop;
+mod emote_play;
+mod mate_heads;
+mod split;
 mod player_knockdown;
 mod detection;
 mod dialogue_look;
@@ -189,6 +195,7 @@ mod outfits;
 mod own_sounds;
 mod pipboy_arm;
 mod dialogue_pipboy;
+mod pipboy_check;
 mod pipboy_controls;
 mod pipboy_ready;
 mod player_body;
@@ -258,6 +265,8 @@ mod stress_sample;
 mod profile;
 mod perf_overlay;
 mod occlusion;
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+mod room_beam_census;
 mod rooms;
 mod terrain;
 mod terrain_surface;
@@ -341,6 +350,11 @@ struct Args {
     /// The profile in that instance (default: the instance's selected_profile).
     #[arg(long, value_name = "NAME")]
     profile: Option<String>,
+    /// An enabled mod folder, lowest priority first. Repeat for each folder. The launcher
+    /// passes these. The game does not read `mod-order.txt`. With none, every mod folder
+    /// is a layer in name order, and folder on/off is not applied.
+    #[arg(long = "mod-layer")]
+    mod_layers: Vec<PathBuf>,
     /// Record schema directory.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv"))]
     esm_schema: PathBuf,
@@ -879,6 +893,15 @@ struct Args {
     /// pixels (a new run taking over a load keeps the old window's place, handoff.rs).
     #[arg(long, value_parser = |s: &str| handoff::parse_at(s).ok_or("expected X,Y"))]
     window_at: Option<IVec2>,
+    /// Split screen (split.rs): once in the world, host a lobby for this PC only, take the
+    /// top half of the screen and start player 2's game on the bottom half. A load restarts
+    /// it with the same (handoff). Needs the Co-op switch, which this turns on for the run.
+    #[arg(long, requires = "play", conflicts_with = "split_p2")]
+    split: bool,
+    /// Split screen: this game is player 2's, started by player 1's (`--split`); the
+    /// session folder in player 1's home.
+    #[arg(long, requires = "play")]
+    split_p2: Option<std::path::PathBuf>,
     /// Maximise the window once it is shown.
     #[arg(long)]
     window_maximized: bool,
@@ -1174,7 +1197,10 @@ static COMMAND_LINE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new
 
 /// This run's arguments after the program name, as acted on (`COMMAND_LINE`).
 fn command_line() -> Vec<String> {
-    COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec())
+    let mut line = COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec());
+    // Split screen turned on or off since the start goes with a load's new run (split.rs).
+    split::with_split_arg(&mut line);
+    line
 }
 
 /// Bevy's task pools. Test aid `NVF_PLAY_TEST_ASYNC_THREADS=<n>` sets the async compute
@@ -1394,9 +1420,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     // The plugins, opened: a broken mod's plugin (and any that need it) is left out with
     // a warning, and the rest of the start uses the list without it (world.rs).
-    // A mods folder's copy of a plugin is opened instead of Data's (fnv_install::plugins):
-    // NVForever's own mods folder, or an MO2 profile's mods from the highest priority down
-    // with its overwrite folder first (#1526).
+    // The mods folders: with --mo2, an MO2 profile's mods from the highest priority down
+    // with its overwrite folder first (#1526), as on main; otherwise NVForever's own mods
+    // folder, whose enabled folders are the layers below.
     let mods: Vec<PathBuf> = match &mo2 {
         Some(l) => {
             let mut roots = l.mod_roots();
@@ -1423,8 +1449,31 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     } else {
         None
     };
-    let opened = world::open_plugins(args.data(), &mods, &args.plugins);
+    // Without --mo2, the enabled mod folders are layers over Data, lowest priority first: the
+    // launcher passes them as --mod-layer (it reads mod-order.txt; the game does not). With
+    // none, every mod folder is a layer in name order. Plugins come from the same layers,
+    // highest first, then one left loose at the top of the mods folder, then Data, so a
+    // turned-off folder's plugin is not opened and the list order picks between two copies.
+    let mods_dir = mods.first().cloned().unwrap_or_default();
+    let launcher_layers: Vec<PathBuf> = if mo2.is_some() {
+        Vec::new()
+    } else if !args.mod_layers.is_empty() {
+        args.mod_layers.clone()
+    } else if mods_dir.is_dir() {
+        fnv_install::plugins::mod_folder_layers(&mods_dir)
+    } else {
+        Vec::new()
+    };
+    let opened = if mo2.is_some() {
+        world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &mods, n))
+    } else {
+        let layered = fnv_install::plugins::layered_plugin_files(&launcher_layers, mods_dir.is_dir().then_some(mods_dir.as_path()));
+        let link_into = mods_dir.is_dir().then_some(mods_dir.as_path());
+        world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_layered(args.data(), &layered, link_into, n))
+    };
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
+    // Co-op's lobbies compare load orders by their hash (coop/connect.rs).
+    coop::set_load_order(&args.plugins);
     // No setting names the code page: the plugins' own text says it, else the language
     // Steam installed the game in (a translation mod on an English install keeps its
     // Cyrillic text) (#1443).
@@ -1533,9 +1582,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     // The test aids' folders, the last highest.
     let overs: Vec<PathBuf> = mount_pack.into_iter().chain(ground_pack).collect();
-    // The archives beside a plugin in the mods folder are mounted with it. The VFS takes
-    // the layers lowest precedence first (usvfs' merge order), unlike the plugin lookup
-    // above, which wants the overwrite folder first.
+    // `--mo2` is unchanged: that instance's folders, read only. Otherwise the enabled
+    // mod folders are layers over Data. Loose files and archives in Data are still read.
+    // The test aids' folders (the reflection mount pack, the ground pack), when asked for,
+    // are the highest loose layers.
     let game = match &mo2 {
         Some(l) => {
             // The test aids' folders as the highest layers, for this run only.
@@ -1543,7 +1593,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             roots.extend(overs.iter().cloned());
             GameData::open_for_plugins_layered(args.data(), &roots, &args.plugins, &args.nif_schema)
         }
-        None => GameData::open_for_plugins_in_over(args.data(), mods.first().map(|p| p.as_path()), &overs, &args.plugins, &args.nif_schema),
+        None => {
+            let mut layers = launcher_layers.clone();
+            layers.extend(overs.iter().cloned());
+            GameData::open_launcher_mods(args.data(), &mods_dir, &layers, &args.plugins, &args.nif_schema)
+        }
     };
     let game = match game {
         Ok(g) => g,
@@ -1851,6 +1905,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     let nav_state = if trips.is_empty() && !args.show_navmesh && residents.is_none() {
         None
+    } else if args.split_p2.is_some() && trips.is_empty() && !args.show_navmesh {
+        // Split screen's player 2: a co-op guest whose actors the host walks (nav.rs).
+        Some(nav::NavState::without_graph())
     } else {
         match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
             Ok(n) => Some(n),
@@ -2011,6 +2068,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .disable::<bevy::ui_widgets::ScrollbarPlugin>()
         .disable::<bevy::ui_widgets::SliderPlugin>()
         .disable::<bevy::ui_widgets::TabPlugin>()
+        .disable::<bevy::mesh::MeshPlugin>()
+        .add_before::<bevy::pbr::PbrPlugin>(mesh_asset_sync::MeshAssetSyncPlugin)
         .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
         // The console's lines go to the run log too (crash.rs).
         .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
@@ -2025,6 +2084,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0)
                 },
                 position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
+                // Player 2's window in split screen never takes the focus (split.rs) ...
+                focused: args.split_p2.is_none(),
+                // ... and is borderless from the start: a frame taken off later shows the
+                // window again, which on Windows activates it [documented: winit 0.30
+                // `WindowFlags::apply_diff`, `SW_SHOW` after the first `SW_SHOWNOACTIVATE`].
+                decorations: args.split_p2.is_none(),
+                // ... and has no taskbar button of its own: the two halves are one game on
+                // the taskbar, player 1's [design].
+                skip_taskbar: args.split_p2.is_some(),
                 // Taking over a load: shown once its loading screen is up (handoff.rs).
                 visible: args.handoff.is_none(),
                 // Measuring frame times: not held to the display's refresh.
@@ -2362,7 +2430,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creator_view::CreatorViewPlugin { light_scale: args.light_scale });
             // The Vigor Tester's machine: its camera and lights, the room behind it.
             app.add_plugins(vigor_view::VigorViewPlugin);
-            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: args.weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin));
+            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: args.weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
             // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
@@ -2377,7 +2445,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(decals::DecalsPlugin);
             app.add_plugins(knockouts::KnockoutsPlugin);
             // Co-op: idle until a lobby is opened or joined.
-            app.add_plugins(coop::CoopPlugin(coop::Config { host: None, join: None, name: "Courier".to_string() }));
+            // Split screen's player 2 joins the lobby player 1's game opened for this PC.
+            let p2_join = args.split_p2.as_deref().and_then(split::p2_join).map(|(at, secret)| split::join_text(at.port(), secret));
+            let coop_name = if args.split_p2.is_some() { split::P2_NAME.to_string() } else { "Courier".to_string() };
+            app.add_plugins(coop::CoopPlugin(coop::Config { host: None, join: p2_join, name: coop_name }));
+            // Emotes on the player's body and the other players' puppets (emote_play.rs).
+            app.add_plugins(emote_play::EmotePlayPlugin);
+            // The other players' name tags over their drawn heads, seated or not (mate_heads.rs).
+            app.add_plugins(mate_heads::MateHeadsPlugin);
+            app.add_plugins(split::SplitPlugin(split::SplitArgs { start: args.split, p2: args.split_p2.clone() }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).
@@ -2411,6 +2487,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(detection::DetectionPlugin);
             // The weather's wind on the bodies that respond to it, the tumbleweeds (tumble.rs).
             app.add_plugins(tumble::TumblePlugin);
+            // The main menu draws no 3D behind its slideshow (menu_view.rs, #4918).
+            app.add_plugins(menu_view::MenuViewPlugin);
             // Alerted actors draw their weapons and look at what alerted them (alert.rs).
             app.add_plugins(alert::AlertPlugin);
             // Fighters look angry (combat_face.rs; lips.rs draws the face).
@@ -2459,6 +2537,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(anim_paths::AnimPathsPlugin);
         }
     }
+    #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+    room_beam_census::install(&mut app);
     if play.is_some() {
         app.add_systems(Update, (script_weather, worldspace::script_sky, sky::fade_cadence, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(sky::update_sky));
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]

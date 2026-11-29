@@ -37,8 +37,12 @@ remain [hypothesis] until an interactive-desktop multi-rule capture runs.
   above].
   [hypothesis] `form` is the hexadecimal local FormID in the named plugin,
   `formlist: 1` tests membership in the referenced `FLST` (reading live `FLST`
-  contents including runtime `AddFormToFormList` changes; non-`FLST` targets on
-  mode `1` and modes outside `0..=2` remain unknown), `formlist: 2` matches an
+  contents including runtime `AddFormToFormList` changes). Non-`FLST` mode-1 targets
+  were previously treated as unknown in NVForever. NVForever now compares a resolved
+  non-`FLST` target directly against the item and its uncloned original, and treats an
+  absent local ID in a loaded plugin as `Match::No`, allowing lower-priority rules to
+  run. Both choices remain [hypothesis] pending observer check 295. Modes outside
+  `0..=2` remain unknown. [hypothesis] `formlist: 2` matches an
   item whose effective repair list (`REPL`, honoring live `SetRepairList`
   overrides) equals the referenced `FLST`, or that is recursively reachable
   through nested `FLST` entries (bounded at 256 visited `FLST` nodes with cycle
@@ -100,6 +104,8 @@ remain [hypothesis] until an interactive-desktop multi-rule capture runs.
       hypothesis].
     - `weaponSoundLevel` [documented: Sorting Icons 1.4b `menus/ySI/ySI.json` (value `2`);
       `schemas/fnv/objects.json` `WEAP.VNAM`; array support via `number_set`: hypothesis].
+      [hypothesis] For a weapon with omitted `VNAM`, the ySI predicate compares against
+      `0` (Loud); whether original yUI does so is part of observer check 295.
     - `ammoMod` + `ammoForm` [documented: Sorting Icons 1.4b `menus/ySI/ySI.json`
       (`"ammoMod": "FalloutNV.esm", "ammoForm": "166F63"`); `schemas/fnv/objects.json`
       `WEAP.NAM0` via `Game::weapon_ammo`; hypothesis: hex local FormID and array support,
@@ -296,8 +302,8 @@ items, and menu XML to cover:
 13. Full `formType` codes (`IMOD` 103, `ACTI` 21) and non-item `"tag"`/`"icon"`
     queries while keeping `"filename"` restricted to live inventory items.
 14. `"formlist": 0 | 1` authored and live `AddFormToFormList` membership alongside
-    conservative `Match::Unknown` refusal for unknown `formlist` modes (`3`) and
-    non-`FLST` targets on mode `1`.
+    conservative `Match::Unknown` refusal for unknown `formlist` modes (`3`), mode-1
+    direct non-`FLST` equality, and fallthrough for a nonmatching or absent local ID.
 15. Empty/comment-only auxiliary `.json` stub files ignored cleanly while empty
     `ySI.json` and unterminated auxiliary comments continue to refuse explicitly.
 16. Record-backed `WEAP`, `ALCH`, and `ARMO` predicates (`weaponSkill` scalar-only,
@@ -307,7 +313,8 @@ items, and menu XML to cover:
     disqualification, and conservative `Match::Unknown` refusal for malformed booleans,
     `-1` on non-slot flags, array `weaponSkill`, and uncited shorthand keys.
 17. Orthogonal Sorting Icons 1.4b record and recipe predicates (`weaponClipRounds >= N`,
-    `weaponNumProjectiles >= N`, `weaponAttackAnim`, `weaponHandgrip`, `weaponSoundLevel`,
+    `weaponNumProjectiles >= N`, `weaponAttackAnim`, `weaponHandgrip`, `weaponSoundLevel`
+    (including the omitted-`VNAM` zero default and lower-priority rule fallthrough),
     `ammoMod` + `ammoForm`, `aidRestoresAV`, `aidDamagesAV`, `aidIsWater`,
     `aidIsPoisonous`, `miscComponent`, `miscProduct`), icon `"template"` resolution through
     `Game::ysi_item_display`, cross-type disqualification, dangling `ammoMod` refusal, and
@@ -369,8 +376,9 @@ Per `docs/design/extender-compat.md` §5.7 and `docs/spec-notes/ext-version.md` 
 advertising `yUI`:
 - Native original-game probe verification for `ySIGetTrait "filename"` strict-refusal
   reconciliation on non-item / `CLAS` forms (used by contextual-prompt mods),
-  equal-priority file-order tie policies, and `formlist: 1` mixed non-`FLST` targets
-  (`ySI.json` armor entries).
+  and equal-priority file-order tie policies. Observer check 295 covers `formlist: 1`
+  mixed non-`FLST` targets (`ySI.json` armor entries), absent local IDs and weapons
+  without `VNAM`.
 - Non-ySI `yUI` configuration features outside Sorting Icons (cursor matching,
   hotkey icon replacement, interactive item categories, and remaining UI/sorting
   fixes).

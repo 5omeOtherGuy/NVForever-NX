@@ -711,7 +711,23 @@ its own set of the sun's cascades (Bevy's renderer needs them for every view the
 emptying their caster lists was tried and saved 0.12 ms of shadow-pass GPU time and nothing of
 the frame, so the reflected world keeps its shadows.
 
-### 3.8.2 Water caustics and river flow (`water-effects`)
+### 3.8.2 Enhanced water effects (`water-effects`)
+
+[design] A nonexplosive missile crossing the surface can also disturb the reflected and
+refracted image. Each crossing starts a short pair of expanding crests at its timed
+entry point. The water material keeps up to eight recent crossings. The weapon's impact
+set still supplies its splash model and sound. Explosive projectiles make a heavier
+entry. A qualifying near-surface blast keeps the authored water column and drives a
+broader surface wave scaled by its radius and depth. A light crest and dark trough
+help the leading wave remain visible as the plume falls and the bright splash
+clears. The existing blast rules resolve damage, force and sound.
+Smoke scenarios: `water-shot-rings` and `water-blast-waves`.
+
+[design, #2988] Shoreline wash uses the undistorted bed depth to
+soften wind waves and vary sparse patches of wash over time. The wash uses world
+coordinates for breakup and fades on steep receivers and toward distant water.
+Its shallow-depth gate leaves deep water and placed pools out of this effect. The vanilla preset keeps
+the switch off.
 
 [design, #2674] Graphics > Water offers this switch on its own. The enhanced look enables
 it. From above the surface, the water shader reconstructs the position of the opaque
@@ -3958,11 +3974,19 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     ONAM speeds and the wind). **What it cannot**: where the clouds stand and their shapes (a mod whose
     point is painted cloud forms loses them while this row is on; the row is off by default).
 - **The domain** [engineering choice]. Its base is the cloud shadows' plane: 20,000 units above the
-  ground reference, the camera's height (snapped to 1,024) when the worldspace's first composition is
-  made, held until the worldspace changes. That suits a start on the ground (about 290 m up at 70
-  units a metre: low for real clouds, but the cloud shadows on the ground and the clouds must agree, and
-  `NVF_PLAY_DEBUG_CLOUD_SHADOW=<height>,...` moves both together); a start in the air puts the plane,
-  and so the clouds, 20,000 units above that height. Above it cloud may occupy 24,000 units
+  ground reference, the median of the worldspace's LAND heights (snapped to 1,024; read once a run per
+  worldspace on a thread of its own, cloud_shadows.rs `land_relief`, #4727), held until the worldspace
+  changes, so the clouds stand at the same height wherever the game was loaded. Where there are no world
+  data or the worldspace has no LAND heights, the reference is the camera's height (snapped) when the
+  worldspace's first composition is made, as before #4727, when a game loaded on a peak put the clouds
+  over that peak. The median rather than the highest land: the bend (below) brings the base down to the
+  horizon for a view from the reference, and from far under it no cloud would reach the horizon.
+  [observed, 2026-11-27, vanilla data, the smoke `volumetric-clouds` at Goodsprings] WastelandNV: 16,386
+  cells read in 1.4 s, heights -3,104 to 20,672, median 5,720 (reference 6,144), 99th percentile 13,872:
+  the plane at 26,144 is about 5,500 units over the highest land. 20,000 units is still about 290 m at 70
+  units a metre, low for real clouds and soon reached in flight (how high, and the sizes with it, is the
+  open part of #4727); the cloud shadows on the ground and the clouds must agree,
+  and `NVF_PLAY_DEBUG_CLOUD_SHADOW=<height>,...` moves both together. Above it cloud may occupy 24,000 units
   (`NVF_PLAY_DEBUG_VOLUMETRIC_CLOUDS_HEIGHT=<16000..80000>`). The sizes that scale with the domain (the
   probe spacing, the placement's cells) are stated at 40,000 in the code (`REFERENCE_HEIGHT`).
   - *The bend*: the domain is bent down over the distance as a shell centred under the camera: a
@@ -4380,9 +4404,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     it is met 184,000 units away, inside the guard): whole down to about 3.2 degrees, where the low-sun band
     leaves about 41 % of the shadow, and gone at about 2.7, where it leaves 28 %. Between the two the
     hand-over to the layers sweeps across the scene (smooth, no seam, but the pattern changes).
-    A start above the ground moves all of this up (the ground reference is the first output's camera
-    height rounded to 1,024, cloud_shadows.rs `GROUND_SNAP`): the floor is then 20,000 units over that
-    height, so its point lies farther sunward for a receiver on the ground.
+    A receiver above the ground reference (the worldspace's LAND median rounded to 1,024, cloud_shadows.rs
+    `land_relief`) reads the floor nearer, one below it farther sunward; where to start no longer moves the
+    floor (#4727).
   - *In motion*: the levels are addressed in the field's coordinates under this frame's drift, so the
     shadows move with the wind every frame and need no reprojection; a swap of fronts (every 8 frames
     near, 32 to 40 far) changes them only by the sun's progress, a weather fade's and the bend's tilt
@@ -4668,6 +4692,24 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 - The weather sources' daylight brightness (the window light rays' weather regions) is kept
   for the indoor image-based light's day lift (`emittance.rs` `weather_daylight_luma`); the
   rays themselves are drawn as in the display-value look.
+
+- *Canopy shading* (part 3b, #4266): SpeedTree leaf normals form a dome
+  around the crown's lowered core (35 % of its height): out from that core, with an upward
+  part of three quarters of the leaf's height above it plus a quarter of the crown's reach
+  (fnv-spt `canopy_normals`, applied in tree.rs only under this row), so a crown is lit as one
+  rounded mass instead of card by card [design]. Without the row trees keep the
+  original-look rule, out of the crown and tilted up 45° (speedtree.md §6). Under the
+  row too (`NVF_CANOPY`, nvf_assets `enable_foliage_canopy`) [design, tuned by eye on
+  #3828's branch]:
+  - leaf cards darkest at the crown's core (0.60 of their colour) out to whole at its rim
+    (tree.rs), their normals bent out toward the card's corners (tree.wesl);
+  - grass tufts' normals from the ground's at the root to radial at the tips (grass.rs
+    `grass_canopy_normal`), leaning with the wind; each plant's brightness and hue varied
+    by its foot; the root darker (occlusion 0.32, colour 0.68 at the foot); and the sun's
+    whole light in place of grass.md §5's weights (grass.wesl).
+
+  Still to come: canopy normals on placed plants, which need the foliage detection of
+  §3.24 (#4193).
 
 | Constant | Value | Tag and basis |
 |---|---|---|

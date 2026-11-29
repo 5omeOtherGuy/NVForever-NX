@@ -20,8 +20,14 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 
 ```json
 {"wire":1,"protocol":138,"build":"0.8.1","load_order_hash":"…","max_players":6,
- "host_key":"<64 lowercase hex>","name":"Courier"}
+ "host_key":"<64 lowercase hex>","name":"Courier","origin":"LootJunkieAzza/NVForever"}
 ```
+
+- `origin` (optional, #4939) says where the build came from: the GitHub repository
+  (`owner/name`) whose CI built it, or `source` for a local build. Up to 64 characters of
+  letters, digits and `._/-`. The service lowercases it. A missing or malformed one reads as
+  `unknown`. It is self-reported: a label for telling builds apart and blocking a misbehaving
+  one, never proof that a build is genuine.
 
 - 200: `{"code":"K7QM2X","host_secret":"…","stun":["stun.cloudflare.com:3478","stun.l.google.com:19302"],"expires":1764000000}`.
   - `code` is 6 random characters of Crockford base32. The game shows it as `K7Q-M2X`.
@@ -30,12 +36,13 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
     (grace: 120 s).
 - 400 `bad_request` (not this shape, a bad key, `max_players` outside 2..6) or `wire_version`.
 - 403 `protocol`: this game version is turned off.
+- 403 `origin_blocked`: the owner has blocked this build's `origin` (`BLOCKED_ORIGINS`).
 
 ### `GET /v1/lobbies/{code}`: look a code up (the guest, before connecting)
 
 - The code is accepted in any typed form: dash or not, any case, with `O`, `I` and `L` read as
   `0`, `1` and `1`.
-- 200: `{"protocol":138,"build":"0.8.1","load_order_hash":"…","players":2,"max_players":6,"full":false}`.
+- 200: `{"protocol":138,"build":"0.8.1","origin":"lootjunkieazza/nvforever","load_order_hash":"…","players":2,"max_players":6,"full":false}`.
   The game compares `protocol` and `load_order_hash` with its own and explains a mismatch
   before it tries anything.
 - 404 `not_found`.
@@ -60,7 +67,7 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 | type | From | Fields | Meaning |
 |---|---|---|---|
 | `host` | host | `wire`, `host_secret` | I am this lobby's host. Again after a reconnect: a new socket replaces the old one. |
-| `join` | guest | `wire`, `name`, `key`, `candidates` | Let me in. `key` is 64 lowercase hex. |
+| `join` | guest | `wire`, `name`, `key`, `candidates`, `origin` (optional) | Let me in. `key` is 64 lowercase hex. `origin` as for `POST /v1/lobbies`. A blocked origin gets `error` `origin_blocked`, and the socket closes. |
 | `accept` | host | `peer`, `candidates` | Let this guest in. My candidates so far. |
 | `decline` | host | `peer`, `reason` | Turn this guest away. |
 | `candidates` | either | `peer` (host only, optional), `candidates` | Found more (trickle). From the host, no `peer` means every accepted guest. |
@@ -81,7 +88,7 @@ in `docs/spec-notes/nat-traversal.md`, "Hosted relay"). A receiver skips kinds i
 |---|---|---|---|
 | `hosting` | host | `code`, `peers` | After a good `host`. `peers` lists the guests still in the lobby. |
 | `waiting` | guest | `peer` | After a good `join`. `peer` is the guest's number (1, 2, …, never reused in a lobby). |
-| `join` | host | `peer`, `name`, `key`, `candidates` | A guest asks. |
+| `join` | host | `peer`, `name`, `key`, `candidates`, `origin` | A guest asks. `origin` is the guest's, cleaned (`unknown` when it sent none). |
 | `accepted` | guest | `host_key`, `host_name`, `candidates` | The host accepted. |
 | `declined` | guest | `reason` | The host declined. The socket closes. |
 | `candidates` | either | `peer` (to the host), `candidates` | Passed on. A guest's candidates go only after it is accepted. |
@@ -156,7 +163,7 @@ upgrades to that lobby get a 429 with `Retry-After: 60`.
 - The answer:
   `{"lobbies": [row…], "cursor": "100" | null, "total": n}`, newest first, 100 rows a page.
 - A row:
-  `{code, title, host_name, host_fp, place, players, max_players, locked, friendly_fire, plugins, region, km, age, protocol, build, load_order_hash}`.
+  `{code, title, host_name, host_fp, place, players, max_players, locked, friendly_fire, plugins, region, km, age, protocol, build, origin, load_order_hash}`.
   - `host_fp` is the first 16 hex digits of the host's key, for favourites.
   - `region` is "continent/country" as Cloudflare places the host's socket.
   - `km` is the distance between where Cloudflare places the host's socket and the browsing

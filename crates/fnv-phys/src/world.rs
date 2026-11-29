@@ -210,6 +210,10 @@ pub struct Stats {
     /// differ run to run).
     #[serde(skip)]
     pub solver_us: [u64; 6],
+    /// Where the rapier steps ran (`crate::step_cores`, #2082; all 0 without the
+    /// `solver-timers` feature on Windows). Not serialized.
+    #[serde(skip)]
+    pub step_cores: crate::step_cores::StepCores,
     /// Bodies and colliders rapier disabled so far for state that went NaN or infinite,
     /// each counted once (`crate::quarantine`).
     pub quarantined_bodies: usize,
@@ -507,6 +511,8 @@ pub struct PhysWorld {
     pub(crate) hitvol_pending: Vec<(ColliderHandle, RigidBodyHandle, Pose)>,
     /// [`Stats::solver_us`], milliseconds.
     pub(crate) solver_ms: [f64; 6],
+    /// [`Stats::step_cores`].
+    pub(crate) step_cores: crate::step_cores::StepCores,
     /// The moving bodies' poses before the last step, for drawing between steps
     /// (`crate::drawn`).
     pub(crate) before: crate::drawn::Before,
@@ -575,6 +581,7 @@ impl PhysWorld {
             standalone_hit_volumes: true,
             hitvol_pending: Vec::new(),
             solver_ms: [0.0; 6],
+            step_cores: Default::default(),
             before: Default::default(),
             quarantined: Default::default(),
         }
@@ -1134,7 +1141,9 @@ impl PhysWorld {
         self.keep_poses_before();
         {
             let _span = tracing::info_span!("phys::rapier_step").entered();
+            let began = crate::step_cores::begin();
             self.step_world();
+            crate::step_cores::end(began, &mut self.step_cores);
             let c = &self.w.physics_pipeline.counters;
             for (a, t) in self.solver_ms.iter_mut().zip([c.solver.velocity_assembly_time, c.solver.velocity_resolution_time, c.stages.collision_detection_time, c.stages.island_construction_time, c.stages.ccd_time, c.step_time]) {
                 *a += t.time_ms();
@@ -1203,6 +1212,8 @@ impl PhysWorld {
     fn refresh_queries(&mut self, by: QueryConsumer, include_hit_volumes: bool) {
         const HITVOL: u8 = 1 << DirtyBy::HitVolume as u8;
         if self.dirty {
+            // Controller and NPC movement ignore actor hit volumes (`combat.md §5.2`).
+            // Keep them dirty for the next cast or step that needs them.
             if !include_hit_volumes && self.dirty_by == HITVOL {
                 return;
             }
@@ -1429,6 +1440,7 @@ impl PhysWorld {
         s.joints = self.w.impulse_joints.len();
         (s.quarantined_bodies, s.quarantined_colliders) = self.quarantined.counts();
         s.solver_us = self.solver_ms.map(|v| (v * 1000.0) as u64);
+        s.step_cores = self.step_cores;
         s
     }
 
@@ -1481,6 +1493,7 @@ impl PhysWorld {
             standalone_hit_volumes: self.standalone_hit_volumes,
             hitvol_pending: self.hitvol_pending.clone(),
             solver_ms: self.solver_ms,
+            step_cores: self.step_cores,
             before: self.before.clone(),
             quarantined: self.quarantined.clone(),
         }

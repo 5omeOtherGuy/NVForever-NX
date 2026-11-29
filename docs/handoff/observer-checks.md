@@ -4284,3 +4284,38 @@ capture setup, so every part of a check that needs an interior is still open.
      and note the lowest value at which it still reads 1. Then `SetDisposition` towards
      another actor at 100 with the player's at 0: does it read 1 (not towards the player
      only)?
+
+## Added 2026-11-28 (the Melee Damage actor value and a placed explosion, #2130, #2131)
+
+293. **What does the Melee Damage actor value read at other Strengths?** (P3; #2130,
+     `crates/fnv-game/src/actor_values.rs` `MELEE_DAMAGE`.) The extender lab read 2.0 at
+     Strength 5 (gaps7 `crit.av.meleedamage`), where FalloutNV.esm's
+     `fAVDMeleeDamageStrengthMult` 0.5 and `fAVDMeleeDamageStrengthOffset` 0 give 2.5, as
+     ours does. In the console on the player: `player.GetAV Strength`,
+     `player.GetAV MeleeDamage`; then `player.SetAV Strength` 1, 3, 7 and 10 and read
+     MeleeDamage after each (and once with `player.ModAV Strength 1` in place of SetAV).
+     Note also the base Strength (`player.GetBaseAV Strength`) and any perk or worn item
+     that changes Strength.
+
+294. **Does a placed frag mine explosion hurt the player next to it?** (P3; #2131.) The
+     lab's `L5.ext.jip.hits` placed `MineFragExplosion` (0x0007078B) on the player with
+     PlaceAtMe and saw no hit on 2026-11-08, but two hits and 100 health on 2026-10-26
+     (jip-hit-info.md section 2). At Goodsprings, god mode off, full health: note
+     `player.GetAV Health`, run `player.PlaceAtMe 7078B 1`, wait 3 s and read Health
+     again; repeat five times, standing and crouched, and once 300 units away
+     (`player.PlaceAtMe 7078B 1 300 0`). Does the blast always hurt, never, or only
+     sometimes, and how much?
+## Added 2026-11-28 (ySI mode-1 direct targets and weapon sound level, #4803)
+
+295. **How does yUI classify direct mode-1 targets, missing IDs and missing weapon sound levels?**
+     (P2; #4803, ysi-filename.md, "Source mapping".) In a separate staging copy of
+     Fallout: New Vegas 1.4.0.525 with xNVSE 6.4.9 and yUI 1.4d (140), enable sorting
+     icons and use a small Sorting Icons JSON fixture with a distinctive fallback tag.
+     Read `ySIGetTrait "tag"` on inventory items with these high-priority rules:
+     (a) `formlist: 1` pointing at an armor record directly, with that armor and a
+     different armor as controls; (b) `formlist: 1` pointing at an unused local ID in
+     the same loaded plugin, with a real `FLST` as a control; (c) `weaponSoundLevel: 0`
+     and then `weaponSoundLevel: 2` on a test weapon without `VNAM`, with authored
+     `VNAM` 0 and 2 weapons as controls. Record the winning tag or refusal in each
+     case. Ours [hypothesis]: direct matching for (a), fallback for (b), and the 0
+     rule wins while the 2 rule falls through for (c).

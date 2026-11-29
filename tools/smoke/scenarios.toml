@@ -2320,16 +2320,16 @@ forbid = [
 [[scenario]]
 name = "advanced-movement-menu"
 source = "owner 2026-11-15 (\"simplify the Advanced Movement menu\"; engine/nvf-play/src/settings_layout.rs, settings_view.rs; docs/design/player-body.md §1.4a.3): the NVF Features tab lists the Global Toggle and Movement Weight (owner 2026-11-15) under Advanced Movement, then an empty line, Gameplay's three switches, an empty line and Visual Only's three, in the owner's order"
-note = "With Sprint (#3000) the tab is main's 24 lines and Sprint's row: 25. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): lines 10 and 11 are now the empty line before Visual Only and Visual Only's heading, so lines 1-9 are drawn, ending at Sprint. On main, line 11 is Weapon Inertia's row and all 11 are drawn"
+note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
 areas = ["player-body", "settings"]
 paths = ["engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:15", NVF_PLAY_TEST_SETTINGS = "11:tab:NVF Features", NVF_PLAY_TEST_PAUSE_MENU = "12:inspect", NVF_PLAY_TEST_SHOTS = "13:advanced_movement_menu.png" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
-  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint last (#3000), in the owner's order, and nothing after Sprint in this window (the note: why nine lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-9 of 25$', label = "twenty-five lines in the tab, main's 24 and Sprint; lines 1 to 9 drawn (the note)" },
-  { text = "pause menu: inspect: window 11 lines, 9 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing nine: its last two would be an empty line and Visual Only's heading without its first row" },
+  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 28$', label = "twenty-eight lines in the tab (24, Sprint, Light campfires, Poker tables and Pip-Boy glance); lines 1 to 11 drawn (the note)" },
+  { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
 [[scenario]]
@@ -2842,7 +2842,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-clouds"
-source = "[design, #2991] docs/design/graphics-enhanced.md §3.23 (a prototype), engine/nvforever/src/volumetric_clouds.rs, volumetric_clouds.wesl and volumetric_clouds_march.wesl: started with --graphics-only volumetric-clouds at Goodsprings at noon under a pinned weather with cloud textures (NVBlackMountainWeather), the producer of cloud_shadows.rs composes the weather's layers for the volume (Cloud shadows stays off: the sun visibility's cloud variant never turns on), the volume is drawn outdoors with a cover, and its material pipeline compiles and is ready, without a shader, pipeline or rendering error. The row's key alone is the level Normal (a third of the render size, the support probed at twice the spacing: docs/design/volumetric-medium.md, The levels). The look and the cost are checked in pictures and frame times by hand"
+source = "[design, #2991] docs/design/graphics-enhanced.md §3.23 (a prototype), engine/nvforever/src/volumetric_clouds.rs, volumetric_clouds.wesl and volumetric_clouds_march.wesl: started with --graphics-only volumetric-clouds at Goodsprings at noon under a pinned weather with cloud textures (NVBlackMountainWeather), the producer of cloud_shadows.rs composes the weather's layers for the volume (Cloud shadows stays off: the sun visibility's cloud variant never turns on), the volume is drawn outdoors with a cover, and its material pipeline compiles and is ready, without a shader, pipeline or rendering error. The plane's ground reference is the worldspace's LAND median, read once, not the camera's height at the start (#4727). The row's key alone is the level Normal (a third of the render size, the support probed at twice the spacing: docs/design/volumetric-medium.md, The levels). The look and the cost are checked in pictures and frame times by hand"
 areas = ["renderer", "graphics", "weather"]
 paths = ["engine/nvforever/src/volumetric_clouds*", "engine/nvforever/src/cloud_noise.rs", "engine/nvforever/src/cloud_shadows.rs", "engine/nvforever/src/medium*"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1" }
@@ -2851,6 +2851,7 @@ run_seconds = 20
 expect = [
   { re = 'graphics: light glow, volumetric clouds$', label = "the switch is on from the start and the graphics line names it" },
   { text = "cloud shadows: layers", label = "the producer composed the weather's layers for the volume" },
+  { re = 'cloud shadows: ground reference -?\d+ from the worldspace.s land: median -?\d+ of \d+ cells, ', count = 1, label = "#4727: the plane stands over the worldspace's own ground, read once, not over where the game was loaded" },
   { re = 'volumetric clouds: on, slab -?\d+\.\.-?\d+ \(the cloud shadows. plane\), quality \d+ ', label = "the volume is drawn: outdoors, with the weather's cover" },
   { re = 'volumetric clouds: noise generated: base 128x128x128 R8 with 8 levels, erosion 32x32x32 RGBA8 with 6 levels, 2546541 bytes, \d+ workers, \d+ ms$', label = "#3032 stage 2b: the noise textures are generated once on the row's first activation (sizes, levels, bytes)" },
   { re = 'pipeline \d+ ready after \d+ ms: volumetric_clouds_pipeline', label = "volumetric_clouds.wesl and its march module compile: the pipeline is ready" },
@@ -2880,6 +2881,7 @@ forbid = [
   { text = "failed and will not be tried again", label = "a pipeline that failed for good with the volume on" },
   { text = "failed to process shader", label = "a shader that does not build (the volume's or its march module)" },
   { text = "sun visibility: cloud on", label = "the volume alone must not switch the cloud shadows' variant on" },
+  { text = "ground reference from the camera", label = "#4727: the Mojave has LAND heights, so the ground is never the camera's" },
 ]
 
 [[scenario]]
@@ -3761,7 +3763,7 @@ forbid = [
 
 [[scenario]]
 name = "sun-shadow-hold-flashlight"
-source = "#2182 review (vendored bevy_pbr light.rs prepare_lights, nvforever shadow_rate.rs): the player's flashlight casts shadows, so switching it on or off gives the sun a new shadow texture; that frame draws every cascade instead of holding one, outdoors at noon with the staggered schedule"
+source = "#2182 review, #3779, #4955 (vendored bevy_pbr light.rs prepare_lights, nvforever shadow_rate.rs): the player's flashlight casts shadows, so switching it on grows the sun's shadow texture by a layer; that frame draws every cascade instead of holding one, outdoors at noon with the staggered schedule. Switching it off keeps that texture (#3779's high-water layer count, no reallocation per toggle), so no new texture, and the hold goes on without a rendering error"
 areas = ["renderer", "flashlight"]
 paths = ["engine/nvforever/src/shadow_rate.rs", "engine/nvforever/src/shadow_anchor.rs", "engine/vendor/bevy_pbr/src/render/light.rs", "engine/nvforever/src/flashlight.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "8:flashlight,14:flashlight" }
@@ -3772,9 +3774,9 @@ order = [[
   "flashlight: on",
   { text = "held shadow maps: a new directional shadow texture", label = "the flashlight on: a new shadow texture, every cascade drawn" },
   "flashlight: off",
-  { text = "held shadow maps: a new directional shadow texture", label = "the flashlight off: a new shadow texture, every cascade drawn" },
 ]]
-forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the shadow texture changes under held cascades" }]
+expect = [{ text = "held shadow maps: a new directional shadow texture", count = 1, label = "the flashlight off keeps the grown texture (#3779): one new texture in the run, the flashlight on's" }]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the shadow texture changes or is kept under held cascades" }]
 
 [[scenario]]
 name = "sun-shadow-stagger-off"
@@ -6767,6 +6769,32 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "2:flashligh
 args = ["--cell", "GSHouseInterior03", "--play", "--hour", "23", "--no-voice"]
 run_seconds = 28
 order = [["flashlight: on", "flashlight: off"]]
+
+[[scenario]]
+name = "flashlight-settings"
+source = "Tweaks > Flashlight rows (nvforever flashlight.rs, settings.rs): with the flashlight on (at 7 s, after the start scripts' ResetPipboyManager turns it off; the base game's plugin alone, as a DLC's start script calls ResetPipboyManager again and puts the light off in the settings changes' time), it is the default warm white spot; Type remakes it as a point light and back as a spot, Beam width takes it to its narrowest (10 degrees across), Colour Pip-Boy gives it the Pip-Boy's amber and then the Pip-Boy colour's green; the rows are put back (its home keeps them for the next run) and the flashlight goes off; in a dark interior, with a home of its own so a player's settings are untouched"
+areas = ["flashlight", "settings"]
+paths = ["engine/nvforever/src/flashlight.rs", "engine/nvforever/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVFOREVER_HOME = "flashlight-settings-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "7:flashlight,22:flashlight", NVF_PLAY_TEST_PAUSE = "10:18", NVF_PLAY_TEST_SETTINGS = "11:flashlight-type=Point,13:flashlight-type=Spot,15:flashlight-beam-width=0.0625,16:flashlight-colour=Pip-Boy,17:pipboy-colour=Green,17.4:flashlight-beam-width=0.375,17.6:flashlight-colour=Warm white,17.8:pipboy-colour=Amber" }
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "23", "--no-voice", "--plugins", "FalloutNV.esm"]
+run_seconds = 28
+order = [[
+  "flashlight: on",
+  { re = 'flashlight light: Spot, shadows on, colour \[1\.0, 0\.949\d*, 0\.858\d*\], range 2800, brightness 2\.00, cone 14\.0/30\.0 degrees', label = "the default light: warm white, 40 m, 60 degrees" },
+  "settings: flashlight-type Point",
+  { re = 'flashlight light: Point, shadows on', label = "the light made again as a point light" },
+  "settings: flashlight-type Spot",
+  { re = 'flashlight light: Spot, shadows on', label = "and as a spot again" },
+  "settings: flashlight-beam-width 10",
+  { re = 'flashlight light: Spot, .*cone [0-9.]+/5\.0 degrees', label = "the narrowest beam: 10 degrees across" },
+  "settings: flashlight-colour Pip-Boy",
+  { re = 'flashlight light: Spot, shadows on, colour \[1\.0, 0\.713\d*, 0\.258\d*\]', label = "Pip-Boy: the Pip-Boy's colour, amber by default" },
+  "settings: pipboy-colour Green",
+  { re = 'flashlight light: Spot, shadows on, colour \[0\.101\d*, 1\.0, 0\.501\d*\]', label = "and it follows the Pip-Boy colour to green" },
+  "settings: pipboy-colour Amber",
+  "flashlight: off",
+]]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the light changes type" }]
 
 [[scenario]]
 name = "flashlight-aimed-weapon"
@@ -14542,7 +14570,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 131 of 131 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15184,7 +15212,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 131 of 131 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15215,7 +15243,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 131 of 131 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -29216,17 +29244,17 @@ forbid = [{ text = "pipelines not ready after", label = "the pipelines' cap" }]
 
 [[scenario]]
 name = "start-conversation-walks-up"
-source = "issue #1544 (owner): the Legion explorers about Nelson greeted the player halfway to Novac. Their script (nvNelsonExplorerBarkSCRIPT) calls StartConversation Player once its GameMode runs, and the conversation opened at once from 10,099 units off. With the AI running, StartConversation's speaker now walks up first (fnv_game Game::walk_up_greet, fnv_ai Ai::walk_up_step)"
-note = "the player stands near Ranger Milo's post at (42000, -38000), noon; explorer 01 (0x0014F408) is placed at (51986, -38898). It runs over and opens the conversation once within 150 units, about 18 game minutes later"
+source = "issue #1544 (owner): a script's StartConversation from far off opened the conversation at once. With the AI running, the speaker now walks up first (fnv_game Game::walk_up_greet, fnv_ai Ai::walk_up_step). First checked with Nelson's explorer 01; since #4919 the explorers do not come (their script's evp drops the walk-up, as in the original; smoke nelson-explorers-stay), so the case is the original's own from #4919: Goodsprings settler GSSettlerAM 0x00104F0A, called by a script from 1,200 units, walked over and talked in 13 s"
+note = "the player about 1,200 units east of the settler at noon (he is at (-71492, 4001)); a test-aid script calls StartConversation player at 3 s"
 areas = ["ai", "dialogue", "scripts"]
 paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-game/src/dialogue.rs", "crates/fnv-game/src/functions/misc.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
-args = ["--world", "WastelandNV", "--pos=42000,-38000,6500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "3:call:0x00104F0A:StartConversation:player" }
+args = ["--world", "WastelandNV", "--pos=-70300,4000,9000", "--play", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 60
 order = [[
-  { re = 'nvNelsonExplorer01REF: walks up to the player for a script.s StartConversation: (?P<n>\d+) units away', range = [5000, 20000], label = "the explorer sets off from far away instead of talking from there" },
-  { re = 'nvNelsonExplorer01REF: has walked up to the player \((?P<n>\d+) units\) and starts the conversation, line', range = [0, 150], label = "it opens the conversation once near the player" },
-  { text = "conversation with nvNelsonExplorer01REF started (topic GREETING)", label = "then the conversation starts" },
+  { re = 'GoodspringsSettler03Ref: walks up to the player for a script.s StartConversation: (?P<n>\d+) units away', range = [800, 1500], label = "the settler sets off instead of talking from there" },
+  { re = 'GoodspringsSettler03Ref: has walked up to the player \((?P<n>\d+) units\) and starts the conversation, line', range = [0, 150], label = "it opens the conversation once near the player", known_failing = "#4935: the settler's walk-up gives up on its first step ('gets no nearer to the player') and the conversation opens from where he stands; the original's walked over in 13 s from 1,200 units" },
+  { text = "conversation with GoodspringsSettler03Ref started (topic GREETING)", label = "then the conversation starts" },
 ]]
 
 [[scenario]]
@@ -37698,6 +37726,61 @@ forbid = [
 ]
 
 [[scenario]]
+name = "crosshair-under-glance"
+source = "[observed: buckallobill, in game]: the crosshair still drew under the Pip-Boy glance, which opens without a pause, so the state stays Playing (`reticle::pipboy_hides_crosshair`)"
+note = "The glance's control ships unbound: the settings aid binds it to G on the Controls tab during a pause from 2 to 4 s (as sprint-run binds Sprint); the glance is raised with the real G key at 9 s and put down at 12 s"
+areas = ["hud", "pipboy"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/tiles/mod.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "9:g,12:g", NVF_PLAY_TEST_SHOTS = "8.5:glance_before.png,10.5:glance_up.png,14:glance_down.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { text = "crosshair: hidden under the Pip-Boy", label = "the crosshair goes while it is up" },
+  { text = "crosshair: back from under the Pip-Boy", label = "and comes back when it is down" },
+]
+order = [["pipboy glance: up", "crosshair: hidden under the Pip-Boy", "crosshair: back from under the Pip-Boy"]]
+manual = "glance_up.png: no crosshair over the world above the raised Pip-Boy; glance_before.png and glance_down.png have it"
+
+[[scenario]]
+name = "pipboy-glance-tabs"
+source = "[design, #4748] engine/nvf-play/src/pipboy/glance.rs: the glance comes up on its live map, Right steps to the wrist inventory's Weapons and Apparel tabs, and its key puts it down; the stills show the screen (the review of 2026-11-27 asked for them)"
+note = "First person in NCR trooper armour on the Goodsprings road at noon. The glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s; G at 6 s, Right at 8.5 and 10.5 s, G at 12.5 s"
+areas = ["pipboy", "hud"]
+paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy/data.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g,8.5:right,10.5:right,12.5:g", NVF_PLAY_TEST_SHOTS = "8:glance_map.png,10:glance_weapons.png,12:glance_apparel.png,14.5:glance_put_away.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 16
+expect = [
+  { text = "pipboy glance: up, MAP", label = "the glance comes up on its map" },
+  { text = "pipboy glance: WEAPONS", label = "Right steps to the wrist inventory" },
+  { text = "pipboy glance: APPAREL", label = "and on to Apparel" },
+  { re = 'pipboy glance: down(?! \()', label = "its key puts it down" },
+]
+order = [["pipboy glance: up, MAP", "pipboy glance: WEAPONS", "pipboy glance: APPAREL", "pipboy glance: down"]]
+manual = "glance_map.png: the raised Pip-Boy's live map around the player; glance_weapons.png / glance_apparel.png: the wrist inventory's rows with weight; glance_put_away.png: the arm down, the crosshair back"
+
+[[scenario]]
+name = "pipboy-check-lets-go"
+source = "[observed: buckallobill, in game]: a glance put away before 0.6 s left the third-person check's arm raised the clip's next several seconds (pipboyexamine.kf, 7.37 s, its arm up at 0.6 s); the check now goes within its out-blend however early the glance is put away"
+note = "Third person in NCR trooper armour on the Goodsprings road: G held 0.4 s and 2 s (the glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s, so the view switch is at 4.5 s). Each check must be gone within its out-blend: 0.5 s faded where it is before the arm is up, else the clip from AccessDown to its end (0.64 s). The full Tab Pip-Boy has no check clip (unit test `the_normal_pipboy_has_no_check`)"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvforever/src/pipboy_check.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONTROL = "4.5:view", NVF_PLAY_TEST_KEYS = "6:g,6.4:g,11:g,13:g", NVF_PLAY_TEST_SHOTS = "5:check_before.png,6.2:check_glance_quick_up.png,7.5:check_glance_quick_after_1.1s.png,9:check_glance_quick_after_2.6s.png,12.5:check_glance_up.png,14:check_glance_after_1s.png,15.5:check_glance_after_2.5s.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 18
+
+expect = [
+  { re = 'Third rig: Pip-Boy check Glance put away', min = 2, label = "the glance check is put away twice" },
+  { re = 'Third rig: Pip-Boy check \w+ gone (?P<n>[\d.]+) s after it was put away', range = [0, 1.3], all = true, label = "every check is gone within its out-blend (the bug: several seconds)" },
+  { re = 'Third rig: Pip-Boy check \w+ gone', min = 2, label = "both checks end" },
+]
+forbid = [
+  { text = "Pip-Boy check Full", label = "no check for the full Tab Pip-Boy" },
+]
+manual = "check_before.png: third-person body, arms down; check_glance_*after_*.png: arms down, no left arm raised to the wrist; check_*_up.png: the glance up with the weapon hidden"
+
+[[scenario]]
 name = "physical-lighting"
 source = "[design, #3827 part 5] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/lights.rs `physical_patched`, physical_ibl.rs, fog.rs, eye_adapt.rs): with --graphics-only physical-pbr at Goodsprings at noon, the run's switch is on, the physical light loop is installed and the sky's image-based light is made, without a pipeline or rendering error. Whether the look is right is checked in pictures by hand"
 areas = ["renderer", "graphics"]
@@ -37738,6 +37821,53 @@ forbid = [
   { text = "DeviceLost", label = "the GPU device was lost" },
 ]
 note = "Written 2026-11-26 (the volumetric rows under Physical lighting), replacing physical-lighting-no-volumetric; first run 2026-11-26 on vanilla data: PASS."
+
+[[scenario]]
+name = "emote-wheel-hosted"
+source = "the emote wheel [design]: emotes from the game's idles played on the player's third-person body (engine/nvforever/src/emote_play.rs), the wheel and the loadout (engine/nvf-play/src/emotes.rs)"
+areas = ["coop", "animation"]
+paths = ["engine/nvf-play/src/emotes.rs", "engine/nvforever/src/emote_play.rs", "engine/nvf-play/src/coop_tables.rs"]
+note = "In a co-op session (a lobby hosted on UDP port 27995 with the matchmaking service in the game, NVF_COOP_SIGNAL=local; no guest needed): the emotes work only in one (owner decision 2026-11-28, #4875; emote-wheel-single-player shows them doing nothing outside). Goodsprings outside, solo: from first person a wave (one-shot; the view goes to third person and back), a sit ended by the aid after 6 s (entry, loop, exit), push-ups ended after 5 s, then the wheel opened, pointed at slot 3 (Sit) and let go, and the sit ended by Emote tapped"
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27995", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_EMOTE = "10:1st,12:wave,16:sit:6,28:pushups:5,40:wheel,40.5:pick=3,41:release,46:cancel" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 52
+expect = [
+  { re = 'co-op: hosting on UDP port 27995 \(encrypted', label = "the lobby opens: a co-op session" },
+  { re = 'emotes: \d+ of \d+ available', label = "the emote list at startup" },
+  { re = 'emotes: start wave .*the view goes to third person', label = "a wave from first person goes to third" },
+  { re = 'emotes: end wave \(done\).*first person again', label = "the wave ends, first person again" },
+  { text = "emotes: sit loop 0", label = "the sit's entry, then its loop" },
+  { re = 'emotes: sit exit \(test aid\)', label = "the sit's exit" },
+  { re = 'emotes: end sit \(done\)', label = "the sit ends after its exit" },
+  { re = 'emotes: pushups exit \(test aid\)', label = "the push-ups get up" },
+  { text = "emotes: wheel: slot 3 plays sit", label = "the wheel's slot 3 plays Sit" },
+  { re = 'emotes: sit exit \(asked\)', label = "Emote tapped ends the sit" },
+]
+
+[[scenario]]
+name = "emote-wheel-single-player"
+source = "owner decision 2026-11-28 (#4875): nothing in the social layer works in single player; the emote wheel and pings are for co-op sessions only (engine/nvf-play/src/emotes.rs, world_marks.rs)"
+areas = ["coop", "animation"]
+paths = ["engine/nvf-play/src/emotes.rs", "engine/nvf-play/src/world_marks.rs", "engine/nvf-play/src/coop_tables.rs", "engine/nvforever/src/emote_play.rs"]
+note = "Goodsprings outside, single player (no lobby): the steps emote-wheel-hosted plays (a wave, a sit, the wheel opened, slot 3 picked and let go) each do nothing, and no emote starts."
+env = { NVF_PLAY_TEST_EMOTE = "10:1st,12:wave,16:sit:6,20:wheel,20.5:pick=3,21:release,24:cancel" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 30
+expect = [
+  { re = 'emotes: \d+ of \d+ available', label = "the emote list at startup" },
+  { text = "emotes: wave: does nothing, not in a co-op session", label = "a wave does nothing" },
+  { text = "emotes: sit: does nothing, not in a co-op session", label = "a sit does nothing" },
+  { text = "emotes: wheel: does nothing, not in a co-op session", label = "the wheel does not open" },
+  { text = "emotes: pick=3: does nothing, not in a co-op session", label = "no slot is picked" },
+  { text = "emotes: release: does nothing, not in a co-op session", label = "letting go plays nothing" },
+]
+forbid = [
+  { text = "emotes: start ", label = "no emote starts" },
+  { text = "emotes: wheel open", label = "the wheel never opens" },
+  { text = "emotes: wheel: slot", label = "no slot plays" },
+  { text = "co-op: hosting", label = "no lobby: single player" },
+  { text = "panicked", label = "no panic" },
+]
 
 [[scenario]]
 name = "created-fire-light"
@@ -37857,4 +37987,108 @@ expect = [
 ]
 forbid = [
   { re = 'room beam census:', label = "the census is idle" },
+]
+
+[[scenario]]
+name = "poker-tables-ultraluxe"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in ULCasino the row off leaves every blackjack table; turned on, its two northmost tables (0x0011887B, 0x00171653) become poker tables drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x0011887B from 260 units south; no AI packages, or the White Glove greeter talks to the player and turns the view. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_ultraluxe_off.png,11:poker_ultraluxe_on.png,18:poker_ultraluxe_off_again.png" }
+args = ["--cell", "ULCasino", "--play", "--no-voice", "--no-messages", "--no-npc-packages", "--pos=2677,3147,7656", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: The Ultra-Luxe poker table 0x(0011887B|00171653) drawn in its blackjack table', count = 2, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: The Ultra-Luxe poker table 0x(0011887B|00171653) taken down', count = 2, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!The Ultra-Luxe )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_ultraluxe_off.png and poker_ultraluxe_off_again.png: the blackjack table; poker_ultraluxe_on.png: the oval poker top in its place"
+
+[[scenario]]
+name = "poker-tables-gomorrah"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in Gomorrah01 the row off leaves every blackjack table; turned on, its westmost table (0x001711A6) becomes a poker table drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x001711A6 from 260 units south. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_gomorrah_off.png,11:poker_gomorrah_on.png,18:poker_gomorrah_off_again.png" }
+args = ["--cell", "Gomorrah01", "--play", "--no-voice", "--no-messages", "--pos=3004,2751,6376", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: Gomorrah poker table 0x(001711A6) drawn in its blackjack table', count = 1, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: Gomorrah poker table 0x(001711A6) taken down', count = 1, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!Gomorrah )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_gomorrah_off.png and poker_gomorrah_off_again.png: the blackjack table; poker_gomorrah_on.png: the oval poker top in its place"
+
+[[scenario]]
+name = "poker-tables-tops"
+source = "[design, #4762] engine/nvf-play/src/poker_tables.rs `RULES`, nvforever poker_view.rs `dress`: in TOPSCasino the row off leaves every blackjack table; turned on, its southmost table (0x00151E68) becomes a poker table drawn in the blackjack table's place; turned off again, they are taken down"
+note = "Looking north at 0x00151E68 from 260 units south. The row is turned on during a pause from 6 to 8 s and off again during one from 13 to 15 s (the settings aid's toggle), so the home's setting ends as it started. Shots: before (off), on, after (off)"
+areas = ["poker", "casino"]
+paths = ["engine/nvf-play/src/poker_tables.rs", "engine/nvforever/src/poker_view.rs", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8,13:15", NVF_PLAY_TEST_SETTINGS = "7:poker-tables,14:poker-tables", NVF_PLAY_TEST_SHOTS = "5:poker_tops_off.png,11:poker_tops_on.png,18:poker_tops_off_again.png" }
+args = ["--cell", "TOPSCasino", "--play", "--no-voice", "--no-messages", "--pos=2660,783,8103", "--heading", "0", "--pitch=-12"]
+run_seconds = 20
+expect = [
+  { re = 'poker view: The Tops poker table 0x(00151E68) drawn in its blackjack table', count = 1, label = "the swapped table(s) drawn as poker tables once the row is on" },
+  { re = 'poker view: The Tops poker table 0x(00151E68) taken down', count = 1, label = "taken down again with the row off" },
+]
+order = [["drawn in its blackjack table", "taken down"]]
+forbid = [
+  { re = 'poker view: (?!The Tops )[^:]* poker table 0x', label = "a table of another casino" },
+  { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
+]
+manual = "poker_tops_off.png and poker_tops_off_again.png: the blackjack table; poker_tops_on.png: the oval poker top in its place"
+
+[[scenario]]
+name = "split-screen-p2-joins"
+source = "[design] docs/design/split-screen.md (two processes, the lobby for this PC only): --split opens a loopback lobby once in the world, saves a game for player 2's character, starts player 2's game (--split-p2) with that save, which joins the lobby as a guest; the game's own exit tells player 2's to quit (end=1) and waits for it"
+note = "Player 1's log only: player 2's game runs in its own process with its own home under player 1's (its console in the home's split/p2-console.txt). Both windows take a half of the screen while it runs. Windows only (the backdrop, the windows' owner and the controller relay are Win32)"
+areas = ["coop", "split"]
+paths = ["engine/nvforever/src/split.rs", "engine/nvforever/src/split/**", "engine/nvf-play/src/split_screen.rs", "engine/nvf-coop/src/seam.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "split-screen-home" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
+run_seconds = 60
+expect = [
+  { text = "split: split screen on", label = "--split starts split screen" },
+  { text = "split: opening a lobby for player 2 (this PC only)", label = "the lobby for player 2" },
+  { re = 'co-op: hosting for this PC only \(127\.0\.0\.1:\d+, split screen\)', label = "on this PC's loopback only" },
+  { re = '''split: player 2's game started \(pid \d+\)''', label = "player 2's game starts" },
+  { text = "co-op: Player 2 joined", label = "player 2's game joins the loopback lobby as a guest" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "the exit tells player 2's game to quit" },
+  { re = '''split: player 2's game \(pid \d+\) exited''', label = "player 2's game quits when told and is waited for" },
+]
+order = [[
+  { text = "co-op: Player 2 joined", label = "player 2 joins" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "then the exit tells it to quit" },
+  { re = '''split: player 2's game \(pid \d+\) exited''', label = "then it exits" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { text = "split: no lobby for player 2", label = "the loopback lobby opens" },
+  { re = '''split: player 2's game \(pid \d+\) did not quit in''', label = "player 2's game quits when told, not ended" },
+]
+
+[[scenario]]
+name = "nelson-explorers-stay"
+source = "#4919 (observer check 45 and its follow-up, 2026-11-28): Nelson's Legion explorers call StartConversation Player and then evp on their first GameMode (nvNelsonExplorerBarkSCRIPT); in the original the evp drops the walk-up, so with the player 1,200 units off nobody comes over. EvaluatePackage now drops a pending walk-up (crates/fnv-game/src/functions/actor.rs evaluate_package)"
+note = "a fresh game 1,200 units east of nvNelsonExplorer01REF (0x0014F408), VDeadSea below 10; before the change he walked over and stopped the player"
+areas = ["dialogue", "ai"]
+paths = ["crates/fnv-game/src/functions/actor.rs", "crates/fnv-game/src/functions/misc.rs", "crates/fnv-game/src/dialogue.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--play", "--world", "WastelandNV", "--pos=53186,-38898,5500", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 40
+expect = [
+  { text = "dialogue: 0x0014F408 EvaluatePackage drops its pending StartConversation walk-up (#4919)", label = "explorer 01's evp drops his walk-up" },
+  { re = 'actors in the player.s way: .*the nearest, 0014F408 .* is (?P<n>[\d.]+) units from touching the player', range = [900, 1400], label = "he is still about 1,200 units off at the end (the original: nobody came in 200 s)" },
 ]

@@ -1,5 +1,5 @@
-// Screen-space skin scattering (nvforever sss/screen.rs; NVF_SSS=1 under NVF_PHYSICAL_PBR=1,
-// unless NVF_SSSS=0). After the opaque pass, the diffuse light of skin is blurred across
+// Screen-space skin scattering (nvforever sss/screen.rs; the Subsurface scattering row under
+// Physical lighting, unless the developer aid NVF_SSSS=0). After the opaque pass, the diffuse light of skin is blurred across
 // the skin by the d'Eon & Irving (2007) 6-Gaussian diffusion profile, as a separable pair of
 // one-dimensional passes sized by depth (Jimenez, Sundstedt & Gutierrez 2009, "Screen-Space
 // Perceptual Rendering of Human Skin"; Jimenez et al. 2015, "Separable Subsurface

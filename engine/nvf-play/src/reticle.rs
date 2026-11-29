@@ -167,6 +167,10 @@ pub fn set_stack_figures(on: bool) {
 
 /// The XATO Activation Prompt of reference `form_id`, else of its base (an ACTI).
 pub fn activation_prompt(sim: &SimState, form_id: u32) -> Option<String> {
+    // NVForever's poker tables are blackjack tables in the plugins (`crate::poker_tables`).
+    if crate::poker_tables::is_poker_table(sim, fnv_sim::FormId(form_id)) {
+        return Some(crate::poker_tables::prompt().into());
+    }
     let own = sim.refs.get(fnv_sim::FormId(form_id)).and_then(|r| r.prompt.clone());
     own.or_else(|| sim.base_of(form_id).and_then(|b| sim.forms.get(b)).and_then(|b| b.prompt.clone()))
 }
@@ -194,7 +198,10 @@ impl Prompt {
     }
 
     pub fn of(t: &Targeted, sim: &SimState) -> Prompt {
-        let (mut action, name) = outcome::prompt(&t.name, &t.action);
+        let (mut action, mut name) = outcome::prompt(&t.name, &t.action);
+        if crate::poker_tables::is_poker_table(sim, fnv_sim::FormId(t.form_id)) {
+            name = crate::poker_tables::name().into();
+        }
         // Session changes share the script reader's authority; XATO below still wins
         // (docs/spec-notes/string-settings.md).
         if matches!(t.action, Action::Talk) {
@@ -210,7 +217,7 @@ impl Prompt {
         // An Activation Prompt (XATO) of the reference, else of its activator base, in
         // place of the action word; not over a lock or an inaccessible door
         // (docs/spec-notes/cells-refs.md §3) [hypothesis: which states it replaces].
-        if !matches!(t.action, Action::Locked { .. } | Action::UsePassword | Action::Unlock | Action::Name | Action::Hostile | Action::Inaccessible | Action::Revive { .. }) {
+        if !matches!(t.action, Action::Locked { .. } | Action::UsePassword | Action::Unlock | Action::Name | Action::Hostile | Action::Inaccessible | Action::Revive { .. } | Action::Player) {
             if let Some(p) = activation_prompt(sim, t.form_id) {
                 action = p;
             }
@@ -427,6 +434,14 @@ fn style_pick(w: &mut World, name: &str) -> bool {
     }
 }
 
+/// Whether the glance keeps the crosshair off the screen, anywhere from coming up to gone
+/// down. The full Pip-Boy pauses, leaves `PlayState::Playing` and takes the crosshair
+/// with it as on main; the glance never pauses, so it is asked here [observed: buckallobill,
+/// in game: the crosshair drew over the glance].
+pub fn pipboy_hides_crosshair(glance: Option<&crate::pipboy::glance::Glance>) -> bool {
+    glance.is_some_and(|g| g.shown())
+}
+
 pub struct ReticlePlugin;
 
 impl Plugin for ReticlePlugin {
@@ -621,7 +636,7 @@ fn draw(
     sim: Res<SimState>,
     (combat, hostile, bar, camera, time, dynamic, control): (Option<Res<crate::combat::Combat>>, Option<Res<crate::hud_target::AimHostile>>, Option<Res<crate::hud_target::HudTarget>>, Query<&Projection, With<crate::PlayerCamera>>, Res<Time>, Option<Res<DynamicCrosshair>>, Option<Res<crate::control::PlayerControl>>),
     mut spread: Local<f32>,
-    mut logged: Local<(bool, i32, bool, Option<String>, Option<bool>, Option<bool>, Option<CrosshairStyle>)>,
+    mut logged: Local<(bool, i32, bool, Option<String>, Option<bool>, Option<bool>, Option<CrosshairStyle>, Option<bool>)>,
     (locks, bindings, creator, sights, scope, driven, kill_cam, tweaks, vats): (
         Option<Res<ControlLocks>>,
         Option<Res<crate::bindings::Bindings>>,
@@ -643,7 +658,7 @@ fn draw(
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), Without<Root>>,
         Query<(&Bar, &mut Visibility, &mut Node, &mut ImageNode), (Without<Root>, Without<Cross>)>,
     ),
-    texts: Query<Entity, With<Texts>>,
+    (texts, (roots, mut rebuild), glance): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild), Option<Res<crate::pipboy::glance::Glance>>),
 ) {
     // Record only what this drawing pass shows, including early hidden returns
     // [design: #2528, test_aid/activation_sweep.rs].
@@ -652,6 +667,16 @@ fn draw(
     }
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
+    // The HUD's scale changed (split screen): the crosshair and the prompt are made again
+    // at it.
+    if rebuild.stale() {
+        for e in &roots {
+            commands.entity(e).try_despawn();
+        }
+        *kit = None;
+        *shown = None;
+        return;
+    }
     // Not over the character creator, whatever state the opening leaves the game in
     // [owner 2026-10-17: "E) Talk" stayed under it]. Nor while an idle holds the camera
     // (the opening's wake-up, `crate::player::ViewDriven`): only subtitles then [owner
@@ -705,7 +730,17 @@ fn draw(
     if !playing || sights {
         return;
     }
-    let locks = locks.as_deref().copied().unwrap_or_default();
+    // The glance up while still playing: no crosshair; the prompt stays (the player
+    // still walks and acts).
+    let pip_up = pipboy_hides_crosshair(glance.as_deref());
+    if logged.7 != Some(pip_up) {
+        if pip_up || logged.7.is_some() {
+            info!("crosshair: {}", if pip_up { "hidden under the Pip-Boy" } else { "back from under the Pip-Boy" });
+        }
+        logged.7 = Some(pip_up);
+    }
+    let mut locks = locks.as_deref().copied().unwrap_or_default();
+    locks.movement |= pip_up;
     let aimed = target.0.as_ref().is_some_and(Targeted::prompted);
     let foe = hostile.is_some_and(|h| h.0);
     let colour = if foe || target.0.as_ref().is_some_and(|t| t.crime) { crime_colour() } else { amber(255.0) };
@@ -806,6 +841,18 @@ mod tests {
     /// Every character 17 wide: about the game's font 7.
     fn font() -> Font {
         plain_font(36.0, 17.0)
+    }
+
+    #[test]
+    fn the_glance_up_without_a_pause_hides_the_crosshair() {
+        use crate::pipboy::{glance::Glance, Phase};
+        assert!(!pipboy_hides_crosshair(None));
+        let mut glance = Glance::default();
+        assert!(!pipboy_hides_crosshair(Some(&glance)), "down");
+        for phase in [Phase::Raising, Phase::Up, Phase::Lowering] {
+            glance.phase = phase;
+            assert!(pipboy_hides_crosshair(Some(&glance)), "the glance {phase:?}");
+        }
     }
 
     fn prompt(action: &str, name: &str, figures: Option<[&str; 2]>) -> Prompt {

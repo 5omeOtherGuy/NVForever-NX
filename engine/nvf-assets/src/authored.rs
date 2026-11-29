@@ -1487,16 +1487,25 @@ pub fn screen_sss_env_off(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
+/// The developer aid `NVF_SSSS=0` (nvforever reads it through its `dev_aids::var`, so only in
+/// a build with the aids; [`set_screen_sss_off`]) keeps the pre-integrated skin alone.
+static SCREEN_SSS_OFF: OnceLock<bool> = OnceLock::new();
+
+/// Fix the run's `NVF_SSSS` aid before the first material ([`screen_sss_env_off`] of its value).
+pub fn set_screen_sss_off(off: bool) {
+    let _ = SCREEN_SSS_OFF.set(off);
+}
+
 /// Screen-space skin scattering (Jimenez et al. 2015, separable; nvforever sss/screen.rs): on
-/// with subsurface scattering ([`sss_enabled`], which needs Physical lighting), unless
-/// `NVF_SSSS=0` (read once at the start), which keeps the pre-integrated skin alone. Skin's
-/// diffuse light, from every light and the sky, is then blurred across the skin by the
+/// with subsurface scattering ([`sss_enabled`], which needs Physical lighting), unless the
+/// developer aid `NVF_SSSS=0` ([`set_screen_sss_off`]) keeps the pre-integrated skin alone.
+/// Skin's diffuse light, from every light and the sky, is then blurred across the skin by the
 /// diffusion profile after the opaque pass.
 pub fn screen_sss_enabled() -> bool {
     *SCREEN_SSS.get_or_init(|| {
-        let on = sss_enabled() && !screen_sss_env_off(std::env::var(SCREEN_SSS_ENV).ok().as_deref());
+        let on = sss_enabled() && !SCREEN_SSS_OFF.get().copied().unwrap_or(false);
         if on {
-            info!("authored materials: screen-space skin scattering on ({SCREEN_SSS_ENV}=0 turns it off)");
+            info!("authored materials: screen-space skin scattering on");
         }
         on
     })

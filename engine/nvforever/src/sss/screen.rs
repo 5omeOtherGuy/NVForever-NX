@@ -1,5 +1,5 @@
-//! Screen-space skin scattering (`NVF_SSS=1` under `NVF_PHYSICAL_PBR=1`, unless
-//! `NVF_SSSS=0`; nvf-assets authored.rs `screen_sss_enabled`).
+//! Screen-space skin scattering (the Subsurface scattering row under Physical lighting,
+//! unless the developer aid `NVF_SSSS=0`; nvf-assets authored.rs `screen_sss_enabled`).
 //!
 //! The pre-integrated skin of `NVF_SKIN_SSS` (sss.wesl) scatters only the direct lights'
 //! diffuse light; the sky's image-based light and the ambient reached the skin as plain

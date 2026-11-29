@@ -40,6 +40,9 @@ pub mod controller_aim;
 pub mod coop_downed;
 pub mod coop_mates;
 pub mod coop_subtitles;
+pub mod coop_social;
+pub mod coop_tables;
+pub mod coop_talk;
 pub mod coop_progress;
 pub mod corner_messages;
 pub mod crafting;
@@ -62,6 +65,7 @@ pub mod created_spots;
 pub mod dropped;
 pub mod ease;
 pub mod effect_sounds;
+pub mod emotes;
 pub mod fade;
 pub mod drowning;
 pub mod falls;
@@ -101,6 +105,7 @@ pub mod knockouts;
 pub mod loading;
 pub mod loading_look;
 pub mod lobby;
+pub mod split_screen;
 pub mod main_menu;
 pub mod menu_scale;
 pub mod menu_readability;
@@ -118,6 +123,7 @@ pub mod challenges;
 pub mod poker;
 pub mod flourish;
 pub mod casino_hud;
+pub mod poker_tables;
 pub mod menu;
 pub mod menu_shapes;
 pub mod mod_log;
@@ -151,6 +157,7 @@ pub mod reputation;
 pub mod quick_loot;
 pub mod reticle;
 pub mod rumble;
+pub mod safe_zone;
 pub mod save;
 pub mod screen_splatter;
 pub mod script;
@@ -200,6 +207,7 @@ pub mod weapon_wheel;
 pub mod voice;
 pub mod voice_filter;
 pub mod wait;
+pub mod world_marks;
 pub mod world_sounds;
 pub mod xp_meter;
 
@@ -531,6 +539,9 @@ impl Plugin for PlayPlugin {
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
+            // Co-op's social layer: the interaction wheel, one conversation per NPC, name
+            // tags and pings, emotes (nothing runs outside a session but the emote wheel).
+            .add_plugins((coop_social::CoopSocialPlugin, coop_talk::CoopTalkPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)
@@ -555,7 +566,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(tweaks::TweaksPlugin)
             .add_plugins(hardcore::HardcorePlugin)
             .add_plugins((ui_colour::UiColourPlugin, language::LanguagePlugin))
-            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin));
+            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin));
         test_aid::setup(app);
         stress::setup(app);
         settings::setup(app);

@@ -8,8 +8,9 @@
 //! checks on everything a guest sends, `world` the host's checks on the world's messages,
 //! `progress` shared progress on the reliable stream (quest rewards, stage offers, kill
 //! credit, the host's quest, level and `story`, with the host's checks on what a guest
-//! sends of it), and `seam` what carries the packets ([`seam::Transport`]) and who may
-//! join.
+//! sends of it), `action` the players' actions for each other (the social layer's
+//! messages) with the host's checks on them, and `seam` what carries the packets
+//! ([`seam::Transport`]) and who may join.
 //!
 //! Under the seam, the internet transport: `stack` (the transport the session is given),
 //! `sockets` (IPv4 and IPv6), `noise` (every packet sealed, a key per player), `online`
@@ -17,6 +18,7 @@
 //! a path between two games), `portmap` and `reach` (the router asked to let friends in),
 //! `code` (address codes for LAN play) and `prefs` (the player's Co-op settings).
 
+pub mod action;
 pub mod code;
 pub mod guard;
 pub mod net;
@@ -34,3 +36,30 @@ pub mod sockets;
 pub mod stack;
 pub mod story;
 pub mod world;
+
+/// Where this build came from, as it tells the co-op service (#4939): the GitHub repository
+/// whose CI built it (release.yml sets `NVF_BUILD_ORIGIN` to `github.repository`, so a fork's
+/// CI names the fork), or `source` for a local build. Self-reported, so a label for telling
+/// builds apart and for the service to block a misbehaving one, never proof a build is genuine.
+pub const BUILD_ORIGIN: &str = match option_env!("NVF_BUILD_ORIGIN") {
+    Some(o) => o,
+    None => "source",
+};
+
+/// Whether a build of this origin (as the service cleaned it) is from somewhere other than the
+/// main repository. A build from before the field (`unknown`) says nothing, so it is not.
+pub fn unofficial(origin: &str) -> bool {
+    origin != nvf_signal::wire::OFFICIAL_ORIGIN && origin != nvf_signal::wire::UNKNOWN_ORIGIN
+}
+
+#[cfg(test)]
+mod origin_tests {
+    #[test]
+    fn origins_from_elsewhere_are_unofficial() {
+        assert!(!super::unofficial("lootjunkieazza/nvforever"));
+        assert!(!super::unofficial("unknown"));
+        assert!(super::unofficial("source"));
+        assert!(super::unofficial("someone/nvforever"));
+        assert_eq!(nvf_signal::wire::clean_origin(Some("LootJunkieAzza/NVForever")), nvf_signal::wire::OFFICIAL_ORIGIN);
+    }
+}

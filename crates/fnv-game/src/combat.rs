@@ -90,6 +90,29 @@ pub struct DestructionChange {
     pub debris: Vec<(FormId, i32)>,
 }
 
+/// Whether a hit on an actor that is in a conversation with a player does no damage
+/// (co-op [design: players only, and a setting]): a hit that is not a
+/// player's never lands (another NPC's, a creature's, a trap's, an explosion nobody
+/// owns); a player's lands unless the host's setting says nobody may kill it meanwhile.
+pub fn talk_guard(by_player: bool, players_may_kill: bool) -> bool {
+    !(by_player && players_may_kill)
+}
+
+#[cfg(test)]
+mod talk_guard_tests {
+    use super::talk_guard;
+
+    #[test]
+    fn only_players_hurt_an_actor_in_a_conversation_and_only_when_the_setting_allows() {
+        // The setting on (the default): a player's hit lands, nobody else's.
+        assert!(!talk_guard(true, true));
+        assert!(talk_guard(false, true));
+        // The setting off: nobody's.
+        assert!(talk_guard(true, false));
+        assert!(talk_guard(false, false));
+    }
+}
+
 pub(crate) fn destruction_damage_threshold(health: f64, percent: u8) -> f64 {
     health * (100.0 - f64::from(percent)) / 100.0
 }
@@ -450,11 +473,34 @@ impl Game<'_> {
         if self.is_dead(r) {
             return false;
         }
-        // Karma and murder are judged while the victim still lives (`crate::crime`).
+        // A co-op guest's kill is the player's, as a companion's is: GetKiller, IsKiller
+        // player, OnDeath's killer, kill counts and karma all see the player, so the host's
+        // quests move on exactly as for its own kill [design].
+        let raw_killer = killer;
+        let killer = killer.map(|k| self.as_player(k));
+        // Karma and murder are judged while the victim still lives (`crate::crime`). A
+        // guest's karma, kill count and kill challenges are its own character's, queued
+        // for it rather than given to the host's player (`crate::coop_kills`; coop-shared-progress.md §4.2) [design].
         if killer == Some(FormId::PLAYER_REF) && r != FormId::PLAYER_REF {
-            self.player_kills(r);
-            self.count_kill(r);
-            self.challenge_kill(r);
+            match raw_killer.filter(|&k| self.is_coop_actor(k)) {
+                Some(guest) => {
+                    let from = self.crimes.notes.len();
+                    let karma = self.player_kills_karma(r, false);
+                    let infamy = self.crimes.notes[from.min(self.crimes.notes.len())..]
+                        .iter()
+                        .filter_map(|n| match n {
+                            crate::crime::Note::Infamy { reputation, before, after } if after != before => Some((*reputation, after - before)),
+                            _ => None,
+                        })
+                        .collect();
+                    self.coop_guest_killed(r, guest, karma, infamy);
+                }
+                None => {
+                    self.player_kills(r);
+                    self.count_kill(r);
+                    self.challenge_kill(r);
+                }
+            }
         }
         // A body already lying knocked out is a ragdoll already [hypothesis].
         let lying = self.knockout(r).is_some_and(|k| k.lying());
@@ -593,7 +639,10 @@ impl Game<'_> {
         let amount = amount * self.damage_mult(caster, target);
         let dealt = amount.max(0.0).min((before - floor).max(0.0));
         actor::add_damage(self, target, HEALTH, dealt);
-        let players_side = caster.is_some_and(|c| self.kill_earns_xp(c));
+        let players_side = caster.is_some_and(|c| self.kill_earns_xp(c) || self.is_coop_actor(c));
+        if let Some(c) = caster {
+            self.note_player_hit(target, c, dealt);
+        }
         {
             let e = self.extra.entry(target).or_default();
             if players_side {
@@ -604,9 +653,8 @@ impl Game<'_> {
         if before - dealt <= floor {
             if essential {
                 self.knock_out(target, crate::unconscious::Cause::Essential, caster);
-            } else if self.kill(target, caster) && caster.is_some_and(|c| self.kill_earns_xp(c)) {
-                let xp = self.kill_xp(target);
-                crate::experience::award(self, crate::experience::Source::Kill, xp);
+            } else if self.kill(target, caster) {
+                self.kill_credit(target, caster);
             }
         }
     }
@@ -654,6 +702,20 @@ impl Game<'_> {
             let health = actor::actor_value(self, target, HEALTH).unwrap_or(0.0);
             let corpse = self.is_dead(target);
             return HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, ..HitResult::default() };
+        }
+        // In a conversation with a player (co-op): only the players' hits land, or
+        // nobody's when the host's setting is off ([`talk_guard`]). Empty outside a session.
+        if self.coop_talking.contains(&target) {
+            let by_player = info.attacker.is_some_and(|a| a == FormId::PLAYER_REF || self.is_coop_actor(a));
+            if talk_guard(by_player, self.coop_talk_kill) {
+                let health = actor::actor_value(self, target, HEALTH).unwrap_or(max_health);
+                tracing::info!(
+                    "co-op: {target} is in a conversation with a player: the hit by {} does no damage ({})",
+                    info.attacker.map_or_else(|| "nobody".to_string(), |a| a.to_string()),
+                    if by_player { "the host's setting: players cannot kill it meanwhile" } else { "not a player's" }
+                );
+                return HitResult { health, max_health, immune: true, ..HitResult::default() };
+            }
         }
         // Every hit the difficulty changes, so a run shows what each level does to real hits
         // (weapons, blows, blasts, falls), not only to the test aid's. Debug, under its own
@@ -709,7 +771,10 @@ impl Game<'_> {
         self.jip.hits.insert(target, rec);
         self.jip_event("hit", Some(target), Vec::new());
         actor::add_damage(self, target, HEALTH, dealt);
-        let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a));
+        let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a) || self.is_coop_actor(a));
+        if let Some(a) = info.attacker {
+            self.note_player_hit(target, a, dealt);
+        }
         let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical };
         {
             let e = self.extra.entry(target).or_default();
@@ -756,6 +821,10 @@ impl Game<'_> {
         if info.attacker == Some(FormId::PLAYER_REF) {
             let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
             self.challenge_hit(target, info.weapon, part, dealt, info.critical, out.crippled);
+        } else if let Some(guest) = info.attacker.filter(|&a| self.is_coop_actor(a)) {
+            // A guest's hit counts towards its own character's challenges (`crate::coop_kills`).
+            let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
+            self.coop_kills.hits_out.push(crate::coop_kills::HitCredit { player: guest, target, weapon: info.weapon, part, dealt, critical: info.critical, crippled: out.crippled });
         }
         // Immortal mode 1 holds the player at 1 HP: no death, no knockout.
         if health <= floor && !self.is_dead(target) && immortal == 0 {
@@ -769,9 +838,8 @@ impl Game<'_> {
                 if out.died {
                     out.overkill = (damage - dealt).max(0.0);
                 }
-                if out.died && info.attacker.is_some_and(|a| self.kill_earns_xp(a)) {
-                    let xp = self.kill_xp(target);
-                    out.xp = crate::experience::award(self, crate::experience::Source::Kill, xp);
+                if out.died {
+                    out.xp = self.kill_credit(target, info.attacker);
                 }
                 // The player's tweak: a kill gives Action Points back [design: docs/design/tweaks.md].
                 if out.died && info.attacker == Some(FormId::PLAYER_REF) && self.tweaks.kill_reward_ap > 0.0 {

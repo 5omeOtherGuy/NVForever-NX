@@ -107,11 +107,18 @@ exist. The draw/holster timing follows the clips of the rig in view.
 ### 1.4a Sway and bob of the arms (owner request 2026-10-20)
 
 The original's first-person arms and weapon lag behind a turn and bob as the player
-walks, but none of it is in the files: the first-person movement clips move only the
-root (`mt`) or have keyless tracks (`1hp`), there are no `2hr`/`2ha`/`2hh` movement
-clips in `_1stperson\locomotion`, and `Camera1st` hangs from `Bip01 Looking` beside the
-arms, so a clip moving that chain would move the view too [observed: `fnvtool nif
-decode` of the clips and `_1stperson\skeleton.nif`]. The executable names
+walks. The lag is in no file, and the bob only in some: the first-person movement clips
+of `1hp` and `1hm` move `Bip01 Translate` (the arms: about 0.9 units side to side and
+0.2 down walking) and `Camera1st` (the view: 0.2 walking, 0.5 running); the `mt` ones
+move only the root; there are no `2hr`/`2ha`/`2hh`/`2hl`/`2hm` ones in
+`_1stperson\locomotion`; and `Camera1st` hangs from `Bip01 Looking` beside the arms, so
+a clip moving that chain would move the view too [observed: `fnvtool nif decode` of the
+clips and `_1stperson\skeleton.nif`, animation.md §9.5]. Yet in the original everything
+bobs, one dip per footstep: the Varmint Rifle, raised fists (on the `mt` clips) and a
+pistol with a crippled leg (whose `hurt\1hp*` clips move nothing) [observed: videos of
+the original, 2026-11-28, animation.md §9.5]. So the bob is made by code as well
+[hypothesis]. With Weapon Inertia off, ours bobs only from the clips, so a rifle, fists
+and a limping pistol stay still (#4682, #4940). The executable names
 `fFirstPersonHandFollowMult`, `fFirstPersonHandChaseSeconds` and
 `fFirstPersonHandChaseSecondsAttack` [observed: its strings], so the hands chase the
 view by code [hypothesis; the values are not known]. NVForever's sway
@@ -888,10 +895,12 @@ camera sees is as it was.
   Its shadow map therefore holds exactly what shaded the arms before this change: the
   world, the seen parts of the body, and the arms themselves. The arms rig's materials
   are copies with `NifSurface::shade_light` set; their fragment shader
-  (`nif_material.wesl` `with_shade_light`) reads both shadow maps and works the lit
-  colour out from two results of Bevy's lighting, with and without shadows (Bevy's
-  lighting has no opening for another shadow value; the small share of light is what
-  makes the sun's part of the light measurable that way). Since 2026-11-02 (#1374) the light draws only
+  (`nif_material.wesl` `apply_shade_light`) reads the shade light's map and the sun's
+  past-body depth (`shadow_past_body`) and passes `min(shade, past)` directly into
+  vendored `bevy_pbr`'s `apply_pbr_lighting` (under `@if(SHADE_LIGHT)`), which applies it
+  on the sun before sun visibility and zeroes the auxiliary shade light in a single
+  lighting pass (replacing an earlier two-pass linear extrapolation that amplified
+  `GAME_CLIP` channel clipping by `1 / ARMS_SHADE_SHARE = 1024`). Since 2026-11-02 (#1374) the light draws only
   the casters whose bounds come within 64 units of the line from the eye 96 units toward
   the sun, and no land (`near_shade_casters`, `terrain::LandMesh`; so steep ground within the
   24-unit body clearance, crouched against a cliff with the sun behind it or the lying
@@ -985,7 +994,7 @@ body's own shadow).
 | Controls and camera | `engine/nvf-play/src/control.rs` | `PlayerControl` (sneak, weapon, Block, Always Run, Auto Move, view, distance, `Orbit`), `ControlSettings` (GMSTs), `BodyView`, `place_camera` |
 | Movement keys, mouse look | `engine/nvf-play/src/player.rs` | movement through the bindings; mouse look turns the orbit while Toggle POV is held; `Player::body_eye`, `BodySet` |
 | Body | `engine/nvforever/src/player_body.rs` (`PlayerBodyPlugin`, with `--play` and actors on) | both rigs, weapon models, clip caches, per-frame clip choice, eye and pivot, which rig is shown; the body in first person (§1.5: `PlayerBody::first_person_body`, `Seen`, `seated_heading`, `lying_view`); the shadow (§1.6: `Seen`, `show_rigs`, `ArmsShade`) |
-| Shade light for the arms | `engine/nvf-assets/src/nif_material.rs` (`NifSurface::shade_light`), `nif_material.wesl` (`with_shade_light`); layers in `engine/nvforever/src/sky.rs` (`SHADOW_LAYER`, `ARMS_LAYER`) | §1.6 |
+| Shade light for the arms | `engine/nvf-assets/src/nif_material.rs` (`NifSurface::shade_light`), `nif_material.wesl` (`apply_shade_light`); layers in `engine/nvforever/src/sky.rs` (`SHADOW_LAYER`, `ARMS_LAYER`) | §1.6 |
 | Shared part building | `engine/nvforever/src/actors.rs` (`part_uses`) | NPCs and the player build parts the same way |
 | Test aids | `engine/nvf-play/src/test_aid.rs` | `NVF_PLAY_TEST_EQUIP`, `NVF_PLAY_TEST_MOVE`, `NVF_PLAY_TEST_CONTROL` (`sneak`, `weapon`, `aim`, `view`, `jump`, `zoom=`, `orbit=<yaw>:<pitch>`, `release`); for a session played by hand, the debug switches `NVF_PLAY_DEBUG_GIVE` and `NVF_PLAY_DEBUG_EQUIP` (same values as the `TEST` ones, the run stays attended) |
 

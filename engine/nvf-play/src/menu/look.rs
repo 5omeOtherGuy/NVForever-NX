@@ -783,7 +783,7 @@ pub(super) fn spawn_quantity_reusing(root:&mut ChildSpawnerCommands,q:&Quantity,
                     }
                 }
             }
-            c.text(p, false, "How many?", Q_CENTRE, Q_PROMPT_Y, Align::Centre, bright);
+            c.text(p, false, q.label.unwrap_or("How many?"), Q_CENTRE, Q_PROMPT_Y, Align::Centre, bright);
             // The meter: its ground, the ticks as far as the amount, and over them what
             // takes the pointer.
             let (mx, my, mw, mh) = (Q_METER.min.x, Q_METER.min.y, Q_METER.width(), Q_METER.height());
@@ -870,9 +870,9 @@ mod tests {
         use crate::pad::Labels;
         use fnv_sim::FormId;
         for mode in [Mode::Container(FormId(0x105658)), Mode::Barter(FormId(0x104C0C))] {
-            assert_eq!(pick_hint(mode, Side::Player, Labels::Xbox).as_deref(), Some("LT)"));
-            assert_eq!(pick_hint(mode, Side::Container, Labels::Xbox).as_deref(), Some("RT)"));
-            assert_eq!(pick_hint(mode, Side::Player, Labels::PlayStation).as_deref(), Some("L2)"));
+            assert_eq!(pick_hint(mode, Side::Player, Labels::Xbox).as_deref(), Some("[LT]"));
+            assert_eq!(pick_hint(mode, Side::Container, Labels::Xbox).as_deref(), Some("[RT]"));
+            assert_eq!(pick_hint(mode, Side::Player, Labels::PlayStation).as_deref(), Some("[L2]"));
             assert_eq!(pick_hint(mode, Side::Player, Labels::Keys), None);
         }
         assert_eq!(pick_hint(Mode::Inventory, Side::Player, Labels::Xbox), None);

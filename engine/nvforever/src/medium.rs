@@ -888,6 +888,7 @@ pub struct ViewKey {
     pub hdr: bool,
     pub fsr: Option<crate::upscaler::UpscaleQuality>,
     pub dlss: Option<crate::upscaler::UpscaleQuality>,
+    pub sgsr2: Option<crate::upscaler::UpscaleQuality>,
     pub jitter: bool,
     /// What else of the main view's mesh pipeline key changes in play: the shadow filter, the
     /// depth, normal and motion prepasses (graphics.rs `apply`), the ambient occlusion in the
@@ -1395,7 +1396,7 @@ pub(crate) fn follow_medium(
     frame: Res<FrameCount>,
     cams: Query<
         (
-            (Entity, Option<&Camera>, Option<&Msaa>, Has<bevy::camera::Hdr>, Option<&crate::fsr::FsrUpscaling>, Option<&crate::upscaler::DlssUpscaling>, Has<TemporalJitter>),
+            (Entity, Option<&Camera>, Option<&Msaa>, Has<bevy::camera::Hdr>, Option<&crate::fsr::FsrUpscaling>, Option<&crate::upscaler::DlssUpscaling>, Option<&crate::upscaler::sgsr2::Sgsr2Upscaling>, Has<TemporalJitter>),
             (
                 Option<&bevy::light::ShadowFilteringMethod>,
                 Has<bevy::core_pipeline::prepass::DepthPrepass>,
@@ -1410,12 +1411,13 @@ pub(crate) fn follow_medium(
     mut state: Local<MediumFollow>,
 ) {
     let view = cams.single().ok().map(|c| c.0 .0);
-    let key = cams.single().ok().map(|((_, cam, msaa, hdr, fsr, dlss, jitter), (filter, depth, normal, motion, occlusion))| ViewKey {
+    let key = cams.single().ok().map(|((_, cam, msaa, hdr, fsr, dlss, sgsr2, jitter), (filter, depth, normal, motion, occlusion))| ViewKey {
         viewport: cam.and_then(Camera::physical_viewport_size),
         samples: msaa.map_or(1, |m| m.samples()),
         hdr,
         fsr: fsr.map(|f| f.quality),
         dlss: dlss.map(|d| d.quality),
+        sgsr2: sgsr2.map(|s| s.0),
         jitter,
         shadow_filter: filter.copied(),
         prepasses: [depth, normal, motion],
@@ -2651,7 +2653,7 @@ mod tests {
     use super::*;
 
     fn key(w: u32, h: u32) -> Option<ViewKey> {
-        Some(ViewKey { viewport: Some(UVec2::new(w, h)), samples: 4, hdr: true, fsr: None, dlss: None, jitter: false, shadow_filter: None, prepasses: [false; 3], occlusion: false, sun: [false; 3] })
+        Some(ViewKey { viewport: Some(UVec2::new(w, h)), samples: 4, hdr: true, fsr: None, dlss: None, sgsr2: None, jitter: false, shadow_filter: None, prepasses: [false; 3], occlusion: false, sun: [false; 3] })
     }
 
     /// Runs `plan` with a stand-in render world: it wants `size` for the epoch it last saw and

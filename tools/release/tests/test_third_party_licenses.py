@@ -65,6 +65,13 @@ class StreamlineNotice(unittest.TestCase):
         self.assertEqual(out.count(whole), 1, "the notice's full text, once")
         self.assertIn("MIT text of alpha", out, "the packages' texts are still there")
 
+    def test_the_output_includes_the_full_sgsr2_bsd_notice(self):
+        out, _ = tpl.render(self.pkgs, "rustc 1.0.0 (test)")
+        text = (tpl.REPO / "engine" / "vendor" / "sgsr2" / "LICENSE").read_text(encoding="utf-8").strip()
+        self.assertIn("Qualcomm Snapdragon Game Super Resolution 2", out)
+        self.assertIn("SPDX-License-Identifier: BSD-3-Clause", text)
+        self.assertEqual(out.count(text), 1)
+
     def test_the_output_names_no_nvidia_binary(self):
         out, _ = tpl.render(self.pkgs, "rustc 1.0.0 (test)")
         lowered = out.lower()

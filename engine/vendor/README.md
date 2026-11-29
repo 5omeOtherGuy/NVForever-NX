@@ -1651,6 +1651,16 @@ for one); `cargo xtask vendor` downloads the whole AMD SDK and is not needed. No
 AMD's signed DLLs (FSR SDK 2.x), its frame-generation swapchain and DLLs, the SDK's samples
 and prebuilt binaries.
 
+## SGSR 2 (BSD-3-Clause, Qualcomm Innovation Center, Inc.)
+
+[SnapdragonGameStudios/snapdragon-gsr](https://github.com/SnapdragonGameStudios/snapdragon-gsr)
+at `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e`. The GLSL sources from
+`sgsr/v2/include/glsl_2_pass_cs/` (trailing whitespace trimmed) and the upstream
+`LICENSE` live in `sgsr2/`.
+The engine compiles the two WGSL ports through wgpu. There are zero proprietary
+DLLs or precompiled shader blobs. The release's third-party notices include the
+full BSD-3-Clause text.
+
 ## Dropped
 
 - bevy_pbr 0.19.1 (#903, PR #905): the bindless index-table comparator in

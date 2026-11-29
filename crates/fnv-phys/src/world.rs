@@ -210,6 +210,10 @@ pub struct Stats {
     /// differ run to run).
     #[serde(skip)]
     pub solver_us: [u64; 6],
+    /// Where the rapier steps ran (`crate::step_cores`, #2082; all 0 without the
+    /// `solver-timers` feature on Windows). Not serialized.
+    #[serde(skip)]
+    pub step_cores: crate::step_cores::StepCores,
     /// Bodies and colliders rapier disabled so far for state that went NaN or infinite,
     /// each counted once (`crate::quarantine`).
     pub quarantined_bodies: usize,
@@ -244,6 +248,9 @@ struct PreparedObject {
     index: u16,
     layer: u8,
     motion: Motion,
+    /// A loose body on the Non Collidable layer, placed fixed and touching nothing
+    /// ([`rooted`]).
+    rooted: bool,
     material: Material,
     /// Body pose in the world, rapier units.
     pose: Pose,
@@ -254,6 +261,20 @@ struct PreparedObject {
     shell: f32,
     /// The node the object hangs on (`CollisionObject::node`).
     node: Option<String>,
+}
+
+/// A dynamic body on the Non Collidable layer: the pickable plants White Horse Nettle and
+/// Broc Flower carry one, a 45 kg box standing on its end (grab.md §3). In the original
+/// nothing moved them: walking into them (the players' report, #4917), shots or a frag
+/// grenade's blast beside them (observer check 278 [observed]); a nettle held with the
+/// grab key and let go was read 170 units under the ground, so its body met nothing
+/// there, terrain included. Placed as a dynamic body here it was knocked over when the
+/// player walked into it and clinked on landing (#4917). It is placed as a fixed body that
+/// has no contacts with any other (queries still see it, as they see the plants'
+/// non-collidable statics) [design: the observed stillness; the grab the original allows
+/// stays off, #3389].
+fn rooted(o: &CollisionObject) -> bool {
+    o.layer == crate::layers::NON_COLLIDABLE && o.motion == Motion::Dynamic
 }
 
 /// The surface and mass properties of a collision object.
@@ -302,10 +323,12 @@ impl PreparedRef {
             if leaves.is_empty() {
                 continue;
             }
+            let rooted = rooted(o);
             out.objects.push(PreparedObject {
                 index: i as u16,
                 layer: o.layer,
-                motion: o.motion,
+                motion: if rooted { Motion::Static } else { o.motion },
+                rooted,
                 material: Material { friction: o.friction, restitution: o.restitution, mass: o.mass, code: o.material },
                 pose: body_pose,
                 wind: o.wind,
@@ -488,6 +511,8 @@ pub struct PhysWorld {
     pub(crate) hitvol_pending: Vec<(ColliderHandle, RigidBodyHandle, Pose)>,
     /// [`Stats::solver_us`], milliseconds.
     pub(crate) solver_ms: [f64; 6],
+    /// [`Stats::step_cores`].
+    pub(crate) step_cores: crate::step_cores::StepCores,
     /// The moving bodies' poses before the last step, for drawing between steps
     /// (`crate::drawn`).
     pub(crate) before: crate::drawn::Before,
@@ -556,6 +581,7 @@ impl PhysWorld {
             standalone_hit_volumes: true,
             hitvol_pending: Vec::new(),
             solver_ms: [0.0; 6],
+            step_cores: Default::default(),
             before: Default::default(),
             quarantined: Default::default(),
         }
@@ -651,6 +677,12 @@ impl PhysWorld {
                 self.wind.entry(p.form_id).or_default().push(body);
             }
             report.colliders += self.attach(body, owner, &o.material, o.leaves, o.shell);
+            if o.rooted {
+                for c in self.w.bodies[body].colliders().to_vec() {
+                    self.w.colliders[c].set_collision_groups(crate::actors::NO_CONTACTS);
+                    self.w.colliders[c].set_solver_groups(crate::actors::NO_CONTACTS);
+                }
+            }
             if o.motion == Motion::Dynamic {
                 self.set_mass(body, o.material.mass);
                 self.heavy_unpushed(body);
@@ -1109,7 +1141,9 @@ impl PhysWorld {
         self.keep_poses_before();
         {
             let _span = tracing::info_span!("phys::rapier_step").entered();
+            let began = crate::step_cores::begin();
             self.step_world();
+            crate::step_cores::end(began, &mut self.step_cores);
             let c = &self.w.physics_pipeline.counters;
             for (a, t) in self.solver_ms.iter_mut().zip([c.solver.velocity_assembly_time, c.solver.velocity_resolution_time, c.stages.collision_detection_time, c.stages.island_construction_time, c.stages.ccd_time, c.step_time]) {
                 *a += t.time_ms();
@@ -1165,6 +1199,15 @@ impl PhysWorld {
     /// whoever asks).
     pub fn update_queries_for(&mut self, by: QueryConsumer) {
         if self.dirty {
+            // Character controllers (`solid_for`) unconditionally ignore `Owner::Actor` hit
+            // volumes (`combat.md §5.2`), so a HitVolume-only dirty mark does not affect
+            // player or NPC movement queries; keep `dirty` set so `Cast` and `Step` still
+            // flush the updated hit volumes [design].
+            if matches!(by, QueryConsumer::Controller | QueryConsumer::Npc)
+                && self.dirty_by == (1 << DirtyBy::HitVolume as u8)
+            {
+                return;
+            }
             // Only when there is work: this is called before every query.
             let _span = tracing::info_span!("phys::query_refresh").entered();
             self.count_refresh(by);
@@ -1361,6 +1404,7 @@ impl PhysWorld {
         s.joints = self.w.impulse_joints.len();
         (s.quarantined_bodies, s.quarantined_colliders) = self.quarantined.counts();
         s.solver_us = self.solver_ms.map(|v| (v * 1000.0) as u64);
+        s.step_cores = self.step_cores;
         s
     }
 
@@ -1413,6 +1457,7 @@ impl PhysWorld {
             standalone_hit_volumes: self.standalone_hit_volumes,
             hitvol_pending: self.hitvol_pending.clone(),
             solver_ms: self.solver_ms,
+            step_cores: self.step_cores,
             before: self.before.clone(),
             quarantined: self.quarantined.clone(),
         }

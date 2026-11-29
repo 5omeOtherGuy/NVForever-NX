@@ -25,7 +25,7 @@ const PBR_FUNCTIONS: &str = "embedded://bevy_pbr/render/pbr_functions.wesl";
 mod display_shader;
 #[cfg(test)]
 pub(crate) use self::display_shader::{
-    lighting_patched, spot_display_scale, spot_specular_scale, BEVY_ATTENUATION,
+    lighting_patched, flashlight_display_scale, flashlight_specular_scale, BEVY_ATTENUATION,
     FIRST_PERSON_FLASHLIGHT_DIFFUSE, FIRST_PERSON_FLASHLIGHT_SPECULAR, FRESNEL_EDIT,
     GAME_ATTENUATION, PHYSICAL_ATTENUATION, SPECULAR_EDITS,
 };
@@ -127,7 +127,66 @@ impl Plugin for LightsPlugin {
             .insert_resource(FunctionsShader { handle: functions, patched: false })
             .insert_resource(TonemapShader { handle: tonemapping, patched: false, hdr: false })
             .add_systems(PreUpdate, patch_clip)
-            .add_systems(Update, (patch_attenuation, patch_display_sum, sync_script_lights, animate_lights, bind_model_lights, animate_model_lights).chain().after(nvf_play::PlaySet::Scripts));
+            .add_systems(Update, (patch_attenuation, patch_display_sum, sync_script_lights, dropped_lights, animate_lights, bind_model_lights, animate_model_lights).chain().after(nvf_play::PlaySet::Scripts));
+    }
+}
+
+/// Marks a created light whose light [`dropped_lights`] has dealt with.
+#[derive(Component)]
+struct DroppedLightDone;
+
+/// A light a script created at run time (`nvf_play::dropped::DroppedLight`, a
+/// `PlaceAtMe` of a LIGH) sheds the light a placed reference of its base would
+/// ([`spawn_light`]: colour, radius, flicker, the model's `AttachLight` node), hung from
+/// the root nvf-play draws it under, so it moves with it and goes when the script deletes
+/// it or its cell unloads [design]. That it lights at all, in single player as in co-op, is
+/// [hypothesis: the original lights created references as placed ones; observer check
+/// 4884-placeatme-light-sheds-light].
+#[allow(clippy::too_many_arguments)]
+fn dropped_lights(
+    mut commands: Commands,
+    added: Query<(Entity, &nvf_play::dropped::DroppedLight), Without<DroppedLightDone>>,
+    world: Option<Res<WorldData>>,
+    streamer: Option<Res<crate::world::Streamer>>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
+    mut models: nvf_assets::model::ModelCtx,
+    mut emittance: Option<ResMut<crate::emittance::EmittanceState>>,
+) {
+    // A light waits, unmarked, until the resources exist: `Added` would be spent by a frame
+    // that returned early here, and the light would never come on until its cell reloaded.
+    if added.is_empty() {
+        return;
+    }
+    let (Some(world), Some(emittance)) = (world, emittance.as_deref_mut()) else { return };
+    let scale = streamer.map_or(1.0, |s| s.light_scale);
+    for (root, l) in &added {
+        commands.entity(root).insert(DroppedLightDone);
+        let Some(base) = fnv_world::placed::base_object(world.lo, world.schema, l.base) else { continue };
+        let pos = sim.as_ref().and_then(|s| s.world.peek(fnv_sim::FormId(l.reference))).map_or([0.0; 3], |s| s.pos);
+        let placed = created_placement(l.reference, l.base, pos);
+        let lit = spawn_light(&mut commands, root, &world, l.base, base.model.as_deref(), &mut models, bevy::math::Affine3A::IDENTITY, scale, &placed, emittance).is_some_and(|s| s.emitting);
+        info!("lights: created light 0x{:08X} (base 0x{:08X}) {}", l.reference, l.base, if lit { "lit" } else { "sheds no light (negative, off by default, no radius or black)" });
+    }
+}
+
+/// The placement [`spawn_light`] reads for a created reference: its FormID (the flicker's
+/// phase), base and position (the cell its light is faded with); no XRDS or emittance, as
+/// `PlaceAtMe` gives none.
+pub fn created_placement(reference: u32, base: u32, position: [f32; 3]) -> Placement {
+    Placement {
+        form_id: reference,
+        sig: *b"REFR",
+        flags: 0,
+        base: Some(base),
+        position,
+        rotation: [0.0; 3],
+        scale: 1.0,
+        enable_parent: None,
+        open_by_default: false,
+        teleport: false,
+        emittance: None,
+        imposter: false,
+        primitive: false,
     }
 }
 
@@ -417,6 +476,29 @@ pub struct SessionLight {
     model_driven: bool,
     seed: f32,
     seen: Option<u64>,
+}
+
+#[cfg(test)]
+impl SessionLight {
+    pub(crate) fn test_stub() -> Self {
+        Self {
+            base: 0,
+            original: fnv_world::lighting::LightData {
+                radius: 128.0,
+                color: [255, 255, 255],
+                flags: 0,
+                falloff_exponent: 1.0,
+                fov: 90.0,
+                fade: 1.0,
+            },
+            radius_offset: None,
+            scale: 1.0,
+            model_color: None,
+            model_driven: false,
+            seed: 0.0,
+            seen: None,
+        }
+    }
 }
 
 struct LightValues {
@@ -1386,36 +1468,52 @@ mod tests {
         assert!(reflection_gate::gate_patched(&input).is_none());
     }
 
-    /// Issue #3121: on `FIRST_PERSON_DEPTH` shapes only, shadow-casting spot lights
-    /// (the player's flashlight) take the diffuse and specular scales in
-    /// `lights/display_shader.rs`, matching the Rust constants, while `!FIRST_PERSON_DEPTH`
-    /// keeps full strength and the full shader-patch chain stays balanced.
+    /// Issue #3121: on `FIRST_PERSON_DEPTH` shapes only, the player's flashlight (the light
+    /// with the lightmapped-diffuse flag cleared, spot or point, with shadows or without:
+    /// #3280) takes the diffuse and specular scales in `lights/display_shader.rs`, matching
+    /// the Rust constants, while `!FIRST_PERSON_DEPTH` keeps full strength and the full
+    /// shader-patch chain stays balanced.
     #[test]
-    fn first_person_flashlight_patch_scales_shadow_spots_only() {
+    fn first_person_flashlight_patch_scales_the_flashlight_only() {
         let chained = reflection_gate::gate_patched(&chain_before_gate())
             .expect("full pbr_functions patch chain applies");
         assert!(crate::sun_visibility::tests::balanced(&chained));
         let diffuse_lit = format!(
-            "let nvf_fp_scale = select(1.0, {:.2}, ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u);",
+            "let nvf_fp_scale = select(1.0, {:.2}, nvf_is_flashlight(light_id));",
             FIRST_PERSON_FLASHLIGHT_DIFFUSE,
         );
         let spec_lit = format!(
-            "direct_light += light_contrib * (max(shadow, 0.0) * select(1.0, {:.2}, (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u));",
+            "direct_light += light_contrib * (max(shadow, 0.0) * select(1.0, {:.2}, nvf_is_flashlight(light_id)));",
             FIRST_PERSON_FLASHLIGHT_SPECULAR,
         );
         assert_eq!(chained.matches(&diffuse_lit).count(), 1, "diffuse scale matches Rust constant once");
-        assert_eq!(chained.matches(&spec_lit).count(), 1, "specular scale matches Rust constant once");
+        // Point and spot loops alike: a point flashlight is scaled as a spot one is.
+        assert_eq!(chained.matches(&spec_lit).count(), 2, "specular scale matches Rust constant in both loops");
         assert_eq!(
-            chained.matches("@if(!FIRST_PERSON_DEPTH)\n    let nvf_fp_scale = 1.0;").count(),
+            chained.matches("nvf_first_person_diffuse(light_id) * view_bindings::view.exposure").count(),
+            1,
+            "nvf_point_display, which nvf_spot_display goes through, takes the diffuse scale",
+        );
+        assert_eq!(
+            chained
+                .matches("(view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) == 0u")
+                .count(),
+            1,
+            "the flashlight is known by its mark, not by its shadows",
+        );
+        assert_eq!(
+            chained.matches("@if(!FIRST_PERSON_DEPTH)
+    let nvf_fp_scale = 1.0;").count(),
             1,
             "world and third-person spot diffuse stay at 1.0",
         );
         assert_eq!(
             // (`max(shadow, 0.0)`: a held lamp's shadow may be under 0, which only the display
             // sum takes; lights/display_shader.rs `DISPLAY_EDITS`.)
-            chained.matches("@if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * max(shadow, 0.0);").count(),
-            1,
-            "world and third-person spot specular stay unscaled",
+            chained.matches("@if(!FIRST_PERSON_DEPTH)
+        direct_light += light_contrib * max(shadow, 0.0);").count(),
+            2,
+            "world and third-person point and spot specular stay unscaled",
         );
     }
 }

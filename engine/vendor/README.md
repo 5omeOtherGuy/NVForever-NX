@@ -1461,6 +1461,26 @@ inside the driver before the first frame in 5 of 6 launches [observed, 2026-11-2
 upstream's change exactly: gfx-rs/wgpu#10124 on trunk, the 30.x backport gfx-rs/wgpu#10985
 open. Drop it when the wgpu-hal that Bevy uses carries it.
 
+Windows swapchain acquire-fence timeout and diagnostics (marked `NVForever (2026-11-26)`,
+`src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`):
+
+- `NativeSwapchain::acquire` (`wait_and_reset_acquire_fence`): on Windows, wgpu creates a
+  post-acquire `VkFence` (`self.fence`) and calls `vkWaitForFences(&[fence], true, timeout_ns)`
+  with wgpu-core's 1000 ms `FRAME_TIMEOUT_MS` after `vkAcquireNextImageKHR` has already
+  returned an image. Upstream passed that result directly to `map_host_device_oom_and_lost_err`,
+  which does not handle `VK_TIMEOUT` and turns it into `DeviceError::Unexpected` (`"Unexpected
+  error variant (driver implementation is at fault)"`), causing wgpu-core to permanently lose
+  a healthy Vulkan device during transient >1 s DWM/maximize/resize presentation stalls.
+  `wait_and_reset_acquire_fence` now logs a warning and retries `VK_TIMEOUT` up to
+  `MAX_ACQUIRE_FENCE_WAITS` (10) times before returning `SurfaceError::Outdated` so the
+  swapchain reconfigures cleanly, while preserving real `VK_ERROR_DEVICE_LOST` and OOM errors.
+- `map_acquire_next_image_error` and `map_present_error`: map
+  `VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT` to `SurfaceError::Outdated` instead of
+  `DeviceError::Unexpected`.
+- `vulkan::get_unexpected_err`: logs the raw `vk::Result` (`log::error!`) before returning
+  `DeviceError::Unexpected` so any remaining unexpected driver error code is preserved in run
+  logs.
+
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
 wgpu's shader translator, for the Vulkan SPIR-V of `@builtin(sample_mask)` (#2413). Vulkan
@@ -1590,6 +1610,16 @@ Shaderc) and run `cargo xtask compile-shaders` in `engine/vendor/wgpu-ffx` (`--o
 for one); `cargo xtask vendor` downloads the whole AMD SDK and is not needed. Not used:
 AMD's signed DLLs (FSR SDK 2.x), its frame-generation swapchain and DLLs, the SDK's samples
 and prebuilt binaries.
+
+## SGSR 2 (BSD-3-Clause, Qualcomm Innovation Center, Inc.)
+
+[SnapdragonGameStudios/snapdragon-gsr](https://github.com/SnapdragonGameStudios/snapdragon-gsr)
+at `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e`. The GLSL sources from
+`sgsr/v2/include/glsl_2_pass_cs/` (trailing whitespace trimmed) and the upstream
+`LICENSE` live in `sgsr2/`.
+The engine compiles the two WGSL ports through wgpu. There are zero proprietary
+DLLs or precompiled shader blobs. The release's third-party notices include the
+full BSD-3-Clause text.
 
 ## Dropped
 

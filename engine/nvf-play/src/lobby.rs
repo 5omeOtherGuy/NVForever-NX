@@ -59,7 +59,8 @@ use fnv_util::words::{tr, trf};
 use nvf_assets::GameData;
 
 /// The screen's width and top, interface units.
-const WIDTH: f32 = 820.0;
+/// 1040: 81% of a 4:3 screen, 68% of 16:10, 61% of 16:9 (the browser's table needs the room).
+const WIDTH: f32 = 1040.0;
 const TOP: f32 = 150.0;
 const PAD: f32 = 24.0;
 /// Small print's line step.
@@ -84,7 +85,7 @@ const MAX_TEXT: usize = 40;
 /// The Browse table's columns: the favourite mark, Name, Location, Players, Ping, Region and
 /// the lock, and each one's left edge across the panel's inner width (interface units).
 const COLUMNS: [&str; 7] = ["", "Name", "Location", "Players", "Ping", "Region", ""];
-const COLUMN_AT: [f32; 7] = [0.0, 28.0, 268.0, 470.0, 560.0, 650.0, 712.0];
+const COLUMN_AT: [f32; 7] = [0.0, 24.0, 280.0, 530.0, 650.0, 780.0, 900.0];
 
 /// The host's choices for its lobby (docs/design/coop-lobby-browser.md §4, §7): listed or
 /// not, its title in the browser (empty: "<name>'s game"), and its password (empty: none).
@@ -906,10 +907,10 @@ fn input(
     } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) {
         chosen = list.get(screen.selected).copied();
     }
-    if keys.just_pressed(KeyCode::ArrowUp) {
+    if keys.any_just_pressed([KeyCode::ArrowUp, KeyCode::ArrowLeft]) {
         screen.selected = (screen.selected + list.len() - 1) % list.len();
     }
-    if keys.just_pressed(KeyCode::ArrowDown) {
+    if keys.any_just_pressed([KeyCode::ArrowDown, KeyCode::ArrowRight]) {
         screen.selected = (screen.selected + 1) % list.len();
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -1488,8 +1489,64 @@ fn players(v: &mut Vec<Piece>, state: &LobbyState) {
     }
 }
 
-/// The panel's backing: dark, mostly opaque [design].
-const BACKING: f32 = 0.92;
+/// The panel's outline, as bright as the report form's (`reports/form.rs`) [design].
+const PANEL_LINE: f32 = 170.0;
+/// Buttons side by side at most, across the panel [design].
+const BUTTONS_ACROSS: usize = 3;
+/// The room between buttons side by side, and round a button's words (interface units).
+const BUTTON_GAP: f32 = 10.0;
+const BUTTON_PAD: f32 = 16.0;
+/// An unchosen button's outline, as bright as the toolbar's boxes when off [design].
+const BUTTON_LINE: f32 = 90.0;
+
+/// Where a piece goes in the panel's inner box: its left, top, width and height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// Every piece's slot and the pieces' height in all. A run of buttons (taken or greyed) is
+/// laid out in a grid across the inner width, up to [`BUTTONS_ACROSS`] a row (fewer when a
+/// button's words need more room), the rows evened out (four: two and two); a button alone
+/// takes half the width. Every other piece is a row of its own. `height` measures a piece,
+/// `width` a button's words.
+fn place(pieces: &[Piece], inner: f32, height: impl Fn(&Piece) -> f32, width: impl Fn(&str) -> f32) -> (Vec<Slot>, f32) {
+    let mut out = Vec::with_capacity(pieces.len());
+    let mut y = 0.0;
+    let mut i = 0;
+    while i < pieces.len() {
+        let run = pieces[i..].iter().take_while(|p| matches!(p, Piece::Button(..) | Piece::Off(_))).count();
+        if run == 0 {
+            let h = height(&pieces[i]);
+            out.push(Slot { x: 0.0, y, w: inner, h });
+            y += h;
+            i += 1;
+            continue;
+        }
+        let need = pieces[i..i + run]
+            .iter()
+            .map(|p| match p {
+                Piece::Button(_, t) | Piece::Off(t) => width(t) + 2.0 * BUTTON_PAD,
+                _ => 0.0,
+            })
+            .fold(0.0, f32::max);
+        let column = |k: usize| (inner - (k - 1) as f32 * BUTTON_GAP) / k as f32;
+        let most = (1..=BUTTONS_ACROSS).rev().find(|&k| column(k) >= need).unwrap_or(1);
+        let rows = run.div_ceil(most);
+        let across = run.div_ceil(rows).max(most.min(2));
+        let w = column(across);
+        let h = height(&pieces[i]);
+        for j in 0..run {
+            out.push(Slot { x: (j % across) as f32 * (w + BUTTON_GAP), y: y + (j / across) as f32 * h, w, h });
+        }
+        y += rows as f32 * h;
+        i += run;
+    }
+    (out, y)
+}
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -1525,7 +1582,8 @@ fn draw(
     };
     let f = &look.0;
     let inner = WIDTH - 2.0 * PAD;
-    let total: f32 = now.iter().map(|p| height(p, |t| f.small.font.lines(t, Some(inner)).len())).sum::<f32>() + 2.0 * PAD;
+    let (slots, used) = place(&now, inner, |p| height(p, |t| f.small.font.lines(t, Some(inner)).len()), |t| f.entry.font.width(t));
+    let total = used + 2.0 * PAD;
     commands.spawn((LobbyRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(120))).with_children(|root| {
         // The menus under it keep still (and take no pointer).
         root.spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK.with_alpha(0.55)), Button));
@@ -1535,14 +1593,19 @@ fn draw(
             margin: UiRect::left(u(-WIDTH / 2.0)),
             top: u(TOP),
             width: u(WIDTH),
-            height: u(total),
+            height: u(total + 2.0 * LINE),
+            border: UiRect::all(u(LINE)),
             ..default()
         };
-        root.spawn((panel, BackgroundColor(Color::BLACK.with_alpha(BACKING)))).with_children(|p| {
-            let mut y = PAD;
-            for piece in &now {
-                let h = height(piece, |t| f.small.font.lines(t, Some(inner)).len());
+        root.spawn((panel, // Opaque, the report form's fill: black of 0.92 blended in linear light let a
+        // third of the menu's logo through.
+        crate::pause::form_panel(), BorderColor::all(amber(PANEL_LINE)))).with_children(|p| {
+            for (piece, slot) in now.iter().zip(&slots) {
+                let (y, h) = (PAD + slot.y, slot.h);
                 let at = |w: f32, h: f32| Node { position_type: PositionType::Absolute, left: u(PAD), top: u(y), width: u(w), height: u(h), ..default() };
+                // A button in its grid cell, outlined; its words in the middle.
+                let cell = Node { position_type: PositionType::Absolute, left: u(PAD + slot.x), top: u(y), width: u(slot.w), height: u(ITEM), border: UiRect::all(u(LINE)), ..default() };
+                let middle = |t: &str| ((slot.w - f.entry.font.width(t)) / 2.0 - LINE).max(BUTTON_PAD / 2.0);
                 match piece {
                     Piece::Title(t) => {
                         p.spawn(at(inner, ITEM)).with_children(|n| text(n, &f.entry, t, 0.0, ITEM * 0.72, color(Shade::Bright)));
@@ -1555,13 +1618,12 @@ fn draw(
                         p.spawn(at(inner, ITEM + 8.0)).with_children(|n| text(n, &f.entry, t, ((inner - w) / 2.0).max(0.0), ITEM * 0.8, color(Shade::Bright)));
                     }
                     Piece::Off(t) => {
-                        p.spawn(at(320.0, ITEM)).with_children(|n| text(n, &f.entry, t, 12.0, ITEM * 0.72, color(Shade::Dim)));
+                        p.spawn((cell, BorderColor::all(amber(BUTTON_LINE * 0.5)))).with_children(|n| text(n, &f.entry, t, middle(t), ITEM * 0.72, color(Shade::Dim)));
                     }
                     Piece::Button(act, t) => {
-                        let node = at(320.0, ITEM);
-                        let mut e = if Some(*act) == chosen { p.spawn(highlight(node)) } else { p.spawn(node) };
+                        let mut e = if Some(*act) == chosen { p.spawn(highlight(cell)) } else { p.spawn((cell, BorderColor::all(amber(BUTTON_LINE)))) };
                         e.insert((Button, *act));
-                        e.with_children(|n| text(n, &f.entry, t, 12.0, ITEM * 0.72, color(Shade::Bright)));
+                        e.with_children(|n| text(n, &f.entry, t, middle(t), ITEM * 0.72, color(Shade::Bright)));
                     }
                     Piece::Row(act, t) => {
                         let node = at(inner, h);
@@ -1583,13 +1645,19 @@ fn draw(
                     }
                     Piece::Bar(items) => {
                         let mut x = PAD;
-                        for (act, t, on) in items {
-                            let w = f.small.font.width(t) + 28.0;
+                        let natural: Vec<f32> = items.iter().map(|(_, t, _)| f.small.font.width(t) + 2.0 * BUTTON_PAD).collect();
+                        let room = inner - (items.len() as f32 - 1.0) * BUTTON_GAP;
+                        // The tabs keep their size; a toolbar fills the width (and never runs past it).
+                        let sum: f32 = natural.iter().sum();
+                        let scale = if items.len() > 2 || sum > room { room / sum } else { 1.0 };
+                        for ((act, t, on), w) in items.iter().zip(natural) {
+                            let w = w * scale;
+                            let inset = ((w - f.small.font.width(t)) / 2.0 - LINE).max(2.0);
                             let node = Node { position_type: PositionType::Absolute, left: u(x), top: u(y), width: u(w), height: u(ITEM), border: UiRect::all(u(LINE)), ..default() };
                             let mut e = if Some(*act) == chosen { p.spawn(highlight(node)) } else { p.spawn((node, BorderColor::all(amber(if *on { 255.0 } else { 90.0 })))) };
                             e.insert((Button, *act));
-                            e.with_children(|n| text(n, &f.small, t, 14.0, ITEM * 0.62, color(if *on { Shade::Bright } else { Shade::Dim })));
-                            x += w + 10.0;
+                            e.with_children(|n| text(n, &f.small, t, inset, ITEM * 0.62, color(if *on { Shade::Bright } else { Shade::Dim })));
+                            x += w + BUTTON_GAP;
                         }
                     }
                     Piece::Heads(items) => {
@@ -1609,7 +1677,7 @@ fn draw(
                         e.with_children(|n| {
                             for (i, c) in cells.iter().enumerate() {
                                 // Cut to its column, so a long title does not run into the next.
-                                let room = COLUMN_AT.get(i + 1).map_or(inner - COLUMN_AT[i], |next| next - COLUMN_AT[i]) - 10.0;
+                                let room = COLUMN_AT.get(i + 1).map_or(inner - COLUMN_AT[i], |next| next - COLUMN_AT[i]) - 18.0;
                                 let mut c = c.clone();
                                 while !c.is_empty() && f.small.font.width(&c) > room {
                                     c.pop();
@@ -1619,7 +1687,6 @@ fn draw(
                         });
                     }
                 }
-                y += h;
             }
         });
     });
@@ -1779,7 +1846,7 @@ mod tests {
         assert!(p.contains(&Piece::Line("Players (6 of 6):".into(), Shade::Dim)));
         // The panel's height as `draw` measures it, a long line taken as three lines of
         // small print (the font is not loaded here): it stays inside the 960-unit screen.
-        let total: f32 = p.iter().map(|x| height(x, |t| if t.len() > 50 { 3 } else { 1 })).sum::<f32>() + 2.0 * PAD;
+        let total = measured(&p);
         assert!(TOP + total <= 960.0, "the six-player lobby reaches {}", TOP + total);
     }
 
@@ -1890,6 +1957,42 @@ mod tests {
 
     /// The Browse tab asks the service as it opens and on Refresh, with the search; its
     /// list and many rows fit the screen, scrolling past [`BROWSE_ROWS`].
+    /// The panel's height as `draw` lays it out: a long line taken as three lines of small
+    /// print, a button's words as 14 units a character (wider than font 7's).
+    fn measured(p: &[Piece]) -> f32 {
+        place(p, WIDTH - 2.0 * PAD, |x| height(x, |t| if t.len() > 50 { 3 } else { 1 }), |t| t.chars().count() as f32 * 14.0).1 + 2.0 * PAD + 2.0 * LINE
+    }
+
+    #[test]
+    fn buttons_spread_across_the_panel_in_even_rows() {
+        let inner = WIDTH - 2.0 * PAD;
+        let b = |t: &str| Piece::Button(Act::Back, t.into());
+        let h = |p: &Piece| height(p, |_| 1);
+        let w = |t: &str| t.chars().count() as f32 * 14.0;
+        // Four short buttons: two rows of two, each half the width, the second row under the first.
+        let four = [b("Kick"), b("Ban"), b("Close Lobby"), b("Back")];
+        let (s, total) = place(&four, inner, h, w);
+        let half = (inner - BUTTON_GAP) / 2.0;
+        assert_eq!((s[0].x, s[1].x, s[2].x), (0.0, half + BUTTON_GAP, 0.0));
+        assert_eq!((s[0].w, s[0].y, s[2].y), (half, 0.0, ITEM + 6.0));
+        assert_eq!(total, 2.0 * (ITEM + 6.0));
+        // Five: three and two, a third of the width each; the last reaches the right edge.
+        let five = [b("A"), b("B"), b("C"), b("D"), b("E")];
+        let (s, _) = place(&five, inner, h, w);
+        assert!((s[2].x + s[2].w - inner).abs() < 0.01 && s[3].y > s[2].y && s[3].x == 0.0);
+        // A button alone: half the width, not the whole.
+        let (s, _) = place(&[b("Back")], inner, h, w);
+        assert_eq!(s[0].w, half);
+        // Words too long for three across: two.
+        let long = [b("Remove from Favourites"), b("Report"), b("Back")];
+        let (s, _) = place(&long, inner, h, w);
+        assert!(s[2].y > s[0].y && s.iter().all(|x| x.w >= w("Remove from Favourites") + 2.0 * BUTTON_PAD));
+        // Other pieces keep a row of their own, the full width, between the runs.
+        let mixed = [b("Join"), Piece::Line("x".into(), Shade::Dim), b("Back")];
+        let (s, _) = place(&mixed, inner, h, w);
+        assert_eq!((s[1].x, s[1].w, s[1].y), (0.0, inner, ITEM + 6.0));
+    }
+
     #[test]
     fn the_browse_tab_asks_the_service_and_fits_the_screen() {
         let mut screen = opened(Mode::Join);
@@ -1902,7 +2005,7 @@ mod tests {
         let p = pieces(&screen, &many);
         assert_eq!(p.iter().filter(|x| matches!(x, Piece::Cells(..))).count(), BROWSE_ROWS);
         assert!(p.iter().any(|x| matches!(x, Piece::Line(t, _) if t.contains("more below"))));
-        let total: f32 = p.iter().map(|x| height(x, |t| if t.len() > 50 { 3 } else { 1 })).sum::<f32>() + 2.0 * PAD;
+        let total = measured(&p);
         assert!(TOP + total <= 960.0, "the Browse tab reaches {}", TOP + total);
         // Failed: why.
         let failed = LobbyState { browse: Browse::Failed("No service.".into()), ..default() };
@@ -1977,7 +2080,7 @@ mod tests {
         assert!(p.contains(&Piece::Row(Act::Line(house), "  Mr. House   Synced".into())), "{p:?}");
         assert!(p.iter().any(|x| matches!(x, Piece::Line(t, Shade::Dim) if t.contains("more below"))), "the list scrolls: {p:?}");
         // The menu fits the screen (a long line taken as three lines of small print).
-        let total: f32 = p.iter().map(|x| height(x, |t| if t.len() > 50 { 3 } else { 1 })).sum::<f32>() + 2.0 * PAD;
+        let total = measured(&p);
         assert!(TOP + total <= 960.0, "the Questlines menu reaches {}", TOP + total);
         assert_eq!(sync_press(&mut screen, &state, Act::Line(house)), Some(Some(LobbyRequest::SitOut { line: house, out: true })));
         // Sat out (as the view says next frame): shown, and a click takes it again.

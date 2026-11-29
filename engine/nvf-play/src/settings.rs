@@ -519,7 +519,14 @@ impl Settings {
         // `settings_layout::NEEDS` and `NEEDS_CHOICE`, which the launcher follows too).
         crate::settings_layout::needs(key).into_iter().find_map(|r| {
             let p = self.index(r.parent)?;
-            let holds = if r.choices.is_empty() { self.value(world, p) >= 0.5 } else { self.choices(p).is_some_and(|c| r.choices.contains(&(c.chosen)(world).as_str())) };
+            let holds = if r.choices.is_empty() {
+                self.value(world, p) >= 0.5
+            } else if let Some(c) = self.choices(p) {
+                r.choices.contains(&(c.chosen)(world).as_str())
+            } else {
+                // A switch: its choices are "On" and "Off".
+                r.choices.contains(&if self.value(world, p) >= 0.5 { "On" } else { "Off" })
+            };
             (!holds).then_some(r.why)
         })
     }
@@ -1091,11 +1098,16 @@ pub fn fix_smooth_terrain() {
     info!("{}", crate::smooth_terrain::describe());
 }
 
-/// The UI scale is fixed for the run once the INI is read (`crate::interface::fix_ui_scale`).
-pub fn fix_ui_scale(menu: Option<Res<crate::menu_scale::MenuScale>>) {
+/// The UI scale is fixed for the run once the INI is read (`crate::interface::fix_ui_scale`);
+/// a game that starts in split screen draws its half's (`crate::split_screen::SplitAtStart`).
+pub fn fix_ui_scale(menu: Option<Res<crate::menu_scale::MenuScale>>, split: Option<Res<crate::split_screen::SplitAtStart>>, layout: Option<Res<crate::split_screen::SplitLayout>>) {
     let scale = menu.map_or_else(|| crate::interface::menu_scale_of(crate::interface::ui_scale_setting()), |menu| menu.scale());
     crate::menu_scale::publish(scale);
     crate::interface::fix_ui_scale();
+    if let Some(s) = split {
+        let half = s.layout.or(layout.map(|l| *l)).unwrap_or_default().half(s.screen);
+        crate::interface::set_split_ui(Some(crate::interface::split_ui_factors(half)), None);
+    }
 }
 
 /// `1`/`0` (also true/false, on/off, yes/no, any case).

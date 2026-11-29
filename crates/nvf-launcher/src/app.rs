@@ -3051,11 +3051,16 @@ impl App {
     fn mods_toolbar(&mut self, ui: &mut egui::Ui) {
         let help = "Drag a row to change priority: a lower mod wins a file both have. Right-click a mod or a plugin. Drop a folder or an archive on the list to install it. Apply saves the lists. Nothing is copied into Data.";
         let unsaved = self.page_unsaved();
-        let heading = if unsaved { "Mods *" } else { "Mods" };
+        let heading = match &self.profile_pick {
+            Some(name) if unsaved => format!("Mods — {name} *"),
+            Some(name) => format!("Mods — {name}"),
+            None if unsaved => "Mods *".into(),
+            None => "Mods".into(),
+        };
         let running = self.running();
         let mut switch_to: Option<String> = None;
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(heading).heading())).on_hover_text(help);
+            ui.add(egui::Label::new(RichText::new(heading).heading()).truncate()).on_hover_text(help);
             ui.add(egui::Label::new(RichText::new("drag to reorder; lower mods win a shared file").small().color(WEAK)).truncate()).on_hover_text(help);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("…", |ui| {

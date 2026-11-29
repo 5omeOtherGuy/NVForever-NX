@@ -70,7 +70,7 @@ use crate::sky::{Sun, ARMS_LAYER, BODY_LAYER, SHADOW_LAYER};
 use crate::world::WorldRoot;
 use crate::view_sway::{SwayInput, SwayPose, ViewSway};
 use crate::weapon_lower::{LowerInput, WeaponLower};
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems};
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::math::Affine3A;
 use bevy::mesh::VertexAttributeValues;
@@ -94,6 +94,7 @@ use nvf_play::combat::WeaponAnim;
 use nvf_play::control::{BodyView, PlayerControl};
 use nvf_play::phys::PhysState;
 use nvf_play::player::{MoveIntent, Player, MAX_PITCH};
+use nvf_play::script::ScriptState;
 use nvf_play::sim::SimState;
 use nvf_play::PlayWorld;
 use std::collections::HashMap;
@@ -1750,6 +1751,7 @@ impl Plugin for PlayerBodyPlugin {
             .init_resource::<crate::script_sequences::PlayerSequences>()
             .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, crate::script_sequences::prepare, drive_body, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
             .add_systems(Update, toggle_iron_sights)
+            .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate))
             .add_systems(PostUpdate, follow_script_nodes.after(crate::nif_mirror::MirrorSystems).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
             .add_systems(PostUpdate, sequence_pose_aid::observe.after(bevy::transform::TransformSystems::Propagate))
@@ -3540,6 +3542,18 @@ fn show_rigs(body: &mut Body, commands: &mut Commands, visibility: &mut Query<&m
     }
 }
 
+/// Apply the conversation's visibility to the arms and weapon together, after both
+/// activation and NPC packages have run. `show_rigs` still drives the rig root's
+/// visibility for the current pose and camera.
+fn sync_dialogue_rig_visibility(body: Res<PlayerBody>, script: Option<Res<ScriptState>>, mut visibility: Query<&mut Visibility>) {
+    let Some([lens, _]) = body.body.as_ref().and_then(|b| b.first.as_ref()).and_then(|f| f.lens) else { return };
+    let Ok(mut visible) = visibility.get_mut(lens) else { return };
+    let talking = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.dialogue.is_some());
+    if visible.set_if_neq(if talking { Visibility::Hidden } else { Visibility::Inherited }) {
+        debug!("player body: dialogue {} first-person rig (weapon {:?})", if talking { "hides" } else { "releases" }, body.motion.hands.phase);
+    }
+}
+
 /// Switch the held weapon model's particle systems on and off as the seen rig's clips
 /// say (`Animator::emitter`): the dynamite's `##PCloud01` sparks at the fuse from the
 /// throw clip's lighting to its release (docs/spec-notes/particles.md §7.6). A system
@@ -4505,6 +4519,97 @@ fn drive_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_npc_dialogue_rig_visibility(drawn: bool) {
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy::camera::visibility::VisibilityPlugin;
+        use fnv_esm::raw::{group_type, write_subrecords, Subrecord};
+
+        // [documented: schemas/fnv and crates/fnv-ai/tests/talk.rs] An authored NPC
+        // and one greeting, with INFO nested under its DIAL.
+        let npc = FormId(0x800);
+        let topic = FormId(0x801);
+        let info = FormId(0x802);
+        let record = |sig: &[u8; 4], id: FormId, fields: &[(&[u8; 4], &[u8])]| {
+            let fields: Vec<_> = fields.iter().map(|&(sig, data)| Subrecord { sig: *sig, data: data.to_vec(), extended: false }).collect();
+            let data = write_subrecords(&fields);
+            [&sig[..], &(data.len() as u32).to_le_bytes(), &[0; 4], &id.0.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &data].concat()
+        };
+        let group = |label: [u8; 4], kind: i32, data: &[u8]| {
+            [&b"GRUP"[..], &((24 + data.len()) as u32).to_le_bytes(), &label, &kind.to_le_bytes(), &[0; 8], data].concat()
+        };
+        let header = [1.34_f32.to_le_bytes(), 3_u32.to_le_bytes(), 0x803_u32.to_le_bytes()].concat();
+        let npc_group = group(*b"NPC_", group_type::TOP, &record(b"NPC_", npc, &[(b"EDID", b"Greeter\0")]));
+        let lines = record(b"INFO", info, &[(b"DATA", &[0; 4]), (b"TRDT", &[0; 24]), (b"NAM1", b"Hello.\0")]);
+        let dial = record(b"DIAL", topic, &[(b"EDID", b"GREETING\0"), (b"DATA", &[0; 2])]);
+        let children = group(topic.0.to_le_bytes(), group_type::TOPIC_CHILDREN, &lines);
+        let bytes = [
+            record(b"TES4", FormId(0), &[(b"HEDR", &header)]),
+            npc_group,
+            group(*b"DIAL", group_type::TOP, &[dial, children].concat()),
+        ].concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "Greeting.esp".into()).unwrap();
+        let mut scripts = ScriptState::over_plugins(&[plugin]);
+        let actor = scripts.rt.as_mut().unwrap().game.world.place(npc, None, [0.0; 3], [0.0; 3], 1).unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin))
+            .init_asset::<Mesh>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .add_plugins(VisibilityPlugin)
+            .insert_resource(scripts)
+            .insert_resource(PlayerControl { weapon_out: drawn, ..default() })
+            .add_systems(Update, move |mut scripts: ResMut<ScriptState>, mut frame: Local<u8>| {
+                let game = &mut scripts.rt.as_mut().unwrap().game;
+                match *frame {
+                    1 => assert_eq!(game.force_greet(actor, None), Ok(info)),
+                    2 => assert!(game.end_dialogue()),
+                    _ => {}
+                }
+                *frame += 1;
+            })
+            .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate));
+        let world = app.world_mut();
+        let lens = world.spawn(Visibility::Inherited).id();
+        let inner = world.spawn((Visibility::Inherited, ChildOf(lens))).id();
+        let root = world.spawn((Visibility::Inherited, ChildOf(inner))).id();
+        let arms = world.spawn((Visibility::Inherited, ChildOf(root))).id();
+        let weapon = world.spawn((if drawn { Visibility::Inherited } else { Visibility::Hidden }, ChildOf(root))).id();
+        let third = world.spawn(Visibility::Inherited).id();
+        let rig = |root| (root, crate::limbs::ActorRig {
+            reference: FormId::PLAYER_REF.0, base: FormId::PLAYER_BASE.0, body: FormId::PLAYER_BASE.0,
+            skeleton: String::new(), skel: Arc::new(PreparedSkeleton::default()), nodes: vec![root], base_scale: 1.0,
+        });
+        let mut body = PlayerBody::synthetic_script_models(rig(third), Some(rig(root)));
+        body.body.as_mut().unwrap().first.as_mut().unwrap().lens = Some([lens, inner]);
+        let hands = WeaponHands { phase: if drawn { WeaponPhase::Drawn } else { WeaponPhase::Holstered }, in_hand: drawn, ..default() };
+        body.motion.hands = hands;
+        world.insert_resource(body);
+
+        let check = |world: &World, talking: bool| {
+            assert_eq!(world.get::<InheritedVisibility>(arms).unwrap().get(), !talking);
+            assert_eq!(world.get::<InheritedVisibility>(weapon).unwrap().get(), drawn && !talking);
+            assert!(world.get::<InheritedVisibility>(third).unwrap().get());
+            assert_eq!(world.resource::<PlayerBody>().motion.hands, hands);
+            assert_eq!(world.resource::<PlayerControl>().weapon_out, drawn);
+        };
+        app.update();
+        check(app.world(), false);
+        app.update();
+        check(app.world(), true);
+        app.update();
+        check(app.world(), false);
+    }
+
+    #[test]
+    fn npc_dialogue_hides_and_restores_drawn_first_person_weapon() {
+        check_npc_dialogue_rig_visibility(true);
+    }
+
+    #[test]
+    fn npc_dialogue_leaves_first_person_weapon_holstered() {
+        check_npc_dialogue_rig_visibility(false);
+    }
 
     #[test]
     fn the_glance_draws_the_arm_smaller_and_fully_so_at_its_hold() {

@@ -44,6 +44,22 @@ keeps three text files in the home:
   winner at the bottom of the list.
 - `mod-locks.txt`: the locked mods, one name a line. MO2's list has no lock
   mark, so locks are kept beside it [design].
+- `mod-tags.txt`: each mod's own tags, one line a mod: `Name<TAB>tag1,tag2`,
+  names compared without case; a mod with no tags has no line. Unlike the
+  three above it is not a list and it is the same in every profile: the page's
+  Tags column and its Tags window read it; that window writes it, and so does a
+  rename, which carries the mod's tags to its new name [design] (code:
+  `fnv_install::mod_tags`, `App::write_mod_tags`).
+- `tools.txt`: the Tools tab's outside programs, one a line:
+  `name<TAB>path<TAB>arguments<TAB>folder`. A path inside the game folder is
+  stored relative to it, forward slashes and all; arguments are split where
+  whitespace is outside double quotes [design] (code: `crate::tools`,
+  `App::run_tool`).
+
+The home also keeps the Library tab's archives in `downloads/`: a copy of each archive
+whose install starts, so it can be installed again. Nothing is downloaded there. The mod
+each archive made is read from the install record in `mod-meta/<mod>/source.txt`
+[design] (code: `App::keep_download`, `App::library_tab`).
 
 A `mod-order.txt` in the launcher's earlier form is still read: lowest priority
 first, `*` on, a bare name off, `=` locked, `% name` a separator, `;` a comment.
@@ -134,6 +150,7 @@ the player sees it before playing:
   [design].
 - Play, Continue and the other starts ask "Play anyway" or "Cancel" while a
   plugin would be left out [design]. Nothing is written by the check.
+
 ## The plugin list's Origin column
 
 [design] The Origin column names where the game reads each plugin on a start

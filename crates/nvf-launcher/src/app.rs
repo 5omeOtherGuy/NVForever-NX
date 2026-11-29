@@ -6,6 +6,7 @@ use crate::catalog::rule_holds;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::theme::{self, BAD, CARD, GOLD, GOOD, LINE, WEAK};
+use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -235,6 +236,16 @@ pub struct App {
     folder_counts: HashMap<String, usize>,
     /// Loose files and plugins in each mod, relative to its Data folder when it has one.
     folder_files: HashMap<String, Vec<String>>,
+    /// What each mod folder holds: data, game-root or both (`modlist::folder_type`), or
+    /// `linked` when the folder in `mods` is a link to where it really sits.
+    folder_types: HashMap<String, &'static str>,
+    /// Each mod's note, from the last folder scan, so a search does not read the files.
+    mod_notes: HashMap<String, String>,
+    /// Each mod's install source line, from the last folder scan: the row's tooltip.
+    mod_sources: HashMap<String, String>,
+    /// The mod table's optional columns: priority and plugin count. Both start hidden.
+    mod_col_priority: bool,
+    mod_col_plugins: bool,
     /// Loose-file clashes. A lower ticked mod wins.
     clashes: HashMap<String, Vec<Clash>>,
     /// The find box on the load order.
@@ -245,8 +256,31 @@ pub struct App {
     picked_plugin: Option<String>,
     /// Scroll the mod list to that mod once.
     mod_jump: bool,
-    /// Show overwrites is on. Green: this mod's loose file wins. Red: a lower mod's copy wins.
-    show_overwrites: bool,
+    /// The Conflicts tab shows only the selected mods' conflicts.
+    conflicts_selected_only: bool,
+    /// The share of the page's width the mod list takes (`[Launcher] ModsSplit`).
+    mods_split: f32,
+    /// Ctrl+F asked for the mod search box this frame.
+    find_focus: bool,
+    /// The Log tab's text, read from `mods.log` when the tab opens or Reload is pressed.
+    mod_log: Option<String>,
+    /// The Overwrite tab's files, as paths below the folder and their sizes, read when the tab
+    /// opens or Reload is pressed.
+    overwrite_list: Option<Vec<(String, u64)>>,
+    /// The Library tab's archives, from the home's `downloads` folder.
+    downloads_list: Option<Vec<(String, u64)>>,
+    /// The download the Library tab is asking to remove.
+    library_remove: Option<String>,
+    /// The Tools tab's outside programs, from the home's `tools.txt`.
+    tools: Vec<Tool>,
+    /// The name typed for a new tool.
+    tool_name: String,
+    /// The tool whose name, path, arguments and folder are being edited.
+    tool_edit: Option<usize>,
+    tool_edit_name: String,
+    tool_edit_path: String,
+    tool_edit_args: String,
+    tool_edit_work: String,
     /// Apply is asking before it writes the lists.
     apply_ask: bool,
     /// The name typed for a profile. It is saved under the launcher's profiles folder, next to mods.
@@ -293,6 +327,19 @@ pub struct App {
     /// A separator being renamed. The window uses `separator_name`.
     separator_edit: Option<usize>,
     separator_name: String,
+    /// Each mod's tags, by name without case, from the home's `mod-tags.txt` (the same in
+    /// every profile).
+    mod_tags: HashMap<String, Vec<String>>,
+    /// The mod whose tags are being edited.
+    tags_for: Option<String>,
+    /// The tags the Tags window edits, as typed.
+    tags_edit: String,
+    /// The tags the open mod's files suggest: shown grey until the player adds one.
+    tags_suggested: Vec<&'static str>,
+    /// The separator whose colour is being picked, by name (no case).
+    sep_colour_for: Option<String>,
+    /// The colour the picker holds while it is open.
+    sep_colour_edit: [u8; 3],
     /// Focus the separator name once when the window opens.
     separator_focus: bool,
     /// Loose files a ticked mod already has. The install waits until the player decides.
@@ -309,7 +356,7 @@ pub struct App {
     install_source: Option<PathBuf>,
     /// The remembered profile was already loaded this run.
     profile_restored: bool,
-    /// 0 is the load order. 1 is the Saves tab on the right.
+    /// The tab open on the right of the Mods page (`TAB_*`).
     right_tab: u8,
     /// Used once by the next install, when a dropped archive supplies a mod name.
     install_name: String,
@@ -364,8 +411,58 @@ pub struct App {
 /// mod stays put when another row is dragged.
 type ModRow = fnv_install::mod_order::ModLine;
 
+/// The Mods page's tabs on the right.
+const TAB_PLUGINS: u8 = 0;
+const TAB_CONFLICTS: u8 = 1;
+const TAB_OVERWRITE: u8 = 2;
+const TAB_LIBRARY: u8 = 3;
+const TAB_SAVES: u8 = 4;
+const TAB_TOOLS: u8 = 5;
+const TAB_FAQ: u8 = 7;
+const TAB_RESOURCES: u8 = 8;
+const TAB_LOG: u8 = 9;
+/// Each tab: its id, label and tooltip, in the order shown.
+const MOD_TABS: &[(u8, &str, &str)] = &[
+    (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
+    (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
+    (TAB_OVERWRITE, "Overwrite", "Files written outside any mod."),
+    (TAB_LIBRARY, "Library", "Downloaded archives."),
+    (TAB_SAVES, "Saves", "Pick the save Continue uses."),
+    (TAB_TOOLS, "Tools", "Outside programs."),
+    (TAB_FAQ, "FAQ", "Short answers."),
+    (TAB_RESOURCES, "Resources", "Guides and tools."),
+    (TAB_LOG, "Log", "What this page changed."),
+];
+/// The mod list's share of the page's width: the default and the limits of the splitter.
+const MODS_SPLIT_DEFAULT: f32 = 0.55;
+const MODS_SPLIT_MIN: f32 = 0.25;
+const MODS_SPLIT_MAX: f32 = 0.8;
+/// The Log tab shows at most this many of the newest lines.
+const LOG_LINES: usize = 500;
+/// The Overwrite tab lists at most this many files; the header counts them all.
+const OVERWRITE_LINES: usize = 500;
+/// What the mod list's filter shows, in `mod_filter`'s order.
+const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin"];
+/// The mod table's columns, in points. The name column takes the room that is left.
+const MOD_COL_GRIP: f32 = 14.0;
+const MOD_COL_BOX: f32 = 18.0;
+const MOD_COL_TYPE: f32 = 96.0;
+const MOD_COL_TAGS: f32 = 88.0;
+const MOD_COL_CONFLICTS: f32 = 124.0;
+const MOD_COL_PRIORITY: f32 = 48.0;
+const MOD_COL_PLUGINS: f32 = 52.0;
+const MOD_COL_GAP: f32 = 6.0;
+/// A row's inner margin at its sides (`Frame::inner_margin`), which the header lines up with.
+const MOD_COL_MARGIN: f32 = 6.0;
+
 /// The side file of a profile's locked mods, beside its `modlist.txt` (MO2 has no lock mark).
 const PROFILE_LOCKS: &str = "locks.txt";
+/// Each mod's tags, in the launcher home: the same file for every profile.
+const MOD_TAGS: &str = "mod-tags.txt";
+/// The Tools tab's outside programs, in the launcher home.
+const TOOLS: &str = "tools.txt";
+/// The Library tab's archives, in the launcher home: a copy of each installed archive.
+const DOWNLOADS: &str = "downloads";
 /// The side file of the home list's locked mods, beside `mod-order.txt`.
 const HOME_LOCKS: &str = "mod-locks.txt";
 
@@ -386,12 +483,28 @@ enum ModAct {
     RenameSeparator(usize),
     /// Turn Overwrite's loose files into a mod under this row.
     MakeBelow(usize),
+    /// Edit this mod's tags.
+    Tags(usize),
+    /// Fold or open the separator on this row.
+    Fold(usize),
+    /// Pick the colour of the separator on this row.
+    Colour(usize),
     /// Put the mod list back to how it was before the last drag.
     Undo,
     /// Enable or disable every mod in the multi-select.
     SetSelected(bool),
     /// A dated copy of the mod list and the load order. Not a copy of the mod files.
     Backup,
+}
+
+/// What a click on a Tools tab row asked for. Applied after the rows are drawn.
+enum ToolAct {
+    Run(usize),
+    Locate(usize),
+    Edit(usize),
+    Remove(usize),
+    Save,
+    Cancel,
 }
 
 /// An install held back until the player has seen which loose files would lose.
@@ -651,12 +764,30 @@ impl App {
             plugin_sort: PluginSort::Load,
             folder_counts: HashMap::new(),
             folder_files: HashMap::new(),
+            folder_types: HashMap::new(),
+            mod_notes: HashMap::new(),
+            mod_sources: HashMap::new(),
+            mod_col_priority: false,
+            mod_col_plugins: false,
             clashes: HashMap::new(),
             plugin_find: String::new(),
             mod_find: String::new(),
             picked_plugin: None,
             mod_jump: false,
-            show_overwrites: false,
+            conflicts_selected_only: false,
+            mods_split: MODS_SPLIT_DEFAULT,
+            find_focus: false,
+            mod_log: None,
+            overwrite_list: None,
+            downloads_list: None,
+            library_remove: None,
+            tools: Vec::new(),
+            tool_name: String::new(),
+            tool_edit: None,
+            tool_edit_name: String::new(),
+            tool_edit_path: String::new(),
+            tool_edit_args: String::new(),
+            tool_edit_work: String::new(),
             apply_ask: false,
             profile_name: String::new(),
             profile_choices: Vec::new(),
@@ -681,6 +812,12 @@ impl App {
             separator_above: false,
             separator_edit: None,
             separator_name: String::new(),
+            mod_tags: HashMap::new(),
+            tags_for: None,
+            tags_edit: String::new(),
+            tags_suggested: Vec::new(),
+            sep_colour_for: None,
+            sep_colour_edit: [0; 3],
             separator_focus: false,
             install_warn: Vec::new(),
             install_ready: None,
@@ -754,6 +891,7 @@ impl App {
         };
         // The INI first: the mod list's sync needs its game folder.
         app.reload_ini();
+        app.mods_split = split_from_ini(ini_get(&app.ini_text, LAUNCHER, "ModsSplit").as_deref());
         app.bar_h = ini_get(&app.ini_text, LAUNCHER, "BottomBar").and_then(|s| s.parse::<f32>().ok()).unwrap_or(56.0).clamp(48.0, 160.0);
         if app.page == Page::Mods {
             app.enter_mods();
@@ -1405,7 +1543,7 @@ fn load_mod_rows(home: &EngineHome) -> Vec<ModRow> {
     let text = std::fs::read_to_string(home.root.join("mod-order.txt")).unwrap_or_default();
     let mut rows = fnv_install::mod_order::read_mod_order(&text);
     let locks = std::fs::read_to_string(home.root.join(HOME_LOCKS)).unwrap_or_default();
-    fnv_install::mod_order::apply_locks(&mut rows, &fnv_install::mod_order::read_locks(&locks));
+    fnv_install::mod_order::apply_side_file(&mut rows, &locks);
     let mut order: Vec<ModRow> = Vec::new();
     for row in rows {
         if row.separator {
@@ -1453,6 +1591,94 @@ fn mod_file_keys(folder: &Path) -> Vec<String> {
     out
 }
 
+/// Every file below the overwrite folder: its path with forward slashes and the case it has on
+/// disk, and its size in bytes. Symlinks are left out, as in [`mod_file_keys`].
+fn overwrite_files(dir: &Path) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&folder) else { continue };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(dir) else { continue };
+            let name = rel.to_string_lossy().replace('\\', "/");
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push((name, size));
+        }
+    }
+    out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    out
+}
+
+/// Every file in a downloads folder, with its size, in name order. Only the folder itself is
+/// read: a subfolder there is not an archive.
+fn download_files(dir: &Path) -> Vec<(String, u64)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<(String, u64)> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            let size = entry.metadata().ok().filter(|m| m.is_file())?.len();
+            Some((name, size))
+        })
+        .collect();
+    out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    out
+}
+
+/// The file a mod's install record names: `from <file> · <when>` ([`App::mod_source_line`]).
+fn source_file(source: &str) -> Option<&str> {
+    source.strip_prefix("from ")?.split(" · ").next()
+}
+
+/// A file or a folder's total, as the Overwrite tab shows it.
+fn overwrite_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    }
+}
+
+/// The tags a mod's files suggest: `root` for files that sit beside the game's program,
+/// `ini` for an `.ini`, and `engine` for a `.dll` or an `.exe`. The Tags window shows them
+/// grey; only the player's click adds one.
+fn suggested_tags(kind: &str, files: &[String], roots: &[String]) -> Vec<&'static str> {
+    let has = |ends: &[&str]| {
+        files.iter().chain(roots.iter()).any(|file| {
+            let lower = file.to_ascii_lowercase();
+            ends.iter().any(|end| lower.ends_with(end))
+        })
+    };
+    let mut out = Vec::new();
+    if kind == "game-root" || kind == "data+game-root" {
+        out.push("root");
+    }
+    if has(&[".ini"]) {
+        out.push("ini");
+    }
+    if has(&[".dll", ".exe"]) {
+        out.push("engine");
+    }
+    out
+}
+
+/// A mod folder's own top-level names, for `modlist::folder_type`.
+fn top_level_names(folder: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).collect();
+    out.sort();
+    out
+}
+
 fn note_files(files: &HashMap<String, Vec<String>>, folder: &str, plugin: &str) -> String {
     let key = plugin.to_ascii_lowercase();
     files.get(folder).and_then(|list| list.iter().find(|f| f.rsplit(['/', '\\']).next().unwrap_or(f).eq_ignore_ascii_case(&key)).cloned()).unwrap_or_else(|| plugin.to_string())
@@ -1492,6 +1718,15 @@ fn clash_notes(rows: &[(String, bool)], files: &HashMap<String, Vec<String>>) ->
         notes.sort_by(|a, b| b.wins.cmp(&a.wins).then_with(|| a.other.cmp(&b.other)));
     }
     out
+}
+
+/// How a mod's clash notes read: the other mods it wins and loses shared files against, then
+/// the shared files each way.
+fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
+    let wins: Vec<&Clash> = notes.iter().filter(|n| n.wins).collect();
+    let loses: Vec<&Clash> = notes.iter().filter(|n| !n.wins).collect();
+    let files = |list: &[&Clash]| list.iter().flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
+    (wins.len(), loses.len(), files(&wins), files(&loses))
 }
 
 fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
@@ -1548,6 +1783,49 @@ fn warn_mark(ui: &mut egui::Ui, colour: Color32) -> egui::Response {
     painter.line_segment([egui::pos2(c.x, c.y - 2.0), egui::pos2(c.x, c.y + 2.0)], Stroke::new(1.5, theme::BG));
     painter.circle_filled(egui::pos2(c.x, c.y + 4.5), 0.9, theme::BG);
     resp
+}
+
+/// A padlock, for a row a drag leaves where it is. Its tooltip says why.
+fn lock_mark(ui: &mut egui::Ui, colour: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+    let painter = ui.painter();
+    let body = egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, rect.top() + 6.0), Vec2::new(8.0, 7.0));
+    painter.rect_filled(body, CornerRadius::same(1), colour);
+    let c = egui::pos2(body.center().x, body.top() - 1.0);
+    let mut points = Vec::with_capacity(9);
+    for step in 0..=8 {
+        let a = std::f32::consts::PI + std::f32::consts::PI * step as f32 / 8.0;
+        points.push(egui::pos2(c.x + 3.0 * a.cos(), c.y + 3.0 * a.sin()));
+    }
+    painter.add(egui::Shape::line(points, Stroke::new(1.5, colour)));
+    painter.circle_filled(body.center(), 1.0, theme::BG);
+    resp
+}
+
+/// A separator's fold triangle: pointing right while the group is folded, down while it is
+/// open. A click on it toggles the fold.
+fn fold_mark(ui: &mut egui::Ui, folded: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let c = rect.center();
+    let colour = if resp.hovered() { GOLD } else { WEAK };
+    let points = if folded {
+        vec![egui::pos2(c.x - 2.0, c.y - 4.0), egui::pos2(c.x + 3.5, c.y), egui::pos2(c.x - 2.0, c.y + 4.0)]
+    } else {
+        vec![egui::pos2(c.x - 4.0, c.y - 2.0), egui::pos2(c.x + 4.0, c.y - 2.0), egui::pos2(c.x, c.y + 3.5)]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
+    resp
+}
+
+/// One fixed-width cell of the mod table.
+fn mod_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(width, 18.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(width);
+        add(ui);
+    });
 }
 
 fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: f32) -> egui::Response {
@@ -2377,6 +2655,8 @@ impl App {
         self.mods = std::fs::read_to_string(home.plugins_file()).ok().map(|t| plugins::PluginList::parse(&t));
         self.drop_gone_plugins();
         self.mod_rows = load_mod_rows(&home);
+        self.mod_tags = std::fs::read_to_string(home.root.join(MOD_TAGS)).ok().map(|text| fnv_install::mod_tags::read_tags(&text)).unwrap_or_default();
+        self.tools = std::fs::read_to_string(home.root.join(TOOLS)).ok().map(|text| tools::read_tools(&text)).unwrap_or_default();
         self.refresh_plugin_notes();
         self.keep_data_plugins();
         self.drop_inactive_mod_plugins();
@@ -2507,20 +2787,33 @@ impl App {
         self.plugin_home.clear();
         self.folder_counts.clear();
         self.folder_files.clear();
+        self.folder_types.clear();
+        self.mod_notes.clear();
+        self.mod_sources.clear();
         self.row_plugins.clear();
         self.loose_plugins.clear();
         let Some(home) = self.home.clone() else { return };
         let mods = home.mods();
         self.loose_plugins = loose_plugins(&mods);
-        let mut files: HashMap<String, PathBuf> = HashMap::new();
         for row in &self.mod_rows {
             if row.separator {
                 continue;
             }
-            let listed = plugins::plugins_in_tree(&mods.join(&row.name));
+            // Read once per scan: the table's Type column, a tooltip and the search use them.
+            let folder = mods.join(&row.name);
+            let files = mod_file_keys(&folder);
+            let kind = if folder.is_symlink() { "linked" } else { crate::modlist::folder_type(&files, &top_level_names(&folder)) };
+            let note = std::fs::read_to_string(home.root.join("mod-meta").join(&row.name).join("note.txt")).unwrap_or_default();
+            let source = self.mod_source_line(&row.name);
+            let listed = plugins::plugins_in_tree(&folder);
             self.folder_counts.insert(row.name.clone(), listed.len());
+            self.folder_types.insert(row.name.clone(), kind);
+            self.mod_notes.insert(row.name.clone(), note);
+            if let Some(source) = source {
+                self.mod_sources.insert(row.name.clone(), source);
+            }
             self.row_plugins.insert(row.name.clone(), listed.iter().map(|(name, _)| name.to_ascii_lowercase()).collect());
-            self.folder_files.insert(row.name.clone(), mod_file_keys(&mods.join(&row.name)));
+            self.folder_files.insert(row.name.clone(), files);
             for (name, _) in listed {
                 let key = name.to_ascii_lowercase();
                 self.plugin_home.insert(key.clone(), row.name.clone());
@@ -2601,6 +2894,8 @@ impl App {
         }
         let order: Vec<(String, bool)> = self.mods.iter().flat_map(|l| l.entries.iter()).map(|e| (e.name.clone(), e.active)).collect();
         self.master_checks = crate::modlist::check_masters(&order, &self.plugin_files, &self.plugin_masters);
+    }
+
     /// Where the game reads plugin `key` (lower case) from. `in_data`: the game's `Data` has it.
     fn plugin_origin(&self, key: &str, in_data: bool) -> Option<Origin> {
         origin_of(key, &self.origins, in_data)
@@ -2622,73 +2917,653 @@ impl App {
     fn mods_page(&mut self, ui: &mut egui::Ui) {
         // From the last folder scan and the rows as they are now: no file is read here.
         self.origins = plugin_origins(&self.mod_rows, &self.row_plugins, &self.loose_plugins);
-        let help = "Left: the profile and the mod list. Right: plugins. Drag a row to change priority. Right-click a mod or a plugin. Drop a folder or an archive on the list to install it. Apply saves the lists. Nothing is copied into Data.";
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            self.find_focus = true;
+        }
+        self.mods_toolbar(ui);
+        self.install_warn_row(ui);
+        self.root_ask_row(ui);
+        self.mod_note_row(ui);
+        self.mod_tags_row(ui);
+        ui.separator();
+        let buttons_h = 32.0;
+        let list_h = (ui.available_height() - buttons_h - ui.spacing().item_spacing.y).max(48.0);
+        let full_w = ui.available_width();
+        let handle_w = 8.0;
+        ui.allocate_ui_with_layout(Vec2::new(full_w, list_h), Layout::left_to_right(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let total = (full_w - handle_w).max(1.0);
+            let left_w = split_width(total, self.mods_split);
+            ui.allocate_ui_with_layout(Vec2::new(left_w, list_h), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(left_w);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                self.mod_column(ui);
+            });
+            self.split_handle(ui, Vec2::new(handle_w, list_h), total);
+            let right_w = ui.available_width().max(1.0);
+            ui.allocate_ui_with_layout(Vec2::new(right_w, list_h), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(right_w);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                self.right_tabs(ui);
+            });
+        });
+        self.mods_buttons(ui, buttons_h);
+    }
+
+    /// The line above the lists: the page's name and hint, then the profile switch, Save,
+    /// Apply, Refresh and a menu.
+    fn mods_toolbar(&mut self, ui: &mut egui::Ui) {
+        let help = "Drag a row to change priority: a lower mod wins a file both have. Right-click a mod or a plugin. Drop a folder or an archive on the list to install it. Apply saves the lists. Nothing is copied into Data.";
+        let unsaved = self.page_unsaved();
+        let heading = if unsaved { "Mods *" } else { "Mods" };
+        let running = self.running();
+        let mut switch_to: Option<String> = None;
         ui.horizontal(|ui| {
-            let unsaved = self.page_unsaved();
-            let heading = match &self.profile_pick {
-                Some(name) if unsaved => format!("Mods — {name} *"),
-                Some(name) => format!("Mods — {name}"),
-                None if unsaved => "Mods *".into(),
-                None => "Mods".into(),
-            };
+            ui.add(egui::Label::new(RichText::new(heading).heading())).on_hover_text(help);
+            ui.add(egui::Label::new(RichText::new("drag to reorder; lower mods win a shared file").small().color(WEAK)).truncate()).on_hover_text(help);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(h) = &self.home {
-                    if ui.button("Open mods folder").clicked() {
-                        let _ = std::fs::create_dir_all(h.mods());
-                        launch::open_folder(&h.mods());
+                ui.menu_button("⋯", |ui| {
+                    if let Some(h) = &self.home {
+                        if ui.button("Open mods folder").clicked() {
+                            let _ = std::fs::create_dir_all(h.mods());
+                            launch::open_folder(&h.mods());
+                            ui.close();
+                        }
                     }
-                }
+                    if ui.button("Profiles…").on_hover_text("Add, open, duplicate, rename or delete a profile, on the Game folder page.").clicked() {
+                        self.page = Page::Game;
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text("More");
                 if ui.button("Refresh").on_hover_text("Picks up new mod folders. The load order is left as it is.").clicked() {
                     self.rescan_mods();
+                }
+                if self.apply_ask {
+                    if ui.button("Cancel").clicked() {
+                        self.apply_ask = false;
+                    }
+                    if ui.add_enabled(!running, egui::Button::new("Apply")).on_hover_text("Nothing is linked into Data.").clicked() {
+                        self.apply_ask = false;
+                        match self.apply_mods() {
+                            Ok(()) => self.message = Some(("Mod list and load order saved. Nothing was copied into Data.".into(), false)),
+                            Err(e) => self.message = Some((e, true)),
+                        }
+                    }
+                } else if ui.add_enabled(!running, egui::Button::new("Apply")).on_hover_text("Saves the mod list and the load order. Does not copy or link files into Data.").clicked() {
+                    self.apply_ask = true;
                 }
                 if ui.add_enabled(unsaved, gold_button("Save", unsaved)).on_hover_text("Writes the open profile's mod list and load order. With no profile open, writes the launcher's own lists. Nothing is copied into Data.").clicked() {
                     self.save_open_profile();
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(heading).heading()).truncate()).on_hover_text(help);
-                });
+                let shown = self.profile_pick.clone().unwrap_or_else(|| if self.profile_choices.is_empty() { "no profiles".into() } else { "choose a profile".into() });
+                egui::ComboBox::from_id_salt("profile-switch")
+                    .width(180.0)
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for (name, _) in &self.profile_choices {
+                            if ui.selectable_label(self.profile_pick.as_deref() == Some(name.as_str()), name).clicked() {
+                                switch_to = Some(name.clone());
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Switch profile: puts its mod list and load order on the page. The Game folder page has the rest.");
             });
         });
-        self.install_warn_row(ui);
-        self.root_ask_row(ui);
-        self.mod_note_row(ui);
-        self.start_box(ui);
-        ui.separator();
-        let apply_h = 40.0;
-        let list_h = (ui.available_height() - apply_h - ui.spacing().item_spacing.y).max(48.0);
-        let full_w = ui.available_width();
-        ui.allocate_ui_with_layout(Vec2::new(full_w, list_h), Layout::left_to_right(Align::Min), |ui| {
-            let gap = ui.spacing().item_spacing.x;
-            let total = (full_w - gap).max(1.0);
-            let right_floor = 240.0_f32.min(total * 0.5);
-            let left_w = (total * 0.62).clamp(right_floor, (total - right_floor).max(right_floor));
-            ui.allocate_ui_with_layout(Vec2::new(left_w, list_h), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left_w);
-                self.mod_column(ui);
-            });
-            let right_w = ui.available_width().max(1.0);
-            ui.allocate_ui_with_layout(Vec2::new(right_w, list_h), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(right_w);
-                self.plugin_column(ui);
-            });
-        });
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), apply_h), Layout::right_to_left(Align::Center), |ui| {
-            let running = self.running();
-            if self.apply_ask {
-                if ui.add_enabled(!running, egui::Button::new("Apply")).clicked() {
-                    self.apply_ask = false;
-                    match self.apply_mods() {
-                        Ok(()) => self.message = Some(("Mod list and load order saved. Nothing was copied into Data.".into(), false)),
-                        Err(e) => self.message = Some((e, true)),
+        if let Some(name) = switch_to {
+            self.profile_pick = Some(name.clone());
+            self.profile_name = name;
+            self.profile_delete_ask = false;
+            self.load_chosen_profile();
+        }
+    }
+
+    /// The bar between the mod list and the tabs. Dragging it moves the split; a double-click
+    /// puts it back. The share is kept in `[Launcher] ModsSplit` when the drag ends.
+    fn split_handle(&mut self, ui: &mut egui::Ui, size: Vec2, total: f32) {
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let c = if resp.hovered() || resp.dragged() { GOLD } else { LINE };
+        ui.painter().line_segment([egui::pos2(rect.center().x, rect.top()), egui::pos2(rect.center().x, rect.bottom())], Stroke::new(1.0, c));
+        if resp.dragged() {
+            self.mods_split = (self.mods_split + resp.drag_delta().x / total.max(1.0)).clamp(MODS_SPLIT_MIN, MODS_SPLIT_MAX);
+        }
+        if resp.double_clicked() {
+            self.mods_split = MODS_SPLIT_DEFAULT;
+            self.set_launcher_key("ModsSplit", &format!("{:.0}", MODS_SPLIT_DEFAULT * 100.0));
+        } else if resp.drag_stopped() {
+            self.set_launcher_key("ModsSplit", &format!("{:.0}", self.mods_split * 100.0));
+        }
+    }
+
+    /// The tabs on the right of the Mods page.
+    fn right_tabs(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for &(id, label, tip) in MOD_TABS {
+                if ui.selectable_label(self.right_tab == id, label).on_hover_text(tip).clicked() {
+                    self.right_tab = id;
+                    if id == TAB_LOG {
+                        self.mod_log = None;
+                    }
+                    if id == TAB_OVERWRITE {
+                        self.overwrite_list = None;
+                    }
+                    if id == TAB_LIBRARY {
+                        self.downloads_list = None;
+                        self.library_remove = None;
                     }
                 }
-                if ui.button("Cancel").clicked() {
-                    self.apply_ask = false;
-                }
-                ui.label(RichText::new("Nothing is linked into Data.").small().color(WEAK));
-            } else if ui.add_enabled(!running, egui::Button::new("Apply")).on_hover_text("Saves the mod list and the load order. Does not copy or link files into Data.").clicked() {
-                self.apply_ask = true;
             }
+        });
+        ui.separator();
+        match self.right_tab {
+            TAB_CONFLICTS => self.conflicts_tab(ui),
+            TAB_SAVES => self.saves_tab(ui),
+            TAB_LOG => self.log_tab(ui),
+            TAB_OVERWRITE => self.overwrite_tab(ui),
+            TAB_LIBRARY => self.library_tab(ui),
+            TAB_TOOLS => self.tools_tab(ui),
+            TAB_FAQ => coming_tab(ui, "Short answers about the mod list, load order and installs."),
+            TAB_RESOURCES => coming_tab(ui, "Links to guides and tools for New Vegas mods."),
+            _ => self.plugin_column(ui),
+        }
+    }
+
+    /// Which mod wins each loose file both it and another enabled mod have. A lower mod wins.
+    fn conflicts_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Winner").small().color(theme::WINNER));
+            ui.label(RichText::new("⟵").small().color(WEAK)).on_hover_text("A lower mod in the list wins a loose file it shares with a higher one. Expand a line for the files.");
+            ui.label(RichText::new("losers").small().color(theme::LOSER));
+            ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click picks more than one).");
+        });
+        let order: Vec<&str> = self.mod_rows.iter().map(|r| r.name.as_str()).collect();
+        let place = |m: &str| order.iter().position(|n| *n == m).unwrap_or(usize::MAX);
+        let mut winners: Vec<&String> = self.clashes.iter().filter(|(_, notes)| notes.iter().any(|n| n.wins)).map(|(name, _)| name).collect();
+        winners.sort_by_key(|m| place(m));
+        let only: Option<HashSet<String>> = self.conflicts_selected_only.then(|| {
+            let mut picked = self.mod_selected.clone();
+            picked.extend(self.plugin_only_folder.clone());
+            picked
+        });
+        let mut copied: Option<String> = None;
+        egui::ScrollArea::both().id_salt("conflict-rows").auto_shrink([false, false]).show(ui, |ui| {
+            let mut shown = 0usize;
+            for winner in winners {
+                let notes = &self.clashes[winner];
+                let losers: Vec<&Clash> = {
+                    let mut l: Vec<_> = notes.iter().filter(|n| n.wins).collect();
+                    l.sort_by_key(|n| place(&n.other));
+                    l
+                };
+                if let Some(only) = &only {
+                    if !only.contains(winner) && !losers.iter().any(|n| only.contains(&n.other)) {
+                        continue;
+                    }
+                }
+                shown += 1;
+                let names: Vec<&str> = losers.iter().map(|n| n.other.as_str()).collect();
+                let files: usize = losers.iter().flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
+                let title = RichText::new(format!("{winner}  ⟵  {}", names.join(", "))).color(theme::WINNER);
+                let head = egui::CollapsingHeader::new(title).id_salt(("conflict", winner)).show(ui, |ui| {
+                    for n in &losers {
+                        for f in &n.files {
+                            ui.label(RichText::new(format!("{f}  (also in {})", n.other)).small().color(WEAK));
+                        }
+                    }
+                });
+                head.header_response.on_hover_text(format!("{files} shared files. The copies in {} are not used.", names.join(", "))).context_menu(|ui| {
+                    if ui.button("Copy file paths").clicked() {
+                        let paths: Vec<String> = losers.iter().flat_map(|n| n.files.iter().cloned()).collect();
+                        copied = Some(paths.join("\n"));
+                        ui.close();
+                    }
+                });
+            }
+            if shown == 0 {
+                ui.label(RichText::new("No conflicts between enabled mods.").small().color(WEAK));
+            }
+        });
+        if let Some(text) = copied {
+            ui.ctx().copy_text(text);
+        }
+    }
+
+    /// The mod manager's log (`mods.log` in the logs folder), newest last.
+    fn log_tab(&mut self, ui: &mut egui::Ui) {
+        if self.mod_log.is_none() {
+            let text = self.home.as_ref().and_then(|h| std::fs::read_to_string(h.logs().join("mods.log")).ok()).unwrap_or_default();
+            self.mod_log = Some(log_tail(&text, LOG_LINES));
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Mod manager log").small().color(GOLD)).on_hover_text("Installs, removals and other changes this page made.");
+            if ui.small_button("Reload").clicked() {
+                self.mod_log = None;
+            }
+            if let Some(h) = &self.home {
+                if ui.small_button("Open logs folder").clicked() {
+                    launch::open_folder(&h.logs());
+                }
+            }
+        });
+        let text = self.mod_log.clone().unwrap_or_default();
+        egui::ScrollArea::both().id_salt("mod-log").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            if text.is_empty() {
+                ui.label(RichText::new("Nothing logged yet.").small().color(WEAK));
+            } else {
+                ui.label(RichText::new(text).small().monospace());
+            }
+        });
+    }
+
+    /// The overwrite folder: loose files the game or a tool wrote, outside any mod.
+    fn overwrite_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(dir) = self.overwrite_dir() else {
+            ui.label(RichText::new("Overwrite is off: its folder would be inside the game folder or the original game's Documents folder.").small().color(WEAK));
+            return;
+        };
+        if self.overwrite_list.is_none() {
+            self.overwrite_list = Some(overwrite_files(&dir));
+        }
+        let files = self.overwrite_list.clone().unwrap_or_default();
+        let total: u64 = files.iter().map(|(_, size)| *size).sum();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Overwrite").small().color(GOLD)).on_hover_text("Files the game or a tool wrote outside every mod. They beat the files of every mod in the list.");
+            let count = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
+            ui.label(RichText::new(count).small().color(WEAK));
+            if total > 0 {
+                ui.label(RichText::new(overwrite_size(total)).small().color(WEAK));
+            }
+            if ui.small_button("Reload").clicked() {
+                self.overwrite_list = None;
+            }
+            if ui.small_button("Open the folder").clicked() {
+                launch::open_folder(&dir);
+            }
+            let running = self.running();
+            let can_make = !running && !files.is_empty();
+            let make = ui.add_enabled(can_make, egui::Button::new("Make a mod from it"));
+            let make = if can_make {
+                make.on_hover_text("Moves everything here into a new mod at the top of the list, where these files keep winning.")
+            } else if running {
+                make.on_disabled_hover_text("The game is running.")
+            } else {
+                make.on_disabled_hover_text("Nothing to move yet: Overwrite is empty.")
+            };
+            if make.clicked() {
+                self.make_mod_from_overwrite(0);
+            }
+        });
+        egui::ScrollArea::both().id_salt("overwrite-files").auto_shrink([false, false]).show(ui, |ui| {
+            if files.is_empty() {
+                ui.label(RichText::new("Nothing here. Files a tool writes while the game runs show up here.").small().color(WEAK));
+                return;
+            }
+            egui::Grid::new("overwrite-grid").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
+                for (rel, size) in files.iter().take(OVERWRITE_LINES) {
+                    ui.add(egui::Label::new(RichText::new(rel).small().monospace()).truncate()).on_hover_text(format!("{rel}: {}", overwrite_size(*size)));
+                    ui.label(RichText::new(overwrite_size(*size)).small().color(WEAK));
+                    ui.end_row();
+                }
+            });
+            if files.len() > OVERWRITE_LINES {
+                ui.label(RichText::new(format!("…and {} more files.", files.len() - OVERWRITE_LINES)).small().color(WEAK));
+            }
+        });
+    }
+
+    /// The buttons under the lists.
+    /// The Library tab: the archives kept in the launcher's `downloads` folder (plan item 23).
+    /// A copy of each archive is kept when its install starts; nothing is downloaded here.
+    fn library_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(home) = self.home.clone() else {
+            ui.label(RichText::new("No launcher home folder, so no downloads.").small().color(WEAK));
+            return;
+        };
+        let dir = home.root.join(DOWNLOADS);
+        if self.downloads_list.is_none() {
+            self.downloads_list = Some(download_files(&dir));
+        }
+        let files = self.downloads_list.clone().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Downloads").small().color(GOLD)).on_hover_text("Archives whose install was started, kept so they can be installed again. Nothing is downloaded from the internet.");
+            let count = if files.len() == 1 { "1 archive".to_string() } else { format!("{} archives", files.len()) };
+            ui.label(RichText::new(count).small().color(WEAK));
+            if ui.small_button("Reload").clicked() {
+                self.downloads_list = None;
+                self.library_remove = None;
+            }
+            if ui.small_button("Open the folder").clicked() {
+                let _ = std::fs::create_dir_all(&dir);
+                launch::open_folder(&dir);
+            }
+        });
+        if files.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Nothing kept yet. A copy of an archive is put here when its install starts, so it can be installed again.").small().color(WEAK));
+            return;
+        }
+        // A mod's own record names the archive it came from (`note_install`).
+        let installed: Vec<(String, String)> = self.mod_sources.iter().map(|(name, source)| (name.clone(), source.clone())).collect();
+        let mut act: Option<(String, bool)> = None;
+        egui::ScrollArea::vertical().id_salt("downloads-list").auto_shrink([false, false]).show(ui, |ui| {
+            for (name, size) in &files {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(name).strong());
+                    ui.label(RichText::new(overwrite_size(*size)).small().color(WEAK));
+                    let from = installed.iter().find(|(_, source)| source_file(source).is_some_and(|file| file.eq_ignore_ascii_case(name)));
+                    match from {
+                        Some((mod_name, _)) => {
+                            ui.label(RichText::new(format!("installed as {mod_name}")).small().color(GOOD)).on_hover_text("Installing it again adds a second mod; the copy in the list is not replaced.");
+                        }
+                        None => {
+                            ui.label(RichText::new("not installed").small().color(WEAK));
+                        }
+                    }
+                    if ui.add_enabled(!self.running(), egui::Button::new("Install…")).on_hover_text("Opens the installer with this archive. Nothing is written to Data.").clicked() {
+                        act = Some((name.clone(), false));
+                    }
+                    if self.library_remove.as_deref() == Some(name.as_str()) {
+                        if ui.button("Remove it?").on_hover_text("Deletes this archive from the downloads folder. Mods made from it stay.").clicked() {
+                            act = Some((name.clone(), true));
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            self.library_remove = None;
+                        }
+                    } else if ui.button("Remove").clicked() {
+                        self.library_remove = Some(name.clone());
+                    }
+                });
+                ui.separator();
+            }
+        });
+        match act {
+            Some((name, true)) => self.remove_download(&dir, &name),
+            Some((name, false)) => self.begin_install(dir.join(&name)),
+            None => {}
+        }
+    }
+
+    /// Deletes one kept archive, after the row asked twice. Mods made from it are not touched.
+    fn remove_download(&mut self, dir: &Path, name: &str) {
+        let path = dir.join(name);
+        if guard_write(&path, self.game().as_ref()).is_err() {
+            self.message = Some((format!("{}: the launcher does not delete there.", path.display()), true));
+            return;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                self.library_remove = None;
+                self.downloads_list = None;
+                self.message = Some((format!("Removed {name} from Downloads. Mods made from it stay."), false));
+            }
+            Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
+        }
+    }
+
+    /// Keeps a copy of an archive whose install starts, so the Library tab can install it
+    /// again. A file already in the folder is left as it is.
+    fn keep_download(&mut self, path: &Path) {
+        let Some(home) = self.home.clone() else { return };
+        let dir = home.root.join(DOWNLOADS);
+        if path.starts_with(&dir) {
+            return;
+        }
+        let Some(name) = path.file_name() else { return };
+        let dest = dir.join(name);
+        if dest.exists() || guard_write(&dest, self.game().as_ref()).is_err() || std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        if let Err(e) = std::fs::copy(path, &dest) {
+            self.message = Some((format!("{}: {e}", dest.display()), true));
+            return;
+        }
+        self.downloads_list = None;
+        self.log_mod(&format!("kept {} in downloads", name.to_string_lossy()));
+    }
+
+    /// The Tools tab: outside programs the player sets (plan item 33), each with its own
+    /// arguments and folder. A tool sees the game folder's Data as it is; the mod list's
+    /// layers are not visible to it.
+    fn tools_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Programs started here see the game folder's Data as it is: files a mod adds are not visible to them yet.").small().color(WEAK)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 190.0).max(80.0);
+            ui.add(egui::TextEdit::singleline(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
+            if ui.button("Add a tool…").on_hover_text("Pick a program, a .sh file or an AppImage. Nothing is copied.").clicked() {
+                if let Some(path) = pick_file("Add a tool") {
+                    self.add_tool(&path);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        if self.tools.is_empty() {
+            ui.label(RichText::new("No tools yet. FNVEdit, BSArch, bsatool and an archive tool can be added here; each keeps its own arguments and folder.").small().color(WEAK));
+            return;
+        }
+        let mut act: Option<ToolAct> = None;
+        let game_root = self.game().map(|g| g.root);
+        egui::ScrollArea::vertical().id_salt("tools-list").auto_shrink([false, false]).show(ui, |ui| {
+            for (index, tool) in self.tools.iter().enumerate() {
+                let path = tools::resolved_path(&tool.path, game_root.as_deref());
+                let found = path.is_file();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&tool.name).strong());
+                    let shown = if tool.path.trim().is_empty() { path.display().to_string() } else { tool.path.clone() };
+                    ui.add(egui::Label::new(RichText::new(shown).small().color(WEAK)).truncate()).on_hover_text(path.display().to_string());
+                    if !found {
+                        ui.label(RichText::new("not found").small().color(BAD));
+                    }
+                    if ui.add_enabled(found, egui::Button::new("Run")).on_hover_text("Starts the program with the arguments on its row.").clicked() {
+                        act = Some(ToolAct::Run(index));
+                    }
+                    if !found && ui.button("Locate…").clicked() {
+                        act = Some(ToolAct::Locate(index));
+                    }
+                    if ui.button("Edit…").clicked() {
+                        act = Some(ToolAct::Edit(index));
+                    }
+                    if ui.button("Remove").clicked() {
+                        act = Some(ToolAct::Remove(index));
+                    }
+                });
+                if !tool.args.trim().is_empty() || !tool.workdir.trim().is_empty() {
+                    let mut line = tool.args.trim().to_string();
+                    if !tool.workdir.trim().is_empty() {
+                        line = format!("{line} · in {}", tool.workdir.trim());
+                    }
+                    ui.label(RichText::new(line).small().color(WEAK));
+                }
+                ui.separator();
+            }
+        });
+        if let Some(index) = self.tool_edit {
+            self.tool_edit_card(ui, index, &mut act);
+        }
+        match act {
+            Some(ToolAct::Run(index)) => self.run_tool(index),
+            Some(ToolAct::Locate(index)) => {
+                if let Some(path) = pick_file("Locate the tool") {
+                    self.set_tool_path(index, &path);
+                }
+            }
+            Some(ToolAct::Edit(index)) => self.begin_tool_edit(index),
+            Some(ToolAct::Remove(index)) => self.remove_tool(index),
+            Some(ToolAct::Save) => self.save_tool_edit(),
+            Some(ToolAct::Cancel) => self.tool_edit = None,
+            None => {}
+        }
+    }
+
+    /// The row of boxes the Tools tab edits a tool with.
+    fn tool_edit_card(&mut self, ui: &mut egui::Ui, index: usize, act: &mut Option<ToolAct>) {
+        if index >= self.tools.len() {
+            self.tool_edit = None;
+            return;
+        }
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("Edit {}", self.tool_edit_name)).small().color(GOLD));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Name").small().color(WEAK));
+                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width((ui.available_width() - 60.0).max(80.0)));
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Program").small().color(WEAK));
+                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width((ui.available_width() - 130.0).max(80.0)));
+                if ui.button("Locate…").clicked() {
+                    if let Some(path) = pick_file("Locate the tool") {
+                        let game_root = self.game().map(|g| g.root);
+                        self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Arguments").small().color(WEAK));
+                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width((ui.available_width() - 90.0).max(80.0)));
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Folder").small().color(WEAK));
+                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width((ui.available_width() - 90.0).max(80.0)));
+            });
+            ui.horizontal(|ui| {
+                if ui.add(gold_button("Save", true)).clicked() {
+                    *act = Some(ToolAct::Save);
+                }
+                if ui.button("Cancel").clicked() {
+                    *act = Some(ToolAct::Cancel);
+                }
+            });
+        });
+    }
+
+    /// Adds a tool the player picked, under the typed name or the program's own.
+    fn add_tool(&mut self, path: &Path) {
+        let name = if self.tool_name.trim().is_empty() {
+            path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Tool".to_string())
+        } else {
+            self.tool_name.trim().to_string()
+        };
+        let game_root = self.game().map(|g| g.root);
+        self.tools.push(Tool { name: name.clone(), path: tools::stored_path(path, game_root.as_deref()), args: String::new(), workdir: String::new() });
+        self.tool_name.clear();
+        self.after_tools(format!("Added {name}. Set its arguments on its row."));
+    }
+
+    fn begin_tool_edit(&mut self, index: usize) {
+        let Some(tool) = self.tools.get(index).cloned() else { return };
+        self.tool_edit_name = tool.name;
+        self.tool_edit_path = tool.path;
+        self.tool_edit_args = tool.args;
+        self.tool_edit_work = tool.workdir;
+        self.tool_edit = Some(index);
+    }
+
+    fn save_tool_edit(&mut self) {
+        let Some(index) = self.tool_edit else { return };
+        let name = self.tool_edit_name.trim().to_string();
+        let path = self.tool_edit_path.trim().to_string();
+        if name.is_empty() || path.is_empty() {
+            self.message = Some(("A tool needs a name and a program.".into(), true));
+            return;
+        }
+        let Some(tool) = self.tools.get_mut(index) else {
+            self.tool_edit = None;
+            return;
+        };
+        tool.name = name.clone();
+        tool.path = path;
+        tool.args = self.tool_edit_args.trim().to_string();
+        tool.workdir = self.tool_edit_work.trim().to_string();
+        self.tool_edit = None;
+        self.after_tools(format!("Saved {name}."));
+    }
+
+    fn remove_tool(&mut self, index: usize) {
+        if index >= self.tools.len() {
+            return;
+        }
+        let tool = self.tools.remove(index);
+        if self.tool_edit.is_some_and(|i| i == index) {
+            self.tool_edit = None;
+        }
+        self.after_tools(format!("Removed {}. The program was not deleted.", tool.name));
+    }
+
+    fn set_tool_path(&mut self, index: usize, path: &Path) {
+        let game_root = self.game().map(|g| g.root);
+        let Some(tool) = self.tools.get_mut(index) else { return };
+        tool.path = tools::stored_path(path, game_root.as_deref());
+        let (name, path) = (tool.name.clone(), tool.path.clone());
+        self.after_tools(format!("Found {name} at {path}."));
+    }
+
+    /// Starts a tool with its arguments, in its folder or its own. Nothing waits on it: it keeps
+    /// running beside the launcher, and a thread reaps it when it ends.
+    fn run_tool(&mut self, index: usize) {
+        let Some(tool) = self.tools.get(index).cloned() else { return };
+        let game_root = self.game().map(|g| g.root);
+        let path = tools::resolved_path(&tool.path, game_root.as_deref());
+        if !path.is_file() {
+            self.message = Some((format!("{} is not at {}. Use Locate… to set it.", tool.name, path.display()), true));
+            return;
+        }
+        let mut command = std::process::Command::new(&path);
+        command.args(tools::split_args(&tool.args));
+        let workdir = tools::resolved_path(&tool.workdir, game_root.as_deref());
+        if !tool.workdir.trim().is_empty() && workdir.is_dir() {
+            command.current_dir(&workdir);
+        } else if let Some(parent) = path.parent() {
+            command.current_dir(parent);
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                self.message = Some((format!("Started {}.", tool.name), false));
+            }
+            Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
+        }
+    }
+
+    /// Writes the whole tools file: a temporary file beside it is renamed over it, so a failed
+    /// write leaves the old list in place.
+    fn write_tools(&self) -> Result<(), String> {
+        let Some(home) = self.home.clone() else { return Ok(()) };
+        let path = home.root.join(TOOLS);
+        guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
+        let temp = home.root.join(format!("{TOOLS}.tmp"));
+        std::fs::write(&temp, tools::tools_text(&self.tools)).map_err(|e| format!("{}: {e}", temp.display()))?;
+        std::fs::rename(&temp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            format!("{}: {e}", path.display())
+        })
+    }
+
+    /// Saves the tools file and says so, or reports why it was not saved.
+    fn after_tools(&mut self, done: String) {
+        match self.write_tools() {
+            Ok(()) => self.message = Some((done, false)),
+            Err(e) => self.message = Some((e, true)),
+        }
+    }
+
+    fn mods_buttons(&mut self, ui: &mut egui::Ui, h: f32) {
+        let running = self.running();
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), Layout::left_to_right(Align::Center), |ui| {
+            if ui.add_enabled(!running, egui::Button::new("Install mod…")).on_hover_text("Pick an archive to install. Dropping a file or a folder on the list works too.").clicked() {
+                if let Some(path) = pick_file("Install a mod") {
+                    self.begin_install(path);
+                }
+            }
+            ui.add_enabled(false, egui::Button::new("Add staged mod…")).on_disabled_hover_text("Adds a folder where it is, without copying it. Not built yet.");
+            ui.add_enabled(false, egui::Button::new("Catch new files")).on_disabled_hover_text("Turns files a tool left in Data into a mod. Not built yet.");
         });
     }
 
@@ -2746,20 +3621,89 @@ impl App {
         }
     }
 
+    /// The room the mod table's fixed columns take, the name column aside.
+    fn mod_fixed_width(&self) -> f32 {
+        let mut w = MOD_COL_TYPE + MOD_COL_TAGS + MOD_COL_CONFLICTS + 3.0 * MOD_COL_GAP;
+        if self.mod_col_priority {
+            w += MOD_COL_PRIORITY + MOD_COL_GAP;
+        }
+        if self.mod_col_plugins {
+            w += MOD_COL_PLUGINS + MOD_COL_GAP;
+        }
+        w
+    }
+
+    /// The room the name column gets in a table `width` points wide.
+    fn mod_name_width(&self, width: f32) -> f32 {
+        (width - MOD_COL_MARGIN * 2.0 - MOD_COL_GRIP - MOD_COL_BOX - 2.0 * MOD_COL_GAP - self.mod_fixed_width()).max(80.0)
+    }
+
+    /// The mod table's header: the column names, and the menu for the optional columns.
+    fn mod_header(&mut self, ui: &mut egui::Ui) {
+        let name_w = self.mod_name_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
+            ui.add_space(MOD_COL_MARGIN + MOD_COL_GRIP + MOD_COL_BOX + 2.0 * MOD_COL_GAP);
+            mod_cell(ui, name_w, |ui| {
+                ui.label(RichText::new("Mod").small().color(GOLD)).on_hover_text("Search matches a mod's name, type and note.");
+            });
+            mod_cell(ui, MOD_COL_TYPE, |ui| {
+                ui.label(RichText::new("Type").small().color(GOLD));
+            });
+            mod_cell(ui, MOD_COL_TAGS, |ui| {
+                ui.label(RichText::new("Tags").small().color(GOLD));
+            });
+            mod_cell(ui, MOD_COL_CONFLICTS, |ui| {
+                ui.label(RichText::new("Conflicts").small().color(GOLD));
+            });
+            if self.mod_col_priority {
+                mod_cell(ui, MOD_COL_PRIORITY, |ui| {
+                    ui.label(RichText::new("Priority").small().color(GOLD));
+                });
+            }
+            if self.mod_col_plugins {
+                mod_cell(ui, MOD_COL_PLUGINS, |ui| {
+                    ui.label(RichText::new("Plugins").small().color(GOLD));
+                });
+            }
+            ui.menu_button("⋯", |ui| {
+                ui.checkbox(&mut self.mod_col_priority, "Priority");
+                ui.checkbox(&mut self.mod_col_plugins, "Plugin count");
+            })
+            .response
+            .on_hover_text("Columns. Priority and plugin count start hidden.");
+        });
+        ui.separator();
+    }
+
     fn mod_column(&mut self, ui: &mut egui::Ui) {
-        self.profile_row(ui);
         let mods_on = self.mod_rows.iter().filter(|r| r.on).count();
         let mods_all = self.mod_rows.len();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Mod list").small().color(GOLD)).on_hover_text("Right-click a mod. Double-click a separator to rename it.");
             ui.label(RichText::new(format!("{mods_on} on / {mods_all}")).small().color(WEAK)).on_hover_text("Enabled mods, and every mod in the list.");
-            if ui.button(if self.show_overwrites { "Hide conflicts" } else { "Conflicts" }).on_hover_text("Green: this mod's loose file wins. Red: a lower mod overwrites it.").clicked() {
-                self.show_overwrites = !self.show_overwrites;
-            }
         });
-        ui.add(egui::TextEdit::singleline(&mut self.mod_find).hint_text("Find a mod").desired_width(ui.available_width()));
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 140.0).max(80.0);
+            let find = ui.add(egui::TextEdit::singleline(&mut self.mod_find).hint_text("Find a mod").desired_width(width));
+            // Ctrl+F focused it (`mods_page` set the flag this frame).
+            if std::mem::take(&mut self.find_focus) {
+                find.request_focus();
+            }
+            egui::ComboBox::from_id_salt("mod-filter")
+                .width(132.0)
+                .selected_text(MOD_FILTERS.get(self.mod_filter as usize).copied().unwrap_or(MOD_FILTERS[0]))
+                .show_ui(ui, |ui| {
+                    for (id, label) in MOD_FILTERS.iter().enumerate() {
+                        ui.selectable_value(&mut self.mod_filter, id as u8, *label);
+                    }
+                })
+                .response
+                .on_hover_text("Which mods the list shows.");
+        });
         self.mod_rename_line(ui);
         self.mod_recycle_line(ui);
+        self.sep_colour_line(ui);
         let mod_find = self.mod_find.trim().to_ascii_lowercase();
         // The mod the picked plugin's origin names (the Origin column), on or off.
         let marked = self.picked_plugin.clone().and_then(|key| {
@@ -2769,14 +3713,12 @@ impl App {
                 _ => None,
             }
         });
-        if self.show_overwrites {
-            ui.label(RichText::new("Higher priority overwrites the same loose file. Green wins. Red loses. Hover a line for the paths.").small().color(WEAK));
-        }
         egui::ScrollArea::both().id_salt("mod-folders").auto_shrink([false, false]).show(ui, |ui| {
             if self.mod_rows.is_empty() {
                 ui.label(RichText::new("No mods in the mods folder.").small().color(WEAK));
                 return;
             }
+            self.mod_header(ui);
             let n = self.mod_rows.len();
             let mut moved: Option<(usize, usize)> = None;
             let mut menu: Option<ModAct> = None;
@@ -2796,90 +3738,100 @@ impl App {
                 let fill = if dragged || shown || selected { theme::SELECTED } else { CARD };
                 let stroke = if dragged || shown || selected { Stroke::new(1.0, if (shown || selected) && !dragged { GOLD } else { theme::GOLD_DIM }) } else { Stroke::NONE };
                 let mut box_changed = false;
+                let mut fold_toggle = false;
+                let name_w = self.mod_name_width(ui.available_width());
+                let warning = crate::modlist::folder_kind(self.folder_files.get(&name).map(Vec::as_slice).unwrap_or(&[]));
+                let kind = self.folder_types.get(&name).copied().unwrap_or("");
+                let count = self.folder_counts.get(&name).copied().unwrap_or(0);
+                let (wins, loses, won_files, lost_files) = self.clashes.get(&name).map(|notes| conflict_counts(notes)).unwrap_or((0, 0, 0, 0));
+                let source = self.mod_sources.get(&name).cloned();
+                let tags = self.mod_tags.get(&name.to_ascii_lowercase()).map(|tags| tags.join(", "));
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(4).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+                    Frame::new().fill(fill).stroke(stroke).corner_radius(4).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
                         ui.horizontal(|ui| {
-                            let (grip, _) = ui.allocate_exact_size(Vec2::new(14.0, 18.0), Sense::hover());
+                            let (grip, _) = ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, 18.0), Sense::hover());
                             let c = if dragged { GOLD } else { WEAK };
                             for k in [-4.0, 0.0, 4.0] {
                                 let y = grip.center().y + k;
                                 ui.painter().line_segment([egui::pos2(grip.left() + 1.0, y), egui::pos2(grip.right() - 1.0, y)], Stroke::new(1.5, c));
                             }
                             if separator {
-                                ui.label(RichText::new(format!("— {name}")).color(GOLD)).on_hover_text("Separator. Not a mod. Double-click to rename it.");
+                                let folded = self.mod_rows[i].collapsed;
+                                let colour = self.mod_rows[i].colour.map(|[red, green, blue]| Color32::from_rgb(red, green, blue)).unwrap_or(theme::SEPARATOR);
+                                let group = self.mod_rows[i + 1..].iter().take_while(|r| !r.separator).count();
+                                mod_cell(ui, MOD_COL_BOX, |ui| {
+                                    if fold_mark(ui, folded).clicked() {
+                                        fold_toggle = true;
+                                    }
+                                });
+                                let label = ui.add(egui::Label::new(RichText::new(format!("— {name}")).color(colour)).truncate());
+                                label.on_hover_text("Separator. Not a mod. Double-click to rename it; drag it to move its group.");
+                                if group > 0 {
+                                    let text = if folded { format!("{group} folded") } else { format!("{group} mods") };
+                                    let why = if folded { "The mods under this separator are hidden. Click the triangle to show them." } else { "The mods under this separator." };
+                                    ui.label(RichText::new(text).small().color(WEAK)).on_hover_text(why);
+                                }
                             } else {
-                            if ui.checkbox(&mut on, "").changed() {
-                                box_changed = true;
-                            }
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
+                                if ui.checkbox(&mut on, "").changed() {
+                                    box_changed = true;
+                                }
+                                mod_cell(ui, name_w, |ui| {
+                                    let label = ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
+                                    if let Some(from) = &source {
+                                        label.on_hover_text(from.clone());
+                                    }
+                                    if locked {
+                                        lock_mark(ui, WEAK).on_hover_text("Locked: a drag leaves this row where it is.");
+                                    }
+                                    if !warning.is_empty() {
+                                        let why = if warning == "empty" { "This folder is empty." } else { "This folder has no game files." };
+                                        warn_mark(ui, BAD).on_hover_text(why);
+                                    }
+                                    if shown {
+                                        ui.label(RichText::new("clicked plugin").small().color(GOLD)).on_hover_text("The plugin you clicked is in this mod.");
+                                    }
+                                });
+                                mod_cell(ui, MOD_COL_TYPE, |ui| {
+                                    if !kind.is_empty() {
+                                        let why = match kind {
+                                            "data" => "Files the game reads below Data.",
+                                            "game-root" => "Files that sit beside the game's program (a .dll, an .ini, an .exe).",
+                                            "data+game-root" => "Both: Data files, and files beside the game's program.",
+                                            "linked" => "A folder the launcher reads where it is, not from the mods folder.",
+                                            _ => "",
+                                        };
+                                        ui.label(RichText::new(kind).small().color(if kind == "linked" { GOLD } else { WEAK })).on_hover_text(why);
+                                    }
+                                });
+                                mod_cell(ui, MOD_COL_TAGS, |ui| {
+                                    if let Some(tags) = &tags {
+                                        ui.add(egui::Label::new(RichText::new(tags.clone()).small().color(WEAK)).truncate()).on_hover_text(tags.clone());
+                                    }
+                                });
+                                mod_cell(ui, MOD_COL_CONFLICTS, |ui| {
+                                    if wins + loses > 0 {
+                                        let colour = if loses > 0 { theme::LOSER } else { theme::WINNER };
+                                        ui.add(egui::Label::new(RichText::new(format!("wins {wins} · loses {loses}")).small().color(colour)).truncate())
+                                            .on_hover_text(format!("{wins} other mods whose copy of a shared file is skipped for this one, {loses} whose copy is used instead of it. {won_files} files won, {lost_files} lost. The paths are in the Conflicts tab."));
+                                    }
+                                });
+                                if self.mod_col_priority {
                                     let real_at = self.mod_rows.iter().take(i + 1).filter(|r| !r.separator).count();
                                     let real_n = self.mod_rows.iter().filter(|r| !r.separator).count();
                                     let prio = crate::modlist::priority(real_at.saturating_sub(1), real_n);
-                                    ui.label(RichText::new(prio.to_string()).small().monospace().color(WEAK)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
-                                    ui.label(&name);
-                                    if locked {
-                                        ui.label(RichText::new("locked").small().color(WEAK));
-                                    }
-                                    let count = self.folder_counts.get(&name).copied().unwrap_or(0);
-                                    if count > 0 {
-                                        ui.label(RichText::new(count.to_string()).small().color(WEAK)).on_hover_text("Plugins in this folder.");
-                                    }
-                                    if shown {
-                                        ui.label(RichText::new("clicked plugin").small().color(GOLD));
-                                    }
-                                });
-                                let files = self.folder_files.get(&name).map(Vec::as_slice).unwrap_or(&[]);
-                                let kind = crate::modlist::folder_kind(files);
-                                if !kind.is_empty() {
-                                    ui.label(RichText::new(kind).small().color(BAD));
+                                    mod_cell(ui, MOD_COL_PRIORITY, |ui| {
+                                        ui.label(RichText::new(prio.to_string()).small().monospace().color(WEAK)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
+                                    });
                                 }
-                                if let Some(from) = self.mod_source_line(&name) {
-                                    ui.label(RichText::new(from).small().color(WEAK));
+                                if self.mod_col_plugins {
+                                    mod_cell(ui, MOD_COL_PLUGINS, |ui| {
+                                        if count > 0 {
+                                            ui.label(RichText::new(count.to_string()).small().color(WEAK)).on_hover_text("Plugins in this folder.");
+                                        }
+                                    });
                                 }
-                                if self.show_overwrites {
-                                    if let Some(notes) = self.clashes.get(&name) {
-                                        let order: Vec<&str> = self.mod_rows.iter().map(|r| r.name.as_str()).collect();
-                                        let place = |mod_name: &str| order.iter().position(|n| *n == mod_name).unwrap_or(usize::MAX);
-                                        let mut used_mods: Vec<&str> = notes.iter().filter(|n| n.wins).map(|n| n.other.as_str()).collect();
-                                        let mut skipped_mods: Vec<&str> = notes.iter().filter(|n| !n.wins).map(|n| n.other.as_str()).collect();
-                                        used_mods.sort_by_key(|m| place(m));
-                                        skipped_mods.sort_by_key(|m| place(m));
-                                        let used_files: Vec<String> = notes.iter().filter(|n| n.wins).flat_map(|n| n.files.iter().map(|f| format!("{f}  (also in {})", n.other))).collect();
-                                        let skipped_files: Vec<String> = notes.iter().filter(|n| !n.wins).flat_map(|n| n.files.iter().map(|f| format!("{f}  (used from {})", n.other))).collect();
-                                        let file_word = |n: usize| if n == 1 { "file" } else { "files" };
-                                        let be = |n: usize| if n == 1 { "is" } else { "are" };
-                                        if !used_mods.is_empty() {
-                                            let nfiles = notes.iter().filter(|n| n.wins).flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
-                                            let who = if used_mods.len() == 1 {
-                                                format!("{} is higher in the list, so the copy in that mod is skipped", used_mods[0])
-                                            } else {
-                                                format!("These mods are higher in the list, so the copy in each of them is skipped: {}", used_mods.join(", "))
-                                            };
-                                            let line = format!("{nfiles} shared {} in this mod {} used. {who}.", file_word(nfiles), be(nfiles));
-                                            ui.label(RichText::new(line).small().color(GOOD)).on_hover_text(used_files.join("\n"));
-                                        }
-                                        if !skipped_mods.is_empty() {
-                                            let nfiles = notes.iter().filter(|n| !n.wins).flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
-                                            let who = if skipped_mods.len() == 1 {
-                                                format!("{} is lower in the list, so the copy in that mod is used", skipped_mods[0])
-                                            } else {
-                                                format!("These mods are lower in the list, so the copy in each of them is used: {}", skipped_mods.join(", "))
-                                            };
-                                            let line = format!("{nfiles} shared {} in this mod {} skipped. {who}.", file_word(nfiles), be(nfiles));
-                                            ui.label(RichText::new(line).small().color(BAD)).on_hover_text(skipped_files.join("\n"));
-                                        }
-                                        for (listed, line) in used_files.iter().chain(skipped_files.iter()).enumerate() {
-                                            if listed == 8 {
-                                                ui.label(RichText::new("…").small().color(WEAK));
-                                                break;
-                                            }
-                                            ui.label(RichText::new(line).small().color(WEAK));
-                                        }
-                                    }
-                                }
-                            });
                             }
                         });
                     });
@@ -2887,10 +3839,15 @@ impl App {
                 if box_changed {
                     self.set_mod_on(i, on);
                 }
+                if fold_toggle {
+                    self.mod_rows[i].collapsed = !self.mod_rows[i].collapsed;
+                    self.mods_dirty = true;
+                }
                 let resp = row.response;
                 let shared = self.shared_paths(&name);
+                let folded = self.mod_rows[i].collapsed;
                 resp.container_context_menu(|ui| {
-                    Self::mod_row_menu(ui, on, i, n, !shared.is_empty(), locked, separator, &shared, self.drag_undo.is_some(), &mut menu);
+                    Self::mod_row_menu(ui, on, i, n, !shared.is_empty(), locked, separator, folded, &shared, self.drag_undo.is_some(), &mut menu);
                 });
                 if resp.secondary_clicked() && !separator && !self.mod_selected.contains(&name) {
                     self.mod_selected.clear();
@@ -2925,10 +3882,14 @@ impl App {
                 let ctx = ui.ctx().clone();
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 if let Some(pos) = ctx.pointer_latest_pos() {
-                    let centers: Vec<f32> = rects.iter().map(|r| r.center().y).collect();
-                    let gap = insertion_index(&centers, pos.y);
-                    if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
-                        let y = if gap < rects.len() { rects[gap].top() - ui.spacing().item_spacing.y / 2.0 } else { last.bottom() + ui.spacing().item_spacing.y / 2.0 };
+                    // Only the rows on screen: a folded group's rows are not drawn, and a gap
+                    // is the index of the row it lands above (or `n` at the end).
+                    let shown: Vec<(usize, egui::Rect)> = rects.iter().copied().enumerate().filter(|(_, rect)| *rect != egui::Rect::NOTHING).collect();
+                    let centers: Vec<f32> = shown.iter().map(|(_, rect)| rect.center().y).collect();
+                    let at = insertion_index(&centers, pos.y);
+                    let gap = shown.get(at).map_or(n, |(index, _)| *index);
+                    if let (Some((_, first)), Some((_, last))) = (shown.first(), shown.last()) {
+                        let y = if let Some((_, rect)) = shown.get(at) { rect.top() - ui.spacing().item_spacing.y / 2.0 } else { last.bottom() + ui.spacing().item_spacing.y / 2.0 };
                         ui.painter().line_segment([egui::pos2(first.left(), y), egui::pos2(first.right(), y)], Stroke::new(2.0, GOLD));
                     }
                     let clip = ui.clip_rect();
@@ -2941,18 +3902,16 @@ impl App {
                     ctx.request_repaint();
                     if !ctx.input(|i| i.pointer.any_down()) {
                         self.mod_drag = None;
-                        let to = move_target(from, gap);
-                        if to != from {
-                            moved = Some((from, to));
-                        }
+                        moved = Some((from, gap));
                     }
                 }
             }
             }
-            if let Some((from, to)) = moved {
+            if let Some((from, gap)) = moved {
                 let prior = self.mod_rows.clone();
-                let next = reorder_mods(&prior, from, to);
-                if next.iter().map(|r| &r.name).ne(prior.iter().map(|r| &r.name)) || next.iter().zip(prior.iter()).any(|(a, b)| a.separator != b.separator) {
+                // A separator takes its group with it; a mod goes alone.
+                let next = if prior.get(from).is_some_and(|r| r.separator) { move_group(&prior, from, gap) } else { reorder_mods(&prior, from, move_target(from, gap)) };
+                if next != prior {
                     self.drag_undo = Some(prior);
                     self.mod_rows = next;
                     self.mods_dirty = true;
@@ -2966,21 +3925,6 @@ impl App {
     }
 
     fn plugin_column(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let tabs = [
-                (0u8, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
-                (1, "Saves", "Pick the save Continue uses."),
-            ];
-            for (id, label, tip) in tabs {
-                if ui.selectable_label(self.right_tab == id, label).on_hover_text(tip).clicked() {
-                    self.right_tab = id;
-                }
-            }
-        });
-        if self.right_tab == 1 {
-            self.saves_tab(ui);
-            return;
-        }
         self.backup_row(ui);
         self.ensure_master_checks();
         let folders = self.plugin_folders.clone();
@@ -3065,7 +4009,6 @@ impl App {
         let n = list.entries.len();
         let is_base: Vec<bool> = list.entries.iter().map(|e| e.name.eq_ignore_ascii_case("FalloutNV.esm")).collect();
         let fixed = is_base.iter().take_while(|b| **b).count();
-        let folder_on: HashMap<String, bool> = self.mod_rows.iter().filter(|r| !r.separator).map(|r| (r.name.clone(), r.on)).collect();
         let mut moved: Option<(usize, usize)> = None;
         let mut menu: Option<PluginAct> = None;
         egui::ScrollArea::both().id_salt("plugin-rows").auto_shrink([false, false]).show(ui, |ui| {
@@ -3530,6 +4473,9 @@ impl App {
             self.message = Some(("That path was not found.".into(), true));
             return;
         }
+        if path.is_file() {
+            self.keep_download(&path);
+        }
         let typed = std::mem::take(&mut self.install_name);
         let stem = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("mod").to_string();
         let name = if typed.trim().is_empty() { stem.clone() } else { typed.trim().to_string() };
@@ -3906,7 +4852,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn mod_row_menu(ui: &mut egui::Ui, _on: bool, index: usize, count: usize, shared: bool, locked: bool, separator: bool, paths: &str, can_undo: bool, act: &mut Option<ModAct>) {
+    fn mod_row_menu(ui: &mut egui::Ui, _on: bool, index: usize, count: usize, shared: bool, locked: bool, separator: bool, folded: bool, paths: &str, can_undo: bool, act: &mut Option<ModAct>) {
         if can_undo && ui.button("Undo last drag").clicked() {
             *act = Some(ModAct::Undo);
             ui.close();
@@ -3922,6 +4868,14 @@ impl App {
             }
             if ui.button("Make mod below").on_hover_text("Turns loose files in Overwrite into a mod under this row. The game folder is not used.").clicked() {
                 *act = Some(ModAct::MakeBelow(index));
+                ui.close();
+            }
+            if ui.button(if folded { "Show group" } else { "Fold group" }).on_hover_text("Or click the triangle on the row.").clicked() {
+                *act = Some(ModAct::Fold(index));
+                ui.close();
+            }
+            if ui.button("Colour…").on_hover_text("This separator's own colour. Default is the page's gold.").clicked() {
+                *act = Some(ModAct::Colour(index));
                 ui.close();
             }
             if ui.button("Rename…").on_hover_text("Or double-click the separator.").clicked() {
@@ -3984,6 +4938,10 @@ impl App {
             *act = Some(ModAct::Note(index));
             ui.close();
         }
+        if ui.button("Tags…").on_hover_text("This mod's own labels. They are kept by the launcher, in one file for every profile.").clicked() {
+            *act = Some(ModAct::Tags(index));
+            ui.close();
+        }
         if ui.button("Make mod below").on_hover_text("Turns loose files in Overwrite into a mod under this row. The game folder is not used.").clicked() {
             *act = Some(ModAct::MakeBelow(index));
             ui.close();
@@ -4014,7 +4972,10 @@ impl App {
                 let last = self.mod_rows.len().saturating_sub(1);
                 self.move_mod_row(index, last);
             }
-            ModAct::Overwrites => self.show_overwrites = true,
+            ModAct::Overwrites => {
+                self.right_tab = TAB_CONFLICTS;
+                self.conflicts_selected_only = true;
+            }
             ModAct::Copied(n) => self.message = Some((format!("Copied {n} conflict paths."), false)),
             ModAct::Rename(index) => {
                 if let Some(name) = self.mod_rows.get(index).map(|r| r.name.clone()) {
@@ -4057,6 +5018,32 @@ impl App {
                 }
             }
             ModAct::MakeBelow(index) => self.make_mod_below(index),
+            ModAct::Tags(index) => {
+                if let Some(name) = self.mod_rows.get(index).filter(|r| !r.separator).map(|r| r.name.clone()) {
+                    self.tags_edit = self.mod_tags.get(&name.to_ascii_lowercase()).map(|tags| tags.join(", ")).unwrap_or_default();
+                    let files = self.folder_files.get(&name).cloned().unwrap_or_default();
+                    let roots = self.home.as_ref().map(|home| top_level_names(&home.mods().join(&name))).unwrap_or_default();
+                    let kind = self.folder_types.get(&name).copied().unwrap_or("");
+                    self.tags_suggested = suggested_tags(kind, &files, &roots);
+                    self.tags_for = Some(name);
+                    self.mod_note_for = None;
+                    self.mod_rename = None;
+                    self.mod_recycle = None;
+                }
+            }
+            ModAct::Fold(index) => {
+                if let Some(row) = self.mod_rows.get_mut(index).filter(|r| r.separator) {
+                    row.collapsed = !row.collapsed;
+                    self.mods_dirty = true;
+                }
+            }
+            ModAct::Colour(index) => {
+                if let Some(row) = self.mod_rows.get(index).filter(|r| r.separator) {
+                    let [red, green, blue, _] = row.colour.map(|[r, g, b]| [r, g, b, 0xFF]).unwrap_or_else(|| theme::SEPARATOR.to_srgba_unmultiplied());
+                    self.sep_colour_edit = [red, green, blue];
+                    self.sep_colour_for = Some(row.name.clone());
+                }
+            }
             ModAct::Undo => self.undo_last_drag(),
             ModAct::SetSelected(on) => self.set_selected_mods(on),
             ModAct::Backup => self.save_dated_backup(),
@@ -4111,6 +5098,34 @@ impl App {
         });
     }
 
+    /// The colour picker for a separator, open from its Colour… menu item. A change takes
+    /// effect on the row at once and is saved with the list.
+    fn sep_colour_line(&mut self, ui: &mut egui::Ui) {
+        let Some(name) = self.sep_colour_for.clone() else { return };
+        let Some(index) = self.mod_rows.iter().position(|r| r.separator && r.name.eq_ignore_ascii_case(&name)) else {
+            self.sep_colour_for = None;
+            return;
+        };
+        let mut default = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Colour for {name}")).small().color(WEAK));
+            if ui.color_edit_button_srgb(&mut self.sep_colour_edit).changed() {
+                self.mod_rows[index].colour = Some(self.sep_colour_edit);
+                self.mods_dirty = true;
+            }
+            default = ui.button("Default colour").on_hover_text("Back to the page's gold.").clicked();
+            if ui.button("Close").clicked() {
+                self.sep_colour_for = None;
+            }
+        });
+        if default {
+            self.mod_rows[index].colour = None;
+            let [red, green, blue, _] = theme::SEPARATOR.to_srgba_unmultiplied();
+            self.sep_colour_edit = [red, green, blue];
+            self.mods_dirty = true;
+        }
+    }
+
     fn mod_recycle_line(&mut self, ui: &mut egui::Ui) {
         let Some(index) = self.mod_recycle else { return };
         let Some(name) = self.mod_rows.get(index).map(|r| r.name.clone()) else {
@@ -4152,11 +5167,22 @@ impl App {
                 if self.plugin_only_folder.as_deref() == Some(from.as_str()) {
                     self.plugin_only_folder = Some(to.clone());
                 }
+                if self.tags_for.as_deref() == Some(from.as_str()) {
+                    self.tags_for = Some(to.clone());
+                }
                 self.mod_rename = None;
                 self.mods_dirty = true;
+                // The tags follow the folder, and the file is written now: a later scan of it
+                // would otherwise find them under the old name.
+                let had_tags = self.mod_tags.contains_key(&from.to_ascii_lowercase());
+                rekey_tags(&mut self.mod_tags, &from, &to);
+                let tags = if had_tags { self.write_mod_tags() } else { Ok(()) };
                 self.refresh_plugin_notes();
                 self.log_mod(&format!("renamed {from} to {to}"));
-                self.message = Some((format!("Renamed {from} to {to}."), false));
+                match tags {
+                    Ok(()) => self.message = Some((format!("Renamed {from} to {to}."), false)),
+                    Err(e) => self.message = Some((format!("Renamed {from} to {to}, but its tags were not saved: {e}"), true)),
+                }
             }
             Err(e) => self.message = Some((e, true)),
         }
@@ -4669,7 +5695,7 @@ impl App {
             let mut rows = Vec::new();
             for row in &self.mod_rows {
                 if !placed.iter().any(|p| p.name.eq_ignore_ascii_case(&row.name)) {
-                    rows.push(ModRow { name: row.name.clone(), on: row.on, separator: row.separator, locked: row.locked });
+                    rows.push(ModRow { name: row.name.clone(), on: row.on, separator: row.separator, locked: row.locked, colour: row.colour, collapsed: row.collapsed });
                 }
             }
             rows.extend(placed);
@@ -4828,7 +5854,7 @@ impl App {
     /// is its lock side file's text.
     fn profile_page_rows(text: &str, locks: &str) -> Vec<ModRow> {
         let mut rows = fnv_install::mod_order::read_modlist(text);
-        fnv_install::mod_order::apply_locks(&mut rows, &fnv_install::mod_order::read_locks(locks));
+        fnv_install::mod_order::apply_side_file(&mut rows, locks);
         rows
     }
 
@@ -4908,8 +5934,18 @@ impl App {
         if row.separator {
             return find.is_empty() && self.mod_filter == 0;
         }
-        if !find.is_empty() && !row.name.to_ascii_lowercase().contains(find) {
+        // A folded separator hides the mods of its group, up to the next separator.
+        if folded_below(&self.mod_rows, index) {
             return false;
+        }
+        if !find.is_empty() {
+            let kind = self.folder_types.get(&row.name).copied().unwrap_or("");
+            let note = self.mod_notes.get(&row.name).map(String::as_str).unwrap_or("");
+            let tagged = self.mod_tags.get(&row.name.to_ascii_lowercase()).is_some_and(|tags| tags.iter().any(|tag| tag.to_ascii_lowercase().contains(find)));
+            let hit = row.name.to_ascii_lowercase().contains(find) || kind.contains(find) || note.to_ascii_lowercase().contains(find) || tagged;
+            if !hit {
+                return false;
+            }
         }
         match self.mod_filter {
             1 => row.on,
@@ -4939,7 +5975,7 @@ impl App {
         let Some(after) = self.separator_at else { return };
         let at = if self.separator_above { after } else { after.saturating_add(1) };
         let at = at.min(self.mod_rows.len());
-        self.mod_rows.insert(at, ModRow { name, on: false, separator: true, locked: false });
+        self.mod_rows.insert(at, ModRow { name, on: false, separator: true, locked: false, colour: None, collapsed: false });
         self.mods_dirty = true;
         self.separator_at = None;
         self.separator_name.clear();
@@ -5186,6 +6222,79 @@ impl App {
         Some(format!("from {file} · {when}"))
     }
 
+    /// The Tags window of a mod: its tags as typed, and what its files suggest in grey.
+    fn mod_tags_row(&mut self, ui: &mut egui::Ui) {
+        let Some(name) = self.tags_for.clone() else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Tags for {name}")).small().color(WEAK));
+            ui.add(egui::TextEdit::singleline(&mut self.tags_edit).hint_text("tag, tag").desired_width((ui.available_width() - 220.0).max(80.0)));
+            if ui.button("Save tags").clicked() {
+                self.save_mod_tags();
+            }
+            if ui.button("Close").clicked() {
+                self.tags_for = None;
+            }
+        });
+        if self.tags_suggested.is_empty() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Suggested:").small().color(WEAK));
+            for tag in self.tags_suggested.clone() {
+                if fnv_install::mod_tags::split_tags(&self.tags_edit).iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                    continue;
+                }
+                if ui.add(egui::Button::new(RichText::new(tag).small().color(WEAK)).frame(false)).on_hover_text("This mod's files suggest the tag. Click to add it.").clicked() {
+                    let mut tags = fnv_install::mod_tags::split_tags(&self.tags_edit);
+                    tags.push(tag.to_string());
+                    self.tags_edit = tags.join(", ");
+                }
+            }
+        });
+    }
+
+    /// Writes the whole tags file, since one file holds every mod's tags.
+    /// Writes the whole tags file, since one file holds every mod's tags: a temporary file
+    /// beside it is renamed over it, so a failed write leaves the old tags in place.
+    fn write_mod_tags(&self) -> Result<(), String> {
+        let rows: Vec<(String, Vec<String>)> = self
+            .mod_tags
+            .iter()
+            .map(|(key, tags)| {
+                let name = self.mod_rows.iter().find(|r| !r.separator && r.name.eq_ignore_ascii_case(key)).map(|r| r.name.clone()).unwrap_or_else(|| key.clone());
+                (name, tags.clone())
+            })
+            .collect();
+        let text = fnv_install::mod_tags::tags_text(&rows);
+        let Some(home) = self.home.clone() else { return Ok(()) };
+        let path = home.root.join(MOD_TAGS);
+        guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
+        let temp = home.root.join(format!("{MOD_TAGS}.tmp"));
+        std::fs::write(&temp, text).map_err(|e| format!("{}: {e}", temp.display()))?;
+        std::fs::rename(&temp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            format!("{}: {e}", path.display())
+        })
+    }
+
+    fn save_mod_tags(&mut self) {
+        let Some(name) = self.tags_for.clone() else { return };
+        let tags = fnv_install::mod_tags::split_tags(&self.tags_edit);
+        let key = name.to_ascii_lowercase();
+        if tags.is_empty() {
+            self.mod_tags.remove(&key);
+        } else {
+            self.mod_tags.insert(key, tags);
+        }
+        if self.home.is_none() {
+            return;
+        }
+        match self.write_mod_tags() {
+            Ok(()) => self.message = Some((format!("Tags saved for {name}. One file holds every mod's tags, in every profile."), false)),
+            Err(e) => self.message = Some((e, true)),
+        }
+    }
+
     fn save_mod_note(&mut self) {
         let Some(name) = self.mod_note_for.clone() else { return };
         let Some(path) = self.mod_note_path(&name) else { return };
@@ -5193,7 +6302,11 @@ impl App {
             let _ = std::fs::create_dir_all(parent);
         }
         match std::fs::write(&path, &self.mod_note) {
-            Ok(()) => self.message = Some((format!("Note saved for {name}. It is kept by the launcher, not inside the mod."), false)),
+            Ok(()) => {
+                // The search reads the cached note, so it sees this one without another scan.
+                self.mod_notes.insert(name.clone(), self.mod_note.clone());
+                self.message = Some((format!("Note saved for {name}. It is kept by the launcher, not inside the mod."), false));
+            }
             Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
         }
     }
@@ -5301,6 +6414,12 @@ impl App {
         if index >= self.mod_rows.len() {
             return;
         }
+        self.make_mod_from_overwrite(index.saturating_add(1));
+    }
+
+    /// Moves the overwrite folder into a new mod at `at` in the list (0 is the top, where these
+    /// files go on beating every mod they share a file with).
+    fn make_mod_from_overwrite(&mut self, at: usize) {
         let Some(dir) = self.overwrite_dir() else {
             self.message = Some(("Overwrite is not available.".into(), true));
             return;
@@ -5324,11 +6443,13 @@ impl App {
         match std::fs::rename(&dir, &dest) {
             Ok(()) => {
                 let _ = std::fs::create_dir_all(&dir);
-                let at = index.saturating_add(1).min(self.mod_rows.len());
+                let at = at.min(self.mod_rows.len());
                 self.mod_rows.insert(at, ModRow::module(name.clone(), true));
+                self.overwrite_list = None;
                 self.adopt_new_plugins();
                 self.log_mod(&format!("installed {name} from overwrite"));
-                self.message = Some((format!("Made {name} under this row. The game folder was not used. Rename it from the menu if you want another name."), false));
+                let where_ = if at == 0 { "at the top of the list" } else { "under this row" };
+                self.message = Some((format!("Made {name} {where_}. The game folder was not used. Rename it from the menu if you want another name."), false));
             }
             Err(e) => self.message = Some((format!("{}: {e}", dir.display()), true)),
         }
@@ -6032,6 +7153,10 @@ impl App {
                 }
             });
         }
+        // The profile row and the new-game card live here rather than on a Mods page tab.
+        ui.add_space(12.0);
+        self.profile_row(ui);
+        self.start_box(ui);
     }
 
     fn save_game_folder(&mut self) {
@@ -6325,6 +7450,46 @@ fn reorder_mods(rows: &[ModRow], from: usize, to: usize) -> Vec<ModRow> {
     rows.iter().map(|row| if row.locked { row.clone() } else { unlocked.next().unwrap_or_else(|| row.clone()) }).collect()
 }
 
+/// A mod's tags moved to its new name, so a rename keeps them. Names are compared without
+/// case; tags the new name already has are kept.
+fn rekey_tags(all: &mut HashMap<String, Vec<String>>, from: &str, to: &str) {
+    let (from, to) = (from.to_ascii_lowercase(), to.to_ascii_lowercase());
+    if from == to {
+        return;
+    }
+    if let Some(tags) = all.remove(&from) {
+        all.entry(to).or_insert(tags);
+    }
+}
+
+/// Whether a folded separator covers the row at `index`: the nearest separator above it is
+/// folded. A separator itself is never covered.
+fn folded_below(rows: &[ModRow], index: usize) -> bool {
+    rows.get(index).is_some_and(|r| !r.separator) && rows[..index.min(rows.len())].iter().rev().find(|r| r.separator).is_some_and(|sep| sep.collapsed)
+}
+
+/// `rows` with the separator at `from` and the mods under it moved to the gap before row
+/// `gap` (0 to `rows.len()`, both taken from the list as it is on the page). A drop inside
+/// its own group leaves the list as it is. Locked mods inside the group move with it: the
+/// group is one row to the page.
+fn move_group(rows: &[ModRow], from: usize, gap: usize) -> Vec<ModRow> {
+    if rows.get(from).is_none_or(|r| !r.separator) {
+        return rows.to_vec();
+    }
+    let end = rows[from + 1..].iter().position(|r| r.separator).map_or(rows.len(), |i| from + 1 + i);
+    if gap > from && gap < end {
+        return rows.to_vec();
+    }
+    let mut moved = rows.to_vec();
+    let group: Vec<ModRow> = moved.drain(from..end).collect();
+    let at = if gap >= end { gap - group.len() } else { gap }; // `gap <= from` lands above the group.
+    let at = at.min(moved.len());
+    for (i, row) in group.into_iter().enumerate() {
+        moved.insert(at + i, row);
+    }
+    moved
+}
+
 fn insertion_index(centers: &[f32], y: f32) -> usize {
     centers.iter().filter(|c| **c < y).count()
 }
@@ -6408,6 +7573,45 @@ mod tests {
         let bare = "[Game]\nPath=F:\\FNV\n";
         let was = IniForm::read(bare);
         assert_eq!(IniForm { news: false, ..was.clone() }.apply(&was, bare), "[Game]\nPath=F:\\FNV\n\n[Launcher]\nNews=0\n");
+    }
+
+    /// The Overwrite tab lists every file below the folder with its size, in path order, and says
+    /// where the bytes are that it counted.
+    #[test]
+    fn the_overwrite_tab_lists_paths_and_sizes() {
+        let dir = std::env::temp_dir().join(format!("nvforever-overwrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Textures/Set")).unwrap();
+        std::fs::write(dir.join("Mine.esp"), b"esp").unwrap();
+        std::fs::write(dir.join("Textures/Set/Rock.dds"), vec![0u8; 2048]).unwrap();
+        assert_eq!(
+            overwrite_files(&dir),
+            vec![("Mine.esp".to_string(), 3), ("Textures/Set/Rock.dds".to_string(), 2048)]
+        );
+        assert_eq!(overwrite_size(3), "3 B");
+        assert_eq!(overwrite_size(1536), "1.5 KB");
+        assert_eq!(overwrite_size(2 * 1024 * 1024), "2.0 MB");
+        // A folder that is not there yet lists nothing rather than failing.
+        assert!(overwrite_files(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Library tab lists the archives kept in the folder, in name order, and reads an
+    /// install record's archive name back out of its line.
+    #[test]
+    fn the_library_lists_kept_archives() {
+        let dir = std::env::temp_dir().join(format!("nvforever-downloads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("Two.7z"), b"seven").unwrap();
+        std::fs::write(dir.join("one.zip"), b"zip").unwrap();
+        std::fs::write(dir.join("sub/inner.zip"), b"nested").unwrap();
+        assert_eq!(download_files(&dir), vec![("one.zip".to_string(), 3), ("Two.7z".to_string(), 5)]);
+        assert!(download_files(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(source_file("from Quests.7z · 2026-11-27-101010"), Some("Quests.7z"));
+        assert_eq!(source_file("from a · b · c"), Some("a"));
+        assert_eq!(source_file("Quests.7z"), None);
     }
 
     #[test]
@@ -6771,9 +7975,9 @@ mod tests {
     #[test]
     fn a_locked_row_stays_put_and_a_separator_round_trips() {
         let rows = vec![
-            super::ModRow { name: "A".into(), on: true, separator: false, locked: true },
+            super::ModRow { name: "A".into(), on: true, separator: false, locked: true, colour: None, collapsed: false },
             super::ModRow::module("B", true),
-            super::ModRow { name: "Quests".into(), on: false, separator: true, locked: false },
+            super::ModRow { name: "Quests".into(), on: false, separator: true, locked: false, colour: None, collapsed: false },
             super::ModRow::module("C", false),
         ];
         let moved = super::reorder_mods(&rows, 3, 0);
@@ -6833,6 +8037,98 @@ mod tests {
     }
 
     #[test]
+    fn the_origin_column_asks_the_games_own_lookup() {
+        let root = std::env::temp_dir().join(format!("nvforever-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let put = |rel: &str| {
+            let path = mods.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        };
+        put("Low/Shared.esp");
+        put("Low/LowOnly.esp");
+        put("High/Shared.esp");
+        put("WithData/Data/meshes/a.nif");
+        put("WithData/Beside.esp");
+        put("Nested/sub/Deep.esp");
+        put("Off/Shared.esp");
+        put("Off/OffOnly.esp");
+        put("Off/InData.esp");
+        put("OffLow/OffOnly.esp");
+        put("Loose.esp");
+        put("Low/Loose.esp");
+        put("High/UPPER.ESM");
+        put("Low/upper.esm");
+        let row = |name: &str, on: bool| ModRow { name: name.into(), on, separator: false, locked: false, colour: None, collapsed: false };
+        let sep = ModRow { name: "Quests".into(), on: false, separator: true, locked: false, colour: None, collapsed: false };
+        // Lowest priority first, as the page keeps them: a lower row wins.
+        let mut rows = vec![row("Low", true), sep, row("High", true), row("WithData", true), row("Nested", true), row("OffLow", false), row("Off", false)];
+        // The page's folder scan (`refresh_plugin_notes`): each folder as plugins_in_tree lists
+        // it, whether it is on or not, and the loose plugins.
+        let listed: HashMap<String, Vec<String>> = rows
+            .iter()
+            .filter(|r| !r.separator)
+            .map(|r| (r.name.clone(), plugins::plugins_in_tree(&mods.join(&r.name)).into_iter().map(|(n, _)| n.to_ascii_lowercase()).collect()))
+            .collect();
+        let loose = loose_plugins(&mods);
+        assert_eq!(loose, HashSet::from(["loose.esp".to_string()]));
+        // The game's own lookup opens every plugin from where the column says, and no other.
+        let same_as_the_game = |rows: &[ModRow]| {
+            let found = plugin_origins(rows, &listed, &loose);
+            let layers: Vec<PathBuf> = rows.iter().filter(|r| r.on && !r.separator).map(|r| plugins::mod_content_root(&mods.join(&r.name))).collect();
+            let game = plugins::layered_plugin_files(&layers, Some(&mods));
+            for (key, path) in &game {
+                let rel = path.strip_prefix(&mods).unwrap();
+                let first = rel.components().next().unwrap().as_os_str().to_string_lossy().into_owned();
+                let want = if rel.components().count() == 1 { Origin::ModsFolder } else { Origin::Mod(first) };
+                assert_eq!(found.get(key), Some(&want), "{key}");
+            }
+            assert_eq!(found.values().filter(|o| o.read()).count(), game.len());
+            found
+        };
+        let found = same_as_the_game(&rows);
+        assert_eq!(found.get("shared.esp"), Some(&Origin::Mod("High".into())), "the highest folder that is on wins, not the off one above it");
+        assert_eq!(found.get("upper.esm"), Some(&Origin::Mod("High".into())), "names match whatever their case");
+        assert_eq!(found.get("lowonly.esp"), Some(&Origin::Mod("Low".into())));
+        assert_eq!(found.get("beside.esp"), Some(&Origin::Mod("WithData".into())), "a plugin beside a mod's Data folder");
+        assert_eq!(found.get("deep.esp"), Some(&Origin::Mod("Nested".into())), "a plugin in a subfolder of a mod");
+        assert_eq!(found.get("loose.esp"), Some(&Origin::Mod("Low".into())), "a mod folder that is on beats the top of the mods folder");
+        assert_eq!(found.get("offonly.esp"), Some(&Origin::Off("Off".into())), "a folder that is off is not a layer; the highest one off is named");
+
+        assert_eq!(origin_of("offonly.esp", &found, false), Some(Origin::Off("Off".into())));
+        assert_eq!(origin_of("indata.esp", &found, true), Some(Origin::Data), "Data comes before a folder that is off");
+        assert_eq!(origin_of("shared.esp", &found, true), Some(Origin::Mod("High".into())), "a layer comes before Data");
+        assert_eq!(origin_of("ghost.esp", &found, true), Some(Origin::Data));
+        assert_eq!(origin_of("ghost.esp", &found, false), None);
+
+        // Turning High off hands Shared.esp to Low; turning Low off too leaves Loose.esp to the top
+        // of the mods folder, and Shared.esp only in folders that are off. Moving Low above High
+        // hands it Shared.esp. The scan is not redone for any of these.
+        rows[2].on = false;
+        assert_eq!(same_as_the_game(&rows).get("shared.esp"), Some(&Origin::Mod("Low".into())));
+        rows[0].on = false;
+        let found = same_as_the_game(&rows);
+        assert_eq!(found.get("loose.esp"), Some(&Origin::ModsFolder));
+        assert_eq!(found.get("shared.esp"), Some(&Origin::Off("Off".into())));
+        let moved = vec![row("High", true), row("Low", true)];
+        assert_eq!(same_as_the_game(&moved).get("shared.esp"), Some(&Origin::Mod("Low".into())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sorting_by_origin_changes_only_the_view() {
+        let origins = vec![Some(Origin::Data), Some(Origin::Mod("b".into())), None, Some(Origin::Mod("A".into())), Some(Origin::Data), Some(Origin::Off("a".into()))];
+        assert_eq!(plugin_view_order(&origins, PluginSort::Load), [0, 1, 2, 3, 4, 5]);
+        // Case does not matter; the same origin keeps load order; no origin is last either way.
+        assert_eq!(plugin_view_order(&origins, PluginSort::OriginUp), [3, 5, 1, 0, 4, 2]);
+        assert_eq!(plugin_view_order(&origins, PluginSort::OriginDown), [0, 4, 1, 5, 3, 2]);
+        assert_eq!(PluginSort::Load.next().next().next(), PluginSort::Load);
+        assert_eq!(Origin::Off("Armor".into()).label(), "Armor (off)");
+        assert!(!Origin::Off("Armor".into()).read() && Origin::ModsFolder.read() && Origin::Data.read());
+    }
+
+    #[test]
     fn a_plugin_the_game_still_reads_keeps_its_tick() {
         let owned = |pairs: &[(&str, &str)]| pairs.iter().map(|(p, f)| (p.to_string(), f.to_string())).collect::<HashMap<String, String>>();
         // The highest folder holding each plugin (`plugin_home`); "Old Weapons" is off.
@@ -6864,9 +8160,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(&da);
         let _ = std::fs::remove_dir_all(&db);
     }
+
+    #[test]
+    fn the_split_leaves_each_side_its_floor() {
+        // A wide page shows the share that was asked for.
+        assert!((split_width(1000.0, 0.55) - 550.0).abs() < 0.01);
+        // Each side keeps 240 points: a smaller share grows, a larger one shrinks.
+        assert_eq!(split_width(1000.0, 0.1), 240.0);
+        assert_eq!(split_width(1000.0, 0.95), 760.0);
+        // A narrow page cannot fit 240 twice, so each side gets half of it.
+        assert_eq!(split_width(400.0, 0.5), 200.0);
+    }
+
+    #[test]
+    fn a_bad_split_key_is_the_default() {
+        assert_eq!(split_from_ini(None), MODS_SPLIT_DEFAULT);
+        assert!((split_from_ini(Some("55")) - 0.55).abs() < 0.001);
+        assert_eq!(split_from_ini(Some("5")), MODS_SPLIT_MIN);
+        assert_eq!(split_from_ini(Some("95")), MODS_SPLIT_MAX);
+        // A value that is not a finite number is the default, never a NaN width.
+        assert_eq!(split_from_ini(Some("NaN")), MODS_SPLIT_DEFAULT);
+        assert_eq!(split_from_ini(Some("inf")), MODS_SPLIT_DEFAULT);
+        assert_eq!(split_from_ini(Some("half")), MODS_SPLIT_DEFAULT);
+    }
+
+    #[test]
+    fn a_rename_carries_the_mods_tags() {
+        let mut tags = std::collections::HashMap::from([("weapons".to_string(), vec!["guns".to_string()])]);
+        rekey_tags(&mut tags, "Weapons", "Firearms");
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags.get("firearms"), Some(&vec!["guns".to_string()]));
+        // Only the case changed: the entry stays as it is.
+        rekey_tags(&mut tags, "FIREARMS", "Firearms");
+        assert_eq!(tags.get("firearms"), Some(&vec!["guns".to_string()]));
+        // A rename of a mod with no tags writes nothing.
+        rekey_tags(&mut tags, "Plain", "Plain2");
+        assert_eq!(tags.len(), 1);
+    }
+
+    #[test]
+    fn a_mods_files_suggest_its_tags() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(suggested_tags("data", &names(&["meshes/a.nif"]), &names(&["meshes"])), Vec::<&str>::new());
+        assert_eq!(suggested_tags("game-root", &[], &names(&["nvse_loader.exe"])), ["root", "engine"]);
+        assert_eq!(suggested_tags("data+game-root", &names(&["config.ini"]), &names(&["d3d9.dll", "Data"])), ["root", "ini", "engine"]);
+    }
+
+    #[test]
+    fn a_separator_takes_its_group_and_folds_it() {
+        let sep = |name: &str, folded: bool| ModRow { name: name.into(), on: false, separator: true, locked: false, colour: None, collapsed: folded };
+        let rows = vec![sep("Top", false), ModRow::module("A", true), ModRow::module("B", true), sep("Next", true), ModRow::module("C", true)];
+        // Above C: the whole Top group lands between Next and C.
+        let moved = move_group(&rows, 0, 4);
+        assert_eq!(moved.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Next", "Top", "A", "B", "C"]);
+        // Dropped inside its own group, or a mod rather than a separator: no move.
+        assert_eq!(move_group(&rows, 0, 1), rows);
+        assert_eq!(move_group(&rows, 1, 4), rows);
+        // Next's group is folded: C is hidden, and only the rows above it are not.
+        assert!(folded_below(&rows, 4));
+        assert!(!folded_below(&rows, 3));
+        assert!(!folded_below(&rows, 0));
+        let shown = vec![sep("Top", false), ModRow::module("A", true), sep("Next", false), ModRow::module("C", true)];
+        assert!(!folded_below(&shown, 3));
+    }
+
+    #[test]
+    fn a_mods_conflicts_count_other_mods_and_files() {
+        let notes = vec![
+            Clash { other: "Low".into(), files: vec!["a.dds".into(), "b.dds".into()], wins: true },
+            Clash { other: "High".into(), files: vec!["c.dds".into()], wins: false },
+        ];
+        assert_eq!(conflict_counts(&notes), (1, 1, 2, 1));
+        assert_eq!(conflict_counts(&[]), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn the_log_tail_keeps_the_newest_lines() {
+        assert_eq!(log_tail("a\nb\nc", 2), "b\nc");
+        assert_eq!(log_tail("a\nb\nc", 10), "a\nb\nc");
+        assert_eq!(log_tail("", 3), "");
+        assert_eq!(log_tail("a\nb", 0), "");
+    }
 }
 
 #[allow(clippy::items_after_test_module)]
+/// The mod list's share of the page from `[Launcher] ModsSplit` (a percent of the width): the
+/// default when the key is missing, not a number, or not finite, and never past the limits.
+fn split_from_ini(value: Option<&str>) -> f32 {
+    value
+        .and_then(|text| text.parse::<f32>().ok())
+        .filter(|share| share.is_finite())
+        .map(|share| share / 100.0)
+        .unwrap_or(MODS_SPLIT_DEFAULT)
+        .clamp(MODS_SPLIT_MIN, MODS_SPLIT_MAX)
+}
+
+/// The width of the mod list for a page `total` wide and a share `split`, leaving each side
+/// at least 240 points when the page has room for both.
+fn split_width(total: f32, split: f32) -> f32 {
+    let floor = 240.0_f32.min(total * 0.5);
+    (total * split).clamp(floor, (total - floor).max(floor))
+}
+
+/// The last `n` lines of `text`, in order.
+fn log_tail(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// A tab whose feature has not landed yet: what it will hold, and that it is coming.
+fn coming_tab(ui: &mut egui::Ui, what: &str) {
+    ui.label(RichText::new(what).small().color(WEAK));
+    ui.label(RichText::new("Not built yet.").small().color(WEAK));
+}
+
 const BACKUP_MAX: &[u32] = &[1, 3, 5, 10, 20];
 const BACKUP_MAX_DEFAULT: u32 = 5;
 

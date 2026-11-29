@@ -53,8 +53,24 @@ without the launcher is the same as before.
   `[Settings]` key the game's menu does not place (an older build's) is not shown. A slider the player
   moves is fitted onto its steps as the game fits it (from 0, to the thousandth); one only
   drawn keeps the INI's value, so opening a tab changes nothing. Save writes only the changed keys over the file as it is on disk then.
-- **Mods**: NVForever's own `plugins.txt` (turn on/off with the box or a click on the name; drag a row anywhere but its box to move it, with a gold line where it lands; FalloutNV.esm stays first). A "New game start" card (`src/start.rs`, #2945) has the
-  start quest and intro film as free text with hints (`[General] sCharGenQuest`, `sIntroMovie`
+- **Mods**: two panes, the mod list on the left and tabs on the right, with a splitter between
+  them (`[Launcher] ModsSplit`: the list's share of the width in percent, written when the drag
+  ends and put back by a double-click; a value that is not a finite number is read as the
+  default, 55; it is the launcher's own key, not a row of the
+  NVForever.ini card). Above the list: the profile switch, Save, Apply (after a confirm),
+  Refresh and a menu with Open mods folder… and Profiles…; under the lists: Install mod…,
+  Add staged mod… and Catch new files (the last two not built yet). Ctrl+F focuses the search
+  box, and the list beside it filters All, On, Off, Conflicts and Has plugin. Drag a row
+  anywhere but its box to move it, with a gold line where it lands. The tabs are **Plugins**
+  (NVForever's own `plugins.txt`: turn a plugin on and off with the box or a click on the name;
+  FalloutNV.esm stays first; the plugin backup row sits above the list), **Conflicts** (each
+  loose file two enabled mods both have, winner and losers, for every mod or the selected ones
+  only, a line expanded to its paths), **Overwrite**, **Library**, **Saves**, **Tools**,
+  **FAQ**, **Resources** and **Log**
+  (`mods.log`'s newest lines, with Reload and Open logs folder); a tab whose feature has not
+  landed yet says so. The profile row and the new-game start are on the Game folder page.
+  The "New game start" card (`src/start.rs`, #2945) has
+  the start quest and intro film as free text with hints (`[General] sCharGenQuest`, `sIntroMovie`
   of the INI, written by its Save start button over the file as it is on disk; an empty field
   takes its line out, the game's default; "No intro film" writes `sIntroMovie=`). A **TTW on/off**
   switch fills in TTW's values (`001FFFF8`, no film) or the base game's (`00102037` (VCG00),
@@ -70,8 +86,9 @@ without the launcher is the same as before.
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
   (`[Launcher] Exe`, else `nvforever(.exe)` beside the launcher, else this checkout's
-  `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
-  folders. With no usable game folder (none in the INI that holds the game, no Mod
+  `engine/target/release`), buttons that open the saves, logs, screenshots and settings
+  folders, and the profile row (add, open, duplicate, rename or delete a profile, its own
+  saves, the root picker) with the new-game start. With no usable game folder (none in the INI that holds the game, no Mod
   Organizer 2 start, no `NVFOREVER_DATA`) the launcher opens on this page and says so
   (#2938). The box then starts on the game's usual place when the game is there (Steam's
   default library: `~/.local/share/Steam` or `~/.steam/steam` on Linux, `C:\Program Files
@@ -81,6 +98,8 @@ without the launcher is the same as before.
   game's menu (#3483; the Settings page stays the game's own menu, maintainer decision
   2026-11-24): an **NVForever.ini** card with `[Launcher] News`, `CloseOnPlay` and `Exe`
   (empty: the program beside the launcher), the game-written `[Controls] Input Device` shown but not changed, and the file's place. The
+  Mods page's splitter writes its own `[Launcher] ModsSplit` (percent), so it has no row on
+  the card. The
   card's Save writes the keys that changed over the file as it is on disk and leaves every
   other line; only a changed program is checked, so one that went missing does not stop the
   other keys being saved. Each Save on the page (the folder's, the card's) keeps the other's

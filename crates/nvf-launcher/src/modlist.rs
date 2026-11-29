@@ -36,6 +36,29 @@ pub fn folder_kind(files: &[String]) -> &'static str {
     }
 }
 
+/// What a mod's folder holds for the game: `data` for files the game reads below `Data`,
+/// `game-root` for files it reads beside the game's program (a `.dll`, an `.ini`, an `.exe`),
+/// both, or `""` when it holds neither. `files` are the Data-relative keys (`mod_file_keys`),
+/// `roots` the folder's own top-level names.
+pub fn folder_type(files: &[String], roots: &[String]) -> &'static str {
+    let root_file = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        !lower.contains(['/', '\\']) && [".exe", ".dll", ".ini", ".bat", ".lnk"].iter().any(|e| lower.ends_with(e))
+    };
+    let data_file = |file: &str| {
+        let lower = file.to_ascii_lowercase();
+        lower.contains(['/', '\\']) || [".esm", ".esp", ".bsa", ".ba2"].iter().any(|e| lower.ends_with(e))
+    };
+    let has_data = roots.iter().any(|r| r.eq_ignore_ascii_case("data")) || files.iter().any(|f| data_file(f));
+    let has_root = roots.iter().any(|r| root_file(r));
+    match (has_data, has_root) {
+        (true, true) => "data+game-root",
+        (true, false) => "data",
+        (false, true) => "game-root",
+        (false, false) => "",
+    }
+}
+
 /// Archive file names in a mod folder. The mod list does not print them.
 #[allow(dead_code)]
 pub fn bsa_names(files: &[String]) -> Vec<String> {
@@ -449,6 +472,19 @@ mod tests {
         assert_eq!(folder_kind(&[]), "empty");
         assert_eq!(folder_kind(&["readme.txt".into()]), "no game files");
         assert_eq!(folder_kind(&["meshes/a.nif".into()]), "");
+    }
+
+    #[test]
+    fn a_folder_says_where_its_files_go() {
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(folder_type(&[], &[]), "");
+        // A readme is neither: the list shows the "no game files" warning instead.
+        assert_eq!(folder_type(&names(&["readme.txt"]), &names(&["readme.txt"])), "");
+        assert_eq!(folder_type(&names(&["meshes/a.nif", "Textures/a.dds"]), &names(&["meshes", "Textures"])), "data");
+        assert_eq!(folder_type(&names(&["FalloutNV.esm"]), &names(&["FalloutNV.esm"])), "data");
+        // A Data folder keeps its contents' keys Data-relative; the .dll beside it is not in them.
+        assert_eq!(folder_type(&names(&["textures/a.dds"]), &names(&["Data", "d3d9.dll"])), "data+game-root");
+        assert_eq!(folder_type(&names(&["d3d9.dll", "nvse.ini"]), &names(&["d3d9.dll", "nvse.ini"])), "game-root");
     }
 
     #[test]

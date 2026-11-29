@@ -17,6 +17,55 @@ This note does not add facts about the original game.
 No settings row is added. If one is added later it follows
 [settings-page.md](https://github.com/LootJunkieAzza/NVForever/blob/main/docs/design/settings-page.md) §0.
 
+## The page layout
+
+The Mods page follows Mod Organizer 2's arrangement, as the maintainer suggested on
+[#3122](https://github.com/LootJunkieAzza/NVForever/pull/3122). The layout and ideas
+come from MO2; its code does not. Only this page changes.
+
+- **Two panes.** The mod list is on the left and a set of tabs is on the right. A splitter
+  divides them, and the launcher remembers where it was left.
+- **Toolbar.** Above the list: the profile switch, Save, Apply, Refresh and a menu. Every
+  other profile action is on the Game folder page.
+- **Mod list.** One table row per mod, with these columns:
+  - Mod: a tick box and the mod's name.
+  - Type: read from the mod's files (data, game-root or both), or `linked` for a folder
+    added in place.
+  - Tags: the mod's own labels, kept in a launcher-side file that follows a
+    renamed mod.
+  - Conflicts: how many other mods this one wins and loses files against.
+
+  Priority and plugin count are optional columns. A locked mod or a mod with a problem gets
+  an icon, and the details are in its tooltip. Separators are written as MO2's
+  `Name_separator`. They can collapse, and dragging one moves its group with it. Dragging
+  works only while the list is in priority order.
+- **Search.** The search box matches name, type, tag and note. A filter list beside it
+  picks All, On, Off, Conflicts or Has plugin.
+- **Tabs.**
+  - Plugins: the load order and backups.
+  - Conflicts: which mod wins each file.
+  - Overwrite: every file below the launcher home's `overwrite` folder, with its size and a
+    **Make a mod from it** button that moves them into a new mod at the top of the list.
+  - Library: the archives kept in the launcher home's `downloads` folder, with their size and
+    the mod each one made. A copy of an archive is put there when its install starts; nothing
+    is downloaded from the internet. **Install…** opens the installer with it again, and
+    **Remove** deletes the kept copy after a second click (the mods it made stay).
+  - Saves.
+  - Tools: outside programs the player adds by file picker (a program, a `.sh` file or an
+    AppImage), each with its own arguments and starting folder. A path inside the game
+    folder is stored relative to it; a path that is gone says "not found" and **Locate…**
+    sets it again. **Run** starts the program beside the launcher. Programs see the game
+    folder's `Data` as it is: the mod list's layers are not visible to them yet. Nothing is
+    downloaded, bundled or looked for online.
+  - FAQ, Resources and Log.
+
+  A tab whose feature has not landed yet says so.
+- **Buttons.** Install mod…, Add staged mod… and Catch new files. Dropping a file on
+  the list still installs it. No button reorders mods or plugins automatically.
+
+The page is `mods_page` in `src/app.rs`; the tabs, the split and the log's line count are
+its constants there.
+
 ## A profile is a name and two lists
 
 The player types a name. **Add profile**, and **Save** while a profile is open,

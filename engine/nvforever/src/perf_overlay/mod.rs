@@ -212,7 +212,7 @@ impl UpscaleInputs<'_, '_> {
     /// None without the graphics settings (a run that draws nothing).
     fn read(&self) -> Option<readings::Upscale> {
         let graphics = self.graphics.as_ref()?;
-        let effective = crate::upscaler::effective_temporal(graphics.fsr(), self.fsr.as_ref().is_some_and(|s| s.0), self.status.as_deref());
+        let effective = crate::upscaler::effective_temporal(graphics.upscaler, self.fsr.as_ref().is_some_and(|s| s.0), self.status.as_deref());
         Some(readings::Upscale {
             effective,
             model: graphics.dlss_model,

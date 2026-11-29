@@ -854,6 +854,10 @@ pub struct Sfx {
     frame: u64,
     /// How long requests waited for their files (the exit report).
     pub waits: Waits,
+    /// Sounds a module places itself though their record is 2D (an interface sound given
+    /// a direction, `crate::world_marks`' ping): panned toward their place, at their
+    /// record's level at any distance [design].
+    pub placed_2d: std::collections::HashSet<FormId>,
     /// One-shots played at a place since [`crate::sound_cover`] last took them: their gain
     /// at the listener (no effects volume), distance and seconds.
     pub cover_notes: Vec<(f32, f32, f32)>,
@@ -956,6 +960,7 @@ impl Sfx {
             waiting: Vec::new(),
             frame: 0,
             waits: Waits::default(),
+            placed_2d: Default::default(),
             cover_notes: Vec::new(),
             one_shot_wait: MAX_ONE_SHOT_WAIT,
             reported: HashSet::new(),
@@ -2187,8 +2192,10 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     let distance = at.zip(eye).map(|(at, e)| ((at[0] - e[0]).powi(2) + (at[1] - e[1]).powi(2) + (at[2] - e[2]).powi(2)).sqrt());
     // Another actor's sound goes by its distances also when it is 2D ([`ActorSound`]).
     let at_distance = |d: f32| if matches!(wanted, Wanted::Actor(_)) { distance_gain(s, d) } else { placed_gain(s, d) };
-    // As loud as the nearer listener hears it ([`heard_by`]; the sound cover keeps the player's own distance).
-    let heard = at.zip(eye).map_or(1.0, |(at, e)| heard_by(e, out.second, at, at_distance));
+    // As loud as the nearer listener hears it ([`heard_by`]; the sound cover keeps the player's own distance),
+    // but at full gain where the sound is 2D at its own place.
+    let own_place = sfx.placed_2d.contains(&sound);
+    let heard = at.zip(eye).filter(|_| !own_place).map_or(1.0, |(at, e)| heard_by(e, out.second, at, at_distance));
     let gain = static_gain(s) * heard * settings.volume.max(0.0) * scale;
     // The pitch: a replacement's was chosen when it was asked for; only what hangs on the
     // listener (gain, pan, place) is worked out again.
@@ -2229,7 +2236,7 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
         sfx.cover_notes.push((static_gain(s) * at_distance(d), d, seconds));
     }
     let placed = match placed {
-        Some(_) if s.has("2D") => {
+        Some(_) if s.has("2D") && !own_place => {
             sfx.flat_2d += 1;
             None
         }

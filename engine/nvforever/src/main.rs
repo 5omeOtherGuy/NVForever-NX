@@ -100,6 +100,8 @@ mod dismember;
 mod distant_lights;
 mod knockouts;
 mod coop;
+mod emote_play;
+mod mate_heads;
 mod split;
 mod player_knockdown;
 mod detection;
@@ -2443,6 +2445,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             let p2_join = args.split_p2.as_deref().and_then(split::p2_join).map(|(at, secret)| split::join_text(at.port(), secret));
             let coop_name = if args.split_p2.is_some() { split::P2_NAME.to_string() } else { "Courier".to_string() };
             app.add_plugins(coop::CoopPlugin(coop::Config { host: None, join: p2_join, name: coop_name }));
+            // Emotes on the player's body and the other players' puppets (emote_play.rs).
+            app.add_plugins(emote_play::EmotePlayPlugin);
+            // The other players' name tags over their drawn heads, seated or not (mate_heads.rs).
+            app.add_plugins(mate_heads::MateHeadsPlugin);
             app.add_plugins(split::SplitPlugin(split::SplitArgs { start: args.split, p2: args.split_p2.clone() }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);

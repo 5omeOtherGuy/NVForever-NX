@@ -1184,7 +1184,7 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
             v.push(Title(tr(TITLE).into()));
             let held = coop_held(state);
             match held {
-                Some(why) => v.push(Line(format!("{} ({})", coop_label(true), fnv_util::words::tr(why)), Shade::Dim)),
+                Some(why) => v.push(Line(format!("{} ({})", coop_label(true), why), Shade::Dim)),
                 None => v.push(Button(Act::Coop, coop_label(screen.coop))),
             }
             match &state.hosting {

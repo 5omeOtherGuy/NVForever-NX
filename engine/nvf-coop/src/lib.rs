@@ -8,8 +8,9 @@
 //! checks on everything a guest sends, `world` the host's checks on the world's messages,
 //! `progress` shared progress on the reliable stream (quest rewards, stage offers, kill
 //! credit, the host's quest, level and `story`, with the host's checks on what a guest
-//! sends of it), and `seam` what carries the packets ([`seam::Transport`]) and who may
-//! join.
+//! sends of it), `action` the players' actions for each other (the social layer's
+//! messages) with the host's checks on them, and `seam` what carries the packets
+//! ([`seam::Transport`]) and who may join.
 //!
 //! Under the seam, the internet transport: `stack` (the transport the session is given),
 //! `sockets` (IPv4 and IPv6), `noise` (every packet sealed, a key per player), `online`
@@ -17,6 +18,7 @@
 //! a path between two games), `portmap` and `reach` (the router asked to let friends in),
 //! `code` (address codes for LAN play) and `prefs` (the player's Co-op settings).
 
+pub mod action;
 pub mod code;
 pub mod guard;
 pub mod net;

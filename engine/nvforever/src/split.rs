@@ -375,7 +375,8 @@ impl Plugin for SplitPlugin {
                 .add_systems(PreUpdate, p1_count_input.run_if(resource_exists::<P1>).before(bevy::input::InputSystems))
                 .init_resource::<P2Reaper>()
                 .add_systems(Update, reap_p2.before(split_asks))
-                .add_systems(Update, (split_asks, p1_session.run_if(resource_exists::<P1>), p1_watch_focus.run_if(resource_exists::<P1>), split_ui, p1_backdrop, sound::p1_sound).chain().before(crate::window_mode::ApplyWindowMode));
+                .add_systems(Last, p1_quits)
+                .add_systems(Update, (split_asks, p1_session.run_if(resource_exists::<P1>), p1_watch_focus.run_if(resource_exists::<P1>), split_ui, p1_backdrop.run_if(p1_or_just_ended), sound::p1_sound).chain().before(crate::window_mode::ApplyWindowMode));
             test_pads::setup(app);
         }
     }
@@ -562,6 +563,31 @@ struct P1 {
 }
 
 impl P1 {
+    /// Split screen just asked for, player 2 not started yet.
+    fn new(dir: PathBuf, layout: Layout, socket: Option<UdpSocket>, save: Option<String>) -> P1 {
+        P1 {
+            dir,
+            layout,
+            state: P1State::Waiting,
+            socket,
+            p2_at: None,
+            file_at: f32::NEG_INFINITY,
+            placed: None,
+            half: None,
+            pads: PadRoute::default(),
+            save,
+            asked_save: false,
+            p2_seen: 0.0,
+            before: None,
+            lobby: None,
+            p2_hwnd: None,
+            focused: None,
+            p2_child: None,
+            marked: None,
+            on_top: false,
+        }
+    }
+
     /// The port the relayed controller is sent from.
     fn pad_port(&self) -> Option<u16> {
         self.socket.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port())
@@ -718,27 +744,7 @@ fn split_asks(
                 // the world at player 2's stand-in too (coop.rs `second_listener` fills it).
                 std::env::set_var(P1_ENV, "1");
                 commands.insert_resource(nvf_play::sfx::SecondListener::default());
-                commands.insert_resource(P1 {
-                    dir: home.join("split"),
-                    layout: Layout::of_setting(*layout),
-                    state: P1State::Waiting,
-                    socket,
-                    p2_at: None,
-                    file_at: f32::NEG_INFINITY,
-                    placed: None,
-                    half: None,
-                    pads: PadRoute::default(),
-                    save: last_save.clone(),
-                    asked_save: false,
-                    p2_seen: 0.0,
-                    before: None,
-                    lobby: None,
-                    p2_hwnd: None,
-                    focused: None,
-                    p2_child: None,
-                    marked: None,
-                    on_top: false,
-                });
+                commands.insert_resource(P1::new(home.join("split"), Layout::of_setting(*layout), socket, last_save.clone()));
                 split.on = true;
                 info!("split: split screen on");
             } else {
@@ -785,6 +791,51 @@ fn reap(child: &mut Option<(std::process::Child, std::time::Instant)>, now: std:
     }
     *child = None;
     false
+}
+
+/// How long a quitting player 1's game waits for player 2's to quit once told to
+/// ([`p1_quits`]) before ending it: player 2's game, a guest, autosaves its own game first
+/// when the host ends the lobby (`crate::coop` leave, up to its `SAVE_WAIT`), so a little
+/// longer than that [design].
+const P2_QUIT_ON_EXIT: std::time::Duration = std::time::Duration::from_secs(crate::coop::leave::SAVE_WAIT as u64 + 2);
+
+/// [`reap`] until the child has quit or has been ended: at most `within` and a little.
+fn reap_now(child: &mut Option<(std::process::Child, std::time::Instant)>, within: std::time::Duration) {
+    while reap(child, std::time::Instant::now(), within) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Player 1's game quits (`AppExit`) during split screen, or soon after it ended: player 2's
+/// game is told at once (`end=1`, [`p2_session`]) instead of finding player 1 gone after
+/// [`P1_GONE`], and the game this one started is waited for and ended if it hangs
+/// ([`P2_QUIT_ON_EXIT`]). A load's restart (the handoff is leaving) keeps split screen: the
+/// new run takes it over.
+fn p1_quits(mut exit: MessageReader<AppExit>, p1: Option<ResMut<P1>>, mut reaper: ResMut<P2Reaper>, handoff: Option<Res<crate::handoff::Handoff>>) {
+    if exit.read().last().is_none() {
+        return;
+    }
+    if let Some(mut p1) = p1 {
+        if handoff.is_some_and(|h| h.leaving()) {
+            info!("split: this run hands over to a new one: split screen goes on there");
+            return;
+        }
+        tell_p2_to_quit(&mut p1, &mut reaper);
+    }
+    reap_now(&mut reaper.child, P2_QUIT_ON_EXIT);
+}
+
+/// `end=1` in `p1.txt` (once), and the game this one started handed to the reaper.
+fn tell_p2_to_quit(p1: &mut P1, reaper: &mut P2Reaper) {
+    let file = p1.dir.join("p1.txt");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    if kv(&text, "end").as_deref() != Some("1") {
+        write_file(&file, &format!("{text}end=1\n"));
+    }
+    info!("split: the game quits: player 2's game is told to quit");
+    if let Some(child) = p1.p2_child.take() {
+        reaper.child = Some((child, std::time::Instant::now()));
+    }
 }
 
 /// [`reap`], each frame, whether or not split screen is on.
@@ -1829,6 +1880,15 @@ fn p2_picker(mut p2: ResMut<P2>, main_menu: Option<Res<nvf_play::main_menu::Main
     }
 }
 
+/// While split screen is on ([`P1`]), and on the frame after it ends (to take the backdrop
+/// down): a single player's frames never run [`p1_backdrop`], a main-thread system.
+fn p1_or_just_ended(p1: Option<Res<P1>>, mut existed: Local<bool>) -> bool {
+    let now = p1.is_some();
+    let ended = *existed && !now;
+    *existed = now;
+    now || ended
+}
+
 /// The black backdrop under both halves ([`backdrop`]): up from split screen's first
 /// frame (this runs after [`split_asks`] and before player 1's window goes to its half,
 /// which Bevy's window systems apply later in the frame) till split screen ends; it says
@@ -2231,6 +2291,28 @@ pub(crate) mod test_pads {
 
 #[cfg(test)]
 mod tests {
+    /// A single player's frames never run the backdrop's system; split screen's do, and
+    /// the frame after it ends runs it once more (the backdrop comes down), then never.
+    #[test]
+    fn the_backdrop_runs_only_in_split_screen_and_once_after() {
+        #[derive(Resource, Default)]
+        struct Ran(u32);
+        let mut app = App::new();
+        app.init_resource::<Ran>().add_systems(Update, (|mut r: ResMut<Ran>| r.0 += 1).run_if(p1_or_just_ended));
+        let ran = |app: &mut App, frames: u32| {
+            let before = app.world().resource::<Ran>().0;
+            for _ in 0..frames {
+                app.update();
+            }
+            app.world().resource::<Ran>().0 - before
+        };
+        assert_eq!(ran(&mut app, 5), 0, "single player: never");
+        app.insert_resource(P1::new(PathBuf::new(), Layout::TopBottom, None, None));
+        assert_eq!(ran(&mut app, 3), 3, "split screen: every frame");
+        app.world_mut().remove_resource::<P1>();
+        assert_eq!(ran(&mut app, 4), 1, "ended: once, to hide the backdrop");
+    }
+
     use super::*;
 
     fn pads(n: u32) -> Vec<Entity> {
@@ -2427,6 +2509,44 @@ mod tests {
         assert!(!reap(&mut slot, told + within, within), "past its time: ended");
         assert!(slot.is_none());
         assert!(!reap(&mut slot, told, within), "nothing to wait for");
+    }
+
+    /// Player 1's game quitting tells player 2's at once (`end=1`, written once) and ends one
+    /// that hangs past its time (here 1 s; the game waits [`P2_QUIT_ON_EXIT`], longer than a
+    /// guest's autosave); with nothing quitting, nothing is told.
+    #[test]
+    fn player_1_quitting_tells_player_2_and_ends_one_that_hangs() {
+        use std::time::{Duration, Instant};
+        assert!(P2_QUIT_ON_EXIT.as_secs_f64() > crate::coop::leave::SAVE_WAIT, "longer than player 2's autosave");
+        let dir = std::env::temp_dir().join(format!("nvf-split-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("p1.txt"), "pid=1\n").unwrap();
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("ping");
+        #[cfg(windows)]
+        cmd.args(["-n", "60", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut cmd = std::process::Command::new("sleep");
+        #[cfg(not(windows))]
+        cmd.arg("60");
+        let mut p1 = P1::new(dir.clone(), Layout::TopBottom, None, None);
+        p1.p2_child = Some(cmd.stdout(std::process::Stdio::null()).spawn().expect("a hanging player 2"));
+        // No quit: the system tells nothing.
+        let mut app = App::new();
+        app.add_message::<AppExit>().init_resource::<P2Reaper>().add_systems(Last, p1_quits);
+        app.update();
+        assert_eq!(kv(&std::fs::read_to_string(dir.join("p1.txt")).unwrap(), "end"), None, "no quit: nothing told");
+        let mut reaper = P2Reaper::default();
+        tell_p2_to_quit(&mut p1, &mut reaper);
+        tell_p2_to_quit(&mut p1, &mut reaper);
+        let text = std::fs::read_to_string(dir.join("p1.txt")).unwrap();
+        assert_eq!(text.matches("end=1").count(), 1, "player 2 is told once: {text:?}");
+        assert!(p1.p2_child.is_none() && reaper.child.is_some());
+        let started = Instant::now();
+        reap_now(&mut reaper.child, Duration::from_secs(1));
+        assert!(reaper.child.is_none(), "the hanging player 2 is ended and waited for");
+        assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A frame reads at most [`MAX_READS_PER_FRAME`] packets, whether or not each one was

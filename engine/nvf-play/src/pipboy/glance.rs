@@ -22,7 +22,12 @@
 //!   (**WEAPONS**, **APPAREL**, **AID**, **MISC**, **AMMO**), a wrist inventory to
 //!   browse, equip, use and drop from while moving (the inventory menu's own rules,
 //!   `crate::menu::model::MenuModel`).
-//! - **Keys** [design]: Left/Right change the tab, Up/Down choose a row (on the map: zoom
+//! - **Input mode** [design]: while the glance is up the game's other controls are held
+//!   ([`crate::bindings::ControlHold::glance_keeps`]: walking, looking, the glance key, the
+//!   Pip-Boy and the keys that leave the game stay), so a key can be a glance-only control:
+//!   Q and E (Controls: Glance Tab Left and Right, `Control::in_glance`) change the tab, and
+//!   Q and E are not Auto Move and Activate meanwhile.
+//! - **Keys** [design]: Left/Right, Q and E change the tab, Up/Down choose a row (on the map: zoom
 //!   in and out), Enter equips or uses the row, Backspace or Delete drops one. On a
 //!   controller the D-pad does the same, X equips or uses and Y drops; while the glance
 //!   is up those buttons are its own (`crate::bindings::ControlHold`), the movement and
@@ -351,7 +356,8 @@ pub(super) fn update(
         glance.items_age = f32::MAX;
         glance.map_age = f32::MAX;
         info!("pipboy glance: up, {}", TABS[glance.tab]);
-    } else if glance.open() && (pressed || input.just_pressed(Control::Use) || input.just_pressed(Control::Block)) {
+    } else if glance.open() && pressed {
+        // Attack, aim and the rest are held while it is up (`ControlHold`): the key again.
         glance.lower();
         info!("pipboy glance: down");
     }
@@ -369,7 +375,7 @@ pub(super) fn update(
 
 /// The controls the glance holds back: its own buttons on a controller.
 pub(super) fn hold_controls(glance: Res<Glance>, bindings: Res<crate::bindings::Bindings>, mut hold: ResMut<ControlHold>) {
-    let want = ControlHold { glance_pad: glance.open() && bindings.device == crate::bindings::InputDevice::Controller };
+    let want = ControlHold { glance_pad: glance.open() && bindings.device == crate::bindings::InputDevice::Controller, glance: glance.open() };
     if *hold != want {
         *hold = want;
     }
@@ -387,16 +393,20 @@ pub enum Ask {
 /// The keyboard's and the controller's asks ([`Ask`]). A key the player bound to one of
 /// the game's controls (the arrows to movement, say) stays that control's: the glance
 /// leaves it alone, so the player does not both walk and switch tabs [design].
-pub fn asks(keys: &ButtonInput<KeyCode>, pads: &[&Gamepad], controller: bool, bindings: &crate::bindings::Bindings) -> Vec<Ask> {
+pub fn asks(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &[&Gamepad], controller: bool, bindings: &crate::bindings::Bindings) -> Vec<Ask> {
     use KeyCode::*;
-    let bound: Vec<KeyCode> = bindings.all().filter(|(c, _)| *c != Control::PipBoyGlance).filter_map(|(_, b)| b.key).collect();
+    let bound: Vec<KeyCode> = bindings.all().filter(|(c, _)| *c != Control::PipBoyGlance && !c.in_glance()).filter_map(|(_, b)| b.key).collect();
     let key = |k: KeyCode| !bound.contains(&k) && keys.just_pressed(k);
+    let own = |c: Control| {
+        let b = bindings.get(c);
+        b.key.is_some_and(|k| keys.just_pressed(k)) || b.mouse.is_some_and(|m| mouse.just_pressed(m))
+    };
     let mut out = Vec::new();
     let pad = |b: GamepadButton| controller && pads.iter().any(|g| g.just_pressed(b));
-    if key(ArrowLeft) || pad(GamepadButton::DPadLeft) {
+    if own(Control::GlanceTabPrev) || key(ArrowLeft) || pad(GamepadButton::DPadLeft) {
         out.push(Ask::Tab(-1));
     }
-    if key(ArrowRight) || pad(GamepadButton::DPadRight) {
+    if own(Control::GlanceTabNext) || key(ArrowRight) || pad(GamepadButton::DPadRight) {
         out.push(Ask::Tab(1));
     }
     if key(ArrowUp) || pad(GamepadButton::DPadUp) {
@@ -418,7 +428,7 @@ pub fn asks(keys: &ButtonInput<KeyCode>, pads: &[&Gamepad], controller: bool, bi
 /// menu's rules), the map's zoom.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     pads: Query<&Gamepad>,
     bindings: Res<crate::bindings::Bindings>,
     time: Res<Time<Real>>,
@@ -434,7 +444,7 @@ pub(super) fn keys(
     let Some(mut sim) = sim else { return };
     let g = &mut *glance;
     let pads: Vec<&Gamepad> = pads.iter().collect();
-    let asks = asks(&keys, &pads, bindings.device == crate::bindings::InputDevice::Controller, &bindings);
+    let asks = asks(&keys, &mouse, &pads, bindings.device == crate::bindings::InputDevice::Controller, &bindings);
     let dt = time.delta_secs();
     g.items_age += dt;
     let tab_before = g.tab;
@@ -814,18 +824,83 @@ mod tests {
         assert!(!allowed(&Glance::default(), PlayState::Playing, &active, false, &pip, &use_pipboy, true, &control, ControlLocks::default(), false), "off by default");
     }
 
+    fn pressed(keys: &[KeyCode]) -> ButtonInput<KeyCode> {
+        let mut k = ButtonInput::<KeyCode>::default();
+        for key in keys {
+            k.press(*key);
+        }
+        k
+    }
+
     /// A key bound to a game control is that control's, not the glance's.
     #[test]
     fn keys_bound_to_controls_are_left_alone() {
-        let mut keys = ButtonInput::<KeyCode>::default();
-        keys.press(KeyCode::ArrowLeft);
-        keys.press(KeyCode::ArrowUp);
+        let keys = pressed(&[KeyCode::ArrowLeft, KeyCode::ArrowUp]);
+        let mouse = ButtonInput::<MouseButton>::default();
         let mut b = crate::bindings::Bindings::game_defaults();
-        assert_eq!(asks(&keys, &[], false, &b), [Ask::Tab(-1), Ask::Row(-1)]);
+        assert_eq!(asks(&keys, &mouse, &[], false, &b), [Ask::Tab(-1), Ask::Row(-1)]);
         b.set(Control::Forward, crate::bindings::Binding { key: Some(KeyCode::ArrowUp), mouse: None });
-        assert_eq!(asks(&keys, &[], false, &b), [Ask::Tab(-1)], "the arrow walks forward instead");
+        assert_eq!(asks(&keys, &mouse, &[], false, &b), [Ask::Tab(-1)], "the arrow walks forward instead");
         b.set(Control::PipBoyGlance, crate::bindings::Binding { key: Some(KeyCode::ArrowLeft), mouse: None });
-        assert_eq!(asks(&keys, &[], false, &b), [Ask::Tab(-1)], "the glance's own key is not a game control's");
+        assert_eq!(asks(&keys, &mouse, &[], false, &b), [Ask::Tab(-1)], "the glance's own key is not a game control's");
+    }
+
+    /// The walking keys, whatever they are bound to, never ask anything of the screen: the
+    /// player keeps walking while the glance is up.
+    #[test]
+    fn the_walking_keys_pass_through() {
+        let mouse = ButtonInput::<MouseButton>::default();
+        let b = crate::bindings::Bindings::game_defaults();
+        let keys = pressed(&[KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD, KeyCode::ShiftLeft, KeyCode::Space, KeyCode::ControlLeft]);
+        assert!(asks(&keys, &mouse, &[], false, &b).is_empty());
+        // Rebound to the arrows or to letters the glance has no use for: still the walk's.
+        let mut b = b;
+        for (c, k) in [(Control::Forward, KeyCode::ArrowUp), (Control::Back, KeyCode::ArrowDown), (Control::SlideLeft, KeyCode::ArrowLeft), (Control::SlideRight, KeyCode::ArrowRight)] {
+            b.set(c, crate::bindings::Binding { key: Some(k), mouse: None });
+        }
+        let keys = pressed(&[KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight]);
+        assert!(asks(&keys, &mouse, &[], false, &b).is_empty());
+        // And the glance holds none of the walking controls.
+        let hold = ControlHold { glance: true, ..default() };
+        for c in [Control::Forward, Control::Back, Control::SlideLeft, Control::SlideRight, Control::Run, Control::CrouchSneak, Control::Jump] {
+            assert!(!hold.holds(c, false), "{c:?}");
+        }
+    }
+
+    /// Q and E are the glance's tab keys, whatever game controls share them (Auto Move, Activate).
+    #[test]
+    fn q_and_e_change_tab_and_enter_uses() {
+        let mouse = ButtonInput::<MouseButton>::default();
+        let b = crate::bindings::Bindings::game_defaults();
+        assert_eq!(b.get(Control::AutoMove).key, Some(KeyCode::KeyQ));
+        assert_eq!(asks(&pressed(&[KeyCode::KeyQ]), &mouse, &[], false, &b), [Ask::Tab(-1)]);
+        assert_eq!(asks(&pressed(&[KeyCode::KeyE]), &mouse, &[], false, &b), [Ask::Tab(1)]);
+        assert_eq!(asks(&pressed(&[KeyCode::Enter]), &mouse, &[], false, &b), [Ask::Use]);
+        // Rebound: the new key, not Q.
+        let mut b = b;
+        b.set(Control::GlanceTabNext, crate::bindings::Binding { key: Some(KeyCode::KeyX), mouse: None });
+        assert!(asks(&pressed(&[KeyCode::KeyE]), &mouse, &[], false, &b).is_empty());
+        assert_eq!(asks(&pressed(&[KeyCode::KeyX]), &mouse, &[], false, &b), [Ask::Tab(1)]);
+        // A mouse button works too.
+        b.set(Control::GlanceTabPrev, crate::bindings::Binding { key: None, mouse: Some(MouseButton::Other(5)) });
+        let mut m = ButtonInput::<MouseButton>::default();
+        m.press(MouseButton::Other(5));
+        assert_eq!(asks(&ButtonInput::default(), &m, &[], false, &b), [Ask::Tab(-1)]);
+    }
+
+    /// While the glance is up the game's controls but the walk and the few that leave the
+    /// game are held, so a click is not an attack and Q and E are not Auto Move and Activate.
+    #[test]
+    fn the_mode_holds_the_games_other_controls() {
+        let up = ControlHold { glance: true, ..default() };
+        for c in [Control::Use, Control::Activate, Control::Block, Control::ReadyItem, Control::AutoMove, Control::Rest, Control::Vats, Control::Hotkey1, Control::Grab, Control::LowerWeapon, Control::TogglePov] {
+            assert!(up.holds(c, false), "{c:?}");
+        }
+        for c in [Control::PipBoyGlance, Control::MenuMode, Control::Console, Control::GlanceTabPrev, Control::GlanceTabNext] {
+            assert!(!up.holds(c, false), "{c:?}");
+        }
+        let down = ControlHold::default();
+        assert!(!down.holds(Control::Use, false) && !down.holds(Control::AutoMove, false));
     }
 
     fn lit(px: &[u8], size: [usize; 2], at: Vec2) -> bool {

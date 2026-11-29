@@ -103,6 +103,10 @@ pub enum Control {
     Sprint,
     /// Open or close photo mode (NVForever's own; not in the game's INI, `crate::photo_mode`).
     PhotoMode,
+    /// The Pip-Boy glance's previous and next tab (NVForever's own; they act only while the
+    /// glance is up and are Q and E there, [`Control::in_glance`]).
+    GlanceTabPrev,
+    GlanceTabNext,
     // The Tweaks tab's keys (`crate::tweaks`, docs/design/tweaks.md): none bound unless
     // the player binds them.
     /// Holster the weapon at once (Stewie's Tweaks iHolsterWeaponKey).
@@ -176,7 +180,7 @@ pub enum Control {
 /// maintainer's decision on #3002]; Photo Mode unbound, no key and no controller button,
 /// until the player binds it under Controls, Actions (the pause menu's Photo Mode entry
 /// opens it meanwhile) [design, #3634: the maintainer's decision].
-pub const GAME_CONTROLS: [(Control, &str, u32); 62] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 64] = [
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
     (Control::SlideLeft, "Slide Left", 0x001EFF17),
@@ -209,6 +213,9 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 62] = [
     (Control::PipBoyGlance, "Pip-Boy Glance", 0xFFFFFFFF),
     (Control::Sprint, "Sprint", 0xFFFFFFFF),
     (Control::PhotoMode, "Photo Mode", 0xFFFFFFFF),
+    // Q and E, in the glance's input mode only (`Control::in_glance`).
+    (Control::GlanceTabPrev, "Glance Tab Left", 0x0010FFFF),
+    (Control::GlanceTabNext, "Glance Tab Right", 0x0012FFFF),
     (Control::HolsterWeapon, "Holster Weapon", 0xFFFFFFFF),
     (Control::ToggleLight, "Toggle Light", 0xFFFFFFFF),
     (Control::ToggleCrosshair, "Toggle Crosshair", 0xFFFFFFFF),
@@ -245,7 +252,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 62] = [
 /// Where the Tweaks tab's keys start in [`GAME_CONTROLS`]: none is bound unless the
 /// player binds it (`crate::tweaks`), but the console's and the screenshot's at the end
 /// ([`BOUND_EXTRA_CONTROLS`]), bound by default.
-pub const TWEAK_CONTROLS: usize = 32;
+pub const TWEAK_CONTROLS: usize = 34;
 
 /// The controls after the Tweaks tab's that are bound by default: the console and the
 /// screenshot ([`Control::Console`], [`Control::Screenshot`]).
@@ -524,7 +531,7 @@ impl Bindings {
         let old = self.pad(c);
         let mut swapped = Vec::new();
         let swaps = !self.allow_duplicates;
-        for (k, x) in self.pad.iter_mut().filter(|(k, x)| swaps && *k != c && *x == Some(p)) {
+        for (k, x) in self.pad.iter_mut().filter(|(k, x)| *k != c && *x == Some(p) && (if c.in_glance() || k.in_glance() { c.in_glance() && k.in_glance() } else { swaps })) {
             *x = old;
             swapped.push(*k);
         }
@@ -582,7 +589,9 @@ impl Bindings {
         let mut swapped = Vec::new();
         // The player's tweak lets two controls share an input [design: docs/design/tweaks.md].
         let swaps = !self.allow_duplicates;
-        for (k, b) in self.map.iter_mut().filter(|(k, _)| swaps && *k != c) {
+        // A glance control and a game control may share an input: the glance's mode holds the
+        // game's controls while it is up. Two glance controls may not.
+        for (k, b) in self.map.iter_mut().filter(|(k, _)| *k != c && (if c.in_glance() || k.in_glance() { c.in_glance() && k.in_glance() } else { swaps })) {
             match input {
                 Input::Key(key) if b.key == Some(key) => b.key = old.key,
                 Input::Mouse(m) if b.mouse == Some(m) => b.mouse = old.mouse,
@@ -658,6 +667,8 @@ pub fn label(c: Control) -> &'static str {
         PipBoyGlance => "Pip-Boy Glance",
         Sprint => "Sprint",
         PhotoMode => "Photo Mode",
+        GlanceTabPrev => "Glance: Previous Tab",
+        GlanceTabNext => "Glance: Next Tab",
         HolsterWeapon => "Holster Weapon",
         ToggleLight => "Pip-Boy Light",
         ToggleCrosshair => "Show/Hide Crosshair",
@@ -688,6 +699,16 @@ pub fn label(c: Control) -> &'static str {
         Emote => "Emote",
         Console => "Console",
         Screenshot => "Screenshot",
+    }
+}
+
+impl Control {
+    /// Whether the control belongs to the Pip-Boy glance's input mode (`crate::pipboy::glance`):
+    /// it acts only while the glance is up, and while the glance is up the game's other
+    /// controls do not ([`ControlHold`]). So its key may also be a game control's key, which
+    /// is then idle while the glance is up; but two glance controls never share one.
+    pub fn in_glance(self) -> bool {
+        matches!(self, Control::GlanceTabPrev | Control::GlanceTabNext)
     }
 }
 
@@ -1380,13 +1401,25 @@ pub struct ControlInput<'w, 's> {
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlHold {
     pub glance_pad: bool,
+    /// The glance is up: its input mode holds every control but walking and the few that
+    /// leave the game ([`ControlHold::glance_keeps`]).
+    pub glance: bool,
 }
 
 impl ControlHold {
     /// Whether `c` is held back now; `controller` says a controller works the controls.
     pub fn holds(&self, c: Control, controller: bool) -> bool {
         use Control::*;
-        self.glance_pad && controller && matches!(c, Hotkey1 | AmmoSwap | Hotkey3 | Hotkey4 | ReadyItem | Jump)
+        (self.glance_pad && controller && matches!(c, Hotkey1 | AmmoSwap | Hotkey3 | Hotkey4 | ReadyItem | Jump))
+            || (self.glance && !Self::glance_keeps(c))
+    }
+
+    /// What the glance's input mode leaves to the game: walking and looking, the glance
+    /// key itself, the Pip-Boy (which takes the arm over), and the keys that leave the game
+    /// or save a picture [design]. The glance's own controls are read only by the glance.
+    pub fn glance_keeps(c: Control) -> bool {
+        use Control::*;
+        c.in_glance() || matches!(c, Forward | Back | SlideLeft | SlideRight | Run | AlwaysRun | CrouchSneak | Sprint | Jump | PipBoyGlance | MenuMode | Console | Screenshot | ExitToMainMenu | ExitGame | QuickSave | QuickLoad | ToggleMenus | HideHud)
     }
 }
 
@@ -1602,7 +1635,7 @@ mod tests {
     fn pipboy_hold() {
         let none = ControlHold::default();
         assert!(!none.holds(Control::Forward, false) && !none.holds(Control::Hotkey1, true));
-        let pad = ControlHold { glance_pad: true };
+        let pad = ControlHold { glance_pad: true, ..default() };
         assert!(pad.holds(Control::Hotkey1, true) && pad.holds(Control::Jump, true));
         assert!(!pad.holds(Control::Hotkey1, false), "the keyboard keeps its hotkeys");
         assert!(!pad.holds(Control::Forward, true), "the glance walks on");
@@ -1894,6 +1927,37 @@ mod tests {
         assert!(b.rebind(Control::Activate, Input::Key(jump.unwrap())).is_empty());
         assert_eq!(b.get(Control::Jump).key, jump, "Jump keeps its key");
         assert_eq!(b.get(Control::Activate).key, jump);
+    }
+
+    /// The glance's tab keys are Q and E in its own input mode: the game controls on Q and E
+    /// (Auto Move, Activate) keep them, and rebinding one side never takes the other's.
+    #[test]
+    fn the_glance_controls_share_keys_with_the_game_but_not_with_each_other() {
+        let mut b = Bindings::game_defaults();
+        assert_eq!((b.get(Control::GlanceTabPrev).key, b.get(Control::GlanceTabNext).key), (Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
+        assert_eq!((b.get(Control::AutoMove).key, b.get(Control::Activate).key), (Some(KeyCode::KeyQ), Some(KeyCode::KeyE)), "the game keeps its keys");
+        assert!(Control::GlanceTabPrev.in_glance() && !Control::Activate.in_glance());
+        // A game control taking the glance's key leaves the glance's alone, and the other way.
+        assert_eq!(b.rebind(Control::Jump, Input::Key(KeyCode::KeyE)), [Control::Activate], "the game's own swap");
+        assert_eq!(b.get(Control::GlanceTabNext).key, Some(KeyCode::KeyE));
+        let mut b = Bindings::game_defaults();
+        assert!(b.rebind(Control::GlanceTabNext, Input::Key(KeyCode::KeyG)).is_empty());
+        assert_eq!((b.get(Control::GlanceTabNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyG), Some(KeyCode::KeyE)));
+        // Two glance controls never share: the Controls tab's swap, also with duplicates allowed.
+        for dup in [false, true] {
+            let mut b = Bindings::game_defaults();
+            b.allow_duplicates = dup;
+            assert_eq!(b.rebind(Control::GlanceTabPrev, Input::Key(KeyCode::KeyE)), [Control::GlanceTabNext], "duplicates {dup}");
+            assert_eq!((b.get(Control::GlanceTabPrev).key, b.get(Control::GlanceTabNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyE), Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
+        }
+        assert_eq!(Bindings::by_name("Glance Tab Left"), Some(Control::GlanceTabPrev));
+        assert!(with_controls("", &b).contains("Glance Tab Right="));
+        // A controller button: the same rule.
+        let mut b = Bindings::game_defaults();
+        let p = PadInput::Button(GamepadButton::LeftTrigger);
+        b.set_pad(Control::Jump, Some(p));
+        assert!(b.rebind_pad(Control::GlanceTabNext, p).is_empty());
+        assert_eq!(b.pad(Control::Jump), Some(p));
     }
 
     #[test]

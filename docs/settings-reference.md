@@ -1851,7 +1851,10 @@ graphics preset leaves the switch off. Enhanced turns it on.
   rows, Enter uses.
 - In full: On: the Pip-Boy Glance key raises the arm while you keep moving: a live map and
   a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
-  Additional Features). Left and Right change the tab, Up and Down the row (on the map,
+  Additional Features). While it is up the game's other controls (attack, Activate, aim, Auto Move
+  and the rest) are held, walking goes on. Q and E (Controls: Glance Tab Left and Right, read
+  only while it is up, so they may share a key with a game control) and Left and Right change
+  the tab, Up and Down the row (on the map,
   the zoom), Enter uses the item and Backspace drops it (the D-pad, X and Y on a
   controller). Off by default, as every NVF Features part; once on, its key is still unbound until you bind it.
   Not in the original.

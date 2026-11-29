@@ -2,12 +2,12 @@
 use bevy::camera::primitives::{Aabb, CascadesFrusta, Frustum};
 use bevy::camera::visibility::{
     CascadesVisibleEntities, InheritedVisibility, NoFrustumCulling, SetViewVisibility,
-    ViewVisibility,
+    RenderLayers, ViewVisibility,
 };
 use bevy::camera::{CameraProjection, OrthographicProjection, Projection};
 use bevy::light::cascade::{Cascade, Cascades};
-use bevy::light::{check_dir_light_mesh_visibility, DirectionalLight};
-use bevy::math::{Mat4, Quat};
+use bevy::light::{check_dir_light_mesh_visibility, DirectionalLight, NvfSpatialMeshGrid};
+use bevy::math::{Mat4, Quat, Vec3A};
 use bevy::prelude::*;
 
 /// Build an axis-aligned orthographic cascade `[-extent, extent]` in X/Y and `[-100, 100]` in Z.
@@ -27,6 +27,67 @@ fn ortho_cascade(extent: f32, texel_size: f32) -> (Cascade, Frustum) {
         texel_size,
     };
     (cascade, frustum)
+}
+
+#[test]
+fn ready_grid_sun_shadows_include_unindexed_meshes() {
+    let mut app = App::new();
+    app.add_systems(Update, check_dir_light_mesh_visibility);
+    let world = app.world_mut();
+    let view = world.spawn_empty().id();
+    let (cascade, frustum) = ortho_cascade(10.0, 1.0);
+    let mut frusta = CascadesFrusta::default();
+    frusta.frusta.insert(view, vec![frustum]);
+    let mut cascades = Cascades::default();
+    cascades.cascades.insert(view, vec![cascade]);
+    let light = world.spawn((
+        DirectionalLight { shadow_maps_enabled: true, ..default() },
+        frusta,
+        cascades,
+        CascadesVisibleEntities::default(),
+        ViewVisibility::HIDDEN,
+    )).id();
+    world.get_mut::<ViewVisibility>(light).unwrap().set_visible();
+    let spawn_mesh = |world: &mut World, x, layers| {
+        world.spawn((
+            Mesh3d::default(),
+            InheritedVisibility::VISIBLE,
+            ViewVisibility::HIDDEN,
+            Aabb::from_min_max(Vec3::splat(-2.0), Vec3::splat(2.0)),
+            GlobalTransform::from(Transform::from_xyz(x, 0.0, 0.0)),
+            layers,
+        )).id()
+    };
+    let indexed = spawn_mesh(world, 0.0, RenderLayers::layer(0));
+    world.insert_resource(NvfSpatialMeshGrid {
+        cells: vec![(IVec3::ZERO, Vec3A::ZERO, vec![indexed])],
+        cell_half_extent: 4.0,
+        ready: true,
+        ..default()
+    });
+    let casters = |app: &App| {
+        app.world().get::<CascadesVisibleEntities>(light).unwrap().entities[&view][0].entities.clone()
+    };
+    app.update();
+    assert_eq!(casters(&app), [indexed]);
+
+    let world = app.world_mut();
+    let late = spawn_mesh(world, 3.0, RenderLayers::layer(0));
+    let outside = spawn_mesh(world, 50.0, RenderLayers::layer(0));
+    let other_layer = spawn_mesh(world, 3.0, RenderLayers::layer(1));
+    app.update();
+    let actual = casters(&app);
+    assert!(actual.contains(&late), "the unindexed caster must reach the ready-grid cascade");
+    assert!(actual.contains(&indexed));
+    assert!(!actual.contains(&outside));
+    assert!(!actual.contains(&other_layer));
+    assert_eq!(actual.len(), 2);
+
+    app.world_mut().resource_mut::<NvfSpatialMeshGrid>().everywhere.push(late);
+    app.update();
+    let actual = casters(&app);
+    assert_eq!(actual.len(), 2);
+    assert!(actual.contains(&indexed) && actual.contains(&late));
 }
 
 #[test]

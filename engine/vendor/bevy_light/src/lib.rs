@@ -463,6 +463,11 @@ pub fn check_dir_light_mesh_visibility(
     skip_shadow_view: Option<Res<NvfSkipDirLightShadowView>>,
     slice_hulls: Option<Res<NvfDirLightSliceHulls>>,
     spatial_grid: Option<Res<NvfSpatialMeshGrid>>,
+    (mesh_entities, mut indexed, mut unindexed): (
+        Query<Entity, (With<Mesh3d>, Without<NoCpuCulling>)>,
+        Local<EntityHashSet>,
+        Local<Vec<Entity>>,
+    ),
     mut defer_visible_entities_queue: Local<Parallel<Vec<Entity>>>,
     mut view_visible_entities_queue: Local<Parallel<Vec<Vec<Entity>>>>,
 ) {
@@ -470,7 +475,16 @@ pub fn check_dir_light_mesh_visibility(
     let skip_shadow_view = skip_shadow_view.as_deref();
     let held_mask = skip_shadow_view.map_or(0, |s| s.held_mask);
     let slice_hulls = slice_hulls.as_deref();
-    let spatial_grid = spatial_grid.as_deref().filter(|g| g.ready);
+    let spatial_grid = spatial_grid.filter(|grid| grid.ready);
+    if let Some(grid) = &spatial_grid
+        && grid.is_changed()
+    {
+        indexed.clear();
+        indexed.extend(
+            grid.everywhere.iter().chain(grid.cells.iter().flat_map(|(_, _, meshes)| meshes)).copied(),
+        );
+    }
+    let mut found_unindexed = false;
 
     let small_texels = nvf_small_caster_texels();
     for (
@@ -837,8 +851,15 @@ pub fn check_dir_light_mesh_visibility(
                 // outside the active cascade union bounds & aligned slice hulls before
                 // touching per-entity ECS components.
                 if let (Some(grid), Some((lx, ly, umin_x, umax_x, umin_y, umax_y))) =
-                    (spatial_grid, shared_union)
+                    (spatial_grid.as_deref(), shared_union)
                 {
+                    // Meshes may arrive after grid sync. Find those once for
+                    // all drawing cascades and use the usual per-mesh checks.
+                    if !found_unindexed {
+                        unindexed.clear();
+                        unindexed.extend(mesh_entities.iter().filter(|entity| !indexed.contains(entity)));
+                        found_unindexed = true;
+                    }
                     let he = grid.cell_half_extent;
                     let cell_rx = (lx.x.abs() + lx.y.abs() + lx.z.abs()) * he;
                     let cell_ry = (ly.x.abs() + ly.y.abs() + ly.z.abs()) * he;
@@ -846,7 +867,10 @@ pub fn check_dir_light_mesh_visibility(
                     let mut cascade_queues = view_visible_entities_queue.borrow_local_mut();
                     cascade_queues.resize(view_frusta.len(), Vec::default());
 
-                    for item in visible_entity_query.iter_many(&grid.everywhere).matched() {
+                    for item in visible_entity_query
+                        .iter_many(grid.everywhere.iter().chain(unindexed.iter()))
+                        .matched()
+                    {
                         cull_entity(&mut defer_local, &mut cascade_queues, item);
                     }
                     for (_, cell_center, entities) in &grid.cells {

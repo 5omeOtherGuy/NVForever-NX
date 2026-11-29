@@ -1011,13 +1011,7 @@ of `fog.wesl` and `pbr_functions.wesl` (fog.rs, haze.rs, aerial.rs, at run time)
 Upstream has no way for an application to hand its own values to the fog shader (the
 uniform's free fields were used up by the desert haze, §3.16).
 
-The third (graphics pass 2026-11-23), marked `NVForever small casters`, in
-`src/lib.rs` `check_dir_light_mesh_visibility`: a caster whose bounding radius (box half
-diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of a
-cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
-(default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
-
-Extended (`#4720`, `[design]`, marked `NVForever small casters` / `NVForever fast ortho X/Y
+Directional caster culling (`#4720`, `[design]`, marked `NVForever small casters` / `NVForever fast ortho X/Y
 pre-reject`): compares squared bounding radius (`radius_sq < min_radius_sq[cascade]`) to avoid
 4 `sqrt` calls per mesh, hoists `transform.affine()` out of the cascade loop, extracts
 light-space orthographic X/Y rows from `Cascade::clip_from_world` (when row 3 is `(0, 0, 0, 1)`)
@@ -1026,6 +1020,15 @@ hoists default `RenderLayers` checks out of the 40k-mesh visibility loops, skips
 cascades listed in `NvfSkipDirLightShadowView`, evaluates precomputed `NvfDirLightSliceHulls`
 inline, and consumes `bevy_camera::visibility::NvfSpatialMeshGrid` to reject entire 3D spatial
 cells against directional cascade bounds and slice hulls before visiting individual entities.
+Directional culling also tests meshes missing from the ready grid alongside its
+`everywhere` list. Grid changes invalidate the membership cache and a single ECS
+entity scan finds missing meshes for all drawing cascades that use the grid.
+
+The third (graphics pass 2026-11-23), marked `NVForever small casters`, in
+`src/lib.rs` `check_dir_light_mesh_visibility`: a caster whose bounding radius (box half
+diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of a
+cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
+(default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

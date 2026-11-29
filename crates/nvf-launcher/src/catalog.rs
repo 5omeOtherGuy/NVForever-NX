@@ -327,12 +327,17 @@ pub fn list_choices() -> HashMap<&'static str, &'static [&'static str]> {
         ("difficulty", &["Very Easy", "Easy", "Normal", "Hard", "Very Hard", "Custom"][..]),
         ("kill-camera", &["Last enemy", "Every kill", "Off"][..]),
         ("vats-style", &["Classic", "Mark and Fire"][..]),
+        ("split-layout", &["Top and bottom", "Side by side"][..]),
+        // nvf_coop::prefs::Connection::name.
+        ("coop-connection", &["Automatic", "Direct only", "LAN only"][..]),
         // As the INI keeps them (`Smoothing::stored`, #2676); the engine also reads its older 1/0.
         ("smooth-terrain", &["off", "2x2", "4x4", "4x4-near"][..]),
         // ssao.rs `AO_CHOICES` (2026-11-19); the engine also reads its older 1/0.
         ("ambient-occlusion", &["Off", "Performance", "Quality"][..]),
         // volumetric_clouds.rs `CLOUD_CHOICES` (2026-11-23); the engine also reads its older 1/0.
         ("volumetric-clouds", &["Off", "Performance", "Normal", "High"][..]),
+        // nvforever flashlight.rs `LightKind::name` (the Tweaks › Flashlight Type row, #3280).
+        ("flashlight-type", &["Spot", "Point"][..]),
     ])
 }
 
@@ -399,7 +404,7 @@ mod tests {
         }
         // A Tweaks row stays unlisted until the game's menu names it. The label is words, not the key.
         assert_eq!(at("dlss-model").shown_with.as_ref().map(|r| r.parent.as_str()), Some("upscaler"), "the game's rules built in too");
-        for gone in ["volume-master", "aim-lock", "grass-fire", "god-mode"] {
+        for gone in ["volume-master", "aim-lock", "grass-fire", "light-campfires", "poker-tables", "PipBoyGlance", "god-mode"] {
             assert!(c.rows.iter().all(|r| r.key != gone), "{gone}: its tab is the game's only");
         }
         if let Some(t) = c.rows.iter().find(|r| r.tab == TWEAKS_TAB) {
@@ -536,7 +541,7 @@ mod tests {
     #[test]
     fn list_choices_match_the_engines_names() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvf-play/src/");
-        for (key, file) in [("kill-camera", "kill_cam.rs"), ("vats-style", "vats_classic.rs"), ("smooth-terrain", "smooth_terrain.rs")] {
+        for (key, file) in [("kill-camera", "kill_cam.rs"), ("vats-style", "vats_classic.rs"), ("split-layout", "split_screen.rs"), ("smooth-terrain", "smooth_terrain.rs")] {
             let src = std::fs::read_to_string(format!("{root}{file}")).unwrap();
             for name in list_choices()[key] {
                 assert!(src.contains(&format!("=> \"{name}\"")), "{key}: {name} is no longer a choice in {file}");
@@ -555,6 +560,11 @@ mod tests {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/volumetric_clouds.rs")).unwrap();
         let listed = list_choices()["volumetric-clouds"].iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
         assert!(src.contains(&format!("pub const CLOUD_CHOICES: [&str; 4] = [{listed}];")), "volumetric-clouds: the engine's CLOUD_CHOICES are no longer {listed}");
+        // The Flashlight Type row's (flashlight.rs `LightKind::name`).
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/flashlight.rs")).unwrap();
+        for name in list_choices()["flashlight-type"] {
+            assert!(src.contains(&format!("=> \"{name}\"")), "flashlight-type: {name} is no longer a light type in flashlight.rs");
+        }
     }
 
     /// The Smooth terrain row's older on/off reads as its choices (4x4 and off), the Ambient

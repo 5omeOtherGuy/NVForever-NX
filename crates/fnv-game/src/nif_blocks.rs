@@ -127,10 +127,12 @@ pub enum SceneEdit {
     Light { r: FormId, target: String, name: String, light: FormId, offset: [f32; 3] },
     /// One NiMaterialProperty value of a shape (`id` 0-8, as in [`SceneNode::material`]).
     Material { r: FormId, node: String, id: usize, v: f32 },
-    /// One NiAlphaProperty value of a shape (`item`: 0 flags, 1 threshold;
-    /// JohnnyGuitar's SetAlphaPropertyValue, `crate::nvse_jg_nif`).
+    /// One NiAlphaProperty value of a shape (`item`: 0 blendEnable, 1 srcBlend,
+    /// 2 dstBlend, 3 testEnable, 4 testMode, 5 threshold; JohnnyGuitar's
+    /// SetAlphaPropertyValue, `crate::nvse_jg_nif`).
     AlphaProperty { r: FormId, node: String, item: usize, v: f32 },
-    /// One NiStencilProperty value of a shape (`item`: 0 flags, 1 reference, 2 mask;
+    /// One NiStencilProperty value of a shape (`item`: 0 enable, 1 drawMode,
+    /// 2 ref, 3 mask, 4 failAction, 5 zFailAction, 6 passAction, 7 testFunc;
     /// JohnnyGuitar's SetStencilPropertyValue, `crate::nvse_jg_nif`).
     StencilProperty { r: FormId, node: String, item: usize, v: f32 },
     /// A particle system's value by GetNiPSysModifierValue's IDs, 20 the spawn rate
@@ -233,6 +235,18 @@ impl SceneMirror {
     /// Whether `r` is currently watched by scripts (O(1) fast-path check).
     pub fn is_watched(&self, r: FormId) -> bool {
         self.watched.contains(&r)
+    }
+
+    /// Have the engine tell `r`'s trees from now on, before any script asks (the player:
+    /// a new game's first script question would otherwise find no tree and read 0).
+    pub fn watch(&mut self, r: FormId) {
+        self.watched.insert(r);
+    }
+
+    /// Whether the engine has told `r`'s tree for `view` (the player's first-person one
+    /// with separate player models).
+    pub fn has_tree(&self, r: FormId, view: ModelView) -> bool {
+        self.trees.contains_key(&(r, self.resolve_view(r, view)))
     }
 
     /// The engine tells a watched reference's tree (parents before children).
@@ -529,17 +543,99 @@ impl Game<'_> {
     }
 }
 
+/// Reads one JohnnyGuitar `GetAlphaPropertyValue` item (`0..=5`) from packed
+/// `NiAlphaProperty` `[flags, threshold]` [observed: `w6d3_03`, `w6d3p2_03b`, `w6d3p3_03c`]:
+/// `0` blendEnable (`flags & 1`), `1` srcBlend (`(flags >> 1) & 0xF`),
+/// `2` dstBlend (`(flags >> 5) & 0xF`), `3` testEnable (`(flags >> 9) & 1`),
+/// `4` testMode (`(flags >> 10) & 7`), `5` threshold (`u8`); `None` for `item >= 6`.
+pub fn alpha_item_get(a: [f32; 2], item: usize) -> Option<f32> {
+    let flags = a[0].trunc() as i64 as u32;
+    match item {
+        0 => Some((flags & 1) as f32),
+        1 => Some(((flags >> 1) & 0xF) as f32),
+        2 => Some(((flags >> 5) & 0xF) as f32),
+        3 => Some(((flags >> 9) & 1) as f32),
+        4 => Some(((flags >> 10) & 7) as f32),
+        5 => Some(((a[1].trunc() as i64 as u32) & 0xFF) as f32),
+        _ => None,
+    }
+}
+
+/// Writes one JohnnyGuitar `SetAlphaPropertyValue` item (`0..=5`) into packed
+/// `NiAlphaProperty` `[flags, threshold]`; probed writes (`0` `4845->1`, `1` `64->0`,
+/// `3` `0->0`, `5` `77->77`, and `item >= 6` returning `false`) are
+/// [observed: `w6d3_03`, `w6d3p2_03b`, `w6d3p3_03c`]; writes to unprobed items `2` and `4`
+/// as well as unprobed overflow masking/wrapping (`& 0xFF` vs clamping on item `5`,
+/// overflow on item `3`, and negative inputs) are [hypothesis] / [design].
+pub fn alpha_item_set(a: &mut [f32; 2], item: usize, v: f32) -> bool {
+    let raw = v.trunc() as i64 as u32;
+    let flags = a[0].trunc() as i64 as u32;
+    match item {
+        0 => a[0] = ((flags & !1) | (raw & 1)) as f32,
+        1 => a[0] = ((flags & !(0xF << 1)) | ((raw & 0xF) << 1)) as f32,
+        2 => a[0] = ((flags & !(0xF << 5)) | ((raw & 0xF) << 5)) as f32,
+        3 => a[0] = ((flags & !(1 << 9)) | ((raw & 1) << 9)) as f32,
+        4 => a[0] = ((flags & !(7 << 10)) | ((raw & 7) << 10)) as f32,
+        5 => a[1] = (raw & 0xFF) as f32,
+        _ => return false,
+    }
+    true
+}
+
+/// Reads one JohnnyGuitar `GetStencilPropertyValue` item (`0..=7`) from packed
+/// `NiStencilProperty` `[flags, reference, mask]`: items `1` drawMode (`(flags >> 10) & 3`),
+/// `2` ref (`u32`), `3` mask (`u32`), `6` passAction (`(flags >> 7) & 7`), `7` testFunc
+/// (`(flags >> 12) & 0xF`), and `None` (`0`) for `item >= 8` are
+/// [observed: `w6d3_04`, `w6d3p2_04b`]; exact bit positions of items `0` enable (`flags & 1`),
+/// `4` failAction (`(flags >> 1) & 7`), and `5` zFailAction (`(flags >> 4) & 7`) are
+/// [documented: nif.xml `NiStencilProperty` flags; hypothesis: all three read `0` on
+/// `BrightGlowRight:0` and were never written].
+pub fn stencil_item_get(s: [f32; 3], item: usize) -> Option<f32> {
+    let flags = s[0].trunc() as i64 as u32;
+    match item {
+        0 => Some((flags & 1) as f32),
+        1 => Some(((flags >> 10) & 3) as f32),
+        2 => Some(s[1]),
+        3 => Some(s[2]),
+        4 => Some(((flags >> 1) & 7) as f32),
+        5 => Some(((flags >> 4) & 7) as f32),
+        6 => Some(((flags >> 7) & 7) as f32),
+        7 => Some(((flags >> 12) & 0xF) as f32),
+        _ => None,
+    }
+}
+
+/// Writes one JohnnyGuitar `SetStencilPropertyValue` item (`0..=7`) into packed
+/// `NiStencilProperty` `[flags, reference, mask]`: probed writes for item `1` (`7->3`, 2-bit
+/// mask), item `2` (`7->7`), and item `7` (`2->2`) are [observed: `w6d3_04`, `w6d3p2_04b`];
+/// returning `false` (`0`) for `item >= 8`, bit positions for items `0`/`4`/`5`, and write
+/// bitmask widths for items `0`, `3`, `4`, `5`, `6`, `7` (plus unprobed overflow/negative
+/// values on item `2`) are [hypothesis] / [design].
+pub fn stencil_item_set(s: &mut [f32; 3], item: usize, v: f32) -> bool {
+    let raw = v.trunc() as i64 as u32;
+    let flags = s[0].trunc() as i64 as u32;
+    match item {
+        0 => s[0] = ((flags & !1) | (raw & 1)) as f32,
+        1 => s[0] = ((flags & !(3 << 10)) | ((raw & 3) << 10)) as f32,
+        2 => s[1] = raw as f32,
+        3 => s[2] = raw as f32,
+        4 => s[0] = ((flags & !(7 << 1)) | ((raw & 7) << 1)) as f32,
+        5 => s[0] = ((flags & !(7 << 4)) | ((raw & 7) << 4)) as f32,
+        6 => s[0] = ((flags & !(7 << 7)) | ((raw & 7) << 7)) as f32,
+        7 => s[0] = ((flags & !(0xF << 12)) | ((raw & 0xF) << 12)) as f32,
+        _ => return false,
+    }
+    true
+}
+
 /// Puts an alpha or stencil property value on a node; false when it has no such property
 /// or item.
 fn lay_prop(n: &mut SceneNode, alpha: bool, item: usize, v: f32) -> bool {
     let Some(info) = n.info.as_deref_mut() else { return false };
-    let slot = if alpha { info.alpha.as_mut().map(|a| a.as_mut_slice()) } else { info.stencil.as_mut().map(|s| s.as_mut_slice()) };
-    match slot.and_then(|s| s.get_mut(item)) {
-        Some(x) => {
-            *x = v;
-            true
-        }
-        None => false,
+    if alpha {
+        info.alpha.as_mut().is_some_and(|a| alpha_item_set(a, item, v))
+    } else {
+        info.stencil.as_mut().is_some_and(|s| stencil_item_set(s, item, v))
     }
 }
 
@@ -647,13 +743,6 @@ pub(crate) fn transpose(m: &Mat) -> Mat {
 pub(crate) fn extrinsic_angles(m: &Mat) -> [f32; 3] {
     let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
     [m[2][1].atan2(m[2][2]), y, m[1][0].atan2(m[0][0])].map(f32::to_degrees)
-}
-
-/// The angles of the same rotation taken about the turning axes, X then Y then Z
-/// (Rx·Ry·Rz), in degrees.
-fn intrinsic_angles(m: &Mat) -> [f32; 3] {
-    let y = m[0][2].clamp(-1.0, 1.0).asin();
-    [(-m[1][2]).atan2(m[2][2]), y, (-m[0][1]).atan2(m[0][0])].map(f32::to_degrees)
 }
 
 /// A node's translation and drawn rotation ([`drawn`]): as its parent holds it, or
@@ -922,8 +1011,21 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let Some((target, what)) = spec.split_once('|') else { return Some(Ok(zero)) };
             // JIPPPLN's runtime node lists (`crate::nvse_jippp`) keep every well-formed call.
             crate::nvse_jippp::record(g, target_ref, name == "attachmodel", &spec, mode);
+            let player_both = target_ref == FormId::PLAYER_REF && g.scene.uses_separate_player_models();
             if name == "attachmodel" && mode.is_finite() && (0.0..=3.0).contains(&mode) && mode.fract() == 0.0 {
-                g.scene.attachment_change(target_ref, view, target, what, mode as u8);
+                // On the player with separate 1st/3rd-person models, AttachModel has no
+                // pcModel selector and applies to both models (matching InsertNode), so
+                // 1st-person mods (B42 Inject / Interact / Loot / Optics) attach and
+                // detach on both rigs wherever the target node exists [hypothesis:
+                // observed in gl_B42Inject.txt, ln_B42Interact.txt, ln_B42Loot.txt,
+                // ln_B42Optics.txt].
+                if player_both {
+                    for player_view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
+                        g.scene.attachment_change(target_ref, player_view, target, what, mode as u8);
+                    }
+                } else {
+                    g.scene.attachment_change(target_ref, view, target, what, mode as u8);
+                }
             }
             if !add {
                 return Some(Ok(zero));
@@ -940,6 +1042,16 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 };
                 g.scene.asked_again(target_ref, nm);
                 return Some(Ok(XVal::Num(f64::from(u8::from(g.scene.insert_node(target_ref, target, nm, as_parent))))));
+            }
+            if player_both {
+                let mut any = false;
+                for player_view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
+                    if g.scene.tree_for(target_ref, player_view).is_some_and(|t| find(t, target).is_some()) {
+                        g.scene.queue_for(player_view, SceneEdit::Attach { r: target_ref, target: target.to_string(), model: what.to_string() });
+                        any = true;
+                    }
+                }
+                return Some(Ok(XVal::Num(f64::from(u8::from(any)))));
             }
             let Some(t) = g.scene.tree_for(target_ref, view) else { return Some(Ok(zero)) };
             if find(t, target).is_none() {
@@ -989,14 +1101,17 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             outputs(g, 1.0, &pos.map(f64::from))
         }
         // `block [which] [pcModel]`: 0 extrinsic to the parent (as GetNifBlockRotation),
-        // 1 extrinsic in the world, 2 intrinsic to the parent, 3 intrinsic in the world
-        // [documented: the page's table].
+        // 1 extrinsic in the world, 2/3 decompose the transpose (`m`, the drawn rotation
+        // matrix) with the same ZYX Euler extraction [documented: the page's table;
+        // observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30,
+        // 2026-11-24, `w6_t1_04_nif_trans_rot_alt`
+        // (`tools/capture/nvse/catalogs/wave6_t1_nif_rot_alt.json`, `jip-ui-9.md` §3):
+        // `r0=(-1.9,0.4,23.5) -> r2=(1.9,0.4,-23.5)` and
+        // `r1=(89.0,83.1,80.7) -> r3=(-89.2,-81.7,82.3)`].
         "getnifblockrotationalt" => {
             let which = num(args, 1, 0.0) as i64;
             let Some((_, m)) = node_place_for(g, r, &text(args, 0), which == 1 || which == 3, view) else { return Some(Ok(outputs(g, 0.0, &[]))) };
-            // The angles of the drawn rotation's transpose, as a node's own ([`SceneNode::rotation`]).
-            let m = transpose(&m);
-            let a = if which >= 2 { intrinsic_angles(&m) } else { extrinsic_angles(&m) };
+            let a = if which >= 2 { extrinsic_angles(&m) } else { extrinsic_angles(&transpose(&m)) };
             outputs(g, 1.0, &a.map(f64::from))
         }
         // `form block`: the form's model has a node of that exact name [observed:

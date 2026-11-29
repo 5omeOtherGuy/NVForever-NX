@@ -41,10 +41,22 @@ Axes are Bevy's world axes (y up), units game units. In the shader
   written uniform's terrain bit is cleared, `usable_uniform`, so T = 1 and Vsolid = C
   before any load) and 42 (a linear, repeating
   sampler, for 40) (`engine/vendor/bevy_pbr/src/render/mesh_view_bindings.rs`,
-  `NvfSunVisibilityBindings`; engine/vendor/README.md).
+  `NvfSunVisibilityBindings`; engine/vendor/README.md). Since #3032 stage 2i M2 also 45 and 46,
+  the volumetric clouds' light volume's near and far front sets, and the uniform's `volume` and
+  `light_volume` blocks (both in the shader's struct with bindings 45-46 alone): with the volumetric clouds on, K comes from the light volume where it has
+  data (graphics-enhanced.md §3.23, "Ground shadows from the light volume"; mask bit 4, bit 8 for
+  the developer aid `NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE=volume`, not in release builds); with bit 4 clear K is the layers' as
+  before, word for word. Bindings 45 and 46 are in the layout only with the cloud variant, while the
+  Volumetric clouds row is on (`volume_layout`), on an
+  adapter with room for them (`CloudVolumeRoom`, measured once, when they are first wanted, and logged in one
+  line: the fullest pipeline's fragment textures with them, the view layout's at its fullest
+  and the world material with the most outside binding arrays, plus 4 kept free, against
+  `max_sampled_textures_per_shader_stage`); otherwise the views have the weather-only layout
+  and K is the layers' whatever the aid asks.
 - Shader defs: `NVF_SUN_VISIBILITY` while the plumbing is on for the view,
   `NVF_CLOUD_VISIBILITY` while Cloud shadows is switched on (or the test producer sets a
-  cloud), `NVF_TERRAIN_VISIBILITY` while Terrain shadows is switched on.
+  cloud), `NVF_TERRAIN_VISIBILITY` while Terrain shadows is switched on, `NVF_CLOUD_VOLUME`
+  with bindings 45-46 (the light volume's reader compiled in).
 - Switched on and published are kept apart: the switch alone decides the markers, the
   layout key bit, the pipeline key bits and the shader defs; the publication only fills
   the uniform and the texture. Switched on with nothing published, the uniform carries a
@@ -147,14 +159,11 @@ views is built again, as any view key change does; it is the only thing that doe
   `nvf_sun_visibility(pos, L, 1.0, view_z)` (water casts and receives no cascade shadow).
   The reflection image is not multiplied. The water body is lit by `apply_pbr_lighting`
   and takes V through the hook.
-- The first-person arms' `with_shade_light` (`engine/nvf-assets/src/nif_material.wesl`)
-  rebuilds the sun's part of their light from two `apply_pbr_lighting` results (module
-  notes of nif_material.rs, "Shade light"). With the sun's value V(C) in both (C = 1 for
-  the unshadowed one) and the shade light's unchanged:
-  `missing = (V(1) − V(own)) + share × (1 − shade)` and
-  `k = (V(1) + share − V(wanted)) / missing`. With V(C) = C (no def, or indoors) these are
-  the old `(1 − own) + share × (1 − shade)` and `(1 + share − wanted) / missing` term for
-  term; the derivation is in the shader. The finished colour is not multiplied.
+- The first-person arms (`SHADE_LIGHT`, `engine/nvf-assets/src/nif_material.wesl`
+  `apply_shade_light`) compute `wanted = min(shade, shadow_past_body)` and pass it into
+  vendored `bevy_pbr`'s `apply_pbr_lighting` before `HOOK_EDITS`'s `NVF_SUN_VISIBILITY`
+  hook runs: the sun takes `V(wanted)` inside the single lighting pass and the auxiliary
+  shade light (`ArmsShade`, never flagged with `OUTDOOR_SUN_BIT`) is zeroed directly.
 - Terrain: see §5a.
 
 ## 5a. Terrain shadows (#2671, stage T2)

@@ -181,7 +181,7 @@ fn the_level_up_menu_and_the_pause_menu_take_the_asks() {
     assert_eq!(g.showoff.b5.levelup.page_request, Some(2));
     assert_eq!(n(&mut g, "SetLevelUpMenuCanExitEarly 1"), 1.0);
     assert!(g.showoff.b5.levelup.can_exit_early);
-    // With a menu open, no second menu [hypothesis].
+    // With a menu open, no second menu (see docs/spec-notes/ext-showoff.md).
     assert_eq!(n(&mut g, "ShowSkillMenu 5"), 0.0);
     g.close_menu();
     // ShowSkillMenu 0 0: no points and not to be shown anyway.
@@ -282,6 +282,18 @@ fn calculated_item_value_includes_weapon_mods_and_live_barter_multipliers() {
     for (flags, expected) in [(1, 150.0), (2, 200.0), (4, 175.0), (3, 275.0), (7, 375.0)] {
         assert_eq!(on(&mut g, player_rifle, &format!("SetWeaponRefModFlags {flags}")), 1.0);
         assert_eq!(on(&mut g, player_rifle, "GetCalculatedItemValue"), expected, "mods={flags}");
+    }
+    // Out-of-range mod flags (< 0 or > 7) return 0 and preserve existing mod flags
+    // [observed: w6d4_01_weapon_ref_mod_flags_edges & w6d4p3_01b_weapon_ref_mod_flags_disambig].
+    assert_eq!(on(&mut g, player_rifle, "SetWeaponRefModFlags 5"), 1.0);
+    for bad in [8, 255, -1] {
+        assert_eq!(on(&mut g, player_rifle, &format!("SetWeaponRefModFlags {bad}")), 0.0, "reject {bad}");
+        assert_eq!(on(&mut g, player_rifle, "GetWeaponRefModFlags"), 5.0, "preserve after {bad}");
+    }
+    assert_eq!(on(&mut g, player_rifle, "SetWeaponRefModFlags 0"), 1.0);
+    for bad in [8, 255, -1] {
+        assert_eq!(on(&mut g, player_rifle, &format!("SetWeaponRefModFlags {bad}")), 0.0, "reject {bad} from 0");
+        assert_eq!(on(&mut g, player_rifle, "GetWeaponRefModFlags"), 0.0, "preserve 0 after {bad}");
     }
 
     // Condition scales only the weapon's own value; attached mods keep their full +300.

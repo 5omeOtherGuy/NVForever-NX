@@ -113,16 +113,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                     }
                 }
                 Some(EffectSlot::Added { back, at }) => {
-                    let Some(e) = g.added_effect_mut(f, back, at) else { return Some(Ok(XVal::Num(0.0))) };
-                    let field = match t {
-                        0 => &mut e.magnitude,
-                        1 => &mut e.area,
-                        _ => &mut e.duration,
-                    };
                     if get {
-                        XVal::Num(f64::from(*field))
+                        XVal::Num(g.added_effect_trait(f, back, at, t).unwrap_or(0.0))
                     } else {
-                        *field = v.max(0.0) as u32;
+                        g.set_added_effect_trait(f, back, at, t, v);
                         XVal::Num(0.0)
                     }
                 }
@@ -200,8 +194,12 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                     refs.push(XVal::Ref(g.temp_ref(c, it).0));
                 }
             }
-            let entries = refs.into_iter().enumerate().map(|(i, v)| (XKey::Num(i as f64), v)).collect();
-            XVal::Array(g.ext.new_array(ArrayKind::List, entries))
+            if refs.is_empty() {
+                XVal::Array(0)
+            } else {
+                let entries = refs.into_iter().enumerate().map(|(i, v)| (XKey::Num(i as f64), v)).collect();
+                XVal::Array(g.ext.new_array(ArrayKind::List, entries))
+            }
         }
         // [documented: GetItemRefCurrentHealth] `[0 health | 1 fraction | 2 base]`.
         "getitemrefcurrenthealth" => {

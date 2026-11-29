@@ -306,7 +306,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             zero
         }
         // `casino symbol stops`: the count as given; the page's "must equal 14" is the
-        // record's rule, not checked here [hypothesis].
+        // record's rule, not checked here (see docs/spec-notes/ext-lutana.md §2).
         "setcasinoreelstops" => {
             let (s, v) = (num(args, 1).map(|s| s as i64), num(args, 2).filter(|v| v.is_finite()).map(int_bits));
             if let (Some(s @ 1..=7), Some(v)) = (s, v) {
@@ -414,20 +414,27 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // subcategory) only when one is given [documented: GetFormRecipes]: the later
         // plugin's first, each plugin's in FormID order [observed: lutana1
         // rcpe.formrecipes.*]. GetFormRecipeOutputs their outputs, each once [documented:
-        // GetFormRecipeOutputs], in that order [hypothesis: lutana1 rcpe.recipeoutputs.*
-        // show another order, with no rule found].
+        // GetFormRecipeOutputs], in that order (see docs/spec-notes/ext-lutana.md §3).
         "getformrecipes" | "getformrecipeoutputs" => {
-            let (Some(item), cat) = (form(args, 0), form(args, 1)) else { return Some(Ok(list(g, std::iter::empty()))) };
+            let is_outputs = name == "getformrecipeoutputs";
+            let (Some(item), cat) = (form(args, 0), form(args, 1)) else {
+                // [hypothesis: GetFormRecipeOutputs on null arg 0 returns ar_Null]
+                return Some(Ok(if is_outputs { XVal::Array(0) } else { list(g, std::iter::empty()) }));
+            };
             let mut ids: Vec<FormId> = g.data.recipes.keys().copied().collect();
             ids.sort_by_key(|f| (std::cmp::Reverse(f.0 >> 24), f.0));
             let using: Vec<&RecipeDef> = ids.iter().filter_map(|&id| recipe(g, id)).filter(|r| r.ingredients.iter().any(|e| e.0 == item) && cat.is_none_or(|c| r.listed_under(c))).collect();
-            let out: Vec<FormId> = if name == "getformrecipes" {
+            let out: Vec<FormId> = if !is_outputs {
                 using.iter().map(|r| r.form).collect()
             } else {
                 let mut seen = std::collections::HashSet::new();
                 using.iter().flat_map(|r| r.outputs.iter().map(|e| e.0)).filter(|o| seen.insert(*o)).collect()
             };
-            list(g, out.into_iter().map(|f| XVal::Ref(f.0)))
+            if is_outputs && out.is_empty() {
+                XVal::Array(0)
+            } else {
+                list(g, out.into_iter().map(|f| XVal::Ref(f.0)))
+            }
         }
         // ---- actors ----
         // `actor.ActorHasEffect effect`: an active effect of that base effect on the actor
@@ -495,7 +502,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "istrait" => yes(form(args, 0).and_then(|p| g.perk_def(p)).is_some_and(|d| d.is_trait)),
         // `perk index`: an ability entry's spell, a quest stage entry's quest [documented:
         // "Ability for type 5, Quest for type 6"]; an entry point 0 (its leveled list is
-        // not kept decoded) [hypothesis], a negative index or past the entries 0.
+        // not kept decoded; see docs/spec-notes/ext-lutana.md §5), a negative index or past the entries 0.
         "getnthperkentryform" => {
             let e = form(args, 0).and_then(|p| num(args, 1).and_then(|i| crate::nvse_lu3::nth_entry_of(g, p, i)));
             reff(match e.map(|e| &e.effect) {
@@ -547,7 +554,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             string_map(g, xy.map_or_else(Vec::new, |(x, y)| vec![("x", x), ("y", y)]))
         }
         // `water`: the water type's actor effect (WATR XNAM) [documented:
-        // GetWaterFormEffect]; with no water, the player's cell's [hypothesis].
+        // GetWaterFormEffect]; with no water, the player's cell's (see docs/spec-notes/ext-lutana.md §5).
         "getwaterformeffect" => {
             let w = form(args, 0).or_else(|| g.cell_of(FormId::PLAYER_REF).and_then(|c| cell_water(g, c)));
             // SetWaterFormEffect's change first (`crate::nvse_jip8`).
@@ -560,12 +567,22 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let c = subject.and_then(|r| g.cell_of(r));
             reff(c.and_then(|c| crate::nvse_jg5::cell_zone(g, c)))
         }
-        // `zone flag`: 1 Never Resets, 2 Match PC Below Minimum Level [documented: the
-        // pages' table]; 1 when any bit of `flag` is set [observed: lutana1
-        // zone.flag.vault11zone.3].
+        // `zone flag`: 1 Never Resets, 2 Match PC Below Minimum Level, plus full u8 flag
+        // byte storage for higher bits like 4 [documented: the pages' table; observed:
+        // lutana1 zone.flag.vault11zone.3; observed: Fallout: New Vegas 1.4.0.525
+        // (040020D0) + xNVSE 6.4.9 + AnhNVSE 131 + ShowOffNVSE Plugin 184 + JIP LN NVSE
+        // 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25,
+        // `w6d10_11_encounter_zone_getinzone_cell_ref_and_flags`: `fl(1,0,b4=0->1)`].
         "getzoneflag" => {
-            let (Some(d), Some(bit)) = (form(args, 0).and_then(|z| g.zone(z)), num(args, 1).map(|b| b as i64 as u8)) else { return Some(Ok(zero)) };
-            let flags = u8::from(d.never_resets) | u8::from(d.match_pc_below_min) << 1;
+            let (Some(z), Some(bit)) = (form(args, 0), num(args, 1).map(|b| b as i64 as u8)) else { return Some(Ok(zero)) };
+            let Some(d) = g.zone(z) else { return Some(Ok(zero)) };
+            let base_flags = crate::nvse::record_value(g, z, "DATA", "flags")
+                .and_then(|v| v.num().ok())
+                .map_or(0u8, |x| x as u8);
+            let mut flags = (base_flags & !3u8) | u8::from(d.never_resets) | (u8::from(d.match_pc_below_min) << 1);
+            if let Some(c) = g.other.zone_changes.get(&z) {
+                flags = (flags & !c.extra_flag_mask) | (c.extra_flag_bits & c.extra_flag_mask);
+            }
             yes(flags & bit != 0)
         }
         // `zone flag on`: read wherever the zone's flags are read through `Game::zone`.
@@ -578,6 +595,16 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 if bit & 2 != 0 {
                     g.world.set_zone_match_level(z, on);
                 }
+                let extra = bit & !3u8;
+                if extra != 0 {
+                    let c = g.other.zone_changes.entry(z).or_default();
+                    c.extra_flag_mask |= extra;
+                    if on {
+                        c.extra_flag_bits |= extra;
+                    } else {
+                        c.extra_flag_bits &= !extra;
+                    }
+                }
             }
             zero
         }
@@ -588,15 +615,19 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "getactivatorradiostation" => reff(form(args, 0).or(subject).map(|f| base(g, f)).and_then(|a| record_ref(g, a, "RNAM"))),
         // `form [activator]`: RNAM, VNAM, SNAM for the session, read by their getters
         // (GetActivatorSoundActivate/Looping, `nvse_plugins`).
-        "setactivatorradiostation" | "setactivatorsoundactivate" | "setactivatorsoundlooping" => {
-            let sub = match name {
-                "setactivatorradiostation" => "RNAM/",
-                "setactivatorsoundactivate" => "VNAM/",
-                _ => "SNAM/",
-            };
+        "setactivatorradiostation" | "setactivatorsoundlooping" => {
+            let sub = if name == "setactivatorradiostation" { "RNAM/" } else { "SNAM/" };
             let a = form(args, 1).or(subject).map(|f| base(g, f)).filter(|&a| g.data.sig(a) == Some(*b"ACTI"));
             if let Some(a) = a {
                 g.field_overrides.insert((a, sub.into()), XVal::Ref(form(args, 0).map_or(0, |f| f.0)));
+            }
+            zero
+        }
+        "setactivatorsoundactivate" => {
+            let a = form(args, 1).or(subject).map(|f| base(g, f)).filter(|&a| g.data.sig(g.unclone(a)) == Some(*b"ACTI"));
+            let s = form(args, 0).filter(|&f| g.data.sig(g.unclone(f)) == Some(*b"SOUN"));
+            if let (Some(a), Some(s)) = (a, s) {
+                g.field_overrides.insert((a, "VNAM/".into()), XVal::Ref(s.0));
             }
             zero
         }
@@ -705,11 +736,12 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // flag: `PlacedRef::parent_activate_only`].
         "isparentactivateonly" => yes(form(args, 0).or(subject).and_then(|r| g.world.placed.get(r)).is_some_and(|p| p.parent_activate_only)),
         // ---- form flags and playability ----
-        // `form flag`: 1 when every bit of `flag` is among the form's record flags
-        // [documented: GetFormFlag's table], as GetFlagsLow/High read them.
+        // `form flag`: 1 when any bit of `flag` is among the form's record flags
+        // [documented: GetFormFlag's table; observed: `w6d2_32_lutana_form_flag_service_and_casino`],
+        // as GetFlagsLow/High read them.
         "getformflag" => {
             let (Some(f), Some(bit)) = (form(args, 0), num(args, 1).map(|b| b as i64 as u32)) else { return Some(Ok(zero)) };
-            yes(bit != 0 && crate::nvse_other::record_flags_of(g, f) & bit == bit)
+            yes(bit != 0 && crate::nvse_other::record_flags_of(g, f) & bit != 0)
         }
         // `form flag on`: as SetFlagsLow/High store them, read by the same getters.
         "setformflag" => {
@@ -887,3 +919,7 @@ fn set_playable(g: &mut Game, f: FormId, on: bool) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "w6d10_zone_flag_tests.rs"]
+mod w6d10_zone_flag_tests;

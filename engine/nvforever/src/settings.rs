@@ -16,6 +16,7 @@
 //! slider's part still loading.
 
 use crate::draw_distance::{self, DrawClass, DrawDistances};
+use crate::flashlight::{FlashlightLook, LightKind, UNITS_PER_METRE};
 use crate::fly::FlyCam;
 use crate::frame_pace::{self, DisplaySync, FramePace};
 use crate::graphics::{self, Graphics};
@@ -30,6 +31,7 @@ use crate::player_body::PlayerBody;
 use crate::sky::SkyState;
 use crate::ssao::{AoLevel, AO_CHOICES};
 use crate::upscaler::{DlssModel, UpscaleQuality, Upscaler, UpscalerChoice};
+use crate::volumetric_clouds::{CloudLevel, CLOUD_CHOICES};
 use crate::window_mode;
 use crate::world::Streamer;
 use crate::{Args, Overlay};
@@ -128,61 +130,7 @@ pub fn register(app: &mut App) {
         },
     );
     // The resolution first, then full screen [owner 2026-10-18].
-    add_choice_list(
-        app,
-        Setting {
-            key: "resolution",
-            group: GROUP_PICTURE,
-            label: "Resolution",
-            note: "The window's size, or in full screen the monitor's (its own size: borderless). A new one goes back after 20 seconds unless you keep it.",
-            switches: "--size",
-            get: |_| false,
-            set: |_, _| {},
-            slider: None,
-        },
-        ChoiceList {
-            names: window_mode::resolution_names,
-            chosen: window_mode::resolution_chosen,
-            pick: window_mode::resolution_pick,
-            save: window_mode::resolution_save,
-            load: window_mode::resolution_load,
-            ask_keep: true,
-        },
-    );
-    add_setting(
-        app,
-        Setting {
-            key: "borderless",
-            group: GROUP_PICTURE,
-            label: "Full screen",
-            note: "On: the game fills its monitor without a frame, at the full screen resolution above. Off: a window of the window resolution.",
-            switches: "--window",
-            get: |w| w.resource::<Args>().window == window_mode::WindowChoice::Borderless,
-            set: window_mode::set_borderless,
-            slider: None,
-        },
-    );
-    add_choice_list(
-        app,
-        Setting {
-            key: "monitor",
-            group: GROUP_PICTURE,
-            label: "Monitor",
-            note: "The display the game opens on in full screen (the main display until you pick one).",
-            switches: "--window",
-            get: |_| false,
-            set: |_, _| {},
-            slider: None,
-        },
-        ChoiceList {
-            names: window_mode::monitor_names,
-            chosen: window_mode::monitor_chosen,
-            pick: window_mode::monitor_pick,
-            save: window_mode::monitor_save,
-            load: window_mode::monitor_load,
-            ask_keep: false,
-        },
-    );
+    register_window_display(app);
     if has_body {
         add_setting(
             app,
@@ -440,6 +388,227 @@ pub fn register(app: &mut App) {
         );
     }
     register_terrain_wireframe(app);
+    if app.world().contains_resource::<FlashlightLook>() {
+        register_flashlight(app);
+    }
+}
+
+/// The group the flashlight's rows register with (Tweaks › Quality of Life › Flashlight,
+/// `nvf_settings_layout::SECTIONS`).
+const GROUP_FLASHLIGHT: &str = "Flashlight";
+
+/// The Flashlight colour list's named colours, the default first [design: not in
+/// the original].
+const FLASHLIGHT_COLOURS: [(&str, [u8; 3]); 6] = [
+    ("Warm white", crate::flashlight::COLOUR_RGB),
+    ("Cool white", [225, 236, 255]),
+    ("Amber", [255, 182, 66]),
+    ("Red", [255, 48, 32]),
+    ("Green", [64, 255, 96]),
+    ("Blue", [80, 150, 255]),
+];
+/// What the colour list shows for a colour that is none of [`FLASHLIGHT_COLOURS`].
+const FLASHLIGHT_CUSTOM: &str = "Custom";
+/// The colour list's choice that makes the light the Pip-Boy's colour
+/// (`FlashlightLook::pipboy_colour`), second in the list; its name is the data's own
+/// spelling [documented: FalloutNV.esm's loading screen text, "Pip-Boy light"].
+const FLASHLIGHT_PIPBOY: &str = "Pip-Boy";
+/// The Flashlight range slider's reach at its top, game units (about 115 m).
+const FLASHLIGHT_RANGE_MAX: f32 = nvf_coop::guard::LIGHT_RANGE_MAX;
+/// The Flashlight brightness slider's brightness at its top: four times the default.
+const FLASHLIGHT_BRIGHTNESS_MAX: f32 = 4.0 * crate::flashlight::BRIGHTNESS;
+/// The Beam width slider's half-angle at its top, degrees (a cone 160 degrees across).
+const FLASHLIGHT_HALF_ANGLE_MAX: f32 = nvf_coop::guard::LIGHT_HALF_ANGLE_MAX;
+
+fn flashlight_look(w: &World) -> FlashlightLook {
+    w.get_resource::<FlashlightLook>().copied().unwrap_or_default()
+}
+
+fn set_flashlight_look(w: &mut World, f: impl FnOnce(&mut FlashlightLook)) {
+    if let Some(mut l) = w.get_resource_mut::<FlashlightLook>() {
+        f(&mut l);
+    }
+}
+
+/// The colour list's name for `rgb`: its preset's, else [`FLASHLIGHT_CUSTOM`].
+fn flashlight_colour_name(rgb: [u8; 3]) -> &'static str {
+    FLASHLIGHT_COLOURS.iter().find(|(_, c)| *c == rgb).map_or(FLASHLIGHT_CUSTOM, |(n, _)| n)
+}
+
+/// The colour list's choice now: Pip-Boy while the light takes its colour, else the
+/// colour's name.
+fn flashlight_colour_chosen(w: &World) -> String {
+    let look = flashlight_look(w);
+    if look.pipboy_colour { FLASHLIGHT_PIPBOY } else { flashlight_colour_name(look.rgb) }.to_string()
+}
+
+/// The colour list's choices: the default, Pip-Boy, the other presets, and Custom while the
+/// colour is none of them.
+fn flashlight_colour_names(w: &World) -> Vec<String> {
+    let mut v: Vec<String> = FLASHLIGHT_COLOURS.iter().map(|(n, _)| n.to_string()).collect();
+    v.insert(1, FLASHLIGHT_PIPBOY.to_string());
+    if flashlight_colour_name(flashlight_look(w).rgb) == FLASHLIGHT_CUSTOM {
+        v.push(FLASHLIGHT_CUSTOM.to_string());
+    }
+    v
+}
+
+/// Take a colour by name: Pip-Boy follows the Pip-Boy's colour, a preset sets the colour,
+/// Custom keeps it as it is (the sliders' own, which Pip-Boy leaves alone).
+fn take_flashlight_colour(w: &mut World, name: &str) -> bool {
+    let name = name.trim();
+    if name.eq_ignore_ascii_case(FLASHLIGHT_PIPBOY) {
+        set_flashlight_look(w, |l| l.pipboy_colour = true);
+        return true;
+    }
+    if name.eq_ignore_ascii_case(FLASHLIGHT_CUSTOM) {
+        set_flashlight_look(w, |l| l.pipboy_colour = false);
+        return true;
+    }
+    let Some((_, rgb)) = FLASHLIGHT_COLOURS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else { return false };
+    set_flashlight_look(w, |l| (l.rgb, l.pipboy_colour) = (*rgb, false));
+    true
+}
+
+fn take_flashlight_kind(w: &mut World, name: &str) -> bool {
+    let Some(kind) = LightKind::from_name(name) else { return false };
+    set_flashlight_look(w, |l| l.kind = kind);
+    true
+}
+
+/// `v` to the thousandth, as the INI keeps a slider (`nvf_play::settings::Slider::fit`), so
+/// a value read back from the INI equals the getter's and is no change at the start.
+fn to_thousandth(v: f32) -> f32 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// `v` on a slider's step of `1 / per`: the INI keeps a slider to the thousandth, so 1/16
+/// comes back as 0.063; this puts it back on the step (10 degrees across, not 10.08).
+fn to_step(v: f32, per: f32) -> f32 {
+    (v * per).round() / per
+}
+
+/// A colour channel slider (0 to 255 in ones) of the flashlight's colour.
+fn flashlight_channel<const C: usize>() -> Slider {
+    Slider {
+        get: |w| to_thousandth(f32::from(flashlight_look(w).rgb[C]) / 255.0),
+        set: |w, v| set_flashlight_look(w, |l| l.rgb[C] = (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+        min: 0.0,
+        step: 1.0 / 255.0,
+        shown: Some(|v| format!("{:.0}", v * 255.0)),
+    }
+}
+
+/// The Tweaks tab's Flashlight rows (`crate::flashlight::FlashlightLook`): the switch, the
+/// lists, then the sliders; at their defaults, the light the flashlight had before them;
+/// the beam's two apply only to a spot (`nvf_settings_layout::NEEDS_CHOICE`)
+/// [design: not in the original; docs/settings-reference.md, Tweaks › Flashlight].
+fn register_flashlight(app: &mut App) {
+    add_setting(
+        app,
+        Setting {
+            key: "flashlight-shadows",
+            group: GROUP_FLASHLIGHT,
+            label: "Shadows",
+            note: "On: walls and objects stop the flashlight and cast shadows from it. Off: it costs less, but lights through walls. Not in the original.",
+            switches: "",
+            get: |w| flashlight_look(w).shadows,
+            set: |w, on| set_flashlight_look(w, |l| l.shadows = on),
+            slider: None,
+        },
+    );
+    add_choice_list(
+        app,
+        Setting {
+            key: "flashlight-type",
+            group: GROUP_FLASHLIGHT,
+            label: "Type",
+            note: "Spot: a cone of light ahead of you, as a flashlight. Point: light all round you, as a lantern. Not in the original.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| LightKind::ALL.iter().map(|k| k.name().to_string()).collect(),
+            chosen: |w| flashlight_look(w).kind.name().to_string(),
+            pick: take_flashlight_kind,
+            save: |w| flashlight_look(w).kind.name().to_string(),
+            load: take_flashlight_kind,
+            ask_keep: false,
+        },
+    );
+    add_choice_list(
+        app,
+        Setting {
+            key: "flashlight-colour",
+            group: GROUP_FLASHLIGHT,
+            label: "Colour",
+            note: "Warm white (the default), Pip-Boy (your Pip-Boy's colour, as the original's light) or another; the sliders below set any colour. Not in the original.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: flashlight_colour_names,
+            chosen: flashlight_colour_chosen,
+            pick: take_flashlight_colour,
+            save: flashlight_colour_chosen,
+            load: take_flashlight_colour,
+            ask_keep: false,
+        },
+    );
+    for (key, label, note, slider) in [
+        ("flashlight-red", "Red", "The red in the flashlight's colour, 0 to 255. Not in the original.", flashlight_channel::<0>()),
+        ("flashlight-green", "Green", "The green in the flashlight's colour, 0 to 255. Not in the original.", flashlight_channel::<1>()),
+        ("flashlight-blue", "Blue", "The blue in the flashlight's colour, 0 to 255. Not in the original.", flashlight_channel::<2>()),
+        (
+            "flashlight-range",
+            "Range",
+            "How far the flashlight reaches, in metres (40 by default). Not in the original.",
+            Slider {
+                get: |w| flashlight_look(w).range / FLASHLIGHT_RANGE_MAX,
+                set: |w, v| set_flashlight_look(w, |l| l.range = v * FLASHLIGHT_RANGE_MAX),
+                min: 0.05,
+                step: 0.025,
+                // No space: the page's Title Case keeps a word that starts with a figure.
+                shown: Some(|v| format!("{:.0}m", v * FLASHLIGHT_RANGE_MAX / UNITS_PER_METRE)),
+            },
+        ),
+        (
+            "flashlight-brightness",
+            "Brightness",
+            "How bright the flashlight is, as a part of its default brightness (100%). Not in the original.",
+            Slider {
+                get: |w| to_thousandth(flashlight_look(w).brightness / FLASHLIGHT_BRIGHTNESS_MAX),
+                set: |w, v| set_flashlight_look(w, |l| l.brightness = to_step(v, 16.0) * FLASHLIGHT_BRIGHTNESS_MAX),
+                min: 1.0 / 16.0,
+                step: 1.0 / 16.0,
+                shown: Some(|v| format!("{:.0}%", v * FLASHLIGHT_BRIGHTNESS_MAX / crate::flashlight::BRIGHTNESS * 100.0)),
+            },
+        ),
+        (
+            "flashlight-beam-width",
+            "Beam width",
+            "How wide the spot's cone of light is, edge to edge, in degrees (60 by default). Not in the original.",
+            Slider {
+                get: |w| to_thousandth(flashlight_look(w).outer_deg / FLASHLIGHT_HALF_ANGLE_MAX),
+                set: |w, v| set_flashlight_look(w, |l| l.outer_deg = to_step(v, 32.0) * FLASHLIGHT_HALF_ANGLE_MAX),
+                min: 2.0 / 32.0,
+                step: 1.0 / 32.0,
+                shown: Some(|v| format!("{:.0}", 2.0 * v * FLASHLIGHT_HALF_ANGLE_MAX)),
+            },
+        ),
+        (
+            "flashlight-beam-softness",
+            "Beam softness",
+            "How much of the spot's cone fades out to its edge: low draws a hard rim, high a soft glow. Not in the original.",
+            Slider { get: |w| to_thousandth(flashlight_look(w).softness), set: |w, v| set_flashlight_look(w, |l| l.softness = to_step(v, 30.0)), min: 0.0, step: 1.0 / 30.0, shown: None },
+        ),
+    ] {
+        add_setting(app, Setting::slider(key, GROUP_FLASHLIGHT, label, note, slider));
+    }
 }
 
 /// The Debug row Terrain wireframe (#2149, `crate::terrain_wireframe`): live, off by
@@ -1135,7 +1304,7 @@ fn register_graphics(app: &mut App) {
         Setting {
             key: "light-shadows",
             group: GROUP_GRAPHICS,
-            label: "ALC shadows",
+            label: "ALCS (experimental)",
             note: LIGHT_SHADOWS_NOTE,
             switches: "--light-shadows",
             get: |_| false,
@@ -1199,7 +1368,14 @@ fn register_graphics(app: &mut App) {
         Setting { key: AO_KEY, group: GROUP_GRAPHICS, label: "Ambient occlusion", note: AO_NOTE, switches: "--graphics, --ambient-occlusion", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| AO_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: ao_chosen, pick: take_ao, save: ao_chosen, load: take_ao, ask_keep: false },
     );
-    let switches: [Switch; 24] = [
+    // Volumetric clouds: a list of Off and its levels [design, 2026-11-23: 7
+    // or fewer values]; the INI's older on/off still loads, on as Normal.
+    add_choice_list(
+        app,
+        Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
+        ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
+    );
+    let switches: [Switch; 27] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1347,6 +1523,14 @@ fn register_graphics(app: &mut App) {
             |w, on| w.resource_mut::<Graphics>().desert_haze = on,
         ),
         (
+            VOLUMETRIC_LIGHT_KEY,
+            "Volumetric light (experimental)",
+            VOLUMETRIC_LIGHT_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().volumetric_light,
+            |w, on| w.resource_mut::<Graphics>().volumetric_light = on,
+        ),
+        (
             "aerial-perspective",
             "Aerial perspective (experimental)",
             "On: far land takes on the sky's colours with distance, bluer at noon, warmer at dusk, brighter toward the sun, inside the weather's fog. Not in the original.",
@@ -1361,6 +1545,22 @@ fn register_graphics(app: &mut App) {
             "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().night_sky_detail,
             |w, on| w.resource_mut::<Graphics>().night_sky_detail = on,
+        ),
+        (
+            "physical-pbr",
+            "Physical lighting (experimental)",
+            PHYSICAL_PBR_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().physical_pbr,
+            |w, on| w.resource_mut::<Graphics>().physical_pbr = on,
+        ),
+        (
+            "subsurface-scattering",
+            "Subsurface scattering (experimental)",
+            SSS_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().subsurface_scattering,
+            |w, on| w.resource_mut::<Graphics>().subsurface_scattering = on,
         ),
         (
             "distant-lights",
@@ -1380,8 +1580,8 @@ fn register_graphics(app: &mut App) {
         ),
         (
             "water-effects",
-            "Water caustics and river flow",
-            "Sunlight shifts across shallow beds. Deeper water looks murkier from shore and underwater. Selected rivers drift downstream.",
+            "Enhanced water effects",
+            "Sunlight shifts across shallow beds. Deeper water looks murkier. Selected rivers flow, shorelines lap, and shots and blasts disturb the surface.",
             "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().water_effects,
             |w, on| w.resource_mut::<Graphics>().water_effects = on,
@@ -1413,6 +1613,59 @@ fn register_graphics(app: &mut App) {
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
     nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| parallax_status(nvf_assets::authored::enabled(), w.get_resource::<Graphics>().is_some_and(|g| g.authored_materials)));
+    // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
+    // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
+    // wanted at a strength above 0 (they yield to it where it draws, shafts.rs): the game's page
+    // alone, for the launcher's shared rules know no slider's value.
+    nvf_play::settings::set_needs_in_game(app, "light-shafts", |w| {
+        use crate::medium_air_demand::{AirStrengthSetting, AirWanted};
+        #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+        let aid = w.get_resource::<crate::medium_air_demand::AirAid>().is_some_and(|a| a.0);
+        #[cfg(not(any(test, debug_assertions, feature = "dev-aids")))]
+        let aid = false;
+        shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0)
+    });
+    add_setting(app, Setting::slider(VOLUMETRIC_LIGHT_STRENGTH_KEY, GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, air_strength_slider()));
+}
+
+/// Why the Sun shafts row cannot apply: the light in the air is wanted (so drawn on this device)
+/// at a strength above 0 (the debug aid's always is); at 0 the shafts draw.
+fn shafts_status(wanted: bool, aid: bool, strength: f32) -> Option<&'static str> {
+    (wanted && (aid || strength > 0.0)).then_some("Replaced by Volumetric Light.")
+}
+
+/// The Volumetric light row's key (#3032 stage 3; graphics.rs `Graphics::volumetric_light`).
+pub(crate) const VOLUMETRIC_LIGHT_KEY: &str = "volumetric-light";
+/// Its strength's slider (medium_air_demand.rs `AirStrengthSetting`).
+pub(crate) const VOLUMETRIC_LIGHT_STRENGTH_KEY: &str = "volumetric-light-strength";
+
+/// The Volumetric light row's note: what it does and what it looks best with (its rays are
+/// cut by the Cloud shadows image and the Terrain shadows map, medium_air_grid.rs) [design].
+pub(crate) const VOLUMETRIC_LIGHT_NOTE: &str = "On: sunlight and moonlight show in the air as rays and a glow toward a low sun. An addition of NVForever's.";
+
+/// The strength slider's note [design].
+pub(crate) const VOLUMETRIC_LIGHT_STRENGTH_NOTE: &str = "How strongly the light in the air brightens lit air and darkens shaded air: 100% is the look as tuned, 0% none.";
+
+/// The strength's slider: the part strength / 2 (0..=1) in steps of 0.05 (10 %), shown as
+/// 0 to 200 %; read from and written to `AirStrengthSetting` (made when it is not there yet:
+/// the INI is read before every plugin's resource may exist) [design].
+fn air_strength_slider() -> Slider {
+    use crate::medium_air_demand::AirStrengthSetting;
+    Slider {
+        get: |w| w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().part(),
+        set: |w, v| {
+            let next = AirStrengthSetting::from_part(v);
+            match w.get_resource_mut::<AirStrengthSetting>() {
+                Some(mut s) => {
+                    s.set_if_neq(next);
+                }
+                None => w.insert_resource(next),
+            }
+        },
+        min: 0.0,
+        step: 0.05,
+        shown: Some(AirStrengthSetting::shown),
+    }
 }
 
 /// The Terrain parallax row's availability in the game, by the run's Authored materials
@@ -1437,7 +1690,7 @@ pub(crate) const PARALLAX_RESTART: &str = "After a restart (Authored Materials)"
 
 /// The Authored materials row's note (#2981): it takes effect at the next start, as the run's
 /// state is fixed before the first material (main.rs).
-pub(crate) const AUTHORED_MATERIALS_NOTE: &str = "On: surfaces whose textures a texture pack gives material maps for (textures\\pbr\\) are shaded from them. Off: every surface uses the game's own values. Takes effect at the next start.";
+pub(crate) const AUTHORED_MATERIALS_NOTE: &str = "On: a material pack's maps (textures\\pbr\\) shade its surfaces. Off: the game's own values. Takes effect at the next start.";
 
 /// The command-line switches the Authored materials row weighs against the INI at the start
 /// (`authored_after_ini`).
@@ -1455,9 +1708,40 @@ pub(crate) fn authored_after_ini(command_line: bool, given: Option<&nvf_play::se
     nvf_play::settings::switch_after_ini(command_line, stored, given, AUTHORED_MATERIALS_SWITCHES)
 }
 
+/// The Physical lighting row's note (graphics-enhanced.md §3.25).
+const PHYSICAL_PBR_NOTE: &str = "On: light, sky, fog and exposure follow physical rules instead of the original's display values. Takes effect at the next start. Not in the original.";
+
+/// The run's Physical PBR lighting state, decided before the first shader hook and material
+/// by [`authored_after_ini`]'s rule: the command line's (`--graphics-only physical-pbr`),
+/// then the INI's stored row. In a build with the developer aids (dev_aids.rs),
+/// `NVF_PHYSICAL_PBR=1` or `0` overrides both, for comparing.
+pub(crate) fn physical_pbr_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(v) = crate::dev_aids::var("NVF_PHYSICAL_PBR") {
+        return v.trim() == "1";
+    }
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("physical-pbr").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
+/// The Subsurface scattering row's note (graphics-enhanced.md §3.26).
+const SSS_NOTE: &str = "On: light passes softly through skin; eyes get a wet cornea, hair a strand sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at the next start. Not in the original.";
+
+/// The run's Subsurface scattering state, decided before the first shader hook and material
+/// by [`physical_pbr_after_ini`]'s rule (`NVF_SSS=1`/`0` overrides in a build with the
+/// developer aids). nvf_assets `authored::sss_enabled` is off without Physical PBR.
+pub(crate) fn sss_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(v) = crate::dev_aids::var("NVF_SSS") {
+        return v.trim() == "1";
+    }
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("subsurface-scattering").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
 /// The Reflections on authored materials row's note (#2981 reflections): it needs a pack and
 /// Authored materials, and takes effect at the next start (main.rs).
-pub(crate) const AUTHORED_REFLECTIONS_NOTE: &str = "On: pack materials reflect the sky outdoors and an approximation of the room and nearby lights indoors. Needs a material pack and Authored materials on. Takes effect at the next start.";
+pub(crate) const AUTHORED_REFLECTIONS_NOTE: &str = "On: pack materials reflect the sky outside and nearby lights inside. Needs Authored materials on. Takes effect at the next start.";
 
 /// The run's Reflections on authored materials state (#2981 reflections), decided before the
 /// first NIF pipeline by [`authored_after_ini`]'s rule: the command line's
@@ -1500,6 +1784,38 @@ fn take_ao(world: &mut World, text: &str) -> bool {
     true
 }
 
+/// The Volumetric clouds row's key and note (volumetric_clouds.rs `CloudLevel`).
+const CLOUDS_KEY: &str = "volumetric-clouds";
+const CLOUDS_NOTE: &str = "The weather's clouds drawn with depth and lit by the sun: Off, or Performance, Normal or High. A prototype. Not in the original.";
+
+/// The Volumetric clouds row's choice now: Off, or the level the clouds are drawn at.
+fn clouds_chosen(world: &World) -> String {
+    let g = world.resource::<Graphics>();
+    if g.volumetric_clouds { g.volumetric_clouds_level.name() } else { CLOUD_CHOICES[0] }.to_string()
+}
+
+/// The page's, the INI's and the test aids' Volumetric clouds: one of [`CLOUD_CHOICES`] (any
+/// case), or the row's older on/off as Normal and Off (it was never a slider, so no other
+/// number is read); false otherwise.
+fn take_clouds(world: &mut World, text: &str) -> bool {
+    let level = match text.trim() {
+        t if t.eq_ignore_ascii_case(CloudLevel::Performance.name()) => Some(CloudLevel::Performance),
+        t if t.eq_ignore_ascii_case(CloudLevel::Normal.name()) => Some(CloudLevel::Normal),
+        t if t.eq_ignore_ascii_case(CloudLevel::High.name()) => Some(CloudLevel::High),
+        t => match nvf_play::settings::parse_switch(t) {
+            Some(on) => on.then_some(CloudLevel::Normal),
+            None => return false,
+        },
+    };
+    let mut g = world.resource_mut::<Graphics>();
+    // Off keeps the level, as the Ambient occlusion row does.
+    let want = (level.is_some(), level.unwrap_or(g.volumetric_clouds_level));
+    if (g.volumetric_clouds, g.volumetric_clouds_level) != want {
+        (g.volumetric_clouds, g.volumetric_clouds_level) = want;
+    }
+    true
+}
+
 /// The Cloud shadows row's note (#2670; docs/design/sun-visibility.md): the label says the
 /// feature is experimental (as 3D scopes' says "(test)"), the note that its look is still
 /// being tuned (the relative rule, §7a, and the calibration, §8).
@@ -1517,7 +1833,7 @@ fn register_pipeline_waits(app: &mut App) {
         "anti-aliasing", "shadow-filter", "upscaler", "upscaler-quality", "ambient-occlusion",
         "fine-shadows", "bloom", "glow", "eye-adaptation", "neon-glow", "sharpen",
         "light-shafts", "water-reflections", "water-effects", "water-mirror", "sun-shadows", "grade",
-        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", MESH_BLEND_KEY, "distant-lights",
+        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
         // ALC shadows' first point and spot light shadow views specialize their passes.
         "light-shadows",
     ] {
@@ -1778,9 +2094,10 @@ fn take_shadow_resolution(w: &mut World, text: &str) -> bool {
     }
 }
 
-/// The ALC shadows row's note (light_shadows.rs; ALC: All Lights Cast, the user-visible
+/// The ALCS (experimental) row's note (light_shadows.rs; ALCS: All Lights Cast Shadows; the
+/// row was ALC shadows until 2026-11-24 and Lamp shadows until 2026-11-19; the user-visible
 /// name since 2026-11-19, once Lamp shadows; the INI key stays `light-shadows`).
-const LIGHT_SHADOWS_NOTE: &str = "ALC (All Lights Cast): lamps, fires and spot lights cast shadows within the shadow distance, so walls stop their light. Performance redraws less often. Costs frame rate. Not in the original.";
+const LIGHT_SHADOWS_NOTE: &str = "ALCS (All Lights Cast Shadows): lamps, fires and spot lights cast shadows in the shadow distance; Performance casts fewer. Costs frame rate. Not in the original.";
 
 fn light_shadows_chosen(w: &World) -> String {
     let choice = w.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.choice);
@@ -3043,6 +3360,49 @@ dlss-model=Preset K
         assert_eq!(app.world().resource::<Graphics>().distant_objects, DistantObjects::Eight, "unchanged");
     }
 
+    /// The Volumetric clouds row is a list of Off and its levels: the choice sets the switch and
+    /// the level, Off keeps the level, and the INI's older on/off loads as Normal and Off.
+    #[test]
+    fn volumetric_clouds_are_a_list_of_off_and_the_levels() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let mut app = rows_app();
+        let i = row(&app, CLOUDS_KEY);
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Volumetric clouds (experimental)", CLOUDS_NOTE, "--graphics-only"));
+        assert!(CLOUDS_NOTE.chars().count() <= 200 && CLOUDS_NOTE.ends_with("Not in the original."));
+        let list = app.world().resource::<Settings>().choices(i).expect("a list");
+        assert_eq!((list.names)(app.world()), ["Off", "Performance", "Normal", "High"]);
+        assert_eq!((list.chosen)(app.world()), "Off", "off at the start");
+        let state = |app: &App| {
+            let g = app.world().resource::<Graphics>();
+            (g.volumetric_clouds, g.volumetric_clouds_level)
+        };
+        for (name, level) in [("Performance", CloudLevel::Performance), ("High", CloudLevel::High), ("Normal", CloudLevel::Normal)] {
+            assert!(nvf_play::settings::pick(app.world_mut(), i, name));
+            assert_eq!((state(&app), (list.save)(app.world()).as_str()), ((true, level), name));
+        }
+        // The INI: the names in any case, the switch's older values.
+        for (text, want) in [
+            ("high", (true, CloudLevel::High)),
+            ("0", (false, CloudLevel::High)),
+            ("1", (true, CloudLevel::Normal)),
+            (" PERFORMANCE ", (true, CloudLevel::Performance)),
+            ("off", (false, CloudLevel::Performance)),
+            ("true", (true, CloudLevel::Normal)),
+            ("false", (false, CloudLevel::Normal)),
+            ("on", (true, CloudLevel::Normal)),
+            ("no", (false, CloudLevel::Normal)),
+            ("yes", (true, CloudLevel::Normal)),
+        ] {
+            assert!(take_clouds(app.world_mut(), text), "{text}");
+            assert_eq!(state(&app), want, "{text}");
+        }
+        for text in ["ultra", "0.5", "2", ""] {
+            assert!(!take_clouds(app.world_mut(), text), "{text}");
+        }
+        assert_eq!(state(&app), (true, CloudLevel::Normal), "a value not taken changes nothing");
+    }
+
     /// #2377: the command-line switches moved out of the notes into `Setting::switches`; each
     /// row of the Graphics tab still names the switches its note named, in the note's order
     /// (`--shadow-distance` of Longer sun shadows too: it was not "a part of" there), and no
@@ -3082,9 +3442,14 @@ dlss-model=Preset K
             ("light-shafts", &["--graphics"]),
             ("heat-haze", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
+            ("volumetric-clouds", &["--graphics-only"]),
             ("aerial-perspective", &["--graphics", "--graphics-only"]),
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
+            ("physical-pbr", &["--graphics-only"]),
+            ("subsurface-scattering", &["--graphics-only"]),
             ("distant-lights", &["--graphics", "--graphics-only"]),
+            (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
+            (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
             ("water-reflections", &["--graphics"]),
             ("water-effects", &["--graphics", "--graphics-only"]),
             ("water-mirror", &["--graphics-only"]),
@@ -3100,6 +3465,71 @@ dlss-model=Preset K
         assert!(settings.list().iter().all(|s| !s.note.contains("--")), "no Graphics row's note names a switch");
         assert_eq!(nvf_play::settings::note_switches(FPS_COUNTER_SWITCHES), ["--fps"]);
         assert!(nvf_play::settings::note_switches(FPS_SPLIT_SWITCHES).is_empty());
+    }
+
+    /// #3032 stage 3: the Volumetric light switch is off in a vanilla start and switches
+    /// `Graphics::volumetric_light`; its strength slider runs 0 to 200 % in steps of 10 from
+    /// 100 % and is greyed while the switch is off (`settings_layout::NEEDS`); Sun shafts are
+    /// greyed while the light is wanted at a strength above 0.
+    #[test]
+    fn the_volumetric_light_rows_switch_scale_and_grey() {
+        use crate::medium_air_demand::AirStrengthSetting;
+        let mut app = rows_app();
+        let (on_row, strength_row, shafts) = (row(&app, VOLUMETRIC_LIGHT_KEY), row(&app, VOLUMETRIC_LIGHT_STRENGTH_KEY), row(&app, "light-shafts"));
+        let s = app.world().resource::<Settings>().list()[on_row];
+        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Volumetric light (experimental)", VOLUMETRIC_LIGHT_NOTE, "--graphics-only"));
+        assert!(s.slider.is_none() && !(s.get)(app.world()), "a switch, off in a vanilla start");
+        let k = app.world().resource::<Settings>().list()[strength_row];
+        assert_eq!((k.group, k.label, k.note, k.switches), (GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, ""));
+        let slider = k.slider.expect("a slider");
+        // 0..=1 in twentieths: 21 values, 0 % to 200 % in steps of 10 %.
+        assert_eq!(nvf_play::settings::slider_values(&slider), 21);
+        assert_eq!((slider.text(0.0), slider.text(slider.step), slider.text(1.0)), ("0%".to_string(), "10%".to_string(), "200%".to_string()));
+        assert_eq!((slider.get)(app.world()), 0.5, "100 % by default (no resource yet: the default)");
+        assert_eq!(slider.text((slider.get)(app.world())), "100%");
+        // The greyed states: the slider while the switch is off, Sun shafts while it is on.
+        let status = |app: &App, i: usize| app.world().resource::<Settings>().disabled_status(app.world(), i);
+        assert_eq!(status(&app, strength_row), Some("Needs Volumetric Light."));
+        assert_eq!(status(&app, shafts), None);
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), on_row), Some(true));
+        assert!(app.world().resource::<Graphics>().volumetric_light);
+        assert_eq!(status(&app, strength_row), None);
+        // The demand follows in the next frame (medium_air_demand.rs; not on a device that cannot).
+        assert_eq!(status(&app, shafts), None, "not wanted yet");
+        app.insert_resource(crate::medium_air_demand::AirWanted(true));
+        assert_eq!(status(&app, shafts), Some("Replaced by Volumetric Light."));
+        // At 0 % the shafts draw, and the row says nothing.
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), strength_row, 0.0), Some(0.0));
+        assert_eq!(status(&app, shafts), None, "0 %");
+        assert_eq!((shafts_status(true, true, 0.0), shafts_status(false, true, 1.0)), (Some("Replaced by Volumetric Light."), None), "the aid has a strength of its own");
+        // The slider sets the strength: 150 % is the part 0.75, strength 1.5.
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), strength_row, 0.75), Some(0.75));
+        assert_eq!(*app.world().resource::<AirStrengthSetting>(), AirStrengthSetting(1.5));
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), on_row), Some(false));
+        app.insert_resource(crate::medium_air_demand::AirWanted(false));
+        assert_eq!(status(&app, shafts), None);
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), strength_row, 0.25), None, "greyed: not moved");
+    }
+
+    /// #3032 stage 3: both rows are kept in the INI by their keys and read back at the start.
+    #[test]
+    fn the_volumetric_light_rows_are_kept_in_the_ini() {
+        use crate::medium_air_demand::AirStrengthSetting;
+        let dir = std::env::temp_dir().join(format!("nvf-volumetric-light-rows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let mut app = ini_app(&path, "[Settings]\nvolumetric-light=1\nvolumetric-light-strength=0.75\n", UpscalerChoice::Off, GivenSwitches::default());
+        assert!(app.world().resource::<Graphics>().volumetric_light, "the stored switch turns it on at the start");
+        assert_eq!(*app.world().resource::<AirStrengthSetting>(), AirStrengthSetting(1.5), "the stored 150 %");
+        let i = row(&app, VOLUMETRIC_LIGHT_STRENGTH_KEY);
+        nvf_play::settings::set_slider(app.world_mut(), i, 0.25);
+        let ini = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, VOLUMETRIC_LIGHT_STRENGTH_KEY), Some("0.25".to_string()), "{ini}");
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, VOLUMETRIC_LIGHT_KEY), Some("1".to_string()), "{ini}");
+        let again = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*again.world().resource::<AirStrengthSetting>(), AirStrengthSetting(0.5), "50 % at the next start");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #3322 review: in the game the Terrain parallax row follows the run's Authored
@@ -3416,5 +3846,217 @@ mod terrain_wireframe_tests {
 
     fn row_of(app: &App, key: &str) -> usize {
         app.world().resource::<Settings>().index(key).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod flashlight_tests {
+    use super::*;
+    use nvf_play::settings::Settings;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.insert_resource(FlashlightLook::default());
+        register_flashlight(&mut app);
+        app
+    }
+
+    /// The rows' tops are the co-op host's bounds on a guest's look (nvf-coop guard.rs).
+    #[test]
+    fn flashlight_tops_match_the_guards_bounds() {
+        assert_eq!(FLASHLIGHT_RANGE_MAX, nvf_coop::guard::LIGHT_RANGE_MAX);
+        assert_eq!(FLASHLIGHT_BRIGHTNESS_MAX, nvf_coop::guard::LIGHT_BRIGHTNESS_MAX);
+        assert_eq!(FLASHLIGHT_HALF_ANGLE_MAX, nvf_coop::guard::LIGHT_HALF_ANGLE_MAX);
+    }
+
+    /// Every Flashlight slider's value comes back unchanged from the INI's three places (as
+    /// the start reads it, `Slider::fit`): the defaults are no change at the start, and each
+    /// colour channel 0 to 255 is kept exactly.
+    #[test]
+    fn the_sliders_come_back_unchanged_from_the_ini() {
+        let mut app = app();
+        let list: Vec<_> = app.world().resource::<Settings>().list().to_vec();
+        let back = |s: &nvf_play::settings::Setting, w: &World| {
+            let sl = s.slider.expect("a slider");
+            let now = s.value(w);
+            (now, sl.fit(format!("{now:.3}").parse::<f32>().unwrap()))
+        };
+        for s in list.iter().filter(|s| s.slider.is_some()) {
+            let (now, read) = back(s, app.world());
+            assert_eq!(now, read, "{} at its default", s.key);
+        }
+        for (c, key) in ["flashlight-red", "flashlight-green", "flashlight-blue"].into_iter().enumerate() {
+            let s = list.iter().find(|s| s.key == key).unwrap();
+            for k in 0..=255u8 {
+                app.world_mut().resource_mut::<FlashlightLook>().rgb[c] = k;
+                let (now, read) = back(s, app.world());
+                assert_eq!(now, read, "{key} {k}");
+                s.put(app.world_mut(), read);
+                assert_eq!(app.world().resource::<FlashlightLook>().rgb[c], k, "{key} {k} read back");
+            }
+        }
+    }
+
+    /// Beam width reaches down to a 10-degree cone (#3279: smaller spots)
+    /// and up to 160, in steps of 5; the built-in 60 is one of its steps.
+    #[test]
+    fn the_beam_width_runs_from_10_to_160_degrees() {
+        let mut app = app();
+        let s = *app.world().resource::<Settings>().list().iter().find(|s| s.key == "flashlight-beam-width").unwrap();
+        let sl = s.slider.unwrap();
+        let shown = |v: f32| (sl.shown.unwrap())(v);
+        assert_eq!((shown(sl.fit(0.0)), shown(sl.fit(1.0))), ("10".to_string(), "160".to_string()));
+        assert_eq!(shown(s.value(app.world())), "60");
+        s.put(app.world_mut(), sl.fit(0.0));
+        assert_eq!(app.world().resource::<FlashlightLook>().outer_deg, 5.0);
+    }
+
+    /// Colour's Pip-Boy choice (#3279): second in the list, it makes the
+    /// light follow the Pip-Boy's colour and is kept by name; a named colour or Custom
+    /// leaves it, and Pip-Boy leaves the sliders' own colour as it was.
+    #[test]
+    fn the_pipboy_colour_is_a_choice_of_its_own() {
+        let mut app = app();
+        let w = app.world_mut();
+        assert_eq!(flashlight_colour_names(w)[..2], ["Warm white".to_string(), "Pip-Boy".to_string()]);
+        assert!(take_flashlight_colour(w, "pip-boy"));
+        assert!(w.resource::<FlashlightLook>().pipboy_colour);
+        assert_eq!(w.resource::<FlashlightLook>().rgb, crate::flashlight::COLOUR_RGB);
+        assert_eq!(flashlight_colour_chosen(w), "Pip-Boy");
+        assert!(take_flashlight_colour(w, "Custom"));
+        assert!(!w.resource::<FlashlightLook>().pipboy_colour);
+        assert!(take_flashlight_colour(w, "Pip-Boy") && take_flashlight_colour(w, "Amber"));
+        assert_eq!((w.resource::<FlashlightLook>().pipboy_colour, flashlight_colour_chosen(w).as_str()), (false, "Amber"));
+    }
+
+    /// The red, green and blue sliders are greyed while Colour is Pip-Boy, and only then:
+    /// the layout's list of the choices they need is every other choice.
+    #[test]
+    fn the_colour_sliders_need_a_colour_of_their_own() {
+        let mut names: Vec<String> = FLASHLIGHT_COLOURS.iter().map(|(n, _)| n.to_string()).collect();
+        names.push(FLASHLIGHT_CUSTOM.to_string());
+        for key in ["flashlight-red", "flashlight-green", "flashlight-blue"] {
+            let rules = nvf_play::settings_layout::needs(key);
+            assert_eq!(rules.len(), 1, "{key}");
+            assert_eq!((rules[0].parent, rules[0].choices.to_vec()), ("flashlight-colour", names.iter().map(String::as_str).collect::<Vec<_>>()), "{key}");
+        }
+    }
+}
+
+/// Register the Display group's window rows (`resolution`, `borderless`, `monitor`).
+fn register_window_display(app: &mut App) {
+    add_choice_list(
+        app,
+        Setting {
+            key: "resolution",
+            group: GROUP_PICTURE,
+            label: "Resolution",
+            note: "The window's size, or in full screen the monitor's (its own size: borderless). A new one goes back after 20 seconds unless you keep it.",
+            switches: "--size",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: window_mode::resolution_names,
+            chosen: window_mode::resolution_chosen,
+            pick: window_mode::resolution_pick,
+            save: window_mode::resolution_save,
+            load: window_mode::resolution_load,
+            ask_keep: true,
+        },
+    );
+    add_setting(
+        app,
+        Setting {
+            key: "borderless",
+            group: GROUP_PICTURE,
+            label: "Full screen",
+            note: "On: the game fills its monitor without a frame, at the full screen resolution above. Off: a window of the window resolution.",
+            // [design, #3884] In a test run (`given_switches` win), an explicit `--size`
+            // asks for a window of that size, so a saved `borderless=1` in `NVForever.ini`
+            // does not override it into borderless full screen (which ignores `--size`).
+            switches: "--window --size",
+            get: |w| w.resource::<Args>().window == window_mode::WindowChoice::Borderless,
+            set: window_mode::set_borderless,
+            slider: None,
+        },
+    );
+    add_choice_list(
+        app,
+        Setting {
+            key: "monitor",
+            group: GROUP_PICTURE,
+            label: "Monitor",
+            note: "The display the game opens on in full screen (the main display until you pick one).",
+            switches: "--window",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: window_mode::monitor_names,
+            chosen: window_mode::monitor_chosen,
+            pick: window_mode::monitor_pick,
+            save: window_mode::monitor_save,
+            load: window_mode::monitor_load,
+            ask_keep: false,
+        },
+    );
+}
+
+#[cfg(test)]
+mod display_precedence_tests {
+    use super::*;
+    use clap::Parser;
+    use nvf_play::settings::{apply_stored, SettingsFile};
+    use window_mode::WindowChoice;
+
+    fn run_with_ini(cli: &[&str], ini_text: &str, tag: &str) -> Args {
+        let dir = std::env::temp_dir().join(format!("nvf-display-prec-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        std::fs::write(&path, ini_text).unwrap();
+        let line: Vec<String> = cli.iter().map(|s| (*s).to_string()).collect();
+        let args = Args::try_parse_from(&line).unwrap();
+        let given = given_switches(&args, &line);
+        let mut app = App::new();
+        app.insert_resource(args);
+        app.init_resource::<window_mode::FullScreenSize>();
+        app.init_resource::<window_mode::MonitorModes>();
+        app.init_resource::<window_mode::MonitorChoice>();
+        app.insert_resource(SettingsFile(Some(path)));
+        app.insert_resource(given);
+        register_window_display(&mut app);
+        apply_stored(app.world_mut());
+        let out = app.world().resource::<Args>().clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// #3884: in a timed/test run (`--run-seconds`), an explicit `--size` keeps the run
+    /// windowed at that size instead of letting a saved `borderless=1` in `NVForever.ini`
+    /// switch the window to borderless full screen (which ignores `--size`). Interactive
+    /// runs without `--run-seconds` still honor the INI, and an explicit `--window
+    /// borderless` still enters borderless full screen.
+    #[test]
+    fn explicit_size_in_a_test_run_is_not_overridden_by_saved_borderless() {
+        let ini = "[Settings]\nborderless=1\nresolution=1920x1080;desktop\n";
+        let timed_sized = run_with_ini(&["nvforever", "--play", "--size", "1280x720", "--run-seconds", "16"], ini, "timed-sized");
+        assert_eq!(timed_sized.window, WindowChoice::Windowed);
+        assert_eq!(timed_sized.size, "1280x720");
+
+        let timed_borderless = run_with_ini(
+            &["nvforever", "--play", "--size", "1280x720", "--window", "borderless", "--run-seconds", "16"],
+            "[Settings]\nborderless=0\nresolution=1920x1080;desktop\n",
+            "timed-borderless",
+        );
+        assert_eq!(timed_borderless.window, WindowChoice::Borderless);
+        assert_eq!(timed_borderless.size, "1280x720");
+
+        let interactive = run_with_ini(&["nvforever", "--play"], ini, "interactive");
+        assert_eq!(interactive.window, WindowChoice::Borderless);
+        assert_eq!(interactive.size, "1920x1080");
     }
 }

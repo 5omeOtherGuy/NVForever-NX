@@ -249,7 +249,7 @@ fn cells_and_templates() {
     assert_eq!(n(&mut g, "GetLightingTemplateCell TestTemplate"), f64::from(ROOM2));
     q(&mut g, "SetLightingTemplateCell TestTemplate TestThing");
     assert_eq!(n(&mut g, "GetLightingTemplateCell TestTemplate"), f64::from(ROOM2));
-    // No climate: phase 0 [hypothesis]; the frame step.
+    // No climate: phase 0 (see docs/spec-notes/ext-jg6.md); the frame step.
     assert_eq!(n(&mut g, "GetMoonPhase"), 0.0);
     assert!((n(&mut g, "GameGetSecondsPassed") - 1.0 / 60.0).abs() < 1e-9);
 }
@@ -273,7 +273,8 @@ fn radios_prompts_primitives_shaders() {
     assert_eq!(n(&mut g, "TestBoxRef.RemovePrimitive"), 1.0);
     assert_eq!(n(&mut g, "TestBoxRef.RemovePrimitive"), 0.0);
     assert_eq!(n(&mut g, "TestBoxRef.GetPrimitiveType"), 0.0);
-    // [documented: GetPlayingEffectShaders].
+    // [documented: GetPlayingEffectShaders; observed: w6d3p2_35 bare returns empty array].
+    assert_eq!(n(&mut g, "ar_Size (GetPlayingEffectShaders)"), 0.0);
     assert_eq!(forms(&mut g, "TestPlainRef.GetPlayingEffectShaders"), Vec::<u32>::new());
     q(&mut g, "TestPlainRef.PlayMagicShaderVisuals TestShader");
     assert_eq!(forms(&mut g, "TestPlainRef.GetPlayingEffectShaders"), vec![EFSH]);

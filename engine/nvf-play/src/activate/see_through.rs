@@ -46,7 +46,7 @@ pub fn actor_behind(world: &mut PhysWorld, eye: [f32; 3], dir: [f32; 3], reach: 
     if !is_see_through(first.owner) || closed_door(through) {
         return None;
     }
-    let hits = world.queries().ray_all(eye, dir, reach, filter);
+    let hits = world.queries_for_ray(eye, dir, reach, filter).ray_all(eye, dir, reach, filter);
     let (actor, distance) = first_actor_past(hits.iter().map(|h| (h.owner, h.distance)), closed_door)?;
     Some(Behind { actor, distance, through })
 }

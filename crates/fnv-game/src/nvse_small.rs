@@ -284,6 +284,24 @@ impl Game<'_> {
         self.yui_config().is_some_and(|c| c.effective_replace_hotkey_icons())
     }
 
+    /// Whether JSON-defined Pip-Boy inventory categories and subfolders are active
+    /// (`[Sorting and Icons] bEnableCategories`, gated by `bSortingIcons`; off when
+    /// `yUI.ini`/`ySI.ini` are absent so vanilla Misc folders remain unchanged) [design:
+    /// `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_categories_enabled(&mut self) -> bool {
+        self.ysi_active() && self.yui_config().is_some_and(|c| c.effective_enable_categories())
+    }
+
+    /// Resolved Pip-Boy ySI categories/subfolders and tag memberships for this session, or
+    /// `None` when categories are disabled, `yUI.ini`/`ySI.ini` are absent, or no categories
+    /// are defined in `menus/ySI/*.json` [design: `docs/spec-notes/yui-ini.md`].
+    pub fn ysi_categories(&mut self) -> Option<crate::ysi_filename::YsiCategoryIndex> {
+        if !self.ysi_categories_enabled() {
+            return None;
+        }
+        crate::ysi_filename::json_categories(self)
+    }
+
     /// Resolves an item's ySI icon filename for hotkey icon replacement when
     /// `[General] bSortingIcons = 1` and `[Sorting and Icons] bReplaceHotkeyIcons = 1`
     /// (`None` when disabled, when `yUI.ini` is absent, or when the item has no ySI icon)
@@ -658,26 +676,35 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "isplayeridleplaying" => yes(form(args, 0).is_some_and(|i| g.idle_playing(FormId::PLAYER_REF) == Some(i))),
         // ---- TTW ----
         // `plugin`: the CRC-32 of the plugin file [documented: TTW_CRC32, "Returns CRC32
-        // checksum of a plugin"]; 0 when it cannot be read [hypothesis].
+        // checksum of a plugin"]; -1 when the file is missing/unreadable [observed:
+        // 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 +
+        // xNVSE 6.4.9 + TTW NVSE 333, `w6d4p7_23b_ttw_crc32_isolated`
+        // (`wave6d4_ttw_crc32.json`): `eq=1,nz=1,miss=-1`].
         "ttw_crc32" => {
             let p = text(args, 0);
             let k = p.replace('/', "\\").to_ascii_lowercase();
             if let Some(&v) = g.small.crc_cache.get(&k) {
                 return Some(Ok(XVal::Num(v)));
             }
-            let v = crate::mod_files::read_data(&p).map_or(0.0, |b| f64::from(crc32(&b)));
+            let v = crate::mod_files::read_data(&p).map_or(-1.0, |b| f64::from(crc32(&b)));
             g.small.crc_cache.insert(k, v);
             XVal::Num(v)
         }
-        // `skill`: 1 when the calling actor's (else the player's) equipped weapon uses
-        // that skill (its actor value code, as GetWeaponSkill gives) [documented:
-        // TTW_GetEquippedWeaponSkill, "true if weapon skill matches that of equipped
-        // weapon"].
+        // 0-arg getter returning the calling actor's equipped weapon's skill actor value
+        // code (WEAP `DNAM/skill`, e.g. 41 for Guns) [observed: 2026-11-25,
+        // `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +
+        // JIP LN 57.30 + TTW NVSE 333, `w6d4p2_23_ttw_fixed`
+        // (`wave6d4_ttw_weapon_skill.json`): `crc(eq=1,nz=1,miss=-1)|pl(sz=10,t0=[Array],sub=3,v0=[none])|skGun=41|rf=0`;
+        // 1-arg calls fail runtime compilation]. Bare calls defaulting to the player
+        // (`subject.unwrap_or(FormId::PLAYER_REF)`) remain [hypothesis]; returning 0 when
+        // unarmed or missing is [design: avoids `ttw_nvse.dll 333` null-weapon `0xC0000005` crash].
         "ttw_getequippedweaponskill" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
             let w = crate::functions::items::equipped_weapon(g, a);
-            let skill = w.and_then(|w| crate::nvse::record_value(g, w, "DNAM", "skill"));
-            yes(matches!(skill, Some(XVal::Num(s)) if s == num(args, 0, -1.0)))
+            match w.and_then(|w| crate::nvse::record_value(g, w, "DNAM", "skill")) {
+                Some(XVal::Num(s)) => XVal::Num(s),
+                _ => XVal::Num(0.0),
+            }
         }
         // Each loaded plugin as [name, version, description] [documented: TTW_GetPlugins]:
         // the version is the TES4 HEDR version, as GetPluginHeaderVersion gives it
@@ -812,13 +839,21 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             if set {
                 let v = text(args, 1);
                 match trait_name.as_str() {
-                    // [hypothesis] "string" is an exact alias for "tag" and returns 1.
+                    // [observed 2026-11-24: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + yUI 140,
+                    // 10 official base masters, `GSDocMitchellHouse`, committed probe
+                    // `w6t2_26_ysi_traits_set_get_and_metadata`
+                    // (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`):
+                    // `set(str=1,ic=1,tpl=0,cat=0,unk=0)|g1=W6T2Tag,fn=w6t2_ic.dds|meta(,,,,,)` —
+                    // `YSISetTrait "string"` aliases `"tag"` and returns 1]
                     "tag" | "string" => {
                         g.small.ysi_tag.insert(f, v);
                         yes(true)
                     }
-                    // [documented: GECK wiki YSISetTrait ("icon"); hypothesis: "icon" and
-                    // "filename" share the tag-scoped store; (trait, value, form) order returns 1]
+                    // [documented: GECK wiki YSISetTrait ("icon"); observed 2026-11-24:
+                    // `w6t2_26_ysi_traits_set_get_and_metadata` (`wave6_t2_observed_matches.json`):
+                    // `YSISetTrait "icon" "w6t2_ic.dds" rStim` returns 1 and `YSIGetTrait "filename"`
+                    // reads back `"w6t2_ic.dds"`, confirming shared store and `(trait, value, form)`
+                    // order; hypothesis: calling `YSISetTrait "filename"` directly behaves identically]
                     "icon" | "filename" => {
                         match effective_tag(g, f) {
                             Some(t) => {
@@ -830,8 +865,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                         }
                         yes(true)
                     }
-                    // [hypothesis] Metadata trait names and unknown traits are rejected
-                    // no-ops returning 0 on yUI v1.4d (plugin version 140).
+                    // [observed 2026-11-24: `w6t2_26_ysi_traits_set_get_and_metadata`
+                    // (`wave6_t2_observed_matches.json`): `"template"`, `"category"`, and unknown
+                    // `"__unknown__"` return 0 on yUI 140 (`tpl=0,cat=0,unk=0`); hypothesis: the
+                    // other 4 metadata names (`"systemcolor"`, `"name"`, `"tab"`, `"count"`) also
+                    // return 0 on `YSISetTrait`]
                     "template" | "systemcolor" | "category" | "name" | "tab" | "count" => zero,
                     _ => zero,
                 }
@@ -867,8 +905,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                                 .unwrap_or_else(|| fallback(g)),
                         }
                     }
-                    // [hypothesis] All 6 icon-rule metadata trait names return "" on yUI
-                    // v1.4d (plugin version 140).
+                    // [observed 2026-11-24: `w6t2_26_ysi_traits_set_get_and_metadata`
+                    // (`wave6_t2_observed_matches.json`): `meta(,,,,,)` — all 6 icon-rule metadata
+                    // trait names return "" on yUI v1.4d (plugin version 140)]
                     "template" | "systemcolor" | "category" | "name" | "tab" | "count" => {
                         String::new()
                     }

@@ -194,7 +194,7 @@ fn effect_shader_traits_and_textures() {
     // The colours as one number (red × 65536 + green × 256 + blue); 47-49 are colour
     // keys 1-3 and 50-52 are colour keys 1-3 alpha [observed: jg3; Wave 4
     // jg_03_efsh_trait_beyond_47 and w4d_30_jg_efsh_47_to_52]. Traits 53-60 continue
-    // through the remaining sequential numeric EFSH DATA fields [hypothesis]; < 0 and
+    // through the remaining sequential numeric EFSH DATA fields (see docs/spec-notes/ext-jg3.md); < 0 and
     // > 60 return 0 [design].
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 4"), 66051.0);
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 14"), 0.0);
@@ -225,6 +225,12 @@ fn effect_shader_traits_and_textures() {
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 46"), 9.0);
     assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 4 255"), 1.0);
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 4"), 255.0);
+    // Trait 4 wraps modulo 24 bits (16777216 -> 0, -5 -> 16777211) [observed: w6d3p3_28];
+    // sibling colour traits 14, 47, 48, 49 [hypothesis].
+    assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 4 16777216"), 1.0);
+    assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 4"), 0.0);
+    assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 4 -5"), 1.0);
+    assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 4"), 16_777_211.0);
     assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 48 65536"), 1.0);
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 48"), 65536.0);
     assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 49 1122334"), 1.0);

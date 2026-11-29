@@ -42,6 +42,7 @@ const WEAP_CALC: u32 = 0xA19;
 const CONT: u32 = 0xA1A;
 const NPC_REF: u32 = 0xA1B;
 const BOX_REF: u32 = 0xA1C;
+const WRLD: u32 = 0xA1D;
 
 fn f32b(v: f32) -> Vec<u8> {
     v.to_le_bytes().to_vec()
@@ -157,6 +158,8 @@ fn plugin_bytes() -> Vec<u8> {
         edid(b"WATR", WATR2, "TestWater2", &[sub(b"DATA", vec![0, 0])]),
     ]
     .concat();
+    // Worldspace with DATA flags bit 0 (Small World) and bit 1 (Can't Fast Travel) set (#3757).
+    let wrld = edid(b"WRLD", WRLD, "TestWorld", &[sub(b"DATA", vec![0x03])]);
     [
         tes4(),
         top(b"NPC_", &npcs),
@@ -175,6 +178,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"IDLE", &idle),
         top(b"BPTD", &bptd),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, cell_children].concat()))),
+        top(b"WRLD", &wrld),
         top(b"WATR", &watr),
     ]
     .concat()
@@ -434,13 +438,26 @@ fn cells_and_water() {
     let f = fixture();
     let mut g = game(&f);
     // DATA 0-7, LNAM 8-16, read by GetCellFlag [documented: the tables].
-    assert_eq!((n(&mut g, "GetCellFlag TestCell 1"), n(&mut g, "GetCellFlag TestCell 8"), n(&mut g, "GetCellFlag TestCell 9")), (1.0, 1.0, 0.0));
+    assert_eq!((n(&mut g, "GetCellFlag TestCell 0"), n(&mut g, "GetCellFlag TestCell 1"), n(&mut g, "GetCellFlag TestCell 8"), n(&mut g, "GetCellFlag TestCell 9")), (1.0, 1.0, 1.0, 0.0));
+    assert_eq!((n(&mut g, "GetCellFlag TestCell -1"), n(&mut g, "GetCellFlag TestCell 17")), (0.0, 0.0));
     q(&mut g, "SetCellFlag TestCell 1 0");
     q(&mut g, "SetCellFlag TestCell 5 1");
     q(&mut g, "SetCellFlag TestCell 16 1");
     q(&mut g, "SetCellFlag TestCell 4 1");
     assert_eq!(n(&mut g, "GetCellFlag TestCell 4"), 1.0);
     assert_eq!((n(&mut g, "GetCellFlag TestCell 1"), n(&mut g, "GetCellFlag TestCell 5"), n(&mut g, "GetCellFlag TestCell 16")), (0.0, 1.0, 1.0));
+    // Non-CELL records (WRLD with DATA bits 0-1 set, FLST with LNAM, null form) must not leak
+    // their own DATA/LNAM bits through GetCellFlag, while GetWorldspaceFlag still reads WRLD (#3757).
+    assert_eq!((n(&mut g, "GetWorldspaceFlag TestWorld 0"), n(&mut g, "GetWorldspaceFlag TestWorld 1")), (1.0, 1.0));
+    assert_eq!((n(&mut g, "GetCellFlag TestWorld 0"), n(&mut g, "GetCellFlag TestWorld 1")), (0.0, 0.0));
+    q(&mut g, "SetWorldspaceFlag TestWorld 5 1");
+    assert_eq!(n(&mut g, "GetWorldspaceFlag TestWorld 5"), 1.0);
+    assert_eq!(n(&mut g, "GetCellFlag TestWorld 5"), 0.0);
+    // SetCellFlag also ignores a WRLD and must not mutate its flags.
+    q(&mut g, "SetCellFlag TestWorld 0 0");
+    assert_eq!(n(&mut g, "GetWorldspaceFlag TestWorld 0"), 1.0);
+    assert_eq!(n(&mut g, "GetCellFlag TestFactionList 8"), 0.0);
+    assert_eq!(n(&mut g, "GetCellFlag 0 0"), 0.0);
     // Water form and effect, read by GetCellWaterForm and GetWaterFormEffect.
     assert_eq!(n(&mut g, "GetCellWaterForm TestCell"), f64::from(WATR));
     q(&mut g, "SetCellWaterForm TestCell TestWater2");
@@ -578,4 +595,20 @@ SetWeapon1stPersonModel TestGun 0"#);
     let back = Game::restore(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() }, &snapshot).unwrap();
     assert!(back.weapon_model_changes().is_empty());
     assert_eq!(back.weapon_model_stamp(), empty);
+}
+
+#[test]
+fn set_equipped_weapon_mod_flags_ignores_out_of_range_values() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(&mut g, "PlayerREF.AddItem TestGun 1 1\nPlayerREF.EquipItem TestGun 0 1");
+    q(&mut g, "PlayerREF.SetEquippedWeaponModFlags 5");
+    assert_eq!(n(&mut g, "PlayerREF.GetEquippedWeaponModFlags"), 5.0);
+    // Out-of-range values (15, -1) leave existing flags untouched [observed: w6d6p2_29_set_mod_flags_edges].
+    q(&mut g, "PlayerREF.SetEquippedWeaponModFlags 15");
+    assert_eq!(n(&mut g, "PlayerREF.GetEquippedWeaponModFlags"), 5.0);
+    q(&mut g, "PlayerREF.SetEquippedWeaponModFlags -1");
+    assert_eq!(n(&mut g, "PlayerREF.GetEquippedWeaponModFlags"), 5.0);
+    q(&mut g, "PlayerREF.SetEquippedWeaponModFlags 7");
+    assert_eq!(n(&mut g, "PlayerREF.GetEquippedWeaponModFlags"), 7.0);
 }

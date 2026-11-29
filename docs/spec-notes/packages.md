@@ -118,6 +118,8 @@ every PACK and IDLM subrecord of the six masters decodes with nothing left over
 
 ## 2. What the masters hold [observed: `fnvtool ai survey`, six masters]
 
+- **`AddPackageAt` non-`PACK` validation & empty-list append** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8p2_03_package_list_add_remove_doc`: `PROBE|w6d8p2_03_package_list_add_remove_doc|orig=9 cnt0=9 add0=0 cnt1=10 n0=1 addEnd=9 cnt2=11 addHi=-1 addBad=0 cntBad=11 rem0V=1 cnt3=10 emp=0 addEmp=0 cntAE=1 rest=9`; no DLL, PDB, or third-party source consulted]: passing a non-`PACK` form returns `0` without mutating the package list, and appending with index `-1` returns `n.saturating_sub(1)` (`9` when `cnt1=10`, `0` when the list is empty).
+
 - **4,885 packages** (FalloutNV.esm 4,160, DeadMoney 144, HonestHearts 367,
   OldWorldBlues 72, LonesomeRoad 142). 4,872 have a 12-byte PKDT, 13 an 8-byte one
   (which ends after the Fallout behaviour flags: no type-specific flags).
@@ -483,6 +485,8 @@ at the destination; Fallout behaviour can start a procedure without changing the
 [documented: GECK wiki, GetCurrentAIProcedure].
 
 ### 3.1 Escort, Find, Use Item At, Ambush and Flee Not Combat
+
+- **`ForceFlee` outside combat vs `FleeNotCombat` package** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8_21_forceflee_and_isfleeing_fleenotcombat`: `PROBE|w6d8_21_forceflee_and_isfleeing_fleenotcombat|fl0=0 flP=0 aiP=1 prP=11 flF1=1 prF1=16 flF2=0 prF2=4`; no DLL, PDB, or third-party source consulted]: a `FleeNotCombat` script package (`0x107480`) leaves JIP `IsFleeing == 0` (`flP=0`), whereas `ForceFlee` outside combat sets `IsFleeing == 1` and `GetCurrentAIProcedure == 16` (`FLEE`) (`flF1=1 prF1=16`).
 
 The owner's GECK wiki export has no page of its own for these five types (the links of
 Category:Packages, "Escort Package", "Find Package" and so on, lead to pages that are not
@@ -1386,6 +1390,36 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   (`Game::end_timed_packages`), which a GameHour write does not move, and a held package
   (Must Complete, Must Reach Location until its goal) stays through the new choice. So the
   Goodsprings night stalkers of #2279 are not obviously fixed by this.
+- **Follow-up: Goodsprings night stalkers at 08:00 (issue #3041)** [observed: `fnvtool ai show`, `script decompile`, FalloutNV.esm]:
+  `VERStalkersSouth01` (`0x001617A2`, script `0x001616E8`, Start game enabled) moves 18
+  night stalkers from `VStalkerSouthRestMarker` (`0x001690EA`, a closed holding interior
+  cell with no doors) to exterior markers at 23:00 (`StalkersOn = 1`, `quest_delay = 18`).
+  Their night packages (`VSpecialIvanpahStalkerHuntersRaidMWF3`,
+  `VSpecialWBStalkerHuntersRaidMWF3`/`MWF4`/`MWF5`, scheduled 23:00–03:00, and
+  `ReturnMWF`, 03:00–08:00) all require `VERStalkersSouth01.StalkersOn == 1` and carry
+  `Must Reach Location`. When `VCG01` stage 200 sets `GameHour` to 8, none of the stalkers'
+  packages is in schedule, and up to 18 s later `VERStalkersSouth01`'s day branch moves
+  each stalker back to `VStalkerSouthRestMarker` (`MoveToMarkerWithFade`, one per 0.1 s)
+  and 1.8 s later sets `StalkersOn = 0` without calling `EvaluatePackage`. Three gaps kept
+  the 23:00–01:00 raid packages running from the holding cell on later Low-process updates
+  (`FAR_PROCESS_SECONDS = 120 s`):
+  1. `Game::select_package` kept the current list package when `check_package` returned
+     anything other than `ConditionsFail`; because `check_package` tests the schedule
+     first, a package that was both out of schedule (08:00) and failing its conditions
+     (`StalkersOn == 0`) returned `OutOfSchedule` and was kept [design: keep the existing
+     check and also evaluate the current package's own conditions directly. A package
+     ruled out by its schedule or a target problem stays current only while its own
+     conditions pass].
+  2. `Game::package_held` still held an unfinished `Must Complete` / `Must Reach Location`
+     package after a script relocated the actor (`MoveTo` / `MoveToMarkerWithFade`)
+     [design: `RefExtra::package_relocated` releases that hold once relocated; if the
+     package is still valid at the new spot, the choice keeps it unchanged].
+  3. `Ai::low_update` walked without first running `Game::update_package`, and
+     `Ai::relocate` left a Low-process actor's `owed` timer un-clamped so a far update
+     could fire during the 1.8 s `MoveTo` loop before `StalkersOn` was cleared [design:
+     `low_update` updates the package first when `runs_packages()` is true, and `relocate`
+     caps a non-`Coming` low-process actor's owed time to keep at least
+     `SCRIPT_MOVE_HOLD` (10 s) before its next far walk].
 
 ## 10. A Find package for the player: Cachino in Gomorrah (issue #2473)
 
@@ -1611,3 +1645,34 @@ way]. Per actor [observed: `fnvtool ai show`, `nav path`, `nav graph`, `esm deco
 **Left open**: what closed Desmond's way at 10:11 in the pilot's run (rerun the chain
 and read the named door); whether the original's actors wait at a refusing door or set
 the package aside; the REPCONN ghouls (§11, observer check 204).
+
+### 11.2 Issue #2756's actors: goals off the navmesh and islands (2026-11-25)
+
+Players' reports of builds 0.7.0 and 0.8.0 named four more actors [observed: `fnvtool ai
+reach`, `ai show`, `ai run`, `nav near`, `nav path`, `esm decode`, FalloutNV.esm]:
+
+- **VFSJeanBaptisteCuttingREF**, `VFSJeanBaptisteStandInPlacePackage` (Travel, Must Reach
+  Location, the last of his list). Its marker `VFSJeanBaptisteMarkerREF` (0x0012411E) is
+  placed at exactly (0, 0, 0) in FreesideSilverRush; that cell's nearest navmesh triangle
+  is 3,007 units away. The goal is looked for in the marker's cell (the place of a
+  reference is its cell's space, `goal::place_of_ref`), not in Freeside where he stood
+  when the reports logged it; the line gave only the coordinates, which read as the
+  other. The log now names the space of a place with no navmesh near it ("… near the
+  goal (0, 0, 0) in FreesideSilverRush") [design]; smoke `ai-goal-off-navmesh-named`.
+  Nothing to walk to, so he stays where he is, as the package's name says [hypothesis].
+- **VHDPreBattleNCRTrooper3REF**, `VHDPreBattleExtGuardBarricade3`/`4` (Guard, radius 0).
+  Both markers stand at z 4825, 350 units above and 570 to 810 units across from the
+  nearest triangle (the barricade's top, off the navmesh); trooper 1's marker is on it.
+  The data's own.
+- **VRRCJerrythePunkREF**, `VRRCJerrySleep` (near his linked reference 0x00167FE2). The
+  marker's navmesh 0x00167FF2 is one triangle, every edge a boundary, 41 units from the
+  Red Rock navmesh 0x0014E72D: an island no edge or door joins.
+- **Boomer00FREF**, 0x00108061, 0x00108067, `NellisBoomerSideTowerGuard1/2/3AIPackage`
+  (Patrol at 14:00). `NellisSideTowerGuardMarkerREF` is on a tower's top (z 4685 to
+  4702, about 350 above the ground navmesh), a 26-triangle island with no door or link
+  down.
+
+Out of sight such an island gets them put there (§11, the no-door rule); in the loaded
+area they stay and say so. Whether the original's actors climb onto islands that the
+records do not join is the question of observer check 279 (#3473, the Sunset
+Sarsaparilla HQ's stairs); these follow its answer.

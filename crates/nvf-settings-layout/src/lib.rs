@@ -177,7 +177,7 @@ pub const SECTIONS: &[Section] = &[
     // then who may hurt an NPC in a conversation. Those last are greyed while the Co-op switch
     // is off ([`NEEDS`]: the launcher greys them too).
     section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask", "name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation"]),
-    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless"]),
+    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
     section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction"]),
@@ -1058,6 +1058,7 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("kill-in-conversation", "coop", "Needs Co-op."),
     ("name-tag-near", "name-tags", "Needs Player name tags."),
     ("name-tag-far", "name-tags", "Needs Player name tags."),
+    ("split-layout", "coop", "Needs Co-op."),
     ("volume-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),

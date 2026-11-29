@@ -513,7 +513,15 @@ The follow-ups §16 listed, ported onto main's seam and Co-op screens [design]:
   service in the game (`nvf-signal-server`), and `NVF_COOP_TEST_GUEST=<name>` joins the
   host's online code from a thread with a key of its own, so one launch checks the online
   path offline (smoke `coop-online-local-duo-browse`).
-- **Not ported**: split screen's relay (split screen is not on main; #4845 brings it).
+- **Not ported**: split screen's relay. Split screen came to main with #4845 (merged with
+  main 2026-11-28) as a lobby for this PC only (`seam::loopback::Udp`, a `SharedSecret`,
+  docs/design/split-screen.md), beside the network lobbies: a `127.0.0.1:<port>#<secret>`
+  code joins it, any other goes to `connect::guest_link`. #3910's relay (a guest passing a
+  game behind it to its host, `Msg::Relayed`, and a split lobby that opens to online players
+  on Create Lobby) needs a new message kind and the session's guest side to carry games
+  behind it, so it is left for its own change; until then split screen is not offered in a
+  game that hosts a network lobby or is a guest of one. The wire format is unchanged
+  (protocol 140).
 
 What was run [observed, 2026-11-28, this PC only]: `cargo test -p nvf-coop` (153, the round
 trip's test with them), the nvforever co-op tests (79: the browser's rows and listing, the

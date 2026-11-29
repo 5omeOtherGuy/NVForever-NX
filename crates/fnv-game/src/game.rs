@@ -1402,7 +1402,7 @@ pub struct Game<'a> {
     compiled_files: Vec<&'a Compiled>,
     compiled_slots: std::collections::HashMap<u32, usize>,
     next_compiled: u32,
-    compiled_paths: std::collections::HashMap<String, u32>,
+    compiled_paths: std::collections::HashMap<String, Option<u32>>,
     compiled_origins: crate::jip_provenance::CompiledOrigins,
     /// Repeated script Console expressions compile once, separately from debug lines.
     console_sources: std::collections::HashMap<String, ConsoleSource<'a>>,
@@ -1614,6 +1614,9 @@ pub struct Game<'a> {
     pub difficulty_request: Option<crate::difficulty::Difficulty>,
     /// The player's tweaks (`crate::tweaks`): the engine sets them from its settings.
     pub tweaks: crate::tweaks::Tweaks,
+    /// The settings row "Light campfires" (`crate::campfire`): while it is off,
+    /// [`Game::light_campfire`] does nothing. Off by default; the engine sets it.
+    pub light_campfires: bool,
     /// What scripts asked of the engine's combat (`crate::combat::CombatRequest`), for
     /// the engine to take.
     pub combat_requests: Vec<crate::combat::CombatRequest>,
@@ -2099,6 +2102,12 @@ pub struct Game<'a> {
     /// Actors a script's StartConversation with allowMovement 1 lets go on moving while
     /// they talk to each other ([`Game::conversation_moves`]); not saved.
     pub moving_talkers: BTreeSet<FormId>,
+    /// Co-op: the actors in a conversation with any player now (the engine sets it each
+    /// frame, nvf-play `coop_talk`; empty outside a session). Only the players' hits
+    /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
+    pub coop_talking: BTreeSet<FormId>,
+    /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
+    pub coop_talk_kill: bool,
     /// The hello and idle chatter lines said of late, with when (`Game::time`): no actor
     /// says one of them again for a while ([`Game::say_hello_fresh`],
     /// `crate::dialogue::IDLE_LINE_MEMORY`). Not part of the saved state.
@@ -3004,6 +3013,7 @@ impl<'a> Game<'a> {
             difficulty_custom: Default::default(),
             difficulty_request: None,
             tweaks,
+            light_campfires: false,
             combat_requests: Vec::new(),
             destruction_changes: Vec::new(),
             due_children: Vec::new(),
@@ -3153,6 +3163,8 @@ impl<'a> Game<'a> {
             speech: Vec::new(),
             say_to_unsaid: Vec::new(),
             moving_talkers: BTreeSet::new(),
+            coop_talking: BTreeSet::new(),
+            coop_talk_kill: true,
             idle_said: BTreeMap::new(),
             said: BTreeSet::new(),
             said_day: BTreeMap::new(),
@@ -4159,23 +4171,29 @@ impl<'a> Game<'a> {
     /// CompileScript: the script a text file under `Data\NVSE\user_defined_functions`
     /// compiles to, cached by path unless `force` [documented: CompileScript, "cached for
     /// performance", forceRecompile]; `None` when the file is missing or does not compile
-    /// [hypothesis: the function then gives no form].
+    /// [hypothesis: the function then gives no form]. Failed lookups are cached alongside
+    /// compiled IDs so repeated non-forced calls do not re-read disk and re-warn every tick
+    /// [design: matches `compile_condition`].
     pub(crate) fn compile_file(&mut self, path: &str, force: bool) -> Option<u32> {
         let key = crate::mod_files::udf_data_path(path)?;
         if !force {
-            if let Some(&id) = self.compiled_paths.get(&key) {
-                return Some(id);
+            if let Some(&cached) = self.compiled_paths.get(&key) {
+                return cached;
             }
         }
         let Some(bytes) = crate::mod_files::read_data_file(&key) else {
             tracing::warn!("compile script: {path}: not found as {key}");
+            self.compiled_paths.insert(key, None);
             return None;
         };
         // UTF-8 when it is, else 8-bit text in this run's code page (#1439).
         let src = std::str::from_utf8(&bytes).map_or_else(|_| fnv_util::text::decode(&bytes), str::to_owned);
-        let id = self.compile_source(&format!("CompileScript {path}"), src)?;
+        let Some(id) = self.compile_source(&format!("CompileScript {path}"), src) else {
+            self.compiled_paths.insert(key, None);
+            return None;
+        };
         self.compiled_origins.set(id, crate::jip_provenance::CompiledOrigin::File(crate::jip_provenance::Text::new(&key)));
-        self.compiled_paths.insert(key, id);
+        self.compiled_paths.insert(key, Some(id));
         Some(id)
     }
 
@@ -4314,7 +4332,7 @@ impl<'a> Game<'a> {
             let file = match self.compiled_origins.get(id) {
                 Some(crate::jip_provenance::CompiledOrigin::File(file)) => Some(file.single_line()),
                 Some(crate::jip_provenance::CompiledOrigin::Dynamic) => None,
-                None => self.compiled_paths.iter().find_map(|(path, &cid)| (cid == id).then(|| crate::jip_provenance::Text::new(path).single_line())),
+                None => self.compiled_paths.iter().find_map(|(path, &cid)| (cid == Some(id)).then(|| crate::jip_provenance::Text::new(path).single_line())),
             };
             return Some(match file {
                 Some(path) => format!("CompileScript {path} 0x{id:08X}"),

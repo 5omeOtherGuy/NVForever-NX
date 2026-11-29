@@ -111,7 +111,7 @@ fn target(player: Option<Res<Player>>, control: Res<crate::control::PlayerContro
     let wall = phys.as_deref_mut().and_then(|p| {
         let mut f = p.player.as_ref().map_or_else(fnv_phys::Filter::default, |c| fnv_phys::Filter::excluding(c.key()));
         f.exclude_layers.insert(fnv_phys::layers::TRIGGER);
-        p.world.queries().ray(eye, dir, REVIVE_REACH, &f).filter(|h| !matches!(h.owner, fnv_phys::Owner::Actor { .. })).map(|h| h.distance)
+        p.world.queries_for_ray(eye, dir, REVIVE_REACH, &f).ray(eye, dir, REVIVE_REACH, &f).filter(|h| !matches!(h.owner, fnv_phys::Owner::Actor { .. })).map(|h| h.distance)
     });
     let down = mates
         .mates

@@ -14,9 +14,8 @@ needs the Co-op switch (Gameplay, Co-op), and a game that never turns it on is u
   files and starts player 2's game.
 - **Player 2's game** is this program again (`--split-p2 <session folder>`), started by
   player 1's, in a home of its own, joined to that lobby under the name Player 2. Its
-  window is borderless on its half and never takes the focus. It continues as the
-  current character, which its player loads on the Load Game page of its black main menu
-  (picking among premade characters is a later part).
+  window is borderless on its half and never takes the focus. It plays the premade
+  character its player picks on the Load Game page of its black main menu.
 
 Why two processes: the world, its scripts and its memory are the host's. A second game
 in the same process would need a second world; as a guest, player 2's game follows the
@@ -77,7 +76,6 @@ taskbar is lowered by marking player 1's window full screen for it.
 
 - Player 2 joining a lobby of another player, or player 1's network lobby, through player 1's
   game (#3910's relay: `Msg::Relayed` and a guest that takes games behind it).
-- The XP catch-up and progress kept with the host save.
-- Premade characters to pick from (player 2 continues as the current character).
+- The XP catch-up and the premades' progress kept with the host save.
 - A cover over the windows while a load restarts: the backdrop's black shows meanwhile.
 - A memory budget for player 2's game.

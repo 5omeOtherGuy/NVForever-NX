@@ -185,8 +185,9 @@ rows (Tweaks › Quality of Life › Flashlight), #3348's `hdr-output` (Display 
 after `resolution`: a list, so before the switch `borderless`), #3783's `occlusion-culling`
 (Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
-`night-sky-detail`; read at the next start), #4690's `tonemap-preset` (after
-`physical-pbr`, a list of the presets found at the start), split screen's `split-layout`
+`night-sky-detail`; read at the next start), `subsurface-scattering` (after
+`physical-pbr`; read at the next start), #4690's `tonemap-preset` (after
+`subsurface-scattering`, a list of the presets found at the start), split screen's `split-layout`
 (Display › Screen, after `borderless`; greyed while Co-op is off), and the Pip-Boy glance's
 `PipBoyGlance` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27). The
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category

@@ -532,18 +532,19 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `upscaler`: Upscaler
 
-- On the page: FSR 3.1 or NVIDIA DLSS rebuilds the world at display resolution, at the mode
-  below. DLSS needs an NVIDIA RTX card and its files in the dlss folder.
-- In full: Reconstruct the world at display resolution with FSR 3.1 or NVIDIA DLSS, at the
-  Upscaling mode below. Disables MSAA, FXAA, SMAA and TAA while active. Menus stay sharp.
-  Requires Vulkan; unsupported devices keep native rendering. DLSS needs an NVIDIA RTX
+- On the page: SGSR 2, FSR 3.1 and NVIDIA DLSS rebuild the world at display resolution.
+  DLSS needs an NVIDIA RTX card and its files in the dlss folder.
+- In full: Reconstruct the world at display resolution with SGSR 2, FSR 3.1 or NVIDIA DLSS.
+  Off is the default. Upscaling replaces MSAA, FXAA, SMAA and TAA. Menus draw at display
+  resolution. SGSR 2 uses built-in WGSL compute shaders. FSR and DLSS require Vulkan.
+  Unsupported devices keep native rendering. DLSS needs an NVIDIA RTX
   graphics card and NVIDIA's DLSS files in the dlss folder beside nvforever.exe (NVForever
   ships none). With the files there when the game starts, every choice takes effect at once;
   files put there later are found at the next start, so DLSS chosen until then reads DLSS
-  (restart) (loading a save starts the game again). Sharpening controls FSR sharpening.
-  Frame generation needs an upscaler.
+  (restart) (loading a save starts the game again). Sharpening controls FSR and SGSR 2 sharpening.
+  Frame generation works with FSR 3.1 and DLSS according to its own requirements.
 - Command-line switches: `--upscaler`, `--upscaler-quality`, `--fsr`
-- More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md
+- More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `upscaler-quality`: Upscaling mode
@@ -557,7 +558,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   very high resolutions only. Takes effect at once. With Upscaler Off there is nothing to
   set.
 - Command-line switches: `--upscaler-quality`, `--upscaler`, `--fsr`
-- More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md
+- More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `dlss-model`: DLSS model
@@ -596,8 +597,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   1920x1080 on an RTX 4070, 2x added about 0.8 ms a frame, 4x about 1.3 ms and 8x about 2.3
   ms (Goodsprings and Novac at noon); FXAA, SMAA and TAA cost less than 4x. Where the
   processor sets the pace (the Strip at night) the choice costs next to nothing. While an
-  upscaler (FSR 3.1 or DLSS) is on it does the anti-aliasing itself, so this row reads Off
-  (upscaling active); your choice comes back when Upscaler is Off.
+  upscaler is active it handles anti-aliasing. The row is hidden while an upscaler is
+  selected. Your saved choice comes back when Upscaler is Off.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--msaa`, `--graphics-only`
@@ -901,7 +902,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: The upscaler drawing now: its name and mode, and the sizes the world is drawn
   at and rebuilt to. Off and the window's size while nothing upscales.
 - In full: The upscaler that draws now: its name and mode, the size the world is drawn at
-  and the size it is rebuilt to (with FSR 3.1 from its mode, with DLSS the size DLSS chose),
+  and the size it is rebuilt to (with SGSR 2 or FSR 3.1 from its mode, with DLSS the size DLSS chose),
   and with DLSS the model asked for. Reads Off and the window's size while nothing upscales,
   also when the upscaler asked for cannot run on this computer. Follows a change within a
   frame or two, showing the upscaler without sizes until then.
@@ -1019,6 +1020,43 @@ in `engine/nvf-play/src/pause.rs` (`row_note`, `AUTOMATIC_INPUT_NOTE`) and
 - On the page: A or a click: the controller shakes when you fire, take damage, land a hard
   fall or an explosion goes off near you. Kept as "Rumble" in [Controller].
 - In full: harder for a heavier weapon. Kept in [Controller] of NVForever.ini.
+
+### Hold time
+
+- On the page: Left/Right or A: how long a button is held before a Hold binding acts. Kept
+  as "Hold Time" in [Controller].
+- In full: 0.25, 0.3, 0.4 (the default), 0.5, 0.6 or 0.8 seconds, for every Hold binding
+  the player makes ("Hold X"); the holds built into another control (holding Menu Mode for
+  the light) keep their own times. With a controller only. docs/design/controller.md §2a.
+
+### Double-tap window
+
+- On the page: Left/Right or A: how soon the second press of a Double-tap binding must come.
+  Kept as "Double Tap Window" in [Controller].
+- In full: 0.2, 0.25, 0.3 (the default), 0.35, 0.4 or 0.5 seconds from the first press to
+  the second. A press sharing its button with a double tap acts when the window ends. With
+  a controller only.
+
+### Combo window
+
+- On the page: Left/Right or A: how far apart a combo's two buttons may go down, in either
+  order; a button in a combo waits this long. Kept as "Combo Window" in [Controller].
+- In full: 50, 75, 100 (the default), 125, 150 or 200 milliseconds. Two buttons of a combo
+  that go down within it, in either order, act as the combo only; neither button's own
+  binding acts. Any button that is part of a combo waits this long before its own binding
+  acts (Sneak on LB with LB + RB bound), or acts late when let go sooner. With a controller
+  only. docs/design/controller.md §2a.
+
+### The controller's bindings and split holds
+
+- A controller row binds a press, a hold, a double tap or a combo by the gesture made (A on
+  the row, then the gesture; Start cancels), kept in [Controller] as `A`, `Hold X`,
+  `Double Y` or `LB + A`. Overlapping bindings are kept and warned of in the row's note.
+- With a controller, Toggle Light stands under Actions after Menu Mode, Holster Weapon
+  under Combat after Ready Item, Grab (Hold) after Activate and Orbit Camera after Toggle
+  POV (Actions), Weapon Wheel last under Hotkeys; each reads "Hold B (Menu Mode)" and the
+  like until bound elsewhere. With the keyboard Toggle Light and Holster Weapon stay with
+  the Tweaks keys and the other three have no row. docs/design/controller.md §2a.
 
 ## Controls › Look
 
@@ -1397,6 +1435,20 @@ below cover them all.
   surfaces take flat ambient light in place of the sky's.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
+
+### `subsurface-scattering`: Subsurface scattering (experimental)
+
+- On the page: On: light passes softly through skin; eyes get a wet cornea, hair a strand
+  sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at
+  the next start. Not in the original.
+- In full: Skin takes pre-integrated scattering with per-vertex curvature and a warm shadow
+  edge, and its diffuse light is blurred on the screen; eyes take a cornea clear coat, iris
+  depth and lid occlusion; hair takes a strand BSDF along the texture's painted strands;
+  outfits and armour are shaded as leather, cloth or metal by their texture's path and
+  their normal map's specular mask. Greyed while Physical lighting is off.
+  Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.26
 
 ### `tonemap-preset`: Tonemapping preset
 

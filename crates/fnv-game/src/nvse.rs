@@ -274,6 +274,27 @@ impl Game<'_> {
         }
     }
 
+    /// Session `DNAM/on_hit` override for a `WEAP` (clone-first, original fallback),
+    /// from `SetWeaponOnHitSetting` (0 Normal, 1 Dismember Only, 2 Explode Only,
+    /// 3 No Dismember/Explode) [documented: JIP LN SetWeaponOnHitSetting].
+    /// Returns `None` for non-weapons, absent edits, or out-of-range values.
+    pub fn weapon_on_hit_override(&self, weapon: FormId) -> Option<u8> {
+        let original = self.unclone(weapon);
+        if self.data.sig(original) != Some(*b"WEAP") {
+            return None;
+        }
+        let key = "DNAM/on_hit";
+        let value = self.field_overrides.get(&(weapon, key.into()))
+            .or_else(|| self.field_overrides.get(&(original, key.into())))?;
+        match value {
+            XVal::Num(n) if n.is_finite() => {
+                let code = n.trunc() as i64;
+                (0..=3).contains(&code).then_some(code as u8)
+            }
+            _ => None,
+        }
+    }
+
     /// Snapshot `source`'s effective `WEAP CRDT critical_damage` onto its `TempCloneForm`
     /// `clone` at clone creation time so later edits to `source` do not leak into `clone`,
     /// and edits to `clone` do not affect `source` [hypothesis; design: `ext-last-core.md`
@@ -1018,7 +1039,9 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
         "getparentcellowner" => XVal::Ref(subject.and_then(|r| g.cell_of(r)).and_then(|c| g.cell_ownership(c)).map_or(0, |o| o.owner.0)),
         "getowningfactionrequiredrank" => XVal::Num(subject.and_then(|r| g.owner_rank(r)).map_or(0.0, f64::from)),
         // `GetBipedModelPath which [form]`: 0 male biped (MODL), 1 female biped (MOD3),
-        // 2 male ground (MOD2), 3 female ground (MOD4) [observed: nvse-misc, leather armor].
+        // 2 male ground (MOD2), 3 female ground (MOD4), 4 male biped icon (ICON)
+        // [observed: nvse-misc, leather armor; observed:
+        // w6d13_44_model_icon_texture_scope_and_biped_paths_all, bm(l0=32,l4=63,...)].
         "getbipedmodelpath" => {
             let f = item(g, 1).unwrap_or(FormId(0));
             let sub = match int_of(args.first(), -1) {
@@ -1026,6 +1049,7 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
                 1 => "MOD3",
                 2 => "MOD2",
                 3 => "MOD4",
+                4 => "ICON",
                 _ => "",
             };
             match field(g, f, sub, "").or_else(|| field(g, f, sub, "model")) {
@@ -1103,13 +1127,22 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
                 None => XVal::Num(-1.0),
             }
         }
-        // Without an index, the last form [hypothesis: the page gives the index as
-        // optional without a default].
+        // Negative indices (-1, -2) remove an entry and return a non-zero form on
+        // non-empty lists (and 0 on empty/OOB) [observed:
+        // `w6d11_03_listremove_and_listremoventh_edges`,
+        // `nth(n1=1,c2=2,m1=1,c3=1,m2=1,c4=2)|big=1,clr=0,emp=1,bad=0`]. Removing the
+        // last element (for both omitted and negative indices) is [hypothesis]
+        // (`w6d11_03` checks non-zero return and decremented counts, not position).
         "listremoventhform" => {
             let l = as_form(args.first()).unwrap_or(FormId(0));
             let list = g.edited_list(l);
-            let n = int_of(args.get(1), list.len() as i64 - 1);
-            match usize::try_from(n).ok().filter(|&n| n < list.len()) {
+            let n = int_of(args.get(1), -1);
+            let idx = if n < 0 {
+                list.len().checked_sub(1)
+            } else {
+                usize::try_from(n).ok().filter(|&n| n < list.len())
+            };
+            match idx {
                 Some(n) => XVal::Ref(list.remove(n).0),
                 None => XVal::Ref(0),
             }
@@ -1138,6 +1171,10 @@ pub(crate) fn shown_name(g: &Game, f: FormId) -> String {
     let b = crate::functions::base_of(g, f).filter(|&b| b != f).unwrap_or(f);
     named(b).or_else(|| (g.data.sig(b) == Some(*b"STAT")).then(|| "<no name>".to_string())).unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "w6d11_listremoventh_tests.rs"]
+mod w6d11_listremoventh_tests;
 
 #[cfg(test)]
 #[path = "nvse_dispatch_tests.rs"]

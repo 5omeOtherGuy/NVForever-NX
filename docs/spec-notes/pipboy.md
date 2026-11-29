@@ -1181,7 +1181,7 @@ and the box follow `_CurrentTab` in the file, and a tab's word on its own `strin
 | Cards' values, the headline's values, `IM_StrReq` | Figures from the model and record data; "--" for what is unread, as the hand-built page. |
 | `AmmoInfo`'s title | Record data, or armour's class by the model's word (`item_card`, `info_of`), as the container's. |
 | The panel's line | An item's name, or the panel's own words "Empty", "Ammo Swap", "Key 2 is Ammo Swap", "Can't hotkey ..." (`hotkey_panel`), drawn by that module. |
-| `_PCButtonText` | Repair `sPCMenuHintR`, Mod `sPCMenuHintX`, Cancel `sPCMenuHintE` (the strings table or the load order's); with a controller the button's name, and none on Cancel: B closes the Pip-Boy, as on the hand-built page. Equip and Drop: none. Hotkey: the current pad's RB/R1 with Controller, hidden with keyboard/mouse [design, #2312; `inventory_menu::hints_of`]. |
+| `_PCButtonText` | Repair `sPCMenuHintR`, Mod `sPCMenuHintX`, Cancel `sPCMenuHintE` (the strings table or the load order's) with keyboard and mouse. With a controller, Equip/Unequip/Use, Drop, Repair, Hotkey and Mod use the active layout's glyphs (#4945). Equip and Drop share the hand-built page's item checks. Cancel has no controller hint because B closes the Pip-Boy. The controller-only buttons are hidden with keyboard and mouse. |
 
 **Input** (`inventory_menu::feed`): the pointer is `PipBoyScreen::pointer`, read and never written;
 nothing else here touches the hand-built pointer [design]. It takes nothing under the prompt, with
@@ -2072,7 +2072,13 @@ At the listener: another tab `UIPipBoyTab` (`fx\ui\pipboy\ui_pipboy_tab.wav`); a
 page (the device's buttons, F1–F3) `UIPipBoyMode` (`ui_pipboy_mode.wav`); the pointer
 onto another tab of the tab line `UIMenuFocus` (`fx\ui\menu\ui_menu_focus.wav`), that
 tab then boxed without a fill [hypothesis: the look]; the ITEMS rows sound as before
-(`UIPipBoyScroll`, the same file); the Pip-Boy light (`crate::flashlight`)
+(`UIPipBoyScroll`, the same file); the Pip-Boy light (`crate::flashlight`, queried/toggled by `TogglePipBoyLight` which
+returns the light state prior to applying an explicit toggle [observed: Fallout: New
+Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN 57.30 + JohnnyGuitarNVSE 528,
+2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated
+staging copy, read-only, `w6d13_09_menumode_active_menu_paused_button_and_pipboy_light`
+(`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`):
+`lgt(0,0,1,1)`; no DLL or source consulted])
 `UIPipBoyLightOn` / `UIPipBoyLightOff`; while up, a static crackle `UIPipBoyStatic` (the
 folder `fx\ui\pipboy\static\`, a file at random) 0.5–2 s after it is up and then every
 4–10 s [hypothesis: how often the original plays them is not captured]. Coming up and

@@ -13,6 +13,11 @@ use rand_core::RngCore;
 /// that showed it), and a message box without buttons waits for its OK, button 0
 /// (#2925). Duration does nothing [documented: GECK wiki ShowMessage notes].
 pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    // Muted while co-op replays claimed stages: given live already, or a scene for a
+    // player who wasn't there (`crate::coop_joint`) [design].
+    if g.coop_replaying {
+        return none();
+    }
     let m = a.form(0)?;
     let def = g.data.messages.get(&m).ok_or_else(|| format!("{} is not a message", g.data.name(m)))?;
     // SetMessageFlags' Message Box bit (`nvse_jip6`).
@@ -21,6 +26,12 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     // "A disabled message will never be displayed by the game" [documented:
     // SetMessageDisabled].
     if g.message_disabled(m) {
+        return none();
+    }
+    // A co-op guest is in the host's game: the DLCs' "has been loaded" start messages
+    // its own start quests show are not for it [design]. Its
+    // own save keeps none of this session's quest stages, so it sees them in its own game.
+    if g.coop_guest && g.data.edid_of.get(&m).is_some_and(|e| dlc_start_message(e)) {
         return none();
     }
     // Too few variables for the text: the message does not show [documented: GECK wiki
@@ -64,6 +75,29 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
         g.queue_corner_message(&shown, &icon, seconds.map_or(crate::nvse_hud::CORNER_SECONDS, f64::from));
     }
     none()
+}
+
+/// The DLC start quests' messages: Dead Money's (NVDLC01LoadedMsg, NVDLC01DownloadMessage),
+/// and NVDLC02-05's LoadMessage01/02 (Honest Hearts, Old World Blues, Lonesome Road, Gun
+/// Runners' Arsenal) [observed: `fnvtool esm inventory` of the five DLC masters].
+pub fn dlc_start_message(edid: &str) -> bool {
+    let e = edid.to_ascii_lowercase();
+    e == "nvdlc01loadedmsg" || e == "nvdlc01downloadmessage" || (e.starts_with("nvdlc0") && !e.contains("reload") && (e.ends_with("loadmessage01") || e.ends_with("loadmessage02")))
+}
+
+#[cfg(test)]
+mod dlc_start_tests {
+    use super::dlc_start_message;
+
+    #[test]
+    fn the_dlc_load_messages_are_known_and_others_are_not() {
+        for e in ["NVDLC01LoadedMsg", "NVDLC01DownloadMessage", "NVDLC02LoadMessage01", "NVDLC02LoadMessage02", "NVDLC03LoadMessage01", "NVDLC04LoadMessage02", "NVDLC05LoadMessage01"] {
+            assert!(dlc_start_message(e), "{e}");
+        }
+        for e in ["NVDLC04ReloadMessage", "NVDLC01ToxicCloudStartMsg", "NVDLC01Gala02ElevatorStartMsg", "VMS21LoadMessage01"] {
+            assert!(!dlc_start_message(e), "{e}");
+        }
+    }
 }
 
 /// The numbers for a message's format specifiers: the arguments after the message. A
@@ -257,6 +291,13 @@ pub fn menu_mode(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn say_to(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let speaker = ctx.subject()?;
     let (target, topic) = (a.form(0)?, a.form(1)?);
+    // While co-op replays claimed stages nothing is said (a scene for a player who wasn't
+    // there), but the line the speaker would say still has its effect: its result
+    // scripts run at once (`Game::coop_replay_say_to`, `crate::coop_joint`) [design].
+    if g.coop_replaying {
+        g.coop_replay_say_to(speaker, target, topic);
+        return none();
+    }
     if g.say_by_script(speaker, Some(target), topic, true).is_some() {
         if a.num_or(3, 0.0) != 0.0 {
             g.set_line_look(speaker, LineLook::Speaker);
@@ -290,7 +331,10 @@ pub fn say(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// conversation with the named topic, GREETING without one [documented: GECK wiki
 /// StartConversation, owner export: a "force greet"; nothing happens when either actor
 /// is disabled]. The speaker first walks up to the player when it is not near and the AI
-/// runs (`Game::walk_up_greet`); without the AI the conversation starts at once. A call while a
+/// runs (`Game::walk_up_greet`), from any distance [observed: a settler walked 6,274
+/// units across two cells and talked, issue #4919]; an `EvaluatePackage` on it before it
+/// arrives drops the walk-up (`functions::actor::evaluate_package`). Without the AI the
+/// conversation starts at once. A call while a
 /// conversation is running (except from the end script of the line that closes it:
 /// `Game::hold_force_greet`), or when the speaker has no line to say, does nothing
 /// [hypothesis]. With another actor as the target the two talk to each other and the
@@ -304,6 +348,10 @@ pub fn say(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// head-track and allow-movement in a conversation with the player (the player's
 /// conversation holds the world anyway).
 pub fn start_conversation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    // Muted while co-op replays claimed stages (`crate::coop_joint`) [design].
+    if g.coop_replaying {
+        return none();
+    }
     let speaker = ctx.subject()?;
     let target = a.form(0)?;
     if target != fnv_sim::FormId::PLAYER_REF {
@@ -871,8 +919,10 @@ impl ScriptLooks {
         self.hologram_fallbacks.push(HologramFallback { on, set, neutral, under });
     }
 
-    /// A script's `PlayMagicShaderVisuals` of `shader` on `on`: the same shader played
-    /// again starts over. A hologram colour (`colour`, [`hologram_colour`]) follows the
+    /// A script's `PlayMagicShaderVisuals` of `shader` on `on`: repeated non-hologram
+    /// plays stack distinct instances in start order [observed:
+    /// `w6d12_13_play_stop_magic_shader_has_and_playing_list`]. A hologram colour
+    /// (`colour`, [`hologram_colour`]) deduplicates and follows the
     /// colour rule [hypothesis: #3017, effect-shaders.md §9]:
     /// - a threat colour ends the other colours of its set playing on the reference; a
     ///   neutral colour it ends is held back under it, and comes back when the threat
@@ -900,14 +950,18 @@ impl ScriptLooks {
                 }
             }
             self.shaders.retain(|p| !same_set(p));
+            self.shaders.retain(|p| !(p.on == on && p.shader == shader));
         }
-        self.shaders.retain(|p| !(p.on == on && p.shader == shader));
         self.next_serial += 1;
         self.shaders.push(ShaderPlay { on, shader, duration, serial: self.next_serial });
         self.generation += 1;
         true
     }
 }
+
+#[cfg(test)]
+#[path = "w6d12_shader_stacking_tests.rs"]
+mod w6d12_shader_stacking_tests;
 
 /// A neutral hologram colour held back on a reference under a threat colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -951,8 +1005,10 @@ pub fn hologram_colour(load_order: &[String], edid: Option<&str>, shader: fnv_si
 
 /// `ref.PlayMagicShaderVisuals shader [duration]`: play an effect shader on the calling
 /// reference (the player without one) for the duration, or until stopped [documented:
-/// GECK wiki PlayMagicShaderVisuals]. The same shader played again on the same reference
-/// starts over [hypothesis]; hologram colours follow [`ScriptLooks::play`]'s rule.
+/// GECK wiki PlayMagicShaderVisuals]. Repeated non-hologram plays on the same reference
+/// stack distinct instances [observed:
+/// `w6d12_13_play_stop_magic_shader_has_and_playing_list`]; hologram colours deduplicate
+/// and follow [`ScriptLooks::play`]'s rule [design].
 pub fn play_magic_shader_visuals(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let on = ctx.subject_or_player();
     let shader = a.form(0)?;

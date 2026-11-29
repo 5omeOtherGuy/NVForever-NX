@@ -689,6 +689,10 @@ pub struct Agent {
     /// What it does in a combat state (`crate::alert`): its package's own doings wait
     /// meanwhile.
     pub search: Option<crate::alert::Search>,
+    /// A target it found no way to (`Ai::close_in`), when it may look for one again and
+    /// how long it waited this time: until then it holds its ground without a new search
+    /// (#3785).
+    pub(crate) no_way_to: Option<(FormId, f64, f64)>,
     /// It cannot walk (a creature without movement animations, a raven): it stays where
     /// it is, whatever its packages say ([`Ai::root`]).
     pub rooted: bool,
@@ -1211,7 +1215,7 @@ impl Ai {
             own_turning(&mut walker, s);
         }
         walker.pace = self.paces.get(&actor).copied().unwrap_or(1.0);
-        self.agents.insert(actor, Agent { walker, activity: Activity::None, package: None, goal: None, route_at: 0, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false });
+        self.agents.insert(actor, Agent { walker, activity: Activity::None, package: None, goal: None, route_at: 0, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false });
         Ok(())
     }
 
@@ -3102,10 +3106,13 @@ impl Ai {
     }
 
     /// A script's StartConversation with the player from afar (`Game::walk_up_greet`):
-    /// the actor runs to the player, planning the way again as the player moves, and
-    /// opens the conversation once within [`goal::STANDARD_TALK_DISTANCE`]; with no way
-    /// there, or once it gets no nearer, it opens it where it is [design]. Meanwhile its
-    /// package waits, and it takes it up again after. Returns whether it is walking up.
+    /// the actor walks to the player at its walking pace, planning the way again as the
+    /// player moves, and opens the conversation once within
+    /// [`goal::STANDARD_TALK_DISTANCE`] [observed: the original's Goodsprings settler,
+    /// called from 1,200, 2,887 and 6,274 units, walked over at about 85 units/s and
+    /// talked from 121 units, issue #4935]; with no way there, or once it gets no nearer,
+    /// it opens it where it is [design]. Meanwhile its package waits, and it takes it up
+    /// again after. Returns whether it is walking up.
     fn walk_up_step(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId) -> bool {
         if game.walk_up_pending(actor).is_none() {
             if self.agents.get_mut(&actor).expect("listed").walk_up.take().is_some() {
@@ -3138,7 +3145,7 @@ impl Ai {
         }
         self.set_using(game, actor, None);
         let params = self.path_params(game, actor);
-        let speed = self.pace(game, actor, true);
+        let speed = self.pace(game, actor, false);
         let a = self.agents.get_mut(&actor).expect("listed");
         (a.search, a.sandbox, a.talk, a.face_to, a.following) = (None, None, None, None, None);
         (a.walker.speed, a.walk_pace) = (speed, None);
@@ -3363,11 +3370,13 @@ impl Ai {
         let reached = match (&a.goal, ev) {
             (_, WalkEvent::Arrived) => true,
             (_, WalkEvent::Idle) => a.walker.follower.is_none(),
-            // A sandbox's own walks, searches and walks up to a conversation partner end
-            // where they lead, not at the package's place (a starter inside its sandbox's
-            // radius had "arrived" in the walk's first frame and talked from where it
-            // stood, docs/spec-notes/npc-behaviour-compare.md §8).
-            _ if own_walk || a.search.is_some() || a.chat.is_some() => false,
+            // A sandbox's own walks, searches, walks up to a conversation partner and a
+            // script's StartConversation walk-up end where they lead, not at the
+            // package's place (a starter inside its sandbox's radius had "arrived" in the
+            // walk's first frame and talked from where it stood,
+            // docs/spec-notes/npc-behaviour-compare.md §8; a Goodsprings settler called
+            // from 1,000 units the same, #4935).
+            _ if own_walk || a.search.is_some() || a.chat.is_some() || a.walk_up.is_some() => false,
             (Some(Goal::Near { place, radius, .. }), _) => *radius > self.cfg.arrive && self.within(feet, *place, *radius),
             (Some(Goal::Inside { space, .. }), _) => feet.space == *space,
             _ => false,

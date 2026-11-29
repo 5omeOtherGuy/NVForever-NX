@@ -1161,6 +1161,19 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   the rifle's and the fists' would be about ×1.0–1.1 and ×1.3. The original's footsteps keep
   time with its dips [observed: the reporter, by ear, 2026-11-29]. Whether the original moves
   faster with a weapon out is observer check 4941-walk-run-speed-by-weapon.
+- The 9mm Pistol's bob in a second video of the original (#4941, 2026-11-29) [observed:
+  vanilla GOTY through Steam, no mods, 800×452 at 240 fps, every sound off but the footsteps;
+  the gun's dark pixels tracked frame by frame, the footsteps from the sound's
+  autocorrelation and onsets]. The gun dips once per footstep: walking 1.88 dips and 1.89
+  footsteps a second, running and crouched at full speed 2.73–2.93 dips. Walking, each
+  footstep falls at the gun's lowest point (median 0.00 of a step, spread 0.27); running and
+  crouched at full speed a little after (+0.06 to +0.13, spread about 0.5). How far the gun
+  moves (peak to peak, pixels of that frame): walking about 6.5 down and 20 sideways;
+  running and crouched at full speed about 16–19 and 20; standing about 1.3 and 7–8, a slow
+  sway. Ours measured the same way (our window recorded, scaled to 800 wide): walking 1.67
+  dips, about 4.6 and 11; crouched at full speed 3.0 dips, about 6.6 and 12; standing about 1
+  and 1. The size is #5011 and the standing sway #5012; whether both games draw the arms
+  with the same field of view at that size isn't checked.
 - Readings [hypothesis]: the game turns `Bip01 Looking` with the view's pitch (it is the
   only node at camera height between the root and the arms, and `Bip01 Translate` undoes
   its offset), so arms and weapon stay in front of the camera at `Camera1st`; crouching

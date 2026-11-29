@@ -705,8 +705,8 @@ mod tests {
             (world.resource::<HoldDirectionalShadowMaps>().0, texels)
         };
         // Performance: frame 1 draws (nothing kept yet), 2 draws, 3 holds both.
-        assert_eq!(run(&mut world, 1), (0, vec![1.0, 1.0]));
-        assert_eq!(run(&mut world, 2), (0, vec![2.0, 2.0]));
+        assert_eq!(run(&mut world, 1, true), (0, vec![1.0, 1.0]));
+        assert_eq!(run(&mut world, 2, true), (0, vec![2.0, 2.0]));
         assert_eq!(run(&mut world, 3, true), (0b11, vec![2.0, 2.0]));
         // Shadows off: its cascades left alone, nothing held, on held frames too.
         for k in 4..=6 {

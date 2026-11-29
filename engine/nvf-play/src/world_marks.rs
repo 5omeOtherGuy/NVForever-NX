@@ -695,6 +695,19 @@ fn root_node(s: Vec2, size: Vec2) -> Node {
 mod tests {
     use super::*;
 
+    proptest::proptest! {
+        /// Any ping blob a player's game sends (#4948): no panic, and what decodes encodes
+        /// to bytes that decode the same.
+        #[test]
+        fn any_ping_blob_decodes_or_is_refused(b in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64)) {
+            for n in 0..=b.len() {
+                if let Some(m) = PingMsg::decode(&b[..n]) {
+                    proptest::prop_assert_eq!(PingMsg::decode(&m.encode()), Some(m));
+                }
+            }
+        }
+    }
+
     /// The tag's gap over the head: as drawn at a normal distance, capped close by or in a
     /// split-screen half (a frame seen in game: 115 of 720 pixels).
     #[test]

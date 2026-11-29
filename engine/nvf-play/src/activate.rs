@@ -36,6 +36,7 @@ use fnv_util::words::{tr, trf};
 use crate::phys::PhysState;
 use crate::player::Player;
 use crate::sim::SimState;
+use crate::visual_root_cache::VisualRootCache;
 use crate::loading::TravelRequest;
 use crate::{space, OpenContainer, PlaySet, PlayState, PlayWorld, RefChanged, RefVisual, Travel};
 use bevy::prelude::*;
@@ -51,6 +52,7 @@ pub struct ActivatePlugin;
 
 impl Plugin for ActivatePlugin {
     fn build(&self, app: &mut App) {
+        crate::visual_root_cache::install(app);
         app.init_resource::<Target>()
             .init_resource::<touch::TouchActivation>()
             .init_resource::<HudMessage>()
@@ -1205,16 +1207,8 @@ pub(crate) fn activate(
 
 // ---- visual sync -----------------------------------------------------------------
 
-type NewVisuals<'w, 's> = Query<'w, 's, (Entity, &'static RefVisual, &'static mut Visibility), Added<RefVisual>>;
-type AllVisuals<'w, 's> = Query<'w, 's, (Entity, &'static RefVisual, &'static mut Visibility)>;
-
-/// Incremental `form_id -> Vec<Entity>` index for [`sync_visuals`] so `RefChanged` events
-/// update matching visuals in O(1) instead of scanning all ~40k `RefVisual` entities [design].
-#[derive(Default)]
-pub struct RefVisualIndex {
-    seeded: bool,
-    by_form: HashMap<u32, Vec<Entity>>,
-}
+type NewVisuals<'w, 's> = Query<'w, 's, (&'static RefVisual, &'static mut Visibility), Added<RefVisual>>;
+type AllVisuals<'w, 's> = Query<'w, 's, (&'static RefVisual, &'static mut Visibility)>;
 
 /// Whether a reference is drawn: present in the simulation ([`SimState::present`]) and not
 /// culled by its critical stage (GooEnd, DisintegrateEnd: `fnv_game::Game::culled`). A
@@ -1242,21 +1236,11 @@ pub fn sync_visuals(
     script: Option<Res<crate::script::ScriptState>>,
     mut changes: MessageReader<RefChanged>,
     mut visuals: ParamSet<(NewVisuals, AllVisuals)>,
-    mut index: Local<RefVisualIndex>,
+    index: Option<Res<VisualRootCache>>,
 ) {
     let script = script.as_deref();
-    if !index.seeded {
-        index.seeded = true;
-        for (entity, r, _) in &visuals.p1() {
-            index.by_form.entry(r.0).or_default().push(entity);
-        }
-    }
     let mut present: HashMap<u32, bool> = HashMap::new();
-    for (entity, r, mut v) in &mut visuals.p0() {
-        let list = index.by_form.entry(r.0).or_default();
-        if !list.contains(&entity) {
-            list.push(entity);
-        }
+    for (r, mut v) in &mut visuals.p0() {
         if !*present.entry(r.0).or_insert_with(|| drawn(&sim, script, r.0)) {
             v.set_if_neq(Visibility::Hidden);
         }
@@ -1272,21 +1256,24 @@ pub fn sync_visuals(
         return;
     }
     let mut all = visuals.p1();
-    for (&id, (n, _)) in &mut changed {
-        let Some(entities) = index.by_form.get_mut(&id) else {
-            continue;
-        };
-        let target_vis = if drawn(&sim, script, id) { Visibility::Inherited } else { Visibility::Hidden };
-        entities.retain(|&entity| match all.get_mut(entity) {
-            Ok((_, r, mut v)) if r.0 == id => {
-                v.set_if_neq(target_vis);
-                *n += 1;
-                true
+    if let Some(index) = index {
+        for (&id, (n, _)) in &mut changed {
+            let target = if drawn(&sim, script, id) { Visibility::Inherited } else { Visibility::Hidden };
+            for &entity in index.entities(id) {
+                let Ok((visual, mut visibility)) = all.get_mut(entity) else { continue };
+                if visual.0 == id {
+                    visibility.set_if_neq(target);
+                    *n += 1;
+                }
             }
-            _ => false,
-        });
-        if entities.is_empty() {
-            index.by_form.remove(&id);
+        }
+    } else {
+        // Standalone callers can run this system without the activation plugin.
+        for (r, mut v) in &mut all {
+            if let Some((n, _)) = changed.get_mut(&r.0) {
+                v.set_if_neq(if drawn(&sim, script, r.0) { Visibility::Inherited } else { Visibility::Hidden });
+                *n += 1;
+            }
         }
     }
     let mut restored_unloaded = 0usize;

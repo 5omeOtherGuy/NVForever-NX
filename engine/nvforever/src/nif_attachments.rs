@@ -59,12 +59,6 @@ pub(crate) struct State {
     removed: HashSet<Entity>,
 }
 
-impl State {
-    pub(crate) fn has_active(&self) -> bool {
-        !self.intents.is_empty() || !self.instances.is_empty()
-    }
-}
-
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<State>().add_observer(retired);
 }

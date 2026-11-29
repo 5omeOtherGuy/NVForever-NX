@@ -19,7 +19,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::camera::{RenderTarget, ScalingMode};
-use bevy::light::cascade::NoDirectionalLightCascades;
+use bevy::light::{SimulationLightSystems, cascade::NoDirectionalLightCascades};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::transform::TransformSystems;
@@ -184,7 +184,8 @@ impl Plugin for MinimapRenderPlugin {
             PostUpdate,
             update
                 .after(TransformSystems::Propagate)
-                .before(VisibilitySystems::UpdateFrusta),
+                .before(VisibilitySystems::UpdateFrusta)
+                .before(SimulationLightSystems::UpdateDirectionalLightCascades),
         );
     }
 }

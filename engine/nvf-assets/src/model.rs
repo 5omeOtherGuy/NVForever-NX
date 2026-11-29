@@ -1841,7 +1841,27 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
     // Shapes without the window flag drawn with an environment map, each with how
     // (nif.md §6 "Environment maps on other shapes").
     let mut other_env: Vec<String> = Vec::new();
-    let allow_static_merge = !keep_cpu && !attachments && rig.is_none() && !out.jointed && !out.loose;
+    // Names can be resolved by scripts after preparation. A merge erases shape
+    // identity and hierarchy, so preserve the full model if any object is named or
+    // carries a controller, even when that controller produced no playable track.
+    // Indexed texture swaps can also address unnamed shapes [design].
+    let has_addressable_objects = || {
+        objects.iter().any(|o| {
+            o.name.as_deref().is_some_and(|name| !name.is_empty())
+                || dec.blocks[o.block].as_ref().ok()
+                    .and_then(|s| s.block_ref("controller"))
+                    .is_some_and(|controller| controller >= 0)
+        })
+    };
+    let allow_static_merge = !keep_cpu
+        && !attachments
+        && !first_person
+        && swaps.is_empty()
+        && external.is_none()
+        && rig.is_none()
+        && !out.jointed
+        && !out.loose
+        && !has_addressable_objects();
     let mut merge_candidates: Vec<StaticMergeCandidate> = Vec::new();
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
@@ -1956,10 +1976,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
             let (e, m) = props.emissive_parts();
             crate::material_anim::Look::stored(e, m, props.alpha_part())
         };
-        // Worker-thread static NIF flattening [design]: opaque/cutout shapes inside a
-        // static model sharing the exact same `NifMaterial` and vertex layout are batched
-        // into one `PreparedShape` per material, reducing ECS entity and draw-call count
-        // 2x-4x on multi-shape architecture NIFs without changing world visuals or RefVisual.
+        // Batch eligible opaque/cutout shapes that share the exact material and
+        // vertex layout, without removing any script-addressable hierarchy [design].
         if allow_static_merge
             && !hidden
             && skin.is_none()

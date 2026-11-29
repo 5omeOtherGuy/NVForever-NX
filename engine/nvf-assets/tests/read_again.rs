@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 mod made_nif;
+#[path = "read_again/static_merging.rs"]
+mod static_merging;
 use made_nif::{floats, words};
 
 const NONE: u32 = u32::MAX;
@@ -244,11 +246,16 @@ struct Game {
 
 impl Game {
     fn new(name: &str) -> Game {
+        Self::with_meshes(name, &[("room.nif", room(15).0), ("gone.nif", room(14).0)])
+    }
+
+    fn with_meshes(name: &str, models: &[(&str, Vec<u8>)]) -> Game {
         let dir = std::env::temp_dir().join(format!("nvf-read-again-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("meshes")).unwrap();
-        std::fs::write(dir.join("meshes/room.nif"), room(15).0).unwrap();
-        std::fs::write(dir.join("meshes/gone.nif"), room(14).0).unwrap();
+        for (name, bytes) in models {
+            std::fs::write(dir.join("meshes").join(name), bytes).unwrap();
+        }
         std::fs::create_dir_all(dir.join("textures")).unwrap();
         std::fs::write(dir.join("textures/wall.dds"), wall()).unwrap();
         let schema = fnv_nif::Schema::load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();

@@ -103,15 +103,19 @@ fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f
 
 /// OpenPBR / Blender 4.3+ Energy-Conserving Oren-Nayar (EON) diffuse BRDF
 /// coupled with reciprocal multi-scatter dielectric Fresnel transmission.
-fn Fd_OrenNayar(
-    input: ptr<function, LightingInput>,
-    derived_input: ptr<function, DerivedLightingInput>,
+fn nvf_diffuse_brdf(
     diffuse_color: vec3<f32>,
+    perceptual_roughness: f32,
+    roughness: f32,
+    F0_dielectric: vec3<f32>,
+    NdotV_in: f32,
+    NdotL_in: f32,
+    NdotH: f32,
+    LdotH: f32,
 ) -> vec3<f32> {
-    let r = saturate((*input).layers[LAYER_BASE].perceptual_roughness);
-    let NdotV = max((*input).layers[LAYER_BASE].NdotV, 0.0001);
-    let NdotL = max((*derived_input).NdotL, 0.0001);
-    let LdotH = (*derived_input).LdotH;
+    let r = saturate(perceptual_roughness);
+    let NdotV = max(NdotV_in, 0.0001);
+    let NdotL = max(NdotL_in, 0.0001);
 
     // Fujii-improved qualitative Oren-Nayar single-scatter (trig-free via V.L = 2*(L.H)^2 - 1).
     let VdotL = clamp(2.0 * LdotH * LdotH - 1.0, -1.0, 1.0);
@@ -132,7 +136,7 @@ fn Fd_OrenNayar(
     let f_eon = f_ss + rho_ms * (ms_factor * (1.0 / PI));
 
     // Reciprocal Kulla-Conty / OpenPBR dielectric specular-diffuse energy coupling.
-    let F0_d = (*input).F0_dielectric;
+    let F0_d = F0_dielectric;
     let E_spec_o = nvf_dielectric_E(F0_d, r, NdotV);
     let E_spec_i = nvf_dielectric_E(F0_d, r, NdotL);
     // 3-point Gauss-Legendre on mu in [0, 1] for 2*mu*E_spec(mu).
@@ -141,6 +145,23 @@ fn Fd_OrenNayar(
         + (5.0 / 18.0) * (2.0 * 0.88729833) * nvf_dielectric_E(F0_d, r, 0.88729833);
     let T_d = ((vec3(1.0) - E_spec_i) * (vec3(1.0) - E_spec_o)) / max(vec3(1.0) - E_spec_avg, vec3(1e-4));
     return f_eon * T_d;
+}
+
+fn Fd_OrenNayar(
+    input: ptr<function, LightingInput>,
+    derived_input: ptr<function, DerivedLightingInput>,
+    diffuse_color: vec3<f32>,
+) -> vec3<f32> {
+    return nvf_diffuse_brdf(
+        diffuse_color,
+        (*input).layers[LAYER_BASE].perceptual_roughness,
+        (*input).layers[LAYER_BASE].roughness,
+        (*input).F0_dielectric,
+        (*input).layers[LAYER_BASE].NdotV,
+        (*derived_input).NdotL,
+        (*derived_input).NdotH,
+        (*derived_input).LdotH,
+    );
 }
 
 ";
@@ -206,23 +227,25 @@ pub(crate) fn lighting_patched(source: &str, physical: bool) -> Option<String> {
     }
 }
 
-/// Diffuse and specular scales applied to shadow-casting spot lights (the player's
-/// flashlight, `flashlight.rs`) on first-person shapes (`FIRST_PERSON_DEPTH`: arms, held
-/// weapon, Pip-Boy) [design, #3121]. World geometry, third-person body/weapon (`BODY_LAYER`),
-/// and non-shadow-casting world spot lamps (`LIGH` `SPOT`) keep 1.0.
+/// Diffuse and specular scales applied to the player's flashlight (`flashlight.rs`), spot
+/// or point, with shadows or without, on first-person shapes (`FIRST_PERSON_DEPTH`: arms,
+/// held weapon, Pip-Boy) [design, #3121, #3280]. The shader knows the flashlight by Bevy's
+/// lightmapped-diffuse flag, which only the flashlight clears (`flashlight::made`; NVForever
+/// draws no lightmaps). World geometry, third-person body/weapon (`BODY_LAYER`), and the
+/// world's lights (`LIGH`) keep 1.0.
 pub const FIRST_PERSON_FLASHLIGHT_DIFFUSE: f32 = 0.15;
 pub const FIRST_PERSON_FLASHLIGHT_SPECULAR: f32 = 0.10;
 
-/// CPU mirror of the diffuse scale `nvf_spot_display` applies to a spot light.
+/// CPU mirror of the diffuse scale `nvf_first_person_diffuse` gives a point or spot light.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const fn spot_display_scale(first_person: bool, casts_shadows: bool) -> f32 {
-    if first_person && casts_shadows { FIRST_PERSON_FLASHLIGHT_DIFFUSE } else { 1.0 }
+pub const fn flashlight_display_scale(first_person: bool, flashlight: bool) -> f32 {
+    if first_person && flashlight { FIRST_PERSON_FLASHLIGHT_DIFFUSE } else { 1.0 }
 }
 
-/// CPU mirror of the specular scale `nvf_apply_pbr_lighting` applies to a spot light.
+/// CPU mirror of the specular scale `nvf_apply_pbr_lighting` gives a point or spot light.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const fn spot_specular_scale(first_person: bool, casts_shadows: bool) -> f32 {
-    if first_person && casts_shadows { FIRST_PERSON_FLASHLIGHT_SPECULAR } else { 1.0 }
+pub const fn flashlight_specular_scale(first_person: bool, flashlight: bool) -> f32 {
+    if first_person && flashlight { FIRST_PERSON_FLASHLIGHT_SPECULAR } else { 1.0 }
 }
 
 /// The display-value lighting sum (docs/spec-notes/world.md §8 "Light on surfaces in
@@ -263,9 +286,30 @@ fn nvf_display_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((x + 0.055) / 1.055, vec3(2.4)), x / 12.92, x <= vec3(0.04045));
 }
 
+// Whether a clustered light is the player's flashlight: the one light with Bevy's
+// lightmapped-diffuse flag cleared (nvforever flashlight.rs `made`; no lightmaps are drawn).
+@if(!PREPASS_FRAGMENT)
+fn nvf_is_flashlight(light_id: u32) -> bool {
+    return (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) == 0u;
+}
+
+// First-person shapes (`FIRST_PERSON_DEPTH`: arms, weapon, Pip-Boy) sit inside the
+// flashlight's inner core when aimed in; the flashlight, spot or point, with shadows or
+// without, is scaled down there so bright weapons and hands do not wash out to white
+// (#3121, #3280). The diffuse scale for a light; 1 elsewhere.
+@if(!PREPASS_FRAGMENT)
+fn nvf_first_person_diffuse(light_id: u32) -> f32 {
+    @if(!FIRST_PERSON_DEPTH)
+    let nvf_fp_scale = 1.0;
+    @if(FIRST_PERSON_DEPTH)
+    let nvf_fp_scale = select(1.0, 0.15, nvf_is_flashlight(light_id));
+    return nvf_fp_scale;
+}
+
 // A clustered point or spot light's diffuse light on a surface at P facing N, as display
 // values: colour × fade × attenuation × N.L (the uniform holds colour × fade × pi × light
-// unit, nvforever lights.rs `lumens`).
+// unit, nvforever lights.rs `lumens`), the flashlight's scaled on first-person shapes
+// (`nvf_first_person_diffuse`).
 @if(!PREPASS_FRAGMENT)
 fn nvf_point_display(light_id: u32, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     let light = &view_bindings::clustered_lights.data[light_id];
@@ -273,13 +317,10 @@ fn nvf_point_display(light_id: u32, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     let d2 = dot(to_light, to_light);
     let attenuation = lighting::getDistanceAttenuation(d2, (*light).color_inverse_square_range.w);
     let n_dot_l = saturate(dot(N, to_light * inverseSqrt(max(d2, 0.0001))));
-    return (*light).color_inverse_square_range.rgb * (attenuation * n_dot_l * view_bindings::view.exposure / 3.14159265);
+    return (*light).color_inverse_square_range.rgb * (attenuation * n_dot_l * nvf_first_person_diffuse(light_id) * view_bindings::view.exposure / 3.14159265);
 }
 
 // The same for a spot light, with Bevy's cone falloff (bevy_pbr::lighting::spot_light).
-// First-person shapes (`FIRST_PERSON_DEPTH`: arms, weapon, Pip-Boy) sit inside the
-// flashlight's inner core when aimed in; shadow-casting spot lights (flashlight.rs) are
-// scaled down there so bright weapons and hands do not wash out to white (#3121).
 @if(!PREPASS_FRAGMENT)
 fn nvf_spot_display(light_id: u32, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     let light = &view_bindings::clustered_lights.data[light_id];
@@ -290,11 +331,7 @@ fn nvf_spot_display(light_id: u32, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     }
     let cd = dot(-spot_dir, normalize((*light).position_radius.xyz - P));
     let cone = saturate(cd * (*light).light_custom_data.z + (*light).light_custom_data.w);
-    @if(!FIRST_PERSON_DEPTH)
-    let nvf_fp_scale = 1.0;
-    @if(FIRST_PERSON_DEPTH)
-    let nvf_fp_scale = select(1.0, 0.15, ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u);
-    return nvf_point_display(light_id, P, N) * (cone * cone * nvf_fp_scale);
+    return nvf_point_display(light_id, P, N) * (cone * cone);
 }
 
 // What is left of Bevy's ambient light in a world view, its highlight, takes the ambient
@@ -325,7 +362,10 @@ fn nvf_apply_pbr_lighting(
 ) -> vec4<f32> {";
 
 /// Replacements in `apply_pbr_lighting` [observed: bevy_pbr 0.20.1 `pbr_functions.wesl`],
-/// in order; the light loops' line occurs three times (point, spot, directional).
+/// in order; the light loops' line occurs three times (point, spot, directional). A point
+/// or spot light's `shadow` may be under 0 (a held lamp's weight past 1, bevy_pbr
+/// shadows.wesl `nvf_weigh_shadow`): the display sum takes it as it is, Bevy's own sum
+/// (the highlights, in a world view) `max(shadow, 0.0)`.
 const DISPLAY_EDITS: [(&str, &str); 7] = [
     ("@if(!PREPASS_FRAGMENT)\nfn apply_pbr_lighting(\n    in: pbr_types::PbrInput,\n) -> vec4<f32> {", DISPLAY_HELPERS),
     (
@@ -336,15 +376,18 @@ const DISPLAY_EDITS: [(&str, &str); 7] = [
     ),
     (
         "        direct_light += light_contrib * shadow;",
-        "        direct_light += light_contrib * shadow;
+        "        @if(!FIRST_PERSON_DEPTH)
+        direct_light += light_contrib * max(shadow, 0.0);
+        @if(FIRST_PERSON_DEPTH)
+        direct_light += light_contrib * (max(shadow, 0.0) * select(1.0, 0.10, nvf_is_flashlight(light_id)));
         if nvf_display { nvf_direct += nvf_point_display(light_id, in.world_position.xyz, in.N) * shadow; }",
     ),
     (
         "        direct_light += light_contrib * shadow;",
         "        @if(!FIRST_PERSON_DEPTH)
-        direct_light += light_contrib * shadow;
+        direct_light += light_contrib * max(shadow, 0.0);
         @if(FIRST_PERSON_DEPTH)
-        direct_light += light_contrib * (shadow * select(1.0, 0.10, (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u));
+        direct_light += light_contrib * (max(shadow, 0.0) * select(1.0, 0.10, nvf_is_flashlight(light_id)));
         if nvf_display { nvf_direct += nvf_spot_display(light_id, in.world_position.xyz, in.N) * shadow; }",
     ),
     (

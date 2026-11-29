@@ -34,6 +34,13 @@ top down to the first leaf that explains the time. `--log-frame-times <s>` (no v
 and `NVF_PLAY_TEST_SAMPLE` (stress_sample.rs, actors and audio counts) were used beside
 it.
 
+`--log-frame-times <s>` also logs, each period, `gpu resources: <n> buffers, <n> textures,
+<n> texture views, <n> bind groups, …` (graphics.rs; wgpu's count of what the GPU API
+holds). A count that only grows over a session is a leak, and it costs every frame: each
+command buffer takes longer to finish and submit the more there are. It found the bind
+groups the lamps' shadow views left behind at every cell change (2026-11-25,
+graphics-enhanced.md §3.17 "Third round").
+
 ### Profiling options together
 
 [documented in source] `graphics::ensure_render_diagnostics` lets
@@ -452,6 +459,21 @@ Measured on the bench machine (i9-14900K), `battle-50`, profile builds; logs pri
   machine (the step's and the pool's threads on efficiency
   cores, or sharing cores with the render and task-pool threads) more than at the
   solver's work; not measured (no sampling profiler without administrator rights).
+- **The machine half of that, measured (2026-11-28, #2082): not the cause.** [observed,
+  battle-50, profile build with `fnv_phys::step_cores`, quiet CPU: others under 3 %]
+  Of 10,540 steps in 182 s, 10,022 began on performance cores and 518 (5 %) on
+  efficiency cores; 1,915 (18 %) moved processor mid-step; the stepping thread got
+  3.17 GHz of cycles per nanosecond of step throughout, ragdolls or not. A trial that
+  pinned each step to the performance cores (`SetThreadSelectedCpuSets`, not kept)
+  ran 0 steps on efficiency cores and was no faster: 1.36 ms of rapier step a step
+  against 1.16 ms unpinned (14,763 ms over 10,794 steps, 12,262 over 10,540; 66
+  ragdolls against 59, so the battles differ), frame mean 31.2 against 29.5 ms. Of
+  the unpinned run's step time 61 % was the solve, 21 % collision detection. On a
+  loaded machine (other sessions' builds, about 80 % of the CPU) 37 % of steps began on
+  efficiency cores, so a busy PC slows the step, but a quiet one does not explain the
+  gap. [hypothesis] The gap is the game's own load: about 800 solver contacts and
+  250 manifolds at rest after the battle (corpses on the terrain and on each other)
+  against the few of the off-game piles on flat ground.
 - **Lead 2, settling settings: not changed.** Solver iterations are global (every
   physics trace and the character controller's pushes would change), and halving them
   bought only 10–35 % off the game; joint count and damping did not stop the shiver
@@ -1471,3 +1493,152 @@ and the multi-chunk scan (a batch set of more than 256 draws) ran at Goodsprings
 - **The distant trees' upkeep** (`treelod::update_distant_trees`, 0.15 ms a frame standing
   still) walks every drawn tree cell's fade step and every wanted cell each frame; only cells
   near the loaded area and the ring can change step.
+
+## 14. Weaker hardware: the presets and the new graphics options on a GTX 1050 (#4949, 2026-11-28)
+
+Asked for: how well the game runs with the graphics options added since §13, and how well it
+can be made to run on weaker hardware.
+
+[observed 2026-11-28 throughout unless said otherwise: main aeb0c677c, release build; laptop
+with an i7-7700HQ (4 cores, 8 threads), GTX 1050 4 GB (Vulkan, NVIDIA 528.79), Intel HD 630,
+32 GB; 1920 × 1080 windowed, `--log-frame-times 5` (no vsync), god mode and unseen (the stress
+aids), standing views. Per launch, the median of the 5-s windows from the first in which the
+world is fully drawn (`main_opaque_pass_3d` within 10 % of the run's last three windows): a
+launch starts with no pipeline cache, and on the first launches the opaque pass grew for 20-45 s
+after the loading screen went down while pipelines were still compiling (Goodsprings, Very High
++ enhanced: 4 → 22 ms), so the windows before that understate the frame. Launches with fewer
+than five such windows were run again for 90 s. No other session ran on the machine. Each config was a complete NVForever.ini in the launch's own home:
+the Low, Medium and High rows as the install's low.ini, medium.ini and high.ini set them
+(written by a launch that picked the preset on the settings page; a fresh install already
+reads Very High), every other row at a fresh install's value (4x MSAA, the effects off). Two
+launches of one config differed by up to 2.8 ms (27.2 and 30.0 ms), so smaller differences
+are not claimed. Logs are private.]
+
+### The presets
+
+Frames a second, the GPU's time (the sum of the top-level passes, `gpu time`) in brackets:
+
+| View | Low | Medium | High | Very High | Very High + enhanced | Max |
+|---|---|---|---|---|---|---|
+| Goodsprings 12:00 | 58 (15.2) | 40 (21.2) | 35 (25.0) | 35 (25.5) | 27 (33.9) | 10 (94) |
+| Novac 12:00 | 45 (18.7) | 35 (23.9) | 36 (23.1) | 34 (25.8) | 28 (31.2) | 13 (69) |
+| Freeside 22:00 | 60 (14.4) | 48 (18.0) | 43 (19.9) | 35 (25.2) | 36 (24.3) | 9 (104) |
+| The Strip 22:00 | 58 (9.3) | 56 (14.3) | 53 (14.0) | 55 (14.0) | 43 (20.2) | 10 (102) |
+| Prospector Saloon 20:00 | 84 (6.3) | 82 (9.1) | 84 (9.1) | 85 (9.1) | 68 (12.4) | 50 (17.6) |
+
+"Enhanced" is the enhanced look's rows (ambient occlusion Quality, longer shadows, bloom,
+sharpening, anisotropic, sun shafts, the water's reflections and effects, the terrain's height
+blend, anti-tiling and parallax). "Max" adds every row added since: volumetric clouds High,
+volumetric light at 100 %, cloud and terrain shadows, heat haze, desert haze, aerial
+perspective, night sky detail, distant lights, ALCS Quality, the mesh terrain blend, full
+detail 9 × 9, distant objects 12 cells and 4096 shadow maps. Physical lighting on top of Max
+ran at 9.7, 11.1 and 8.4 fps (Goodsprings, Novac, Freeside).
+
+- **The GPU holds the frame** in every view: the main thread took 8-17 ms of processor time a
+  frame (Max 19-31), the GPU 15-26 ms.
+- **The largest pass at every preset is `main_opaque_pass_3d`**: 9.1 of Low's 15.2 ms at
+  Goodsprings, 14.9 of Very High's 25.5. The depth prepass (3.5-4.9) and the transparent pass
+  (2.0-2.6) come next. Sun shadows (`per_view_shadow_pass`) are only 1.1-1.3 ms here, but
+  Medium over Low at Goodsprings (sun shadows on, light glow, mirrored water) costs 6 ms in all.
+- **Memory**: 2.2-3.7 GB private in the presets, 5.4-5.7 GB at Max; GPU memory at most 2.1 of
+  the 3.6 GB budget (Freeside, Max).
+
+### What each new option costs
+
+Goodsprings 12:00, Very High with only that row changed, one launch each; the baseline is the
+mean of two launches, 28.6 ms (35 fps):
+
+| Row | Frame (ms) | Cost (ms) |
+|---|---|---|
+| Volumetric clouds High | 50.2 | +21.6 |
+| Full-detail scenery 9 × 9 | 37.7 | +9.1 |
+| Blend meshes into ground | 37.2 | +8.6 |
+| Volumetric clouds Performance | 35.9 | +7.3 |
+| Ambient occlusion Quality, Performance | 33.7, 32.6 | +5.1, +4.0 |
+| Volumetric light | 33.5 | +4.9 |
+| Shadow resolution 4096 | 32.9 | +4.3 |
+| Heat haze, desert haze and aerial perspective | 32.1 | +3.5 |
+| Distant objects 12 cells | 30.7 | +2.1 |
+| Cloud shadows and terrain shadows | 30.4 | +1.8 |
+| ALCS Quality | 30.3 | +1.7 |
+| Terrain parallax | 29.3 | +0.7 (noise) |
+
+In Max the volumetric medium's trace (`nvf_medium_trace`) alone took 22 ms at Goodsprings and
+Novac and 50 ms at Freeside by night, and the opaque pass grew to 33-47 ms. ALCS by night:
+Freeside Off, Performance, Quality 35, 39, 38 fps, the Strip 55, 55, 55 (private memory 3.0 →
+3.9 GB with Quality). Against §13's RTX 5090 at 4K, where the full-detail ring and the mesh
+terrain blend cost about 0.5-0.6 ms of GPU time, they cost about 9 ms each here: on a GPU this
+size they are the dearest rows after the volumetric clouds.
+
+`--graphics-cycle` was tried for these costs and not used: with 8-s periods the `gpu time`
+sums read higher than the frame time after each switch, and each switch rebuilds pipelines.
+Nsight Systems on Windows needs Turing or newer [documented: NVIDIA's Nsight Systems system
+requirements, read 2026-11-28], so it cannot trace a GTX 1050; the engine's own pass timers
+were enough here.
+
+### The levers for weaker hardware
+
+Low with one change, frames a second:
+
+| View | Low 1080p | 1280 × 720 | MSAA off | FXAA | FSR 3.1 Performance | High + FSR Performance (High) |
+|---|---|---|---|---|---|---|
+| Goodsprings 12:00 | 58 | 69 | 61 | 61 | 57 | 44 (35) |
+| Novac 12:00 | 45 | 57 | 49 | 54 | 50 | 37 (36) |
+| Freeside 22:00 | 60 | 72 | 60 | 70 | 69 | 57 (43) |
+
+- **A lower resolution is the strongest lever** (+19-27 %); MSAA off or FXAA adds 0-17 %.
+- **FSR 3.1 costs 7.2 ms a frame on this GPU** (`nvf_fsr_3_1` at Goodsprings, Low): at 1080p
+  it gives back about what it saves at Low, and pays only from High up (+24-33 %).
+- **The processor**: the process used 33-140 ms of processor time a frame (2.5-5 of the 8
+  threads busy) where the GPU held the frame. On a 4-thread processor that work would hold it
+  instead [hypothesis: not measured on one].
+- **One GPU device lost** (a driver reset) at Freeside 22:00 with Very High + enhanced, 14 s in
+  while the cells streamed in; the panic that followed is in bevy_pbr's clustering upload
+  (`prepare_clusters_for_cpu_clustering`). The same config ran clean the second time.
+
+### The Intel HD 630
+
+[observed: the same laptop's integrated GPU (`WGPU_POWER_PREF=low`, Intel driver
+27.20.100.9664, Vulkan), main aeb0c677c with #4952's fix (wgpu-hal creates no descriptor pool
+without pool sizes), release build.] Without the fix 5 of 6 launches stopped with a native
+access violation before the first frame (#4951); with it all 29 ran. Frames a second:
+
+| View | Very High, 1080p, 4x MSAA (a fresh install) | Low, 1080p, 4x MSAA | Low, 720p, MSAA off | Low, 720p, MSAA off, no grass | Medium, 720p, MSAA off |
+|---|---|---|---|---|---|
+| Goodsprings 12:00 | 5.7 | 10.2 | 21.9 | 23.0 | 15.3 |
+| Novac 12:00 | 5.8 | 11.7 | 26.3 | 25.5 | 9.9 |
+| Freeside 22:00 | 5.9 | 7.6 | 32.1 | 32.3 | 21.1 |
+| The Strip 22:00 | 10.1 | 13.6 | 41.1 | 41.1 | 25.0 |
+| Prospector Saloon 20:00 | 14.2 | 21.9 | 59.0 | 58.9 | 31.3 |
+
+- **Out of the box it is a slide show** (6-14 fps); Low at 720p without MSAA, 2-4 times Low at
+  1080p with 4x MSAA, is the one playable setting outdoors (22-41 fps, about 26 at Novac).
+  Grass changes nothing measurable.
+- **Medium's sun shadows**: Medium over Low (sun shadows on, light glow, mirrored water) costs
+  15-63 ms here (Novac 26 → 10 fps); the earlier Novac launch on Medium put the shadow pass at
+  22.9 of 29.3 ms of GPU time.
+- **Where Low's GPU time goes** (Goodsprings, 720p): opaque 20.5, transparent 12.9, prepass 9.6
+  of 44 ms. The transparent pass is 2.0 ms on the GTX 1050 at 1080p: grass and leaf cards weigh
+  much more on this GPU [hypothesis: by the pass; no grass took only 2 ms off].
+- **The first launch's pipelines**: in the batch's first launch (Goodsprings, Very High,
+  1080p) the loading screen gave up on 188 pipelines after 15 s ("pipelines not ready after 15
+  s; going on without them") and the world was not drawn for another 36 s. In the later
+  launches, with the driver's own shader cache warm, it was fully drawn 0-25 s after the
+  loading screen went down.
+
+### Left, largest first
+
+- **The default for a weak GPU**: a fresh install is Very High with 4x MSAA, 35 fps on this
+  laptop where Low gives 45-60. A first-start choice by the GPU (as #3914 proposes for the
+  Steam Deck) would start such players on Low or Medium [design proposal].
+- **The opaque pass at Low** (9 of 15 ms): what its fragments cost at Low has not been traced;
+  a cheaper terrain or material path at Low is the largest gain left for weak GPUs.
+- **A render scale without a temporal upscaler** (#2414): 720p gave +19-27 %, where FSR 3.1's
+  own 7.2 ms eats its gain at Low.
+- **Volumetric clouds High** (+21.6 ms) and the medium's trace by night (50 ms at Freeside):
+  the row's note could say what it costs on a mid-range GPU; Performance is +7.3 (#3032).
+- **An integrated GPU's first start**: with 6-14 fps at a fresh install's settings and the
+  world undrawn for up to 36 s after the loading screen while pipelines compile, a first start
+  on Low at 720p without MSAA, and a loading screen that waits for the world's own pipelines
+  longer than 15 s on a slow GPU, would decide whether the game looks broken there.
+- **The GPU device lost above** (once in two launches).

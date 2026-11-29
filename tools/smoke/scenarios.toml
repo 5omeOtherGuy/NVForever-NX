@@ -2842,7 +2842,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-clouds"
-source = "[design, #2991] docs/design/graphics-enhanced.md §3.23 (a prototype), engine/nvforever/src/volumetric_clouds.rs, volumetric_clouds.wesl and volumetric_clouds_march.wesl: started with --graphics-only volumetric-clouds at Goodsprings at noon under a pinned weather with cloud textures (NVBlackMountainWeather), the producer of cloud_shadows.rs composes the weather's layers for the volume (Cloud shadows stays off: the sun visibility's cloud variant never turns on), the volume is drawn outdoors with a cover, and its material pipeline compiles and is ready, without a shader, pipeline or rendering error. The row's key alone is the level Normal (a third of the render size, the support probed at twice the spacing: docs/design/volumetric-medium.md, The levels). The look and the cost are checked in pictures and frame times by hand"
+source = "[design, #2991] docs/design/graphics-enhanced.md §3.23 (a prototype), engine/nvforever/src/volumetric_clouds.rs, volumetric_clouds.wesl and volumetric_clouds_march.wesl: started with --graphics-only volumetric-clouds at Goodsprings at noon under a pinned weather with cloud textures (NVBlackMountainWeather), the producer of cloud_shadows.rs composes the weather's layers for the volume (Cloud shadows stays off: the sun visibility's cloud variant never turns on), the volume is drawn outdoors with a cover, and its material pipeline compiles and is ready, without a shader, pipeline or rendering error. The plane's ground reference is the worldspace's LAND median, read once, not the camera's height at the start (#4727). The row's key alone is the level Normal (a third of the render size, the support probed at twice the spacing: docs/design/volumetric-medium.md, The levels). The look and the cost are checked in pictures and frame times by hand"
 areas = ["renderer", "graphics", "weather"]
 paths = ["engine/nvforever/src/volumetric_clouds*", "engine/nvforever/src/cloud_noise.rs", "engine/nvforever/src/cloud_shadows.rs", "engine/nvforever/src/medium*"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1" }
@@ -2851,6 +2851,7 @@ run_seconds = 20
 expect = [
   { re = 'graphics: light glow, volumetric clouds$', label = "the switch is on from the start and the graphics line names it" },
   { text = "cloud shadows: layers", label = "the producer composed the weather's layers for the volume" },
+  { re = 'cloud shadows: ground reference -?\d+ from the worldspace.s land: median -?\d+ of \d+ cells, ', count = 1, label = "#4727: the plane stands over the worldspace's own ground, read once, not over where the game was loaded" },
   { re = 'volumetric clouds: on, slab -?\d+\.\.-?\d+ \(the cloud shadows. plane\), quality \d+ ', label = "the volume is drawn: outdoors, with the weather's cover" },
   { re = 'volumetric clouds: noise generated: base 128x128x128 R8 with 8 levels, erosion 32x32x32 RGBA8 with 6 levels, 2546541 bytes, \d+ workers, \d+ ms$', label = "#3032 stage 2b: the noise textures are generated once on the row's first activation (sizes, levels, bytes)" },
   { re = 'pipeline \d+ ready after \d+ ms: volumetric_clouds_pipeline', label = "volumetric_clouds.wesl and its march module compile: the pipeline is ready" },
@@ -2880,6 +2881,7 @@ forbid = [
   { text = "failed and will not be tried again", label = "a pipeline that failed for good with the volume on" },
   { text = "failed to process shader", label = "a shader that does not build (the volume's or its march module)" },
   { text = "sun visibility: cloud on", label = "the volume alone must not switch the cloud shadows' variant on" },
+  { text = "ground reference from the camera", label = "#4727: the Mojave has LAND heights, so the ground is never the camera's" },
 ]
 
 [[scenario]]
@@ -3761,7 +3763,7 @@ forbid = [
 
 [[scenario]]
 name = "sun-shadow-hold-flashlight"
-source = "#2182 review (vendored bevy_pbr light.rs prepare_lights, nvforever shadow_rate.rs): the player's flashlight casts shadows, so switching it on or off gives the sun a new shadow texture; that frame draws every cascade instead of holding one, outdoors at noon with the staggered schedule"
+source = "#2182 review, #3779, #4955 (vendored bevy_pbr light.rs prepare_lights, nvforever shadow_rate.rs): the player's flashlight casts shadows, so switching it on grows the sun's shadow texture by a layer; that frame draws every cascade instead of holding one, outdoors at noon with the staggered schedule. Switching it off keeps that texture (#3779's high-water layer count, no reallocation per toggle), so no new texture, and the hold goes on without a rendering error"
 areas = ["renderer", "flashlight"]
 paths = ["engine/nvforever/src/shadow_rate.rs", "engine/nvforever/src/shadow_anchor.rs", "engine/vendor/bevy_pbr/src/render/light.rs", "engine/nvforever/src/flashlight.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "8:flashlight,14:flashlight" }
@@ -3772,9 +3774,9 @@ order = [[
   "flashlight: on",
   { text = "held shadow maps: a new directional shadow texture", label = "the flashlight on: a new shadow texture, every cascade drawn" },
   "flashlight: off",
-  { text = "held shadow maps: a new directional shadow texture", label = "the flashlight off: a new shadow texture, every cascade drawn" },
 ]]
-forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the shadow texture changes under held cascades" }]
+expect = [{ text = "held shadow maps: a new directional shadow texture", count = 1, label = "the flashlight off keeps the grown texture (#3779): one new texture in the run, the flashlight on's" }]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error while the shadow texture changes or is kept under held cascades" }]
 
 [[scenario]]
 name = "sun-shadow-stagger-off"
@@ -29242,17 +29244,17 @@ forbid = [{ text = "pipelines not ready after", label = "the pipelines' cap" }]
 
 [[scenario]]
 name = "start-conversation-walks-up"
-source = "issue #1544 (owner): the Legion explorers about Nelson greeted the player halfway to Novac. Their script (nvNelsonExplorerBarkSCRIPT) calls StartConversation Player once its GameMode runs, and the conversation opened at once from 10,099 units off. With the AI running, StartConversation's speaker now walks up first (fnv_game Game::walk_up_greet, fnv_ai Ai::walk_up_step)"
-note = "the player stands near Ranger Milo's post at (42000, -38000), noon; explorer 01 (0x0014F408) is placed at (51986, -38898). It runs over and opens the conversation once within 150 units, about 18 game minutes later"
+source = "issue #1544 (owner): a script's StartConversation from far off opened the conversation at once. With the AI running, the speaker now walks up first (fnv_game Game::walk_up_greet, fnv_ai Ai::walk_up_step). First checked with Nelson's explorer 01; since #4919 the explorers do not come (their script's evp drops the walk-up, as in the original; smoke nelson-explorers-stay), so the case is the original's own from #4919: Goodsprings settler GSSettlerAM 0x00104F0A, called by a script from 1,200 units, walked over and talked in 13 s"
+note = "the player about 1,200 units east of the settler at noon (he is at (-71492, 4001)); a test-aid script calls StartConversation player at 3 s"
 areas = ["ai", "dialogue", "scripts"]
 paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-game/src/dialogue.rs", "crates/fnv-game/src/functions/misc.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
-args = ["--world", "WastelandNV", "--pos=42000,-38000,6500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "3:call:0x00104F0A:StartConversation:player" }
+args = ["--world", "WastelandNV", "--pos=-70300,4000,9000", "--play", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 60
 order = [[
-  { re = 'nvNelsonExplorer01REF: walks up to the player for a script.s StartConversation: (?P<n>\d+) units away', range = [5000, 20000], label = "the explorer sets off from far away instead of talking from there" },
-  { re = 'nvNelsonExplorer01REF: has walked up to the player \((?P<n>\d+) units\) and starts the conversation, line', range = [0, 150], label = "it opens the conversation once near the player" },
-  { text = "conversation with nvNelsonExplorer01REF started (topic GREETING)", label = "then the conversation starts" },
+  { re = 'GoodspringsSettler03Ref: walks up to the player for a script.s StartConversation: (?P<n>\d+) units away', range = [800, 1500], label = "the settler sets off instead of talking from there" },
+  { re = 'GoodspringsSettler03Ref: has walked up to the player \((?P<n>\d+) units\) and starts the conversation, line', range = [0, 150], label = "it opens the conversation once near the player", known_failing = "#4935: the settler's walk-up gives up on its first step ('gets no nearer to the player') and the conversation opens from where he stands; the original's walked over in 13 s from 1,200 units" },
+  { text = "conversation with GoodspringsSettler03Ref started (topic GREETING)", label = "then the conversation starts" },
 ]]
 
 [[scenario]]
@@ -38075,6 +38077,20 @@ forbid = [
   { text = "panicked", label = "no panic" },
   { text = "split: no lobby for player 2", label = "the loopback lobby opens" },
   { re = '''split: player 2's game \(pid \d+\) did not quit in''', label = "player 2's game quits when told, not ended" },
+]
+
+[[scenario]]
+name = "nelson-explorers-stay"
+source = "#4919 (observer check 45 and its follow-up, 2026-11-28): Nelson's Legion explorers call StartConversation Player and then evp on their first GameMode (nvNelsonExplorerBarkSCRIPT); in the original the evp drops the walk-up, so with the player 1,200 units off nobody comes over. EvaluatePackage now drops a pending walk-up (crates/fnv-game/src/functions/actor.rs evaluate_package)"
+note = "a fresh game 1,200 units east of nvNelsonExplorer01REF (0x0014F408), VDeadSea below 10; before the change he walked over and stopped the player"
+areas = ["dialogue", "ai"]
+paths = ["crates/fnv-game/src/functions/actor.rs", "crates/fnv-game/src/functions/misc.rs", "crates/fnv-game/src/dialogue.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--play", "--world", "WastelandNV", "--pos=53186,-38898,5500", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 40
+expect = [
+  { text = "dialogue: 0x0014F408 EvaluatePackage drops its pending StartConversation walk-up (#4919)", label = "explorer 01's evp drops his walk-up" },
+  { re = 'actors in the player.s way: .*the nearest, 0014F408 .* is (?P<n>[\d.]+) units from touching the player', range = [900, 1400], label = "he is still about 1,200 units off at the end (the original: nobody came in 200 s)" },
 ]
 
 [[scenario]]

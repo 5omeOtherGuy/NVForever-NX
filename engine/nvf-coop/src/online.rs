@@ -257,6 +257,7 @@ impl Online {
             host_key: key_hex(key),
             name: info.name.clone(),
             listing: info.listing.clone(),
+            origin: Some(crate::BUILD_ORIGIN.into()),
         };
         let mut o = Self::new(service, Some(SignalIo::create(service, body)), Side::Host { client: None, peers: HashMap::new(), asking: HashMap::new(), secret: None, code: None }, locals);
         o.host_password = info.password;
@@ -476,7 +477,7 @@ impl Online {
                         }
                     },
                     Side::Guest { name, client, .. } => {
-                        *client = Some(GuestClient::joining(name, &key_hex(my_key), &found, self.join_hash.as_deref()));
+                        *client = Some(GuestClient::joining(name, &key_hex(my_key), &found, self.join_hash.as_deref(), Some(crate::BUILD_ORIGIN)));
                     }
                     Side::Host { secret: None, .. } => {}
                 }
@@ -535,10 +536,16 @@ impl Online {
                             let short = format!("{}-{}", &code[..3.min(code.len())], &code[3.min(code.len())..]);
                             self.events.push(OnlineEvent::Code { code: short, secret: secret.clone().unwrap_or_default() });
                         }
-                        HostEvent::JoinRequest { peer, name, key, candidates } => {
+                        HostEvent::JoinRequest { peer, name, key, candidates, origin } => {
                             // Two players of one name (the default "Courier"): the ask names
                             // the key's first characters too, as its fingerprint starts.
-                            let shown = format!("{name} ({})", key.get(..4).unwrap_or("?"));
+                            // A build from elsewhere says so (#4939): self-reported, so only a hint.
+                            let shown = if crate::unofficial(&origin) {
+                                format!("{name} ({}, a build from {origin})", key.get(..4).unwrap_or("?"))
+                            } else {
+                                format!("{name} ({})", key.get(..4).unwrap_or("?"))
+                            };
+                            log::info!("co-op: guest {peer} asks to join, build origin {origin}");
                             let Some(key) = unhex32(&key) else {
                                 c.decline(peer, "bad_key");
                                 continue;

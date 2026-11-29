@@ -60,6 +60,19 @@ End
 }
 
 #[test]
+fn addspell_with_misc_form_continues_running_the_script() {
+    let f = fixture();
+    let mut g = game(&f);
+    let result = g.run_query(
+        "Begin Function {}\nPlayerREF.AddSpell TestMisc\nSetFunctionValue 42\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(result, XVal::Num(42.0));
+    assert_eq!(qn(&mut g, "PlayerREF.AddSpell TestMisc"), 0.0);
+    assert!(g.extra.get(&FormId::PLAYER_REF).is_none_or(|e| !e.spells.contains(&FormId(MISC))));
+}
+
+#[test]
 fn addspell_and_removespell_return_values_and_non_spel() {
     let f = fixture();
     let mut g = game(&f);

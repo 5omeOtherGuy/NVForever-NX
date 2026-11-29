@@ -54,7 +54,10 @@ pub fn add_perk(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if r != FormId::PLAYER_REF {
         let max = g.data.perks.get(&perk).map_or(1, |p| p.ranks.max(1));
         let rank = g.extra.entry(r).or_default().perks.entry(perk).or_default();
-        *rank = rank.saturating_add(1).min(max);
+        if *rank >= max {
+            return none();
+        }
+        *rank += 1;
         tracing::info!("perks: {} gains {} (rank {rank})", g.data.name(r), g.data.name(perk));
         return none();
     }

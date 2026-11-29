@@ -9,10 +9,9 @@ use crate::game::{Game, InstKey};
 use fnv_script::vm::Value;
 use fnv_sim::FormId;
 
-fn magic_item(g: &Game, a: &Args) -> Result<fnv_sim::FormId, String> {
-    let s = a.form(0)?;
+fn require_magic_item(g: &Game, s: FormId) -> Result<(), String> {
     if g.data.effect_items.contains_key(&g.unclone(s)) {
-        Ok(s)
+        Ok(())
     } else {
         Err(format!("{} is not a spell, enchantment or ingestible", g.data.name(s)))
     }
@@ -24,10 +23,11 @@ fn magic_item(g: &Game, a: &Args) -> Result<fnv_sim::FormId, String> {
 /// actor already has does nothing [hypothesis].
 pub fn add_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    let s = magic_item(g, a)?;
+    let s = a.form(0)?;
     if g.data.sig(g.unclone(s)) != Some(*b"SPEL") {
         return yes(false);
     }
+    require_magic_item(g, s)?;
     g.sync_actor_effects(r);
     if let Some(x) = g.extra.get_mut(&r) {
         x.dispelled.retain(|&d| d != s);
@@ -77,7 +77,8 @@ pub fn remove_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
 /// (`crate::area_effects`).
 pub fn cast_immediate_on_self(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    let s = magic_item(g, a)?;
+    let s = a.form(0)?;
+    require_magic_item(g, s)?;
     g.apply_magic_item(r, s, Some(r), false);
     g.spread_area(r, s, Some(r), false);
     none()

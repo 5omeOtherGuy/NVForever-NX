@@ -8377,7 +8377,12 @@ impl<'a> Game<'a> {
         // in Combat or Lost counts as started, Alert (no fight yet) does not [design:
         // docs/design/save-load.md §3.2]. A start still due in such a save does not run.
         g.fighting = s.fighting.clone().unwrap_or_else(|| s.awareness.iter().filter(|(_, a)| matches!(a.state, crate::awareness::State::Combat | crate::awareness::State::Lost)).map(|(&r, _)| r).collect());
-        g.coop =crate::coop::checked(s.coop.clone()).map_err(|e| e.to_string())?;
+        g.coop = crate::coop::checked(s.coop.clone()).map_err(|e| e.to_string())?;
+        if !s.growing_damage_additive {
+            for player in &mut g.coop {
+                player.extra.flip_growing_damage_sign();
+            }
+        }
         for (&on, texture) in &s.securitron_faces {
             g.texture_swaps.set_securitron(on, texture.clone());
         }

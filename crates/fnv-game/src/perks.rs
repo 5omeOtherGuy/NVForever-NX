@@ -255,19 +255,16 @@ pub fn apply_function(function: u8, number: f64, value: f64) -> Option<f64> {
 /// 0, docs/spec-notes/levelup.md §8]. The rank the player has now.
 pub fn gain_rank(g: &mut Game, perk: FormId) -> u8 {
     let max_ranks = g.perk_def(perk).map_or(1, |p| p.ranks.max(1));
-    let (before, rank) = {
-        let r = g.player.perks.entry(perk).or_default();
-        let before = *r;
-        if before == 0 {
-            g.player.perk_order.retain(|&p| p != perk);
-            g.player.perk_order.push(perk);
-        }
-        *r = r.saturating_add(1).min(max_ranks);
-        (before, *r)
-    };
-    if rank == before {
-        return rank;
+    let held = g.player.perks.entry(perk).or_default();
+    if *held >= max_ranks {
+        return *held;
     }
+    if *held == 0 {
+        g.player.perk_order.retain(|&p| p != perk);
+        g.player.perk_order.push(perk);
+    }
+    *held += 1;
+    let rank = *held;
     let data = g.data;
     let stages: Vec<(FormId, u8)> = data
         .perks

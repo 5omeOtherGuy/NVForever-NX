@@ -640,6 +640,7 @@ An aid item's EFFECTS card (pipboy.md §5) is what using it would do to the play
 
 Chemist applies to timed positive Stimpak effects (ETYP 11) as well as Chems
 (ETYP 10). The Hardcore Stimpak lasted 12 seconds instead of 6 with Chemist
-(`wave6d7_chemist_stimpak.json`). When a positive temporary Health modifier
-ends, a living actor's resulting Health is floored to 1
-(`wave6d7_buffout_hp_floor.json`).
+(`wave6d7_chemist_stimpak.json`). Dispelling Buffout while the player had 20 HP
+left the player alive at 1 HP (`wave6d7_buffout_hp_floor.json`) [observed].
+Ending a positive temporary Health buff restores a living actor to 1 HP if damage
+in the Health damage pool leaves them below that floor [design].

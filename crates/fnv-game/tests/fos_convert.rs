@@ -1918,8 +1918,8 @@ fn v2_player_skills_limbs_perks_companions_world_and_radio_round_trip() {
     // Inventory: 1 suit worn via 0x17 + 0x30 item scale
     p.vs(1).bar();
     p.r(15).bar().i32(1).bar().vs(1).bar().vs(2).bar().u8(0x17).bar().u8(0x30).bar().f32(1.0).bar();
-    // Bit-22 spent skills
-    p.vs(2).bar().u8(38).bar().f32(25.0).bar().u8(43).bar().f32(18.0).bar();
+    // Bit-22 base overrides: spent skills and a radiation base alongside the AV3 delta.
+    p.vs(3).bar().u8(38).bar().f32(25.0).bar().u8(43).bar().f32(18.0).bar().u8(54).bar().f32(35.0).bar();
     p.b.extend_from_slice(b"\xFF\xFF\x7C\xFF\xFF\x7C\x00\x7C\x01\x01\x00\x00\x7C");
     // Perks
     p.b.extend_from_slice(b"\xAD\xDE\xAD\xDE\x7C");
@@ -2103,10 +2103,11 @@ fn v2_player_skills_limbs_perks_companions_world_and_radio_round_trip() {
     assert_eq!(pe.av_damage.get(&12), Some(&15.0));
     assert_eq!(pe.av_damage.get(&26), Some(&30.0));
     assert_eq!(pe.av_damage.get(&16), Some(&40.0));
-    assert_eq!(pe.actor_values.get(&54), Some(&120.0));
-    assert_eq!(pe.actor_values.get(&73), Some(&200.0));
-    assert_eq!(pe.actor_values.get(&74), Some(&150.0));
-    assert_eq!(pe.actor_values.get(&75), Some(&100.0));
+    assert_eq!(pe.actor_values.get(&54), Some(&35.0));
+    assert_eq!(pe.av_damage.get(&54), Some(&120.0));
+    assert_eq!(pe.av_damage.get(&73), Some(&200.0));
+    assert_eq!(pe.av_damage.get(&74), Some(&150.0));
+    assert_eq!(pe.av_damage.get(&75), Some(&100.0));
     assert_eq!(restored.world.peek(FormId::PLAYER_REF).unwrap().scale, Some(1.05));
     assert_eq!(pe.factions.get(&FormId(FACT_A)), Some(&2));
     assert_eq!(pe.factions.get(&FormId(FACT_B)), Some(&-1));
@@ -2968,7 +2969,7 @@ fn v3_havok_terminals_destructibles_limbs_ash_packages_avs_created_actors_pgre_t
     assert!(comp_ex.talked_to_pc);
     assert_eq!(comp_ex.current_package, Some(FormId(PACK_ID)));
     assert_eq!(comp_ex.av_damage.get(&16), Some(&25.0));
-    assert_eq!(comp_ex.actor_values.get(&54), Some(&140.0));
+    assert_eq!(comp_ex.av_damage.get(&54), Some(&140.0));
     assert_eq!(comp_ex.av_permanent.get(&5), Some(&4.0));
     // BUG #16: bit-20 AV1 active modifiers (18, 41) must NOT be double-counted into av_permanent!
     assert!(!comp_ex.av_permanent.contains_key(&18));
@@ -3403,7 +3404,7 @@ fn v4_hotkeys_chosen_ammo_active_effects_mid_low_avs_created_ref_vars_and_factio
     let comp_ex = restored.extra.get(&FormId(COMPANION_REF)).unwrap();
     assert_eq!(comp_ex.current_package, Some(FormId(PACK_ID)));
     assert_eq!(comp_ex.av_damage.get(&16), Some(&30.0));
-    assert_eq!(comp_ex.actor_values.get(&54), Some(&55.0));
+    assert_eq!(comp_ex.av_damage.get(&54), Some(&55.0));
     let npc_ex = restored.extra.get(&FormId(NPC_REF)).unwrap();
     assert_eq!(npc_ex.av_damage.get(&16), Some(&15.0));
     assert_eq!(npc_ex.av_permanent.get(&18), Some(&22.0));
@@ -4086,13 +4087,13 @@ fn regression_bugs_14_to_18_round_trip_cleanly() {
     //    + bit-23 ModAV + bit-22 SetAV simultaneously (BUG #15).
     let mut comp = Build { b: Vec::new() };
     push_tok18_proc(&mut comp, 3, 9, 0x10);
-    comp.vs(1).bar().u8(16).bar().f32(-15.0).bar(); // bit 21 av_damage
+    comp.vs(2).bar().u8(16).bar().f32(-15.0).bar().u8(54).bar().f32(55.0).bar(); // bit 21 av_damage
     comp.u32(0).bar().vs(1).bar().u8(37).bar().f32(25.0).bar(); // bit 20 AV1 (must NOT land in av_permanent!)
     comp.r(0).bar().r(0).bar().r(0).bar();
     // bit 23 ModAV: Charisma (8) +3.0, Luck (11) +5.0
     comp.vs(2).bar().u8(8).bar().f32(3.0).bar().u8(11).bar().f32(5.0).bar();
     // bit 22 SetAV: Medicine (37) = 80.0, Barter (32) = 75.0
-    comp.vs(2).bar().u8(37).bar().f32(80.0).bar().u8(32).bar().f32(75.0).bar();
+    comp.vs(3).bar().u8(37).bar().f32(80.0).bar().u8(32).bar().f32(75.0).bar().u8(54).bar().f32(35.0).bar();
     comp.b.extend_from_slice(b"\xFF\xFF\x7C\xFF\xFF\x7C\x00\x7C\x01\x01\x00\x00\x7C");
     push_record(
         &mut b,
@@ -4159,7 +4160,7 @@ fn regression_bugs_14_to_18_round_trip_cleanly() {
         "unexpected skipped: {:?}",
         converted.report.skipped
     );
-    assert_eq!(converted.report.converted.get("actor_av_base_overrides"), Some(&2));
+    assert_eq!(converted.report.converted.get("actor_av_base_overrides"), Some(&3));
     assert_eq!(converted.report.converted.get("actor_av_permanent"), Some(&2));
     assert_eq!(converted.report.converted.get("actor_base_sex"), Some(&1));
 
@@ -4173,6 +4174,8 @@ fn regression_bugs_14_to_18_round_trip_cleanly() {
     // BUG #15, #16, #18: Companion has tok[18]=0x10 damage, separated SetAV & ModAV, and NO bit-20 double-count!
     let comp_ex = restored.extra.get(&FormId(COMPANION_REF)).unwrap();
     assert_eq!(comp_ex.av_damage.get(&16), Some(&15.0));
+    assert_eq!(comp_ex.av_damage.get(&54), Some(&55.0));
+    assert_eq!(comp_ex.actor_values.get(&54), Some(&35.0));
     assert_eq!(comp_ex.actor_values.get(&37), Some(&80.0));
     assert_eq!(comp_ex.actor_values.get(&32), Some(&75.0));
     assert_eq!(comp_ex.av_permanent.get(&8), Some(&3.0));

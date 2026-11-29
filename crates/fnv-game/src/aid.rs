@@ -592,16 +592,19 @@ impl Game<'_> {
 
     fn release_modifier(&mut self, target: FormId, c: &mut ValueChange) {
         if c.applied != 0.0 {
-            let was_hp_buff = c.code == crate::actor_values::HEALTH && c.applied > 0.0 && !self.is_dead(target);
+            let recover_damaged_health = c.code == crate::actor_values::HEALTH
+                && !c.permanent_pool
+                && c.applied > 0.0
+                && !self.is_dead(target)
+                && self.extra.get(&target).and_then(|e| e.av_damage.get(&c.code)).is_some_and(|&damage| damage > 0.0);
             if c.permanent_pool {
                 let _ = fa::add_modifier(self, target, c.code, -c.applied);
             } else {
                 fa::add_temporary(self, target, c.code, -c.applied);
             }
-            // Removing a temporary +Health buff floors a living actor at 1.0 HP
-            // [observed 2026-11-25: w6d7p2_17_buffout_low_hp_and_dispel_settled,
-            // bufLow(hp=160.0->20.0->1.0,dead=0)].
-            if was_hp_buff {
+            // Buffout dispel left the injured player alive at 1 HP [observed].
+            // Apply the same recovery to other positive temporary Health buffs [design].
+            if recover_damaged_health {
                 let hp = fa::actor_value(self, target, crate::actor_values::HEALTH).unwrap_or(0.0);
                 if hp < 1.0 {
                     fa::restore(self, target, crate::actor_values::HEALTH, 1.0 - hp);

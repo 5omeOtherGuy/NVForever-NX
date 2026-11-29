@@ -453,6 +453,37 @@ fn player_add_perk_caps_at_data_ranks() {
 }
 
 #[test]
+fn add_perk_preserves_over_cap_saved_ranks_without_setting_quest_stage() {
+    let mut f = fixture();
+    let perk = FormId(TOUGHNESS);
+    let quest = FormId(0x7A3);
+    f.data.quests.insert(quest, fnv_game::quest::QuestDef {
+        form: quest,
+        stages: [(10, vec![])].into(),
+        ..Default::default()
+    });
+    f.data.perks.get_mut(&perk).unwrap().entries.push(fnv_game::data::PerkEntry {
+        rank: 1,
+        effect: fnv_game::data::PerkEffect::QuestStage { quest, stage: 10 },
+        ..Default::default()
+    });
+    let mut g = game(&f);
+    g.player.perks.insert(perk, 3);
+    g.player.perk_order.push(perk);
+    let npc = FormId(NPC_REF);
+    g.extra.entry(npc).or_default().perks.insert(perk, 4);
+
+    g.run_query("Begin Function {}\nPlayer.AddPerk Toughness\nEnd\n", Default::default()).unwrap();
+    assert_eq!(g.player.perks.get(&perk), Some(&3));
+    assert_eq!(g.player.perk_order, vec![perk]);
+    assert!(g.quests.get(&quest).is_none_or(|q| !q.stages_done.contains(&10)));
+
+    let ctx = fnv_game::game::RunCtx { self_ref: Some(npc), ..Default::default() };
+    g.run_query("Begin Function {}\nAddPerk Toughness\nEnd\n", ctx).unwrap();
+    assert_eq!(g.extra[&npc].perks.get(&perk), Some(&4));
+}
+
+#[test]
 fn equal_priority_perk_entries_execute_in_lifo_add_order() {
     let f = fixture();
     let mut g = game(&f);

@@ -1458,6 +1458,39 @@ fn legacy_growing_actor_values_survive_snapshot_load_and_new_pool_writes() {
 }
 
 #[test]
+fn legacy_coop_slot_migrates_all_growing_damage_once() {
+    let f = fixture();
+    let g = game(&f);
+    let codes = [DEHYDRATION, HUNGER, SLEEP_DEPRIVATION, RAD_LEVEL];
+    let mut slot = fnv_game::coop::CoopPlayer::copy_of_player(&g, 2).unwrap();
+    for (i, code) in codes.into_iter().enumerate() {
+        slot.extra.actor_values.insert(code, 50.0);
+        slot.extra.av_damage.insert(code, (i + 1) as f64);
+    }
+    slot.extra.av_damage.insert(HEALTH, 8.0);
+    let mut snapshot = g.snapshot();
+    snapshot.coop.push(slot);
+    let mut json = serde_json::to_value(snapshot).unwrap();
+    json.as_object_mut().unwrap().remove("growing_damage_additive");
+    let legacy: fnv_game::game::GameSnapshot = serde_json::from_value(json).unwrap();
+    let world = World::restore(&f.forms, &f.refs, &legacy.sim).unwrap();
+    let restored = Game::restore(&f.data, world, g.cfg, &legacy).unwrap();
+    let extra = &restored.coop_player(2).unwrap().extra;
+    for (i, code) in codes.into_iter().enumerate() {
+        assert_eq!(extra.actor_values[&code], 50.0);
+        assert_eq!(extra.av_damage[&code], -((i + 1) as f64));
+    }
+    assert_eq!(extra.av_damage[&HEALTH], 8.0);
+
+    let bytes = serde_json::to_vec(&restored.snapshot()).unwrap();
+    let current: fnv_game::game::GameSnapshot = serde_json::from_slice(&bytes).unwrap();
+    assert!(current.growing_damage_additive);
+    let world = World::restore(&f.forms, &f.refs, &current.sim).unwrap();
+    let round_tripped = Game::restore(&f.data, world, g.cfg, &current).unwrap();
+    assert_eq!(&round_tripped.coop_player(2).unwrap().extra, extra);
+}
+
+#[test]
 fn temp_effects_hide_usage_monitor_and_inactive_and_report_scaled_magnitude() {
     let f = fixture();
     let mut g = game(&f);

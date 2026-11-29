@@ -3,22 +3,22 @@ use fnv_nav::Space;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 
 #[test]
-fn placed_presence_log_omits_dynamic_refs_and_handles_full_rescan_triggers() {
+fn nav_presence_log_handles_full_rescan_triggers() {
     let forms = FormStore::default();
     let placed = RefTable::default();
     let mut world = World::new(&forms, &placed, SimConfig::default());
     let s0 = world.presence_serial();
-    assert_eq!(world.placed_presence_changes_since(s0), Some(&[][..]));
+    assert_eq!(world.nav_presence_changes_since(s0), Some(&[][..]));
 
     // Replacing enable-parent topology forces a full rescan for older cursors.
     world.set_enable_parent(FormId(0x0000_1000), Some(FormId(0x0000_2000)));
-    assert_eq!(world.placed_presence_changes_since(s0), None);
+    assert_eq!(world.nav_presence_changes_since(s0), None);
     let s1 = world.presence_serial();
-    assert_eq!(world.placed_presence_changes_since(s1), Some(&[][..]));
+    assert_eq!(world.nav_presence_changes_since(s1), Some(&[][..]));
 
     // keep_own_enable on a placed reference records that placed ID.
     world.keep_own_enable(FormId(0x0000_1000));
-    let changes = world.placed_presence_changes_since(s1).expect("incremental changes");
+    let changes = world.nav_presence_changes_since(s1).expect("incremental changes");
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].1, FormId(0x0000_1000));
 

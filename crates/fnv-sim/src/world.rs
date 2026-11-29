@@ -13,7 +13,7 @@
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{self, Calendar};
 use crate::form::{FormId, FormMap};
@@ -727,10 +727,9 @@ pub struct World<'a> {
     /// Serial of the latest bulk or enable-parent-topology presence change; any incremental
     /// consumer whose cursor is older than this falls back to a full scan [design].
     presence_full_serial: u64,
-    /// Bounded monotonic log of `(presence_serial, id)` for placed (`id < FIRST_DYNAMIC`)
-    /// reference presence mutations so navmesh door/obstacle syncs stay O(changed) instead
-    /// of scanning every door/obstacle in the world when a dynamic or unrelated reference
-    /// toggles [design].
+    /// Bounded monotonic log of `(presence_serial, id)` for placed references and
+    /// script-assigned dynamic enable parents. Other runtime references cannot change
+    /// an authored door or obstacle's presence [design].
     presence_log: Vec<(u64, FormId)>,
     /// Session-only `SetContainerRespawns` overrides: container base → whether it respawns,
     /// over its `CONT` record's `Respawns` flag (`World::container_respawns`,
@@ -744,11 +743,13 @@ pub struct World<'a> {
     /// its XESP (`None`: removed) [documented: SetEnableParent]. Not saved [hypothesis: the
     /// page does not say the change is savebaked].
     enable_parent_edits: BTreeMap<FormId, Option<crate::refs::EnableParent>>,
+    /// Runtime references currently named by script-assigned enable-parent links.
+    dynamic_enable_parents: BTreeSet<FormId>,
     /// References DisableAlt or EnableAlt set: their own enable flag counts, whatever their
     /// enable parent says [documented: DisableAlt, EnableAlt, "Ignores Disable's limitation
     /// of being unable to disable references that have an Enable Parent"; hypothesis: until
     /// SetEnableParent changes their parent]. Not saved.
-    own_enable: std::collections::BTreeSet<FormId>,
+    own_enable: BTreeSet<FormId>,
     /// Monotonic identity for this `World` instance, used by caches that track incremental
     /// reference mutations against `World::refs`.
     instance_id: u64,
@@ -820,6 +821,7 @@ impl<'a> World<'a> {
             container_respawns: BTreeMap::new(),
             zone_session: ZoneSession::default(),
             enable_parent_edits: BTreeMap::new(),
+            dynamic_enable_parents: BTreeSet::new(),
             own_enable: std::collections::BTreeSet::new(),
             instance_id: serial,
             touched_refs: std::collections::BTreeSet::new(),
@@ -2298,8 +2300,15 @@ impl<'a> World<'a> {
     /// opposite, for the session; the reference follows it again even after DisableAlt
     /// or EnableAlt [hypothesis].
     pub fn set_enable_parent(&mut self, id: FormId, parent: Option<FormId>) {
-        let pop_in = self.enable_parent(id).is_some_and(|e| e.pop_in);
+        let previous = self.enable_parent(id);
+        let pop_in = previous.is_some_and(|e| e.pop_in);
         self.enable_parent_edits.insert(id, parent.map(|reference| crate::refs::EnableParent { reference, opposite: false, pop_in }));
+        if previous.is_some_and(|e| e.reference.is_dynamic()) || parent.is_some_and(FormId::is_dynamic) {
+            self.dynamic_enable_parents = self.enable_parent_edits.values()
+                .filter_map(|edit| edit.map(|e| e.reference))
+                .filter(|r| r.is_dynamic())
+                .collect();
+        }
         self.own_enable.remove(&id);
         self.note_presence(None);
     }
@@ -2654,11 +2663,10 @@ impl<'a> World<'a> {
         self.presence_full_serial
     }
 
-    /// Placed (`id < FIRST_DYNAMIC`) reference IDs whose presence changed strictly after
-    /// `since_serial`, or `None` if a full rescan is required (new world, `set_enable_parent`,
-    /// or log overflow). Dynamic `0xFFxxxxxx` refs are omitted because they can never be
-    /// authored doors, navmesh obstacles, or authored XESP enable parents [design].
-    pub fn placed_presence_changes_since(&self, since_serial: u64) -> Option<&[(u64, FormId)]> {
+    /// Navigation presence changes strictly after `since_serial`: placed references
+    /// and runtime references named by script-assigned enable-parent links. Returns
+    /// `None` if a new world, topology edit or log overflow requires a full rescan [design].
+    pub fn nav_presence_changes_since(&self, since_serial: u64) -> Option<&[(u64, FormId)]> {
         if since_serial < self.presence_full_serial || since_serial > self.presence_serial {
             return None;
         }
@@ -2669,7 +2677,7 @@ impl<'a> World<'a> {
     fn note_presence(&mut self, id: Option<FormId>) {
         self.presence_serial += 1;
         match id {
-            Some(r) if r < FormId::FIRST_DYNAMIC => {
+            Some(r) if !r.is_dynamic() || self.dynamic_enable_parents.contains(&r) => {
                 const MAX_LOG: usize = 2048;
                 if self.presence_log.len() >= MAX_LOG {
                     self.presence_log.clear();

@@ -858,28 +858,35 @@ struct NavPresenceIndex {
 }
 
 impl NavPresenceIndex {
+    fn index_enable_parents(
+        world: &fnv_sim::World<'_>,
+        root: u32,
+        dependents: &mut std::collections::HashMap<FormId, Vec<u32>>,
+    ) {
+        let child = FormId(root);
+        let Some(mut parent) = world.enable_parent(child) else { return };
+        let mut visited = std::collections::HashSet::from([child]);
+        while visited.insert(parent.reference) {
+            // Follow the links once per reference, even in a cycle. The live
+            // presence check handles missing parents, inversion and own-enable overrides.
+            dependents.entry(parent.reference).or_default().push(root);
+            let Some(next) = world.enable_parent(parent.reference) else { break };
+            parent = next;
+        }
+    }
+
     fn build(game: &Game, nav: &NavGraph) -> Self {
         let door_refs = nav.door_refs();
         let mut doors = std::collections::HashSet::with_capacity(door_refs.len());
         let mut door_dependents: std::collections::HashMap<FormId, Vec<u32>> = std::collections::HashMap::new();
         for d in door_refs {
             doors.insert(d);
-            let mut cur = FormId(d);
-            for _ in 0..16 {
-                let Some(ep) = game.world.enable_parent(cur) else { break };
-                door_dependents.entry(ep.reference).or_default().push(d);
-                cur = ep.reference;
-            }
+            Self::index_enable_parents(&game.world, d, &mut door_dependents);
         }
         let obstacle_count = nav.obstacles.len();
         let mut obstacle_dependents: std::collections::HashMap<FormId, Vec<u32>> = std::collections::HashMap::new();
         for &r in nav.obstacles.keys() {
-            let mut cur = FormId(r);
-            for _ in 0..16 {
-                let Some(ep) = game.world.enable_parent(cur) else { break };
-                obstacle_dependents.entry(ep.reference).or_default().push(r);
-                cur = ep.reference;
-            }
+            Self::index_enable_parents(&game.world, r, &mut obstacle_dependents);
         }
         NavPresenceIndex {
             nav_ptr: nav as *const NavGraph as usize,
@@ -1075,7 +1082,7 @@ impl Ai {
         // (or enable-parent descendants) that actually changed presence.
         if !locks_moved {
             if let Some(prev_presence) = prev.map(|a| a.2) {
-                if let Some(changes) = game.world.placed_presence_changes_since(prev_presence) {
+                if let Some(changes) = game.world.nav_presence_changes_since(prev_presence) {
                     if changes.is_empty() {
                         return None;
                     }
@@ -1211,7 +1218,7 @@ impl Ai {
         // presence since `prev`, avoiding an O(all_doors) scan on dynamic or unrelated edits.
         let doors_to_check: Vec<u32> = if let Some((prev_world, prev_serial)) = prev {
             if prev_world == world_epoch {
-                if let Some(changes) = game.world.placed_presence_changes_since(prev_serial) {
+                if let Some(changes) = game.world.nav_presence_changes_since(prev_serial) {
                     if changes.is_empty() {
                         return None;
                     }
@@ -1300,7 +1307,7 @@ impl Ai {
         let cur_stamp = nav.obstacles_stamp();
         let obs_to_check: Option<Vec<u32>> = if let Some((prev_world, prev_serial, prev_stamp)) = self.applied_obstacles {
             if prev_world == world_epoch && prev_stamp == cur_stamp {
-                if let Some(changes) = game.world.placed_presence_changes_since(prev_serial) {
+                if let Some(changes) = game.world.nav_presence_changes_since(prev_serial) {
                     if changes.is_empty() {
                         self.applied_obstacles = Some((world_epoch, cur_serial, cur_stamp));
                         return None;

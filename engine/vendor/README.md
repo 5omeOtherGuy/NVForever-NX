@@ -27,6 +27,15 @@ In `bevy_winit/src/winit_windows.rs`, `attempt_grab` is a no-op returning
 desktop cursor-grab API and winit otherwise logs `Unable to ungrab cursor` and
 `Could not set cursor grab mode` during initial `CursorOptions` sync.
 
+Second change (split screen), `src/hardware_input.rs` and two early returns in
+`src/state.rs` (`window_event`, `device_event`): `hardware_input::set_ignored(true)` makes
+the event loop drop this machine's keyboard, mouse, touch, gesture and text-input window
+events and raw mouse motion before they become Bevy messages (counted, `dropped()`).
+Split screen's player 2 game (nvforever `split.rs`, module notes, Focus) turns it on: this
+PC's keyboard and mouse are player 1's, whichever window has the focus, while input an
+app writes as messages itself (test aids) still arrives. Off by default; nothing else
+changes.
+
 Source: crates.io `bevy_winit` 0.20.1, archive SHA-256
 `397c685e6ab6d4d87b89fb4ce11993c223d0e3c7b34c415cb4b9f69f213d85b6`.
 
@@ -216,21 +225,21 @@ docs/design/graphics-enhanced.md §3.17), each part marked `NVForever (main pass
 Without the override the scale and offset are (1, 1) and (0, 0), upstream's march. Bevy's
 screen-space reflections (`ssr.wesl`) keep the defaults.
 
-No directional shadows for one lighting call (the NIF shader's shade light,
-nvf_assets `nif_material.wesl` `with_shade_light`), each part marked `NVForever (no
-directional shadows)`:
+First-person shade light shadow override (nvf_assets `nif_material.wesl`
+`apply_shade_light`), each part marked `NVForever (first-person shade light)`:
 
-- `src/render/mesh_types.wesl`: `NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT` (bit 26 of a
-  `PbrInput`'s flags, which bevy_pbr leaves unused; set by shaders only, never by the CPU).
-- `src/render/pbr_functions.wesl` `apply_pbr_lighting`: the directional loop's shadow-map,
-  transmitted-lobe and contact-shadow conditions skip the light's shadow while the bit is
-  set; point and spot lights keep theirs. `with_shade_light` relit with the receiver bit
-  cleared before, which also dropped the lamps' shadows and changed the ambient occlusion's
-  factor on lamps; its extrapolation (by up to 1/share) turned that difference into a glow
-  on the first-person arms, weapon and Pip-Boy [observed 2026-11-19, Prospector Saloon at
-  22:00, ALC shadows Quality with ambient occlusion; gone after the change].
+- `src/render/pbr_types.wesl`: under `@if(SHADE_LIGHT)`, adds `nvf_shade_shadow: f32`
+  (default `-1.0`), `nvf_shade_sun: u32`, and `nvf_shade_aux: u32` to `PbrInput`.
+- `src/render/pbr_functions.wesl` `apply_pbr_lighting`: under `@if(SHADE_LIGHT)`, when
+  `in.nvf_shade_shadow >= 0.0`, substitutes `in.nvf_shade_shadow` directly as the sun's
+  cascade shadow value (before `NVF_SUN_VISIBILITY` applies cloud/terrain visibility) and
+  zeroes the auxiliary `ArmsShade` light (`shadow = 0.0`), skipping their cascade fetches
+  in the single lighting pass. This replaces the earlier two-pass `with_shade_light`
+  extrapolation (and its `NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT` workaround), which
+  broke whenever `GAME_CLIP` (nvforever `lights/display_shader.rs`) clamped bright sunlit
+  channels independently and amplified channel differences by `1 / ARMS_SHADE_SHARE = 1024`.
 
-Without the bit set the lighting is upstream's.
+Without the `SHADE_LIGHT` shader def the lighting is upstream's.
 
 Another change (one resolve, docs/design/frame-rate-audit.md §9), in `src/transmission/`,
 each part marked `NVForever one resolve`, with `ViewTarget::set_resolve_deferred` in
@@ -916,6 +925,14 @@ cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CA
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+[design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
+test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead
+of `Rgba16Float` (64), read once. Nothing changes without it. With it the target has no
+alpha, so the Pip-Boy screen's mark (`imagespace.wesl` `SCREEN_MARK`) is lost and the
+screen takes the image-space grade; HDR output and the upscalers are not tested with it. It
+is there to measure the bandwidth saving (#3973: 1.1-1.5 ms a frame at 1080p on a Steam
+Deck with Light glow on) until the owner decides where the format applies.
+
 [documented: `src/render_resource/pipeline_cache.rs::create_pipeline_task`, #2317]
 `RENDER_DEVICE_API_GATE` gates pipeline creation on task threads (and synchronous creation).
 Each compilation holds its read side. NVForever's device poll thread shares it;
@@ -1315,6 +1332,17 @@ Test aid (marked `NVForever (2026-11-19)`, `src/vulkan/mod.rs` `spirv_salt` and
 into each shader module's SPIR-V generator word, which names only the tool that wrote it, so
 a driver's own shader cache sees new code: a first launch after a driver update, on demand,
 for measuring (perf/pipeline-cache). Without it nothing changes.
+
+Older Vulkan drivers (marked `NVForever (2026-11-28)`, `src/vulkan/descriptor.rs`
+`create_descriptor_pool`, #4951): a descriptor pool for a layout with no descriptors gets one
+`SAMPLER` pool size of 1 instead of none. wgpu-core makes such a layout in `Device::new`
+(its internal empty bind group layout), and wgpu-hal 30 makes a pool for every new layout
+up front, so every start called `vkCreateDescriptorPool` with `poolSizeCount = 0`, which
+Vulkan required to be non-zero before 1.3.215 [documented: gfx-rs/wgpu#10124's description,
+citing the Vulkan-Docs changelog]. On an Intel HD 630 (driver 27.20.100.9664) that faulted
+inside the driver before the first frame in 5 of 6 launches [observed, 2026-11-28]. It is
+upstream's change exactly: gfx-rs/wgpu#10124 on trunk, the 30.x backport gfx-rs/wgpu#10985
+open. Drop it when the wgpu-hal that Bevy uses carries it.
 
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 

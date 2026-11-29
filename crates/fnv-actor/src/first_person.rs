@@ -74,7 +74,9 @@ pub fn is_first_person_shape(name: &str) -> bool {
 /// Whether a skin partition of body part `bp` (nif.xml `BSDismemberBodyPartType`,
 /// documentation only; docs/spec-notes/dismemberment.md §2.5) is of an arm: BP_LEFTARM,
 /// BP_LEFTARM2, BP_RIGHTARM, BP_RIGHTARM2 (3–6) and their torso sections (part × 1000)
-/// [documented: docs/spec-notes/actors.md §1.2 and docs/spec-notes/dismemberment.md §2.5].
+/// [documented: the type's names; observed: in the NCR Trooper Fatigues those partitions
+/// are skinned to the arm bones, the left one's 3000 from the shoulder down the upper arm
+/// and 3 to the elbow, actors.md §1.2].
 pub fn is_arm_body_part(bp: u16) -> bool {
     matches!(bp, 3..=6 | 3000 | 4000 | 5000 | 6000)
 }
@@ -125,8 +127,10 @@ pub fn show(actors: &ActorForms, p: &Part) -> Option<Show> {
     }
 }
 
-/// Whether a part that shows as `show` selects the shape named `name` by name.
-/// For a mixed worn-armour shape, [`mixed_arms_shape`] selects a partition split.
+/// Whether the first-person rig draws the shape named `name` of a part that shows as
+/// `show` (`None`: the part is not in first person at all). The third-person body hides
+/// the same shapes while the arms rig is up in front of it (player-body.md §1.5). A mixed
+/// worn-armour `Arms…` shape is split by partition instead ([`mixed_arms_shape`], #4977).
 pub fn shape_shows(show: Option<Show>, name: Option<&str>) -> bool {
     match show {
         Some(Show::Whole) => true,

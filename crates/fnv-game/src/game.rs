@@ -2096,8 +2096,8 @@ pub struct Game<'a> {
     /// Dialogue lines being said (SayTo, Say), one per speaker.
     pub speech: Vec<Speech>,
     /// (Speaker, target, topic) of the NPC conversation line whose result script is
-    /// running. Kept during the end result even after the line leaves `speech`.
-    conversation_result_line: Option<(FormId, FormId, FormId)>,
+    /// running. Kept during the end result even after the line leaves `speech`. An array, not a tuple: never saved (`SAVE_PAIR_FIELDS`).
+    conversation_result_line: Option<[FormId; 3]>,
     /// SayTo calls that found no line the speaker could say, (speaker, topic): their
     /// SayToDone blocks run in the next frame ([`Game::say`]); saved, as a save lands
     /// between frames (`GameSnapshot::say_to_unsaid`).
@@ -6062,7 +6062,7 @@ impl<'a> Game<'a> {
     pub fn say_by_script(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, say_to: bool) -> Option<FormId> {
         // [hypothesis, #4976, docs/spec-notes/dialogue.md §5.1] The conversation
         // already plays the line that its result script asks the same actor to say.
-        if say_to && target.is_some_and(|target| self.conversation_result_line == Some((speaker, target, topic))) {
+        if say_to && target.is_some_and(|target| self.conversation_result_line == Some([speaker, target, topic])) {
             return None;
         }
         // A line said through a talking activator is the activator's here ([`Game::say`]).
@@ -6225,7 +6225,7 @@ impl<'a> Game<'a> {
         if let Some(&first) = def.response_order().first() {
             self.ask_response_idles(speaker, target, info, first);
         }
-        let conversation_line = conversation.and(target).map(|target| (speaker, target, topic));
+        let conversation_line = conversation.and(target).map(|target| [speaker, target, topic]);
         if let Some(u) = def.begin {
             self.run_speech_result(u, speaker, def.quest, conversation_line);
         }
@@ -6235,7 +6235,7 @@ impl<'a> Game<'a> {
         self.jip_dialog_topic(speaker, topic, info);
     }
 
-    fn run_speech_result(&mut self, unit: UnitId, speaker: FormId, quest: Option<FormId>, conversation_line: Option<(FormId, FormId, FormId)>) {
+    fn run_speech_result(&mut self, unit: UnitId, speaker: FormId, quest: Option<FormId>, conversation_line: Option<[FormId; 3]>) {
         self.emit(EventKind::ResultScript { unit: self.data.unit(unit).key(), on: Some(speaker) });
         let outer = std::mem::replace(&mut self.conversation_result_line, conversation_line);
         self.run_result(unit, RunCtx { self_ref: Some(speaker), action_ref: None, quest });
@@ -6449,7 +6449,7 @@ impl<'a> Game<'a> {
                     Some(t) => self.talking_through.replace((speaker, t)),
                     None => self.talking_through,
                 };
-                let conversation_line = s.conversation.and(s.target).map(|target| (speaker, target, s.topic));
+                let conversation_line = s.conversation.and(s.target).map(|target| [speaker, target, s.topic]);
                 self.run_speech_result(u, speaker, def.quest, conversation_line);
                 self.talking_through = outer_through;
                 then = self.farewell_then.take().filter(|_| s.farewell);

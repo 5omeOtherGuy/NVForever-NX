@@ -595,8 +595,7 @@ impl Game<'_> {
             let recover_damaged_health = c.code == crate::actor_values::HEALTH
                 && !c.permanent_pool
                 && c.applied > 0.0
-                && !self.is_dead(target)
-                && self.extra.get(&target).and_then(|e| e.av_damage.get(&c.code)).is_some_and(|&damage| damage > 0.0);
+                && !self.is_dead(target);
             if c.permanent_pool {
                 let _ = fa::add_modifier(self, target, c.code, -c.applied);
             } else {
@@ -605,9 +604,13 @@ impl Game<'_> {
             // Buffout dispel left the injured player alive at 1 HP [observed].
             // Apply the same recovery to other positive temporary Health buffs [design].
             if recover_damaged_health {
-                let hp = fa::actor_value(self, target, crate::actor_values::HEALTH).unwrap_or(0.0);
-                if hp < 1.0 {
-                    fa::restore(self, target, crate::actor_values::HEALTH, 1.0 - hp);
+                let health = crate::actor_values::HEALTH;
+                if let Ok(hp) = fa::actor_value(self, target, health) {
+                    // Recover only when removing damage alone can reach the floor.
+                    let damage = fa::damage(self, target, health);
+                    if hp < 1.0 && hp + damage >= 1.0 {
+                        fa::restore(self, target, health, 1.0 - hp);
+                    }
                 }
             }
         }

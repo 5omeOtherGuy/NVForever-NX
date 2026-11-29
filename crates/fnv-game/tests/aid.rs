@@ -1337,6 +1337,15 @@ fn dispelling_temp_health_buff_at_low_hp_floors_living_actor_at_one_hp() {
     g.dispel(P, None, |e| e.source == FormId(HP_BUFF_ALCH));
     assert!(!g.is_dead(P));
     assert!((actor_value(&mut g, P, HEALTH).unwrap() - 1.0).abs() < 1e-6);
+
+    let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+    set_actor_value_current(&mut g, P, HEALTH, 0.5).unwrap();
+    g.ingest(P, FormId(HP_BUFF_ALCH));
+    add_actor_value_damage(&mut g, P, HEALTH, 0.25);
+    g.dispel(P, None, |e| e.source == FormId(HP_BUFF_ALCH));
+    assert!(!g.is_dead(P));
+    assert_eq!(actor_value(&mut g, P, HEALTH).unwrap(), 0.25);
+    assert_eq!(g.extra[&P].av_damage[&HEALTH], 0.25);
 }
 
 #[test]

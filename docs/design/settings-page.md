@@ -30,7 +30,7 @@ one is broken. Read §1–§4 for how the page works.
    latency; Graphics holds what the picture shows (shadows, lighting and effects, water,
    detail and distance). No Graphics row or preset touches a Display row.
 3. **NVF Features** holds only what the owner named (`NVF_FEATURES_KEYS`: Advanced Movement,
-   Grass Fires, Quick Loot, Light Campfires: owner 2026-11-28, #4885; Poker tables:
+   Grass Fires, Quick Loot, Light Campfires: owner 2026-11-28, #4885; Poker tables and Pip-Boy glance:
    owner 2026-11-27). A bigger gameplay
    change is *offered* to the owner for that tab; never put a row there without the
    owner's word (`settings_layout::check` refuses another key).
@@ -151,7 +151,7 @@ Audio and Controls, observed in the original's pause menu, 2026-11-09].
 | Audio | (none) | `volume-master`, `volume-music`, `volume-footstep`, `volume-voice`, `volume-effects`, `volume-radio`, `music`, `voice`, `reverb`, `voice-reverb` |
 | Controls | (none) | the Controls tab's own rows (§4), then `button-style`, `aim-assist`, `aim-slowdown`, `aim-lock` |
 | NVF Features | Advanced Movement | `advanced-movement` (the Global Toggle), `movement-weight` (a dropdown, 25-100 %) |
-| NVF Features | Gameplay (after an empty line) | `movement-inertia`, `weapon-handling`, `advanced-recoil`, `sprint` (#3000; not greyed under the Global Toggle, as its neighbours; its binding at the end of Controls › Movement, unbound by default and greyed while off; Run keeps Left Shift, the maintainer's decision on #3002), `poker-tables` (the owner's word, 2026-11-27) |
+| NVF Features | Gameplay (after an empty line) | `movement-inertia`, `weapon-handling`, `advanced-recoil`, `sprint` (#3000; not greyed under the Global Toggle, as its neighbours; its binding at the end of Controls › Movement, unbound by default and greyed while off; Run keeps Left Shift, the maintainer's decision on #3002), `poker-tables`, `PipBoyGlance` (the owner's word, 2026-11-27) |
 | NVF Features | Visual Only (after an empty line) | `weapon-inertia`, `animation-smoothing`, `camera-motion` (player-body.md §1.4a.3) |
 | Graphics | Quality | `quality` (#1966; only when the install has its preset files: docs/spec-notes/quality-presets.md) |
 | Graphics | Picture | `enhanced` (#1966; removed by the overhaul), `grade`, `sun-shadows`, `upscaler`, `upscaler-quality`, `dlss-model`, `fsr-library`, `frame-generation`, `frame-generation-frames`, `anti-aliasing`, `latency-reduction`, `shadow-filter`, `ambient-occlusion`, `fine-shadows`, `cloud-shadows` (#2670), `terrain-shadows` (#2671), `light-shadows`, `bloom`, `glow`, `eye-adaptation`, `neon-glow`, `sharpen`, `anisotropic`, `terrain-height-blend` (#2550), `terrain-anti-tiling` (#2551), `terrain-parallax` (#3322; under Detail and Distance after `terrain-anti-tiling`, greyed while `authored-materials` is off), `light-shafts`, `heat-haze`, `desert-haze` (#2675; under Lighting and Effects since the overhaul), `aerial-perspective` (#2993, after `desert-haze`), `night-sky-detail` (#2995, after `aerial-perspective`), `water-reflections`, `water-mirror`, `smooth-terrain` (#2149) |
@@ -185,8 +185,11 @@ rows (Tweaks › Quality of Life › Flashlight), #3348's `hdr-output` (Display 
 after `resolution`: a list, so before the switch `borderless`), #3783's `occlusion-culling`
 (Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
-`night-sky-detail`; read at the next start), and #4690's `tonemap-preset` (after
-`physical-pbr`, a list of the presets found at the start). The
+`night-sky-detail`; read at the next start), `subsurface-scattering` (after
+`physical-pbr`; read at the next start), #4690's `tonemap-preset` (after
+`subsurface-scattering`, a list of the presets found at the start), split screen's `split-layout`
+(Display › Screen, after `borderless`; greyed while Co-op is off), and the Pip-Boy glance's
+`PipBoyGlance` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27). The
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category
 [observed: #1953], hence Interface there.
 

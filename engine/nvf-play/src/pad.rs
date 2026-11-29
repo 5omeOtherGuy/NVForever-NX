@@ -32,7 +32,10 @@
 
 use bevy::prelude::*;
 
+pub mod binding;
+pub mod capture;
 pub(crate) mod device;
+pub mod resolver;
 pub mod pointer;
 pub use device::{ActionButtons, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
 
@@ -977,6 +980,13 @@ pub struct MenuKeys {
     held: Vec<KeyCode>,
 }
 
+impl MenuKeys {
+    /// Whether a controller's button or stick holds `k` down now.
+    pub fn holds(&self, k: KeyCode) -> bool {
+        self.held.contains(&k)
+    }
+}
+
 /// Start: Esc, always.
 const ALWAYS: [(GamepadButton, KeyCode); 1] = [(GamepadButton::Start, KeyCode::Escape)];
 /// In a menu.
@@ -1465,8 +1475,13 @@ impl Plugin for PadPlugin {
             .init_resource::<PadInUse>()
             .init_resource::<PadGlyphs>()
             .init_resource::<pointer::PadPointer>()
+            .init_resource::<resolver::PadResolver>()
+            .init_resource::<capture::PadCapture>()
             .add_message::<bevy::window::CursorMoved>()
             .add_systems(PreUpdate, (track_pad, update_stick_buttons, menu_keys, sync_labels).chain().after(InputSystems).after(device::automatic))
+            // The binding kinds (docs/design/controller.md §2a): after the switching filter,
+            // before every reader (Update).
+            .add_systems(PreUpdate, resolver::resolve.after(update_stick_buttons).after(device::automatic))
             // The pointer sleeps with the controller (#2310): before UI focus and picking read it.
             .add_systems(PreUpdate, pointer::follow.after(InputSystems).after(device::automatic).before(bevy::ui::UiSystems::Focus).before(bevy::picking::PickingSystems::ProcessInput))
             .add_systems(Update, (log_pads, load_pad_glyphs.before(crate::PlaySet::Ui)));
@@ -1995,6 +2010,45 @@ mod tests {
             }
             // Idle trigger axes a2/a5 must remain unmapped so they cannot drift RightStickY.
             assert!(!fields.iter().any(|f| f.ends_with(":a2") || f.ends_with(":a5")), "{guid} unexpectedly maps a2/a5: {line}");
+        }
+    }
+
+    #[test]
+    fn bundled_gilrs_db_maps_nacon_3285_0607_on_linux() {
+        let db = include_str!("../../vendor/gilrs/SDL_GameControllerDB/gamecontrollerdb.txt");
+        let guid = "03000000853200000706000012010000";
+        let line = db
+            .lines()
+            .find(|l| l.starts_with(guid) && l.contains("platform:Linux"))
+            .unwrap_or_else(|| panic!("missing Linux mapping for Nacon GC100 ({guid})"));
+        let fields: Vec<&str> = line.split(',').collect();
+        assert_eq!(fields[0], guid);
+        assert_eq!(fields[1], "Nacon GC100");
+        for required in [
+            "a:b0",
+            "b:b1",
+            "x:b2",
+            "y:b3",
+            "leftshoulder:b4",
+            "rightshoulder:b5",
+            "back:b6",
+            "start:b7",
+            "guide:b8",
+            "leftstick:b9",
+            "rightstick:b10",
+            "leftx:a0",
+            "lefty:a1",
+            "lefttrigger:a2",
+            "rightx:a3",
+            "righty:a4",
+            "righttrigger:a5",
+            "dpup:h0.1",
+            "dpright:h0.2",
+            "dpdown:h0.4",
+            "dpleft:h0.8",
+            "platform:Linux",
+        ] {
+            assert!(fields.contains(&required), "{guid} missing {required} in {line}");
         }
     }
 }

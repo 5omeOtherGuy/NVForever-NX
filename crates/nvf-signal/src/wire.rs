@@ -126,6 +126,27 @@ pub fn from_wire(cands: &[WireCandidate]) -> Vec<Candidate> {
     cands.iter().filter_map(WireCandidate::parse).collect()
 }
 
+/// The origin the main repository's release builds report (lowercased, as the service keeps it).
+pub const OFFICIAL_ORIGIN: &str = "lootjunkieazza/nvforever";
+
+/// The origin of a build that sent none (one from before the field, #4939).
+pub const UNKNOWN_ORIGIN: &str = "unknown";
+
+fn unknown_origin() -> String {
+    UNKNOWN_ORIGIN.into()
+}
+
+/// A build's origin as it reported it: the GitHub repository (`owner/name`) whose CI built it,
+/// or `source` for a local build, lowercased; missing or malformed is [`UNKNOWN_ORIGIN`]. It
+/// is self-reported: a label for telling builds apart and blocking a misbehaving one, never
+/// proof that a build is genuine (#4939).
+pub fn clean_origin(v: Option<&str>) -> String {
+    match v {
+        Some(s) if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)) => s.to_ascii_lowercase(),
+        _ => unknown_origin(),
+    }
+}
+
 /// `POST /v1/lobbies`, the host's request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateLobby {
@@ -143,6 +164,9 @@ pub struct CreateLobby {
     /// Wire 2: the lobby browser's listing. None: private, no password (wire 1's lobbies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing: Option<Listing>,
+    /// Where the build came from ([`clean_origin`]); None from builds before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// The answer to [`CreateLobby`].
@@ -163,6 +187,9 @@ pub struct LobbyCreated {
 pub struct LobbyInfo {
     pub protocol: u32,
     pub build: String,
+    /// The host build's origin ([`clean_origin`]).
+    #[serde(default = "unknown_origin")]
+    pub origin: String,
     pub load_order_hash: String,
     pub players: u8,
     pub max_players: u8,
@@ -299,6 +326,9 @@ pub struct BrowseRow {
     pub age: u64,
     pub protocol: u32,
     pub build: String,
+    /// The host build's origin ([`clean_origin`]).
+    #[serde(default = "unknown_origin")]
+    pub origin: String,
     pub load_order_hash: String,
 }
 
@@ -343,6 +373,9 @@ pub enum ToService {
         candidates: Vec<WireCandidate>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
+        /// Where the guest's build came from ([`clean_origin`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
     /// Host (wire 2): the listing changed (place, title, visibility). `public: false` takes the
     /// lobby off the browser at once.
@@ -396,7 +429,15 @@ pub enum FromService {
     /// To a guest: the host has been asked; wait.
     Waiting { peer: PeerNo },
     /// To the host: a guest asks to join.
-    Join { peer: PeerNo, name: String, key: KeyHex, candidates: Vec<WireCandidate> },
+    Join {
+        peer: PeerNo,
+        name: String,
+        key: KeyHex,
+        candidates: Vec<WireCandidate>,
+        /// The guest build's origin, cleaned by the service.
+        #[serde(default = "unknown_origin")]
+        origin: String,
+    },
     /// To a guest: the host accepted.
     Accepted { host_key: KeyHex, host_name: String, candidates: Vec<WireCandidate> },
     /// To a guest: the host declined.

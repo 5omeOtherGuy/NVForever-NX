@@ -406,9 +406,15 @@ fn map_buffers(mut readbacks: ResMut<GpuReadbacks>) {
         let buffer = readback.buffer.clone();
         let tx = readback.tx.clone();
         slice.map_async(wgpu::MapMode::Read, move |res| {
-            res.expect("Failed to map buffer");
+            if let Err(e) = res {
+                bevy_log::warn!("GPU readback map_async failed: {e}");
+                return;
+            }
             let buffer_slice = buffer.slice(..);
-            let data = buffer_slice.get_mapped_range().unwrap();
+            let Ok(data) = buffer_slice.get_mapped_range() else {
+                bevy_log::warn!("GPU readback get_mapped_range failed");
+                return;
+            };
             let result = Vec::from(&*data);
             drop(data);
             buffer.unmap();

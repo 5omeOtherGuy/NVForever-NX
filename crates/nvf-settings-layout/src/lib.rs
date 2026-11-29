@@ -202,7 +202,9 @@ pub const SECTIONS: &[Section] = &[
     ),
     section("Audio", Some("Volume"), &["volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio"]),
     section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb"]),
-    section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble"]),
+    // Hold time, Double-tap window and Combo window: the controller's binding kinds
+    // (controller.md §2a).
+    section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble", "controls:hold-time", "controls:double-tap", "controls:combo-window"]),
     section("Controls", Some("Look"), &["controls:invert", "controls:sensitivity", "controls:vertical", "controls:aim-sensitivity"]),
     section("Controls", Some("Aim Assist"), &["aim-assist", "aim-slowdown", "aim-lock"]),
     section(
@@ -222,16 +224,35 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Sprint",
         ],
     ),
-    section("Controls", Some("Combat"), &["controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon"]),
+    // The controller's split holds (`controls:padbind:`, nvf-play `bindings::SPLITS`) stand
+    // after the control they came out of; with the keyboard Holster Weapon and Toggle Light
+    // stay with the tweaks' keys below [design: a split control is found where its original is].
+    section(
+        "Controls",
+        Some("Combat"),
+        &["controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:padbind:Holster Weapon", "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon"],
+    ),
     section(
         "Controls",
         Some("Actions"),
-        &["controls:bind:Activate", "controls:bind:Grab", "controls:bind:Menu Mode", "controls:bind:Rest", "controls:bind:Toggle POV", "controls:bind:QuickSave", "controls:bind:QuickLoad", "controls:bind:Photo Mode"],
+        &[
+            "controls:bind:Activate",
+            "controls:padbind:Activate Grab",
+            "controls:bind:Grab",
+            "controls:bind:Menu Mode",
+            "controls:padbind:Toggle Light",
+            "controls:bind:Rest",
+            "controls:bind:Toggle POV",
+            "controls:padbind:Orbit Camera",
+            "controls:bind:QuickSave",
+            "controls:bind:QuickLoad",
+            "controls:bind:Photo Mode",
+        ],
     ),
     section(
         "Controls",
         Some("Hotkeys"),
-        &["controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5", "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8"],
+        &["controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5", "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8", "controls:padbind:Weapon Wheel"],
     ),
     // The tweaks' own keys (#1892, `crate::bindings::TWEAK_CONTROLS` on), none bound until the
     // player binds one, and the console's and the screenshot's (bound): their own category
@@ -280,7 +301,7 @@ pub const SECTIONS: &[Section] = &[
     // Shadow resolution sizes the flashlight's maps too, so it needs no Sun shadows (no NEEDS
     // line) (#2843).
     section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
-    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
+    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
     section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
     section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "sky-clock"]),
@@ -1049,6 +1070,7 @@ pub const SECTIONS: &[Section] = &[
 /// "rows that can't apply: grey them out"]. `crate::settings::Settings::disabled_status`
 /// reads it; a row of a missing module is passed over.
 pub const NEEDS: &[(&str, &str, &str)] = &[
+    ("subsurface-scattering", "physical-pbr", "Needs Physical Lighting."),
     ("dialogue-recentre", "dialogue-look", "Needs Turn to Each Other."),
     // What only a co-op game uses greys with the Co-op switch off (#4875); a name tag's
     // distances say Co-op first, then the name tags' own switch.

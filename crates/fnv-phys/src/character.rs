@@ -400,17 +400,8 @@ fn capsule(p: &CharacterParams, k: f32) -> SharedShape {
     let flat = p.bottom_flat.clamp(0.0, p.radius);
     let cone = p.bottom_slope * (p.radius - flat);
     if p.bottom_slope > 0.0 && 2.0 * cone < p.height {
-        let r = p.radius / (std::f32::consts::PI / RING_POINTS as f32).cos();
-        let tip = flat / (std::f32::consts::PI / RING_POINTS as f32).cos();
-        let mut points = vec![Vector::new(0.0, 0.0, -half) * k, Vector::new(0.0, 0.0, half) * k];
-        for i in 0..RING_POINTS {
-            let a = i as f32 / RING_POINTS as f32 * std::f32::consts::TAU;
-            for (rr, z) in [(tip, -half), (r, cone - half), (r, half - cone), (tip, half)] {
-                points.push(Vector::new(rr * a.cos(), rr * a.sin(), z) * k);
-            }
-        }
-        if let Some(hull) = SharedShape::convex_hull(&points) {
-            return hull;
+        if let Some(shape) = crate::tapered_cylinder::TaperedCylinder::new(p.radius, flat, half, cone, k, RING_POINTS) {
+            return SharedShape(std::sync::Arc::new(crate::hull::Hull::tapered(shape)));
         }
     }
     let half = (half - p.radius).max(0.0) * k;

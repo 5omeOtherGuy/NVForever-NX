@@ -32,7 +32,7 @@
 //!   Misc folder Cancel stands in Repair's place [observed: private job run07c_inventory, 1280x720, private job run07c_inventory_b, 1280x720]. The original's keyring has
 //!   no "Back" row and stands last on Misc: NVForever's rows are the model's, a known difference.
 //!   Their commands stay reachable by a script's click. [design, #2312] With Controller,
-//!   the optional Hotkey button shows RB/R1 and opens the shared modal; Equip/Drop stay hidden.
+//!   Equip and Drop follow the selected item, and the optional Hotkey button shows RB/R1 and opens the shared modal (#4945).
 //! - **Words too wide for their card** give way where the title is still a built-in label: a
 //!   plugin's setting stands. [`TIGHT_TITLES`].
 //! - **Page content only**, as `super::stats_menu`: the page paints into the Pip-Boy's image, whose
@@ -68,7 +68,8 @@ use super::menus::{self, SizesWritten, Tiled};
 use super::stats_menu::{self, find_named, modal_over, resolve_tile, shows_whole, FlatChanges, PageFonts};
 use super::vanilla::TileMenus;
 use crate::hotkeys::Hotkeys;
-use crate::menu::model::{Command, MenuModel, Mode, Side};
+use crate::menu::model::{self, Command, MenuModel, Mode, Row, Side};
+use crate::pipboy::frame::Hint;
 use crate::menu::{ActiveMenu, MenuInput};
 use crate::pipboy::hotkey_panel::{self, HotkeyHold};
 use crate::pipboy::item_mod::{ModInput, PipItemMod};
@@ -82,6 +83,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use fnv_sim::forms::ItemKind;
 use fnv_sim::FormId;
+use fnv_ui::expr::{Arg, Op, OpKind, Src};
 use fnv_ui::{TileId, Ui, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -275,6 +277,8 @@ pub struct RepairButton {
 /// The keys' hints beside the buttons' words (`_PCButtonText`), for the buttons that show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hints {
+    pub equip_drop: Option<[Hint; 2]>,
+    pub labels: crate::pad::Labels,
     pub repair: String,
     pub modify: String,
     pub cancel: String,
@@ -424,31 +428,124 @@ fn write_tight_titles(ui: &mut Ui, condition: &str) {
     }
 }
 
-/// The buttons' `visible`, hints, Repair's word and the `target`s the file dims by [observed: the
-/// capture]. [design, #2312] Hotkey shows with Controller; Equip and Drop stay hidden.
-/// Repair's word follows the
-/// condition and its light a spare, two questions: the longer word can be lit. Mod shows on the Weapons
-/// tab, lit with a row, whatever the row, so the owner's "always bright" holds for any row.
-fn write_buttons(ui: &mut Ui, s: &Shown, file_repair_word: &mut Option<String>) {
+/// The layout follows the active input device, even when a controller is plugged in
+/// but the player uses keys, or Controller is selected without a connected pad [design, #4945].
+const CONTROLLER_HINTS: &str = "_NVFInventoryControllerHints";
+const HINT_INSET: &str = "_NVFInventoryHintInset";
+/// The PlayStation shoulder glyphs are wider than the stock Xbox hint space.
+const PLAYSTATION_HINT_INSET: f64 = 28.0;
+
+fn redirect_button_source(ui: &Ui, tile: TileId, ops: &mut [Op], from: (TileId, &str), to: &Arg) -> bool {
+    let mut changed = false;
+    for op in ops {
+        match &mut op.arg {
+            Arg::Ref { src, name } if name.eq_ignore_ascii_case(from.1)
+                && ui.resolve(tile, src) == Some(from.0) => {
+                op.arg = to.clone();
+                changed = true;
+            }
+            Arg::Seq(ops) => changed |= redirect_button_source(ui, tile, ops, from, to),
+            _ => {}
+        }
+    }
+    changed
+}
+
+fn use_button_source(ui: &mut Ui, path: &str, name: &str, from: (TileId, &str), to: &Arg) -> bool {
+    let Some(tile) = resolve_tile(ui, path) else { return false };
+    let Some(index) = ui.tile(tile).trait_index(name) else { return false };
+    let Some(mut ops) = ui.tile(tile).traits[index].expr.clone() else { return false };
+    if !redirect_button_source(ui, tile, &mut ops, from, to) {
+        return false;
+    }
+    ui.set_trait_expr(tile, name, ops);
+    true
+}
+
+/// Keep the file's layout expressions. Its shortcut-label text can draw NVForever's
+/// active layout glyphs, including PlayStation. Use that instead of the stock Xbox-only image.
+fn prepare_button_layout(ui: &mut Ui) {
+    let mode = Arg::Ref { src: Src::Io, name: CONTROLLER_HINTS.into() };
+    if let Some(tile) = resolve_tile(ui, BUTTON_RECT) {
+        let rect = ui.tile(tile);
+        if let Some(index) = rect.trait_index("x") {
+            let x = &rect.traits[index];
+            let mut ops = x.expr.clone().unwrap_or_else(|| vec![Op { kind: OpKind::Copy, arg: Arg::Const(x.value.clone()) }]);
+            let inset = Arg::Ref { src: Src::Io, name: HINT_INSET.into() };
+            if !ops.iter().any(|op| op.kind == OpKind::Sub && op.arg == inset) {
+                ops.push(Op { kind: OpKind::Sub, arg: inset });
+                ui.set_trait_expr(tile, "x", ops);
+            }
+        }
+    }
+    let controller = (ui.globals(), super::HAS_CONTROLLER);
+    let equip = resolve_tile(ui, &button_path("IM_EquipButton"));
+    let text_shortcuts = Arg::Const(on(false));
     for (name, button) in BUTTONS {
         let path = button_path(name);
-        let (shown, hint) = match button {
-            Button::Repair => (s.repair.shown, Some(&s.hints.repair)),
-            Button::Mod => (s.modify, Some(&s.hints.modify)),
-            Button::Cancel => (s.keyring, Some(&s.hints.cancel)),
-            Button::Hotkey => (!s.hints.hotkey.is_empty(), Some(&s.hints.hotkey)),
-            Button::Equip | Button::Drop => (false, None),
+        use_button_source(ui, &path, "_y", controller, &mode);
+        use_button_source(ui, &path, "visible", controller, &mode);
+        // These rows still belong to the controller column when a folder hides Equip.
+        if matches!(button, Button::Drop | Button::Hotkey) {
+            if let Some(equip) = equip {
+                use_button_source(ui, &path, "visible", (equip, "visible"), &mode);
+            }
+        }
+        if use_button_source(ui, &format!("{path}/PCShortcutLabel"), "visible", controller, &text_shortcuts) {
+            use_button_source(ui, &format!("{path}/xbox_button"), "visible", controller, &text_shortcuts);
+        }
+    }
+    // The stock Cancel button has no controller position. It replaces Repair in a
+    // vanilla Misc folder, so use that row while the controller column is shown.
+    if let Some(cancel) = resolve_tile(ui, &button_path("IM_CancelButton")) {
+        let tile = ui.tile(cancel);
+        let default_y = tile.trait_index("_y").is_none_or(|i| {
+            let y = &tile.traits[i];
+            y.expr.is_none() && y.value == Value::Num(0.0)
+        });
+        if default_y {
+            let repair_y = Arg::Ref { src: Src::Named("IM_RepairButton".into()), name: "_y".into() };
+            ui.set_trait_expr(cancel, "_y", vec![
+                Op { kind: OpKind::Copy, arg: repair_y },
+                Op { kind: OpKind::OnlyIf, arg: mode },
+            ]);
+        }
+    }
+}
+
+/// The buttons' visibility, key hints and enabled states, plus the repair and equip words.
+fn write_buttons(ui: &mut Ui, s: &Shown, file_repair_word: &mut Option<String>) {
+    let equip_drop = s.hints.equip_drop.as_ref();
+    put(ui, INVENTORY_MENU, CONTROLLER_HINTS, on(equip_drop.is_some()));
+    let inset = if s.hints.labels == crate::pad::Labels::PlayStation { PLAYSTATION_HINT_INSET } else { 0.0 };
+    put(ui, INVENTORY_MENU, HINT_INSET, Value::Num(inset));
+    for (name, button) in BUTTONS {
+        let path = button_path(name);
+        let (shown, hint, usable) = match button {
+            Button::Repair => (s.repair.shown, s.hints.repair.as_str(), Some(s.repair.usable)),
+            Button::Mod => (s.modify, s.hints.modify.as_str(), Some(s.modify_lit)),
+            Button::Cancel => (s.keyring, s.hints.cancel.as_str(), None),
+            Button::Hotkey => (!s.hints.hotkey.is_empty(), s.hints.hotkey.as_str(), Some(s.hotkey_lit)),
+            Button::Equip | Button::Drop => {
+                let is_equip = button == Button::Equip;
+                if let Some([equip, drop]) = equip_drop {
+                    let action = if is_equip { equip } else { drop };
+                    if is_equip {
+                        put(ui, &path, "string", text(action.word));
+                    }
+                    (!is_equip || !s.keyring, action.key.as_str(), Some(!action.dim))
+                } else {
+                    (false, "", None)
+                }
+            }
         };
         put(ui, &path, "visible", on(shown));
-        if let Some(hint) = hint {
-            put(ui, &path, "_PCButtonText", text(hint));
+        put(ui, &path, "_PCButtonText", text(hint));
+        if let Some(usable) = usable {
+            put(ui, &path, "target", on(usable));
         }
     }
     let path = button_path("IM_RepairButton");
-    put(ui, &path, "target", on(s.repair.usable));
-    put(ui, &button_path("IM_ModButton"), "target", on(s.modify_lit));
-    // [design, #2312; hotkeys::can_hold] Match the immediate-mode Hotkey hint's light.
-    put(ui, &button_path("IM_HotkeyButton"), "target", on(s.hotkey_lit));
     let Some(button) = resolve_tile(ui, &path) else { return };
     // The file's word (a setting's, a plugin's) is kept to come back to.
     let file_word = file_repair_word.get_or_insert_with(|| ui.tile(button).get("string").map_or_else(String::new, |v| v.text().to_string()));
@@ -731,8 +828,10 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         tiles.view.close();
     }
     let w = &mut tiles.written;
-    if w.checked.is_empty() || !w.checked.iter().all(|&t| ui.is_live(t)) {
+    let rechecked = w.checked.is_empty() || !w.checked.iter().all(|&t| ui.is_live(t));
+    if rechecked {
         w.checked = check_file(ui, tiles.cut.as_deref())?;
+        prepare_button_layout(ui);
     }
     let made = ensure_tabs(ui, &mut w.tabs)?;
     tiles.view.menu = Some(menu);
@@ -747,6 +846,10 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         }
     }
     let Some(s) = w.shown.as_ref() else { return Err("nothing to show yet".into()) };
+    if rechecked && !changed {
+        put(ui, BUTTON_RECT, "visible", on(s.panel.is_none()));
+        write_buttons(ui, s, &mut w.file_repair_word);
+    }
     let (tab, device) = (s.tab, s.device);
     if changed || made || late {
         write_tabs(ui, &w.tabs, tab);
@@ -857,18 +960,17 @@ pub fn takes(tiles: &InventoryTiles, switch: TileMenus, pip: &PipBoy, game: &fnv
 /// folder, where E goes back ([`feed`]). With a controller it has no hint: its B stands in for Esc,
 /// which closes the Pip-Boy on the hand-built page too (`pipboy::keys`), and the way out is the
 /// folder's "Back" row.
-fn hints_of(game: &fnv_game::Game<'_>) -> Hints {
+fn hints_of(game: &fnv_game::Game<'_>, selected: Option<&Row>, enter: bool, labels: crate::pad::Labels) -> Hints {
     use fnv_game::ui_loading::game_string;
     let at = crate::pad::at_menu(fnv_game::game::menus::INVENTORY);
-    let cancel = match crate::pad::labels() {
-        crate::pad::Labels::Keys => game_string(game, "sPCMenuHintE"),
-        _ => String::new(),
-    };
+    let controller = labels != crate::pad::Labels::Keys;
     Hints {
+        equip_drop: controller.then(|| items::equip_drop_hints(selected, enter)),
+        labels,
         repair: crate::pad::game_hint(&game_string(game, "sPCMenuHintR"), &[KeyCode::KeyR], at),
         modify: crate::pad::game_hint(&game_string(game, "sPCMenuHintX"), &[KeyCode::KeyX], at),
-        cancel,
-        hotkey: if crate::pad::labels() == crate::pad::Labels::Keys { String::new() } else { crate::pipboy::items::hotkey_button() },
+        cancel: if controller { String::new() } else { game_string(game, "sPCMenuHintE") },
+        hotkey: if controller { items::hotkey_button() } else { String::new() },
     }
 }
 
@@ -923,7 +1025,8 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
     let active = p.active.as_deref()?;
     let model = active.0.as_ref().filter(|m| m.mode == Mode::Inventory);
     let hold = p.sources.hold.as_ref();
-    let stale = p.tiles.written.shown.as_ref().is_none_or(|s| s.tab != tab || s.device != device);
+    let labels = crate::pad::labels();
+    let stale = p.tiles.written.shown.as_ref().is_none_or(|s| s.tab != tab || s.device != device || s.hints.labels != labels);
     // No model and nothing written (the Pip-Boy going down from the hand-built page, a model that
     // comes later): nothing to decide yet, and no failure.
     if model.is_none() && p.tiles.written.shown.is_none() {
@@ -975,7 +1078,8 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         let repair = RepairButton { shown: !in_vanilla_misc_folder, usable: offer.as_ref().is_some_and(|o| o.usable()), word };
         let panel = hold.and_then(|h| h.slot);
         let game = &script.rt.as_ref()?.game;
-        let words = (hints_of(game), fnv_game::ui_loading::game_string(game, CONDITION_TITLE));
+        let enter = labels != crate::pad::Labels::Keys && selected.is_some_and(|row| model::enter_acts(&sim.world, row));
+        let words = (hints_of(game, selected, enter, labels), fnv_game::ui_loading::game_string(game, CONDITION_TITLE));
         Some(Shown::of(m, card, tab, device, figures, repair, words, panel))
     });
     let rt = script.rt.as_mut()?;
@@ -1549,7 +1653,7 @@ mod tests {
             equippable: true,
             hotkey_lit: true,
             keyring: false,
-            hints: Hints { repair: "[R]".into(), modify: "[X]".into(), cancel: "[Back]".into(), hotkey: String::new() },
+            hints: Hints { repair: "[R]".into(), modify: "[X]".into(), cancel: "[Back]".into(), ..Default::default() },
             condition_title: "Short".into(),
             panel: None,
         }
@@ -1818,7 +1922,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_shows_in_a_folder_and_equip_and_drop_never() {
+    fn keyboard_cancel_shows_in_a_folder_and_hides_equip_and_drop() {
         let (mut ui, mut t) = (tree(), InventoryTiles::default());
         let mut s = shown(2, 0);
         s.keyring = true;
@@ -1909,6 +2013,80 @@ mod tests {
         let mut t = InventoryTiles::default();
         // The fixture's tab then holds no text tile: its word is written on the tab alone.
         assert_eq!(run(&mut ui, Some(shown(2, 0)), &mut t), Err("tab 0 is not shown".to_string()));
+    }
+
+    #[test]
+    fn controller_shortcuts_use_the_active_layout_and_dim_unavailable_actions() {
+        let mut ui = tree_changed(|xml| {
+            let shortcuts = r#"<text name="PCShortcutLabel">
+                <visible><copy src="globals" trait="_Has360Controller"/><eq>0</eq><and src="parent()" trait="_PCButtonText"/></visible>
+                <string><copy src="parent()" trait="_PCButtonText"/></string>
+            </text><image name="xbox_button">
+                <visible><copy src="globals()" trait="_Has360Controller"/></visible>
+            </image>"#;
+            xml.replace(r#"<text name="PCShortcutLabel"></text>"#, shortcuts)
+                .replace(r#"<image name="IM_RepairButton">"#, r#"<image name="IM_RepairButton">
+                    <_y><copy>12</copy><add><copy>58</copy><onlyif src="globals()" trait="_Has360Controller"/></add></_y>"#)
+                .replace(r#"<image name="IM_DropButton">"#, r#"<image name="IM_DropButton">
+                    <visible><copy>1</copy><and src="sibling(IM_EquipButton)" trait="visible"/></visible>"#)
+        });
+        let globals = ui.globals();
+        ui.set_trait(globals, super::super::HAS_CONTROLLER, on(true));
+        let mut tiles = InventoryTiles::default();
+        let mut state = shown(1, 0);
+        state.modify = true;
+        state.hints.equip_drop = Some([Hint::new("Unequip", "[Cross]".into(), false), Hint::new("Drop", "[Square]".into(), true)]);
+        state.hints.labels = crate::pad::Labels::PlayStation;
+        state.hints.repair = "[Triangle]".into();
+        state.hints.modify = "[L1]".into();
+
+        run(&mut ui, Some(state.clone()), &mut tiles).unwrap();
+        let equip = button_path("IM_EquipButton");
+        let drop = button_path("IM_DropButton");
+        let repair = button_path("IM_RepairButton");
+        let modify = button_path("IM_ModButton");
+        for (button, expected) in [(&equip, "[Cross]"), (&drop, "[Square]"), (&repair, "[Triangle]"), (&modify, "[L1]")] {
+            assert_eq!(at(&ui, button, "visible"), 1.0, "{button}");
+            let shortcut = format!("{button}/PCShortcutLabel");
+            assert_eq!(at(&ui, &shortcut, "visible"), 1.0, "{button}");
+            assert_eq!(words(&ui, &shortcut, "string"), expected);
+            let shortcut = resolve_tile(&ui, &shortcut).unwrap();
+            assert!(tiles.pieces.iter().any(|p| p.tile == shortcut && matches!(&p.look, Look::Text { string, .. } if string == expected)));
+            assert_eq!(at(&ui, &format!("{button}/xbox_button"), "visible"), 0.0);
+        }
+        assert_eq!(words(&ui, &equip, "string"), "Unequip");
+        assert_eq!(at(&ui, &equip, "target"), 1.0);
+        assert_eq!(at(&ui, &drop, "target"), 0.0);
+        assert_eq!(at(&ui, &repair, "_y"), 70.0);
+        assert_eq!(at(&ui, BUTTON_RECT, "x"), 500.0 - PLAYSTATION_HINT_INSET);
+
+        ui.set_trait(globals, super::super::HAS_CONTROLLER, on(false));
+        run(&mut ui, None, &mut tiles).unwrap();
+        assert_eq!(at(&ui, &repair, "_y"), 70.0, "forced Controller does not require a connected pad");
+
+        state.keyring = true;
+        state.repair.shown = false;
+        state.hints.equip_drop.as_mut().unwrap()[1].dim = false;
+        run(&mut ui, Some(state), &mut tiles).unwrap();
+        assert_eq!(at(&ui, &equip, "visible"), 0.0, "vanilla folders hide Equip");
+        assert_eq!(at(&ui, &drop, "visible"), 1.0, "an ordinary key can be dropped");
+        assert_eq!(at(&ui, &drop, "target"), 1.0);
+        assert_eq!(at(&ui, &repair, "visible"), 0.0);
+        let cancel = button_path("IM_CancelButton");
+        assert_eq!(at(&ui, &cancel, "visible"), 1.0);
+        assert_eq!(at(&ui, &cancel, "_y"), at(&ui, &repair, "_y"));
+
+        tiles.written.checked.clear();
+        run(&mut ui, None, &mut tiles).unwrap();
+        assert_eq!(at(&ui, BUTTON_RECT, "x"), 500.0 - PLAYSTATION_HINT_INSET, "rechecking does not apply the inset twice");
+
+        ui.set_trait(globals, super::super::HAS_CONTROLLER, on(true));
+        run(&mut ui, Some(shown(1, 0)), &mut tiles).unwrap();
+        assert_eq!(at(&ui, &equip, "visible"), 0.0);
+        assert_eq!(at(&ui, &drop, "visible"), 0.0);
+        assert_eq!(at(&ui, &repair, "_y"), 12.0, "keyboard mode uses its own layout");
+        assert_eq!(at(&ui, BUTTON_RECT, "x"), 500.0);
+        assert_eq!(words(&ui, &format!("{repair}/PCShortcutLabel"), "string"), "[R]");
     }
 
     #[test]

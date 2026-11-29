@@ -993,7 +993,11 @@ only for active `Camera3d` views on layers shared with the light. Missing
 and opts out with `NoDirectionalLightCascades`. In bevy_pbr's
 `src/render/light.rs`, the per-view cascade count and shadow flags use the
 extracted cascades and frusta, so an opted-out view still receives direct
-lighting without allocating or sampling directional shadow views.
+lighting without allocating or sampling directional shadow views. For the shared
+directional/spot shadow texture, each camera contributes the sum of the configured
+cascade counts for its layer-matched shadowed directional lights, even if it opts out.
+The largest per-view sum, capped by the texture limits, sets the starting layer for
+spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

@@ -248,25 +248,29 @@ fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::light::{CascadeShadowConfig, Cascades, DirectionalLightShadowMap};
     use std::sync::Arc;
 
-    #[test]
-    fn active_minimap_shares_world_layer_and_builds_no_sun_cascades() {
-        use bevy::light::cascade::build_directional_light_cascades;
-        use bevy::light::{CascadeShadowConfig, Cascades, DirectionalLightShadowMap};
+    mod render_prepare;
 
+    fn shadow_scene() -> (App, Entity, [Entity; 3], [Entity; 3]) {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()
             .init_resource::<DirectionalLightShadowMap>()
             .add_systems(Startup, setup)
-            .add_systems(PostUpdate, build_directional_light_cascades);
+            .add_systems(PostUpdate, bevy::light::cascade::build_directional_light_cascades);
         let world = app.world_mut();
         let main = world.spawn(Camera3d::default()).id();
         let reflection = world.spawn((Camera3d::default(), crate::reflection::ReflectionCamera, RenderLayers::layer(0))).id();
         let scope = world.spawn((Camera3d::default(), RenderLayers::layer(0))).id();
         let disjoint = world.spawn((Camera3d::default(), RenderLayers::layer(7))).id();
         let overlay = world.spawn(Camera2d).id();
-        let sun = world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, RenderLayers::layer(0))).id();
+        let sun = world.spawn((DirectionalLight {
+            color: Color::linear_rgb(0.25, 0.5, 1.0),
+            illuminance: 8.0,
+            shadow_maps_enabled: true,
+            ..default()
+        }, RenderLayers::layer(0))).id();
         app.update();
 
         let world = app.world_mut();
@@ -274,15 +278,20 @@ mod tests {
         assert!(world.get::<RenderLayers>(minimap).unwrap().intersects(world.get::<RenderLayers>(sun).unwrap()));
         world.get_mut::<Camera>(minimap).unwrap().is_active = true;
         app.update();
+        (app, sun, [main, reflection, scope], [minimap, overlay, disjoint])
+    }
 
+    #[test]
+    fn active_minimap_shares_world_layer_and_builds_no_sun_cascades() {
+        let (app, sun, shadowed, unshadowed) = shadow_scene();
         let world = app.world();
         let cascades = &world.get::<Cascades>(sun).unwrap().cascades;
         let expected = world.get::<CascadeShadowConfig>(sun).unwrap().bounds.len();
         assert!(expected > 0);
-        for view in [main, reflection, scope] {
+        for view in shadowed {
             assert_eq!(cascades[&view].len(), expected);
         }
-        for view in [minimap, overlay, disjoint] {
+        for view in unshadowed {
             assert!(!cascades.contains_key(&view));
         }
     }

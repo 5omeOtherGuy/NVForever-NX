@@ -800,7 +800,7 @@ name = "Deutsch"
 
 # [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Pip-Boy-Blick"
-"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab." = "An: Die Taste „Pip-Boy-Blick“ (auf dem Reiter Steuerung belegen) hebt den Arm, während du dich weiterbewegst: die eigene Seite GEGENSTÄNDE des Pip-Boys und die Karten, ohne Pause. Der Zeiger wählt, ein Klick oder Eingabe benutzt, das Rad scrollt, Q und E wechseln den Reiter."
+"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy." = "An: Die Taste „Pip-Boy-Blick“ (auf dem Reiter Steuerung belegen) hebt den ganzen Pip-Boy, während du dich weiterbewegst: STATUS, GEGENSTÄNDE und DATEN, mit dem Zeiger und ohne Pause. W, A, S und D laufen weiter, Q und E wechseln den Reiter, ein Hilfsmittel zu benutzen oder Schnellreisen senkt ihn, Tab macht daraus den vollen Pip-Boy."
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Wird abgeglichen..."

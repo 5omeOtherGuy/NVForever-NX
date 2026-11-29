@@ -822,7 +822,7 @@ name = "Русский"
 
 # [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Взгляд на Пип-бой"
-"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab." = "Вкл.: клавиша «Взгляд на Пип-бой» (назначьте её на вкладке «Управление») поднимает руку, пока вы продолжаете двигаться: собственная страница ПРЕДМЕТЫ Пип-боя и карты, без паузы. Указатель выбирает, щелчок или Enter использует, колесо прокручивает, Q и E переключают вкладки."
+"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy." = "Вкл.: клавиша «Взгляд на Пип-бой» (назначьте её на вкладке «Управление») поднимает весь Пип-бой, пока вы идёте дальше: СТАТУС, ПРЕДМЕТЫ и ДАННЫЕ, с указателем и без паузы. W, A, S и D по-прежнему ведут персонажа, Q и E меняют вкладку, применение лечащего предмета или быстрое перемещение опускает его, Tab делает его обычным Пип-боем."
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Синхронизация..."

@@ -799,7 +799,7 @@ name = "Italiano"
 
 # [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Occhiata al Pip-Boy"
-"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab." = "Attivo: il tasto Occhiata al Pip-Boy (assegnalo nella scheda Comandi) alza il braccio mentre continui a muoverti: la pagina OGGETTI del Pip-Boy stesso e le mappe, senza pausa. Il puntatore sceglie, un clic o Invio usa, la rotella scorre, Q ed E cambiano scheda."
+"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy." = "Attivo: il tasto Occhiata al Pip-Boy (assegnalo nella scheda Comandi) alza tutto il Pip-Boy mentre continui a muoverti: STATISTICHE, OGGETTI e DATI, con il puntatore e senza pausa. W, A, S e D continuano a muovere, Q ed E cambiano scheda, usare un oggetto di cura o il viaggio rapido lo abbassa, Tab lo rende il Pip-Boy completo."
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Sincronizzazione..."

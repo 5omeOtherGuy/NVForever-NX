@@ -1898,23 +1898,27 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `PipBoyGlance`: Pip-Boy glance
 
-- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as
-  you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer
-  picks, a click or Enter uses, the wheel scrolls, Q and E change tab.
-- In full: On: the Pip-Boy Glance key raises the arm while you keep moving: the Pip-Boy's
-  own ITEMS page (heading, list, the selected item's picture and figures; the tabs
-  Weapons to Ammo) and DATA's Local Map and World Map, no menu and no pause. The key is unbound until you
-  bind it (Controls › Additional Features). While the glance is up the pointer is free and
-  the view does not turn with the mouse; walking goes on, and the game's other controls
-  (attack, Activate, aim, Auto Move and the rest) are held until it is down again. The pointer
-  hovers a row (selecting it) or a tab; a click on a row uses it (a right click drops one), a
-  click on a tab's name shows it, Enter uses the selected row, Backspace drops it, the wheel
-  scrolls the list (on a map, it zooms; the map follows you), Up and Down choose a row, F2
-  and F3 show ITEMS and DATA (opening on the World Map outdoors, the Local Map indoors). Q and E change the tab: the Controls tab's Glance Tab Left and Right, which act
-  only while the glance is up, so they may share a key with a game control (Q is Auto Move
-  and E Activate by default, idle meanwhile); two glance controls cannot share one. The
-  D-pad, X and Y on a controller. Off by default, as every NVF Features part; once on, its
-  key is still unbound until you bind it. Not in the original.
+- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy.
+- In full: On: the Pip-Boy Glance key raises the whole Pip-Boy while you keep moving, with no
+  pause: the world, the AI and the clock run, and scripts see no menu open. Every page, tab
+  and action of the full Pip-Boy works as it does paused: STATS (Status, S.P.E.C.I.A.L.,
+  Skills, Perks, General, the hints' items), ITEMS (equip, use, drop, repair, mod, the hotkey
+  panel) and DATA (the maps with their drag, wheel zoom, markers and fast travel, Quests,
+  Notes, Radio). The key is unbound until you bind it (Controls › Additional Features).
+  While it is up the pointer is free and the view does not turn with the mouse; walking
+  goes on (W, A, S, D, Space, Shift, Ctrl as bound are the walk's, not the pages'), and the
+  game's other controls (attack, Activate, aim, Auto Move and the rest) are held until it
+  is down again. The pointer, clicks, drags and the wheel are the pages'; the arrows, Enter,
+  Backspace, F1 to F3, R and X are theirs too; Q and E change the tab: the Controls tab's
+  Glance Tab Left and Right, which act only while it is up, so they may share a key with
+  a game control (Q is Auto Move and E Activate by default, idle meanwhile); two glance
+  controls cannot share one. It opens on the page last shown. Esc or the glance key puts
+  it down; Tab makes it the full Pip-Boy (the game pauses). Using an aid item (a Stimpak,
+  food, drink, a chem, RadAway) or fast travelling puts it down so that plays as it does
+  outside the Pip-Boy (the owner's rule, 2026-11-29); equipping, taking off, notes and
+  books keep it up. A conversation, a loading screen, the pause menu, a script's Pip-Boy lock
+  and the No Pip-Boy In Combat tweak put it down too. Off by default, as every NVF Features
+  part; once on, its key is still unbound until you bind it. Not in the original.
 - Registered in `engine/nvf-play/src/pipboy/glance.rs`
 
 ## NVF Features › Visual Only

@@ -1121,7 +1121,8 @@ impl Rig {
             // The check keeps to the upper body: the legs walk on. Cache that
             // filtered clip by ClipKey below, since other keys can use the same file.
             if matches!(key, ClipKey::PipBoyCheck) {
-                let clip = Arc::new(crate::pipboy_check::upper_clip(&ctx.clip(&path)?));
+                let clip = ctx.clip(&path)?;
+                let clip = Arc::new(crate::pipboy_check::upper_clip(&clip));
                 let speed = clip.root_speed();
                 return Some(Arc::new(ClipInfo::new(path, clip, speed)));
             }

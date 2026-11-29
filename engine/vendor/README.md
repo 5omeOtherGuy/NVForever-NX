@@ -170,6 +170,12 @@ A third auto-exposure change (#3917), marked `NVForever (#3917)`, in `src/auto_e
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
+previous mesh transforms only while an active 3D or shadow view uses
+`MotionVectorPrepass`. It backfills on activation and visits changed transforms
+on steady frames. `src/render/mesh.rs` inlines hot instance accessors and reuses the
+mesh asset ID in batch preparation.
+
 Skinning storage-buffer wrapping and normal hardening in `src/render/skinning.wesl`:
 storage `joint_matrices` and `prev_joint_matrices` are wrapped in
 `struct StorageJointMatrices`, an exactly singular skin matrix (`det == 0.0` in
@@ -1235,6 +1241,14 @@ Upstream prefers an sRGB format. `SurfaceData` keeps the SDR format and whether 
 offered; `nvf_hdr_changed` compares the asked-for output with the configured format each
 frame, and a change reconfigures the surface at once (no restart). Test aid
 `NVF_PLAY_TEST_SDR_SURFACE=1`: the surface counts as offering no `Rgba16Float`.
+
+GPU diagnostics and presentation ([design, #4934]): `src/diagnostic/{internal,mod}.rs`
+and `src/renderer/render_context.rs` close spans by ID, keep encoder spans top-level,
+and sum matching GPU measurements per frame. The recorder reserves 1024 timestamp
+queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics only with
+`NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` logs mapping failures instead
+of panicking. `src/view/window/mod.rs` defaults swapchain latency to three frames in flight for Immediate, Mailbox and AutoNoVsync, and to two otherwise. Explicit
+latency overrides still take precedence.
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

@@ -14,40 +14,46 @@
 //! - **When.** Only while playing: no menu open, the game not paused, a Pip-Boy worn
 //!   and the Use Pip-Boy setting on (otherwise there is no arm to raise), and the
 //!   NVF Features setting Pip-Boy Glance on. Opening the full Pip-Boy takes the arm over.
-//! - **The screen** shows two kinds of tab, along its foot: **MAP**, a live local map
-//!   centred on the player and turned with the player's heading (forward is up), with
-//!   the outline of the place, the doors leading elsewhere, the known map markers, the
-//!   active quest's markers ([`render_map`]; drawn on the CPU into an image, a few times
-//!   a second); and the inventory's categories
-//!   (**WEAPONS**, **APPAREL**, **AID**, **MISC**, **AMMO**), a wrist inventory to
-//!   browse, equip, use and drop from while moving (the inventory menu's own rules,
-//!   `crate::menu::model::MenuModel`).
-//! - **Input mode** [design]: while the glance is up the game's other controls are held
-//!   ([`crate::bindings::ControlHold::glance_keeps`]: walking, looking, the glance key, the
-//!   Pip-Boy and the keys that leave the game stay), so a key can be a glance-only control:
-//!   Q and E (Controls: Glance Tab Left and Right, `Control::in_glance`) change the tab, and
-//!   Q and E are not Auto Move and Activate meanwhile.
-//! - **Keys** [design]: Left/Right, Q and E change the tab, Up/Down choose a row (on the map: zoom
-//!   in and out), Enter equips or uses the row, Backspace or Delete drops one. On a
-//!   controller the D-pad does the same, X equips or uses and Y drops; while the glance
-//!   is up those buttons are its own (`crate::bindings::ControlHold`), the movement and
-//!   the look stay the player's.
-//! - Logged: `pipboy glance: up`, `pipboy glance: down`, `pipboy glance: <tab>`,
+//! - **The screen** is the full Pip-Boy's own: two of its pages, drawn by the same code and
+//!   with the same tab line, hover boxes and rows. **ITEMS** (heading cards, the list with
+//!   its scroll bar, the selected item's picture and figures; the tabs WEAPONS, APPAREL,
+//!   AID, MISC, AMMO) over a wrist inventory model to browse, equip, use and drop from while
+//!   moving (the inventory menu's own rules, `crate::menu::model::MenuModel`); and **DATA**'s
+//!   **World Map** and **Local Map** tabs, the page's own maps (the worldspace's picture with
+//!   its markers, the player's arrow and the active quest's markers; indoors the outline of the
+//!   place with its doors), drawn by `data::draw_map` from `data::glance_map`: centred on the
+//!   player, the view following, the page's own pan and zoom left as they were. It opens on
+//!   the World Map outdoors and the Local Map indoors. STATS and DATA's other tabs are not
+//!   in the glance [design: they need the menus' own drawing, which runs only with the game
+//!   paused].
+//! - **Input** [design]: the glance is an input mode. While it is up the pointer is free
+//!   (the view does not turn with the mouse; walking and the movement keys go on) and it
+//!   holds the game's other controls except those that leave the game or save
+//!   ([`crate::bindings::ControlHold::glance_keeps`]), so a click is not an attack and E is
+//!   not Activate. The pointer hovers a row (selecting it) or a tab; a click on a row acts
+//!   on it as on the ITEMS page (a right click drops), a click on a tab name shows it, Enter
+//!   acts on the selected row, the wheel scrolls the list (on a map it zooms), Q and E
+//!   (Controls: Glance Tab Left and Right, the glance's own controls, free to share a key
+//!   with a game control) and Left/Right change the tab, F2 and F3 show ITEMS and DATA, Up/Down
+//!   choose a row. On a controller the D-pad does the same, X equips or uses and Y drops;
+//!   while the glance is up those buttons are its own (`crate::bindings::ControlHold`).
+//!   A key the player bound to a game control (the arrows to movement, say) is left to that
+//!   control. The glance key again puts it down.
+//! - Logged: `pipboy glance: up`, `pipboy glance: down`, `pipboy glance: <page> <tab>`,
 //!   `pipboy glance: <command> <item>: <status>`.
 
-use super::frame::{Align, Ctx, Kit, FILL, LINE, MAIN, TEXT, THICK};
-use super::{Phase, PipBoy, PipBoyScreen, UsePipBoy, CANVAS, CLIP_SECONDS, HOLD_SECONDS};
+use super::frame::{Align, Ctx, Kit, MAIN};
+use super::{Page, Phase, PipBoy, PipBoyInput, PipBoyScreen, UsePipBoy, CANVAS, CLIP_SECONDS, HOLD_SECONDS};
 use crate::bindings::{Control, ControlHold, ControlInput};
 use crate::control::{ControlLocks, PlayerControl, Pov};
 use crate::interface::{at, pipboy_amber as amber};
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use crate::menu::model::{Category, Command, MenuModel, Side};
-use crate::menu::ActiveMenu;
+use crate::menu::{ActiveMenu, MenuInput};
 use crate::sim::SimState;
 use crate::{ItemUsed, PlayState, RefChanged};
-use bevy::asset::RenderAssetUsages;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use fnv_sim::FormId;
 use nvf_assets::GameData;
 
@@ -61,77 +67,15 @@ pub const GLANCE_HOLD: f32 = 0.22;
 /// The setting's key (`crate::settings`).
 pub const SETTING_KEY: &str = "PipBoyGlance";
 
-/// The tabs along the screen's foot: the map, then the inventory's categories.
-pub const TABS: [&str; 6] = ["MAP", "WEAPONS", "APPAREL", "AID", "MISC", "AMMO"];
+/// The magnification the glance's map is drawn at for each zoom step, the DATA page's own
+/// (`super::data::ZOOM`: 1 to 4) [design: the nearest about the page's closest, the
+/// farthest its whole picture at the page's default].
+pub const MAGS: [f32; 4] = [1.0, 1.6, 2.5, 4.0];
 
-/// The map's picture, pixels, and where it lies on the canvas.
-pub const MAP_PX: [usize; 2] = [640, 400];
-const MAP_RECT: Rect = Rect { min: Vec2::new(MAIN.min.x, 110.0), max: Vec2::new(MAIN.max.x, 110.0 + 855.0 * 400.0 / 640.0) };
-/// Game units a map pixel shows at each zoom step [design: the nearest about the DATA
-/// page's local map at its closest, the farthest a little more than the cells loaded].
-pub const ZOOMS: [f32; 4] = [8.0, 16.0, 32.0, 64.0];
-/// Indoors the map is drawn this much closer, as the DATA page's (`outline::INTERIOR_SCALE`
-/// against its 28 outdoors).
-const INTERIOR_CLOSER: f32 = 3.5;
-/// How often the map's picture is drawn again, seconds.
-const MAP_EVERY: f32 = 0.1;
+/// How often the map is gathered and drawn again (it follows the player), seconds.
+const MAP_EVERY: f32 = 0.2;
 /// How often the wrist inventory is read again while shown, seconds.
 const ITEMS_EVERY: f32 = 1.0;
-/// Rows of the wrist inventory shown at once.
-const ROWS: usize = 9;
-
-/// A mark on the live map.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MarkKind {
-    /// A door leading elsewhere.
-    Door,
-    /// A map marker the player knows: found (been there) or only shown.
-    Place { found: bool },
-    /// The active quest's target.
-    Quest,
-}
-
-/// A mark at a game point (x, y).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LiveMark {
-    pub kind: MarkKind,
-    pub pos: [f32; 2],
-}
-
-/// The outline of the place round the player (`data::outline`), as the map samples it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LiveOutline {
-    /// The grid's top left corner, game x and y (y the largest).
-    pub origin: [f32; 2],
-    pub step: f32,
-    pub size: [usize; 2],
-    /// Alpha row by row from the top.
-    pub alpha: std::sync::Arc<Vec<u8>>,
-}
-
-impl LiveOutline {
-    /// The alpha at game point (x, y), nothing outside the grid.
-    pub fn at(&self, x: f32, y: f32) -> u8 {
-        let col = ((x - self.origin[0]) / self.step).floor();
-        let row = ((self.origin[1] - y) / self.step).floor();
-        if col < 0.0 || row < 0.0 || col >= self.size[0] as f32 || row >= self.size[1] as f32 {
-            return 0;
-        }
-        self.alpha.get(row as usize * self.size[0] + col as usize).copied().unwrap_or(0)
-    }
-}
-
-/// What the live map shows (gathered by `data::live_map`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LiveMap {
-    pub interior: bool,
-    pub feet: [f32; 3],
-    /// Compass heading, radians (0 north, π/2 east).
-    pub heading: f32,
-    pub outline: Option<LiveOutline>,
-    pub marks: Vec<LiveMark>,
-}
-
 /// The glance's state.
 #[derive(Resource, Debug)]
 pub struct Glance {
@@ -140,16 +84,27 @@ pub struct Glance {
     pub phase: Phase,
     /// Seconds into the raise clip ([`GLANCE_HOLD`] while up).
     pub clip_time: f32,
-    /// The tab shown ([`TABS`]).
-    pub tab: usize,
-    /// The map's zoom step ([`ZOOMS`]).
-    pub zoom: usize,
+    /// The page shown: ITEMS or DATA (its Local Map tab).
+    pub page: Page,
+    /// The ITEMS page's tab ([`super::items::TABS`]).
+    pub items_tab: usize,
+    /// Counts what the screen shows changing, so it is drawn again.
+    pub rev: u64,
+    /// The DATA page's tab shown: 0 Local Map, 1 World Map (the only two the glance has).
+    pub data_tab: usize,
+    /// The zoom step of each ([`MAGS`]).
+    pub zoom: [usize; 2],
+    /// Just raised: the DATA page opens on the tab for where the player is (the World Map
+    /// outdoors, the Local Map indoors).
+    pub fresh: bool,
     /// The view before the glance came up.
     saved_pov: Option<Pov>,
     /// The wrist inventory, while up.
     pub model: Option<MenuModel>,
     /// The last command's result.
     pub status: Option<String>,
+    /// The DATA page's map as last gathered ([`gather`]).
+    pub(crate) map: Option<super::data::MapShown>,
     /// Seconds since the inventory and the map were last read.
     items_age: f32,
     map_age: f32,
@@ -157,7 +112,7 @@ pub struct Glance {
 
 impl Default for Glance {
     fn default() -> Self {
-        Glance { on: false, phase: Phase::Down, clip_time: 0.0, tab: 0, zoom: 1, saved_pov: None, model: None, status: None, items_age: 0.0, map_age: f32::MAX }
+        Glance { on: false, phase: Phase::Down, clip_time: 0.0, page: Page::Data, items_tab: 0, rev: 0, data_tab: 1, zoom: [2, 1], fresh: false, map: None, saved_pov: None, model: None, status: None, items_age: 0.0, map_age: f32::MAX }
     }
 }
 
@@ -218,12 +173,44 @@ impl Glance {
 
     /// The inventory category of the tab shown, `None` on the map.
     pub fn category(&self) -> Option<Category> {
-        (self.tab > 0).then(|| Category::ORDER.get(self.tab).copied()).flatten()
+        (self.page == Page::Items).then(|| super::items::TABS[self.items_tab.min(4)])
     }
 
-    /// Step the tab (round the ends).
+    /// The tab of the page shown, as the tab line numbers it.
+    pub fn tab(&self) -> usize {
+        if self.page == Page::Items {
+            self.items_tab.min(4)
+        } else {
+            self.data_tab.min(1)
+        }
+    }
+
+    /// Step the tab (round the ends); the DATA page has two here.
     pub fn step_tab(&mut self, by: i32) {
-        self.tab = (self.tab as i32 + by).rem_euclid(TABS.len() as i32) as usize;
+        if self.page == Page::Items {
+            self.items_tab = (self.items_tab as i32 + by).rem_euclid(5) as usize;
+        } else {
+            self.data_tab = (self.data_tab as i32 + by).rem_euclid(2) as usize;
+        }
+    }
+
+    /// Take a page or tab the screen was asked for (a click on a tab's name, a key); whether
+    /// what is shown changed.
+    pub fn apply(&mut self, input: PipBoyInput) -> bool {
+        let before = (self.page, self.items_tab, self.data_tab);
+        match input {
+            PipBoyInput::Page(p @ (Page::Items | Page::Data)) => self.page = p,
+            PipBoyInput::Page(Page::Stats) => {}
+            PipBoyInput::Tab(t) => {
+                if self.page == Page::Items {
+                    self.items_tab = t.min(4);
+                } else if t <= 1 {
+                    self.data_tab = t;
+                }
+            }
+            PipBoyInput::StepTab(by) => self.step_tab(by),
+        }
+        (self.page, self.items_tab, self.data_tab) != before
     }
 }
 
@@ -264,36 +251,21 @@ impl Check {
 #[derive(Component)]
 pub struct GlanceRoot;
 
-/// The map's picture node.
-#[derive(Component)]
-pub(super) struct MapPicture;
-
-/// The picture the map is drawn into.
-#[derive(Resource)]
-pub struct MapImage(pub Handle<Image>);
-
 pub(super) fn setup(app: &mut App) {
-    app.init_resource::<Glance>().init_resource::<ControlHold>().add_systems(Startup, make_image);
+    app.init_resource::<Glance>().init_resource::<ControlHold>();
     crate::settings::add_setting(
         app,
         crate::settings::Setting {
             key: SETTING_KEY,
             group: crate::pause::GROUP_MENUS,
             label: "Pip-Boy glance",
-            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses.",
+            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab.",
             switches: "",
             get: |w| w.resource::<Glance>().on,
             set: |w, on| w.resource_mut::<Glance>().on = on,
             slider: None,
         },
     );
-}
-
-fn make_image(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let size = Extent3d { width: MAP_PX[0] as u32, height: MAP_PX[1] as u32, ..default() };
-    let mut image = Image::new_fill(size, TextureDimension::D2, &[0, 0, 0, 0], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
-    image.sampler = bevy::image::ImageSampler::linear();
-    commands.insert_resource(MapImage(images.add(image)));
 }
 
 /// Whether the glance may be up now. A script's Pip-Boy lock holds it as it holds the
@@ -355,7 +327,9 @@ pub(super) fn update(
         control.orbit = default();
         glance.items_age = f32::MAX;
         glance.map_age = f32::MAX;
-        info!("pipboy glance: up, {}", TABS[glance.tab]);
+        glance.fresh = true;
+        glance.rev += 1;
+        info!("pipboy glance: up, {} {}", glance.page.title(), glance.page.tabs()[glance.tab()]);
     } else if glance.open() && pressed {
         // Attack, aim and the rest are held while it is up (`ControlHold`): the key again.
         glance.lower();
@@ -373,7 +347,8 @@ pub(super) fn update(
     }
 }
 
-/// The controls the glance holds back: its own buttons on a controller.
+/// The controls the glance holds back: the game's, but for walking and the few that leave
+/// the game, while it is up; and its own buttons on a controller.
 pub(super) fn hold_controls(glance: Res<Glance>, bindings: Res<crate::bindings::Bindings>, mut hold: ResMut<ControlHold>) {
     let want = ControlHold { glance_pad: glance.open() && bindings.device == crate::bindings::InputDevice::Controller, glance: glance.open() };
     if *hold != want {
@@ -385,14 +360,20 @@ pub(super) fn hold_controls(glance: Res<Glance>, bindings: Res<crate::bindings::
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
     Tab(i32),
+    Page(Page),
     Row(i32),
     Use,
     Drop,
 }
 
-/// The keyboard's and the controller's asks ([`Ask`]). A key the player bound to one of
-/// the game's controls (the arrows to movement, say) stays that control's: the glance
-/// leaves it alone, so the player does not both walk and switch tabs [design].
+/// The keyboard's, the mouse's and the controller's asks ([`Ask`]): Q and E (the glance's own
+/// controls, [`Control::GlanceTabPrev`] and [`Control::GlanceTabNext`]; they may share a key
+/// with a game control, which is held while the glance is up) and the arrows for the
+/// tabs, F2 and F3 for the pages, Up and Down for the rows, Enter for use, Backspace or
+/// Delete for drop. A key the player bound to a game control (the arrows to movement, say)
+/// stays that control's: the glance leaves it alone, so the player does not both walk and
+/// switch tabs. The walking keys are never the glance's whatever they are bound to
+/// [design].
 pub fn asks(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &[&Gamepad], controller: bool, bindings: &crate::bindings::Bindings) -> Vec<Ask> {
     use KeyCode::*;
     let bound: Vec<KeyCode> = bindings.all().filter(|(c, _)| *c != Control::PipBoyGlance && !c.in_glance()).filter_map(|(_, b)| b.key).collect();
@@ -409,6 +390,12 @@ pub fn asks(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads:
     if own(Control::GlanceTabNext) || key(ArrowRight) || pad(GamepadButton::DPadRight) {
         out.push(Ask::Tab(1));
     }
+    if key(F2) {
+        out.push(Ask::Page(Page::Items));
+    }
+    if key(F3) {
+        out.push(Ask::Page(Page::Data));
+    }
     if key(ArrowUp) || pad(GamepadButton::DPadUp) {
         out.push(Ask::Row(-1));
     }
@@ -424,21 +411,46 @@ pub fn asks(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads:
     out
 }
 
-/// The glance's keys: tabs, rows, use and drop on the wrist inventory (the inventory
-/// menu's rules), the map's zoom.
+/// What the wheel does: whole lines scrolled so far, kept as a fraction between frames.
+pub fn wheel_steps(carry: &mut f32, events: impl IntoIterator<Item = (MouseScrollUnit, f32)>) -> i32 {
+    for (unit, y) in events {
+        *carry += match unit {
+            MouseScrollUnit::Line => y,
+            MouseScrollUnit::Pixel => y / 20.0,
+        };
+    }
+    let whole = carry.trunc();
+    *carry -= whole;
+    whole as i32
+}
+
+/// The commands from the pointer's hovers and clicks on the rows that the glance takes
+/// (`MenuInput`, written by the rows' own observers, `super::items`).
+pub fn pointer_commands(inputs: impl IntoIterator<Item = Command>) -> Vec<Command> {
+    inputs.into_iter().filter(|c| matches!(c, Command::Hover(..) | Command::Select(..) | Command::Drop | Command::DropStack | Command::DropSingle)).collect()
+}
+
+/// The glance's keys, pointer and wheel: tabs and pages, rows, use and drop on the wrist
+/// inventory (the inventory menu's rules), the map's zoom.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn keys(
     (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     pads: Query<&Gamepad>,
     bindings: Res<crate::bindings::Bindings>,
     time: Res<Time<Real>>,
+    (mut wheel, mut menu_in, mut pip_in): (MessageReader<MouseWheel>, MessageReader<MenuInput>, MessageReader<PipBoyInput>),
+    mut carry: Local<f32>,
     mut glance: ResMut<Glance>,
     sim: Option<ResMut<SimState>>,
     mut used: MessageWriter<ItemUsed>,
     mut changed: MessageWriter<RefChanged>,
     script: Option<ResMut<crate::script::ScriptState>>,
 ) {
+    let from_wheel = wheel_steps(&mut carry, wheel.read().map(|w| (w.unit, w.y)));
+    let pointer = pointer_commands(menu_in.read().map(|m| m.0));
+    let clicks: Vec<PipBoyInput> = pip_in.read().copied().collect();
     if !glance.open() {
+        *carry = 0.0;
         return;
     }
     let Some(mut sim) = sim else { return };
@@ -447,24 +459,33 @@ pub(super) fn keys(
     let asks = asks(&keys, &mouse, &pads, bindings.device == crate::bindings::InputDevice::Controller, &bindings);
     let dt = time.delta_secs();
     g.items_age += dt;
-    let tab_before = g.tab;
+    let before = (g.page, g.items_tab, g.data_tab);
     let mut script = script.map(|s| s.into_inner());
+    let mut inputs = clicks;
     for a in &asks {
-        if let Ask::Tab(by) = a {
-            g.step_tab(*by);
+        match a {
+            Ask::Tab(by) => inputs.push(PipBoyInput::StepTab(*by)),
+            Ask::Page(p) => inputs.push(PipBoyInput::Page(*p)),
+            _ => {}
         }
     }
-    if g.tab != tab_before {
+    for i in inputs {
+        g.apply(i);
+    }
+    let tab_changed = (g.page, g.items_tab, g.data_tab) != before;
+    if tab_changed {
         g.status = None;
-        info!("pipboy glance: {}", TABS[g.tab]);
+        g.rev += 1;
+        g.map_age = f32::MAX;
+        info!("pipboy glance: {} {}", g.page.title(), g.page.tabs()[g.tab()]);
     }
     let Some(cat) = g.category() else {
-        // The map: Up zooms in, Down out.
-        for a in &asks {
-            if let Ask::Row(by) = a {
-                g.zoom = (g.zoom as i32 + by).clamp(0, ZOOMS.len() as i32 - 1) as usize;
-                g.map_age = f32::MAX;
-            }
+        // The map: Up and the wheel up zoom in, Down and the wheel down out.
+        let by = asks.iter().map(|a| if let Ask::Row(by) = a { *by } else { 0 }).sum::<i32>() - from_wheel;
+        if by != 0 {
+            let tab = g.data_tab.min(1);
+            g.zoom[tab] = (g.zoom[tab] as i32 + by).clamp(0, MAGS.len() as i32 - 1) as usize;
+            g.map_age = f32::MAX;
         }
         return;
     };
@@ -478,32 +499,47 @@ pub(super) fn keys(
             }
         }
         g.items_age = 0.0;
+        g.rev += 1;
     }
+    let refresh = g.items_age >= ITEMS_EVERY;
     let Some(m) = g.model.as_mut() else { return };
-    if m.category[Side::Player as usize] != cat || g.tab != tab_before {
+    let mut redraw = false;
+    if m.category[Side::Player as usize] != cat || tab_changed {
         m.apply(&mut sim.world, Command::SetCategory(Side::Player, cat));
-    } else if g.items_age >= ITEMS_EVERY {
-        g.items_age = 0.0;
-        if let Err(e) = m.refresh(&mut sim.world) {
-            warn_once!("pipboy glance: the inventory cannot be read again: {e}");
+        redraw = true;
+    } else if refresh {
+        match m.refresh(&mut sim.world) {
+            Ok(()) => redraw = true,
+            Err(e) => warn_once!("pipboy glance: the inventory cannot be read again: {e}"),
         }
     }
-    for a in asks {
-        let cmd = match a {
-            Ask::Row(-1) => Command::Up,
-            Ask::Row(_) => Command::Down,
-            Ask::Use => Command::One,
-            Ask::Drop => Command::Drop,
-            Ask::Tab(_) => continue,
-        };
+    let mut commands: Vec<Command> = Vec::new();
+    for a in &asks {
+        match a {
+            Ask::Row(-1) => commands.push(Command::Up),
+            Ask::Row(_) => commands.push(Command::Down),
+            Ask::Use => commands.push(Command::One),
+            Ask::Drop => commands.push(Command::Drop),
+            Ask::Tab(_) | Ask::Page(_) => {}
+        }
+    }
+    if from_wheel != 0 {
+        commands.push(Command::Scroll(-from_wheel));
+    }
+    commands.extend(pointer);
+    if !commands.is_empty() {
+        redraw = true;
+    }
+    let mut statuses = Vec::new();
+    for cmd in commands {
         let item = m.selected_row(Side::Player).map(|r| r.name.clone());
         let done = m.apply(&mut sim.world, cmd);
-        if matches!(cmd, Command::One | Command::Drop) {
+        if matches!(cmd, Command::One | Command::Drop | Command::DropStack | Command::DropSingle | Command::Select(..)) {
             // A drop asks no "How many?" here: one at a time.
             m.quantity = None;
             let status = m.status.clone().filter(|s| !s.is_empty());
             info!("pipboy glance: {cmd:?} {}: {}", item.as_deref().unwrap_or("nothing"), status.as_deref().unwrap_or("done"));
-            g.status = status;
+            statuses.push(status);
         }
         if let Some(it) = done.used {
             used.write(ItemUsed { item: it.0, limb: None });
@@ -521,45 +557,68 @@ pub(super) fn keys(
             changed.write(RefChanged::new(id.0));
         }
     }
+    if let Some(last) = statuses.pop() {
+        g.status = last;
+    }
+    if redraw {
+        g.items_age = 0.0;
+        g.rev += 1;
+    }
 }
 
 // ---- the screen -------------------------------------------------------------------------
 
-/// What the glance's screen shows besides the map's picture.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct View {
-    tab: usize,
-    /// The heading's right side (the place, or the inventory's weight).
-    right: String,
-    rows: Vec<(String, bool, bool)>,
-    status: Option<String>,
-}
-
 /// The game the screen reads besides the inventory.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct Reads<'w> {
-    map_image: Option<Res<'w, MapImage>>,
     kit: ResMut<'w, Kit>,
     data: Option<Res<'w, GameData>>,
     formats: Option<Res<'w, CompressedImageFormatSupport>>,
-    time: Res<'w, Time<Real>>,
     glyphs: Res<'w, crate::pad::PadGlyphs>,
+    combat: Option<Res<'w, crate::combat::Combat>>,
+}
+
+/// The DATA page's map for the glance, gathered a few times a second while the DATA page
+/// shows (it follows the player): `data::glance_map`, the page's own gathering.
+pub(super) fn gather(mut glance: ResMut<Glance>, data_state: Option<ResMut<super::data::DataState>>, mut game: super::data::Game, mut commands: Commands, mut images: ResMut<Assets<Image>>, time: Res<Time<Real>>) {
+    if !glance.shown() {
+        glance.map = None;
+        return;
+    }
+    let Some(mut st) = data_state else {
+        commands.init_resource::<super::data::DataState>();
+        return;
+    };
+    // The DATA page opens on the map for where the player is.
+    if glance.fresh {
+        if let Some(inside) = super::data::indoors(&game) {
+            glance.fresh = false;
+            glance.data_tab = usize::from(!inside);
+        }
+    }
+    glance.map_age += time.delta_secs();
+    if glance.page == Page::Data && glance.map_age >= MAP_EVERY {
+        glance.map_age = 0.0;
+        let tab = glance.data_tab.min(1);
+        glance.map = Some(super::data::glance_map(&mut st, &mut game, &mut images, tab == 1, MAGS[glance.zoom[tab]]));
+        glance.rev += 1;
+    }
 }
 
 /// Draw the glance's screen into the Pip-Boy's image while the arm shows (the screen's
-/// camera is on then, `super::camera_on`); the map's picture a few times a second.
+/// camera is on then, `super::camera_on`), with the Pip-Boy's own pieces: the ITEMS page's
+/// heading, list and item card, and the tab line the pages share; the map's picture a few
+/// times a second.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     mut commands: Commands,
     mut glance: ResMut<Glance>,
     screen: Option<Res<PipBoyScreen>>,
     roots: Query<Entity, With<GlanceRoot>>,
-    pictures: Query<(), With<MapPicture>>,
-    data_state: Option<ResMut<super::data::DataState>>,
-    mut game: super::data::Game,
     mut reads: Reads,
+    (sim, script): (Option<ResMut<SimState>>, Option<ResMut<crate::script::ScriptState>>),
     mut images: ResMut<Assets<Image>>,
-    mut shown: Local<Option<View>>,
+    mut shown: Local<Option<(Page, usize, u64)>>,
 ) {
     let Some(screen) = screen else { return };
     if !glance.shown() {
@@ -569,240 +628,49 @@ pub(super) fn draw(
         *shown = None;
         return;
     }
-    let Some(mut st) = data_state else {
-        commands.init_resource::<super::data::DataState>();
-        return;
-    };
-    // The map's picture.
-    glance.map_age += reads.time.delta_secs();
-    if glance.tab == 0 && glance.map_age >= MAP_EVERY {
-        glance.map_age = 0.0;
-        if let Some(map) = super::data::live_map(&mut st, &mut game) {
-            let per_px = ZOOMS[glance.zoom] / if map.interior { INTERIOR_CLOSER } else { 1.0 };
-            let rgba = render_map(&map, per_px, MAP_PX, crate::interface::pipboy_rgb());
-            if let Some(mut img) = reads.map_image.as_ref().and_then(|h| images.get_mut(&h.0)) {
-                img.data = Some(rgba);
-            }
-        }
-    }
-    let right = match (glance.tab, glance.model.as_ref()) {
-        (0, _) => fnv_util::words::trf("{n} U/PX", &[("n", &(ZOOMS[glance.zoom] as u32))]),
-        (_, Some(m)) => match &m.encumbrance {
-            Ok(e) => fnv_util::words::trf("WG {weight}/{capacity}", &[("weight", &format!("{:.0}", e.weight)), ("capacity", &format!("{:.0}", e.capacity))]),
-            Err(_) => String::new(),
-        },
-        _ => String::new(),
-    };
-    let rows = match (glance.category(), glance.model.as_ref()) {
-        (Some(_), Some(m)) => {
-            let list = m.list(Side::Player);
-            let sel = m.selected[Side::Player as usize];
-            let first = sel.saturating_sub(ROWS / 2).min(list.rows.len().saturating_sub(ROWS));
-            list.rows
-                .iter()
-                .enumerate()
-                .skip(first)
-                .take(ROWS)
-                .map(|(i, r)| (if r.count > 1 { format!("{} ({})", r.name, r.count) } else { r.name.clone() }, r.equipped, i == sel))
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    let view = View { tab: glance.tab, right, rows, status: glance.status.clone() };
-    if shown.as_ref() == Some(&view) && !roots.is_empty() && (glance.tab != 0 || !pictures.is_empty()) {
+    let view = (glance.page, glance.items_tab * 2 + glance.data_tab, glance.rev);
+    if *shown == Some(view) && !roots.is_empty() {
         return;
     }
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let map = reads.map_image.as_ref().map(|m| m.0.clone());
+    let (page, tab) = (glance.page, glance.tab());
+    let status = glance.status.clone();
+    let mut sim = sim;
+    let mut script = script;
     let mut c = Ctx::new(&mut reads.kit, reads.data.as_deref(), &mut images, reads.formats.as_deref(), &reads.glyphs);
+    let rows = glance.model.as_ref().filter(|_| page == Page::Items).map(|m| super::items::glance_rows(&mut c, m));
+    let model = glance.model.as_ref();
+    let map = glance.map.as_ref();
     let root = Node { overflow: Overflow::clip(), ..at(0.0, 0.0, CANVAS.x, CANVAS.y) };
     commands.spawn((GlanceRoot, root, UiTargetCamera(screen.camera), Name::new("Pip-Boy glance"))).with_children(|r| {
-        // The heading: the tab's name and its figure.
-        let title = fnv_util::words::tr(if view.tab == 0 { "LOCAL MAP" } else { TABS[view.tab] });
-        let top = MAIN.min.y;
-        c.text(r, 4, title, MAIN.min.x + 20.0, top, Align::Left, amber(TEXT));
-        c.text(r, 2, &view.right, MAIN.max.x, top + 10.0, Align::Right, amber(TEXT));
-        c.line(r, MAIN.min.x, top + 45.0, MAIN.width(), THICK, amber(LINE));
-        if view.tab == 0 {
-            if let Some(m) = map.clone() {
-                r.spawn((MapPicture, at(MAP_RECT.min.x, MAP_RECT.min.y, MAP_RECT.width(), MAP_RECT.height()), ImageNode { color: Color::WHITE, ..ImageNode::new(m) }));
-            }
-        } else if view.rows.is_empty() {
-            c.text(r, 2, fnv_util::words::tr("NOTHING"), MAIN.min.x + 40.0, MAP_RECT.min.y, Align::Left, amber(super::frame::DIMMED));
-        } else {
-            let pitch = 52.0;
-            for (k, (name, equipped, selected)) in view.rows.iter().enumerate() {
-                let y = MAP_RECT.min.y + k as f32 * pitch;
-                if *selected {
-                    let (b, a) = FILL;
-                    c.boxed(r, Rect::new(MAIN.min.x + 10.0, y - 6.0, MAIN.max.x - 10.0, y + pitch - 10.0), amber(LINE), Some(amber(b).with_alpha(a / 255.0)));
+        match page {
+            Page::Data => {
+                super::frame::heading(r, &mut c, Page::Data.title(), &[]);
+                if let Some(m) = map {
+                    super::data::draw_map(r, &mut c, m);
                 }
-                if *equipped {
-                    r.spawn((at(MAIN.min.x + 25.0, y + 10.0, 18.0, 18.0), BackgroundColor(amber(TEXT))));
+            }
+            _ => {
+                if let (Some(m), Some((first, heights)), Some(sim)) = (model, rows.as_ref(), sim.as_mut()) {
+                    super::items::glance_page(r, &mut c, m, sim.bypass_change_detection(), script.as_mut().map(|s| s.bypass_change_detection()), reads.combat.as_deref(), tab, *first, heights);
+                } else {
+                    super::frame::heading(r, &mut c, Page::Items.title(), &[]);
                 }
-                c.text(r, 2, name, MAIN.min.x + 60.0, y, Align::Left, amber(TEXT));
             }
         }
-        if let Some(s) = view.status.as_deref() {
-            c.text(r, 2, s, MAIN.min.x + 20.0, 600.0, Align::Left, amber(TEXT));
+        if let Some(s) = status.as_deref() {
+            c.text(r, 2, s, MAIN.min.x + 20.0, 600.0, Align::Left, amber(super::frame::TEXT));
         }
-        // The tab line.
-        let y = 650.0;
-        c.line(r, MAIN.min.x, y, MAIN.width(), THICK, amber(LINE));
-        let w = MAIN.width() / TABS.len() as f32;
-        for (i, t) in TABS.iter().enumerate() {
-            let x = MAIN.min.x + w * (i as f32 + 0.5);
-            let b = if i == view.tab { TEXT } else { super::frame::DIMMED };
-            c.text(r, 2, fnv_util::words::tr(t), x, y + 10.0, Align::Centre, amber(b));
-            if i == view.tab {
-                c.line(r, x - w * 0.4, y + 48.0, w * 0.8, THICK, amber(LINE));
-            }
-        }
+        super::frame::tab_line(r, &mut c, page, tab);
     });
+    // The model keeps the first row drawn as its scroll position, so a row the pointer
+    // picks later does not move the list back (as the full page does).
+    if let (Some((first, _)), Some(m)) = (rows, glance.bypass_change_detection().model.as_mut()) {
+        m.scroll[Side::Player as usize] = first;
+    }
     *shown = Some(view);
-}
-
-// ---- the map's picture ------------------------------------------------------------------
-
-/// A canvas of RGBA pixels the map is drawn on.
-struct Canvas {
-    w: usize,
-    h: usize,
-    px: Vec<u8>,
-    rgb: [u8; 3],
-}
-
-impl Canvas {
-    /// Lay `alpha` (0–255) of the colour at brightness `b` (0–1) over the pixel.
-    fn put(&mut self, x: i64, y: i64, b: f32, alpha: u8) {
-        if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 || alpha == 0 {
-            return;
-        }
-        let i = (y as usize * self.w + x as usize) * 4;
-        let a = alpha.max(self.px[i + 3]);
-        for k in 0..3 {
-            let v = (f32::from(self.rgb[k]) * b).round().clamp(0.0, 255.0) as u8;
-            self.px[i + k] = self.px[i + k].max(v);
-        }
-        self.px[i + 3] = a;
-    }
-
-    fn square(&mut self, c: Vec2, half: f32, b: f32, hollow: bool) {
-        let (x0, x1, y0, y1) = ((c.x - half).round() as i64, (c.x + half).round() as i64, (c.y - half).round() as i64, (c.y + half).round() as i64);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if !hollow || x == x0 || x == x1 || y == y0 || y == y1 {
-                    self.put(x, y, b, 255);
-                }
-            }
-        }
-    }
-
-    /// A filled triangle.
-    fn triangle(&mut self, p: [Vec2; 3], b: f32) {
-        let min = p[0].min(p[1]).min(p[2]);
-        let max = p[0].max(p[1]).max(p[2]);
-        let edge = |a: Vec2, c: Vec2, q: Vec2| (c - a).perp_dot(q - a);
-        let area = edge(p[0], p[1], p[2]);
-        if area.abs() < 1e-6 {
-            return;
-        }
-        for y in min.y.floor() as i64..=max.y.ceil() as i64 {
-            for x in min.x.floor() as i64..=max.x.ceil() as i64 {
-                let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let (e0, e1, e2) = (edge(p[1], p[2], q) / area, edge(p[2], p[0], q) / area, edge(p[0], p[1], q) / area);
-                if e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 {
-                    self.put(x, y, b, 255);
-                }
-            }
-        }
-    }
-}
-
-/// Where a game point (x, y) is drawn on a map `size` pixels round the player at `feet`
-/// facing `heading`, `per_px` game units a pixel: forward is up.
-pub fn to_map(p: [f32; 2], feet: [f32; 3], heading: f32, per_px: f32, size: [usize; 2]) -> Vec2 {
-    let d = Vec2::new(p[0] - feet[0], p[1] - feet[1]);
-    let (s, c) = heading.sin_cos();
-    let (fwd, right) = (Vec2::new(s, c), Vec2::new(c, -s));
-    Vec2::new(size[0] as f32, size[1] as f32) / 2.0 + Vec2::new(d.dot(right), -d.dot(fwd)) / per_px
-}
-
-/// The game point (x, y) a map pixel's middle shows ([`to_map`] backwards).
-pub fn from_map(px: Vec2, feet: [f32; 3], heading: f32, per_px: f32, size: [usize; 2]) -> [f32; 2] {
-    let m = (px - Vec2::new(size[0] as f32, size[1] as f32) / 2.0) * per_px;
-    let (s, c) = heading.sin_cos();
-    let (fwd, right) = (Vec2::new(s, c), Vec2::new(c, -s));
-    let d = right * m.x - fwd * m.y;
-    [feet[0] + d.x, feet[1] + d.y]
-}
-
-/// Draw the live map: the outline of the place, a ring at the edge, the marks (quest
-/// targets kept inside the edge when farther), north's tick and the
-/// player's arrow in the middle pointing up. RGBA, row by row from the top.
-pub fn render_map(map: &LiveMap, per_px: f32, size: [usize; 2], rgb: [u8; 3]) -> Vec<u8> {
-    let mut cv = Canvas { w: size[0], h: size[1], px: vec![0; size[0] * size[1] * 4], rgb };
-    let mid = Vec2::new(size[0] as f32, size[1] as f32) / 2.0;
-    let radius = mid.x.min(mid.y) - 6.0;
-    // The outline, inside the round window.
-    if let Some(o) = &map.outline {
-        for y in 0..size[1] {
-            for x in 0..size[0] {
-                let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                if q.distance(mid) > radius {
-                    continue;
-                }
-                let [gx, gy] = from_map(q, map.feet, map.heading, per_px, size);
-                let a = o.at(gx, gy);
-                if a > 0 {
-                    cv.put(x as i64, y as i64, 1.0, (u16::from(a) * 3 / 2).min(255) as u8);
-                }
-            }
-        }
-    }
-    // The window's edge, faint.
-    let steps = (radius * std::f32::consts::TAU) as usize;
-    for k in 0..steps {
-        let t = k as f32 / steps as f32 * std::f32::consts::TAU;
-        let p = mid + Vec2::new(t.cos(), t.sin()) * radius;
-        cv.put(p.x as i64, p.y as i64, 0.55, 200);
-    }
-    // North: a tick on the edge.
-    let north = to_map([map.feet[0], map.feet[1] + 1.0], map.feet, map.heading, per_px, size) - mid;
-    if north.length() > 0.0 {
-        let n = north.normalize();
-        let tip = mid + n * (radius + 4.0);
-        let base = mid + n * (radius - 10.0);
-        let side = n.perp() * 6.0;
-        cv.triangle([tip, base + side, base - side], 0.8);
-    }
-    for m in &map.marks {
-        let mut at = to_map(m.pos, map.feet, map.heading, per_px, size);
-        let keep_in = m.kind == MarkKind::Quest;
-        let off = at.distance(mid) > radius - 8.0;
-        if off && !keep_in {
-            continue;
-        }
-        if off {
-            at = mid + (at - mid).normalize_or_zero() * (radius - 8.0);
-        }
-        match m.kind {
-            MarkKind::Door => cv.square(at, 3.0, 0.8, true),
-            MarkKind::Place { found } => {
-                let d = 5.0;
-                cv.triangle([at + Vec2::new(0.0, -d), at + Vec2::new(d, 0.0), at + Vec2::new(0.0, d)], if found { 1.0 } else { 0.6 });
-                cv.triangle([at + Vec2::new(0.0, -d), at + Vec2::new(0.0, d), at + Vec2::new(-d, 0.0)], if found { 1.0 } else { 0.6 });
-            }
-            MarkKind::Quest => {
-                cv.triangle([at + Vec2::new(-7.0, -10.0), at + Vec2::new(7.0, -10.0), at + Vec2::new(0.0, 2.0)], 1.0);
-            }
-        }
-    }
-    // The player: an arrow pointing up.
-    cv.triangle([mid + Vec2::new(0.0, -11.0), mid + Vec2::new(8.0, 9.0), mid + Vec2::new(-8.0, 9.0)], 1.0);
-    cv.px
 }
 
 #[cfg(test)]
@@ -876,6 +744,7 @@ mod tests {
         assert_eq!(asks(&pressed(&[KeyCode::KeyQ]), &mouse, &[], false, &b), [Ask::Tab(-1)]);
         assert_eq!(asks(&pressed(&[KeyCode::KeyE]), &mouse, &[], false, &b), [Ask::Tab(1)]);
         assert_eq!(asks(&pressed(&[KeyCode::Enter]), &mouse, &[], false, &b), [Ask::Use]);
+        assert_eq!(asks(&pressed(&[KeyCode::F2, KeyCode::F3]), &mouse, &[], false, &b), [Ask::Page(Page::Items), Ask::Page(Page::Data)]);
         // Rebound: the new key, not Q.
         let mut b = b;
         b.set(Control::GlanceTabNext, crate::bindings::Binding { key: Some(KeyCode::KeyX), mouse: None });
@@ -903,9 +772,21 @@ mod tests {
         assert!(!down.holds(Control::Use, false) && !down.holds(Control::AutoMove, false));
     }
 
-    fn lit(px: &[u8], size: [usize; 2], at: Vec2) -> bool {
-        let (x, y) = (at.x as usize, at.y as usize);
-        px[(y * size[0] + x) * 4 + 3] > 0
+    /// Hovering, clicking and a right click on a row come as the full page's commands; nothing
+    /// else the menus say is the glance's.
+    #[test]
+    fn the_pointer_commands_are_the_rows_own() {
+        let cmds = [Command::Hover(Side::Player, 3), Command::Select(Side::Player, 3), Command::Drop, Command::Up, Command::One, Command::Scroll(2)];
+        assert_eq!(pointer_commands(cmds), [Command::Hover(Side::Player, 3), Command::Select(Side::Player, 3), Command::Drop]);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_whole_lines_and_keeps_the_rest() {
+        let mut carry = 0.0;
+        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Line, 1.0), (MouseScrollUnit::Line, 1.0)]), 2);
+        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Pixel, 10.0)]), 0);
+        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Pixel, 10.0)]), 1);
+        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Line, -1.0)]), -1);
     }
 
     #[test]
@@ -968,81 +849,28 @@ mod tests {
     }
 
     #[test]
-    fn the_tabs_are_the_map_then_the_categories() {
+    fn the_pages_are_the_full_pipboys_and_their_tabs_step_round() {
         let mut g = Glance::default();
-        assert_eq!(g.category(), None);
+        assert_eq!((g.page, g.category(), g.tab()), (Page::Data, None, 1), "the World Map");
         g.step_tab(1);
+        assert_eq!(g.tab(), 0, "the Local Map: the DATA page has two tabs here");
+        g.step_tab(1);
+        assert_eq!(g.tab(), 1);
+        assert!(g.apply(PipBoyInput::Page(Page::Items)));
         assert_eq!(g.category(), Some(Category::Weapons));
-        g.step_tab(-2);
-        assert_eq!((g.tab, g.category()), (5, Some(Category::Ammo)));
-        assert_eq!(TABS[g.tab], Category::Ammo.title());
+        g.step_tab(-1);
+        assert_eq!((g.tab(), g.category()), (4, Some(Category::Ammo)));
         g.step_tab(1);
-        assert_eq!(g.tab, 0);
-    }
-
-    #[test]
-    fn the_map_turns_with_the_heading() {
-        let size = [200, 100];
-        let feet = [1000.0, 2000.0, 0.0];
-        // Facing north: a point north is straight up, one east to the right.
-        let up = to_map([1000.0, 2100.0], feet, 0.0, 10.0, size);
-        assert!((up - Vec2::new(100.0, 40.0)).length() < 1e-3, "{up}");
-        let right = to_map([1100.0, 2000.0], feet, 0.0, 10.0, size);
-        assert!((right - Vec2::new(110.0, 50.0)).length() < 1e-3, "{right}");
-        // Facing east: east is up, north to the left.
-        let h = std::f32::consts::FRAC_PI_2;
-        assert!((to_map([1100.0, 2000.0], feet, h, 10.0, size) - Vec2::new(100.0, 40.0)).length() < 1e-3);
-        assert!((to_map([1000.0, 2100.0], feet, h, 10.0, size) - Vec2::new(90.0, 50.0)).length() < 1e-3);
-        // And back.
-        for heading in [0.0, 0.7, -2.0, 3.0] {
-            let p = to_map([1234.0, 1876.0], feet, heading, 7.0, size);
-            let back = from_map(p, feet, heading, 7.0, size);
-            assert!((back[0] - 1234.0).abs() < 1e-2 && (back[1] - 1876.0).abs() < 1e-2, "{back:?}");
-        }
-    }
-
-    #[test]
-    fn the_outline_is_sampled_with_y_down_its_rows() {
-        // 2 x 2 samples of 100 from (0, 200): the top row is y 100..200.
-        let o = LiveOutline { origin: [0.0, 200.0], step: 100.0, size: [2, 2], alpha: std::sync::Arc::new(vec![10, 20, 30, 40]) };
-        assert_eq!(o.at(50.0, 150.0), 10);
-        assert_eq!(o.at(150.0, 150.0), 20);
-        assert_eq!(o.at(50.0, 50.0), 30);
-        assert_eq!(o.at(150.0, 50.0), 40);
-        assert_eq!(o.at(-1.0, 50.0), 0);
-        assert_eq!(o.at(50.0, 201.0), 0);
-    }
-
-    #[test]
-    fn the_picture_shows_the_player_marks_and_the_outline_where_they_are() {
-        let size = [160, 120];
-        let feet = [0.0, 0.0, 0.0];
-        // Outline: only the square north-east of the player, 0..400 both ways.
-        let outline = LiveOutline { origin: [0.0, 400.0], step: 400.0, size: [1, 1], alpha: std::sync::Arc::new(vec![100]) };
-        let map = LiveMap {
-            interior: false,
-            feet,
-            heading: 0.0,
-            outline: Some(outline),
-            marks: vec![
-                LiveMark { kind: MarkKind::Door, pos: [-300.0, 0.0] },
-                // A quest target far to the south: kept inside the edge, below the middle.
-                LiveMark { kind: MarkKind::Quest, pos: [0.0, -100_000.0] },
-                LiveMark { kind: MarkKind::Place { found: true }, pos: [0.0, 300.0] },
-            ],
-        };
-        let px = render_map(&map, 10.0, size, [255, 180, 60]);
-        let mid = Vec2::new(80.0, 60.0);
-        assert!(lit(&px, size, mid), "the player's arrow");
-        assert!(lit(&px, size, mid + Vec2::new(20.0, -20.0)), "the outline north-east");
-        assert!(!lit(&px, size, mid + Vec2::new(-20.0, 20.0)), "nothing south-west");
-        assert!(lit(&px, size, mid + Vec2::new(-33.0, 0.0)), "the door west (its frame)");
-        assert!(lit(&px, size, mid + Vec2::new(0.0, -30.0)), "the place north");
-        let quest = (95..110).any(|y| lit(&px, size, Vec2::new(80.0, y as f32)));
-        assert!(quest, "the quest marker held at the south edge");
-        // Turned to face east, the place (north) is on the left.
-        let turned = LiveMap { heading: std::f32::consts::FRAC_PI_2, ..map };
-        let px = render_map(&turned, 10.0, size, [255, 180, 60]);
-        assert!(lit(&px, size, mid + Vec2::new(-30.0, 0.0)), "north is left facing east");
+        assert_eq!(g.tab(), 0);
+        // A click on a tab's name; the pages the glance has not: STATS, and the DATA tabs but the map.
+        assert!(g.apply(PipBoyInput::Tab(3)));
+        assert_eq!(g.category(), Some(Category::Misc));
+        assert!(!g.apply(PipBoyInput::Page(Page::Stats)));
+        assert!(g.apply(PipBoyInput::Page(Page::Data)));
+        assert!(!g.apply(PipBoyInput::Tab(2)), "Quests is not in the glance");
+        assert!(g.apply(PipBoyInput::Tab(0)));
+        assert_eq!(g.tab(), 0);
+        assert!(g.apply(PipBoyInput::Page(Page::Items)));
+        assert_eq!(g.category(), Some(Category::Misc), "the page remembers its tab");
     }
 }

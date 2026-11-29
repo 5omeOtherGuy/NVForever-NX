@@ -795,19 +795,9 @@ name = "Italiano"
 "{a} and {b} are tied at {n}" = "{a} e {b} sono in pareggio a {n}"
 "{ties}: a tie sells neither until one is higher. The game ends when all three are sold." = "{ties}: in caso di pareggio non se ne vende nessuna finché una non è più alta. La partita finisce quando tutte e tre sono vendute."
 
-# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own. {n} is a map scale, {weight} and {capacity} carried weight and its limit.
+# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Occhiata al Pip-Boy"
-"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses." = "Sì: il tasto Occhiata al Pip-Boy (assegnalo nella scheda Controlli) alza il braccio mentre continui a muoverti: una mappa dal vivo e un inventario da polso, senza pausa. Sinistra/Destra schede, Su/Giù righe, Invio usa."
-"MAP" = "MAPPA"
-"WEAPONS" = "ARMI"
-"APPAREL" = "VESTITI"
-"AID" = "AIUTI"
-"MISC" = "VARIE"
-"AMMO" = "MUNIZIONI"
-"LOCAL MAP" = "MAPPA LOCALE"
-"NOTHING" = "NIENTE"
-"{n} U/PX" = "{n} U/PX"
-"WG {weight}/{capacity}" = "PESO {weight}/{capacity}"
+"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab." = "Attivo: il tasto Occhiata al Pip-Boy (assegnalo nella scheda Comandi) alza il braccio mentre continui a muoverti: la pagina OGGETTI del Pip-Boy stesso e le mappe, senza pausa. Il puntatore sceglie, un clic o Invio usa, la rotella scorre, Q ed E cambiano scheda."
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Sincronizzazione..."

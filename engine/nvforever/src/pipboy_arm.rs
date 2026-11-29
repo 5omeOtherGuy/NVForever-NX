@@ -480,6 +480,7 @@ fn wear_materials(on: bool, announce: bool, image: &Handle<Image>, parts: &mut Q
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_screen(
     mut pip: ResMut<PipBoy>,
+    glance: Option<Res<nvf_play::pipboy::glance::Glance>>,
     screen: Option<ResMut<PipBoyScreen>>,
     body: Res<PlayerBody>,
     mut field: ResMut<StealthField>,
@@ -490,7 +491,7 @@ pub(crate) fn show_screen(
     worn: Option<ResMut<MenusWorn>>,
 ) {
     let Some(mut screen) = screen else { return };
-    let shown = pip.on_arm() && (body.first_person_drawn() || (pip.warming.is_some() && body.first_person_root().is_some()));
+    let shown = (pip.on_arm() || glance.as_deref().is_some_and(|g| g.shown())) && (body.first_person_drawn() || (pip.warming.is_some() && body.first_person_root().is_some()));
     let model_has_screen = parts.iter().any(|(_, p, _)| *p == PipBoyPart::Screen);
     screen.on_model = shown && model_has_screen;
     // [design: this file] Compare Copied.source after resolving any Stealth Boy copy.
@@ -697,6 +698,7 @@ type TouchPointerInput<'w> = (Option<Res<'w,nvf_play::pad::pointer::PadPointer>>
 #[allow(clippy::too_many_arguments)]
 fn follow_pointer(
     pip: Res<PipBoy>,
+    glance: Option<Res<nvf_play::pipboy::glance::Glance>>,
     screen: Option<ResMut<PipBoyScreen>>,
     cams: Query<(Entity, &Camera, &GlobalTransform, &bevy::camera::RenderTarget), With<PlayerCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -729,7 +731,8 @@ fn follow_pointer(
         return;
     }
     screen.pointer = None;
-    if !pip.open() {
+    // The glance's screen takes the pointer as the full Pip-Boy's does.
+    if !pip.open() && !glance.as_deref().is_some_and(|g| g.open()) {
         return;
     }
     let (Ok((camera_entity, cam, at, _map_target)), Ok(window)) = (cams.single(), windows.single()) else {

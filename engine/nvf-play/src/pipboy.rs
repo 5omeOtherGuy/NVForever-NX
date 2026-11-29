@@ -619,7 +619,7 @@ impl Plugin for PipBoyPlugin {
             // The glance (`glance`): it gives way before the full Pip-Boy follows the
             // menus; what it holds back is known before the frame's input is read.
             .add_systems(Update, glance::hold_controls.before(PlaySet::Input))
-            .add_systems(Update, (glance::update.after(crate::menu::MenuSystems).before(follow_menu), glance::keys.run_if(takes_keys), glance::draw).chain().in_set(PlaySet::Ui));
+            .add_systems(Update, (glance::update.after(crate::menu::MenuSystems).before(follow_menu), glance::keys.run_if(takes_keys), glance::gather, glance::draw).chain().in_set(PlaySet::Ui));
         glance::setup(app);
         test_aid::setup(app);
         crate::save::add_save_hook(app, data::CUSTOM_MARKER_SAVE_HOOK);
@@ -1240,6 +1240,7 @@ type TouchPointerContext<'w> = (
 pub(crate) fn drive_pointer(
     mut commands: Commands,
     pip: Res<PipBoy>,
+    glance: Option<Res<glance::Glance>>,
     screen: Option<Res<PipBoyScreen>>,
     mut last: Local<Option<Vec2>>,
     mut spawned: Local<bool>,
@@ -1297,7 +1298,8 @@ pub(crate) fn drive_pointer(
             }
         }
     }
-    let at = screen.pointer.filter(|_| pip.open());
+    // The glance's screen takes the pointer as the full Pip-Boy's does (`glance`).
+    let at = screen.pointer.filter(|_| pip.open() || glance.as_deref().is_some_and(|g| g.open()));
     // Off the screen the pointer goes to a corner no node is in.
     let position = at.unwrap_or(Vec2::new(TARGET.x as f32 - 1.0, TARGET.y as f32 - 1.0));
     if Some(position) != *last {

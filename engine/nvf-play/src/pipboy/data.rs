@@ -505,11 +505,6 @@ pub struct DataState {
     /// square without land), smoothed or stored as the run draws and collides them
     /// (`crate::smooth_terrain`, #2149), kept while one outline is made.
     outline_land: HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>,
-    /// The glance's own outline round the player (`live_map`), the landscape surfaces it
-    /// read, and its alpha once made.
-    live_outline: Option<Outline>,
-    live_land: HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>,
-    live_alpha: Option<std::sync::Arc<Vec<u8>>>,
     /// How many markers the world map showed when last logged.
     world_logged: Option<(u32, usize, usize, usize, usize)>,
     /// The World Map's companion count at the last log.
@@ -3312,77 +3307,36 @@ fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_worl
     }
 }
 
-/// How long the glance's outline may cast rays each frame: the world goes on meanwhile.
-const LIVE_OUTLINE_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
-
-/// What the glance's live map shows (`super::glance`): its own outline round the player
-/// (made as the Local Map's is, a little each frame, and again when the player has moved
-/// a quarter of it away), the doors leading elsewhere, the known map markers and the
-/// marked quest's targets; `None` before the player is placed.
-pub(crate) fn live_map(st: &mut DataState, game: &mut Game) -> Option<super::glance::LiveMap> {
-    use super::glance::{LiveMap, LiveMark, LiveOutline, MarkKind};
-    let (loc, player) = (game.location.as_ref()?, game.player.as_ref()?);
-    let (interior, world, feet, heading) = (loc.interior, loc.world, player.feet, player.heading);
-    let scale = local_scale(interior.is_some());
-    let key = Outline::key_for(interior, world, [feet[0], feet[1]], feet[2], MAP.size(), scale);
-    if st.live_outline.as_ref().is_none_or(|o| o.key != key) {
-        st.live_outline = Some(Outline::new(interior, world, [feet[0], feet[1]], feet[2], MAP.size(), scale));
-        st.live_land.clear();
-        st.live_alpha = None;
-    }
-    if let Some(mut o) = st.live_outline.take() {
-        if !o.done() {
-            cast_outline(&mut o, &mut st.live_land, game, LIVE_OUTLINE_BUDGET);
-            if o.done() {
-                st.live_alpha = Some(std::sync::Arc::new(o.alpha()));
-                info!("pipboy glance: map outline {}x{} samples {} apart, {} landed", o.size[0], o.size[1], o.step, o.hits());
-            }
-        }
-        st.live_outline = Some(o);
-    }
-    let outline = match (st.live_outline.as_ref(), st.live_alpha.clone()) {
-        (Some(o), Some(alpha)) => Some(LiveOutline { origin: o.origin, step: o.step, size: o.size, alpha }),
-        _ => None,
+/// The map the Pip-Boy glance shows (`super::glance`): the DATA page's own map, the Local Map
+/// (`world_tab` false) or the World Map, gathered as the full page gathers it but for the
+/// view the glance keeps: centred on the player, at the magnification `mag`, no pointer. The
+/// full page's pan and zoom are put back after, so opening it finds them as it left them.
+/// Drawn by [`draw_map`], the page's own drawing.
+pub(crate) fn glance_map(st: &mut DataState, game: &mut Game, images: &mut Assets<Image>, world_tab: bool, mag: f32) -> MapShown {
+    let saved = (st.centre, st.magnify, st.cursor);
+    st.centre = [None, None];
+    st.cursor = [None, None];
+    st.magnify = [mag.clamp(ZOOM.0, ZOOM.1); 2];
+    let shown = if world_tab {
+        world_map(st, game, None, false)
+    } else {
+        advance_outline(st, game, images);
+        local_map(st, game, None)
     };
-    let mut marks = Vec::new();
-    let grid = ((feet[0] / model::CELL).floor() as i32, (feet[1] / model::CELL).floor() as i32);
-    let door_key = (interior, if interior.is_some() { (0, 0) } else { grid });
-    if let Entry::Vacant(e) = st.doors.entry(door_key) {
-        let doors = match (game.world.as_ref(), game.sim.as_ref()) {
-            (Some(w), Some(sim)) => {
-                let cells: Vec<u32> = match interior {
-                    Some(c) => vec![c],
-                    None => {
-                        let g = w.index.worldspaces.get(&world).map(|ws| &ws.grid);
-                        (-LOCAL_CELLS.0..=LOCAL_CELLS.0).flat_map(|dx| (-LOCAL_CELLS.1..=LOCAL_CELLS.1).map(move |dy| (grid.0 + dx, grid.1 + dy))).filter_map(|k| g.and_then(|g| g.get(&k)).copied()).collect()
-                    }
-                };
-                read::doors(w.lo, w.schema, w.index, sim.refs, &cells)
-            }
-            _ => Vec::new(),
-        };
-        e.insert(doors);
-    }
-    let enabled = |form: u32| game.sim.as_ref().is_none_or(|s| s.present(form));
-    for d in st.doors.get(&door_key).into_iter().flatten().filter(|d| enabled(d.form)) {
-        marks.push(LiveMark { kind: MarkKind::Door, pos: [d.pos[0], d.pos[1]] });
-    }
-    if interior.is_none() {
-        let all = markers(st, game).cloned().unwrap_or_default();
-        for mk in all.iter().filter(|mk| mk.world == world) {
-            if let Some(found) = known(st, game, mk) {
-                marks.push(LiveMark { kind: MarkKind::Place { found }, pos: [mk.pos[0], mk.pos[1]] });
-            }
-        }
-    }
-    // The quest whose targets were last evaluated (`refresh_quest_targets`: the DATA
-    // page's active quest).
-    if let Some(q) = st.target_quest {
-        for t in targets_of(st, game, q.0).into_iter().filter(|t| t.interior == interior && (t.interior.is_some() || t.world == world)) {
-            marks.push(LiveMark { kind: MarkKind::Quest, pos: [t.pos[0], t.pos[1]] });
-        }
-    }
-    Some(LiveMap { interior: interior.is_some(), feet, heading, outline, marks })
+    (st.centre, st.magnify, st.cursor) = saved;
+    shown
+}
+
+/// Whether the player is indoors (the glance opens on the Local Map there, on the World Map
+/// outdoors); `None` before the player is placed.
+pub(crate) fn indoors(game: &Game) -> Option<bool> {
+    game.player.as_ref()?;
+    game.location.as_ref().map(|l| l.interior.is_some())
+}
+
+/// A map in its window as the DATA page draws it (the glance, `super::glance`).
+pub(super) fn draw_map(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MapShown) {
+    map(p, c, m);
 }
 
 /// Whether two outlines' keys are of the same place and floor (the interior, the worldspace

@@ -818,19 +818,9 @@ name = "Русский"
 "{a} and {b} are tied at {n}" = "{a} и {b} в равенстве: {n}"
 "{ties}: a tie sells neither until one is higher. The game ends when all three are sold." = "{ties}: при равенстве ни один караван не продаётся, пока один не станет выше. Игра заканчивается, когда проданы все три."
 
-# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own. {n} is a map scale, {weight} and {capacity} carried weight and its limit.
+# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Взгляд на Пип-бой"
-"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses." = "Вкл.: клавиша «Взгляд на Пип-бой» (назначьте её на вкладке «Управление») поднимает руку, пока вы продолжаете двигаться: живая карта и инвентарь на запястье, без паузы. Влево/вправо вкладки, вверх/вниз строки, Ввод использует."
-"MAP" = "КАРТА"
-"WEAPONS" = "ОРУЖИЕ"
-"APPAREL" = "ОДЕЖДА"
-"AID" = "ПОМОЩЬ"
-"MISC" = "РАЗНОЕ"
-"AMMO" = "БОЕПРИПАСЫ"
-"LOCAL MAP" = "МЕСТНАЯ КАРТА"
-"NOTHING" = "ПУСТО"
-"{n} U/PX" = "{n} Е/ПИКС"
-"WG {weight}/{capacity}" = "ВЕС {weight}/{capacity}"
+"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab." = "Вкл.: клавиша «Взгляд на Пип-бой» (назначьте её на вкладке «Управление») поднимает руку, пока вы продолжаете двигаться: собственная страница ПРЕДМЕТЫ Пип-боя и карты, без паузы. Указатель выбирает, щелчок или Enter использует, колесо прокручивает, Q и E переключают вкладки."
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Синхронизация..."

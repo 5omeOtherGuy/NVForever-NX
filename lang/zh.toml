@@ -2030,19 +2030,9 @@ name = "简体中文"
 "{a} and {b} are tied at {n}" = "{a} 与 {b} 同为 {n}，平局"
 "{ties}: a tie sells neither until one is higher. The game ends when all three are sold." = "{ties}：平局时双方都不售出，直到其中一方点数更高。三支商队全部售出后游戏结束。"
 
-# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own. {n} is a map scale, {weight} and {capacity} carried weight and its limit.
+# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Pip-Boy 瞥视"
-"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses." = "开启：“Pip-Boy 瞥视”键（在“控制”页绑定）会在你继续移动时抬起手臂：实时地图和腕上物品栏，不暂停。左/右切换标签，上/下切换行，回车使用。"
-"MAP" = "地图"
-"WEAPONS" = "武器"
-"APPAREL" = "服装"
-"AID" = "医疗"
-"MISC" = "杂项"
-"AMMO" = "弹药"
-"LOCAL MAP" = "本地地图"
-"NOTHING" = "无"
-"{n} U/PX" = "{n} 单位/像素"
-"WG {weight}/{capacity}" = "重量 {weight}/{capacity}"
+"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab." = "开启：Pip-Boy 瞥视键（在“控制”标签页中设置）会在你继续移动时抬起手臂：显示 Pip-Boy 自己的“物品”页和地图，不暂停。指针选择，点击或回车使用，滚轮滚动，Q 和 E 切换标签。"
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "正在同步..."

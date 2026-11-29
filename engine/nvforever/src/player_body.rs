@@ -1185,6 +1185,40 @@ struct Body {
     first_addons: Vec<String>,
 }
 
+/// The first-person movement clock's steps while the player moves standing on the ground,
+/// walking and running, for the exit summary (smoke tests read it, #4941): two steps a
+/// cycle of the rig's synced phase, counted continuously.
+#[derive(Debug, Clone, Default)]
+struct StepCount {
+    last_phase: Option<f32>,
+    /// Walking (0) and running (1): seconds, steps, distance.
+    gait: [(f32, f32, f32); 2],
+}
+
+impl StepCount {
+    fn update(&mut self, dt: f32, phase: f32, speed: f32, fast: bool, moving: bool) {
+        if !moving || dt <= 0.0 {
+            self.last_phase = None;
+            return;
+        }
+        let g = &mut self.gait[usize::from(fast)];
+        if let Some(p) = self.last_phase {
+            let d = (phase - p).rem_euclid(1.0);
+            if d < 0.5 {
+                g.0 += dt;
+                g.1 += 2.0 * d;
+                g.2 += speed * dt;
+            }
+        }
+        self.last_phase = Some(phase);
+    }
+
+    fn summary(&self) -> String {
+        let one = |(secs, steps, dist): (f32, f32, f32)| if secs < 1.0 { "none".to_string() } else { format!("{:.2} a second at {:.0} u/s over {:.1} s", steps / secs, dist / secs, secs) };
+        format!("walking {}, running {}", one(self.gait[0]), one(self.gait[1]))
+    }
+}
+
 /// State kept across body rebuilds (an outfit change rebuilds the body).
 struct Motion {
     weapon: Option<FormId>,
@@ -1266,6 +1300,8 @@ struct Motion {
     sights_eased: f32,
     /// The true iron sights could run last frame (the sway's raise follows their share).
     sights_ran: bool,
+    /// The first-person rig's steps a second, walking and running (the exit summary).
+    steps: StepCount,
 }
 
 impl Motion {
@@ -1325,6 +1361,7 @@ impl Default for Motion {
             sights: nvf_play::ease::Settled::default(),
             sights_eased: 0.0,
             sights_ran: false,
+            steps: StepCount::default(),
         }
     }
 }
@@ -1947,6 +1984,7 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
     if exit.read().next().is_some() {
         let m = &body.motion;
         info!("player body summary: {} falls (the jump loop), {} landings", m.falls, m.landings);
+        info!("player first-person steps summary: {}", m.steps.summary());
         info!(
             "player body summary: weapon sway {}, most turn lag {:.2} degrees sideways and {:.2} up or down, deepest bob {:.2} units, deepest jump or landing dip {:.2} units, weapon weight {}",
             if body.weapon_sway { "on" } else { "off" },
@@ -4496,6 +4534,10 @@ fn drive_body(
     }
     let first = body.first.as_mut().and_then(|f| pose_rig(f, &frame, &events, first, &mut ctx, (&mut transforms, &parents)));
     let first_eye = first.map(|(e, _)| e);
+    // The steps of the phase the rig's movement clips just advanced, for the exit summary.
+    if let Some(phase) = body.first.as_ref().map(|f| f.animator.phase) {
+        m.steps.update(dt, phase, m.speed, fast, !third_view && !m.falling && stance == Stance::Stand && m.speed > 20.0);
+    }
     // The arms and the weapon are drawn as through the first-person view, narrower than
     // the world's, and narrower still while the Pip-Boy shows.
     let mut lens_k = 1.0;
@@ -4719,6 +4761,17 @@ fn drive_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_count_reads_two_steps_a_cycle() {
+        let mut s = StepCount::default();
+        for f in 0..180 {
+            s.update(1.0 / 60.0, (f as f32 / 60.0 / 0.8).fract(), 87.0, false, true);
+        }
+        let (secs, steps, _) = s.gait[0];
+        assert!((steps / secs - 2.5).abs() < 0.03, "{}", steps / secs);
+        assert!(s.summary().contains("running none"), "{}", s.summary());
+    }
 
     fn check_npc_dialogue_rig_visibility(drawn: bool) {
         use bevy::asset::{AssetApp, AssetPlugin};

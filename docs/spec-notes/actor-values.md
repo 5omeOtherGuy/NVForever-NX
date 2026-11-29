@@ -286,3 +286,19 @@ No additional original-game observation is claimed.
 
 ### `DamageActorValue` and `RestoreActorValue` sign handling (`w6d7_01`)
 - **Absolute magnitude on negative arguments** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, committed probe `w6d7_01_av_four_pools_set_mod_force_dmg_rest` in `tools/capture/nvse/catalogs/wave6d7_damage_restore_abs.json`]: on both `Strength` and `Health`, negative `DamageAV` still applies damage (`dmgNeg1(4.0)` from `5.0`, `hp dNeg10=-5.0` from `5.0`) and negative `RestoreAV` still restores damage (`restNeg2(6.0)` from `4.0`, `hp rNeg5=0.0` from `-5.0`) (`PROBE|w6d7_01_av_four_pools_set_mod_force_dmg_rest|init(6.0,6.0,6.0)|set6mod2(6.0,8.0,8.0)|dmg3(p=8.0,c=5.0)|dmgNeg1(4.0)|restNeg2(6.0)|rest5(8.0)|force4(6.0,4.0,4.0)|hp(d20=5.0,dNeg10=-5.0,rNeg5=0.0)`).
+
+### Growing meters and legacy saves [observed, design]
+
+RadiationRads, Dehydration, Hunger, and Sleep Deprivation accumulate in the
+damage pool without shifting their base. Their current value is permanent plus
+temporary plus damage (`wave6d7_growing_avs_pool.json`). Changes to these meters
+floor the current value at zero. Legacy snapshots keep their stored base and
+temporary values, and any damage entry for a growing meter is sign-converted
+on restore so the current value stays the same [design].
+
+Creatures read their Combat Skill for Unarmed as well as the other combat
+skills, Stealth Skill for Sneak, and zero for other skills
+(`wave6d7_creature_skills.json`). Heal Rate uses the Endurance bonus settings
+at 6 through 10, with default bonuses of 5, 5, 5, 10 and 10. The Strength-derived
+Melee Damage value is floored (`wave6d7_healrate_gmsts.json` and
+`wave6d7_melee_damage_floor.json`).

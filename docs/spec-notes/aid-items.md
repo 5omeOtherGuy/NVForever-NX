@@ -635,3 +635,11 @@ An aid item's EFFECTS card (pipboy.md §5) is what using it would do to the play
   owner's screenshot, its record's instant effect 30, which fits a Medicine potency near
   1.33].
 - Without the scripts' game the record's effects are listed as before (no conditions).
+
+### Stimpak duration and temporary health buffs [observed]
+
+Chemist applies to timed positive Stimpak effects (ETYP 11) as well as Chems
+(ETYP 10). The Hardcore Stimpak lasted 12 seconds instead of 6 with Chemist
+(`wave6d7_chemist_stimpak.json`). When a positive temporary Health modifier
+ends, a living actor's resulting Health is floored to 1
+(`wave6d7_buffout_hp_floor.json`).

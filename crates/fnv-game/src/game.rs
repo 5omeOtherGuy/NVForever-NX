@@ -836,6 +836,10 @@ pub struct PlayerState {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub perks: BTreeMap<FormId, u8>,
+    /// Insertion order of owned player perks for LIFO equal-priority tie-breaking
+    /// [observed: w6d6_13_perk_mod_ep34_set_add_mul_order].
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub perk_order: Vec<FormId>,
     /// Perks given to the player's teammates (AddPerk with forTeammates).
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub teammate_perks: BTreeSet<FormId>,
@@ -2327,6 +2331,9 @@ pub struct GameSnapshot {
     pub quests: BTreeMap<FormId, QuestState>,
     pub instances: Vec<(InstKey, Instance)>,
     pub extra: BTreeMap<FormId, RefExtra>,
+    /// Older snapshots subtracted the damage pool for growing meters.
+    #[serde(default)]
+    pub growing_damage_additive: bool,
     pub player: PlayerState,
     pub form_lists: BTreeMap<FormId, Vec<FormId>>,
     pub loaded_cells: BTreeSet<FormId>,
@@ -2593,6 +2600,17 @@ impl GameSnapshot {
             }
         }
         n
+    }
+}
+
+impl RefExtra {
+    /// Convert between the old subtractive and current additive growing damage pool.
+    pub(crate) fn flip_growing_damage_sign(&mut self) {
+        for (code, damage) in &mut self.av_damage {
+            if crate::aid::grows(*code) {
+                *damage = -*damage;
+            }
+        }
     }
 }
 
@@ -8027,6 +8045,7 @@ impl<'a> Game<'a> {
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
             extra: self.extra.clone(),
+            growing_damage_additive: true,
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
@@ -8135,6 +8154,11 @@ impl<'a> Game<'a> {
             g.start_quest(q);
         }
         g.extra = s.extra.clone();
+        if !s.growing_damage_additive {
+            for e in g.extra.values_mut() {
+                e.flip_growing_damage_sign();
+            }
+        }
         g.stand_everyone_up();
         g.player = s.player.clone();
         // The world does not save the level it rolls at.

@@ -239,6 +239,9 @@ fn weapon_int_field(g: &Game<'_>, item: FormId, sub: &str, path: &str, value: &J
     }
     match crate::nvse::record_value(g, item, sub, path) {
         Some(XVal::Num(n)) if n.is_finite() => number_set(value, n.trunc() as i64),
+        // [hypothesis: ysi-filename.md, observer check 295] For a weapon with no VNAM,
+        // compare weaponSoundLevel against 0 (Loud).
+        None if sub == "VNAM" => number_set(value, 0),
         _ => Match::Unknown,
     }
 }

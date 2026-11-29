@@ -325,20 +325,22 @@ fn caster_candidates(
         culled.clear();
         return;
     }
-    let spatial = &mut *spatial;
+    // Camera culling caches bucket membership until it changes.
+    let previous_generation = index.as_ref().map(SpatialIndex::generation);
+    let grid = spatial.bypass_change_detection();
     if let Some(idx) = index.as_mut() {
         for e in gone.read() {
-            idx.remove(spatial, e);
+            idx.remove(grid, e);
         }
         for (e, t, aabb, no_culling) in &changed {
             let (c, r, b) = bounds(t, aabb, no_culling);
-            idx.place(spatial, e, c, r, b);
+            idx.place(grid, e, c, r, b);
         }
         // Bounds or culling taken away: filed again by what is left.
         for e in unbounded.read().chain(culled.read()) {
             if let Ok((e, t, aabb, no_culling)) = all.get(e) {
                 let (c, r, b) = bounds(t, aabb, no_culling);
-                idx.place(spatial, e, c, r, b);
+                idx.place(grid, e, c, r, b);
             }
         }
     } else {
@@ -346,18 +348,21 @@ fn caster_candidates(
         unbounded.clear();
         culled.clear();
         cache.clear();
-        spatial.cells.clear();
-        spatial.everywhere.clear();
-        spatial.cell_half_extent = CELL * 0.5 + MARGIN;
+        grid.cells.clear();
+        grid.everywhere.clear();
+        grid.cell_half_extent = CELL * 0.5 + MARGIN;
         let mut idx = SpatialIndex::default();
         for (e, t, aabb, no_culling) in &all {
             let (c, r, b) = bounds(t, aabb, no_culling);
-            idx.place(spatial, e, c, r, b);
+            idx.place(grid, e, c, r, b);
         }
-        spatial.ready = true;
+        grid.ready = true;
         *index = Some(idx);
     }
     let Some(idx) = index.as_ref() else { return };
+    if previous_generation != Some(idx.generation()) {
+        spatial.set_changed();
+    }
     let (filed, everywhere) = idx.counts();
     FILED.store(filed as u64, Relaxed);
     EVERYWHERE.store(everywhere as u64, Relaxed);
@@ -397,7 +402,7 @@ fn caster_candidates(
         } else {
             let list = out.lights.entry(e).or_default();
             list.clear();
-            idx.candidates(spatial, pos, range, list);
+            idx.candidates(&spatial, pos, range, list);
             cache.insert(e, key);
             list.len()
         };

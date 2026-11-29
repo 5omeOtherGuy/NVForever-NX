@@ -874,10 +874,11 @@ Graphics pass 2026-11-23, four more changes:
   a frame → both under 0.05; process CPU time 27.3 → 23.6 ms a frame.
 - Shared directional shadow maps, parked ALCS point/spot shadow views, and hosted shadow
   encoder batching (`src/render/light.rs`, `[design]`):
-  - `NvfReuseDirectionalShadowMaps`: when an earlier-order camera (water mirror or extra
-    scope camera) already draws identical directional shadow cascades into the shared
-    directional shadow array layers, subsequent views listed in `skip_views` reuse those
-    layers and skip duplicate extraction and rasterization.
+  - `NvfReuseDirectionalShadowMaps`: a built-in water mirror can reuse directional
+    maps only with exactly matching view geometry and shadowed lights. The earlier-order
+    view draws into the shared directional shadow array layers and subsequent views listed
+    in `skip_views` skip duplicate extraction and rasterization. Displaced views draw
+    their own maps.
   - `NvfParkedView` / `NvfLightShadowRecord::parked_lights`: parks point/spot shadow view
     entities while their lamp temporarily disables shadows so specialization, queueing, and
     view-counting skip them without despawning/respawning entities.
@@ -895,11 +896,12 @@ Vendored 2026-11-27 from crates.io (`bevy_camera` 0.20.1; upstream `LICENSE-APAC
 - Adds the `NvfSpatialMeshGrid` resource (3D spatial cell grid plus `everywhere` fallback
   list for unbounded/large/`NoFrustumCulling` meshes, updated incrementally by
   `nvforever::light_shadow_casters::LightShadowCastersPlugin`).
-- In `check_visibility_with_frustum`, when `NvfSpatialMeshGrid` is ready and the filter
-  targets `Mesh3d` entities, tests cell AABBs against the view frustum first and only
-  visits entities inside overlapping cells (plus `everywhere`) instead of scanning all
-  meshes linearly. When `NvfSpatialMeshGrid` is absent or not ready, upstream's full-world
-  query runs unchanged. Drop this patch if upstream Bevy adds a spatial visibility index.
+- In `check_visibility_cpu_culling`, a ready grid rejects cells against the view frustum
+  before testing individual meshes. Meshes missing from the grid go through the standard
+  per-mesh tests alongside the `everywhere` list. The membership cache uses the grid's
+  change detection and the ECS entity check runs once for all cameras. The standard
+  full-world query also handles a missing or unready grid. Drop this patch if upstream
+  Bevy adds a spatial visibility index.
 
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

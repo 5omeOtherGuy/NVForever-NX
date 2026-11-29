@@ -32,7 +32,7 @@ mod render_layers;
 
 use core::any::TypeId;
 
-use bevy_ecs::entity::EntityHashMap;
+use bevy_ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy_ecs::lifecycle::HookContext;
 use bevy_ecs::world::DeferredWorld;
 use bevy_mesh::skinning::{
@@ -803,9 +803,26 @@ pub fn check_visibility_cpu_culling(
     >,
     visible_entity_ranges: Option<Res<VisibleEntityRanges>>,
     spatial_grid: Option<Res<NvfSpatialMeshGrid>>,
+    (mesh_entities, mut indexed, mut unindexed): (
+        Query<Entity, (With<Mesh3d>, Without<NoCpuCulling>)>,
+        Local<EntityHashSet>,
+        Local<Vec<Entity>>,
+    ),
 ) {
     let visible_entity_ranges = visible_entity_ranges.as_deref();
-    let spatial_grid = spatial_grid.as_deref().filter(|g| g.ready);
+    let spatial_grid = spatial_grid.filter(|grid| grid.ready);
+    if let Some(grid) = &spatial_grid {
+        if grid.is_changed() {
+            indexed.clear();
+            indexed.extend(
+                grid.everywhere.iter().chain(grid.cells.iter().flat_map(|(_, _, meshes)| meshes)).copied(),
+            );
+        }
+        // Compare against the ECS once for all cameras. Meshes that arrive after
+        // grid sync (or were never filed) still need the standard per-mesh tests.
+        unindexed.clear();
+        unindexed.extend(mesh_entities.iter().filter(|entity| !indexed.contains(entity)));
+    }
 
     for (view, mut visible_entities, frustum, maybe_view_mask, camera, no_cpu_culling_camera) in
         &mut view_query
@@ -912,7 +929,7 @@ pub fn check_visibility_cpu_culling(
         // 1024-unit cells outside this camera's frustum (65-75% for main/mirror, ~95% for
         // narrow B42 Optics live scope ExtraCamera) before touching per-entity ECS state.
         if !no_cpu_culling_camera
-            && let Some(grid) = spatial_grid
+            && let Some(grid) = spatial_grid.as_deref()
         {
             let he = grid.cell_half_extent;
             let cell_sphere_r = he * 1.732_050_8;
@@ -922,7 +939,7 @@ pub fn check_visibility_cpu_culling(
             };
             let mut local_queue = thread_queues.borrow_local_mut();
             {
-                let mut iter = visible_mesh_query.iter_many_mut(&grid.everywhere);
+                let mut iter = visible_mesh_query.iter_many_mut(grid.everywhere.iter().chain(unindexed.iter()));
                 while let Some(item) = iter.fetch_next() {
                     if let Ok(query_item) = item {
                         cull_item(&mut local_queue, query_item);
@@ -1044,6 +1061,47 @@ pub fn add_visibility_class<C>(
 mod test {
     use super::*;
     use bevy_app::prelude::*;
+
+    #[test]
+    fn mesh_spawned_after_grid_sync_still_uses_camera_frustum() {
+        use crate::{CameraProjection, PerspectiveProjection};
+        use bevy_math::{Vec3, Vec3A};
+
+        let mut app = App::new();
+        app.add_systems(Update, check_visibility_cpu_culling);
+        let frustum = PerspectiveProjection::default().compute_frustum(&GlobalTransform::IDENTITY);
+        let view = app.world_mut().spawn((Camera::default(), frustum)).id();
+        let spawn_mesh = |app: &mut App, translation| {
+            app.world_mut().spawn((
+                Mesh3d::default(),
+                InheritedVisibility::VISIBLE,
+                ViewVisibility::HIDDEN,
+                VisibilityClass(smallvec::smallvec![TypeId::of::<Mesh3d>()]),
+                Aabb { center: Vec3A::ZERO, half_extents: Vec3A::splat(0.5) },
+                GlobalTransform::from_translation(translation),
+            )).id()
+        };
+        let indexed = spawn_mesh(&mut app, Vec3::new(0.0, 0.0, -5.0));
+        app.insert_resource(NvfSpatialMeshGrid {
+            cell_half_extent: 1.0,
+            ready: true,
+            everywhere: vec![indexed],
+            ..Default::default()
+        });
+        app.update();
+
+        let inside = spawn_mesh(&mut app, Vec3::new(0.0, 0.0, -10.0));
+        let outside = spawn_mesh(&mut app, Vec3::new(100.0, 0.0, -10.0));
+        app.update();
+
+        let world = app.world();
+        let visible = world.get::<VisibleEntities>(view).unwrap().get(TypeId::of::<Mesh3d>());
+        assert_eq!(visible.len(), 2);
+        assert!(visible.contains(&indexed));
+        assert!(visible.contains(&inside));
+        assert!(world.get::<ViewVisibility>(inside).unwrap().get());
+        assert!(!world.get::<ViewVisibility>(outside).unwrap().get());
+    }
 
     #[test]
     fn visibility_propagation() {

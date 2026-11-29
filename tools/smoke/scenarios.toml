@@ -559,7 +559,7 @@ run_seconds = 20
 expect = [
   "water caustics and river flow",
   "water reflection: on (the water of cell 17,-23 on screen)",
-  { text = "sun shadows: a frame kept its farther cascades' maps (staggered schedule", label = "the shadow schedule holds with the mirror on: it shares the main camera's maps" },
+  { text = "sun shadows: drawing each active shadowed view independently", label = "the displaced water mirror draws its own sun shadows" },
 ]
 forbid = [
   { text = "Caught rendering error", label = "water effects shader validation" },

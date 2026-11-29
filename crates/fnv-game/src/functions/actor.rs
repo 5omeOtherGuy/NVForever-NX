@@ -514,7 +514,7 @@ pub fn restore_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
 }
 
 /// Move a value that grows (rads, needs) by `by`, never below 0.
-fn shift_growing(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
+pub(crate) fn shift_growing(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
     let now = actor_value(g, r, code)?;
     let to = (now + by).max(0.0);
     shift_base(g, r, code, to - now)
@@ -588,6 +588,10 @@ pub fn is_weapon_out(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String
     if base_of(g, r).and_then(|b| g.data.sig(b)).as_ref() == Some(b"CREA") && super::items::equipped_weapon(g, r).is_none() {
         return yes(false);
     }
+    // A co-op guest's shot, run as the player's: its weapon was out.
+    if r == FormId::PLAYER_REF && g.shot_for_player.is_some() {
+        return yes(true);
+    }
     yes(g.weapon_is_out(r))
 }
 
@@ -634,6 +638,10 @@ impl Game<'_> {
     /// (`Game::set_held_weapon`: NPCs' weapons are not equipped in the inventories here).
     pub fn weapon_anim_type(&mut self, actor: FormId) -> i64 {
         let held = self.extra.get(&actor).and_then(|e| e.held_weapon);
+        // A co-op guest's shot, run as the player's: its weapon.
+        if let Some(w) = self.shot_for_player.filter(|w| actor == FormId::PLAYER_REF && w.0 != 0) {
+            return self.data.weapon_anim_types.get(&w).copied().map_or(1, weapon_anim_code);
+        }
         let record_type = super::items::equipped_weapon(self, actor).or(held).and_then(|w| self.data.weapon_anim_types.get(&w).copied());
         record_type.map_or(1, weapon_anim_code)
     }
@@ -652,7 +660,7 @@ pub fn resurrect_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
 
 pub fn get_dead_count(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let b = a.form(0)?;
-    Ok(Value::Num(g.player.dead_count.get(&b).copied().unwrap_or(0) as f64))
+    Ok(Value::Num(g.dead_count(b) as f64))
 }
 
 /// The factions and ranks the records give an actor: its base's `SNAM` list, or its
@@ -1361,8 +1369,20 @@ pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
 }
 
 /// `EvaluatePackage`: see [`Game::evaluate_package`].
+///
+/// It also drops a walk-up StartConversation of the actor still pending
+/// ([`Game::walk_up_greet`]): the actor does not come over [observed: the original, issue
+/// #4919, save nvftest: a Goodsprings settler (Sandbox, no Dialogue package) called
+/// `StartConversation player` from 1,200, 2,887 and 6,274 units walked up and talked each
+/// time; with `evp` after the call in the same script he stayed in his sandbox for 96 s;
+/// Nelson's explorers do so (nvNelsonExplorerBarkSCRIPT), which is why none came over in
+/// observer check 45]. Only the script's call does: the engine's own package choices keep
+/// the walk-up [hypothesis: not observed apart].
 pub fn evaluate_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    if g.walk_up_greets.remove(&r).is_some() {
+        tracing::info!("dialogue: {r} EvaluatePackage drops its pending StartConversation walk-up (#4919)");
+    }
     g.evaluate_package(r);
     none()
 }

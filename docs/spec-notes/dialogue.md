@@ -594,8 +594,12 @@ All of it is in `GameSnapshot`.
   no `dialogue_started`. What a conversation of that one line did is kept: the Add
   Topics list is applied when the line ends and the actor counts as having talked to
   the player (GetTalkedToPC); no SayToDone block runs [hypothesis for the three].
-  Talking to the actor again while it speaks cuts the line (no end result) and starts
-  the greeting afresh [hypothesis, as for a second SayTo]. A Goodbye line of a topic
+  The player talking to the actor again while it speaks does nothing: the line plays
+  to its end and no second line starts [player report #4683, 2026-11-26: "New phrase
+  should trigger only after previous phrase has ended"; the runtime's activation,
+  `Runtime::talk_after`, checks `Game::greets_player`]. Before #4683 it cut the line
+  and started the greeting afresh [hypothesis then, as for a second SayTo];
+  `Game::start_dialogue` called directly still does that. A Goodbye line of a topic
   named by StartConversation still opens a conversation that ends with it [hypothesis:
   the statement is about GREETING]. Through a talking activator the greeting opens a
   conversation that the line ends, as below [owner statement 2026-10-22, of the REPCONN
@@ -618,9 +622,24 @@ All of it is in `GameSnapshot`.
   walk-up to greet again after the conversation. Refused opens and greetings that
   do not open a conversation leave it pending; other speakers' walks are unchanged.
   [observed 2026-11-05] The Legion explorers about Nelson (nvNelsonExplorerBarkSCRIPT
-  calls StartConversation Player once its GameMode runs) greeted from 10,099 units off.
-  Now explorer 01 runs over and greets from 147 units (smoke
-  `start-conversation-walks-up`).
+  calls StartConversation Player once its GameMode runs) greeted from 10,099 units off;
+  with the walk-up explorer 01 ran over and greeted from 147 units.
+  **In the original the walk-up has no range limit, and an EvaluatePackage drops it**
+  [observed: issue #4919, save nvftest, observer follow-up 2026-11-28]:
+  - a Goodsprings settler (GSSettlerAM, Sandbox, no Dialogue package) called by a script
+    walked over from 1,200, 2,887 and 6,274 units (two exterior cells apart), and the
+    menu opened 13.0, 45.9 and 79.7 s later, 121 units off;
+  - with `evp` after the call in the same script he stayed in his sandbox for 96 s;
+  - the explorers' script calls both (`StartConversation Player`, then `evp` on all six),
+    which is why in the original none of them came from 1,224 units in 200 s (check 45);
+    explorer 01, whose Dialogue package (512 units, GREETING) was current, came within
+    about 430 units in 2.1 s of a later call with no evp.
+
+  Ours: the script's EvaluatePackage drops the actor's pending walk-up
+  (`functions::actor::evaluate_package`; the engine's own package choices keep it
+  [hypothesis]), so the explorers stay (smoke `nelson-explorers-stay`). The settler's
+  walk-up itself gives up on its first step in ours (#4935; smoke
+  `start-conversation-walks-up`, now on that settler, known failing).
 - **The rule above is for the player talking to the actor. When the actor starts the
   conversation** (a force greet: StartConversation with the player, or the actor's
   Dialogue package that is not Say To), a greeting with the Goodbye flag **opens a
@@ -654,7 +673,10 @@ All of it is in `GameSnapshot`.
   topics [documented: xEdit "Add Topics"; hypothesis on the moment and that they stay
   known afterwards]; a Goodbye line ends the conversation [documented]; else the first
   follow-up the actor can say is said (§3.4) [owner statement]; else choices are offered;
-  with nothing to offer the conversation ends [hypothesis]. A `StartConversation player`
+  with nothing to offer the conversation ends [observed: observer check 72, 2026-11-26,
+  Sergeant Kilborn's vNiptonVulpes Topic003 (INFO 0x00138E1A), whose end script stops
+  the quest: the menu showed no topics and closed by itself within about 4 s of the line's
+  end, with no input; #1113]. A `StartConversation player`
   in the end result of the line that ends the conversation (Goodbye, or nothing to offer)
   is held and starts right after the conversation closes; when the conversation goes on
   it is refused, as any StartConversation while one runs (`Game::hold_force_greet`)

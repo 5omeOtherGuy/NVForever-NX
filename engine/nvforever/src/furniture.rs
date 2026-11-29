@@ -509,6 +509,23 @@ impl Approach {
     }
 }
 
+impl OnFurniture {
+    /// The furniture reference used.
+    pub fn furniture(&self) -> u32 {
+        self.plan.furniture
+    }
+
+    /// On it (getting on, staying or getting off), not walking up to it.
+    pub fn seated(&self) -> bool {
+        matches!(self.stage, Stage::Using(_))
+    }
+
+    /// Getting off it, or asked to while still getting on.
+    pub fn leaving(&self) -> bool {
+        matches!(&self.stage, Stage::Using(u) if u.phase == Phase::GettingOff || u.leave_wanted)
+    }
+}
+
 enum Stage {
     /// The last steps to the entry point: turn to face the way, walk there, turn to the
     /// entry heading (`Approach::at`).
@@ -828,6 +845,9 @@ pub struct BodyClip {
     /// The furniture is a bed: the body lies down, and the first-person view lies down
     /// with it (`player_body.rs`).
     pub lying: bool,
+    /// A clip under it for the bones it does not key (an emote over the standing idle,
+    /// `emote_play.rs`): the clip then takes every bone it keys outright.
+    pub under: Option<Arc<Clip>>,
 }
 
 #[derive(Resource, Default)]
@@ -956,9 +976,10 @@ pub fn drive_player(
             pos: root_at(&frames.clip, &u.plan.get_on, u.usage.t),
             heading: frames.clip.heading,
             lying,
+            under: None,
         }),
         Phase::On => Some(match &u.plan.stay {
-            Some(stay) => BodyClip { clip: stay.clone(), looped: true, serial: st.serial, pos: frames.on.pos, heading: frames.on.heading, lying },
+            Some(stay) => BodyClip { clip: stay.clone(), looped: true, serial: st.serial, pos: frames.on.pos, heading: frames.on.heading, lying, under: None },
             None => BodyClip {
                 clip: u.plan.get_on.clone(),
                 looped: false,
@@ -966,6 +987,7 @@ pub fn drive_player(
                 pos: root_at(&frames.clip, &u.plan.get_on, f32::MAX),
                 heading: frames.clip.heading,
                 lying,
+                under: None,
             },
         }),
         Phase::GettingOff if ev != Some(UseEvent::GotOff) => u.get_off.as_ref().map(|(c, _)| BodyClip {
@@ -975,6 +997,7 @@ pub fn drive_player(
             pos: root_at(&frames.clip, c, u.usage.t),
             heading: frames.clip.heading,
             lying,
+            under: None,
         }),
         Phase::GettingOff => None,
     };
@@ -983,6 +1006,9 @@ pub fn drive_player(
             seat.hold = Some(b.pos);
             seat.bed = lying && u.usage.phase != Phase::GettingOff;
             seat.on = Some(u.plan.furniture);
+            seat.seated = u.usage.phase == Phase::On;
+            // Getting off is sent to the co-op players as off (`coop.rs`).
+            seat.getting_off = u.usage.phase == Phase::GettingOff;
             body.0 = Some(b);
         }
         None => {
@@ -995,6 +1021,7 @@ pub fn drive_player(
             seat.hold = None;
             seat.bed = false;
             seat.on = None;
+            seat.seated = false;
             body.0 = None;
             f.stats.player_stood += 1;
             f.release(u.plan.furniture, who.reference);

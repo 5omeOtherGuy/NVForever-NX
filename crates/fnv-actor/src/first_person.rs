@@ -8,11 +8,12 @@
 //! - Hands: a `…1st.nif` beside the hand model replaces it when it exists
 //!   (`characters\_male\lefthand1st.nif`, `righthand1st.nif`,
 //!   `lefthandpipboyglove1st.nif` and the female ones [observed: file list]).
-//! - Upper body: only shapes whose name begins with `Arms` are drawn [owner statement
+//! - Upper body: shapes whose name begins with `Arms` are drawn [owner statement
 //!   2026-10-09: "if the nif is not called arms it's not rendered"; observed: outfits name
 //!   their sleeves `Arms`, `Arms02`, `Arms2`, `Arms01:0`, `Arms\t` beside `UpperBody`,
 //!   caps and `PipBoyOn`/`PipBoyOff`; the race's `upperbody.nif` names its skin `Arms:0`
-//!   and `Arms:1`]. Hand parts are drawn whole.
+//!   and `Arms:1`]. For worn armour, a mixed `Arms…` shape supplies only its arm
+//!   partitions to the first-person rig (#4977). Hand parts are drawn whole.
 //! - With a Pip-Boy on, the outfit's `PipBoyOn…` sleeve is drawn too [owner statement
 //!   2026-10-10, with two in-game screenshots: "we see a sleeve on the arm with a
 //!   pipboy, it is rendered over the outfit using the pipboy on node"]. Without one the
@@ -58,7 +59,7 @@ pub fn first_person_variant(model: &str) -> Option<String> {
     Some(format!("{stem}1st.nif"))
 }
 
-/// Whether a shape of an upper-body model is drawn in first person.
+/// Whether the shape name starts with `Arms`.
 pub fn is_arms_shape(name: &str) -> bool {
     name.trim().to_ascii_lowercase().starts_with("arms")
 }
@@ -73,11 +74,23 @@ pub fn is_first_person_shape(name: &str) -> bool {
 /// Whether a skin partition of body part `bp` (nif.xml `BSDismemberBodyPartType`,
 /// documentation only; docs/spec-notes/dismemberment.md §2.5) is of an arm: BP_LEFTARM,
 /// BP_LEFTARM2, BP_RIGHTARM, BP_RIGHTARM2 (3–6) and their torso sections (part × 1000)
-/// [documented: the type's names; observed: in the NCR Trooper Fatigues those partitions
-/// are skinned to the arm bones, the left one's 3000 from the shoulder down the upper arm
-/// and 3 to the elbow, actors.md §1.2].
+/// [documented: docs/spec-notes/actors.md §1.2 and docs/spec-notes/dismemberment.md §2.5].
 pub fn is_arm_body_part(bp: u16) -> bool {
     matches!(bp, 3..=6 | 3000 | 4000 | 5000 | 6000)
+}
+
+/// Whether a named arm shape has both arm and body partitions among the parts it draws.
+pub fn mixed_arms_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> bool {
+    if !is_arms_shape(name) {
+        return false;
+    }
+    let (mut arm, mut body) = (false, false);
+    for bp in parts {
+        let is_arm = is_arm_body_part(bp);
+        arm |= is_arm;
+        body |= !is_arm;
+    }
+    arm && body
 }
 
 /// Whether an upper-body model whose shapes are named `names` is drawn in first person
@@ -112,9 +125,8 @@ pub fn show(actors: &ActorForms, p: &Part) -> Option<Show> {
     }
 }
 
-/// Whether the first-person rig draws the shape named `name` of a part that shows as
-/// `show` (`None`: the part is not in first person at all). The third-person body hides
-/// the same shapes while the arms rig is up in front of it (player-body.md §1.5).
+/// Whether a part that shows as `show` selects the shape named `name` by name.
+/// For a mixed worn-armour shape, [`mixed_arms_shape`] selects a partition split.
 pub fn shape_shows(show: Option<Show>, name: Option<&str>) -> bool {
     match show {
         Some(Show::Whole) => true,
@@ -258,6 +270,12 @@ mod tests {
         assert!(shape_shows(Some(Show::Whole), None));
         assert!(shape_shows(Some(Show::Whole), Some("RightGlove:0")));
         assert!(shape_shows(Some(Show::Arms), Some("Arms:0")));
+        assert!(mixed_arms_shape("Arms06", [3, 5000, 0, 7]));
+        assert!(!mixed_arms_shape("Arms:0", [3, 5000]));
+        assert!(!mixed_arms_shape("Arms:0", [0, 7]));
+        assert!(!mixed_arms_shape("Arms:0", []));
+        assert!(!mixed_arms_shape("UpperBody", [3, 0]));
+        assert!(!mixed_arms_shape("PipBoyOn", [3, 0]));
         assert!(shape_shows(Some(Show::Arms), Some("PipBoyOn")));
         assert!(shape_shows(Some(Show::Arms), Some("PipBoyOff:0")));
         assert!(!shape_shows(Some(Show::Arms), Some("UpperBody")));

@@ -2719,6 +2719,44 @@ fn ease_pipboy_layer(a:&mut Animator,time:f32) {
     }
 }
 
+/// First person, the pistols' (`1hp`) movement clips: their pace at the gait's full speed in
+/// any direction, times their own clock, walking and running [design: fitted to the
+/// original's 9mm Pistol, animation.md §9.5 and #4941: 1.94 steps a second walking forward over
+/// `1hpforward.kf`'s 1.267 s (2 / 1.267 × 1.23), 2.18 back over `1hpbackward.kf`'s 1.133 s
+/// (2.17), 1.88–2.06 sideways over `1hpleft.kf`'s 1.200 s (2.05); 2.81–2.91 running over
+/// `1hpfastforward.kf`'s 0.800 s (2 / 0.8 × 1.144 = 2.86)]. Matched to the ground speed (as
+/// the third person and every other clip are) they stepped 1.68 and 2.38.
+const FIRST_PERSON_PISTOL_WALK_PACE: f32 = 1.23;
+const FIRST_PERSON_PISTOL_RUN_PACE: f32 = 1.144;
+
+/// The first-person movement clips' rate where the original's pace is known to differ from
+/// the ground-speed match: a pistol drawn (`drawn`, the movement clips' own prefix: a
+/// holstered pistol plays the unarmed `mt` clips), standing, the adult's unhurt clips. It
+/// scales with `speed` over the gait's full speed that way (`MoveSpeeds::OBSERVED`, backwards
+/// `BACK_SPEED_FRACTION` of it by `back_share` as `nvf_play::player::velocity` does), so a
+/// slower or faster player (armour, a sprint) steps in proportion. `None` elsewhere: third
+/// person, limping (whose rate already matches the original's), the toddler, sneaking,
+/// swimming, other weapons [design: unobserved there, #4941].
+fn first_person_pace(first_person: bool, drawn: Option<&str>, stance: Stance, unhurt_adult: bool, fast: bool, speed: f32, back_share: f32) -> Option<f32> {
+    if !first_person || drawn != Some("1hp") || stance != Stance::Stand || !unhurt_adult {
+        return None;
+    }
+    let speeds = nvf_play::player::MoveSpeeds::OBSERVED;
+    let back = back_share.clamp(0.0, 1.0) * (1.0 - nvf_play::player::BACK_SPEED_FRACTION);
+    let full = if fast { speeds.run } else { speeds.walk } * (1.0 - back);
+    let pace = if fast { FIRST_PERSON_PISTOL_RUN_PACE } else { FIRST_PERSON_PISTOL_WALK_PACE };
+    Some((pace * speed / full).clamp(0.25, 2.5))
+}
+
+/// The backward share of the movement as `nvf_play::player::velocity` takes it (the backward
+/// component over the direction's length), from the clips' weights; 0 when not moving back.
+fn back_share(dirs: Option<[(Dir, f32); 2]>) -> f32 {
+    dirs.map_or(0.0, |[a, b]| {
+        let len = a.1.hypot(b.1);
+        if a.0 == Dir::Backward && len > 1e-6 { a.1 / len } else { 0.0 }
+    })
+}
+
 /// Pose `rig` for the frame, apply the weapon events, place it at its root; returns the
 /// eye (game space): the camera node in first person, between the eyes in third. With
 /// it, in first person while an idle drives the camera node, the node's rotation (game
@@ -3212,7 +3250,13 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     a.end();
     // Movement clips play at the speed the character actually moves [hypothesis: the
     // game matches the clip's root motion to the ground speed].
-    let rate = if expected_speed > 1.0 { (f.speed / expected_speed).clamp(0.25, 2.5) } else { 1.0 };
+    let matched = if expected_speed > 1.0 { (f.speed / expected_speed).clamp(0.25, 2.5) } else { 1.0 };
+    // First person, a pistol's movement clips step at the original's pace (#4941).
+    let pace = first_person_pace(rig.view == View::First, f.drawn, f.stance, !f.limping && !f.toddler, f.fast, f.speed, back_share(f.dirs));
+    let rate = match pace {
+        Some(p) if expected_speed > 1.0 => p,
+        _ => matched,
+    };
     let attack_time = |a: &Animator| {
         let (clip, _) = rig.attack_eject.as_ref()?;
         a.layers.iter().find(|l| l.tag == TAG_ATTACK && Arc::ptr_eq(&l.clip, clip)).map(|l| l.time)
@@ -4761,6 +4805,28 @@ fn drive_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_person_pistol_steps_at_the_originals_pace() {
+        let pistol = Some("1hp");
+        let fraction = nvf_play::player::BACK_SPEED_FRACTION;
+        let walk = first_person_pace(true, pistol, Stance::Stand, true, false, 86.8, 0.0).unwrap();
+        let run = first_person_pace(true, pistol, Stance::Stand, true, true, 344.0, 0.0).unwrap();
+        let back = first_person_pace(true, pistol, Stance::Stand, true, false, 86.8 * fraction, back_share(Some([(Dir::Backward, 1.0), (Dir::Right, 0.0)]))).unwrap();
+        let side = first_person_pace(true, pistol, Stance::Stand, true, false, 86.8, back_share(Some([(Dir::Forward, 0.0), (Dir::Left, 1.0)]))).unwrap();
+        assert!((2.0 / 1.267 * walk - 1.94).abs() < 0.01, "walking forward: {}", 2.0 / 1.267 * walk);
+        assert!((2.0 / 0.8 * run - 2.86).abs() < 0.01, "running: {}", 2.0 / 0.8 * run);
+        assert!((2.0 / 1.133 * back - 2.17).abs() < 0.01, "walking back: {}", 2.0 / 1.133 * back);
+        assert!((2.0 / 1.2 * side - 2.05).abs() < 0.01, "walking sideways: {}", 2.0 / 1.2 * side);
+        // A diagonal back takes the share `velocity` does (the backward component over the length).
+        assert!((back_share(Some([(Dir::Backward, 0.5), (Dir::Left, 0.5)])) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert_eq!(first_person_pace(false, pistol, Stance::Stand, true, false, 86.8, 0.0), None, "third person keeps the ground-speed match");
+        assert_eq!(first_person_pace(true, Some("2hr"), Stance::Stand, true, false, 86.8, 0.0), None, "other weapons keep it");
+        assert_eq!(first_person_pace(true, None, Stance::Stand, true, false, 86.8, 0.0), None, "a holstered pistol (and fists) keep it");
+        assert_eq!(first_person_pace(true, pistol, Stance::Stand, false, false, 74.0, 0.0), None, "limping keeps it");
+        assert_eq!(first_person_pace(true, pistol, Stance::Sneak, true, false, 49.0, 0.0), None, "sneaking keeps it");
+        assert_eq!(first_person_pace(true, pistol, Stance::Swim, true, false, 49.0, 0.0), None, "swimming keeps it");
+    }
 
     #[test]
     fn step_count_reads_two_steps_a_cycle() {

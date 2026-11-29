@@ -646,10 +646,7 @@ fn open_process(pid: u32) -> Result<usize, bool> {
 fn open_process(pid: u32) -> Result<usize, bool> {
     // Nothing can be waited on here, but a process that is not there is known to have ended
     // (Linux lists processes under /proc); any other system knows nothing of it.
-    if cfg!(target_os = "linux") && !Path::new("/proc").join(pid.to_string()).exists() {
-        return Err(true);
-    }
-    Err(false)
+    Err(cfg!(target_os = "linux") && !Path::new("/proc").join(pid.to_string()).exists())
 }
 
 /// Whether the process behind `handle` has ended.

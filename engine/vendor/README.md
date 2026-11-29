@@ -989,8 +989,11 @@ cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CA
 
 Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
 only for active `Camera3d` views on layers shared with the light. Missing
-`RenderLayers` uses the default layer. This skips 2D views and layer-disjoint
-secondary cameras such as the minimap.
+`RenderLayers` uses the default layer. The minimap still renders world layer 0
+and opts out with `NoDirectionalLightCascades`. In bevy_pbr's
+`src/render/light.rs`, the per-view cascade count and shadow flags use the
+extracted cascades and frusta, so an opted-out view still receives direct
+lighting without allocating or sampling directional shadow views.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

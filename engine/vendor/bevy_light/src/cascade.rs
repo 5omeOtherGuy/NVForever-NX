@@ -192,14 +192,21 @@ pub struct Cascade {
     pub texel_size: f32,
 }
 
+/// Leave this camera out of directional shadow mapping while retaining direct lighting.
+/// NVForever (#4931): used by the layer-0 minimap [design].
+#[derive(Component)]
+pub struct NoDirectionalLightCascades;
+
 /// Sets up [`Cascades`] for all shadow mapped [`DirectionalLight`]s.
 ///
 /// NVForever (#4931): restricts cascade construction to active `Camera3d` views whose
-/// `RenderLayers` intersect the light's layers so `Camera2d` and layer-disjoint secondary
-/// cameras do not build unused directional shadow cascades [design].
+/// `RenderLayers` intersect the light's layers and that have not opted out [design].
 pub fn build_directional_light_cascades(
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
-    views: Query<(Entity, &GlobalTransform, &Projection, &Camera, Option<&RenderLayers>), With<Camera3d>>,
+    views: Query<
+        (Entity, &GlobalTransform, &Projection, &Camera, Option<&RenderLayers>),
+        (With<Camera3d>, Without<NoDirectionalLightCascades>),
+    >,
     mut lights: Query<(
         &GlobalTransform,
         &DirectionalLight,

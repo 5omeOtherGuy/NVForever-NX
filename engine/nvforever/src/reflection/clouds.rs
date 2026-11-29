@@ -33,11 +33,10 @@ struct Target {
     epoch: u32,
 }
 
-/// One quarter of each mirror dimension, limited to 128 by 72 with the same aspect
-/// (water surface wave normals hide finer reflected cloud detail) [design].
+/// One quarter of each mirror dimension, limited to 256 by 144 with the same aspect.
 fn trace_size(mirror: UVec2) -> UVec2 {
     let extent = mirror.max(UVec2::ONE).as_vec2() * 0.25;
-    let scale = (128.0 / extent.x).min(72.0 / extent.y).min(1.0);
+    let scale = (256.0 / extent.x).min(144.0 / extent.y).min(1.0);
     (extent * scale).round().as_uvec2().max(UVec2::ONE)
 }
 
@@ -148,8 +147,8 @@ mod tests {
     #[test]
     fn trace_extent_follows_the_mirror_in_landscape_and_portrait() {
         for (mirror, expected) in [
-            ([640, 360], [128, 72]), ([1920, 1080], [128, 72]), ([1920, 540], [128, 36]),
-            ([540, 960], [41, 72]), ([0, 0], [1, 1]),
+            ([640, 360], [160, 90]), ([1920, 1080], [256, 144]), ([1920, 540], [256, 72]),
+            ([540, 960], [81, 144]), ([0, 0], [1, 1]),
         ] {
             assert_eq!(trace_size(mirror.into()), UVec2::from(expected));
         }

@@ -64,6 +64,35 @@ where `b4` (`Y`) maps to `Button::LeftTrigger` (`LB`), `b0`/`b3`/`b8` shift (`A 
 `X -> Y`, `LT -> Back`), and idle trigger axis `a5` at `-1.0` maps to `Axis::RightStickY`,
 aiming the camera continuously upward.
 
+Third change (#4858), in `src/mapping/mod.rs`, `src/mapping/parser.rs`, `src/gamepad.rs`,
+and `SDL_GameControllerDB/gamecontrollerdb.txt`:
+
+- **3-tier SDL2/SDL3-compatible GUID lookup** in `MappingDb` (`src/mapping/mod.rs`):
+  upstream `gilrs` only checks an exact 16-byte `Uuid`, which misses both SDL 2.26+
+  CRC16-tagged entries (`bytes[2..4]`, since `gilrs-core` always writes `0x0000` there)
+  and firmware-revision siblings (`bytes[12..14]`, e.g. Linux Nacon GC-100XF `0x0110`
+  `03000000-8532-0000-0706-000010010000` missing bundled `0x0112`
+  `03000000-8532-0000-0706-000012010000`, falling back to Linux evdev `Mapping::default`
+  where `BTN_NORTH`/`BTN_WEST` swaps `X`/`Y`). `MappingDb::get` now checks (1) exact
+  16-byte `Uuid`, (2) CRC-masked (`bytes[2..4] = 0`), and (3) firmware-version-masked
+  `(bus, vid, pid)` (`bytes[2..4] = 0` and `bytes[12..14] = 0`, preferring wildcard
+  `version == 0` else nearest firmware revision with deterministic higher-version tie-break).
+  Tiers 2 and 3 require non-zero `vid` and `pid`, zero reserved bytes (`bytes[6..8]` and
+  `bytes[10..12]`), and zero SDL driver signature (`bytes[14..16]`) so generic, name-based,
+  and HIDAPI-tagged GUIDs never cross-match.
+- **Refreshed bundled `SDL_GameControllerDB/gamecontrollerdb.txt`** from official
+  `mdqinc/SDL_GameControllerDB` commit `01af257a606ebec9b932f274129c383873bbda67`
+  (2026-11-26, zlib license unchanged in `SDL_GameControllerDB/LICENSE`), preserving the
+  two GameSir `3537:100E` Windows entries from `#4661`.
+- **User mapping override files** in `MappingDb::add_env_mappings()`: supports
+  `NVF_GAMECONTROLLERDB_FILE` (set by `nvforever` when `<NVForever home>/gamecontrollerdb.txt`
+  exists) and standard `SDL_GAMECONTROLLERCONFIG_FILE` alongside `SDL_GAMECONTROLLERCONFIG`
+  in ascending precedence (`bundled < API < NVF_GAMECONTROLLERDB_FILE <
+  SDL_GAMECONTROLLERCONFIG_FILE < SDL_GAMECONTROLLERCONFIG`), with CRLF/comment trimming
+  and a dedicated `MappingLayer` per precedence level so higher-precedence overrides
+  (including CRC16-tagged or version-wildcard entries) always beat lower-precedence exact
+  entries across all 3 lookup tiers.
+
 The crate ships no licence files of its own; its `Cargo.toml` names Apache-2.0/MIT. The
 bundled `SDL_GameControllerDB` keeps its LICENSE. `Cargo.lock` and `Cargo.toml.orig` from
 the archive are left out.
@@ -1425,6 +1454,26 @@ citing the Vulkan-Docs changelog]. On an Intel HD 630 (driver 27.20.100.9664) th
 inside the driver before the first frame in 5 of 6 launches [observed, 2026-11-28]. It is
 upstream's change exactly: gfx-rs/wgpu#10124 on trunk, the 30.x backport gfx-rs/wgpu#10985
 open. Drop it when the wgpu-hal that Bevy uses carries it.
+
+Windows swapchain acquire-fence timeout and diagnostics (marked `NVForever (2026-11-26)`,
+`src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`):
+
+- `NativeSwapchain::acquire` (`wait_and_reset_acquire_fence`): on Windows, wgpu creates a
+  post-acquire `VkFence` (`self.fence`) and calls `vkWaitForFences(&[fence], true, timeout_ns)`
+  with wgpu-core's 1000 ms `FRAME_TIMEOUT_MS` after `vkAcquireNextImageKHR` has already
+  returned an image. Upstream passed that result directly to `map_host_device_oom_and_lost_err`,
+  which does not handle `VK_TIMEOUT` and turns it into `DeviceError::Unexpected` (`"Unexpected
+  error variant (driver implementation is at fault)"`), causing wgpu-core to permanently lose
+  a healthy Vulkan device during transient >1 s DWM/maximize/resize presentation stalls.
+  `wait_and_reset_acquire_fence` now logs a warning and retries `VK_TIMEOUT` up to
+  `MAX_ACQUIRE_FENCE_WAITS` (10) times before returning `SurfaceError::Outdated` so the
+  swapchain reconfigures cleanly, while preserving real `VK_ERROR_DEVICE_LOST` and OOM errors.
+- `map_acquire_next_image_error` and `map_present_error`: map
+  `VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT` to `SurfaceError::Outdated` instead of
+  `DeviceError::Unexpected`.
+- `vulkan::get_unexpected_err`: logs the raw `vk::Result` (`log::error!`) before returning
+  `DeviceError::Unexpected` so any remaining unexpected driver error code is preserved in run
+  logs.
 
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 

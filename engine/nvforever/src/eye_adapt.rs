@@ -138,7 +138,7 @@ impl Plugin for EyeAdaptPlugin {
             Core3d,
             // FSR restores the depth prepass to display resolution before this
             // mask meters the complete screen.
-            mask_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass),
+            mask_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass).after(crate::upscaler::sgsr2::sgsr2_pass),
         );
     }
 }

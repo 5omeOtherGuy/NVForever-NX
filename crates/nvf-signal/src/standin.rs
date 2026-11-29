@@ -49,6 +49,10 @@ pub struct Config {
     /// Build origins refused for hosting and joining, lowercased (the Worker's
     /// `BLOCKED_ORIGINS`, #4939).
     pub blocked_origins: Vec<String>,
+    /// Host keys an admin blocked, as [`key_fingerprint`]s: refused on create and on join.
+    /// The Worker blocks by the host's IP and key and refuses a blocked IP's socket upgrade;
+    /// the stand-in has no IPs, so a join is refused by its key instead.
+    pub blocked_keys: Vec<String>,
 }
 
 impl Default for Config {
@@ -60,6 +64,7 @@ impl Default for Config {
             seed: 0x6e76_666f_7265_7672,
             random: None,
             blocked_origins: Vec::new(),
+            blocked_keys: Vec::new(),
         }
     }
 }
@@ -145,6 +150,8 @@ fn json<T: serde::Serialize>(v: &T) -> String {
 
 /// The refusal of a blocked origin, as the Worker words it.
 const ORIGIN_BLOCKED: &str = "this build of NVForever may not use the co-op service";
+/// The refusal of a blocked host, as the Worker words it.
+const BLOCKED: &str = "this address or key is blocked from co-op";
 
 fn error_body(error: &str, message: &str) -> String {
     json(&ErrorBody { error: error.into(), message: message.into() })
@@ -185,6 +192,9 @@ impl StandIn {
         let origin = clean_origin(req.origin.as_deref());
         if self.cfg.blocked_origins.contains(&origin) {
             return (403, error_body("origin_blocked", ORIGIN_BLOCKED));
+        }
+        if self.cfg.blocked_keys.contains(&key_fingerprint(&req.host_key)) {
+            return (403, error_body("blocked", BLOCKED));
         }
         req.origin = Some(origin);
         let code = loop {
@@ -307,6 +317,10 @@ impl StandIn {
                 let origin = clean_origin(origin.as_deref());
                 if self.cfg.blocked_origins.contains(&origin) {
                     self.fail(&mut out, conn, "origin_blocked", ORIGIN_BLOCKED, true);
+                    return out;
+                }
+                if self.cfg.blocked_keys.contains(&key_fingerprint(&key)) {
+                    self.fail(&mut out, conn, "blocked", BLOCKED, true);
                     return out;
                 }
                 let lobby = self.lobbies.get_mut(&code).unwrap();
@@ -487,6 +501,13 @@ impl StandIn {
         }
         self.conns.retain(|_, c| c.code != code);
         out
+    }
+
+    /// An admin closes the lobby (the Worker's `CoopAdmin.close`): every socket gets `closed`
+    /// `moderated`. Nothing when there is no such lobby.
+    pub fn moderate_close(&mut self, code: &str) -> Vec<Out> {
+        let Some(c) = Code::parse(code) else { return Vec::new() };
+        self.end_lobby(&c.compact(), "moderated")
     }
 
     /// Socket `conn` closed (or the guest said bye). A host's lobby waits out the grace; a

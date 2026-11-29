@@ -36,6 +36,8 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
     (grace: 120 s).
 - 400 `bad_request` (not this shape, a bad key, `max_players` outside 2..6) or `wire_version`.
 - 403 `protocol`: this game version is turned off.
+- 403 `blocked`: an admin blocked this host (its IP or its key) from co-op. Show "You can't host
+  or join co-op games right now." Do not retry.
 - 403 `origin_blocked`: the owner has blocked this build's `origin` (`BLOCKED_ORIGINS`).
 
 ### `GET /v1/lobbies/{code}`: look a code up (the guest, before connecting)
@@ -58,7 +60,7 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 
 ### `GET /v1/lobbies/{code}/ws`: the lobby socket
 
-- This is a WebSocket upgrade, or 404 `not_found`.
+- This is a WebSocket upgrade, or 404 `not_found`, or 403 `blocked` (as above: the IP is blocked).
 - Each frame is a text frame holding one JSON object with a `"type"`.
 - The first frame decides who the socket is: `host` or `join`.
 
@@ -176,9 +178,22 @@ upgrades to that lobby get a 429 with `Retry-After: 60`.
 - One browse every 2 s per IP (`browse_rate_limited`, `Retry-After: 2`).
 
 **`POST /v1/lobbies/{code}/report`**: body `{}` or `{"reason": "…"}`, answered `{"ok": true}`.
-- Each IP counts once.
+- Each IP counts once. The `reason` is not kept.
+- An IP's reports past 5 in an hour, and any report from a blocked IP, do not count. The answer
+  is the same `{"ok": true}`, so a reporter cannot tell.
 - At 5 reports, the lobby leaves the browser. It can still be joined by its code.
-- Reports are kept only while the lobby lives.
+- Reports are kept only while the lobby lives. The owner's dashboard lists a reported lobby
+  (code, host name, count) for 24 h after it ends, so an admin can still act on it.
+
+**Moderation (the owner's dashboard only; no route on `coop.nv-forever.com`):**
+- *Close* ends a live lobby at once: every socket gets `closed` `moderated`.
+- *Block* refuses the lobby's host, by its socket's IP hash and its key's fingerprint, for 1 h,
+  1 d, 7 d or 30 d. It closes every live lobby of that host. A blocked host gets 403 `blocked`
+  on create, and its IP gets 403 `blocked` on the socket upgrade, so it can join no lobby
+  either. A block holds at once.
+- *Clear reports* lists the lobby again. The IPs that reported it cannot report it again.
+- The stand-in has no IPs: `Config::blocked_keys` refuses a blocked key on create and on join,
+  and `StandIn::moderate_close` is the close.
 
 **The Directory:** one Durable Object holds every public lobby's row in memory.
 - A lobby renews its row every 30 s, and a row not renewed for 90 s is gone.
@@ -201,6 +216,8 @@ word filter, no rate limits, `km: null` and an empty `region`.
 
 - Only memory: the code, the secret, the keys, the sockets and the candidates in flight.
 - No database rows, no stored objects, invocation logs off.
+- One exception: an admin's block keeps the host's IP hash and key fingerprint in the
+  Directory's storage until it expires (30 days at most), with the admins' log of what they did.
 - The client's IP is used only for the rate limits; the Durable Objects see it only hashed (the
   password lockout, reports, 2 public lobbies per IP).
 

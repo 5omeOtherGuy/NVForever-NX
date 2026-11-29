@@ -1325,6 +1325,17 @@ into each shader module's SPIR-V generator word, which names only the tool that 
 a driver's own shader cache sees new code: a first launch after a driver update, on demand,
 for measuring (perf/pipeline-cache). Without it nothing changes.
 
+Older Vulkan drivers (marked `NVForever (2026-11-28)`, `src/vulkan/descriptor.rs`
+`create_descriptor_pool`, #4951): a descriptor pool for a layout with no descriptors gets one
+`SAMPLER` pool size of 1 instead of none. wgpu-core makes such a layout in `Device::new`
+(its internal empty bind group layout), and wgpu-hal 30 makes a pool for every new layout
+up front, so every start called `vkCreateDescriptorPool` with `poolSizeCount = 0`, which
+Vulkan required to be non-zero before 1.3.215 [documented: gfx-rs/wgpu#10124's description,
+citing the Vulkan-Docs changelog]. On an Intel HD 630 (driver 27.20.100.9664) that faulted
+inside the driver before the first frame in 5 of 6 launches [observed, 2026-11-28]. It is
+upstream's change exactly: gfx-rs/wgpu#10124 on trunk, the 30.x backport gfx-rs/wgpu#10985
+open. Drop it when the wgpu-hal that Bevy uses carries it.
+
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
 wgpu's shader translator, for the Vulkan SPIR-V of `@builtin(sample_mask)` (#2413). Vulkan

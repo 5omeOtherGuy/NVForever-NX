@@ -141,7 +141,9 @@ fn slots_of(g: &Game, item: FormId) -> u32 {
 /// "If flags is omitted / set to 0, the function will check for every playable equipped
 /// item"; GetCalculatedEquippedWeight's example, unplayable items in the named slots
 /// "are still counted"; "will not return duplicates"]. The mask's further filters are on
-/// a template page the export lacks, so bits 20 and up are ignored [hypothesis]. Items
+/// a template page the export lacks, so bits 20 and up pick no slot: a mask of those bits
+/// alone picks nothing [observed: showoff3 so3.items.bit20, the original lists no item
+/// for 1 << 20 on a player wearing the Vault 21 jumpsuit, issue #2130]. Items
 /// without a slot (ammo) are not equipped items here [hypothesis: the functions count by
 /// slot, as the duplicates note says].
 fn equipped(g: &mut Game, actor: FormId, mask: u32) -> Vec<(FormId, fnv_sim::inventory::Extra)> {
@@ -158,7 +160,9 @@ fn equipped(g: &mut Game, actor: FormId, mask: u32) -> Vec<(FormId, fnv_sim::inv
         if slots == 0 {
             continue;
         }
-        let pick = if mask & SLOT_BITS == 0 { !g.is_item_non_playable(item) } else { slots & mask & SLOT_BITS != 0 };
+        // Omitted/0 mask selects all playable items; a nonzero mask with no bits in
+        // SLOT_BITS (e.g. 1 << 20) matches nothing [observed 2026-11-25: w6d7p2_32].
+        let pick = if mask == 0 { !g.is_item_non_playable(item) } else { slots & mask & SLOT_BITS != 0 };
         if pick {
             out.push((item, extra));
         }

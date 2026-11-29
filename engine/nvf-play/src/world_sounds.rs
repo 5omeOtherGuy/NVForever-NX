@@ -52,7 +52,7 @@ use crate::menu::model::Mode;
 use crate::menu::ActiveMenu;
 use crate::phys::PhysState;
 use crate::player::Player;
-use crate::sfx::{ActorSound, PlaySound, Sfx, SoundSource};
+use crate::sfx::{ActorSound, PlaySound, SecondListener, Sfx, SoundSource};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState, PlayWorld, RefChanged};
 use bevy::prelude::*;
@@ -915,12 +915,14 @@ fn objects(
 }
 
 /// Placed objects' own sounds near the listener, sent to the ambient every frame (see
-/// the module notes).
+/// the module notes); in split screen, near player 2 too (`SecondListener`).
+#[allow(clippy::too_many_arguments)]
 fn object_sources(
     mut ws: ResMut<WorldSounds>,
     sim: Res<SimState>,
     loc: Res<crate::Location>,
     player: Option<Res<Player>>,
+    second: Option<Res<SecondListener>>,
     sfx: Option<Res<Sfx>>,
     #[cfg(debug_assertions)] mut frames: Local<u32>,
     mut out: MessageWriter<SoundSource>,
@@ -957,6 +959,14 @@ fn object_sources(
             let bits = |v: &[(u32, [f32; 3])]| v.iter().map(|&(i, at)| (i, at.map(f32::to_bits))).collect::<Vec<_>>();
             debug_assert_eq!(bits(&ws.heard), bits(&scan_all(list, &sim, eye, |s| reach_of(&sfx, s))), "world sounds: the index lost or added a source");
         }
+    }
+    // Split screen: those heard by player 2 too, where player 1 does not hear them.
+    if let Some(ear) = SecondListener::ear(second.as_deref()) {
+        let mut theirs = Vec::new();
+        index.heard(list, &sim, ear.eye, &mut ws.near, &mut theirs);
+        let mine: HashSet<u32> = ws.heard.iter().map(|h| h.0).collect();
+        ws.heard.extend(theirs.into_iter().filter(|h| !mine.contains(&h.0)));
+        ws.heard.sort_unstable_by_key(|h| h.0);
     }
     for &(i, at) in &ws.heard {
         let (id, sound, kind, _) = list[i as usize];
@@ -2160,9 +2170,16 @@ mod tests {
         assert_eq!(sfx.forms.weapons[&c_after].shoot_2d, Some(FormId(0x0E22)));
         assert_eq!(ws.item_sound_of(Some(&sfx), c_after, true), Some(FormId(0x0E2C)));
 
-        // Clearing slots 12 and 13 via SetWeaponSound falls back to UIItemGenericUp / UIItemGenericDown.
+        // Explicit 0 is a no-op; clearing slots 12 and 13 by omitting the 3rd arg falls back to
+        // UIItemGenericUp / UIItemGenericDown [observed: w6d2_03_weapon_sound_slots_and_clone].
         game.run_query(
             "Begin Function {}\nSetWeaponSound OwnedWeap 12 0\nSetWeaponSound OwnedWeap 13 0\nEnd",
+            RunCtx::default(),
+        )
+        .unwrap();
+        assert!(!sync_script_weapon_items(&game, &mut ws.forms.items, &mut sync.items));
+        game.run_query(
+            "Begin Function {}\nSetWeaponSound OwnedWeap 12\nSetWeaponSound OwnedWeap 13\nEnd",
             RunCtx::default(),
         )
         .unwrap();

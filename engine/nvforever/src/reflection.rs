@@ -162,6 +162,9 @@ fn setup_reflection(mut commands: Commands, mut images: ResMut<Assets<Image>>, w
         Hdr,
         Tonemapping::Linear,
         Msaa::Off,
+        // Depth prepass eliminates PBR fragment overdraw behind terrain/buildings
+        // in the planar water mirror [design].
+        bevy::core_pipeline::prepass::DepthPrepass,
         Projection::Perspective(PerspectiveProjection::default()),
         crate::sky::initial_fog(),
         // The world without the water; the player's first-person arms and seen body as

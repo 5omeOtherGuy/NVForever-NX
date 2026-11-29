@@ -875,7 +875,7 @@ Graphics pass 2026-11-23, four more changes:
 
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
-Vendored 2026-11-18, unchanged but for three patches. The first (shadow caster candidates, for
+Vendored 2026-11-18. The first (shadow caster candidates, for
 the ALC shadows' (once Lamp shadows) performance pass: nvforever light_shadow_casters.rs, docs/design/graphics-enhanced.md
 §3.17 "Performance pass"), marked `NVForever shadow caster candidates`, in `src/lib.rs`:
 
@@ -986,6 +986,18 @@ The third (graphics pass 2026-11-23), marked `NVForever small casters`, in
 diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of a
 cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
+
+Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
+only for active `Camera3d` views on layers shared with the light. Missing
+`RenderLayers` uses the default layer. The minimap still renders world layer 0
+and opts out with `NoDirectionalLightCascades`. In bevy_pbr's
+`src/render/light.rs`, the per-view cascade count and shadow flags use the
+extracted cascades and frusta, so an opted-out view still receives direct
+lighting without allocating or sampling directional shadow views. For the shared
+directional/spot shadow texture, each camera contributes the sum of the configured
+cascade counts for its layer-matched shadowed directional lights, even if it opts out.
+The largest per-view sum, capped by the texture limits, sets the starting layer for
+spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

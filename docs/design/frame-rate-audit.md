@@ -459,6 +459,21 @@ Measured on the bench machine (i9-14900K), `battle-50`, profile builds; logs pri
   machine (the step's and the pool's threads on efficiency
   cores, or sharing cores with the render and task-pool threads) more than at the
   solver's work; not measured (no sampling profiler without administrator rights).
+- **The machine half of that, measured (2026-11-28, #2082): not the cause.** [observed,
+  battle-50, profile build with `fnv_phys::step_cores`, quiet CPU: others under 3 %]
+  Of 10,540 steps in 182 s, 10,022 began on performance cores and 518 (5 %) on
+  efficiency cores; 1,915 (18 %) moved processor mid-step; the stepping thread got
+  3.17 GHz of cycles per nanosecond of step throughout, ragdolls or not. A trial that
+  pinned each step to the performance cores (`SetThreadSelectedCpuSets`, not kept)
+  ran 0 steps on efficiency cores and was no faster: 1.36 ms of rapier step a step
+  against 1.16 ms unpinned (14,763 ms over 10,794 steps, 12,262 over 10,540; 66
+  ragdolls against 59, so the battles differ), frame mean 31.2 against 29.5 ms. Of
+  the unpinned run's step time 61 % was the solve, 21 % collision detection. On a
+  loaded machine (other sessions' builds, about 80 % of the CPU) 37 % of steps began on
+  efficiency cores, so a busy PC slows the step, but a quiet one does not explain the
+  gap. [hypothesis] The gap is the game's own load: about 800 solver contacts and
+  250 manifolds at rest after the battle (corpses on the terrain and on each other)
+  against the few of the off-game piles on flat ground.
 - **Lead 2, settling settings: not changed.** Solver iterations are global (every
   physics trace and the character controller's pushes would change), and halving them
   bought only 10–35 % off the game; joint count and damping did not stop the shiver

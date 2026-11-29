@@ -24,10 +24,12 @@
 //!   stays player 1's (Focus, below). It quits when player 1's game has been gone for
 //!   [`P1_GONE`]. It joins the lobby `p1.txt` names (`join=127.0.0.1:<port>#<secret>`,
 //!   [`p2_join`]) under the name [`P2_NAME`], as any guest does.
-//! - **Characters**: player 2 plays one of four premades (`fnv_game::split_premade`).
-//!   Player 1's game writes one save per premade into player 2's home ([`premade_saves`])
-//!   and starts player 2's on its main menu, black, with the Load Game page up: its list of
-//!   saves is the picker.
+//! - **Characters**: player 2 plays one of four premades (`fnv_game::split_premade`) or a
+//!   copy of player 1's current character. Player 1's game writes those five saves into
+//!   player 2's home ([`premade_saves`], fresh each session, under the reserved names
+//!   `Premade - <Name>` and `Premade - Current character`) and starts player 2's on its
+//!   main menu, black, with the Load Game page up: its list of saves is the picker. Player
+//!   2's own saves stay where they are and show there beside the five.
 //! - **Session files** in `<player 1's home>\split\`: `p1.txt` (player 1's process, window,
 //!   the layout, the screen's rectangle and the loopback address and secret player 2's game
 //!   joins, which it follows when a load's restart had to take another port) and `p2.txt`
@@ -1546,37 +1548,63 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// Player 2's saves: one per premade, `<p2 home>\saves\<Name>.nvfsave`: the premade's
-/// defaults on top of this game's newest save (`fnv_game::split_premade::premade_snapshot`).
+/// The start of the file name of each save [`premade_saves`] makes. Player 2's own saves
+/// are `Save <n>`, `quicksave`, `autosave` or what its player typed; none of those starts
+/// like this, so a generated save never lands on one of them, and the next session's
+/// rewrite of the generated ones leaves every other file alone.
+const GENERATED_PREFIX: &str = "Premade - ";
+
+/// The file name (stem) of the premade `name`'s save.
+fn premade_stem(name: &str) -> String {
+    format!("{GENERATED_PREFIX}{name}")
+}
+
+/// The file name (stem) of the copy of player 1's current character.
+fn continue_stem() -> String {
+    format!("{GENERATED_PREFIX}Current character")
+}
+
+/// One save [`premade_saves`] makes: its file name (stem), header, picture and body.
+struct Generated {
+    stem: String,
+    header: fnv_save::SaveHeader,
+    shot: Vec<u8>,
+    body: Vec<u8>,
+}
+
+/// Writes `saves` into `dir` (each over its own last session's file) and nothing else:
+/// player 2's own saves in `dir` stay where they are. Errors if a stem is not a name a
+/// save may be written under, or does not carry [`GENERATED_PREFIX`].
+fn write_generated(dir: &Path, saves: &[Generated]) -> Result<(), String> {
+    for g in saves {
+        if !g.stem.starts_with(GENERATED_PREFIX) {
+            return Err(format!("{}: not a reserved name", g.stem));
+        }
+        let to = fnv_save::path_of(dir, &g.stem).map_err(|e| e.to_string())?;
+        fnv_save::write(&to, &g.header, &g.shot, &g.body, false).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Player 2's generated saves, in `<p2 home>\saves`: one per premade (`Premade - <Name>`:
+/// the premade's defaults on top of this game's newest save,
+/// `fnv_game::split_premade::premade_snapshot`) and a copy of player 1's current character
+/// (`Premade - Current character`: this game's newest save as it is; joining takes only
+/// the character, the world is the host's). They are fresh templates, rewritten each
+/// session.
 ///
-/// Any other save there (those player 2's game made) moves to `<p2 home>\old-saves`, so the
-/// Load Game page lists the four only. Returns what was made, for the log.
+/// Player 2's own saves in that folder (those its game made, including any made from these)
+/// are not touched: they show on the Load Game page beside the generated ones. Returns what
+/// was made, for the log.
 fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) -> Result<String, String> {
     use fnv_game::split_premade::{premade_snapshot, resolve, PREMADES};
     let saves = p2_home.join("saves");
-    let names: Vec<String> = PREMADES.iter().map(|p| format!("{}.{}", p.name, fnv_save::EXTENSION)).collect();
-    if let Ok(entries) = std::fs::read_dir(&saves) {
-        let old = p2_home.join("old-saves");
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if e.path().is_file() && !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-                let _ = std::fs::create_dir_all(&old);
-                if let Err(err) = std::fs::rename(e.path(), old.join(&name)) {
-                    warn!("split: {name} left in player 2's saves: {err}");
-                }
-            }
-        }
-    }
-    // The base of the premades: this game's newest save, read once.
-    let mut base: Option<Result<Base, String>> = None;
+    let Some(game) = game else { return Err("the game's data is not loaded yet".into()) };
+    // The base of them all: this game's newest save, read once.
+    let b = read_base(host_saves, &game.plugins)?;
     let mut made = Vec::new();
+    let mut out = Vec::new();
     for (n, p) in PREMADES.iter().enumerate() {
-        let to = saves.join(&names[n]);
-        let Some(game) = game else { return Err("the game's data is not loaded yet".into()) };
-        let b = match base.get_or_insert_with(|| read_base(host_saves, &game.plugins)) {
-            Ok(b) => b,
-            Err(e) => return Err(e.clone()),
-        };
         let r = resolve(p, |e| game.data.by_edid(e), game.forms, b.header.saved_unix ^ (n as u64 + 1));
         if !r.missing.is_empty() {
             warn!("split: {}: not in the load order: {}", p.name, r.missing.join(", "));
@@ -1601,13 +1629,24 @@ fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) 
             }
         }
         let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
-        fnv_save::write(&to, &h, &b.shot, &bytes, false).map_err(|e| e.to_string())?;
+        out.push(Generated { stem: premade_stem(p.name), header: h, shot: b.shot.clone(), body: bytes });
         made.push(format!("{} (defaults)", p.name));
     }
+    // Player 1's current character as it is: nothing held, nothing mid-reload.
+    let mut body = b.body.clone();
+    body.engine.magazine = None;
+    body.engine.magazine_ammo = None;
+    let mut h = b.header.clone();
+    h.kind = fnv_save::SaveKind::Manual;
+    h.plugins = game.plugins.clone();
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    made.push(format!("{} ({})", continue_stem(), h.player_name));
+    out.push(Generated { stem: continue_stem(), header: h, shot: b.shot.clone(), body: bytes });
+    write_generated(&saves, &out)?;
     Ok(made.join(", "))
 }
 
-/// The save the premades' defaults are made on.
+/// The save the generated saves are made from.
 struct Base {
     header: fnv_save::SaveHeader,
     shot: Vec<u8>,
@@ -2767,5 +2806,72 @@ mod tests {
         write_p1_file(&dir, Layout::TopBottom, (IVec2::ZERO, UVec2::new(2560, 1440)), None, None, None, None, None);
         assert_eq!(p2_join(&dir), None, "not before player 1 has a lobby");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn generated(stem: &str, name: &str, body: &str) -> Generated {
+        let mut header = fnv_save::SaveHeader::new(fnv_save::SaveKind::Manual);
+        header.player_name = name.into();
+        Generated { stem: stem.into(), header, shot: Vec::new(), body: body.as_bytes().to_vec() }
+    }
+
+    fn session(dir: &Path, tag: &str) {
+        let mut all: Vec<Generated> = ["Ranger", "Bruiser", "Talker", "Scout"].iter().map(|n| generated(&premade_stem(n), n, tag)).collect();
+        all.push(generated(&continue_stem(), "Courier", tag));
+        write_generated(dir, &all).unwrap();
+    }
+
+    fn body_of(dir: &Path, stem: &str) -> Vec<u8> {
+        fnv_save::read(&fnv_save::path_of(dir, stem).unwrap()).unwrap().body
+    }
+
+    #[test]
+    fn generated_saves_are_written_and_player_2s_own_stay_across_sessions() {
+        let dir = std::env::temp_dir().join(format!("nvf-p2-saves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        session(&dir, "one");
+        for n in ["Ranger", "Bruiser", "Talker", "Scout"] {
+            assert_eq!(body_of(&dir, &premade_stem(n)), b"one", "{n}");
+        }
+        assert_eq!(body_of(&dir, &continue_stem()), b"one", "the copy of player 1's character");
+        // Player 2's own saves, one made from a premade, and the rolling slots; some named
+        // like the premades or the old "Continue" (a save its player typed).
+        let own = ["Save 1", "Save 2", "quicksave", "autosave", "Ranger", "Continue"];
+        for n in own {
+            let mut g = generated(n, "Ranger", &format!("mine {n}"));
+            g.header.kind = fnv_save::SaveKind::Manual;
+            let to = fnv_save::path_of(&dir, n).unwrap();
+            fnv_save::write(&to, &g.header, &g.shot, &g.body, false).unwrap();
+        }
+        // The next session rewrites the generated ones and leaves player 2's alone.
+        session(&dir, "two");
+        for n in own {
+            assert_eq!(body_of(&dir, n), format!("mine {n}").as_bytes(), "{n} untouched");
+        }
+        assert_eq!(body_of(&dir, &premade_stem("Ranger")), b"two", "a fresh template");
+        assert_eq!(body_of(&dir, &continue_stem()), b"two");
+        assert!(!dir.join("old-saves").exists() && !dir.parent().unwrap().join("old-saves").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_names_cannot_be_the_names_player_2s_game_gives_its_saves() {
+        use fnv_game::split_premade::PREMADES;
+        let mut stems: Vec<String> = PREMADES.iter().map(|p| premade_stem(p.name)).collect();
+        stems.push(continue_stem());
+        for s in &stems {
+            assert!(fnv_save::check_manual_name(s).is_ok(), "{s} is a name a save may have");
+            assert!(s.starts_with(GENERATED_PREFIX));
+            // Not `Save <n>`, not a rolling slot, not a bare premade name.
+            assert!(!s.starts_with("Save ") && !["quicksave", "autosave", "systemsave"].iter().any(|r| r.eq_ignore_ascii_case(s)));
+            assert!(!PREMADES.iter().any(|p| p.name.eq_ignore_ascii_case(s)) && !s.eq_ignore_ascii_case("Continue"));
+        }
+        let mut sorted = stems.clone();
+        sorted.sort_by_key(|s| s.to_lowercase());
+        sorted.dedup_by_key(|s| s.to_lowercase());
+        assert_eq!(sorted.len(), stems.len(), "no two generated saves share a name");
+        // Never writes under a name outside the reserved prefix.
+        let dir = std::env::temp_dir().join(format!("nvf-p2-reserved-{}", std::process::id()));
+        assert!(write_generated(&dir, &[generated("Save 1", "x", "")]).is_err());
+        assert!(!dir.exists());
     }
 }

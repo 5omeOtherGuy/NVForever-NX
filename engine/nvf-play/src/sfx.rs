@@ -36,7 +36,11 @@
 //!   at its maximum distance, silent beyond ([`distance_gain`]). The three middle points
 //!   stand evenly between the two distances and the volume goes straight from point to
 //!   point ([`curve_gain`]) [hypothesis]; a percentage is a share of the amplitude
-//!   [hypothesis]. A record without a curve plays the default 100, 50, 20, 5, 0.
+//!   [hypothesis]. A record without a curve plays the default 100, 50, 20, 5, 0. A sound
+//!   with the 2D flag is played "with no 3D positioning or inner/outer radii" [documented:
+//!   GECK wiki Sound]: as loud wherever it is asked for, unless it also has the 2D Radius
+//!   flag, which keeps the radii ([`no_radii`], [`placed_gain`], #3444). What another actor
+//!   sounds ([`ActorSound`]) goes by the record's distances whatever its flags [design].
 //! - **Panning** [design; how the game places sounds is not known]: a sound with a place
 //!   is heard more on the side of the listener it is on ([`pan_gains`]): the ear facing
 //!   it hears it whole, the other ear loses up to [`PAN_DEPTH`] of it, by how far to the
@@ -50,6 +54,12 @@
 //!   sounds) and the background loops are not panned. Other modules' positioned streams
 //!   use [`Panned`] (placed loops in [`crate::ambient`], radios in [`crate::radio`],
 //!   voices said at a place in `crate::voice`).
+//! - **Split screen's second listener** [design: the usual split-screen rule; the original
+//!   has one player]: player 2's game plays only interface sounds, so player 1's plays the
+//!   world for both ([`SecondListener`], player 2's eye). A sound is as loud as the
+//!   louder of the two hear it ([`heard_gain`], [`heard_by`] for other fall-offs), is
+//!   panned for the nearer one ([`heard_pan`]) and is in reach of either
+//!   ([`heard_distance`]). The sound cover (`crate::sound_cover`) stays player 1's.
 //! - **Pitch**: the frequency adjustment, and ±5% at random with the Random Frequency
 //!   Shift flag [design: the size of the shift].
 //! - **Loops.** A [`LoopSound`] starts a SOUN going round and stops it again (a
@@ -141,6 +151,25 @@ pub struct ScaledSound {
     pub sound: FormId,
     pub at: Option<[f32; 3]>,
     pub gain: f32,
+}
+
+/// Play a SOUN once as [`PlaySound`] does, for a sound key of an object's animation group
+/// (nvforever `object_anims.rs`), and log what became of it: `sfx: sound key …` with its
+/// file, place and gain, or why it is not heard (#3444).
+#[derive(Message, Clone, Copy, Debug)]
+pub struct KeyedSound {
+    pub sound: FormId,
+    pub at: [f32; 3],
+}
+
+/// Play a SOUN once as [`PlaySound`] does, for something another actor does (its clips'
+/// sound keys, a load door it passes, an effect hitting it): by the record's distances
+/// whatever its flags, so a 2D one is not heard from anywhere ([`no_radii`]) [design, #3444:
+/// the generic chair's clip keys a 2D SOUN, so every actor rising near or far would be heard].
+#[derive(Message, Clone, Copy, Debug)]
+pub struct ActorSound {
+    pub sound: FormId,
+    pub at: [f32; 3],
 }
 
 /// Start (`on`) or stop a SOUN that goes round until it is stopped, at the listener.
@@ -296,6 +325,71 @@ pub fn pan_gains(eye: [f32; 3], heading: f32, at: [f32; 3]) -> [f32; 2] {
     }
 }
 
+/// A listener other than the player: an eye (game space) and the compass heading it
+/// faces (radians, as [`Player::heading`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ear {
+    pub eye: [f32; 3],
+    pub heading: f32,
+}
+
+/// Split screen's second listener, in player 1's game (the host): player 2's eye in this
+/// world. While player 2 is here its own game plays only its interface sounds and its own
+/// conversation (`crate::audio_out::SplitSound`), so this game plays the world's sounds for
+/// both players: each is as loud as the nearer player hears it and panned for that
+/// player ([`heard_gain`], [`heard_pan`]) [design: the usual split-screen rule; the
+/// original has one player]. No resource, or `None` (player 2 not in this place): one
+/// listener, the player, as without split screen.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct SecondListener(pub Option<Ear>);
+
+impl SecondListener {
+    /// The second listener's ear, if there is one.
+    pub fn ear(second: Option<&SecondListener>) -> Option<Ear> {
+        second.and_then(|s| s.0)
+    }
+}
+
+fn eye_distance(eye: [f32; 3], at: [f32; 3]) -> f32 {
+    ((at[0] - eye[0]).powi(2) + (at[1] - eye[1]).powi(2) + (at[2] - eye[2]).powi(2)).sqrt()
+}
+
+/// How far a sound at `at` is from whoever hears it nearest: the player's `eye`, or the
+/// [`SecondListener`] (for reach and for the near or distant take of a sound).
+pub fn heard_distance(eye: [f32; 3], second: Option<&SecondListener>, at: [f32; 3]) -> f32 {
+    let mine = eye_distance(eye, at);
+    match SecondListener::ear(second) {
+        Some(e) => mine.min(eye_distance(e.eye, at)),
+        None => mine,
+    }
+}
+
+/// The gain of a sound at `at` by a fall-off `gain_at` (of the distance): the larger of
+/// the player's (from `eye`) and the [`SecondListener`]'s. One rule for every fall-off
+/// (a SOUN's curve: [`heard_gain`]; a voice's, a radio's).
+pub fn heard_by(eye: [f32; 3], second: Option<&SecondListener>, at: [f32; 3], gain_at: impl Fn(f32) -> f32) -> f32 {
+    let mine = gain_at(eye_distance(eye, at));
+    match SecondListener::ear(second) {
+        Some(e) => mine.max(gain_at(eye_distance(e.eye, at))),
+        None => mine,
+    }
+}
+
+/// The distance gain ([`distance_gain`]) of a sound at `at` for the nearer listener
+/// ([`heard_by`]).
+pub fn heard_gain(s: &Sound, eye: [f32; 3], second: Option<&SecondListener>, at: [f32; 3]) -> f32 {
+    heard_by(eye, second, at, |d| distance_gain(s, d))
+}
+
+/// The left and right gains ([`pan_gains`]) of a sound at `at` for the nearer listener:
+/// the player (`eye`, `heading`), or the [`SecondListener`] when it is nearer.
+pub fn heard_pan(eye: [f32; 3], heading: f32, second: Option<&SecondListener>, at: [f32; 3]) -> [f32; 2] {
+    match SecondListener::ear(second) {
+        Some(e) if eye_distance(e.eye, at) < eye_distance(eye, at) => pan_gains(e.eye, e.heading, at),
+        _ => pan_gains(eye, heading, at),
+    }
+}
+
 /// Left and right gains shared with the audio thread while a sound plays: the targets
 /// the main thread sets; the sound eases to them ([`PanEase`]).
 #[derive(Clone, Debug)]
@@ -324,9 +418,10 @@ pub struct SoundAt {
 }
 
 impl SoundAt {
-    /// A sound at `at`, panned for the listener as it is now (centred without one).
-    pub fn new(at: [f32; 3], player: Option<&Player>) -> SoundAt {
-        let gains = player.map_or([1.0, 1.0], |p| pan_gains(p.eye(), p.heading, at));
+    /// A sound at `at`, panned for the nearer listener as it is now ([`heard_pan`];
+    /// centred without a player).
+    pub fn new(at: [f32; 3], player: Option<&Player>, second: Option<&SecondListener>) -> SoundAt {
+        let gains = player.map_or([1.0, 1.0], |p| heard_pan(p.eye(), p.heading, second, at));
         SoundAt { at, pan: Pan::new(gains) }
     }
 }
@@ -706,6 +801,26 @@ pub fn distance_gain(s: &Sound, distance: f32) -> f32 {
     curve_gain(&curve, (distance - min) / (max - min))
 }
 
+/// Whether a sound has no inner and outer radius, so is as loud at any distance: the 2D
+/// flag "forces playback in 2D with no 3D positioning or inner/outer radii settings in the
+/// game world" [documented: GECK wiki Sound]. One that also has 2D Radius ("with ...
+/// inner/outer radii settings", same page) keeps its radii [hypothesis: the radius flag
+/// wins; most records with both are placed loops with radii, LonesomeRoad.esm's winds and
+/// rocket, which would else be heard from anywhere].
+pub fn no_radii(s: &Sound) -> bool {
+    s.has("2D") && !s.has("2D Radius")
+}
+
+/// The gain of a sound asked for at a place `distance` units from the listener: whole for
+/// one without radii ([`no_radii`]), else [`distance_gain`]. The placed loops
+/// (`crate::ambient`) still fall with distance whatever their flags (audio.md §15.2).
+pub fn placed_gain(s: &Sound, distance: f32) -> f32 {
+    if no_radii(s) && distance.is_finite() {
+        return 1.0;
+    }
+    distance_gain(s, distance)
+}
+
 /// A five-point curve at `t` (0 at the inner radius, 1 at the outer): the points stand
 /// evenly over the span, straight lines between them [hypothesis: the GECK's five
 /// sliders say nothing of where the middle three stand].
@@ -739,6 +854,10 @@ pub struct Sfx {
     frame: u64,
     /// How long requests waited for their files (the exit report).
     pub waits: Waits,
+    /// Sounds a module places itself though their record is 2D (an interface sound given
+    /// a direction, `crate::world_marks`' ping): panned toward their place, at their
+    /// record's level at any distance [design].
+    pub placed_2d: std::collections::HashSet<FormId>,
     /// One-shots played at a place since [`crate::sound_cover`] last took them: their gain
     /// at the listener (no effects volume), distance and seconds.
     pub cover_notes: Vec<(f32, f32, f32)>,
@@ -824,6 +943,11 @@ impl Sfx {
         self.forms.sounds.iter().find(|(_, s)| s.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(edid))).map(|(f, _)| *f)
     }
 
+    /// A SOUN's editor ID, for the log.
+    fn name_of(&self, sound: FormId) -> String {
+        self.forms.sounds.get(&sound).and_then(|s| s.edid.clone()).unwrap_or_else(|| sound.to_string())
+    }
+
     pub fn new(forms: FxForms) -> Sfx {
         Sfx {
             forms,
@@ -836,6 +960,7 @@ impl Sfx {
             waiting: Vec::new(),
             frame: 0,
             waits: Waits::default(),
+            placed_2d: Default::default(),
             cover_notes: Vec::new(),
             one_shot_wait: MAX_ONE_SHOT_WAIT,
             reported: HashSet::new(),
@@ -956,6 +1081,10 @@ enum Wanted {
     Once(Option<[f32; 3]>),
     /// [`ScaledSound`]: once, its loudness times the gain.
     Scaled(Option<[f32; 3]>, f32),
+    /// [`KeyedSound`]: once, at a place, logged.
+    Keyed([f32; 3]),
+    /// [`ActorSound`]: once, at a place, by the record's distances.
+    Actor([f32; 3]),
     /// A sound a script played: its id (for [`ScriptSounds::heard`]), its place, and
     /// whether it goes round until StopSound (the Loop flag).
     Script { id: u32, at: Option<[f32; 3]>, looping: bool },
@@ -984,7 +1113,14 @@ pub const MAX_ONE_SHOT_WAIT: Duration = Duration::from_millis(150);
 
 /// Whether a request is a one-shot that [`MAX_ONE_SHOT_WAIT`] holds to.
 fn wait_limited(wanted: Wanted) -> bool {
-    matches!(wanted, Wanted::Once(_) | Wanted::Scaled(..))
+    matches!(wanted, Wanted::Once(_) | Wanted::Scaled(..) | Wanted::Keyed(_) | Wanted::Actor(_))
+}
+
+/// Log a [`KeyedSound`] dropped because its file or its voice slot came too late.
+fn log_key_too_late(sfx: &Sfx, sound: FormId, wanted: Wanted, asked: Instant) {
+    if let Wanted::Keyed(_) = wanted {
+        info!("sfx: sound key {} dropped: ready {:.0} ms after it was asked for", sfx.name_of(sound), asked.elapsed().as_secs_f32() * 1000.0);
+    }
 }
 
 /// Drop the waiting requests `drop` picks; how many were dropped.
@@ -1406,6 +1542,8 @@ pub(crate) struct Out<'a, 'w, 's> {
     pub assets: &'a mut Assets<PcmSound>,
     pub settings: &'a SfxSettings,
     pub player: Option<&'a Player>,
+    /// Split screen's player 2, heard for too ([`SecondListener`]).
+    pub second: Option<&'a SecondListener>,
 }
 
 /// A request: started or played silent at once when its file is ready, a script
@@ -1420,6 +1558,9 @@ fn request(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, heard: &mut Ve
     }
     let Some(r) = resolve(sfx, vfs, sound) else {
         // No file to play: over at once.
+        if let Wanted::Keyed(_) = wanted {
+            info!("sfx: sound key {} not heard: no file to play", sfx.name_of(sound));
+        }
         if let Wanted::Script { id, .. } = wanted {
             heard.push((id, Some(0.0)));
         }
@@ -1468,6 +1609,9 @@ fn begin(out: &mut Out, sfx: &mut Sfx, heard: &mut Vec<(u32, Option<f32>)>, r: &
     let Some(handle) = handle else {
         sfx.failed += 1;
         sfx.waits.broken += waited.is_some() as u32;
+        if let Wanted::Keyed(_) = wanted {
+            info!("sfx: sound key {} not heard: {} cannot be played", r.name, r.path);
+        }
         // A script's sound whose file cannot be played is over at once (0 seconds), also
         // one with the Loop flag, so IsSoundPlaying reads 0 for it [engineering choice;
         // hypothesis: what the original answers for a broken looping sound is not known,
@@ -1494,7 +1638,7 @@ fn begin(out: &mut Out, sfx: &mut Sfx, heard: &mut Vec<(u32, Option<f32>)>, r: &
             fade_in(out, sfx, wanted, begun);
             begun
         }
-        Wanted::Script { looping: false, .. } | Wanted::Once(_) | Wanted::Scaled(..) => {
+        Wanted::Script { looping: false, .. } | Wanted::Once(_) | Wanted::Scaled(..) | Wanted::Keyed(_) | Wanted::Actor(_) => {
             let (seconds, begun) = one_shot_ready(out, sfx, r, handle, sound, wanted, asked, asked_frame, None);
             one_shot_decided(out, sfx, heard, sound, wanted, seconds, begun);
             begun
@@ -1604,14 +1748,14 @@ fn reconcile(sfx: &mut Sfx, playing: &Voices) {
 #[allow(clippy::too_many_arguments)]
 fn play(
     mut commands: Commands,
-    (mut requests, mut scaled): (MessageReader<PlaySound>, MessageReader<ScaledSound>),
+    (mut requests, mut scaled, mut keyed, mut actors): (MessageReader<PlaySound>, MessageReader<ScaledSound>, MessageReader<KeyedSound>, MessageReader<ActorSound>),
     mut loops: MessageReader<LoopSound>,
     looping: Query<(Entity, &Looping)>,
     scripted: Query<(Entity, &ScriptPlayed)>,
     mut script_sounds: ResMut<ScriptSounds>,
     sfx: Option<ResMut<Sfx>>,
     settings: Res<SfxSettings>,
-    player: Option<Res<Player>>,
+    (player, second): (Option<Res<Player>>, Option<Res<SecondListener>>),
     data: Option<Res<nvf_assets::GameData>>,
     mut assets: ResMut<Assets<PcmSound>>,
     loop_scale: Option<Res<LoopScale>>,
@@ -1619,6 +1763,8 @@ fn play(
     let (Some(mut sfx), Some(data)) = (sfx, data) else {
         requests.clear();
         scaled.clear();
+        keyed.clear();
+        actors.clear();
         loops.clear();
         return;
     };
@@ -1628,7 +1774,7 @@ fn play(
     }
     let vfs = &data.vfs;
     let ss = &mut *script_sounds;
-    let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: player.as_deref() };
+    let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: player.as_deref(), second: second.as_deref() };
     // LoopSound: any word on a SOUN stops it going round, also one started earlier in
     // this frame, and drops a start of it still waiting for its file; on starts it anew.
     // So on then off in one frame leaves nothing playing [engineering choice; hypothesis:
@@ -1700,6 +1846,12 @@ fn play(
     for r in scaled.read() {
         request(&mut out, sfx, vfs, &mut ss.heard, r.sound, Wanted::Scaled(r.at, r.gain.max(0.0)));
     }
+    for r in keyed.read() {
+        request(&mut out, sfx, vfs, &mut ss.heard, r.sound, Wanted::Keyed(r.at));
+    }
+    for r in actors.read() {
+        request(&mut out, sfx, vfs, &mut ss.heard, r.sound, Wanted::Actor(r.at));
+    }
     for (id, sound, at) in std::mem::take(&mut ss.plays) {
         if stopped_before(&stops, sound, id) {
             sfx.waits.cancelled += 1;
@@ -1735,6 +1887,7 @@ fn start_decided(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, heard: &
         let waited = frame - w.frame;
         if wait_limited(w.wanted) && w.asked.elapsed() > sfx.one_shot_wait {
             sfx.waits.too_late += 1;
+            log_key_too_late(sfx, w.sound, w.wanted, w.asked);
             if let Wanted::Script { id, .. } = w.wanted {
                 heard.push((id, Some(0.0)));
             }
@@ -1796,7 +1949,7 @@ fn late_start(
     mut script_sounds: ResMut<ScriptSounds>,
     sfx: Option<ResMut<Sfx>>,
     settings: Res<SfxSettings>,
-    player: Option<Res<Player>>,
+    (player, second): (Option<Res<Player>>, Option<Res<SecondListener>>),
     data: Option<Res<nvf_assets::GameData>>,
     mut assets: ResMut<Assets<PcmSound>>,
     playing: Voices,
@@ -1817,7 +1970,7 @@ fn late_start(
         sfx.cancel_replacements(|p| matches!(p.wanted, Wanted::Script { id, .. } if stopped_before(stops, p.sound, id)));
     }
     reconcile(sfx, &playing);
-    let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: player.as_deref() };
+    let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: player.as_deref(), second: second.as_deref() };
     start_replacements(&mut out, sfx, &mut ss.heard);
     start_decided(&mut out, sfx, &data.vfs, &mut ss.heard, true);
 }
@@ -1847,12 +2000,12 @@ pub fn listener_submerged(phys: Option<Res<crate::phys::PhysState>>, player: Opt
     }
 }
 
-/// Turn the sounds playing at a place with the listener.
-pub fn pan_sounds(player: Option<Res<Player>>, sounds: Query<&SoundAt>) {
+/// Turn the sounds playing at a place with the nearer listener ([`heard_pan`]).
+pub fn pan_sounds(player: Option<Res<Player>>, second: Option<Res<SecondListener>>, sounds: Query<&SoundAt>) {
     let Some(p) = player else { return };
-    let (eye, heading) = (p.eye(), p.heading);
+    let (eye, heading, second) = (p.eye(), p.heading, second.as_deref());
     for s in &sounds {
-        s.pan.set(pan_gains(eye, heading, s.at));
+        s.pan.set(heard_pan(eye, heading, second, s.at));
     }
 }
 
@@ -1994,6 +2147,7 @@ fn start_replacements(out: &mut Out, sfx: &mut Sfx, heard: &mut Vec<(u32, Option
         if wait_limited(p.wanted) && p.asked.elapsed() > sfx.one_shot_wait {
             sfx.release(p.sound, p.slot, true);
             sfx.replacements_expired += 1;
+            log_key_too_late(sfx, p.sound, p.wanted, p.asked);
             continue;
         }
         let (seconds, begun) = one_shot_ready(out, sfx, &p.r, p.handle, p.sound, p.wanted, p.asked, p.frame, Some((p.slot, p.speed)));
@@ -2029,13 +2183,20 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
         Wanted::Once(at) | Wanted::Script { at, .. } => (at, 1.0),
         // The player's Weapon Volume tweak's shots (`ScaledSound`).
         Wanted::Scaled(at, gain) => (at, gain),
+        Wanted::Keyed(at) | Wanted::Actor(at) => (Some(at), 1.0),
         Wanted::Loop => (None, 1.0),
     };
     let (s, name, path) = (&r.s, &r.name, &r.path);
     let (settings, eye) = (out.settings, out.player.map(Player::eye));
-    let placed = at.zip(out.player).map(|(at, p)| SoundAt::new(at, Some(p)));
+    let placed = at.zip(out.player).map(|(at, p)| SoundAt::new(at, Some(p), out.second));
     let distance = at.zip(eye).map(|(at, e)| ((at[0] - e[0]).powi(2) + (at[1] - e[1]).powi(2) + (at[2] - e[2]).powi(2)).sqrt());
-    let gain = static_gain(s) * distance.map_or(1.0, |d| distance_gain(s, d)) * settings.volume.max(0.0) * scale;
+    // Another actor's sound goes by its distances also when it is 2D ([`ActorSound`]).
+    let at_distance = |d: f32| if matches!(wanted, Wanted::Actor(_)) { distance_gain(s, d) } else { placed_gain(s, d) };
+    // As loud as the nearer listener hears it ([`heard_by`]; the sound cover keeps the player's own distance),
+    // but at full gain where the sound is 2D at its own place.
+    let own_place = sfx.placed_2d.contains(&sound);
+    let heard = at.zip(eye).filter(|_| !own_place).map_or(1.0, |(at, e)| heard_by(e, out.second, at, at_distance));
+    let gain = static_gain(s) * heard * settings.volume.max(0.0) * scale;
     // The pitch: a replacement's was chosen when it was asked for; only what hangs on the
     // listener (gain, pan, place) is worked out again.
     let speed = match kept {
@@ -2050,8 +2211,17 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     };
     let seconds = out.assets.get(&handle).map_or(0.0, |p| p.seconds() as f32) / speed;
     debug!("sfx: {name} {path} gain {gain:.3}{} speed {speed:.2}", distance.map_or(String::new(), |d| format!(" at {d:.0} units")));
+    // What became of a sound key ([`KeyedSound`]): its file, gain and place.
+    let log_key = |became: &str| {
+        if let Wanted::Keyed(at) = wanted {
+            let flat = if s.has("2D") { ", 2D" } else { "" };
+            let away = distance.map_or(String::new(), |d| format!(", {d:.0} units away"));
+            info!("sfx: sound key {name} {became}: {path}, {seconds:.1} s, gain {gain:.3}{flat}, asked at ({:.0}, {:.0}, {:.0}){away}", at[0], at[1], at[2]);
+        }
+    };
     // Under water a sound so flagged is not heard; a 2D one is not panned (audio.md §15.2).
     if sfx.submerged && s.has("Mute When Submerged") {
+        log_key("not heard (muted under water)");
         sfx.muted_submerged += 1;
         sfx.silent += 1;
         if let Some(slot) = slot {
@@ -2063,16 +2233,17 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     // and the distance leave, the effects volume not in it.
     // At most a battle's worth waits, should nothing take them.
     if let (true, Some(d), true) = (settings.play, distance, sfx.cover_notes.len() < 512) {
-        sfx.cover_notes.push((static_gain(s) * distance_gain(s, d), d, seconds));
+        sfx.cover_notes.push((static_gain(s) * at_distance(d), d, seconds));
     }
     let placed = match placed {
-        Some(_) if s.has("2D") => {
+        Some(_) if s.has("2D") && !own_place => {
             sfx.flat_2d += 1;
             None
         }
         p => p,
     };
     if !settings.play || gain < 0.001 {
+        log_key(if settings.play { "not heard (too quiet)" } else { "not heard (sounds off)" });
         sfx.silent += 1;
         if let Some(slot) = slot {
             sfx.release(sound, slot, true);
@@ -2096,6 +2267,7 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
             let list = sfx.same.get_mut(&sound).expect("counted above");
             let Some(i) = slot_to_take(list) else {
                 // Every slot of the SOUN has a replacement waiting already.
+                log_key("not heard (voice limit)");
                 sfx.voice_limited += 1;
                 sfx.per_sound.entry(sound).or_default()[2] += 1;
                 return (seconds, Begun::Refused);
@@ -2120,6 +2292,7 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
                 return (seconds, Begun::Waiting);
             }
         } else if !voice_free(sfx.voices, same) {
+            log_key("not heard (voice limit)");
             sfx.voice_limited += 1;
             sfx.per_sound.entry(sound).or_default()[2] += 1;
             return (seconds, Begun::Refused);
@@ -2134,13 +2307,14 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
         sfx.per_sound.entry(sound).or_default()[1] += 1;
     }
     sfx.played += 1;
+    log_key("starts");
     let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain)).with_speed(speed);
     let category = SoundCategory::of_effect(s.edid.as_deref());
     let reverb = crate::reverb::for_sound(sfx.room_reverb, settings, s);
     if reverb.is_none() && sfx.room_reverb.is_some() && settings.reverb && crate::reverb::send_of(s.reverb_attenuation_percent) <= 0.0 {
         sfx.reverb_kept_out += 1;
     }
-    if distance.is_some() && s.attenuation_curve.is_some_and(|c| c != DEFAULT_ATTENUATION_CURVE) {
+    if distance.is_some() && !no_radii(s) && s.attenuation_curve.is_some_and(|c| c != DEFAULT_ATTENUATION_CURVE) {
         sfx.own_curve += 1;
     }
     if let Some(p) = reverb {
@@ -2257,6 +2431,8 @@ impl Plugin for SfxPlugin {
             .add_audio_source::<PcmSound>()
             .add_message::<PlaySound>()
             .add_message::<ScaledSound>()
+            .add_message::<KeyedSound>()
+            .add_message::<ActorSound>()
             .add_message::<LoopSound>()
             .init_resource::<ScriptSounds>()
             .add_message::<SoundSource>()
@@ -2427,6 +2603,51 @@ mod tests {
     }
 
     #[test]
+    fn a_second_listener_hears_by_the_nearer_ear() {
+        let s = Sound { min_distance: 200.0, max_distance: 1000.0, ..Sound::default() };
+        let eye = [0.0, 0.0, 0.0];
+        // Player 1 faces north; player 2 stands 2000 units east, facing south.
+        let second = SecondListener(Some(Ear { eye: [2000.0, 0.0, 0.0], heading: std::f32::consts::PI }));
+        let two = Some(&second);
+        let none = SecondListener(None);
+        // Without a second listener (no resource, or none in this place): as before.
+        for at in [[300.0, 0.0, 0.0], [1900.0, 50.0, 0.0], [-500.0, 0.0, 0.0]] {
+            let d = eye_distance(eye, at);
+            assert_eq!(heard_gain(&s, eye, None, at), distance_gain(&s, d));
+            assert_eq!(heard_gain(&s, eye, Some(&none), at), distance_gain(&s, d));
+            assert_eq!(heard_pan(eye, 0.0, None, at), pan_gains(eye, 0.0, at));
+            assert_eq!(heard_pan(eye, 0.0, Some(&none), at), pan_gains(eye, 0.0, at));
+            assert_eq!(heard_distance(eye, None, at), d);
+        }
+        // Near player 1: its gain and its pan (east of a player facing north: right).
+        let at = [300.0, 0.0, 0.0];
+        assert_eq!(heard_gain(&s, eye, two, at), distance_gain(&s, 300.0));
+        assert_eq!(heard_pan(eye, 0.0, two, at), pan_gains(eye, 0.0, at));
+        let [l, r] = heard_pan(eye, 0.0, two, at);
+        assert!(l < r);
+        assert_eq!(heard_distance(eye, two, at), 300.0);
+        // Near player 2, out of player 1's hearing: player 2's gain and pan. East of a
+        // player facing south is on its left (to player 1, facing north, the right).
+        let at = [2300.0, 0.0, 0.0];
+        assert_eq!(distance_gain(&s, 2300.0), 0.0);
+        assert_eq!(heard_gain(&s, eye, two, at), distance_gain(&s, 300.0));
+        assert_eq!(heard_distance(eye, two, at), 300.0);
+        let [l, r] = heard_pan(eye, 0.0, two, at);
+        assert!(l > r, "east of a listener facing south is on its left: {l} {r}");
+        assert_eq!([l, r], pan_gains(second.0.unwrap().eye, std::f32::consts::PI, at));
+        // Halfway between: the larger gain (both alike here); nearer by a hair to player 2.
+        let at = [1001.0, 0.0, 0.0];
+        assert_eq!(heard_gain(&s, eye, two, at), distance_gain(&s, 999.0));
+        assert_eq!(heard_pan(eye, 0.0, two, at), pan_gains([2000.0, 0.0, 0.0], std::f32::consts::PI, at));
+        // Any fall-off takes the larger of the two.
+        assert_eq!(heard_by(eye, two, [1500.0, 0.0, 0.0], |d| 1.0 / d), 1.0 / 500.0);
+        // A broken place: silent and centred, as for one listener.
+        let nan = [f32::NAN, 0.0, 0.0];
+        assert_eq!(heard_gain(&s, eye, two, nan), 0.0);
+        assert_eq!(heard_pan(eye, 0.0, two, nan), [1.0, 1.0]);
+    }
+
+    #[test]
     fn loudness_by_distance() {
         let s = Sound { min_distance: 200.0, max_distance: 1000.0, static_attenuation_db: 20.0, ..Sound::default() };
         assert!((static_gain(&s) - 0.1).abs() < 1e-6);
@@ -2448,6 +2669,90 @@ mod tests {
         // No span: the inner level, then min ÷ distance.
         let point = Sound { min_distance: 200.0, max_distance: 0.0, ..Sound::default() };
         assert!((distance_gain(&point, 400.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_2d_sound_has_no_radii() {
+        // A 2D record with no radii, and one with them: whole from afar (#3444).
+        let bare = Sound { attenuation_curve: Some(DEFAULT_ATTENUATION_CURVE), ..record("TestLaunch", None, &["2D"]) };
+        assert_eq!(placed_gain(&bare, 2900.0), 1.0);
+        let radii = Sound { min_distance: 200.0, max_distance: 1000.0, ..bare.clone() };
+        assert_eq!(placed_gain(&radii, 2900.0), 1.0);
+        // 2D Radius, alone or with 2D, keeps the radii; so does a sound with neither flag.
+        for flags in [&["2D", "2D Radius"][..], &["2D Radius"], &[]] {
+            let s = Sound { min_distance: 200.0, max_distance: 1000.0, ..record("TestRadius", None, flags) };
+            assert_eq!(placed_gain(&s, 2900.0), 0.0, "{flags:?}");
+            assert!((placed_gain(&s, 600.0) - 0.2).abs() < 1e-6, "{flags:?}");
+        }
+        // A broken place is not heard.
+        assert_eq!(placed_gain(&bare, f32::NAN), 0.0);
+    }
+
+    /// A sound key of an object far from the listener: its 2D SOUN without radii starts,
+    /// the same record without the flag is too quiet (what #3444's launch was).
+    #[test]
+    fn a_2d_sound_key_far_away_starts() {
+        const FAR_2D: FormId = FormId(0x21);
+        const FAR_3D: FormId = FormId(0x22);
+        let decided = |sound: FormId| {
+            let (mut app, _files) = sound_app();
+            app.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 100.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None });
+            {
+                let mut sfx = app.world_mut().resource_mut::<Sfx>();
+                sfx.forms.sounds.insert(FAR_2D, record("TestFar2D", Some("fx\\beep.wav"), &["2D"]));
+                sfx.forms.sounds.insert(FAR_3D, record("TestFar3D", Some("fx\\beep.wav"), &[]));
+            }
+            app.world_mut().write_message(KeyedSound { sound, at: [0.0, 2900.0, -500.0] });
+            run_until(&mut app, |w| {
+                let s = w.resource::<Sfx>();
+                s.played + s.silent > 0
+            });
+            let s = app.world().resource::<Sfx>();
+            (s.played, s.silent)
+        };
+        assert_eq!(decided(FAR_2D), (1, 0));
+        assert_eq!(decided(FAR_3D), (0, 1));
+    }
+
+    /// An actor rising from a chair whose clip keys a 2D SOUN (#3444): heard near, fading
+    /// with its distances, not from afar; a placed object's key of the same SOUN is heard
+    /// from there. With no distances in the record the actor's is silent, as it was.
+    #[test]
+    fn an_actors_2d_sound_goes_by_its_distances() {
+        const CHAIR: FormId = FormId(0x21);
+        const BARE: FormId = FormId(0x22);
+        let far = [0.0, 2900.0, 100.0];
+        let decided = |ask: &dyn Fn(&mut World)| {
+            let (mut app, _files) = sound_app();
+            app.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 100.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None });
+            {
+                let mut sfx = app.world_mut().resource_mut::<Sfx>();
+                sfx.forms.sounds.insert(CHAIR, Sound { min_distance: 200.0, max_distance: 1000.0, ..record("TestChair", Some("fx\\beep.wav"), &["2D"]) });
+                sfx.forms.sounds.insert(BARE, record("TestBare", Some("fx\\beep.wav"), &["2D"]));
+            }
+            ask(app.world_mut());
+            run_until(&mut app, |w| {
+                let s = w.resource::<Sfx>();
+                s.played + s.silent > 0
+            });
+            let volume = app.world_mut().query::<&PlaybackSettings>().iter(app.world()).next().map(|p| p.volume.to_linear());
+            (app.world().resource::<Sfx>().played, volume)
+        };
+        let actor = |sound: FormId, at: [f32; 3]| {
+            decided(&move |w: &mut World| {
+                w.write_message(ActorSound { sound, at });
+            })
+        };
+        assert_eq!(actor(CHAIR, far), (0, None), "an actor far away");
+        assert_eq!(actor(CHAIR, [0.0, 100.0, 100.0]), (1, Some(1.0)), "an actor near");
+        let (played, volume) = actor(CHAIR, [0.0, 600.0, 100.0]);
+        assert_eq!(played, 1);
+        assert!((volume.unwrap() - 0.2).abs() < 1e-4, "falling within its reach: {volume:?}");
+        assert_eq!(actor(BARE, far), (0, None), "no distances");
+        let object = decided(&|w: &mut World| {
+            w.write_message(KeyedSound { sound: CHAIR, at: far });
+        });
+        assert_eq!(object, (1, Some(1.0)), "an object's key far away");
     }
 
     /// A RIFF/WAVE file of `fmt ` fields as given (no arithmetic on them, so any value
@@ -2647,6 +2952,8 @@ mod tests {
             .init_resource::<Assets<PcmSound>>()
             .add_message::<PlaySound>()
             .add_message::<ScaledSound>()
+            .add_message::<KeyedSound>()
+            .add_message::<ActorSound>()
             .add_message::<LoopSound>()
             .add_systems(Update, (prepare, play).chain());
         (app, dir)
@@ -3436,7 +3743,7 @@ mod tests {
             app.world_mut()
                 .run_system_once(|mut commands: Commands, mut sfx: ResMut<Sfx>, mut assets: ResMut<Assets<PcmSound>>, data: Res<nvf_assets::GameData>, settings: Res<SfxSettings>| {
                     collect_files(&mut sfx, &mut assets);
-                    let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: None };
+                    let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: None, second: None };
                     one_shot_heard(&mut out, &mut sfx, &data.vfs, BEEP, None, &mut None)
                 })
                 .unwrap()
@@ -3466,7 +3773,7 @@ mod tests {
             let given = before.clone();
             let now = app.world_mut().run_system_once(move |mut commands: Commands, mut sfx: ResMut<Sfx>, mut assets: ResMut<Assets<PcmSound>>, data: Res<nvf_assets::GameData>, settings: Res<SfxSettings>| {
                 collect_files(&mut sfx, &mut assets);
-                let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: None };
+                let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: None, second: None };
                 let mut pick = given.clone();
                 (one_shot_heard(&mut out, &mut sfx, &data.vfs, takes, None, &mut pick), pick)
             });

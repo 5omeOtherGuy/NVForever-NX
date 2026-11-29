@@ -11,7 +11,7 @@ use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, ImageSam
 use bevy::prelude::*;
 use fnv_font::{Font, Glyph, Line};
 use nvf_assets::GameData;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod tga;
@@ -63,6 +63,25 @@ pub const AMBER_RGB: [u8; 3] = [255, 182, 66];
 static HUD_RGB: AtomicU32 = AtomicU32::new(pack(AMBER_RGB));
 static PIPBOY_RGB: AtomicU32 = AtomicU32::new(pack(AMBER_RGB));
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_COLOURS: std::cell::Cell<Option<([u8; 3], [u8; 3])>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Isolate authored palette changes from other test apps.
+/// Systems that consume the override must run on this thread.
+#[cfg(test)]
+pub(crate) fn colours_at(hud: [u8; 3], pipboy: [u8; 3]) -> impl Drop {
+    struct Restore(Option<([u8; 3], [u8; 3])>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_COLOURS.set(self.0);
+        }
+    }
+    Restore(TEST_COLOURS.replace(Some((hud, pipboy))))
+}
+
 const fn pack([r, g, b]: [u8; 3]) -> u32 {
     (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
@@ -73,19 +92,37 @@ fn unpack(v: u32) -> [u8; 3] {
 
 /// The HUD's and the menus' colour.
 pub fn hud_rgb() -> [u8; 3] {
+    #[cfg(test)]
+    if let Some((hud, _)) = TEST_COLOURS.get() {
+        return hud;
+    }
     unpack(HUD_RGB.load(Ordering::Relaxed))
 }
 
 pub fn set_hud_rgb(rgb: [u8; 3]) {
+    #[cfg(test)]
+    if let Some((_, pipboy)) = TEST_COLOURS.get() {
+        TEST_COLOURS.set(Some((rgb, pipboy)));
+        return;
+    }
     HUD_RGB.store(pack(rgb), Ordering::Relaxed);
 }
 
 /// The Pip-Boy screens' colour.
 pub fn pipboy_rgb() -> [u8; 3] {
+    #[cfg(test)]
+    if let Some((_, pipboy)) = TEST_COLOURS.get() {
+        return pipboy;
+    }
     unpack(PIPBOY_RGB.load(Ordering::Relaxed))
 }
 
 pub fn set_pipboy_rgb(rgb: [u8; 3]) {
+    #[cfg(test)]
+    if let Some((hud, _)) = TEST_COLOURS.get() {
+        TEST_COLOURS.set(Some((hud, rgb)));
+        return;
+    }
     PIPBOY_RGB.store(pack(rgb), Ordering::Relaxed);
 }
 
@@ -106,8 +143,9 @@ pub fn pipboy_amber(brightness: f32) -> Color {
     tint(pipboy_rgb(), brightness)
 }
 
-/// The UI scale the settings page shows and `NVForever.ini` keeps (`ui-scale`), as a
-/// factor (1 the original's size). It takes effect at the next start ([`ui_scale`]).
+/// The HUD scale the settings page shows and `NVForever.ini` keeps (`hud-scale-v2`),
+/// as a factor (1 the original's size). Legacy `ui-scale` is migrated separately.
+/// It takes effect at the next start ([`ui_scale`]).
 /// Stored as the bits of an `f32`.
 static UI_SCALE_SETTING: AtomicU32 = AtomicU32::new(0x3f80_0000);
 /// The UI scale this run draws with, fixed once the INI is read ([`fix_ui_scale`]).
@@ -171,6 +209,55 @@ pub fn ui_scale_part(s: f32) -> f32 {
     (((fit_ui_scale(s) - lo) / (hi - lo)) * 1000.0).round() / 1000.0
 }
 
+/// Expanded HUD slider has its own key so earlier 50..150% saved parts keep their size.
+pub const HUD_SCALE_KEY: &str = "hud-scale-v2";
+#[cfg(any(target_os = "android", test))]
+const HUD_SCALE_CHOICES: usize = 46;
+
+fn fit_hud_scale(scale: f32) -> f32 {
+    if !scale.is_finite() { return 1.0; }
+    (scale.clamp(0.25, 2.5) * 100.0).round() / 100.0
+}
+fn hud_scale_part(scale: f32) -> f32 {
+    (((fit_hud_scale(scale) - 0.25) / 2.25) * 1000.0).round() / 1000.0
+}
+#[cfg(any(target_os = "android", test))]
+fn hud_scale_of_part(part: f32) -> f32 {
+    if !part.is_finite() { return 1.0; }
+    fit_hud_scale(0.25 + part.clamp(0.0, 1.0) * 2.25)
+}
+
+pub fn register_hud_scale(app: &mut App, group: &'static str) {
+    #[cfg(target_os = "android")]
+    register_android_hud_scale(app, group);
+    #[cfg(not(target_os = "android"))]
+    {
+        let (legacy, choices) = ui_scale_row(group);
+        crate::settings::add_choice_list(app, legacy, choices);
+        crate::settings::set_older_split(app, "ui-scale", crate::menu_scale::legacy_menu);
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn register_android_hud_scale(app: &mut App, group: &'static str) {
+    use crate::settings::{self, Setting, Slider};
+    let (legacy, choices) = ui_scale_row(group);
+    settings::add_choice_list(app, legacy, choices);
+    // The wider HUD control represents the retained legacy key on the page.
+    settings::set_shown_when(app, "ui-scale", HUD_SCALE_KEY, |_| false);
+    settings::add_setting(app, Setting::slider(HUD_SCALE_KEY, group, "HUD scale",
+        "Size of the in-game HUD, from 25% to 250%. Menus have separate sizes. Takes effect at the next start.",
+        Slider::choice(HUD_SCALE_CHOICES, |_| hud_scale_part(ui_scale_setting()),
+            |_, part| UI_SCALE_SETTING.store(hud_scale_of_part(part).to_bits(), Ordering::Relaxed),
+            |part| format!("{:.0}%", hud_scale_of_part(part) * 100.0))));
+    settings::set_older_key(app, HUD_SCALE_KEY, "ui-scale");
+    settings::set_older_split(app, "ui-scale", crate::menu_scale::legacy_menu);
+}
+
+pub(crate) fn legacy_hud_scale(value: f32) -> String {
+    format!("{:.3}", hud_scale_part(ui_scale_of_part(value)))
+}
+
 /// The UI scale a slider's part stands for ([`ui_scale_part`]'s inverse).
 pub fn ui_scale_of_part(part: f32) -> f32 {
     let (lo, hi) = UI_SCALE_RANGE;
@@ -213,7 +300,140 @@ pub fn menu_scale_of(ui: f32) -> f32 {
 pub fn fix_ui_scale() {
     let s = ui_scale_setting();
     UI_SCALE.store(s.to_bits(), Ordering::Relaxed);
+    BASE_HUD.store(s.to_bits(), Ordering::Relaxed);
+    BASE_MENU.store(menu_scale().to_bits(), Ordering::Relaxed);
+    MENU_FILLS.store(false, Ordering::Relaxed);
     info!("interface: UI scale {:.0}% (the HUD drawn at {:.0}%, the menus at {:.0}% of the original's size)", s * 100.0, s * 100.0, menu_scale() * 100.0);
+}
+
+/// The narrowest view the menus are laid out for: 4:3, 1280 of the original's units across
+/// its 960 [observed: the settings page's layout tests go down to 4:3, `pause.rs`
+/// `VIEW_WIDTHS`].
+pub const NARROWEST_MENU_VIEW: f32 = 4.0 / 3.0;
+
+/// How much bigger the HUD is drawn in a split-screen half wider than [`SPLIT_WIDE`]:
+/// the half is half the screen's height, so at the same share of it the HUD's words are
+/// half their full-screen size (12 pixels for "HP" in a 2560x720 half) [design: default 1.25 for top and bottom].
+pub const SPLIT_WIDE_HUD: f32 = 1.25;
+
+/// A half wider than this (width over height) is a top-and-bottom half (32:9 on a 16:9
+/// screen; a full 21:9 screen is 2.37, but it is never a half) [design].
+pub const SPLIT_WIDE: f32 = 2.5;
+
+/// How much wider than the 4:3 view ([`NARROWEST_MENU_VIEW`]) the menus of a narrow
+/// split-screen half are laid out, in the original's units: room for split screen's entry
+/// in the pause menu's column (End Split Screen), which keeps the settings page's rail
+/// further left than in a game without it (`crate::pause` `rail_right`), so the settings
+/// list keeps at least the room it has in a 4:3 view [design].
+pub const SPLIT_COLUMN_ROOM: f32 = 96.0;
+
+/// The HUD's and the menus' scale factors in a split-screen half of `size` (any pixels),
+/// on top of the HUD scale and menu scale settings [design]:
+/// - a wide half (top and bottom): the HUD [`SPLIT_WIDE_HUD`] times bigger; the menus as
+///   they are (they already fill the half's height, the most they can);
+/// - a half narrower than that (side by side, 8:9 on a 16:9 screen): the HUD shrinks until
+///   the 4:3 view fits across it (2/3 at 8:9), so its corners keep apart; the menus until
+///   the 4:3 view and [`SPLIT_COLUMN_ROOM`] do (0.62 at 8:9), so no menu runs off its
+///   sides and the pause menu's settings page keeps its room;
+/// - neither grows past 1.
+pub fn split_ui_factors(size: Vec2) -> (f32, f32) {
+    if !(size.x > 0.0 && size.y > 0.0) {
+        return (1.0, 1.0);
+    }
+    let aspect = size.x / size.y;
+    if aspect > SPLIT_WIDE {
+        (SPLIT_WIDE_HUD, 1.0)
+    } else {
+        let hud = (aspect / NARROWEST_MENU_VIEW).min(1.0);
+        let menu = (aspect * 960.0 / (NARROWEST_MENU_VIEW * 960.0 + SPLIT_COLUMN_ROOM)).min(1.0);
+        (hud, menu)
+    }
+}
+
+/// The HUD's and the menus' scales this run started with ([`fix_ui_scale`]): what split
+/// screen's factors multiply, and what ending split screen gives back exactly.
+static BASE_HUD: AtomicU32 = AtomicU32::new(0x3f80_0000);
+static BASE_MENU: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// The pause menu's page takes the whole view ([`spread_frame`]): a split-screen half
+/// narrower than 4:3, where the room a smaller scale leaves is the room the page needs.
+static MENU_FILLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The HUD scale, the menu scale and whether the pause menu's page fills the view
+/// ([`MENU_FILLS`]) for split-screen `factors` ([`split_ui_factors`]; `None`: not split) on
+/// top of the run's own scales `base_hud` and `base_menu`. The HUD may go to 150%
+/// ([`UI_SCALE_RANGE`]); a smaller menu scale is taken down to the hundredth, so the 4:3
+/// view still fits across ([`crate::menu_scale`] keeps hundredths, and at least 50%).
+pub fn split_scales(base_hud: f32, base_menu: f32, factors: Option<(f32, f32)>) -> (f32, f32, bool) {
+    match factors {
+        None => (base_hud, base_menu, false),
+        Some((hud, menu)) => {
+            let h = (base_hud * hud).clamp(0.25, UI_SCALE_RANGE.1);
+            if menu < 1.0 {
+                (h, ((base_menu * menu * 100.0).floor() / 100.0).max(0.5), true)
+            } else {
+                (h, base_menu, false)
+            }
+        }
+    }
+}
+
+/// Which making of the HUD's pieces is wanted: one more each time the HUD's scale changes
+/// while the game runs (split screen starts, ends or changes its layout,
+/// [`set_split_ui`]). Each HUD system that spawns pieces with lengths at the HUD's scale
+/// keeps a [`HudRebuild`] and, when it is stale, drops its pieces and what it remembers
+/// of them, so they are made again at the new scale [design: the HUD's lengths are fixed
+/// when a piece is made, `u` in parts of the view].
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HudBuild(pub u32);
+
+/// A HUD system's note of the [`HudBuild`] its pieces were made in.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct HudRebuild<'w, 's> {
+    wanted: Option<Res<'w, HudBuild>>,
+    built: Local<'s, u32>,
+}
+
+impl HudRebuild<'_, '_> {
+    /// True once after each new [`HudBuild`]: the system drops the pieces it made and its
+    /// notes of them this frame (and touches them no more), and makes them again from the
+    /// next.
+    pub fn stale(&mut self) -> bool {
+        let wanted = self.wanted.as_deref().map_or(0, |b| b.0);
+        if *self.built == wanted {
+            return false;
+        }
+        *self.built = wanted;
+        true
+    }
+}
+
+/// Draw the HUD and the menus for a split-screen half (`factors`, [`split_ui_factors`]),
+/// or with `None` at the run's own scales (split screen over, or never on), while the game
+/// runs. A new HUD scale makes the HUD's pieces again (`build`, [`HudBuild`]); a new menu
+/// scale takes effect when a menu is drawn next (the pause menu draws again at once, its
+/// view's width being part of what it draws). Returns whether anything changed.
+pub fn set_split_ui(factors: Option<(f32, f32)>, build: Option<&mut HudBuild>) -> bool {
+    let base = f32::from_bits(BASE_HUD.load(Ordering::Relaxed));
+    let base_menu = f32::from_bits(BASE_MENU.load(Ordering::Relaxed));
+    let (h, m, fills) = split_scales(base, base_menu, factors);
+    let hud_changed = h != ui_scale();
+    let changed = hud_changed || m != menu_scale() || fills != MENU_FILLS.load(Ordering::Relaxed);
+    if !changed {
+        return false;
+    }
+    UI_SCALE.store(h.to_bits(), Ordering::Relaxed);
+    crate::menu_scale::publish(m);
+    MENU_FILLS.store(fills, Ordering::Relaxed);
+    if hud_changed {
+        if let Some(b) = build {
+            b.0 = b.0.wrapping_add(1);
+        }
+    }
+    match factors {
+        Some(_) => info!("interface: split screen: the HUD drawn at {:.0}%, the menus at {:.0}%{}", h * 100.0, menu_scale() * 100.0, if fills { ", the pause menu across the view" } else { "" }),
+        None => info!("interface: the HUD drawn at {:.0}%, the menus at {:.0}% again", h * 100.0, menu_scale() * 100.0),
+    }
+    true
 }
 
 std::thread_local! {
@@ -332,8 +552,41 @@ pub fn menu_frame(anchor: Vec2) -> Option<Node> {
 /// [`menu_frame`].
 pub const MENU_SPREAD: f32 = 0.5;
 
-/// The share of the view a spread frame takes (module notes of [`MENU_SPREAD`]).
+std::thread_local! {
+    /// A scope asked for the whole view ([`whole_view`]).
+    static WHOLE_VIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, a spread frame on this thread takes the whole view whatever the scale
+/// ([`spread_share`] 1), so a page drawn smaller to fit a narrow view gets all of its room
+/// (the settings page in a portrait view, #3334); dropped, it goes back.
+#[must_use]
+pub struct WholeView(bool);
+
+impl Drop for WholeView {
+    fn drop(&mut self) {
+        WHOLE_VIEW.with(|c| c.set(self.0));
+    }
+}
+
+/// [`WholeView`] from now until it is dropped.
+pub fn whole_view() -> WholeView {
+    WholeView(WHOLE_VIEW.with(|c| c.replace(true)))
+}
+
+/// Whether the pause menu's page fills the view: a split-screen half narrower than 4:3
+/// ([`split_scales`]), where the settings page gives the faded column's room to its list
+/// (`crate::pause`).
+pub fn menu_fills() -> bool {
+    MENU_FILLS.load(Ordering::Relaxed)
+}
+
+/// The share of the view a spread frame takes (module notes of [`MENU_SPREAD`]); all of it
+/// inside a [`whole_view`] scope.
 fn spread_share() -> f32 {
+    if WHOLE_VIEW.with(|c| c.get()) || MENU_FILLS.load(Ordering::Relaxed) {
+        return 1.0;
+    }
     let s = unit_scale();
     (s * (1.0 + MENU_SPREAD * (1.0 - s))).min(1.0)
 }
@@ -438,6 +691,37 @@ pub fn to_menu_frame(point: Vec2, view: Vec2, anchor: Vec2) -> Vec2 {
         return point;
     }
     anchor * view * (1.0 - s) + point * s
+}
+
+/// [design: docs/design/android.md] Effective draw scale and safe-area padding for a
+/// centred fixed-dimension menu box (`content_w × content_h` interface units) when
+/// `menu_scale > 1.0` (Android up to 200%) or platform safe-area insets are non-zero.
+/// At `menu_scale <= 1.0` with zero safe insets (all desktop runs), returns `None` so
+/// callers retain their exact desktop layout untouched.
+pub fn fit_centered_box(
+    menu_scale: f32,
+    view_px: Vec2,
+    safe: crate::touch_safe_area::SafeInsets,
+    content_w: f32,
+    content_h: f32,
+) -> Option<(f32, UiRect)> {
+    let scale = if menu_scale.is_finite() && menu_scale > 0.0 { menu_scale } else { 1.0 };
+    let view_w = if view_px.x.is_finite() && view_px.x > 1.0 { view_px.x } else { 1280.0 };
+    let view_h = if view_px.y.is_finite() && view_px.y > 1.0 { view_px.y } else { 720.0 };
+    let clean = |v: f32, cap: f32| if v.is_finite() { v.clamp(0.0, cap) } else { 0.0 };
+    let (l, r) = (clean(safe.left, view_w * 0.45), clean(safe.right, view_w * 0.45));
+    let (t, b) = (clean(safe.top, view_h * 0.45), clean(safe.bottom, view_h * 0.45));
+    let has_safe = l > 0.5 || t > 0.5 || r > 0.5 || b > 0.5;
+    if scale <= 1.0 && !has_safe {
+        return None;
+    }
+    let px_per_u1 = view_h / 960.0;
+    let safe_w_u1 = (view_w - l - r).max(1.0) / px_per_u1;
+    let safe_h_u1 = (view_h - t - b).max(1.0) / px_per_u1;
+    let max_scale = (safe_w_u1 / content_w.max(1.0)).min(safe_h_u1 / content_h.max(1.0));
+    let draw_scale = scale.min(max_scale).max(0.1);
+    let pad = UiRect { left: Val::Px(l), right: Val::Px(r), top: Val::Px(t), bottom: Val::Px(b) };
+    Some((draw_scale, pad))
 }
 
 pub fn at(left: f32, top: f32, width: f32, height: f32) -> Node {
@@ -640,7 +924,7 @@ pub fn font_file(path: &str) -> String {
     font_file_in(path, INSTALL_FONTS.get())
 }
 
-fn font_file_in(path: &str, install: Option<&[Option<String>; 9]>) -> String {
+pub(crate) fn font_file_in(path: &str, install: Option<&[Option<String>; 9]>) -> String {
     let own = install.and_then(|fonts| {
         let n = FONT_FILES.iter().position(|f| f.eq_ignore_ascii_case(path))?;
         fonts[n].clone()
@@ -653,7 +937,7 @@ fn font_file_in(path: &str, install: Option<&[Option<String>; 9]>) -> String {
 /// `LOADED_FONTS = 8`; `GetFontFile 9` returning `""`]). Keep it unloaded in the shared
 /// [`face`] loader so every caller (`tiles::draw::FontKit`, `credits::start`,
 /// `loading_look::fit_tip`, `wait`, etc.) keeps the vanilla stand-in consistently [design].
-fn is_unloaded_font(path: &str) -> bool {
+pub(crate) fn is_unloaded_font(path: &str) -> bool {
     path.len() == FONT_FILES[8].len()
         && path.bytes().zip(FONT_FILES[8].bytes()).all(|(a, b)| {
             let a = if a == b'/' { b'\\' } else { a.to_ascii_lowercase() };
@@ -700,6 +984,91 @@ pub const FONT_FILES: [&str; 9] = [
     "textures\\fonts\\glow_futura_caps_large.fnt",
     "textures\\fonts\\nvfont_test.fnt",
 ];
+
+/// VFS folder where mods ship extended font slot definitions (`*.txt`) for JIP LN NVSE
+/// [documented: JIP LN NVSE Plugin (`https://www.nexusmods.com/newvegas/mods/58277`,
+/// 50.80+, current 57.30) Nexus article "Installing extra UI fonts using JIP LN NVSE";
+/// observed: MAPMO v6.4 (`https://www.nexusmods.com/newvegas/mods/74365`) public
+/// `Data\NVSE\Plugins\xfonts\MAPMO.txt` asset; no third-party DLL or source code consulted].
+pub const XFONTS_DIR: &str = "nvse\\plugins\\xfonts\\";
+
+/// Parse `<slot>=<path>` entries from an `xfonts` text file into `out`.
+///
+/// Only extended slots `10..=255` are accepted so vanilla INI slots `1..=9` (and the
+/// unloaded vanilla font `9` rule) are never overwritten by mod `xfonts` files
+/// [documented: JIP LN NVSE 50.80+ `xfonts` format (`10..=31` in the 50.80 article,
+/// `10..=89` on GECK Wiki `SetFontFile`); observed: MAPMO v6.4 `MAPMO.txt` maps slots
+/// `21` and `22` to `textures\fonts\mapmo_hud_caps_font.fnt` and
+/// `textures\fonts\mapmo_hud_caps_font2.fnt`; design: comment/quote/slash/`data\`
+/// normalization and `10..=255` upper slot guard].
+pub fn parse_xfonts(text: &str, out: &mut BTreeMap<u8, String>) {
+    for raw in text.lines() {
+        let line = raw.trim_start_matches('\u{feff}').trim();
+        if line.is_empty()
+            || line.starts_with(';')
+            || line.starts_with('#')
+            || line.starts_with("//")
+        {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        let Ok(slot) = lhs.trim().parse::<u8>() else {
+            continue;
+        };
+        if slot < 10 {
+            continue;
+        }
+        let mut path = rhs
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        while let Some(rest) = path.strip_prefix('\\') {
+            path = rest.to_string();
+        }
+        if let Some(rest) = path.strip_prefix("data\\") {
+            path = rest.to_string();
+        }
+        if !path.is_empty() {
+            out.insert(slot, path);
+        }
+    }
+}
+
+/// Discover and parse all `NVSE\Plugins\xfonts\*.txt` files visible through `vfs`.
+///
+/// Files are processed in case-insensitive sorted path order so overrides are
+/// deterministic [design]. Returns an empty map when no `xfonts` definitions exist,
+/// leaving unmodded vanilla font loading completely unchanged.
+pub fn load_xfonts(vfs: &fnv_vfs::Vfs) -> BTreeMap<u8, String> {
+    let mut paths = vfs.paths(|p| {
+        let lower = p.to_ascii_lowercase();
+        lower.starts_with(XFONTS_DIR) && lower.ends_with(".txt")
+    });
+    paths.sort_by_key(|a| a.to_ascii_lowercase());
+    let mut out = BTreeMap::new();
+    for path in paths {
+        if let Some(Ok(bytes)) = vfs.read(&path) {
+            parse_xfonts(&String::from_utf8_lossy(&bytes), &mut out);
+        }
+    }
+    out
+}
+
+/// Resolve a font slot number (`1..=9` vanilla or `10..=255` extended `xfonts`) to its
+/// normalized VFS `.fnt` path [design]. Slot `0` and unregistered extended slots return
+/// `None`.
+pub fn slot_font_path(slot: u8, extra: &BTreeMap<u8, String>) -> Option<String> {
+    if (1..=9).contains(&slot) {
+        Some(font_file(FONT_FILES[usize::from(slot) - 1]))
+    } else if slot >= 10 {
+        extra.get(&slot).cloned()
+    } else {
+        None
+    }
+}
 
 /// Where a font's letters stand from a line's top: the tallest glyph's rise [design].
 pub fn line_base(face: &Face) -> f32 {
@@ -1163,6 +1532,81 @@ fn own_texture(path: &str) -> String {
     format!("textures\\{}", path.trim().trim_start_matches(['\\', '/']).to_ascii_lowercase())
 }
 
+// ---- soft backing and fading rule (the menus' message-box look) -------------------------
+
+/// How far a soft backing's fade reaches past its box, in parts of its feather: the
+/// blur's tail is under 1 % there [design].
+pub const SOFT_REACH: f32 = 2.0;
+
+/// A dark backing that fades out at its edges, with no border [design: a box with
+/// corners rounded by `feather` and blurred by 0.6 × `feather`, black at `strength`]. The image covers the box (`width` × `height`
+/// interface units) and [`SOFT_REACH`] × `feather` around it, one texel a unit; draw it
+/// that much larger than the box, centred on it ([`soft_backing_node`]), stretched
+/// (`NodeImageMode::Stretch`: the image's own size is not kept in the main world).
+pub fn soft_backing_image(width: f32, height: f32, feather: f32, strength: f32) -> Image {
+    let pad = (feather * SOFT_REACH).ceil();
+    let (w, h) = ((width + 2.0 * pad).ceil().max(1.0) as u32, (height + 2.0 * pad).ceil().max(1.0) as u32);
+    let sigma = (feather * 0.6).max(0.5);
+    let (hx, hy) = (width / 2.0, height / 2.0);
+    let r = feather.min(hx).min(hy).max(0.0);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            // Signed distance from the rounded box (negative inside), from its middle.
+            let (dx, dy) = ((x as f32 + 0.5 - w as f32 / 2.0).abs() - (hx - r), (y as f32 + 0.5 - h as f32 / 2.0).abs() - (hy - r));
+            let outside = Vec2::new(dx.max(0.0), dy.max(0.0)).length();
+            let d = outside + dx.max(dy).min(0.0) - r;
+            // The blurred edge: the normal curve's tail past it (a logistic stand-in).
+            let a = strength / (1.0 + (1.702 * d / sigma).exp());
+            px.extend_from_slice(&[0, 0, 0, (a * 255.0).round().clamp(0.0, 255.0) as u8]);
+        }
+    }
+    Image::new(
+        bevy::render::render_resource::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        px,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// Where a [`soft_backing_image`] of the box `left`, `top`, `width`, `height` (interface
+/// units) is drawn: the box grown by its fade on every side.
+pub fn soft_backing_node(left: f32, top: f32, width: f32, height: f32, feather: f32) -> Node {
+    let pad = (feather * SOFT_REACH).ceil();
+    at(left - pad, top - pad, width + 2.0 * pad, height + 2.0 * pad)
+}
+
+/// A thin rule that fades out towards both ends, white to be tinted (the line under a
+/// message box's title) [design]: a row of texels, full in the middle.
+pub fn fading_rule_image() -> Image {
+    const N: u32 = 64;
+    let mut px = Vec::with_capacity((N * 4) as usize);
+    for x in 0..N {
+        let t = 1.0 - ((x as f32 + 0.5) / N as f32 * 2.0 - 1.0).abs();
+        px.extend_from_slice(&[255, 255, 255, (t.min(0.5) * 2.0 * 255.0).round() as u8]);
+    }
+    Image::new(
+        bevy::render::render_resource::Extent3d { width: N, height: 1, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        px,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// `face` drawn `k` times its size: every glyph's box and spacing scaled (the game's
+/// fonts come in few sizes).
+pub fn scaled_face(face: &Face, k: f32) -> Face {
+    let mut font = face.font.clone();
+    font.size *= k;
+    for g in &mut font.glyphs {
+        (g.width, g.height, g.before, g.after, g.ascent) = (g.width * k, g.height * k, g.before * k, g.after * k, g.ascent * k);
+    }
+    let vector = face.vector.clone().map(|v| VectorFace { em: v.em * k, base: v.base * k, ..v });
+    Face { font, image: face.image.clone(), vector }
+}
+
 #[cfg(test)]
 #[path = "interface_layout_tests.rs"]
 mod layout_tests;
@@ -1182,6 +1626,68 @@ mod tga_consumer_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Outside split screen a HUD system's [`HudRebuild`] is never stale, frame after
+    /// frame, with or without a [`HudBuild`]: a single player's HUD is never made again
+    /// for split screen. One new build makes it stale once.
+    #[test]
+    fn a_hud_rebuild_is_stale_only_after_a_new_build() {
+        #[derive(Resource, Default)]
+        struct Stale(u32);
+        let mut app = App::new();
+        app.init_resource::<Stale>().add_systems(Update, |mut r: HudRebuild, mut s: ResMut<Stale>| {
+            if r.stale() {
+                s.0 += 1;
+            }
+        });
+        for _ in 0..3 {
+            app.update();
+        }
+        app.init_resource::<HudBuild>();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Stale>().0, 0, "no split screen: never stale");
+        app.world_mut().resource_mut::<HudBuild>().0 += 1;
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Stale>().0, 1, "a new build: stale once");
+    }
+
+    #[test]
+    fn split_halves_grow_the_hud_when_wide_and_fit_the_menus_when_narrow() {
+        // Top and bottom on a 2560x1440 screen: the HUD 1.25 times, the menus as they are.
+        assert_eq!(split_ui_factors(Vec2::new(2560.0, 720.0)), (SPLIT_WIDE_HUD, 1.0));
+        assert_eq!(split_ui_factors(Vec2::new(1920.0, 540.0)), (SPLIT_WIDE_HUD, 1.0));
+        // Side by side: 8:9, the HUD's 4:3 view fits across at 2/3, the menus' 4:3 view
+        // and the column's room at 0.62.
+        let (hud, menu) = split_ui_factors(Vec2::new(1280.0, 1440.0));
+        assert!((hud - 2.0 / 3.0).abs() < 1e-6, "{hud}");
+        assert!((1280.0 / 1440.0 * 960.0 - NARROWEST_MENU_VIEW * 960.0 * hud).abs() < 1e-3, "the 4:3 view's width is the half's");
+        assert!((1280.0 / 1440.0 * 960.0 - (NARROWEST_MENU_VIEW * 960.0 + SPLIT_COLUMN_ROOM) * menu).abs() < 1e-3, "{menu}");
+        // With the menu scale kept to the hundredth below, the half holds the page's room.
+        let (_, m, fills) = split_scales(1.0, 1.0, Some((hud, menu)));
+        assert!(fills && 1280.0 / 1440.0 * 960.0 / m >= NARROWEST_MENU_VIEW * 960.0 + SPLIT_COLUMN_ROOM, "{m}");
+        // A full 16:9 view: nothing changes; a 4:3 half keeps its HUD.
+        assert_eq!(split_ui_factors(Vec2::new(1920.0, 1080.0)), (1.0, 1.0));
+        assert_eq!(split_ui_factors(Vec2::new(1280.0, 960.0)).0, 1.0);
+        assert_eq!(split_ui_factors(Vec2::ZERO), (1.0, 1.0));
+    }
+
+    /// Split screen's scales on top of the run's own: ending it gives back exactly the
+    /// run's own; the HUD stays within its range; the menus never grow past their own.
+    #[test]
+    fn split_scales_multiply_the_runs_own_and_give_them_back() {
+        for (hud, menu) in [(1.0, 1.0), (0.5, 0.5), (0.8, 0.7)] {
+            assert_eq!(split_scales(hud, menu, None), (hud, menu, false), "split over: the run's own");
+            let (h, m, fills) = split_scales(hud, menu, Some((SPLIT_WIDE_HUD, 1.0)));
+            assert!((h - (hud * SPLIT_WIDE_HUD).min(UI_SCALE_RANGE.1)).abs() < 1e-6 && m == menu && !fills, "top and bottom {hud} {menu}");
+            let (h, m, fills) = split_scales(hud, menu, Some(split_ui_factors(Vec2::new(1280.0, 1440.0))));
+            assert!(h < hud && m <= menu && m >= 0.5 && fills, "side by side {hud} {menu}: {h} {m}");
+        }
+        assert_eq!(split_scales(1.4, 1.0, Some((SPLIT_WIDE_HUD, 1.0))).0, UI_SCALE_RANGE.1);
+    }
 
     pub(crate) fn authored_rgba_dds(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = vec![0; 128 + width as usize * height as usize * 4];
@@ -1443,4 +1949,60 @@ pub(crate) mod tests {
         let face = measured_font(true);
         assert_eq!(x_height(&face), line_base(&face));
     }
+
+    #[test]
+    fn fit_centered_box_preserves_desktop_and_clamps_high_scale_within_safe_area() {
+        use crate::touch_safe_area::SafeInsets;
+        let desktop = Vec2::new(1600.0, 900.0);
+        assert_eq!(fit_centered_box(1.0, desktop, SafeInsets::default(), 1088.0, 840.0), None);
+        assert_eq!(fit_centered_box(0.8, desktop, SafeInsets::default(), 1088.0, 840.0), None);
+
+        let safe = SafeInsets { left: 48.0, top: 12.0, right: 48.0, bottom: 24.0 };
+        for view in [Vec2::new(1280.0, 720.0), Vec2::new(2400.0, 1080.0), Vec2::new(960.0, 540.0), Vec2::new(800.0, 600.0)] {
+            for scale in [1.25f32, 1.5, 2.0] {
+                let (draw_scale, pad) = fit_centered_box(scale, view, safe, 1088.0, 840.0).expect("clamped");
+                assert!(draw_scale <= scale && draw_scale > 0.1);
+                let px_per_u = (view.y / 960.0) * draw_scale;
+                assert!(1088.0 * px_per_u <= view.x - safe.left - safe.right + 0.5, "{view:?} @ {scale}");
+                assert!(840.0 * px_per_u <= view.y - safe.top - safe.bottom + 0.5, "{view:?} @ {scale}");
+                assert_eq!(pad.left, Val::Px(safe.left));
+                assert_eq!(pad.bottom, Val::Px(safe.bottom));
+            }
+        }
+    }
+
+    #[test]
+    fn xfonts_parse_and_slot_paths_preserve_vanilla_slots_and_normalize_paths() {
+        let mut extra = BTreeMap::new();
+        parse_xfonts(
+            "\u{feff}   ; comment after BOM and leading spaces\n# hash\n// slash\n\
+             0=textures\\fonts\\bad0.fnt\n\
+             1=textures\\fonts\\override_vanilla.fnt\n\
+             9=textures\\fonts\\override_nine.fnt\n\
+             \u{feff}  21=textures\\fonts\\mapmo_hud_caps_font.fnt\n\
+             22 = \"Data/Textures/Fonts/MAPMO_HUD_Caps_Font2.fnt\"\n\
+             42=   \n\
+             256=textures\\fonts\\too_high.fnt\n\
+             not_a_line\n",
+            &mut extra,
+        );
+        assert_eq!(extra.len(), 2);
+        assert_eq!(extra.get(&21).map(String::as_str), Some("textures\\fonts\\mapmo_hud_caps_font.fnt"));
+        assert_eq!(extra.get(&22).map(String::as_str), Some("textures\\fonts\\mapmo_hud_caps_font2.fnt"));
+        assert!(!extra.contains_key(&0) && !extra.contains_key(&1) && !extra.contains_key(&9) && !extra.contains_key(&42));
+        // Later definitions for the same extended slot replace earlier ones cleanly.
+        parse_xfonts("22=\\textures/fonts/override_22.fnt\n", &mut extra);
+        assert_eq!(extra.get(&22).map(String::as_str), Some("textures\\fonts\\override_22.fnt"));
+        // Slot path resolution preserves vanilla 1..=9 and returns None for 0 / unregistered.
+        assert_eq!(slot_font_path(0, &extra), None);
+        assert_eq!(slot_font_path(1, &extra).as_deref(), Some(FONT_FILES[0]));
+        assert_eq!(slot_font_path(9, &extra).as_deref(), Some(FONT_FILES[8]));
+        assert_eq!(slot_font_path(21, &extra).as_deref(), Some("textures\\fonts\\mapmo_hud_caps_font.fnt"));
+        assert_eq!(slot_font_path(22, &extra).as_deref(), Some("textures\\fonts\\override_22.fnt"));
+        assert_eq!(slot_font_path(42, &extra), None);
+    }
 }
+
+#[cfg(test)]
+#[path = "interface/hud_scale_extended_tests.rs"]
+mod hud_scale_extended_tests;

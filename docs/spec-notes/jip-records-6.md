@@ -18,7 +18,7 @@ data reads 0, none or "".
 
 | Function | NVForever |
 |---|---|
-| Get/SetDestructionDataHealth `object [health]` | DEST's `health` (`i32`); `SetDestructionDataHealth` returns 0 [observed: gaps8, 75 reads back], ignores NaN/infinity and forms without destruction data [hypothesis: as `SetDestructionDataTargetable`], and updates `Game::destruction` (`Jip6State::destruction`) |
+| Get/SetDestructionDataHealth `object [health]` | DEST's `health` (`i32`); `SetDestructionDataHealth` returns 0 [observed: gaps8, 75 reads back], ignores forms without destruction data [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 with the 10 official base masters, clean-room script probe jip_13_dest_health_no_dest_form (GetDestructionDataHealth/SetDestructionDataHealth): 0,0,0; no DLL or source consulted], ignores NaN/infinity [hypothesis], and updates `Game::destruction` (`Jip6State::destruction`) |
 | GetDestructionDataNumStages `object` | count of DSTD stages on `Game::destruction` (reference resolves to its base) [documented: GetDestructionDataNumStages; observed: gaps3] |
 | Get/SetDestructionDataTargetable `object [0/1]` | DEST's flag VATS Targetable |
 | GetNthDestructionStageDebris / Explosion `object index` | DSTD's debris and explosion |
@@ -29,7 +29,7 @@ data reads 0, none or "".
 | AddDestructionStage `object index healthPercent damageStage` | a new stage at the index: the stage's index; an index past the end adds nothing and gives -1; a form without destruction data gets it (not VATS targetable) with the one stage [observed: jip6 dest.add.*, jip6b dest.add.*; the page's "new stage count" is not what the game returns] |
 | RemoveDestructionStage `object index` | the removed stage's index, -1 when nothing was removed [observed: jip6 dest.remove.*] |
 
-After an add or a remove, each stage's DSTD index is its place in the list [hypothesis].
+After an add or a remove, each stage's DSTD index is its place in the list [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 with the 10 official base masters, clean-room script probe jip_14_dest_stage_add_reindex (AddDestructionStage/RemoveDestructionStage/GetDestructionDataNumStages/GetNthDestructionStageTrait): 4,0,77,0; no DLL or source consulted].
 NaN and infinity are not set, and AddDestructionStage with a NaN or infinite index adds
 nothing and gives -1 [hypothesis]. A health percentage takes any whole number: it wraps as an
 unsigned 32-bit value and is kept modulo 101 (150 reads 49, 1000 reads 91, -1 reads 67)
@@ -80,7 +80,7 @@ from its whole list (follow-up: drawing only the models toggled on).
 
 | Function | NVForever |
 |---|---|
-| Get/SetMessageFlags `message [flags]` | DNAM: 1 Is Message Box, 2 Auto-display [documented]; ShowMessage shows a message as a box by the changed flag |
+| Get/SetMessageFlags `message [flags]` | DNAM: 1 Is Message Box, 2 Auto-display [documented]; `7` (`> 3`) is rejected without mutating flags (`mf=1->1`) [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only probe; zero writes to game install or Saves), `w6d2p3_47_jip6_messages_creatures_and_bptd` (`tools/capture/nvse/catalogs/wave6d2_set_message_flags_bounds.json`): `PROBE\|w6d2p3_47_jip6_messages_creatures_and_bptd\|mf=1->1\|md=0->1\|cr(h=1->0,t=1/1,n=5)\|bp=[W6D2Head]`; zero DLL, PDB, or third-party source consulted]; rejecting `< 0` (e.g., `-1`) and truncating fractional values (`.trunc()`) are [hypothesis], and ignoring omitted/non-finite arguments is [design]; ShowMessage shows a message as a box by the changed flag |
 | SetMessageDisplayTime `message seconds` | TNAM, the seconds a corner message stays; a negative value, one past the u32 field, NaN or infinity is not set [hypothesis] |
 | Get/SetMessageDisabled `messageOrList [0/1]` | a disabled message is never shown [documented]: by ShowMessage, nor as the box the engine shows on refusing power armour without the training; a form list disables or enables each message in it [documented] |
 | ToggleCraftingMessages `0/1` | the recipe menu's "added" corner lines off or on [documented]; returns the state before the call, 1 shown [observed: jip6 msg.crafting, jip6b msg.crafting.twice] |

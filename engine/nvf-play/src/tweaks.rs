@@ -13,7 +13,7 @@
 //! modules read the rest from the resource.
 
 use crate::script::ScriptState;
-use crate::settings::{add_setting, choice_index, choice_part, Setting, Slider};
+use crate::settings::{add_choice_list, add_setting, choice_index, choice_of, choice_part, ChoiceList, Setting, Slider};
 use bevy::prelude::*;
 use fnv_game::tweaks::Tweaks;
 
@@ -95,7 +95,7 @@ pub struct TweakSettings {
     pub no_reputation_messages: bool,
     /// `bDisableExplosionInFaceIMOD`: a nearby explosion does not blur the screen.
     pub no_explosion_blur: bool,
-    /// `bRemoveSneakLabel`: no [HIDDEN] / [DETECTED] label while sneaking.
+    /// `bRemoveSneakLabel`: no [UNSEEN] / [SPOTTED] label while sneaking.
     pub no_sneak_label: bool,
     /// `bVatsExitKey`: a right click ends a kill camera.
     pub kill_cam_exit_key: bool,
@@ -128,9 +128,6 @@ pub struct TweakSettings {
     pub console_timestamps: bool,
     /// `bLivingAnatomyShowDR`: Living Anatomy's line shows the DR too.
     pub living_anatomy_dr: bool,
-    /// `bSynchronizeContainerCategories`: a container's or barter's two lists change
-    /// category together.
-    pub sync_categories: bool,
     /// `bNoFastTravelTimeChange`: fast travel takes no time.
     pub no_travel_time: bool,
     /// `bPowerArmorScalesFallDamage`/`fFallDamageMult`: fall damage to anyone in power
@@ -140,6 +137,11 @@ pub struct TweakSettings {
     pub no_travel_crippled_leg: bool,
     /// `bJumpingCostsAP`/`iJumpAPCost`: Action Points a jump costs; 0 changes nothing.
     pub jump_ap_cost: f32,
+    /// `[Jumping Costs AP] bCombatOnly`: jumps only cost AP while in danger (Stewie 9.70).
+    pub jump_ap_danger_only: bool,
+    /// `[Jumping Costs AP] bJumpWithoutEnoughAP`: allow jumping with less AP than the cost,
+    /// draining remaining AP to 0 instead of refusing.
+    pub jump_without_enough_ap: bool,
     /// `bRunningCostsAP`: Action Points running costs a second; 0 changes nothing.
     pub run_ap_per_second: f32,
     /// `bRunningCostsAP` (`fSneakAPDrainCostBase`, `fSneakRunAPEnduranceMult`): Action
@@ -180,9 +182,6 @@ pub struct TweakSettings {
     /// `bCrippledLegsScaleJumpHeight`: the jump height is multiplied by this for each
     /// crippled leg; 1 changes nothing.
     pub crippled_leg_jump: f32,
-    /// `bBarterCheckActorBuySellFlags`: a merchant takes from the player only what its
-    /// list says it buys.
-    pub vendor_lists_both: bool,
     /// `bNoPlayerStaggerAnims`: the player never staggers from a hit.
     pub no_player_stagger: bool,
     /// `bPreventReloadWeaponUnholstering`: Ready Item does not draw a holstered weapon.
@@ -546,9 +545,11 @@ pub struct TweakSettings {
     pub run_overencumbered: bool,
     pub over_run_ap: f32,
     pub over_jump_ap: f32,
-    /// `bScopeHoldBreath`: Shift through a scope steadies it to `breath_sway` of its
-    /// sway, paying `breath_ap` Action Points a second.
+    /// `bScopeHoldBreath`: Shift (or Activate when `breath_activate` is on) through a scope
+    /// steadies it to `breath_sway` of its sway, paying `breath_ap` Action Points a second.
     pub hold_breath: bool,
+    /// `[Hold Breath] bActivateHoldsBreath`: holding Activate also holds breath.
+    pub breath_activate: bool,
     pub breath_sway: f32,
     pub breath_ap: f32,
     /// `bAdjustableScopeZoom`: the wheel zooms a scope in and out.
@@ -664,8 +665,14 @@ pub struct TweakSettings {
     pub compass_quest_height: bool,
     /// `bPlacedMarkerHeightIndicator`: the same for the player's custom map marker.
     pub compass_marker_height: bool,
-    /// Remember the player's last chosen ammo type per weapon base form across
-    /// switching, unequipping, dropping and saving/loading (#3305) [design].
+    /// `bRememberWeaponAmmos` [documented: lStewieAl's Tweaks 10.05
+    /// (`https://www.nexusmods.com/newvegas/mods/66347`) `nvse_stewie_tweaks.ini`
+    /// `[Tweaks]`: `; remember ammo type and count for all player weapons` /
+    /// `bRememberWeaponAmmos = 0`; no DLL or source consulted]: remember the player's
+    /// last chosen ammo type per weapon base form across switching, unequipping,
+    /// dropping and saving/loading (#3305, #3877) [design: remembers chosen ammo type
+    /// per weapon base form while magazine ammo counts are already tracked per weapon
+    /// via `magazine_ammo`].
     pub keep_chosen_ammo: bool,
 }
 
@@ -760,9 +767,60 @@ pub fn wears_power_armor(world: &fnv_sim::World, actor: fnv_sim::FormId) -> bool
 
 /// The perks-per-level choices (1 to 5) and the S.P.E.C.I.A.L. totals (30 to 70 by 2).
 const PERKS: usize = 5;
+const PERK_CHOICES: [&str; PERKS] = ["1", "2", "3", "4", "5"];
+/// Place Name: Distance choices (0 none, 1 metres, 2 feet).
+const MARKER_NAME_UNITS: [&str; 3] = ["None", "Metres", "Feet"];
 const SPECIAL_LOW: i32 = 30;
 const SPECIAL_STEP: i32 = 2;
 const SPECIALS: usize = 21;
+
+fn choice_names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn take_perks_per_level(world: &mut World, text: &str) -> bool {
+    let names = choice_names(&PERK_CHOICES);
+    let Some(i) = choice_of(text, &names, |v| choice_index(v, PERKS)) else { return false };
+    if let Some(mut t) = world.get_resource_mut::<TweakSettings>() {
+        t.game.perks_per_level = i + 1;
+        true
+    } else {
+        false
+    }
+}
+
+fn take_date_style(world: &mut World, text: &str) -> bool {
+    let names = choice_names(&crate::wait::model::DATE_STYLES);
+    let Some(i) = choice_of(text, &names, |v| choice_index(v, crate::wait::model::DATE_STYLES.len())) else { return false };
+    if let Some(mut t) = world.get_resource_mut::<TweakSettings>() {
+        t.date_style = i;
+        true
+    } else {
+        false
+    }
+}
+
+fn take_companion_pip(world: &mut World, text: &str) -> bool {
+    let names: Vec<String> = COMPANION_COLOURS.iter().map(|(n, _)| (*n).to_string()).collect();
+    let Some(i) = choice_of(text, &names, |v| choice_index(v, COMPANION_COLOURS.len())) else { return false };
+    if let Some(mut t) = world.get_resource_mut::<TweakSettings>() {
+        t.companion_pip = i;
+        true
+    } else {
+        false
+    }
+}
+
+fn take_marker_name_units(world: &mut World, text: &str) -> bool {
+    let names = choice_names(&MARKER_NAME_UNITS);
+    let Some(i) = choice_of(text, &names, |v| choice_index(v, MARKER_NAME_UNITS.len())) else { return false };
+    if let Some(mut t) = world.get_resource_mut::<TweakSettings>() {
+        t.marker_name_units = i as u8;
+        true
+    } else {
+        false
+    }
+}
 
 impl Default for TweakSettings {
     fn default() -> TweakSettings {
@@ -797,11 +855,12 @@ impl Default for TweakSettings {
             console_compress_repeats: false,
             console_timestamps: false,
             living_anatomy_dr: false,
-            sync_categories: false,
             no_travel_time: false,
             power_armor_fall_damage: 1.0,
             no_travel_crippled_leg: false,
             jump_ap_cost: 0.0,
+            jump_ap_danger_only: false,
+            jump_without_enough_ap: false,
             run_ap_per_second: 0.0,
             sneak_run_ap_base: 0.0,
             sneak_run_ap_endurance_mult: 0.0,
@@ -818,7 +877,6 @@ impl Default for TweakSettings {
             aiming_draws_weapon: false,
             walk_angle: fnv_phys::CharacterParams::default().max_slope_deg,
             crippled_leg_jump: 1.0,
-            vendor_lists_both: false,
             no_player_stagger: false,
             ready_does_not_draw: false,
             no_hotkeys_while_reloading: false,
@@ -990,6 +1048,7 @@ impl Default for TweakSettings {
             over_run_ap: 4.0,
             over_jump_ap: 10.0,
             hold_breath: false,
+            breath_activate: false,
             breath_sway: 0.2,
             breath_ap: 5.0,
             scope_wheel_zoom: false,
@@ -1151,7 +1210,7 @@ macro_rules! amount {
 /// A list row of the Tweaks tab choosing a sound by Editor ID ([`sound_names`]) for the
 /// `String` field `$f` of [`TweakSettings`] (empty: the game's own).
 macro_rules! sound_list {
-    ($app:expr, $key:literal, $label:literal, $note:literal, $f:ident) => {
+    ($app:expr, $key:literal, $label:literal, $note:literal, $f:ident) => {{
         crate::settings::add_choice_list(
             $app,
             Setting { key: concat!("tweak-", $key), group: GROUP, label: $label, note: $note, switches: "", get: |_| false, set: |_, _| {}, slider: None },
@@ -1163,8 +1222,14 @@ macro_rules! sound_list {
                 load: |w, name| w.get_resource_mut::<TweakSettings>().map(|mut t| t.$f = sound_kept(name)).is_some(),
                 ask_keep: false,
             },
-        )
-    };
+        );
+        // Strip the redundant `UI` prefix when displaying sound choices so vanilla Editor
+        // IDs such as `UILockpickingCylinderSqueakA` fit the value box without truncation,
+        // while keeping full Editor IDs in storage and INI files [design].
+        crate::settings::set_choice_labels($app, concat!("tweak-", $key), |_, name| {
+            name.strip_prefix("UI").filter(|s| !s.is_empty()).unwrap_or(name).to_string()
+        });
+    }};
 }
 
 /// A slider row of the Tweaks tab for a part (0 to 100% in fives) in the field
@@ -1203,16 +1268,42 @@ impl Plugin for TweaksPlugin {
         app.init_resource::<TweakSettings>()
             .init_resource::<ItemPlaces>()
             .add_systems(Startup, read_help_console_label)
+            .add_systems(PostStartup, apply_modular_stewie_inis.before(crate::settings::apply_stored))
             .add_systems(Update, remember_item_places.after(crate::menu::MenuSystems))
-            .add_systems(Update, sync.in_set(crate::PlaySet::Input))
-            .add_systems(Update, (keys, drop_weapon, radio_volume_keys, last_weapon, hold_breath, repeat_activate, toggle_sight, place_marker_here, clear_near_marker, hide_hud_key, skip_radio_song, toggle_device).in_set(crate::PlaySet::Input))
-            .add_systems(Update, (objectives_on_arrival, revive_companions_on_arrival).in_set(crate::PlaySet::Ui))
+            .add_systems(Update, sync.in_set(crate::PlaySet::Input)
+                .before(crate::player::read_input).before(crate::control::read_controls))
+            .add_systems(Update, (keys, drop_weapon, radio_volume_keys, last_weapon, hold_breath, repeat_activate, toggle_sight, place_marker_here, clear_near_marker, hide_hud_key, skip_radio_song).in_set(crate::PlaySet::Input))
+            .add_systems(Update, (objectives_on_arrival, revive_companions_on_arrival).in_set(crate::PlaySet::Ui));
+        #[cfg(not(target_os = "android"))]
+        app.add_systems(Update, toggle_device.in_set(crate::PlaySet::Input));
+        app
+            // On Android, Switch Device by Pressing is admitted by pad::device::automatic,
+            // through the same consumed edge/cancellation/save path as the selector.
             .add_systems(PreUpdate, trigger_dead_zones.before(bevy::input::InputSystems))
             .add_systems(Update, ap_costs.after(crate::PlaySet::Input).after(crate::player::encumbered_walks).before(crate::PlaySet::Physics));
         sound_list!(app, "discovered-sound", "Location Discovered Sound", "The sound a newly discovered place plays: the game's own, or another of its interface sounds. (Stewie's Tweaks bCustomLocationDiscoveredSound)", discovered_sound);
+        // Named off-by-default NVForever option (#3876, Gameplay > Game, docs/spec-notes/npc-weapon-mods.md;
+        // follows JIP LN NVSE Plugin 57.30 jip_nvse.ini [GamePatches] bNPCWeaponMods, never reads jip_nvse.ini).
+        add_setting(
+            app,
+            Setting {
+                key: "npc-weapon-mods",
+                group: crate::pause::GROUP_MENUS,
+                label: "NPC weapon mods",
+                note: "On: NPCs have a level-scaled chance (10%-60%, +2%/level) for their main weapon to spawn with random weapon mods. Off: NPC weapons have no extra mods, as in the original.",
+                switches: "",
+                get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.game.npc_weapon_mods),
+                set: |w, on| {
+                    if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                        t.game.npc_weapon_mods = on;
+                    }
+                },
+                slider: None,
+            },
+        );
         amount!(app, "level-sound-every-a", "Level-Up Sound A: Every N Levels", "Every this many levels the level-up plays Sound A instead of its own; 0 never. (Stewie's Tweaks bAlternateLevelupSounds, iLevelA)", 50.0, f32, level_sound_every_a);
         sound_list!(app, "level-sound-a", "Level-Up Sound A", "The sound for those levels. (Stewie's Tweaks bAlternateLevelupSounds, sSoundA)", level_sound_a);
-        amount!(app, "level-sound-every-b", "Level-Up Sound B: Every N Levels", "Every this many levels the level-up plays Sound B; where both fall on one level, the larger number wins. 0 never. (Stewie's Tweaks bAlternateLevelupSounds, iLevelB)", 50.0, f32, level_sound_every_b);
+        amount!(app, "level-sound-every-b", "Level-Up Sound B: Every N Levels", "Sound B every this many levels; where both fall on one level, the larger wins. 0 never. (Stewie's Tweaks bAlternateLevelupSounds, iLevelB)", 50.0, f32, level_sound_every_b);
         sound_list!(app, "level-sound-b", "Level-Up Sound B", "The sound for those levels. (Stewie's Tweaks bAlternateLevelupSounds, sSoundB)", level_sound_b);
         // ---- experience ----
         add_setting(
@@ -1280,26 +1371,29 @@ impl Plugin for TweaksPlugin {
         switch!(app, "console-compress-repeats", "Count Repeated Console Lines", "A console line said again right after itself is counted on one line (line -#2). (Stewie's Tweaks bCompressDuplicateConsoleMessages)", console_compress_repeats);
         switch!(app, "console-timestamps", "Console Times", "Console lines start with the time since the game started. (Stewie's Tweaks bConsolePrintsIncludeTimestamp)", console_timestamps);
         switch!(app, "living-anatomy-dr", "Living Anatomy Shows DR", "With Living Anatomy the target's line shows its Damage Resistance as well. (Stewie's Tweaks bLivingAnatomyShowDR)", living_anatomy_dr);
-        switch!(app, "sync-categories", "Matching Categories", "In containers and barter both lists change category together. (Stewie's Tweaks bSynchronizeContainerCategories)", sync_categories);
+        switch!(app, "sync-categories", "Matching Categories", "In containers and barter both lists change category together. (Stewie's Tweaks bSynchronizeContainerCategories)", game.sync_categories);
+        switch!(app, "sync-categories-keep-empty", "Matching Categories: Keep Empty", "Stay on an emptied synchronized category after moving its last item instead of switching to All. (Stewie's Tweaks bPreventSwitchWhenEmptyingCategory)", game.prevent_switch_when_emptying_category);
         // ---- batch 6: gameplay ----
-        add_setting(
+        add_choice_list(
             app,
-            Setting::slider(
-                "tweak-perks-per-level",
-                GROUP,
-                "Perks per Level",
-                "How many perks a level-up's perk page lets the player take; 1 changes nothing. (Stewie's Tweaks iPerksPerLevel)",
-                Slider::choice(
-                    PERKS,
-                    |w| choice_part(w.get_resource::<TweakSettings>().map_or(1, |t| t.game.perks_per_level).clamp(1, PERKS) - 1, PERKS),
-                    |w, v| {
-                        if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
-                            t.game.perks_per_level = choice_index(v, PERKS) + 1;
-                        }
-                    },
-                    |v| (choice_index(v, PERKS) + 1).to_string(),
-                ),
-            ),
+            Setting {
+                key: "tweak-perks-per-level",
+                group: GROUP,
+                label: "Perks per Level",
+                note: "How many perks a level-up's perk page lets the player take; 1 changes nothing. (Stewie's Tweaks iPerksPerLevel)",
+                switches: "",
+                get: |_| false,
+                set: |_, _| {},
+                slider: None,
+            },
+            ChoiceList {
+                names: |_| choice_names(&PERK_CHOICES),
+                chosen: |w| PERK_CHOICES[w.get_resource::<TweakSettings>().map_or(1, |t| t.game.perks_per_level).clamp(1, PERKS) - 1].to_string(),
+                pick: take_perks_per_level,
+                save: |w| PERK_CHOICES[w.get_resource::<TweakSettings>().map_or(1, |t| t.game.perks_per_level).clamp(1, PERKS) - 1].to_string(),
+                load: take_perks_per_level,
+                ask_keep: false,
+            },
         );
         add_setting(
             app,
@@ -1368,9 +1462,9 @@ impl Plugin for TweaksPlugin {
         switch!(app, "companions-location-font", "Companions in the Locations' Font", "The World Map writes companions' names in the font it names locations in. (Stewie's Tweaks bCompanionsUseLocationFontOnMap)", game.companions_location_font);
         switch!(app, "map-door-kinds", "Exterior and Interior Door Icons", "Local map doors out look unlike doors in (Stewie's Tweaks' pictures if installed, else dimmer). (Stewie's Tweaks bInteriorExteriorMapDoorIcon)", game.map_door_kinds);
         switch!(app, "hostiles-prefer-player", "Hostiles Prioritize Player", "An enemy about to fight one of the player's companions may fight the player instead. (Stewie's Tweaks bHostilesPrioritizePlayer)", game.hostiles_prefer_player);
-        part!(app, "prefer-player-start", "Hostiles Prioritize Player: Chance at the Start", "The chance an enemy turns to the player as its fight begins. (Stewie's Tweaks bHostilesPrioritizePlayer, fSwapToPlayerChanceStartCombat)", game.prefer_player_start);
-        part!(app, "prefer-player-mid", "Hostiles Prioritize Player: Chance Mid-Fight", "The chance an enemy turns to the player when it picks a companion later in the fight. (Stewie's Tweaks bHostilesPrioritizePlayer, fSwapToPlayerChanceMidCombat)", game.prefer_player_mid);
-        amount!(app, "prefer-player-detection", "Hostiles Prioritize Player: Detection Needed", "How well the enemy must detect the player to turn to them. (Stewie's Tweaks bHostilesPrioritizePlayer, iPlayerDetectionThreshold)", 100.0, f32, game.prefer_player_detection);
+        part!(app, "prefer-player-start", "Hostiles Prioritize Player: At Start", "The chance an enemy turns to the player as its fight begins. (Stewie's Tweaks bHostilesPrioritizePlayer, fSwapToPlayerChanceStartCombat)", game.prefer_player_start);
+        part!(app, "prefer-player-mid", "Hostiles Prioritize Player: Mid-Fight", "The chance an enemy turns to the player when it picks a companion later in the fight. (Stewie's Tweaks bHostilesPrioritizePlayer, fSwapToPlayerChanceMidCombat)", game.prefer_player_mid);
+        amount!(app, "prefer-player-detection", "Hostiles Prioritize Player: Detection", "How well the enemy must detect the player to turn to them. (Stewie's Tweaks bHostilesPrioritizePlayer, iPlayerDetectionThreshold)", 100.0, f32, game.prefer_player_detection);
         switch!(app, "equip-broken-items", "Equip Broken Items", "A broken weapon can be equipped, to repair it with a repair kit; it does not fire or swing until repaired. (Stewie's Tweaks bEquipBrokenItems)", game.equip_broken_items);
         switch!(app, "keep-broken-equipped", "Keep Broken Items Equipped", "A weapon that breaks stays in the hand, with no message; it does not fire or swing until repaired. (Stewie's Tweaks bKeepBrokenItemsEquipped)", game.keep_broken_equipped);
         switch!(app, "hardcore-tweaks", "Hardcore Rules One by One", "Three of Hardcore's rules are set below on their own, whatever the Hardcore setting. (Stewie's Tweaks bHardcoreTweaks)", game.hardcore_tweaks);
@@ -1383,15 +1477,17 @@ impl Plugin for TweaksPlugin {
         switch!(app, "wait-only-seated", "Wait Only When Seated", "Waiting is refused unless the player sits (god mode excepted). (Stewie's Tweaks bOnlyAllowWaitWhileSitting)", game.wait_only_seated);
         amount!(app, "kill-reward-ap", "Action Points per Kill", "Action Points a kill by the player gives back; 0 changes nothing. (Stewie's Tweaks bKillsRewardAP)", 50.0, f64, game.kill_reward_ap);
         amount!(app, "jump-ap-cost", "Action Points per Jump", "Action Points a jump costs; with too few the player cannot jump. 0 changes nothing. (Stewie's Tweaks bJumpingCostsAP)", 50.0, f32, jump_ap_cost);
+        switch!(app, "jump-ap-danger-only", "Action Points per Jump: Only in Danger", "With Action Points per Jump above 0, jumps only cost AP while in danger. (Stewie's Tweaks bCombatOnly)", jump_ap_danger_only);
+        switch!(app, "jump-without-enough-ap", "Action Points per Jump: Allow Low AP", "With Action Points per Jump above 0, still jump with too little AP, draining what is left. (Stewie's Tweaks bJumpWithoutEnoughAP)", jump_without_enough_ap);
         amount!(app, "run-ap-cost", "Action Points per Second Running", "Action Points running costs each second; with none left the player walks. 0 changes nothing. (Stewie's Tweaks bRunningCostsAP)", 20.0, f32, run_ap_per_second);
-        amount!(app, "sneak-run-ap-cost", "Action Points per Second Sneak-Running", "Action Points running while sneaking costs each second; with none left the player walks. 0 changes nothing. (Stewie's Tweaks bRunningCostsAP, fSneakAPDrainCostBase)", 20.0, f32, sneak_run_ap_base);
+        amount!(app, "sneak-run-ap-cost", "Action Points per Second Sneak-Running", "Sneak-running costs this many AP a second; with none left the player walks. 0 changes nothing. (Stewie's Tweaks bRunningCostsAP, fSneakAPDrainCostBase)", 20.0, f32, sneak_run_ap_base);
         add_setting(
             app,
             Setting::slider(
                 "tweak-sneak-run-ap-endurance",
                 GROUP,
                 "Sneak-Running AP: Endurance Factor",
-                "With Action Points per Second Sneak-Running above 0, added per Endurance over 5 (negative saves AP); 0 changes nothing. (Stewie's Tweaks bRunningCostsAP, fSneakRunAPEnduranceMult)",
+                "Added per Endurance over 5 to Sneak-Running's AP cost (negative saves AP); 0 changes nothing. (Stewie's Tweaks fSneakRunAPEnduranceMult)",
                 Slider {
                     get: |w| w.get_resource::<TweakSettings>().map_or(0.5, |t| ((t.sneak_run_ap_endurance_mult + 1.0) / 2.0).clamp(0.0, 1.0)),
                     set: |w, v| {
@@ -1416,7 +1512,7 @@ impl Plugin for TweaksPlugin {
                 key: "tweak-custom-skill-points",
                 group: GROUP,
                 label: "Own Skill Points Rule",
-                note: "A level-up gives the base below plus Intelligence times the amount below (rounded up) instead of the game's rule. (Stewie's Tweaks bModifySkillPointsEarned)",
+                note: "A level-up gives the base below plus Intelligence times the amount below, rounded up. (Stewie's Tweaks bModifySkillPointsEarned)",
                 switches: "",
                 get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.game.skill_points.is_some()),
                 set: |w, on| {
@@ -1541,7 +1637,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "aid-at-full-health", "Aid at Full Health", "The STATS page's Stimpak and Doctor's Bag can be used with nothing hurt. (Stewie's Tweaks bAllowAidAtMaxHealth)", game.aid_at_full_health);
         switch!(app, "grabbing-is-theft", "Grabbing Is Stealing", "Grabbing someone else's thing counts as stealing it. (Stewie's Tweaks bGrabbingItemsIsCrime)", game.grabbing_is_theft);
         amount!(app, "grabbing-is-theft-min-value", "Grabbing Is Stealing: Min Value", "Lowest item value (caps) that makes grabbing an owned item a crime; 0 counts any item. (Stewie's Tweaks bGrabbingItemsIsCrime, fMinValue)", 500.0, f32, game.grabbing_is_theft_min_value);
-        switch!(app, "vendor-lists", "Merchants Keep to Their Lists", "A merchant buys from the player only what its list says it deals in. (Stewie's Tweaks bBarterCheckActorBuySellFlags)", vendor_lists_both);
+        switch!(app, "vendor-lists", "Merchants Keep to Their Lists", "A merchant buys from the player only what its list says it deals in. (Stewie's Tweaks bBarterCheckActorBuySellFlags)", game.vendor_lists_both);
         switch!(app, "key-name", "Name the Key", "A lock that needs a key names it. (Stewie's Tweaks bLockNeedsKeyShowName)", game.lock_needs_key_name);
         switch!(app, "no-skill-tags", "No Skill Tags", "Dialogue topics show no skill or perk tag. (Stewie's Tweaks bNoSkillTags)", game.no_skill_tags);
         switch!(app, "no-npc-addiction", "No NPC Addiction", "Only the player becomes addicted to chems. (Stewie's Tweaks bPreventNPCAddiction)", game.no_npc_addiction);
@@ -1739,7 +1835,7 @@ impl Plugin for TweaksPlugin {
                 "tweak-fall-height-endurance",
                 GROUP,
                 "Endurance Softens Falls",
-                "The player's safe fall height gains this much per point of Endurance above 5, and loses it below; 0% changes nothing. (Stewie's Tweaks bEnduranceScalesMinFallHeight)",
+                "Safe fall height gains this per Endurance over 5, and loses it below; 0% changes nothing. (Stewie's Tweaks bEnduranceScalesMinFallHeight)",
                 Slider {
                     get: |w| w.get_resource::<TweakSettings>().map_or(0.0, |t| t.game.fall_height_per_endurance * 5.0),
                     set: |w, v| {
@@ -1775,7 +1871,7 @@ impl Plugin for TweaksPlugin {
         amount!(app, "compass-doors-exterior", "Doors on the Compass: Reach Outside", "How far away a door outside still shows, in game units (70 a metre). (Stewie's Tweaks bShowDoorsOnCompass)", 10000.0, f32, compass_doors_exterior);
         amount!(app, "compass-doors-interior", "Doors on the Compass: Reach Inside", "How far away a door inside still shows, in game units (70 a metre). (Stewie's Tweaks bShowDoorsOnCompass)", 5000.0, f32, compass_doors_interior);
         switch!(app, "compass-doors-fade", "Doors on the Compass: Fade by Distance", "A door's mark is fainter the further away it is. (Stewie's Tweaks bShowDoorsOnCompass)", compass_doors_fade);
-        switch!(app, "detected-by-whom", "Detected by Whom", "The sneak word [DETECTED] names who has detected the player. (Stewie's Tweaks bDetectedByWhom)", detected_by_whom);
+        switch!(app, "detected-by-whom", "Detected by Whom", "The sneak word [SPOTTED] names who has spotted the player. (Stewie's Tweaks bDetectedByWhom)", detected_by_whom);
         amount!(app, "detected-names", "Detected by Whom: Names Shown", "How many names come before \"and N others\"; 0 shows only how many. (Stewie's Tweaks bDetectedByWhom)", 5.0, f32, detected_names);
         switch!(app, "quest-text-in-menus", "Quest Text Over the Pip-Boy", "The quest and location lines stay on screen, and go on, while the Pip-Boy or a terminal is open. (Stewie's Tweaks bQuestTextVisibleInMenus)", quest_text_in_menus);
         switch!(app, "continue-shows-save", "Continue Shows Its Save", "On the main menu, the picture of the save Continue loads is shown while Continue is chosen. (Stewie's Tweaks bMainMenuContinueIcon)", continue_shows_save);
@@ -1843,11 +1939,12 @@ impl Plugin for TweaksPlugin {
             ),
         );
         switch!(app, "repair-scales-crafting", "Crafting Uses Repair", "Weapons and armour made at a workbench come out at a condition set by Repair: half at 0, whole at 100. (Stewie's Tweaks bRepairScalesCraftingCondition)", game.repair_scales_crafting);
+        amount!(app, "crafted-item-health-pct", "Crafted Item Condition", "Percent condition of weapons and armour made at a workbench; 0 leaves it unchanged. (Stewie's Tweaks fCraftedItemHealthPct)", 100.0, f32, game.crafted_item_health_pct);
         switch!(app, "no-healing-in-combat", "No Healing In Combat", "Aid that restores health or a limb cannot be used from the Pip-Boy while something fights the player. (Stewie's Tweaks bNoHealingInCombat)", game.no_healing_in_combat);
         switch!(app, "power-attack-if-blocking", "Power Attack From a Block", "While blocking with a melee weapon, a press of attack is a power attack at once, with no hold. (Stewie's Tweaks bPowerAttackIfBlocking)", power_attack_if_blocking);
         amount!(app, "breath-regain", "Slow Breath Regen", "Seconds of breath each second at the surface gives back; the meter stays up until it is whole. 0 refills it at once. (Stewie's Tweaks bSlowBreathRegen)", 20.0, f32, game.breath_regain);
         switch!(app, "vats-hip-fire", "V.A.T.S. Hip Fire", "V.A.T.S. entered without aiming fires every shot from the hip (the chance to hit is the same). (Stewie's Tweaks bVATSHipFire)", vats_hip_fire);
-        switch!(app, "pickpocket-caught-detects", "Caught Pickpocketing Means Detected", "An actor that catches the player pickpocketing detects the player, so a hostile one does not leave them hidden. (Stewie's Tweaks bPickpocketCaughtCausesDetection)", game.pickpocket_caught_detects);
+        switch!(app, "pickpocket-caught-detects", "Caught Pickpocketing Means Detected", "Catching the player pickpocketing detects them: a hostile actor no longer leaves them hidden. (Stewie's Tweaks bPickpocketCaughtCausesDetection)", game.pickpocket_caught_detects);
         add_setting(
             app,
             Setting::slider(
@@ -1880,7 +1977,7 @@ impl Plugin for TweaksPlugin {
                 "tweak-armor-condition-penalty",
                 GROUP,
                 "Armour Condition Penalty",
-                "How fast armour below half condition loses its DT and DR (to half at x1.0, to none at x2.0); x1.0 changes nothing. (Stewie's Tweaks bCustomArmorConditionPenalty)",
+                "How fast armour under half condition loses DT and DR (x1.0: to half, the original; x2.0: to none). (Stewie's Tweaks bCustomArmorConditionPenalty)",
                 Slider {
                     get: |w| part(w.get_resource::<TweakSettings>().map_or(1.0, |t| t.game.armor_condition_penalty)),
                     set: |w, v| {
@@ -1904,7 +2001,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "repair-kits-in-list", "Repair Kits in the Repair List", "A weapon's Pip-Boy repair list also offers Weapon Repair Kits, working as a kit does. (Stewie's Tweaks bUseWeaponRepairKitsInRepairMenu)", game.repair_kits_in_list);
         switch!(app, "repair-preview", "Repair Items Preview", "Alt with R in the Pip-Boy's items previews what could repair the item, even at full; nothing is used. (Stewie's Tweaks bRepairItemsPreview)", game.repair_preview);
         amount!(app, "crippled-fall-pain", "Crippled Legs: Pain When Falling", "Falls this high on a crippled leg make you cry out; 0 is off. (Stewie's Tweaks bCrippledLimbsPlayPainSoundWhenFalling, fHeightThreshold)", 1000.0, f32, game.crippled_fall_pain);
-        switch!(app, "quantity-companion-cap", "Quantity Menu Respects Companion Carry Cap", "Giving a stack to a companion, the quantity menu goes no higher than what they can still carry. (Stewie's Tweaks bQuantityMenuRespectsCompanionCarryCap)", game.quantity_companion_cap);
+        switch!(app, "quantity-companion-cap", "Quantity Menu: Companion Carry Cap", "Giving a stack to a companion, the quantity menu goes no higher than what they can still carry. (Stewie's Tweaks bQuantityMenuRespectsCompanionCarryCap)", game.quantity_companion_cap);
         switch!(app, "armor-blocks-blood", "Armor Prevents Blood Decals", "A shot whose damage does not get through the target's Damage Threshold leaves no blood on them. (Stewie's Tweaks bArmorPreventsBloodDecals)", game.armor_blocks_blood);
         switch!(app, "embolden-tags", "Tag Skills in Bold", "The Pip-Boy's Skills list shows your tag skills in bold. (Stewie's Tweaks bEmboldenTagSkills)", game.embolden_tags);
         switch!(app, "pickpocket-overhaul", "Pickpocket Overhaul", "Pickpocket odds count item weight, the target's Perception and sight, your Agility, Luck and Sneak. (Stewie's Tweaks bPickpocketOverhaul)", game.pickpocket_overhaul);
@@ -1924,7 +2021,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "hold-furniture", "Hold to Activate: Furniture", "Sitting, sleeping and other furniture need the hold. (bFurniture)", game.hold_furniture);
         switch!(app, "hold-water", "Hold to Activate: Water", "Drinking from a tap or puddle needs the hold. (bWater)", game.hold_water);
         switch!(app, "quick-use", "Quick Use", "Shift-taking an item uses it: a weapon goes in hand, aid is taken; armour is only taken. (Stewie's Tweaks bQuickUse, bRealtimeQuickUse)", game.quick_use);
-        switch!(app, "vats-throw-visibility", "V.A.T.S. Throwables Use Visibility", "With a thrown weapon (a knife, a spear; not a grenade) a V.A.T.S. part's chance is times how much of it is in sight. (Stewie's Tweaks bVATSThrowablesUseVisibility)", game.vats_throw_visibility);
+        switch!(app, "vats-throw-visibility", "V.A.T.S. Throwables Use Visibility", "Thrown weapons (not grenades): a V.A.T.S. part's chance is times how much of it is in sight. (Stewie's Tweaks bVATSThrowablesUseVisibility)", game.vats_throw_visibility);
         switch!(app, "quiet-followers", "Quiet Companions", "Companions do not call out that they are hurt, crippled or out of ammo. (Stewie's Tweaks bRemoveFollowerTopics)", game.quiet_followers);
         switch!(app, "crit-message-limb", "Critical Hit Messages Name the Limb", "The critical-hit message names the part you struck, as \"Critical hit on Easy Pete's torso\". (Stewie's Tweaks bCriticalHitMessagesIncludeLimbName)", game.crit_message_limb);
         switch!(app, "no-dehydration-messages", "No Dehydration Messages", "No corner message when your dehydration gets better or worse. (Stewie's Tweaks bDisableNeedsMessages, bDehydration)", game.no_dehydration_messages);
@@ -1941,7 +2038,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "water-shows-h2o", "Water Sources Show H2O", "A tap's or puddle's prompt shows how much H2O a drink takes off. (Stewie's Tweaks bWaterSourcesShowH2O)", game.water_shows_h2o);
         switch!(app, "no-respec", "No Character Remake Offer", "Leaving Doc Mitchell's area does not offer to change your character. (Stewie's Tweaks bDisableCharacterRespec)", game.no_respec);
         switch!(app, "weapon-impacts", "Weapon Impact Effects", "A shot that strikes the weapon in someone's hands sparks and sounds like metal, with no blood. (Stewie's Tweaks bWeaponImpactEffects)", game.weapon_impacts);
-        switch!(app, "robots-heal-with-scrap", "Robot Companions Heal With Scrap Metal", "The companion wheel's Use Stimpak gives a robot companion Scrap Metal instead. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal)", game.robots_heal_with_scrap);
+        switch!(app, "robots-heal-with-scrap", "Robot Companions Heal With Scrap Metal", "The companion wheel's Heal gives a robot companion Scrap Metal instead. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal)", game.robots_heal_with_scrap);
         amount!(app, "robot-heal-base", "Scrap Metal: Health Each", "Health one Scrap Metal gives a robot companion. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal, fBase)", 200.0, f32, game.robot_heal_base);
         amount!(app, "robot-heal-per-repair", "Scrap Metal: Health per 10 Repair", "Health added for each 10 points of your Repair skill. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal, fRepairMult)", 50.0, f32, game.robot_heal_per_repair);
         amount!(app, "robot-heal-expert", "Scrap Metal: Robotics Expert Bonus", "Health added when you have Robotics Expert. (Stewie's Tweaks bRobotCompanionsHealWithScrapMetal, fRoboticsExpertBonus)", 200.0, f32, game.robot_heal_expert);
@@ -1975,52 +2072,56 @@ impl Plugin for TweaksPlugin {
         switch!(app, "vats-ignore-non-explosive", "V.A.T.S. Ignores Non-Explosive Projectiles", "With Target Projectiles in V.A.T.S., only projectiles with an explosion can be marked. (Stewie's Tweaks bVATSIgnoreNonExplosiveProjectiles)", game.vats_ignore_non_explosive);
         switch!(app, "vats-burst-stops-on-kill", "V.A.T.S. Burst Stops on a Kill", "The rest of a burst in V.A.T.S. is not fired once its target is dead. (Stewie's Tweaks bVATSStopBurstIfTargetDead)", game.vats_burst_stops_on_kill);
         switch!(app, "repair-needs-weapon-skill", "Repair Needs the Weapon's Skill", "The player can repair a weapon only with Repair at least the weapon's skill requirement. (Stewie's Tweaks bRepairRequiresWeaponSkill)", game.repair_needs_weapon_skill);
-        add_setting(
+        add_choice_list(
             app,
-            Setting::slider(
-                "tweak-date-style",
-                GROUP,
-                "Date Format",
-                "How the Pip-Boy and the wait menu write the date. (Stewie's Tweaks iDateFormat)",
-                Slider::choice(
-                    crate::wait::model::DATE_STYLES.len(),
-                    |w| choice_part(w.get_resource::<TweakSettings>().map_or(0, |t| t.date_style).min(crate::wait::model::DATE_STYLES.len() - 1), crate::wait::model::DATE_STYLES.len()),
-                    |w, v| {
-                        if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
-                            t.date_style = choice_index(v, crate::wait::model::DATE_STYLES.len());
-                        }
-                    },
-                    |v| crate::wait::model::DATE_STYLES[choice_index(v, crate::wait::model::DATE_STYLES.len())].to_string(),
-                ),
-            ),
+            Setting {
+                key: "tweak-date-style",
+                group: GROUP,
+                label: "Date Format",
+                note: "How the Pip-Boy and the wait menu write the date. (Stewie's Tweaks iDateFormat)",
+                switches: "",
+                get: |_| false,
+                set: |_, _| {},
+                slider: None,
+            },
+            ChoiceList {
+                names: |_| choice_names(&crate::wait::model::DATE_STYLES),
+                chosen: |w| crate::wait::model::DATE_STYLES[w.get_resource::<TweakSettings>().map_or(0, |t| t.date_style).min(crate::wait::model::DATE_STYLES.len() - 1)].to_string(),
+                pick: take_date_style,
+                save: |w| crate::wait::model::DATE_STYLES[w.get_resource::<TweakSettings>().map_or(0, |t| t.date_style).min(crate::wait::model::DATE_STYLES.len() - 1)].to_string(),
+                load: take_date_style,
+                ask_keep: false,
+            },
         );
         switch!(app, "hide-unknown-names", "Hide Unknown Names", "The activation prompt gives no name for someone who has not spoken to the player yet (bodies are still named). (Stewie's Tweaks bHideUnknownNPCNames)", game.hide_unknown_names);
         switch!(app, "vats-keeps-holstered", "V.A.T.S. Puts the Weapon Back", "A weapon that V.A.T.S. drew is put away again when the mode ends with nothing fired. (Stewie's Tweaks bEnteringVATSDoesntUnholsterWeapon)", vats_keeps_holstered);
         switch!(app, "no-hotkey-wheel", "No Hotkey Wheel", "Holding a hotkey does not open the weapon wheel; letting go uses the slot as a tap does. (Stewie's Tweaks bNoHUDHotkeyPopup)", no_hotkey_wheel);
         switch!(app, "ammo-label-under", "Ammo Label Under the Count", "The HUD writes the ammo type under the ammo count instead of beside it. (Stewie's Tweaks bMoveAmmoTypeLabel)", ammo_label_under);
-        add_setting(
+        add_choice_list(
             app,
-            Setting::slider(
-                "tweak-companion-pip",
-                GROUP,
-                "Companion Compass Colour",
-                "The colour of companions' marks on the compass; Off leaves them as anyone's. (Stewie's Tweaks bCompanionPipColorChange)",
-                Slider::choice(
-                    COMPANION_COLOURS.len(),
-                    |w| choice_part(w.get_resource::<TweakSettings>().map_or(0, |t| t.companion_pip).min(COMPANION_COLOURS.len() - 1), COMPANION_COLOURS.len()),
-                    |w, v| {
-                        if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
-                            t.companion_pip = choice_index(v, COMPANION_COLOURS.len());
-                        }
-                    },
-                    |v| COMPANION_COLOURS[choice_index(v, COMPANION_COLOURS.len())].0.to_string(),
-                ),
-            ),
+            Setting {
+                key: "tweak-companion-pip",
+                group: GROUP,
+                label: "Companion Compass Colour",
+                note: "The colour of companions' marks on the compass; Off leaves them as anyone's. (Stewie's Tweaks bCompanionPipColorChange)",
+                switches: "",
+                get: |_| false,
+                set: |_, _| {},
+                slider: None,
+            },
+            ChoiceList {
+                names: |_| COMPANION_COLOURS.iter().map(|(n, _)| (*n).to_string()).collect(),
+                chosen: |w| COMPANION_COLOURS[w.get_resource::<TweakSettings>().map_or(0, |t| t.companion_pip).min(COMPANION_COLOURS.len() - 1)].0.to_string(),
+                pick: take_companion_pip,
+                save: |w| COMPANION_COLOURS[w.get_resource::<TweakSettings>().map_or(0, |t| t.companion_pip).min(COMPANION_COLOURS.len() - 1)].0.to_string(),
+                load: take_companion_pip,
+                ask_keep: false,
+            },
         );
         switch!(app, "female-facial-hair", "Facial Hair for Women", "The character creator and the barber offer facial hair to a woman too. (Stewie's Tweaks bRaceMenuAllowFemaleFacialHair)", female_facial_hair);
         switch!(app, "terminal-password-prompt", "Show Use Password", "A locked terminal whose password note the player holds says so in its prompt until first opened. (Stewie's Tweaks bShowUsePasswordOnTerminalsWithNote)", game.terminal_password_prompt);
         switch!(app, "lockpick-move-keys", "Lockpicking With the Movement Keys", "Lockpicking: strafe moves the pin (Shift fast, Ctrl slow), Forward, Back, Jump the driver. (Stewie's Tweaks bLockPickMenuKeyboardMovement)", game.lockpick_move_keys);
-        switch!(app, "store-all", "Store All", "In a container, Shift with Take All puts everything listed on the player's side in it, but what is worn or a quest's. (Stewie's Tweaks bContainerMenuStoreAllHotkey)", store_all);
+        switch!(app, "store-all", "Store All", "In a container, Shift with Take All stores everything listed but what is worn or a quest's. (Stewie's Tweaks bContainerMenuStoreAllHotkey)", store_all);
         switch!(app, "map-recentre-key", "Map Recentre Key", "C puts the Pip-Boy's local or world map back on the player after it was dragged. (Stewie's Tweaks bMapRecenterHotkey)", game.map_recentre_key);
         switch!(app, "map-marker-distance", "Map Marker Distance", "The World Map says how far the marker under the pointer is from the player. (Stewie's Tweaks bMapLocationDisplayDistance)", game.map_marker_distance);
         switch!(app, "quantity-shows-price", "Quantity Box Shows the Price", "In a barter, the \"How many?\" box says what the amount costs. (Stewie's Tweaks bBarterQuantityMenuShowsPrice)", game.quantity_shows_price);
@@ -2029,7 +2130,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "quick-load-in-menus", "Quick Load From the Menus", "The QuickLoad key loads the quicksave from the main and pause menus too. (Stewie's Tweaks bStartMenuQuickLoad)", quick_load_in_menus);
         switch!(app, "preview-perks", "Preview Perks on Level Up", "A level-up without a perk still shows the perks page, to look at with none to take. (Stewie's Tweaks bPreviewPerksOnLevelUp)", game.preview_perks);
         switch!(app, "pick-locks-with-key", "Pick Locks Even With the Key", "Holding Shift, a lock the player has the key of opens the lockpicking game instead. (Stewie's Tweaks bPickLocksEvenWithKey)", pick_locks_with_key);
-        switch!(app, "right-click-previous-category", "Right Click for the Previous Category", "In a container or a barter, a right click on a list's heading steps back to the previous category. (Stewie's Tweaks bRightClickChangesToPreviousContainerCategory)", right_click_previous_category);
+        switch!(app, "right-click-previous-category", "Right Click for the Previous Category", "In a container or a barter, a right click on a list's heading goes back a category. (Stewie's Tweaks bRightClickChangesToPreviousContainerCategory)", right_click_previous_category);
         switch!(app, "mark-notes-unread", "Mark Notes Unread", "A right click on a note in the Pip-Boy marks it unread again. (Stewie's Tweaks bMarkNotesUnread)", game.mark_notes_unread);
         switch!(app, "full-barter-total", "Barter Total Past the Merchant's Caps", "Barter shows the whole total past the merchant's caps, though it pays only those. (Stewie's Tweaks bShowBarterTotalWhenOverSellLimit)", full_barter_total);
         switch!(app, "compass-fade-left", "Compass Fades on the Left", "Marks on the compass fade toward its left end (quest marks stay whole), for a compass seen from its middle. (Stewie's Tweaks bCompassFadeLeftSide)", compass_fade_left);
@@ -2144,11 +2245,11 @@ impl Plugin for TweaksPlugin {
         switch!(app, "no-turn-clip", "No Turning Animation", "Your character's body does not step round when you turn on the spot, so it does not slide on after you stop. (Stewie's Tweaks bNoTurningAnim)", no_turn_clip);
         switch!(app, "no-land-clip", "No Landing Animation", "Your character does not play a landing movement after a jump or a fall. (Stewie's Tweaks bRemoveLandingAnim)", no_land_clip);
         switch!(app, "hide-unmapped-places", "Compass: Only Mapped Places", "A place you have not found yet shows on the compass only if it is already marked on your map. (Stewie's Tweaks bHideInvisibleUndiscoveredLocations)", hide_unmapped_places);
-        switch!(app, "vigor-review-first", "S.P.E.C.I.A.L. Machine: Straight to the Summary", "The machine that sets your S.P.E.C.I.A.L. opens on its last page, all seven at once, instead of one page each. (Stewie's Tweaks bSkipVigorTesterSpecialPages)", vigor_review_first);
+        switch!(app, "vigor-review-first", "S.P.E.C.I.A.L. Machine: Start on Summary", "The machine that sets your S.P.E.C.I.A.L. opens on its last page, all seven at once, instead of one page each. (Stewie's Tweaks bSkipVigorTesterSpecialPages)", vigor_review_first);
         amount!(app, "scope-delay", "Scope Delay (ms)", "Milliseconds (to 1000) a scope waits once zoomed before covering the screen; 0 shows it at once. (Stewie's Tweaks bScopeVisibilityDelay)", 1000.0, f32, scope_delay_ms);
         switch!(app, "no-pointer-message-box", "No Pointer Over Message Boxes", "The mouse pointer is hidden while a message box is up; choose with the keys or the controller. (Stewie's Tweaks bHideCursorInMessageMenu)", no_pointer_in_message_box);
-        switch!(app, "no-pointer-dialogue", "No Pointer in Conversations", "The mouse pointer is hidden over a conversation's choices; choose with the number keys, the arrows, the wheel or the controller. (Stewie's Tweaks bHideCursorInDialog)", no_pointer_in_dialogue);
-        switch!(app, "levelup-wheel", "Level Up: Wheel Sets Skills", "On level-up skills, the mouse wheel raises or lowers the skill under the pointer, not scrolling. (Stewie's Tweaks bLevelUpScrollWheelSupport)", levelup_wheel);
+        switch!(app, "no-pointer-dialogue", "No Pointer in Conversations", "The mouse pointer is hidden over a conversation's choices; choose with keys, the wheel or the controller. (Stewie's Tweaks bHideCursorInDialog)", no_pointer_in_dialogue);
+        switch!(app, "levelup-wheel", "Level Up: Wheel Sets Skills", "On level-up screens the mouse wheel raises or lowers the stat under the pointer. (Stewie's Tweaks bLevelUpScrollWheelSupport)", levelup_wheel);
         switch!(app, "compare-armor", "Compare Armor", "A piece of armour's DT in the Pip-Boy shows the difference from what you wear in the same places. (Stewie's Tweaks bCompareArmorStats)", game.compare_armor);
         switch!(app, "detailed-stats", "Detailed Stats", "In the Pip-Boy's stats, a raised or lowered value says by how much, as (+5) for (+), and values show past 10 and 100. (Stewie's Tweaks bMoreDetailedStatsMenu)", game.detailed_stats);
         switch!(app, "minigames-timescale", "Lockpicking Follows the Time Speed", "When a script speeds up or slows down time, the lock turns and the pick wears at that speed too. (Stewie's Tweaks bTimescaleAffectsMinigames)", game.minigames_timescale);
@@ -2208,6 +2309,7 @@ impl Plugin for TweaksPlugin {
         amount!(app, "skill-cap-most", "Skill Cap Most", "No skill's cap goes above this (Skills Capped by S.P.E.C.I.A.L.). (Stewie's Tweaks bCapSkillsBySPECIAL)", 100.0, i32, game.skill_cap_most);
         switch!(app, "cap-skills-spare-tagged", "Skill Cap Spares Tagged Skills", "Tagged skills are not capped by Skills Capped by S.P.E.C.I.A.L. (Stewie's Tweaks bCapSkillsBySPECIAL)", game.cap_skills_spare_tagged);
         switch!(app, "hold-breath", "Hold Breath Through a Scope", "Holding Shift while looking through a scope steadies it, costing Action Points while held; with none left the breath goes. (Stewie's Tweaks bScopeHoldBreath)", hold_breath);
+        switch!(app, "breath-activate", "Held Breath: Activate Key", "Holding Activate also holds breath through a scope. (Stewie's Tweaks bActivateHoldsBreath)", breath_activate);
         part!(app, "breath-sway", "Held Breath Sway", "How much a scope still sways while the breath is held, as a part of its usual sway. (Stewie's Tweaks bScopeHoldBreath)", breath_sway);
         amount!(app, "breath-ap", "Held Breath AP", "Action Points holding the breath costs each second (Hold Breath Through a Scope). (Stewie's Tweaks bScopeHoldBreath)", 20.0, f32, breath_ap);
         switch!(app, "scope-wheel-zoom", "Wheel Zooms Scopes", "The mouse wheel zooms a scope in (up) and out, half to double the usual, reset each time. (Stewie's Tweaks bAdjustableScopeZoom)", scope_wheel_zoom);
@@ -2217,12 +2319,12 @@ impl Plugin for TweaksPlugin {
         switch!(app, "double-tap-ammo", "Double-Tap Reload Changes Ammo", "Tapping Reload twice quickly swaps the ammo type; one tap reloads after a third of a second. (Stewie's Tweaks bDoubleTapReloadToChangeAmmoType)", double_tap_ammo);
         switch!(app, "improved-weather", "Improved Weather", "A short fast travel keeps the weather instead of rolling a new one for the trip. (Stewie's Tweaks bImprovedWeather)", improved_weather);
         switch!(app, "vats-stop-following-dead", "V.A.T.S. Stops Following the Dead", "A kill camera stops turning after its target once it is dead, holding where it last saw it alive. (Stewie's Tweaks bVATSStopFollowingDeadTargets)", vats_stop_following_dead);
-        switch!(app, "night-vision-toggle", "Night Vision Toggle", "With a night-vision scope up, the light's key (holding Tab, or its own key) switches the scope's night vision on and off. (Stewie's Tweaks bAddNightVisionToggle)", night_vision_toggle);
+        switch!(app, "night-vision-toggle", "Night Vision Toggle", "With a night-vision scope up, the light's key (holding Tab, or its own key) toggles its night vision. (Stewie's Tweaks bAddNightVisionToggle)", night_vision_toggle);
         switch!(app, "night-vision-off-first", "Night Vision Toggle: Off Until Switched On", "A night-vision scope gives no night vision until you switch it on. (bDisableVisionByDefault)", night_vision_off_first);
         switch!(app, "night-vision-by-day", "Night Vision Toggle: By Day Too", "A night-vision scope gives its night vision by day as well. (bAllowNightVisionDuringDay)", night_vision_by_day);
         switch!(app, "kill-cam-outside-vats", "Kill Camera Outside V.A.T.S.", "Kills outside V.A.T.S. get kill cameras too (Kill camera rules), 20 s apart. (Ours; see Stewie's Tweaks bUseHitLocationInCinematicKillcams)", kill_cam_outside_vats);
         switch!(app, "kill-cam-hit-location", "Kill Camera Focuses on the Hit Location", "A kill camera looks at the part your shot struck: the head, the chest, the legs. (Stewie's Tweaks bUseHitLocationInCinematicKillcams)", kill_cam_hit_location);
-        amount!(app, "weather-trip-distance", "Improved Weather: Short Trip", "How far a fast travel may go and keep the weather, in game units (about 4,100 to a cell). (Stewie's Tweaks bImprovedWeather, fFastTravelWeatherChangeDistanceThreshold)", 100000.0, f32, weather_trip_distance);
+        amount!(app, "weather-trip-distance", "Improved Weather: Short Trip", "How far a fast travel may go and keep the weather (about 4,100 units to a cell). (Stewie's Tweaks fFastTravelWeatherChangeDistanceThreshold)", 100000.0, f32, weather_trip_distance);
         switch!(app, "compass-pips-fade", "Fade Pips by Distance", "Compass marks fade with distance, over the range people and creatures could notice you. (Stewie's Tweaks bCompassNPCDistanceBasedAlpha)", compass_pips_fade);
         switch!(app, "compass-places-fade", "Fade Places by Distance", "Places on the compass grow fainter the further away they are, over the distance they show at. (Stewie's Tweaks bCompassLocationDistanceBasedAlpha)", compass_places_fade);
         switch!(app, "buffed-health-bars", "Health Bars Count Buffs", "Target health bars count Health raised by chems and effects: what a buffed enemy can take. (Stewie's Tweaks bEnemyHealthbarShowBuffedHP)", game.buffed_health_bars);
@@ -2242,24 +2344,26 @@ impl Plugin for TweaksPlugin {
         switch!(app, "region-borders-message-only", "World Borders: Warning Only", "At a world border (a plugin's border region) you are warned but not stopped. (Stewie's Tweaks bDisableRegionBordersKeepMessage)", region_borders_message_only);
         amount!(app, "marker-name-angle", "Place Name: Widest Angle", "How far off straight ahead, in degrees, a place's name is still shown. (Stewie's Tweaks bHUDMarkerNameIndicator)", 45.0, f32, marker_name_angle);
         switch!(app, "marker-name-hide-unfound", "Place Name: Only Places Found", "Places the player has not found are not named. (Stewie's Tweaks bHUDMarkerNameIndicator)", marker_name_hide_unfound);
-        add_setting(
+        add_choice_list(
             app,
-            Setting::slider(
-                "tweak-marker-name-units",
-                GROUP,
-                "Place Name: Distance",
-                "Whether the place's name comes with how far it is, and in what. (Stewie's Tweaks bHUDMarkerNameIndicator)",
-                Slider::choice(
-                    3,
-                    |w| choice_part(w.get_resource::<TweakSettings>().map_or(0, |t| t.marker_name_units as usize).min(2), 3),
-                    |w, v| {
-                        if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
-                            t.marker_name_units = choice_index(v, 3) as u8;
-                        }
-                    },
-                    |v| ["None", "Metres", "Feet"][choice_index(v, 3)].to_string(),
-                ),
-            ),
+            Setting {
+                key: "tweak-marker-name-units",
+                group: GROUP,
+                label: "Place Name: Distance",
+                note: "Whether the place's name comes with how far it is, and in what. (Stewie's Tweaks bHUDMarkerNameIndicator)",
+                switches: "",
+                get: |_| false,
+                set: |_, _| {},
+                slider: None,
+            },
+            ChoiceList {
+                names: |_| choice_names(&MARKER_NAME_UNITS),
+                chosen: |w| MARKER_NAME_UNITS[w.get_resource::<TweakSettings>().map_or(0, |t| t.marker_name_units as usize).min(MARKER_NAME_UNITS.len() - 1)].to_string(),
+                pick: take_marker_name_units,
+                save: |w| MARKER_NAME_UNITS[w.get_resource::<TweakSettings>().map_or(0, |t| t.marker_name_units as usize).min(MARKER_NAME_UNITS.len() - 1)].to_string(),
+                load: take_marker_name_units,
+                ask_keep: false,
+            },
         );
         switch!(app, "hide-hud-compass", "Hide HUD Key: Health and Compass", "The Hide HUD key (on the Controls page) hides the health bar and compass. (Stewie's Tweaks iHideHUDKey)", hide_hud_compass);
         switch!(app, "hide-hud-ammo", "Hide HUD Key: Action Points and Ammo", "The Hide HUD key hides the action points, condition and ammo. (Stewie's Tweaks iHideHUDKey)", hide_hud_ammo);
@@ -2270,7 +2374,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "remember-item-places", "Remember Item List Places", "The Pip-Boy's item lists open on the row they were left on, each tab its own, and a save keeps them. (Stewie's Tweaks bRememberPipboyScrollPositions)", remember_item_places);
         amount!(app, "player-weapon-volume", "Your Weapon Volume", "How loud the player's shots are, in percent of the recorded sound; 100 changes nothing. (Stewie's Tweaks bScaleWeaponVolume)", 200.0, f32, player_weapon_volume);
         amount!(app, "npc-weapon-volume", "Others' Weapon Volume", "How loud other people's and creatures' shots are, in percent of the recorded sound; 100 changes nothing. (Stewie's Tweaks bScaleWeaponVolume)", 200.0, f32, npc_weapon_volume);
-        switch!(app, "keep-fall-height-on-load", "Keep Fall Height on Load", "A save made while falling keeps how high the fall began, so landing after loading it hurts as much as it would have. (Stewie's Tweaks bKeepFallHeightOnLoad)", keep_fall_height_on_load);
+        switch!(app, "keep-fall-height-on-load", "Keep Fall Height on Load", "A save made while falling keeps its fall height, so the landing after loading hurts as it would. (Stewie's Tweaks bKeepFallHeightOnLoad)", keep_fall_height_on_load);
         switch!(app, "no-marker-popup", "No Place Marker Question", "Place Marker on the Pip-Boy's maps asks nothing: it puts your marker there, or takes it away while one is placed. (Stewie's Tweaks bNoPlaceMarkerPopup)", game.no_marker_popup);
         switch!(app, "marker-shift-removes", "No Question: Shift Removes", "With No Place Marker Question, Place Marker always puts the marker there; with Shift held it takes it away. (Stewie's Tweaks bPlaceMarkerShiftToReset)", game.marker_shift_removes);
         switch!(app, "marker-removed-on-it", "No Question: Remove When On It", "With No Place Marker Question, Place Marker always puts the marker there, and takes it away when the highlight box is on it. (Stewie's Tweaks bResetIfHovered)", game.marker_removed_on_it);
@@ -2283,15 +2387,20 @@ impl Plugin for TweaksPlugin {
             app,
             "keep-chosen-ammo",
             "Keep Chosen Ammo",
-            "Weapons remember the ammo type you picked for them after switching, unequipping or dropping them; falls back if none is carried.",
+            "Weapons keep the ammo type picked for them; falls back if none is carried. (Stewie's Tweaks bRememberWeaponAmmos)",
             keep_chosen_ammo
         );
         switch!(app, "objectives-on-arrival", "Objectives on Arrival", "Going through a door to a new place shows your active quest's open objectives again. (Stewie's Tweaks bShowQuestObjectivesOnCellChange)", objectives_on_arrival);
         amount!(app, "objectives-gap", "Objectives on Arrival Gap (s)", "The least time, up to 300 seconds, between two showings of Objectives on Arrival. (Stewie's Tweaks bShowQuestObjectivesOnCellChange)", 300.0, f32, objectives_gap);
         // ---- rest ----
         switch!(app, "sleep-in-owned-beds", "Sleep in Owned Beds", "A bed that belongs to someone else can be slept in. (Stewie's Tweaks bSleepInOwnedBeds)", game.sleep_in_owned_beds);
+        switch!(app, "faster-sleep-wait", "Faster Sleep and Wait", "Hours count down faster while sleeping or waiting. (Stewie's Tweaks bFasterSleepWait)", game.faster_sleep_wait);
         // ---- items ----
         switch!(app, "power-armor-no-training", "Power Armor Without Training", "Power armor can be worn without Power Armor Training. (Stewie's Tweaks bPowerArmorNeedsNoTraining)", game.power_armor_needs_no_training);
+        // ---- world ----
+        switch!(app, "no-lock-encounter-zone-levels", "No Encounter Zone Level Lock", "Encounter zones recompute their level from the player's current level instead of freezing on first visit. (Stewie's Tweaks bNoLockEncounterZoneLevels)", game.no_lock_encounter_zone_levels);
+        // ---- menus ----
+        switch!(app, "wasd-as-arrow-keys", "WASD as Arrow Keys in Menus", "Use WASD as arrow keys and Space to accept across Barter, Quantity, Sleep/Wait, and Recipe menus. (Stewie's Tweaks bUseWASDAsArrowKeys)", game.wasd_as_arrow_keys);
     }
 }
 
@@ -2547,6 +2656,7 @@ fn place_marker_here(
 /// working the controls, a controller's A switches them to the controller; with the
 /// controller, a left click switches them back. Written to the INI only with the controls'
 /// next save (`crate::bindings::with_controls`) [design: docs/design/tweaks.md].
+#[cfg(not(target_os = "android"))]
 fn toggle_device(tweaks: Res<TweakSettings>, mouse: Res<ButtonInput<MouseButton>>, pads: Query<&Gamepad>, bindings: Option<ResMut<crate::bindings::Bindings>>, listening: Option<Res<crate::pause::Listening>>) {
     use crate::bindings::InputDevice;
     let Some(mut b) = bindings else { return };
@@ -2714,17 +2824,32 @@ fn clear_near_marker(
 /// [design: docs/design/tweaks.md].
 pub static BREATH_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Shift held with a scope up holds the breath, paying [`TweakSettings::breath_ap`]
-/// Action Points a second; with none left it is let go. In god mode nothing is paid.
+/// Whether the player is asking to hold breath through a scope: `hold_breath` enabled,
+/// scope raised, and either Shift held or Activate held with `breath_activate` enabled
+/// [design; Stewie's Tweaks 9.65 public changelog / `nvse_stewie_tweaks.ini` `bActivateHoldsBreath`].
+fn hold_breath_asked(hold_breath: bool, scope_on: bool, shift_held: bool, breath_activate: bool, activate_held: bool) -> bool {
+    hold_breath && scope_on && (shift_held || (breath_activate && activate_held))
+}
+
+/// Shift (or Activate when `breath_activate` is on) held with a scope up holds the breath,
+/// paying [`TweakSettings::breath_ap`] Action Points a second; with none left it is let
+/// go. In god mode nothing is paid.
 fn hold_breath(
     time: Res<Time>,
     tweaks: Res<TweakSettings>,
     keys: Res<ButtonInput<KeyCode>>,
+    control: crate::bindings::ControlInput,
     scope: Option<Res<crate::aim_zoom::Scope>>,
     mut script: Option<ResMut<ScriptState>>,
     sim: Option<ResMut<crate::sim::SimState>>,
 ) {
-    let asked = tweaks.hold_breath && scope.is_some_and(|s| s.on) && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let asked = hold_breath_asked(
+        tweaks.hold_breath,
+        scope.is_some_and(|s| s.on),
+        keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+        tweaks.breath_activate,
+        control.pressed(crate::bindings::Control::Activate),
+    );
     let mut held = asked;
     if asked && !crate::combat::god_mode() && tweaks.breath_ap > 0.0 {
         if let (Some(rt), Some(mut sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) {
@@ -2745,10 +2870,37 @@ fn hold_breath(
     }
 }
 
+/// Resolve jump AP cost under `bJumpingCostsAP` (`iJumpAPCost`, `bCombatOnly` danger check,
+/// `bJumpWithoutEnoughAP`) and `bOverencumberedTweak` (`over_jump_ap`), returning
+/// `(ap_damage, jump_allowed)` [design; Stewie's Tweaks 9.70 public changelog /
+/// `nvse_stewie_tweaks.ini`].
+fn resolve_jump_ap(
+    ap: f64,
+    base_jump: f32,
+    danger_only: bool,
+    in_danger: bool,
+    allow_without_enough: bool,
+    over_jump: f32,
+) -> (f64, bool) {
+    let base = if danger_only && !in_danger { 0.0 } else { base_jump.max(0.0) };
+    let over = over_jump.max(0.0);
+    let cost = f64::from(base + over);
+    if cost <= 0.0 {
+        return (0.0, true);
+    }
+    if ap >= cost {
+        (cost, true)
+    } else if allow_without_enough && over <= 0.0 {
+        (ap.max(0.0), true)
+    } else {
+        (0.0, false)
+    }
+}
+
 /// The Action Point costs of jumping and running ([`TweakSettings::jump_ap_cost`],
 /// [`TweakSettings::run_ap_per_second`]) [design: docs/design/tweaks.md]: a jump is paid
-/// when asked for and refused without the points; running drains each frame and, with
-/// none left, the player walks. Not in god mode.
+/// when asked for and refused without the points (unless `jump_without_enough_ap` is on);
+/// running drains each frame and, with none left, the player walks. Not in god mode.
 fn ap_costs(
     time: Res<Time>,
     tweaks: Res<TweakSettings>,
@@ -2757,18 +2909,16 @@ fn ap_costs(
     sim: Option<ResMut<crate::sim::SimState>>,
     mut jumped: Local<bool>,
 ) {
-    let (mut jump, mut run) = (tweaks.jump_ap_cost, tweaks.run_ap_per_second);
     // Over the carry limit under the Overencumbered Running tweak: its own costs too, and
     // without the points the player walks as without the tweak [design: docs/design/tweaks.md].
     let over = tweaks.run_overencumbered && crate::player::OVERENCUMBERED.load(std::sync::atomic::Ordering::Relaxed);
-    if over {
-        (jump, run) = (jump + tweaks.over_jump_ap, run + tweaks.over_run_ap);
-    }
+    let over_jump = if over { tweaks.over_jump_ap } else { 0.0 };
+    let run = tweaks.run_ap_per_second + if over { tweaks.over_run_ap } else { 0.0 };
     let sneak_run_base = tweaks.sneak_run_ap_base;
     let asked = intent.jump;
     let fresh_jump = asked && !*jumped;
     *jumped = asked;
-    if (jump <= 0.0 && run <= 0.0 && sneak_run_base <= 0.0) || crate::combat::god_mode() {
+    if (tweaks.jump_ap_cost <= 0.0 && over_jump <= 0.0 && run <= 0.0 && sneak_run_base <= 0.0) || crate::combat::god_mode() {
         return;
     }
     let (Some(rt), Some(mut sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
@@ -2782,13 +2932,24 @@ fn ap_costs(
         let g = &mut rt.game;
         let p = fnv_sim::FormId::PLAYER_REF;
         let mut ap = fnv_game::functions::actor_value(g, p, ACTION_POINTS).unwrap_or(0.0);
-        if fresh_jump && jump > 0.0 {
-            if ap >= f64::from(jump) {
-                fnv_game::functions::add_actor_value_damage(g, p, ACTION_POINTS, f64::from(jump));
-                ap -= f64::from(jump);
-            } else {
+        if fresh_jump && (tweaks.jump_ap_cost > 0.0 || over_jump > 0.0) {
+            let in_danger = crate::hud::sneak_now(g) == crate::hud::Sneak::Danger;
+            let (drain, allowed) = resolve_jump_ap(
+                ap,
+                tweaks.jump_ap_cost,
+                tweaks.jump_ap_danger_only,
+                in_danger,
+                tweaks.jump_without_enough_ap,
+                over_jump,
+            );
+            if drain > 0.0 {
+                fnv_game::functions::add_actor_value_damage(g, p, ACTION_POINTS, drain);
+                ap -= drain;
+            }
+            if !allowed {
                 intent.jump = false;
-                info!("tweaks: jump refused, {ap:.0} AP of {jump:.0}");
+                let need = tweaks.jump_ap_cost + over_jump;
+                info!("tweaks: jump refused, {ap:.0} AP of {need:.0}");
             }
         }
         let move_rate = if running {
@@ -2914,10 +3075,225 @@ pub fn healing_barred(rt: &mut crate::script::Runtime, sim: &mut crate::sim::Sim
     gains.iter().any(|&(av, amount)| amount > 0.0 && (av == fnv_game::actor_values::HEALTH || fnv_game::actor_values::LIMB_CONDITIONS.contains(&av)))
 }
 
+/// Apply recognized modular Stewie Tweaks overrides (`Data\NVSE\Plugins\Tweaks\INIs\*.ini`)
+/// onto `TweakSettings` (both `settings.game` and engine-side fields) [design:
+/// docs/spec-notes/stewie-modular-inis.md]. Runs in `PostStartup` before
+/// `crate::settings::apply_stored`, so explicit player choices in `NVForever.ini` win
+/// over mod-shipped modular INI defaults.
+pub fn apply_modular_overrides_to_settings(overrides: &fnv_game::stewie_inis::StewieIniMap, settings: &mut TweakSettings) -> usize {
+    if overrides.is_empty() {
+        return 0;
+    }
+    let mut applied = fnv_game::stewie_inis::apply_modular_tweaks_to_game(overrides, &mut settings.game);
+    macro_rules! bool_tweak {
+        ($key:expr, $($field:ident).+) => {
+            if let Some(v) = overrides.get_bool("Tweaks", $key) {
+                settings.$($field).+ = v;
+                applied += 1;
+            }
+        };
+    }
+
+    bool_tweak!("bNoKarmaMessages", no_karma_messages);
+    bool_tweak!("bNoXPMessages", no_xp_messages);
+    bool_tweak!("bNoQuestFailedPopup", no_quest_failed_popup);
+    bool_tweak!("bNoLocationPopup", no_location_popup);
+    bool_tweak!("bRemoveQuestObjectiveAddedText", no_objective_popup);
+    bool_tweak!("bDisableFastTravel", disable_fast_travel);
+    bool_tweak!("bMidairFastTravel", midair_fast_travel);
+    bool_tweak!("bFastTravelWithEnemiesNearby", fast_travel_enemies_nearby);
+    bool_tweak!("bFastTravelOverencumbered", fast_travel_overencumbered);
+    bool_tweak!("bNoRedCrosshairOnEnemies", no_red_crosshair);
+    bool_tweak!("bHideEnemyMarkers", hide_enemy_markers);
+    bool_tweak!("bDisableCombatMusic", no_combat_music);
+    bool_tweak!("bDisableLoadingScreenTips", no_loading_tips);
+    bool_tweak!("bNoReputationMessages", no_reputation_messages);
+    bool_tweak!("bDisableExplosionInFaceIMOD", no_explosion_blur);
+    bool_tweak!("bRemoveSneakLabel", no_sneak_label);
+    bool_tweak!("bVatsExitKey", kill_cam_exit_key);
+    bool_tweak!("bNumberedComputerHotkeys", numbered_terminal_keys);
+    bool_tweak!("bDeselectHotkeys", deselect_hotkeys);
+    bool_tweak!("bNonSelectablePlayerInConsole", console_skips_player);
+    bool_tweak!("bPipboyLightAndHolsteringIgnoreTimescale", holster_real_time);
+    bool_tweak!("bPowerArmorPreventsScreenBlood", power_armor_no_screen_blood);
+    bool_tweak!("bHideRedCrosshairOnDistantInvisibleTargets", no_red_crosshair_on_cloaked);
+    bool_tweak!("bGodmodePreventsLegCrippleSound", god_mode_quiet_landing);
+    bool_tweak!("bCompressDuplicateConsoleMessages", console_compress_repeats);
+    bool_tweak!("bConsolePrintsIncludeTimestamp", console_timestamps);
+    bool_tweak!("bLivingAnatomyShowDR", living_anatomy_dr);
+    bool_tweak!("bSynchronizeContainerCategories", game.sync_categories);
+    bool_tweak!("bNoFastTravelTimeChange", no_travel_time);
+    bool_tweak!("bNoFastTravelIfLegsCrippled", no_travel_crippled_leg);
+    bool_tweak!("bDisableSellingItems", no_selling);
+    bool_tweak!("bAimingSpeed", no_aiming_slowdown);
+    bool_tweak!("bRepeatJumping", repeat_jumping);
+    bool_tweak!("bHoldCrouchToSneak", hold_to_sneak);
+    bool_tweak!("bAddInventoryDropItemHotkey", drop_key);
+    bool_tweak!("bAimingUnholstersWeapons", aiming_draws_weapon);
+    bool_tweak!("bBarterCheckActorBuySellFlags", game.vendor_lists_both);
+    bool_tweak!("bNoPlayerStaggerAnims", no_player_stagger);
+    bool_tweak!("bPreventReloadWeaponUnholstering", ready_does_not_draw);
+    bool_tweak!("bReloadingPreventsWeaponHotkeys", no_hotkeys_while_reloading);
+    bool_tweak!("bMinigamesPlayXPSoundAtMaxLevel", xp_sound_at_cap);
+    bool_tweak!("bHoldWaitKeyToShowMenu", hold_to_wait);
+    bool_tweak!("bDisableWeaponFOV", no_sight_zoom);
+    bool_tweak!("bHideMiscQuestItems", hide_misc_quest);
+    bool_tweak!("bClickingActiveTabTogglesSorting", tab_click_sorts);
+    bool_tweak!("bHotkeyHolstersWeaponIfEquipped", hotkey_toggles_in_hand);
+    bool_tweak!("bDisableInteriorFog", no_interior_fog);
+    bool_tweak!("bNoCompassPipsIfNotInDanger", compass_pips_in_danger_only);
+    bool_tweak!("bHostilesUseNeutralColorOnCompass", neutral_foes_on_compass);
+    bool_tweak!("bShowSneakLabelWhileStanding", sneak_label_standing);
+    bool_tweak!("bNoXPBarInCombat", no_xp_meter_in_combat);
+    bool_tweak!("bDisableHUDCrippledLimbIndicator", no_limb_indicator);
+    bool_tweak!("bSkipDeathcamHotkey", skip_death_cam);
+    bool_tweak!("bReplaceHelpWithConsole", help_is_console);
+    bool_tweak!("bHeatbeatSoundsFade", heartbeat_fade);
+    bool_tweak!("bTerminalFadeTime", terminal_fade);
+    bool_tweak!("bContainersShowEquippedAmmo", containers_show_ammo);
+    bool_tweak!("bDescriptiveMarkerAddedMessage", descriptive_marker_added);
+    bool_tweak!("bDisableGrenadeIndicator", no_grenade_indicator);
+    bool_tweak!("bHideGrenadeIndicatorForNoDamageExplosions", grenade_indicator_skip_harmless);
+    bool_tweak!("bExplodingDestructibleIndicator", grenade_indicator_destructibles);
+    bool_tweak!("bContainerTakeAllDoesntCloseMenu", take_all_stays);
+    bool_tweak!("bTakeAllConfirmation", take_all_confirm);
+    bool_tweak!("bRepairAllConfirmation", repair_all_confirm);
+    bool_tweak!("bHideEquippedItemsInBarter", hide_equipped_barter);
+    bool_tweak!("bHideEquippedItemsInContainers", hide_equipped_containers);
+    bool_tweak!("bNoCapitaliseContainerCategories", title_case_categories);
+    bool_tweak!("bDisableInventoryRightClickDrop", no_right_click_drop);
+    bool_tweak!("bPreventNoFastTravelMessage", quiet_undiscovered);
+    bool_tweak!("bOnlyChangeCameraHeightIfPOVKeyHeld", camera_wheel_needs_pov);
+    bool_tweak!("bNoHotkeyEquipSounds", quiet_hotkeys);
+    bool_tweak!("bDisableWeaponHotkeys", no_weapon_hotkeys);
+    bool_tweak!("bOpenPipboyToInventoryByDefault", pipboy_opens_items);
+    bool_tweak!("bHideCrosshairWhileReloading", hide_crosshair_reloading);
+    bool_tweak!("bInvertCameraX", invert_x);
+    bool_tweak!("bShowNearestUndiscoveredLocation", nearest_unfound_on_compass);
+    bool_tweak!("bLocationDiscoveredCornerMessage", discovered_in_corner);
+    bool_tweak!("bInvertContainerTitleScrollwheelDirection", invert_title_wheel);
+    bool_tweak!("bAutoContinueGame", auto_continue);
+    bool_tweak!("bMainMenuContinueIcon", continue_shows_save);
+    bool_tweak!("bQuestTextVisibleInMenus", quest_text_in_menus);
+    bool_tweak!("bDetectedByWhom", detected_by_whom);
+    bool_tweak!("bKeyRepeatAcceleration", key_repeat_accel);
+    bool_tweak!("bHUDFatigueIndicator", hud_fatigue);
+    bool_tweak!("bToggleControllerIfAttackPressed", toggle_device);
+    bool_tweak!("bScaleExplosionShake", scale_explosion_shake);
+    bool_tweak!("bMorePreciseRadMeter", precise_rad_meter);
+    bool_tweak!("bShowDoorsOnCompass", compass_doors);
+    bool_tweak!("bHideAmmoLabel", hide_ammo_label);
+    bool_tweak!("bUseCustomBarterPriceMultipliers", barter_by_kind);
+    bool_tweak!("bAllowDuplicateControlBinds", duplicate_binds);
+    bool_tweak!("bTogglePOVWhenHolsteringWeapon", pov_follows_weapon);
+    bool_tweak!("bContainerEncumbranceIndicator", warn_encumbrance);
+    bool_tweak!("bHapticPipboy", pipboy_buzz);
+    bool_tweak!("bPowerAttackIfBlocking", power_attack_if_blocking);
+    bool_tweak!("bVATSHipFire", vats_hip_fire);
+    bool_tweak!("bNoPipBoyInCombat", no_pipboy_in_combat);
+    bool_tweak!("bNoEquippedWeaponMovementPenalty", no_weapon_move_penalty);
+    bool_tweak!("bUnequipBrokenArmor", unequip_broken_armor);
+    bool_tweak!("bHideCrosshairInFirstPerson", hide_crosshair_first);
+    bool_tweak!("bHideCrosshairInThirdPerson", hide_crosshair_third);
+    bool_tweak!("bBlackJackTotalDisplay", blackjack_total);
+    bool_tweak!("bSlotsAutoSpinHotkey", slots_hold_to_spin);
+    bool_tweak!("bTalkWhileSneakingIfShiftIsHeld", shift_talks_sneaking);
+    bool_tweak!("bTabClosesTerminals", tab_closes_terminals);
+    bool_tweak!("bTabBackInStartMenu", tab_back_in_pause);
+    bool_tweak!("bEnteringVATSDoesntUnholsterWeapon", vats_keeps_holstered);
+    bool_tweak!("bNoHUDHotkeyPopup", no_hotkey_wheel);
+    bool_tweak!("bMoveAmmoTypeLabel", ammo_label_under);
+    bool_tweak!("bRaceMenuAllowFemaleFacialHair", female_facial_hair);
+    bool_tweak!("bContainerMenuStoreAllHotkey", store_all);
+    bool_tweak!("bStartMenuQuickLoad", quick_load_in_menus);
+    bool_tweak!("bPickLocksEvenWithKey", pick_locks_with_key);
+    bool_tweak!("bRightClickChangesToPreviousContainerCategory", right_click_previous_category);
+    bool_tweak!("bShowBarterTotalWhenOverSellLimit", full_barter_total);
+    bool_tweak!("bCompassFadeLeftSide", compass_fade_left);
+    bool_tweak!("bDisableControllerDeadzones", custom_dead_zones);
+    bool_tweak!("bControllerTriggerDeadzones", custom_trigger_dead_zones);
+    bool_tweak!("bMoreResponsiveControllerAiming", responsive_stick);
+    bool_tweak!("bFasterControllerPOVRotate", faster_pad_orbit);
+    bool_tweak!("bVanityCamReturnsToFirstPerson", vanity_returns_first);
+    bool_tweak!("bRememberConsoleHistory", remember_console_history);
+    bool_tweak!("bUseConsoleOutputFile", console_output_file);
+    bool_tweak!("bConsoleTextShadow", console_text_shadow);
+    bool_tweak!("bClickToExitLoadScreens", click_to_exit_loading);
+    bool_tweak!("bBarterShowCapsChange", barter_caps_change);
+    bool_tweak!("bJumpSwimsUpwards", jump_swims_up);
+    bool_tweak!("bFirstPersonVATS", first_person_vats);
+    bool_tweak!("bKeepCrosshairWhenAiming", crosshair_when_aiming);
+    bool_tweak!("bMoveDuringVATSPlayback", move_during_kill_cam);
+    bool_tweak!("bBetterPickupPrompt", stack_figures);
+    bool_tweak!("bTurnFurtherWhileSeated", seated_wide);
+    bool_tweak!("bNoTurningAnim", no_turn_clip);
+    bool_tweak!("bRemoveLandingAnim", no_land_clip);
+    bool_tweak!("bHideInvisibleUndiscoveredLocations", hide_unmapped_places);
+    bool_tweak!("bSkipVigorTesterSpecialPages", vigor_review_first);
+    bool_tweak!("bHideCursorInMessageMenu", no_pointer_in_message_box);
+    bool_tweak!("bHideCursorInDialog", no_pointer_in_dialogue);
+    bool_tweak!("bLevelUpScrollWheelSupport", levelup_wheel);
+    bool_tweak!("bActivatingDoesntStandUp", seat_keeps_on_activate);
+    bool_tweak!("bNoExteriorLoadScreens", plain_going_out);
+    bool_tweak!("bHideHotkeyedItemsInContainers", hide_hotkeyed_containers);
+    bool_tweak!("bHideHotkeyedItemsInBarter", hide_hotkeyed_barter);
+    bool_tweak!("bHideHotkeyedItemsInRepairLists", hide_hotkeyed_repair);
+    bool_tweak!("bAddSetHomeCommand", console_homes);
+    bool_tweak!("bShiftScreenshotHidesMenus", shift_screenshot_hides);
+    bool_tweak!("bOverencumberedTweak", run_overencumbered);
+    bool_tweak!("bScopeHoldBreath", hold_breath);
+    bool_tweak!("bAdjustableScopeZoom", scope_wheel_zoom);
+    bool_tweak!("bMousewheelScrollsWeaponHotkeys", wheel_cycles_hotkeys);
+    bool_tweak!("bWeaponCycleUpDownHotkeys", dpad_cycles_hotkeys);
+    bool_tweak!("bAllowKeyboardAndMouseWithControllerConnected", keys_with_pad);
+    bool_tweak!("bDoubleTapReloadToChangeAmmoType", double_tap_ammo);
+    bool_tweak!("bImprovedWeather", improved_weather);
+    bool_tweak!("bVATSStopFollowingDeadTargets", vats_stop_following_dead);
+    bool_tweak!("bAddNightVisionToggle", night_vision_toggle);
+    bool_tweak!("bUseHitLocationInCinematicKillcams", kill_cam_hit_location);
+    bool_tweak!("bCompassNPCDistanceBasedAlpha", compass_pips_fade);
+    bool_tweak!("bCompassLocationDistanceBasedAlpha", compass_places_fade);
+    bool_tweak!("bArmorSoundsPlayIn3D", armor_sounds_3d);
+    bool_tweak!("bEncumbranceIncludesGrabbedItems", grabbed_weighs);
+    bool_tweak!("bSortEquipableAmmo", usable_ammo_first);
+    bool_tweak!("bBetterFlycam", better_flycam);
+    bool_tweak!("bForceHiResWeaponModels", hi_res_npc_weapons);
+    bool_tweak!("bShowQuestObjectivesOnCellChange", objectives_on_arrival);
+    bool_tweak!("bKeepFallHeightOnLoad", keep_fall_height_on_load);
+    bool_tweak!("bRememberPipboyScrollPositions", remember_item_places);
+    bool_tweak!("bHUDMarkerNameIndicator", hud_marker_name);
+    bool_tweak!("bHUDShowRegionNames", hud_region_names);
+    bool_tweak!("bMoveDuringOpenPipboyAnim", move_during_pipboy_raise);
+    bool_tweak!("bDisableRegionBordersKeepMessage", region_borders_message_only);
+    bool_tweak!("bTerminalGreyReadNotes", grey_read_notes);
+    bool_tweak!("bCompassQuestHeightIndicator", compass_quest_height);
+    bool_tweak!("bPlacedMarkerHeightIndicator", compass_marker_height);
+    bool_tweak!("bRememberWeaponAmmos", keep_chosen_ammo);
+
+    if let Some(style) = overrides.get_i32("Tweaks", "iDateFormat").filter(|&s| s >= 0) {
+        let max = crate::wait::model::DATE_STYLES.len() - 1;
+        settings.date_style = (style as usize).min(max);
+        applied += 1;
+    }
+
+    applied
+}
+
+/// Startup system: load `Data\NVSE\Plugins\Tweaks\INIs\*.ini` into `TweakSettings` before
+/// `crate::settings::apply_stored` applies explicit `NVForever.ini` choices.
+fn apply_modular_stewie_inis(mut tweaks: ResMut<TweakSettings>) {
+    let (files, overrides) = fnv_game::stewie_inis::load_modular_inis_from_data();
+    if files == 0 {
+        return;
+    }
+    let applied = apply_modular_overrides_to_settings(&overrides, &mut tweaks);
+    info!("tweaks: applied {applied} override(s) from {files} modular Stewie INI file(s)");
+}
+
 /// Hand the game's part to the running game when it differs, and log the change.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
-fn sync(
+pub(crate) fn sync(
     tweaks: Res<TweakSettings>,
     mut script: Option<ResMut<ScriptState>>,
     quests: Option<ResMut<crate::quest_messages::QuestMessages>>,
@@ -2979,14 +3355,17 @@ fn sync(
     // different rows (smoke pipboy-items-extras). The rows take the settings at the
     // list's next refresh.
     if let Some(m) = active.as_mut().and_then(|a| a.bypass_change_detection().0.as_mut()) {
-        if m.sync_categories != tweaks.sync_categories {
-            m.sync_categories = tweaks.sync_categories;
+        if m.sync_categories != tweaks.game.sync_categories {
+            m.sync_categories = tweaks.game.sync_categories;
+        }
+        if m.prevent_switch_when_emptying_category != tweaks.game.prevent_switch_when_emptying_category {
+            m.prevent_switch_when_emptying_category = tweaks.game.prevent_switch_when_emptying_category;
         }
         if m.no_selling != tweaks.no_selling {
             m.no_selling = tweaks.no_selling;
         }
-        if m.vendor_lists_both != tweaks.vendor_lists_both {
-            m.vendor_lists_both = tweaks.vendor_lists_both;
+        if m.vendor_lists_both != tweaks.game.vendor_lists_both {
+            m.vendor_lists_both = tweaks.game.vendor_lists_both;
         }
         if m.hide_misc_quest != tweaks.hide_misc_quest {
             m.hide_misc_quest = tweaks.hide_misc_quest;
@@ -3038,6 +3417,11 @@ fn sync(
         }
         // The loaded ammo's mark, and the player's tweak for containers.
         let loaded = combat.as_deref().and_then(|c| c.player_ammo());
+        // The ammo the weapon in hand can fire: the rest is dimmed in the Pip-Boy (#3442).
+        let firable = combat.as_deref().map(|c| c.player_weapon().and_then(|w| c.forms.weapons.get(&w)).map(|w| c.forms.ammo_choices(w)).unwrap_or_default());
+        if m.firable_ammo != firable {
+            m.firable_ammo = firable;
+        }
         if (m.current_ammo, m.ammo_mark_in_containers) != (loaded, tweaks.containers_show_ammo) {
             // The rows take it at the list's next refresh (opening, any change).
             (m.current_ammo, m.ammo_mark_in_containers) = (loaded, tweaks.containers_show_ammo);
@@ -3128,11 +3512,45 @@ mod tests {
     fn every_tweak_is_off_by_default() {
         let t = TweakSettings::default();
         assert_eq!(t.game, Tweaks::default());
+        assert!(!t.game.npc_weapon_mods);
         assert_eq!(t.game.xp_multiplier, 1.0);
         assert!(!t.no_karma_messages && !t.disable_fast_travel && !t.keep_chosen_ammo);
+        assert!(!t.breath_activate && !t.jump_ap_danger_only && !t.jump_without_enough_ap);
+        assert!(!t.game.sync_categories && t.game.prevent_switch_when_emptying_category);
+        assert!(!t.game.no_lock_encounter_zone_levels);
+        assert!(!t.game.faster_sleep_wait);
+        assert!(!t.game.wasd_as_arrow_keys);
+        assert_eq!(t.game.crafted_item_health_pct, 0.0);
         assert_eq!(t.sneak_run_ap_base, 0.0);
         assert_eq!(t.sneak_run_ap_endurance_mult, 0.0);
         assert_eq!(t.console_label(), "Console");
+    }
+
+    #[test]
+    fn hold_breath_activate_key_requires_parent_scope_and_option() {
+        assert!(!hold_breath_asked(false, true, true, true, true));
+        assert!(!hold_breath_asked(true, false, true, true, true));
+        assert!(hold_breath_asked(true, true, true, false, false));
+        assert!(!hold_breath_asked(true, true, false, false, true));
+        assert!(hold_breath_asked(true, true, false, true, true));
+        assert!(!hold_breath_asked(true, true, false, true, false));
+    }
+
+    #[test]
+    fn resolve_jump_ap_enforces_danger_gate_and_low_ap_allowance() {
+        // Default behavior (danger_only = false, allow_without_enough = false): charges AP and refuses when short.
+        assert_eq!(resolve_jump_ap(30.0, 20.0, false, false, false, 0.0), (20.0, true));
+        assert_eq!(resolve_jump_ap(10.0, 20.0, false, false, false, 0.0), (0.0, false));
+        // Stewie 9.70 danger-only gate (bCombatOnly): free outside danger, charged in danger.
+        assert_eq!(resolve_jump_ap(10.0, 20.0, true, false, false, 0.0), (0.0, true));
+        assert_eq!(resolve_jump_ap(30.0, 20.0, true, true, false, 0.0), (20.0, true));
+        assert_eq!(resolve_jump_ap(10.0, 20.0, true, true, false, 0.0), (0.0, false));
+        // Jump without enough AP (bJumpWithoutEnoughAP): drains remaining AP and still allows jump.
+        assert_eq!(resolve_jump_ap(10.0, 20.0, false, false, true, 0.0), (10.0, true));
+        assert_eq!(resolve_jump_ap(0.0, 20.0, false, false, true, 0.0), (0.0, true));
+        // Overencumbered jump AP still enforces sufficient AP.
+        assert_eq!(resolve_jump_ap(5.0, 0.0, false, false, true, 10.0), (0.0, false));
+        assert_eq!(resolve_jump_ap(15.0, 20.0, true, false, false, 10.0), (10.0, true));
     }
 
     #[test]
@@ -3196,5 +3614,406 @@ mod tests {
         assert_eq!(none.world().resource::<TweakSettings>().console_label(), "Console");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn modular_stewie_inis_apply_sorted_overrides_and_nvforever_ini_wins() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-play-modular-stewie-{}-{stamp}", std::process::id()));
+        let data = root.join("Data");
+        let inis = data.join("NVSE/Plugins/Tweaks/INIs");
+        std::fs::create_dir_all(&inis).unwrap();
+
+        // Absent/empty check first on a clean root with no modular INIs.
+        let empty_root = root.join("EmptyData");
+        std::fs::create_dir_all(&empty_root).unwrap();
+        let (empty_files, empty_map) = fnv_game::stewie_inis::load_modular_inis_from_roots(&[empty_root]);
+        assert_eq!(empty_files, 0);
+        let mut unchanged = TweakSettings::default();
+        assert_eq!(apply_modular_overrides_to_settings(&empty_map, &mut unchanged), 0);
+        assert_eq!(unchanged, TweakSettings::default());
+
+        // Two sorted modular INIs: 20_second.ini overrides 10_first.ini.
+        std::fs::write(
+            inis.join("10_first.ini"),
+            "; first modular override\n\
+             [Tweaks]\n\
+             bTabBackInStartMenu = 1\n\
+             bNoKarmaMessages = 1\n\
+             bCritChanceIgnoresFireRate = 1\n\
+             bMenuSearch = 1\n\
+             bNoLockEncounterZoneLevels = 1\n\
+             bFasterSleepWait = 1\n\
+             bUseWASDAsArrowKeys = 1\n\
+             fCraftedItemHealthPct = 80.0\n\
+             iDateFormat = 2\n\
+             [Critical Hits]\n\
+             fCriticalDamageMult = 1.5\n",
+        )
+        .unwrap();
+        std::fs::write(
+            inis.join("20_second.INI"),
+            "[tweaks]\n\
+             bTabBackInStartMenu = 0 ; second file wins\n\
+             bUnknownFutureKey = 1\n\
+             [Critical Hits]\n\
+             fCriticalDamageMult = 2.0\n",
+        )
+        .unwrap();
+
+        let (files, overrides) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
+        assert_eq!(files, 2);
+
+        let nvf_ini = root.join("NVForever.ini");
+        std::fs::write(&nvf_ini, "[Settings]\ntweak-no-karma-messages=0\ntweak-crit-damage-scale=0.25\n").unwrap();
+
+        let mut app = App::new();
+        app.add_plugins(TweaksPlugin);
+        app.insert_resource(crate::settings::SettingsFile(Some(nvf_ini)));
+        {
+            let mut settings = app.world_mut().resource_mut::<TweakSettings>();
+            apply_modular_overrides_to_settings(&overrides, &mut settings);
+            assert!(!settings.tab_back_in_pause, "20_second.INI disabled bTabBackInStartMenu");
+            assert!(settings.no_karma_messages);
+            assert!(settings.game.crit_ignores_fire_rate);
+            assert!(settings.game.menu_search);
+            assert!(settings.game.no_lock_encounter_zone_levels);
+            assert!(settings.game.faster_sleep_wait);
+            assert!(settings.game.wasd_as_arrow_keys);
+            assert_eq!(settings.game.crafted_item_health_pct, 80.0);
+            assert_eq!(settings.date_style, 2);
+            assert_eq!(settings.game.crit_damage_scale, 2.0);
+        }
+        // Explicit NVForever.ini preferences override modular INI defaults while
+        // unmentioned modular keys remain intact.
+        crate::settings::apply_stored(app.world_mut());
+        let final_settings = app.world().resource::<TweakSettings>();
+        assert!(!final_settings.no_karma_messages, "explicit NVForever.ini off wins");
+        assert_eq!(final_settings.game.crit_damage_scale, 0.5, "explicit NVForever.ini slider 0.25 -> x0.5 wins");
+        assert!(final_settings.game.crit_ignores_fire_rate, "unmentioned modular key stays enabled");
+        assert!(final_settings.game.menu_search, "unmentioned modular key stays enabled");
+        assert!(final_settings.game.no_lock_encounter_zone_levels, "unmentioned modular key stays enabled");
+        assert!(final_settings.game.faster_sleep_wait, "unmentioned modular key stays enabled");
+        assert!(final_settings.game.wasd_as_arrow_keys, "unmentioned modular key stays enabled");
+        assert_eq!(final_settings.game.crafted_item_health_pct, 80.0, "unmentioned modular key stays applied");
+        assert_eq!(final_settings.date_style, 2);
+        // Toggling the registered switch in NVForever.ini overrides the modular INI back to off.
+        let idx = app.world().resource::<crate::settings::Settings>().index("tweak-no-lock-encounter-zone-levels").unwrap();
+        crate::settings::flip(app.world_mut(), idx);
+        assert!(!app.world().resource::<TweakSettings>().game.no_lock_encounter_zone_levels, "UI switch toggles off");
+        let sleep_idx = app.world().resource::<crate::settings::Settings>().index("tweak-faster-sleep-wait").unwrap();
+        crate::settings::flip(app.world_mut(), sleep_idx);
+        assert!(!app.world().resource::<TweakSettings>().game.faster_sleep_wait, "UI switch toggles off");
+        let wasd_idx = app.world().resource::<crate::settings::Settings>().index("tweak-wasd-as-arrow-keys").unwrap();
+        crate::settings::flip(app.world_mut(), wasd_idx);
+        assert!(!app.world().resource::<TweakSettings>().game.wasd_as_arrow_keys, "UI switch toggles off");
+        let craft_idx = app.world().resource::<crate::settings::Settings>().index("tweak-crafted-item-health-pct").unwrap();
+        crate::settings::set_slider(app.world_mut(), craft_idx, 0.5);
+        assert_eq!(app.world().resource::<TweakSettings>().game.crafted_item_health_pct, 50.0, "UI slider updates condition pct");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remember_weapon_ammos_ini_maps_to_keep_chosen_ammo_and_respects_nvforever_ini() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-play-remember-weapon-ammos-{}-{stamp}", std::process::id()));
+        let data = root.join("Data");
+        let plugins = data.join("NVSE/Plugins");
+        let inis = plugins.join("Tweaks/INIs");
+        std::fs::create_dir_all(&inis).unwrap();
+
+        // Base nvse_stewie_tweaks.ini alone does not supply NVForever defaults (#3535),
+        // keeping unmodded/vanilla keep_chosen_ammo = false while StewieGetValue/query_value
+        // still resolves it from the base file.
+        std::fs::write(plugins.join("nvse_stewie_tweaks.ini"), "[Tweaks]\nbRememberWeaponAmmos = 1\n").unwrap();
+        let (no_mod_files, no_mod_map) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
+        assert_eq!(no_mod_files, 0);
+        let mut base_only = TweakSettings::default();
+        assert_eq!(apply_modular_overrides_to_settings(&no_mod_map, &mut base_only), 0);
+        assert!(!base_only.keep_chosen_ammo, "base nvse_stewie_tweaks.ini alone leaves default off");
+
+        let mut mod_files = fnv_game::mod_files::ModFiles::default();
+        assert!(mod_files.write_bytes("NVSE/Plugins/nvse_stewie_tweaks.ini", b"[Tweaks]\nbRememberWeaponAmmos = 1\n"));
+        assert_eq!(fnv_game::stewie_inis::query_value(&mod_files, "bRememberWeaponAmmos", "Tweaks").as_deref(), Some("1"));
+
+        // Invalid boolean value leaves keep_chosen_ammo unchanged (false).
+        let mut invalid_map = fnv_game::stewie_inis::StewieIniMap::default();
+        invalid_map.parse_into("[Tweaks]\nbRememberWeaponAmmos = not_a_bool\n");
+        let mut invalid_settings = TweakSettings::default();
+        assert_eq!(apply_modular_overrides_to_settings(&invalid_map, &mut invalid_settings), 0);
+        assert!(!invalid_settings.keep_chosen_ammo);
+
+        // Modular Tweaks/INIs/10_enable.ini enables keep_chosen_ammo.
+        std::fs::write(inis.join("10_enable.ini"), "; Stewie 10.05 modular override\n[Tweaks]\nbRememberWeaponAmmos = 1\n").unwrap();
+        let (files_on, map_on) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
+        assert_eq!(files_on, 1);
+
+        // Unmentioned in NVForever.ini: modular bRememberWeaponAmmos=1 stays enabled.
+        let nvf_unmentioned = root.join("NVForever-unmentioned.ini");
+        std::fs::write(&nvf_unmentioned, "[Settings]\n").unwrap();
+        let mut app_on = App::new();
+        app_on.add_plugins(TweaksPlugin);
+        app_on.insert_resource(crate::settings::SettingsFile(Some(nvf_unmentioned)));
+        {
+            let mut settings = app_on.world_mut().resource_mut::<TweakSettings>();
+            assert_eq!(apply_modular_overrides_to_settings(&map_on, &mut settings), 1);
+            assert!(settings.keep_chosen_ammo);
+        }
+        crate::settings::apply_stored(app_on.world_mut());
+        assert!(app_on.world().resource::<TweakSettings>().keep_chosen_ammo);
+
+        // Explicit NVForever.ini off wins over modular bRememberWeaponAmmos=1.
+        let nvf_off = root.join("NVForever-off.ini");
+        std::fs::write(&nvf_off, "[Settings]\ntweak-keep-chosen-ammo=0\n").unwrap();
+        let mut app_user_off = App::new();
+        app_user_off.add_plugins(TweaksPlugin);
+        app_user_off.insert_resource(crate::settings::SettingsFile(Some(nvf_off)));
+        {
+            let mut settings = app_user_off.world_mut().resource_mut::<TweakSettings>();
+            assert_eq!(apply_modular_overrides_to_settings(&map_on, &mut settings), 1);
+            assert!(settings.keep_chosen_ammo);
+        }
+        crate::settings::apply_stored(app_user_off.world_mut());
+        assert!(!app_user_off.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit NVForever.ini off wins");
+
+        // Later modular file setting bRememberWeaponAmmos=0 turns it back off,
+        // overrides base INI for query_value, and still yields to explicit NVForever.ini=1.
+        std::fs::write(inis.join("20_disable.INI"), "[tweaks]\nbRememberWeaponAmmos = 0\n").unwrap();
+        let (files_off, map_off) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
+        assert_eq!(files_off, 2);
+        let mut disabled = TweakSettings { keep_chosen_ammo: true, ..TweakSettings::default() };
+        assert_eq!(apply_modular_overrides_to_settings(&map_off, &mut disabled), 1);
+        assert!(!disabled.keep_chosen_ammo, "later modular file with 0 disables keep_chosen_ammo");
+
+        assert!(mod_files.write_bytes("NVSE/Plugins/Tweaks/INIs/20_disable.INI", b"[tweaks]\nbRememberWeaponAmmos = 0\n"));
+        assert_eq!(fnv_game::stewie_inis::query_value(&mod_files, "bRememberWeaponAmmos", "Tweaks").as_deref(), Some("0"));
+
+        let nvf_on = root.join("NVForever-on.ini");
+        std::fs::write(&nvf_on, "[Settings]\ntweak-keep-chosen-ammo=1\n").unwrap();
+        let mut app_user_on = App::new();
+        app_user_on.add_plugins(TweaksPlugin);
+        app_user_on.insert_resource(crate::settings::SettingsFile(Some(nvf_on)));
+        {
+            let mut settings = app_user_on.world_mut().resource_mut::<TweakSettings>();
+            assert_eq!(apply_modular_overrides_to_settings(&map_off, &mut settings), 1);
+            assert!(!settings.keep_chosen_ammo);
+        }
+        crate::settings::apply_stored(app_user_on.world_mut());
+        assert!(app_user_on.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit NVForever.ini on wins");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sim_state_loads_modular_game_settings_into_form_store_and_world() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-play-modular-gmst-{}-{stamp}", std::process::id()));
+        let gmst_dir = root.join("Data/nvse/plugins/tweaks/gamesettings");
+        std::fs::create_dir_all(&gmst_dir).unwrap();
+        std::fs::write(
+            gmst_dir.join("01_base.ini"),
+            "; headerless GMST overrides\n\
+             fSyntheticFloat = 12.5\n\
+             iSyntheticInt = 7\n\
+             sSyntheticText = \"First\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            gmst_dir.join("02_override.INI"),
+            "[GameSettings]\n\
+             iSyntheticInt = 42 ; later file overrides\n\
+             sSyntheticText = \"Second;Value\"\n\
+             fUnknownGmst = 99.0\n",
+        )
+        .unwrap();
+
+        let mut forms = fnv_sim::FormStore::default();
+        forms.settings.insert("fsyntheticfloat".into(), fnv_sim::settings::Setting::Float(1.0));
+        forms.settings.insert("isyntheticint".into(), fnv_sim::settings::Setting::Int(1));
+        forms.settings.insert("ssynthetictext".into(), fnv_sim::settings::Setting::Str("Initial".into()));
+        let (files, applied) = fnv_game::stewie_inis::apply_modular_game_settings_to_forms_from_roots(&mut forms, &[root.join("Data")]);
+        assert_eq!(files, 2);
+        assert_eq!(applied, 3);
+        assert_eq!(forms.setting_f32("fSyntheticFloat"), Some(12.5));
+        assert_eq!(forms.setting_f32("iSyntheticInt"), Some(42.0));
+        assert_eq!(forms.settings.get("ssynthetictext"), Some(&fnv_sim::settings::Setting::Str("Second;Value".into())));
+        assert!(!forms.settings.contains_key("funknowngmst"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn npc_weapon_mods_setting_defaults_off_persists_and_syncs_to_game_tweaks() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("nvf-npc-weapon-mods-{}-{stamp}", std::process::id()));
+        let path = dir.join("NVForever.ini");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_app = |ini: &std::path::Path| {
+            let mut app = App::new();
+            app.add_plugins(TweaksPlugin);
+            app.insert_resource(crate::settings::SettingsFile(Some(ini.to_path_buf())));
+            app.insert_resource(crate::script::ScriptState::over_no_plugins());
+            crate::settings::apply_stored(app.world_mut());
+            app.world_mut().run_system_cached(sync).unwrap();
+            app
+        };
+
+        // 1. Off by default, registered in Gameplay, note within budget, synced false to Game::tweaks.
+        let mut app = make_app(&path);
+        assert!(!app.world().resource::<TweakSettings>().game.npc_weapon_mods);
+        assert!(!app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.tweaks.npc_weapon_mods);
+        let idx = app.world().resource::<crate::settings::Settings>().index("npc-weapon-mods").expect("npc-weapon-mods registered");
+        let row = &app.world().resource::<crate::settings::Settings>().list()[idx];
+        assert_eq!(row.group, crate::pause::GROUP_MENUS);
+        assert_eq!(crate::settings::note_over_budget(row.note), None);
+
+        // 2. Flipping ON persists npc-weapon-mods=1 and syncs true into live Game::tweaks.
+        assert_eq!(crate::settings::flip(app.world_mut(), idx), Some(true));
+        app.world_mut().run_system_cached(sync).unwrap();
+        assert!(app.world().resource::<TweakSettings>().game.npc_weapon_mods);
+        assert!(app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.tweaks.npc_weapon_mods);
+        let ini_on = std::fs::read_to_string(&path).unwrap();
+        assert!(ini_on.contains("npc-weapon-mods=1"), "persisted ON: {ini_on}");
+
+        // 3. Reloading restores ON and syncs true to live Game::tweaks.
+        let mut reloaded = make_app(&path);
+        assert!(reloaded.world().resource::<TweakSettings>().game.npc_weapon_mods);
+        assert!(reloaded.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.tweaks.npc_weapon_mods);
+
+        // 4. Flipping OFF persists npc-weapon-mods=0 and syncs false to live Game::tweaks.
+        let idx2 = reloaded.world().resource::<crate::settings::Settings>().index("npc-weapon-mods").unwrap();
+        assert_eq!(crate::settings::flip(reloaded.world_mut(), idx2), Some(false));
+        reloaded.world_mut().run_system_cached(sync).unwrap();
+        assert!(!reloaded.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.tweaks.npc_weapon_mods);
+        let ini_off = std::fs::read_to_string(&path).unwrap();
+        assert!(ini_off.contains("npc-weapon-mods=0"), "persisted OFF: {ini_off}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tweaks_has_no_few_step_sliders_and_four_choice_lists_roundtrip_names_and_legacy_parts() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-play-tweak-choice-lists-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let ini = root.join("NVForever.ini");
+
+        let start = |path: &std::path::Path| {
+            let mut app = App::new();
+            app.add_plugins(TweaksPlugin);
+            app.insert_resource(crate::settings::SettingsFile(Some(path.to_path_buf())));
+            crate::settings::apply_stored(app.world_mut());
+            app
+        };
+
+        let mut app = start(&ini);
+        let settings = app.world().resource::<crate::settings::Settings>();
+        let few: Vec<&str> = settings.list().iter().filter(|s| crate::settings::few_step_slider(s)).map(|s| s.key).collect();
+        assert!(few.is_empty(), "TweaksPlugin must have zero sliders with <= 7 values: {few:?}");
+
+        for (key, expected_default) in [
+            ("tweak-perks-per-level", "1"),
+            ("tweak-date-style", "As the game"),
+            ("tweak-companion-pip", "Off"),
+            ("tweak-marker-name-units", "None"),
+        ] {
+            let i = settings.index(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert!(settings.list()[i].slider.is_none(), "{key} must not be a slider");
+            let list = settings.choices(i).unwrap_or_else(|| panic!("{key} must be a choice list"));
+            assert_eq!((list.chosen)(app.world()), expected_default, "{key} default");
+        }
+
+        // `tweak-marker-name-units` is greyed out while `tweak-hud-marker-name` is off.
+        let units_idx = settings.index("tweak-marker-name-units").unwrap();
+        let hud_name_idx = settings.index("tweak-hud-marker-name").unwrap();
+        let perks_idx = settings.index("tweak-perks-per-level").unwrap();
+        let date_idx = settings.index("tweak-date-style").unwrap();
+        let pip_idx = settings.index("tweak-companion-pip").unwrap();
+        assert!(settings.disabled_status(app.world(), units_idx).is_some(), "units greyed until Place Name on the HUD is on");
+        assert!(!crate::settings::pick(app.world_mut(), units_idx, "Feet"), "greyed row refuses pick");
+        assert_eq!(crate::settings::flip(app.world_mut(), hud_name_idx), Some(true));
+        assert!(app.world().resource::<crate::settings::Settings>().disabled_status(app.world(), units_idx).is_none());
+
+        // Pick named choices, verify TweakSettings + INI save + reload round-trip.
+        assert!(crate::settings::pick(app.world_mut(), perks_idx, "4"));
+        assert!(crate::settings::pick(app.world_mut(), date_idx, "Year first (2281-10-19)"));
+        assert!(crate::settings::pick(app.world_mut(), pip_idx, "Cyan"));
+        assert!(crate::settings::pick(app.world_mut(), units_idx, "Feet"));
+        {
+            let t = app.world().resource::<TweakSettings>();
+            assert_eq!(t.game.perks_per_level, 4);
+            assert_eq!(t.date_style, 3);
+            assert_eq!(t.companion_pip, 3);
+            assert_eq!(t.marker_name_units, 2);
+        }
+        let saved = std::fs::read_to_string(&ini).unwrap();
+        assert!(saved.contains("tweak-perks-per-level=4"), "{saved}");
+        assert!(saved.contains("tweak-date-style=Year first (2281-10-19)"), "{saved}");
+        assert!(saved.contains("tweak-companion-pip=Cyan"), "{saved}");
+        assert!(saved.contains("tweak-marker-name-units=Feet"), "{saved}");
+
+        let reloaded = start(&ini);
+        let t = reloaded.world().resource::<TweakSettings>();
+        assert_eq!(t.game.perks_per_level, 4);
+        assert_eq!(t.date_style, 3);
+        assert_eq!(t.companion_pip, 3);
+        assert_eq!(t.marker_name_units, 2);
+
+        // Legacy slider parts from older NVForever.ini files still load to the exact choices.
+        std::fs::write(
+            &ini,
+            "[Settings]\n\
+             tweak-perks-per-level=1.00\n\
+             tweak-date-style=0.333\n\
+             tweak-companion-pip=0.40\n\
+             tweak-marker-name-units=0.50\n",
+        )
+        .unwrap();
+        let legacy = start(&ini);
+        let t = legacy.world().resource::<TweakSettings>();
+        assert_eq!(t.game.perks_per_level, 5, "legacy slider 1.00 -> 5 perks");
+        assert_eq!(t.date_style, 1, "legacy slider 0.333 -> Day first");
+        assert_eq!(t.companion_pip, 2, "legacy slider 0.40 -> Blue");
+        assert_eq!(t.marker_name_units, 1, "legacy slider 0.50 -> Metres");
+
+        // Legacy 0.00 / 0.25 / invalid values.
+        std::fs::write(
+            &ini,
+            "[Settings]\n\
+             tweak-perks-per-level=0.25\n\
+             tweak-date-style=bogus\n\
+             tweak-companion-pip=bogus\n\
+             tweak-marker-name-units=bogus\n",
+        )
+        .unwrap();
+        let mixed = start(&ini);
+        let t = mixed.world().resource::<TweakSettings>();
+        assert_eq!(t.game.perks_per_level, 2, "legacy slider 0.25 -> 2 perks");
+        assert_eq!(t.date_style, 0, "invalid value keeps default");
+        assert_eq!(t.companion_pip, 0, "invalid value keeps default");
+        assert_eq!(t.marker_name_units, 0, "invalid value keeps default");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sound_list_choice_labels_strip_ui_prefix_and_keep_full_edid_storage() {
+        let mut app = App::new();
+        app.add_plugins(TweaksPlugin);
+
+        let settings = app.world().resource::<crate::settings::Settings>();
+        for key in ["tweak-discovered-sound", "tweak-level-sound-a", "tweak-level-sound-b"] {
+            let idx = settings.index(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(settings.choice_label(app.world(), idx, "UILockpickingCylinderSqueakA"), "LockpickingCylinderSqueakA");
+            assert_eq!(settings.choice_label(app.world(), idx, "UILockpickingCylinderSqueakB"), "LockpickingCylinderSqueakB");
+            assert_eq!(settings.choice_label(app.world(), idx, GAME_SOUND), GAME_SOUND);
+            assert_eq!(settings.choice_label(app.world(), idx, "UI"), "UI");
+        }
+
+        let idx = app.world().resource::<crate::settings::Settings>().index("tweak-discovered-sound").unwrap();
+        assert!(crate::settings::pick(app.world_mut(), idx, "UILockpickingCylinderSqueakA"));
+        assert_eq!(app.world().resource::<TweakSettings>().discovered_sound, "UILockpickingCylinderSqueakA");
     }
 }

@@ -811,11 +811,24 @@ impl Game<'_> {
     /// the player too.
     pub fn hostility_text(&mut self, actor: FormId, other: FormId) -> Option<String> {
         let why = self.hostility_reason(actor, other)?;
-        let name = |g: &Game, r: FormId| g.data.name(r);
+        let name = |g: &Game, r: FormId| if r == FormId::PLAYER_REF { "the player".to_string() } else { g.data.name(r) };
         Some(match why {
             Hostile::No => unreachable!("filtered"),
             Hostile::Forced => "StartCombat made them hostile".to_string(),
-            Hostile::Grudge => format!("it holds a grudge against {} (it was attacked)", name(self, other)),
+            Hostile::Grudge => {
+                let other_name = name(self, other);
+                match self.provocations.grudges.get(&(actor, other)).map(|g| g.why) {
+                    Some(crate::provocation::Why::Assist { victim }) => {
+                        format!("it holds a grudge against {other_name} (helps {} against {other_name})", name(self, victim))
+                    }
+                    Some(crate::provocation::Why::Aggro) => {
+                        format!("it holds a grudge against {other_name} (stayed inside its aggro radius)")
+                    }
+                    Some(crate::provocation::Why::Assault) | None => {
+                        format!("it holds a grudge against {other_name} (it was attacked)")
+                    }
+                }
+            }
             Hostile::AsAgainstThePlayer => {
                 let inner = self.hostility_text(actor, FormId::PLAYER_REF).unwrap_or_else(|| "?".to_string());
                 format!("{} is the player's teammate, and it would attack the player: {inner}", name(self, other))
@@ -906,9 +919,10 @@ impl Game<'_> {
     }
 
     /// The rule of [`Game::hostile_to`], read-only: `aggression` gives an actor's
-    /// Aggression; `None` when it gives none for an actor the rule asks about.
+    /// Aggression; `None` when it gives none for an actor the rule asks about. Another
+    /// player's actor (co-op) is never hostile by this rule.
     fn hostility(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<Hostile> {
-        if actor == other || actor == FormId::PLAYER_REF || !self.world.is_enabled(actor).unwrap_or(false) {
+        if actor == other || actor == FormId::PLAYER_REF || self.is_coop_actor(actor) || !self.world.is_enabled(actor).unwrap_or(false) {
             return Some(Hostile::No);
         }
         // A fixture or combat-disabled actor never fights (issue #2431; SetCombatDisabled).
@@ -926,6 +940,11 @@ impl Game<'_> {
         }
         if self.provocations.holds(actor, other) {
             return Some(Hostile::Grudge);
+        }
+        // Another player of a co-op game is attacked whenever the player would be
+        // (`crate::coop`) [design].
+        if self.is_coop_actor(other) {
+            return self.hostility(actor, FormId::PLAYER_REF, aggression);
         }
         // The player's teammates "act and react as if in the player faction for the
         // purposes of combat. Other actors will treat the actor as if he were in the
@@ -1054,15 +1073,21 @@ impl Game<'_> {
     /// `detector` would attack `target` only as a Very Aggressive actor attacks a
     /// Neutral (no grudge, no forced fight, not the player), it has an aggro radius
     /// that its package allows, and `at` (where it measured the target) is outside that
-    /// radius, and it is not in Combat: it leaves the target alone for now [hypothesis, #2547: HELIOS One's guard
-    /// dogs (CrDogNCRAggressive, Very Aggressive, aggro radius 2,000 on) went for the NCR
-    /// troopers 2,800 units off, which the owner never saw in the original; the radius
-    /// is the one distance the records give such an actor; observer checks 144 and 163].
+    /// radius, and it is not already fighting `target`: it leaves the target alone for
+    /// now [hypothesis, #2547: HELIOS One's guard dogs (CrDogNCRAggressive, Very
+    /// Aggressive, aggro radius 2,000 on) went for the NCR troopers 2,800 units off,
+    /// which the owner never saw in the original; the radius is the one distance the
+    /// records give such an actor; observer checks 144 and 163]. A fight with a third
+    /// party (such as the player) does not drop the bound for unrelated Neutral
+    /// bystanders [design, #3459].
     /// The player is left to the aggro radius rules ([`Game::aggro_tick`]) and the
     /// on-sight rule as before.
     pub(crate) fn neutral_out_of_reach(&mut self, detector: FormId, target: FormId, at: [f32; 3]) -> bool {
-        // A fight once begun goes on wherever the target runs [design].
-        if target == FormId::PLAYER_REF || detector == FormId::PLAYER_REF || self.awareness.state(detector) == State::Combat {
+        // A fight once begun with `target` goes on wherever `target` runs [design].
+        if target == FormId::PLAYER_REF
+            || detector == FormId::PLAYER_REF
+            || self.awareness.get(detector).is_some_and(|a| matches!(a.state, State::Combat | State::Lost) && a.targets.contains_key(&target))
+        {
             return false;
         }
         if self.awareness.forced.contains(&(detector, target)) || self.provocations.holds(detector, target) {
@@ -1288,7 +1313,7 @@ impl Game<'_> {
     /// NCRFactionNV and FiendsFactionNV, name 23 and 6 others, but not each other:
     /// observed].
     pub fn kin(&self, a: FormId, b: FormId) -> bool {
-        if a == b || a == FormId::PLAYER_REF || b == FormId::PLAYER_REF {
+        if a == b || self.as_player(a) == FormId::PLAYER_REF || self.as_player(b) == FormId::PLAYER_REF {
             return false;
         }
         self.kin_with(a, b, &self.kin_facts(a), &self.kin_facts(b))
@@ -1530,9 +1555,17 @@ impl Game<'_> {
 }
 
 /// `actor.StartCombat target` ([`Game::start_combat`]).
+/// A co-op random encounter's `StartCombat player` is with the player nearest the
+/// attacker (`crate::coop`, the encounter notes).
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    g.start_combat(r, a.form(0)?);
+    let mut target = a.form(0)?;
+    if target == FormId::PLAYER_REF && ctx.self_ref.is_some_and(|s| g.coop_encounter(s)) {
+        if let Some((p, _)) = g.nearest_player(r) {
+            target = p;
+        }
+    }
+    g.start_combat(r, target);
     none()
 }
 

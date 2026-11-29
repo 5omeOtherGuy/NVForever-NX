@@ -50,9 +50,25 @@ The reader (`fnv_ui::xml`) never fails. Its rules [hypothesis for each; the orig
 own rules are not known]:
 
 - an end tag closes the innermost open element of the name it gives, with the ones
-  opened inside it; when none of that name is open it closes the innermost open element
-  whatever its name; with nothing open it is dropped. Both MCM spots need this pair of
-  rules to come out as MCM evidently works in the original (one needs each rule);
+  opened inside it, treating `<hotrect>`/`</rect>` and `<rect>`/`</hotrect>` as matching
+  rect-family containers so a typo'd `</rect>` closing an inner `<hotrect>` (as in vanilla
+  `quest_added.xml` [observed: `Fallout - Misc.bsa`]) closes that `<hotrect>` and keeps
+  sibling tiles (e.g. `Button2`) parented under the enclosing `<rect>` rather than popping
+  the enclosing `<rect>` and leaving `<menu>` prematurely closed [observed: Fallout: New
+  Vegas 1.4.0.525 + xNVSE 6.4.9 + UI Organizer 230 / vanilla XML parser, 2026-11-24,
+  `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room
+  staging copy (synthetic prefab XML staged strictly inside the isolated copy and removed
+  after exit; read-only `PrintToConsole` probe; zero writes to game install or Saves),
+  `w4h_01_quest_added_button2_parent` (`tools/capture/nvse/catalogs/wave4h_reconcile.json`,
+  #3802): `PROBE|w4h_01_quest_added_button2_parent|hotrect_rect(ld=1,b1=11,b2Main=22,b2B1=-999,b2Menu=-999)|rect_hotrect(ld=1,in=33,sibMain=44,sibIn=-999,sibMenu=-999)`;
+  zero DLL, PDB, or third-party source consulted]; when none of that name is open it
+  closes the innermost open element whatever its name [hypothesis: preserving traits and
+  operators with typo'd end tags such as Vanilla UI Plus `globals.xml`'s
+  `<_VUI+ScreenRatio>…</_VUI+ScreenHeight>`, `vats_menu.xml`'s `<add>…</suaddb>`, and Just
+  Assorted Mods `jlm.xml`'s `<_JLMAction1..3>…</_JLMInteract1..3>` [observed: public XML
+  files; no third-party DLL or source code consulted]]; with nothing open it is dropped.
+  Both MCM spots need this pair of rules to come out as MCM evidently works in the
+  original (one needs each rule);
 - [hypothesis] an attributeless non-empty start tag `<T>` that is neither a tile/template
   container, `include`, nor an operator closes an open trait of the same name `<T>` when
   that trait already holds non-blank content and only operators (if any) are open inside
@@ -66,7 +82,10 @@ own rules are not known]:
   inner tags inside the trait and still warn);
 - what is still open at the end of a file is closed there (each included file is read
   on its own, so this stays inside the include);
-- a start tag cut short by `<` ends there, open (its own end tag follows);
+- a start tag cut short by `<` ends there: open when the cutting tag is its own closing
+  tag (`<systemcolor</systemcolor>` in two vanilla files [observed]), and self-closed
+  (empty) when cut short by a different start tag or enclosing end tag so following
+  sibling traits/tiles are not swallowed [hypothesis];
 - an element opened inside 256 open ones is left out with everything in it, up to its own
   end tag [design: `xml::MAX_DEPTH`, NVForever's own guard against running out of stack on
   a broken or crafted file, #3156; no vanilla file comes near it];
@@ -291,7 +310,13 @@ The names with no record in the vanilla masters, by spelling:
 - A trait holds a number or a string; in the original it is both at once [documented:
   AddTraitToTile notes]. NVForever holds one and reads it as the other on demand:
   - text reads as a number when it is one, else 0;
-  - a whole number reads as text without a point [hypothesis].
+  - a whole number reads as text without a point; a fractional number prints as the
+    shortest text that reads back as the same single-precision float (`f32`), falling
+    back to `f64` when `f32` overflows or underflows to zero [hypothesis: original-game
+    float-to-string formatting for traits is not captured; single precision avoids
+    exposing `f64` rounding tails when code-written `f32` fractions such as `user5`
+    are multiplied by XML constants like `_VUI+CNDmax`; design: `f64` fallback outside
+    finite non-zero `f32` range].
 - A trait is written either as a plain value (`<width> 400 </width>`, `<visible>
   &false; </visible>`, `<string> &-sTitle; </string>`) or as operators (§4).
 - Names are compared without case. Traits beginning `_` are the files' own (`_Value`,
@@ -340,6 +365,12 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   child cannot override a hidden parent.
 - [hypothesis] True `clips` crops children to this tile's rectangle. Nested ancestor
   clips intersect; a disjoint intersection is empty. The tile's own box is unchanged.
+  [observed: #4685, a player's screenshot of the original's World Map] Not for the map's
+  dotted line: `PathLineTemplate`'s line is a child of a `WaypointTemplate` node (about 17
+  units, `clips` true) and is drawn from the arrow to the far marker, far outside the
+  node's box. As with list rows (pipboy.md, "List-row `<clips>`"), NVForever marks the
+  lines `OUTSIDE_CLIP`, so the map's window above the node cuts them and the node does
+  not [design]. Whether `clips` crops children anywhere in the original is still open.
 - [observed] True `clipwindow` crops a tile's descendants to its rectangle in the
   drawing: the tutorial menu's scrolled text stops part way through a line at the column's
   top and bottom edges (private capture hud_tutorial_more, 1280 x 720, shots
@@ -450,8 +481,12 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   this change lines × the font's size); the layout uses it for a text tile without its
   own `height` (§3.1.1), and the code writes no text tile's `height` into the tree
   [design: not yet needed].
-- [hypothesis] Colour: a tile's own `systemcolor`; else its own `red`/`green`/`blue`
-  when it sets any; else the nearest tile above's `systemcolor`; else system colour 1, the
+- [hypothesis] Colour: a tile's own `systemcolor`; else its own non-black
+  `red`/`green`/`blue` when it sets any; else the nearest tile above's `systemcolor` (so
+  child prefabs that copy missing `red`/`green`/`blue` traits from a parent — evaluating to
+  0/0/0 — still inherit an enclosing menu's `systemcolor`, while `&nosystemcolor;` /
+  `&uselocalcolor;` / `0` on the tile or ancestor yields local RGB); else its own
+  `red`/`green`/`blue` when no ancestor sets `systemcolor`; else system colour 1, the
   HUD's [documented: GECK wiki Color UI directives, "Systemcolor is by default 1 and always
   assign"; T12c: until then its own, white, which drew `AmmoTypeLabel`, a menu child with
   no colour above it, white].
@@ -471,6 +506,12 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   prefab's own expression, the child's width plus `_horbuf` [documented: text_box.xml])
   and `RadiationMeter/radiation_text_value` (`fnv_game::ui_hud::write_text_widths`),
   only with the game's fonts. A tile without a `string` keeps its width [design].
+- The other HUD text tiles whose file gives no `width` (the ones mods add) are measured the
+  same way, in their own font and wrap, again when their string changes; the engine marks
+  the width it wrote (`_NVFMeasured`) so it keeps measuring that tile (#4493)
+  [hypothesis: the original measures every text tile; observed in FadedLight's Nuclear
+  Sunset fork: MAPMO's clock centres itself by its own width, read 0 and ran off the right
+  edge] (`fnv_game::ui_hud::unmeasured_texts`, `nvf-play/src/tiles/draw.rs`).
 
 ### 3.1.3 The whole menu, `zoom`, `tile`, `texatlas` (T12a)
 
@@ -507,6 +548,13 @@ stands unchanged: every picture stretched, the shared atlas only.
   `template_meter`]. Zoom as a multiplier of the picture's size [documented: GECK wiki
   Zoom]; no vanilla tiled picture has a zoom; T12c's condition fill is given one
   (`vanilla::CONDITION_FILL_ZOOM`, hud.md §14.7) [design].
+  [observed: #4685, a player's screenshot of the original's World Map] `tile` `&scale;`
+  (only `PathLineTemplate`'s dotted line; `&scale;` is the number 0, so not a true
+  `tile`) repeats the picture along the box at the box's height, its shape kept: the
+  original's line is a row of whole dots. Read as a false `tile`, the 64 x 16 picture
+  stood once at its texels' size and the 5.8-high line showed a sliver of one dot
+  (`draw::Fit::TiledToHeight`) [design: the repeat at the box's height, as the hand-built
+  line's `PATH_TILE`].
   [design, T12d] The repeats are drawn as one image: the picture's texels (its atlas
   piece's or its own file's, decoded on the CPU) repeated into an RGBA image the box's
   size in whole texels, stretched over the box (cut to it) and sampled linearly
@@ -1533,3 +1581,18 @@ menu layouts.
   `user*` traits on `TEM_InputText` for scrollbar line math (`user0`/`user1`/`user2`),
   have not been observed in the original game; NVForever does not render `TextEditMenu`
   from its XML tiles yet (the hand-built `chargen::name` box continues to draw it).
+
+### 12.3 Shared `GenericMenu` class indexing (`fnv_ui::MenuIndex`)
+
+- [observed: vanilla `Fallout - Misc.bsa` `menus\generic\quest_added.xml` and
+  `menus\generic\skill_perk.xml`] Multiple distinct vanilla menus under `menus\generic\`
+  declare distinct `<menu name="...">` roots (`QuestAddedMenu`, `SkillPerkMenu`) while
+  sharing `<class>&GenericMenu;</class>`. `GenericMenu` is not one of the 40 single-file
+  `MENU_CLASSES` entries (`crates/fnv-ui/src/value.rs`).
+- [design: `crates/fnv-ui/src/index.rs`] When multiple files declare
+  `<class>&GenericMenu;</class>`, `MenuIndex::build` keeps the first sorted path in
+  `classes` (`class_path("GenericMenu")`), records additional paths in sorted order under
+  `variants("GenericMenu")`, and does not emit a spurious `duplicate menu class
+  genericmenu` warning. Each menu's `<menu name="...">` entry (`path(name)`) and all 40
+  `MENU_CLASSES` lookups (`code_path(code)`) are unchanged, and duplicate `<menu name="...">`
+  collisions still emit `duplicate menu ...` warnings as before.

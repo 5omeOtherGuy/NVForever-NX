@@ -377,7 +377,6 @@ pub fn convert_fos(
 
     let world = World::new(forms, refs, SimConfig::default());
     let mut g = Game::new(data, world, GameConfig::default());
-    g.jip.begin_main_loop_settling();
 
     if let Some(secs) = fos.header.play_seconds().filter(|s| s.is_finite() && *s >= 0.0) {
         g.time = secs;

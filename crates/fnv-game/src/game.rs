@@ -4840,7 +4840,6 @@ impl<'a> Game<'a> {
         self.handlers = s.handlers;
         self.jip.main_loop = s.main_loop;
         self.jip.restore_main_loop_registrars(s.main_loop_registrars, s.jip_seq);
-        self.jip.begin_main_loop_settling();
         self.restarted_seen = s.restarted_seen;
         self.handler_seq = s.handler_seq;
         self.pp_put_session(s.pp);
@@ -8221,7 +8220,6 @@ impl<'a> Game<'a> {
         }
         g.dialogue = s.dialogue.clone();
         g.frame = s.frame;
-        g.jip.begin_main_loop_settling();
         g.time = s.time;
         g.pending_onload = s.pending_onload.clone();
         g.restored_onload = s.restored_onload.clone();

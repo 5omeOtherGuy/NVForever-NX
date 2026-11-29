@@ -18,6 +18,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "said_history_tests.rs"]
+mod said_history_tests;
+
 /// The edited copies and what follows from them.
 #[derive(Debug, Clone, Default)]
 pub struct Edited {
@@ -258,31 +262,5 @@ impl<'a> Game<'a> {
         } else {
             self.dialogue_edits.said_once.insert(info, said);
         }
-    }
-}
-#[cfg(test)]
-mod said_history_tests {
-    use super::*;
-    use crate::game::SaidLines;
-
-    #[test]
-    fn duplicate_speakers_and_baked_reset_keep_the_info_index_in_sync() {
-        let (info, other) = (FormId(10), FormId(11));
-        let (speaker, baked) = ((FormId(7), info), (FormId(0), info));
-        let mut said = SaidLines::default();
-        assert!(said.insert(speaker));
-        assert!(!said.insert(speaker));
-        assert!(said.insert(baked));
-        assert!(said.insert((FormId(7), other)));
-        assert!(said.contains_info(info));
-        assert_eq!(said.len(), 3);
-        said.remove_info(info);
-        assert!(!said.contains_info(info));
-        assert!(!said.contains(&speaker));
-        assert!(!said.contains(&baked));
-        assert!(said.contains_info(other));
-        said.clear();
-        assert!(!said.contains_info(other));
-        assert!(said.is_empty());
     }
 }

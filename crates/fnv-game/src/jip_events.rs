@@ -11,7 +11,6 @@ use crate::game::{Game, RunCtx};
 use fnv_script::vm::{Value, XVal};
 use fnv_sim::FormId;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use crate::jip_provenance::Registrar;
 
 /// XMarker: the "no filter" form some events take, since 0 is refused [documented:
@@ -33,9 +32,6 @@ pub struct JipEvents {
     pub handlers: Vec<JipHandler>,
     pub main_loop: Vec<MainLoop>,
     seq: u64,
-    scratch_due: Vec<(MainLoop, Option<Arc<Registrar>>)>,
-    deferred_main_loop: std::collections::HashMap<u64, usize>,
-    main_loop_settling: u8,
     /// Diagnostic metadata only, bounded by active registrations; no callable retention.
     registrars: std::collections::HashMap<u64, Arc<Registrar>>,
     /// Each actor's hit in progress, or its last one (task J7, jip-hit-info.md §5).
@@ -74,12 +70,6 @@ pub struct JipEvents {
 }
 
 impl JipEvents {
-    pub(crate) fn begin_main_loop_settling(&mut self) {
-        // [design] Spread startup callback work across the first 12 ticks after a load.
-        self.main_loop_settling = 12;
-        self.deferred_main_loop.clear();
-    }
-
     /// Carry active main-loop registrar metadata across `Game::take_session`.
     pub(crate) fn take_main_loop_registrars(
         &self,
@@ -913,108 +903,37 @@ impl Game<'_> {
 
     /// The main-loop callbacks due this frame (`Game::tick`).
     pub(crate) fn run_main_loop(&mut self) {
-        self.run_main_loop_with_budget(Duration::from_millis(12));
-    }
-
-    fn run_main_loop_with_budget(&mut self, settling_budget: Duration) {
-        // [design] Check between callbacks, allowing one overlong callback to finish.
-        const SLOW_CALLBACK: Duration = Duration::from_millis(15);
-        let settling = self.jip.main_loop_settling != 0;
-        self.jip.main_loop_settling = self.jip.main_loop_settling.saturating_sub(1);
         if self.jip.main_loop.is_empty() {
-            self.jip.deferred_main_loop.clear();
             return;
         }
         let menu = self.menu.is_some() || self.dialogue.is_some();
         let want = if menu { 2 } else { 1 };
         let frame = self.frame;
-        let mut due = std::mem::take(&mut self.jip.scratch_due);
-        due.extend(self.jip.main_loop.iter()
+        let due: Vec<(MainLoop, Option<Arc<Registrar>>)> = self
+            .jip
+            .main_loop
+            .iter()
             .filter(|m| m.due <= frame && m.flags & want != 0)
-            .map(|m| (m.clone(), self.jip.registrars.get(&m.seq).cloned())));
-        let deferred = &mut self.jip.deferred_main_loop;
-        if !deferred.is_empty() {
-            // Drain the prior tick's queue before callbacks that just became due.
-            // Registration order still decides ties within each group.
-            due.sort_unstable_by_key(|(m, _)| (deferred.get(&m.seq).copied().unwrap_or(usize::MAX), m.seq));
-            deferred.clear();
-        }
-        let start = settling.then(Instant::now);
+            .map(|m| (m.clone(), self.jip.registrars.get(&m.seq).cloned()))
+            .collect();
         // Main-loop callbacks observe the single-frame delta, not accumulated time across
         // skipped callDelay frames [observed: w4g_03_jip_callback_getsecondspassed].
         let seconds = self.stateless_udf_seconds();
-        {
-            let mut due_iter = due.drain(..);
-            while let Some((m, registrar)) = due_iter.next() {
-                for x in self.jip.main_loop.iter_mut().filter(|x| x.func == m.func && x.on == m.on) {
-                    x.due = frame + x.delay;
-                }
-                let on = m.on.unwrap_or(FormId::PLAYER_REF);
-                let ctx = RunCtx { self_ref: Some(on), ..RunCtx::default() };
-                let callback_start = Instant::now();
-                let result = self.run_function_with_seconds(&m.func, Some(Value::Ref(on.0)), Vec::new(), None, (ctx, Some(seconds)));
-                let elapsed = callback_start.elapsed();
-                if elapsed >= SLOW_CALLBACK {
-                    tracing::warn!(registration = m.seq, receiver = %on, elapsed_ms = elapsed.as_secs_f64() * 1000.0,
-                        callable = %diagnostic_value(&m.func), "slow JIP main-loop callback");
-                }
-                if let Err(error) = result {
-                    self.handler_failed_with_registrar(
-                        "JIP main-loop callback".into(),
-                        error,
-                        || Some(m.failure_context()),
-                        registrar.as_deref(),
-                    );
-                }
-                if !due_iter.as_slice().is_empty() && start.is_some_and(|t| t.elapsed() >= settling_budget) {
-                    self.jip.deferred_main_loop.extend(due_iter.by_ref().enumerate()
-                        .map(|(position, (m, _))| (m.seq, position)));
-                    break;
-                }
+        for (m, registrar) in due {
+            for x in self.jip.main_loop.iter_mut().filter(|x| x.func == m.func && x.on == m.on) {
+                x.due = frame + x.delay;
+            }
+            let on = m.on.unwrap_or(FormId::PLAYER_REF);
+            let ctx = RunCtx { self_ref: Some(on), ..RunCtx::default() };
+            if let Err(error) = self.run_function_with_seconds(&m.func, Some(Value::Ref(on.0)), Vec::new(), None, (ctx, Some(seconds))) {
+                self.handler_failed_with_registrar(
+                    "JIP main-loop callback".into(),
+                    error,
+                    || Some(m.failure_context()),
+                    registrar.as_deref(),
+                );
             }
         }
-        self.jip.scratch_due = due;
-    }
-}
-
-#[cfg(test)]
-mod main_loop_budget_tests {
-    use super::*;
-    use fnv_sim::{FormStore, RefTable, World};
-
-    #[test]
-    fn settling_drains_deferred_callbacks_before_recurring_callbacks() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-        let path = root.join("script/functions.json");
-        let table = fnv_script::FunctionTable::load(&path).unwrap();
-        let json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let lo = fnv_esm::LoadOrder::new(&[]).unwrap();
-        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
-        let forms = FormStore::default();
-        let refs = RefTable::default();
-        let data = crate::data::GameData::build(&lo, &schema, table, &json, &refs);
-        let world = World::new(&forms, &refs, Default::default());
-        let mut game = Game::new(&data, world, Default::default());
-        // Invalid, nonzero callable tokens are sufficient to exercise dispatch
-        // and rescheduling without relying on the time a test script takes.
-        for id in [100, 101, 102] {
-            game.jip_main_loop(XVal::Ref(id), true, 1, 3, None, None);
-        }
-        game.jip.begin_main_loop_settling();
-        let due = |g: &Game| g.jip.main_loop.iter().map(|m| m.due).collect::<Vec<_>>();
-        for (frame, expected) in [(1, [2, 1, 1]), (2, [2, 3, 1]), (3, [2, 3, 4])] {
-            game.frame = frame;
-            game.run_main_loop_with_budget(Duration::ZERO);
-            assert_eq!(due(&game), expected);
-        }
-        for frame in 4..=12 {
-            game.frame = frame;
-            game.run_main_loop_with_budget(Duration::ZERO);
-        }
-        game.frame = 13;
-        game.run_main_loop_with_budget(Duration::ZERO);
-        assert_eq!(due(&game), [14, 14, 14]);
-        assert!(game.jip.deferred_main_loop.is_empty());
     }
 }
 

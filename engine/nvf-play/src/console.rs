@@ -557,6 +557,7 @@ fn typing(
     if !c.open {
         return;
     }
+    index.start(&play.0, sim.refs);
     for l in std::mem::take(&mut save_log.0) {
         c.print(l);
     }
@@ -751,10 +752,6 @@ fn typing(
                     match index.ready.as_ref() {
                         Some(ix) => print_records(&mut c, ix, &terms, rest),
                         None => {
-                            // [design] Defer building the 400k+ record SearchIndex until a
-                            // `help <query>` command actually asks for it, avoiding the ~1 s
-                            // background CPU/I/O burst on plain console open.
-                            index.start(&play.0, sim.refs);
                             c.print("Reading every record for the search (the first time only)...");
                             index.waiting.push(rest.to_string());
                         }

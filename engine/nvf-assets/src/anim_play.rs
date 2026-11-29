@@ -7,7 +7,7 @@
 //! own [`Playing`] component, advanced by [`advance_instances`].
 
 use bevy::prelude::*;
-use fnv_nif::anim::{BoolTrack, Channel, Key, KeyKind, Keys, Sequence, TrackData, TransformTrack, ValueTrack};
+use fnv_nif::anim::{BoolTrack, Sequence, TrackData, TransformTrack, ValueTrack};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -576,7 +576,7 @@ impl Playing {
             if let Some([s]) = track.scale.sample(t) {
                 posed.scale = Vec3::splat(s);
             }
-            set_transform_eps(&mut tr, posed);
+            tr.set_if_neq(posed);
         }
         let clock = self.time - self.start;
         for (e, track, cycle) in &self.free {
@@ -592,7 +592,7 @@ impl Playing {
             if let Some([s]) = track.scale.sample(t) {
                 posed.scale = Vec3::splat(s);
             }
-            set_transform_eps(&mut tr, posed);
+            tr.set_if_neq(posed);
         }
     }
 }
@@ -952,9 +952,6 @@ pub struct BlendPlayer {
     posed_from: Option<PosedFrom>,
     /// Each slot's whole cycles of the clip playing in it ([`Loops`]).
     loops: [Loops; MAX_POSE_LAYERS],
-    /// Per-layer keyframe cursor cache so sequential frame sampling resolves in O(1)
-    /// without repeated binary search (`BlendPlayer::sample`) [design].
-    cursors: [LayerCursors; MAX_POSE_LAYERS],
     /// Nodes beyond the skeleton's ([`Self::add_part_node`]): name and node index (in
     /// `nodes`), driven by the layers' [`BoundClip::unbound`] tracks of that name.
     part_nodes: Vec<(String, usize)>,
@@ -966,212 +963,6 @@ pub struct BlendPlayer {
     /// Script-requested kNVSE animation layers (`ActivateAnim` / `SetAnimAdditive`),
     /// empty for all vanilla actors [design].
     pub script_layers: Vec<ScriptLayer>,
-}
-
-/// Per-track cached keyframe interval indices so sequential frame sampling resolves in O(1)
-/// instead of binary-searching every bone every frame [design].
-#[derive(Debug, Default, Clone, Copy)]
-struct TrackCursor {
-    trans: u32,
-    rot: u32,
-    scale: u32,
-    euler: [u32; 3],
-}
-
-/// Keyframe cursor cache for one [`BlendPlayer`] layer, invalidated automatically when the
-/// slot's `Arc<BoundClip>` changes.
-#[derive(Debug, Default, Clone)]
-struct LayerCursors {
-    clip: Option<Arc<BoundClip>>,
-    tracks: Vec<TrackCursor>,
-    unbound: Vec<TrackCursor>,
-}
-
-impl LayerCursors {
-    #[inline]
-    fn sync(&mut self, clip: &Arc<BoundClip>) {
-        if !self.clip.as_ref().is_some_and(|c| Arc::ptr_eq(c, clip)) {
-            self.clip = Some(clip.clone());
-            self.tracks.clear();
-            self.tracks.resize(clip.tracks.len(), TrackCursor::default());
-            self.unbound.clear();
-            self.unbound.resize(clip.unbound.len(), TrackCursor::default());
-        }
-    }
-}
-
-/// Find interval index `i` with `ks[i].time <= t < ks[i + 1].time` (clamped to `0..=ks.len()-2`),
-/// probing the cached cursor `cursor` and its immediate neighbours in O(1) before falling back
-/// to binary search (`partition_point`) on seeks or loop wraps [design].
-#[inline]
-pub(crate) fn bracket_cached<const N: usize>(keys: &Keys<N>, t: f32, cursor: &mut u32) -> usize {
-    let ks = &keys.keys;
-    let last_idx = ks.len() - 2;
-    let c = (*cursor as usize).min(last_idx);
-    if ks[c].time <= t {
-        if t < ks[c + 1].time {
-            return c;
-        }
-        if c < last_idx && ks[c + 1].time <= t && t < ks[c + 2].time {
-            *cursor = (c + 1) as u32;
-            return c + 1;
-        }
-    } else if c > 0 && ks[c - 1].time <= t {
-        *cursor = (c - 1) as u32;
-        return c - 1;
-    }
-    let i = ks.partition_point(|k| k.time <= t).saturating_sub(1).min(last_idx);
-    *cursor = i as u32;
-    i
-}
-
-#[inline]
-fn lerp_arr<const N: usize>(a: [f32; N], b: [f32; N], u: f32) -> [f32; N] {
-    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * u)
-}
-
-#[inline]
-fn hermite_arr<const N: usize>(p0: [f32; N], m0: [f32; N], p1: [f32; N], m1: [f32; N], u: f32) -> [f32; N] {
-    let u2 = u * u;
-    let u3 = u2 * u;
-    let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
-    let h10 = u3 - 2.0 * u2 + u;
-    let h01 = -2.0 * u3 + 3.0 * u2;
-    let h11 = u3 - u2;
-    std::array::from_fn(|k| h00 * p0[k] + h10 * m0[k] + h01 * p1[k] + h11 * m1[k])
-}
-
-#[inline]
-fn tbc_tangent_arr<const N: usize>(prev: &Key<N>, cur: &Key<N>, next: &Key<N>, outgoing: bool) -> [f32; N] {
-    let [t, b, c] = cur.tbc;
-    let (fa, fb) = if outgoing {
-        ((1.0 - t) * (1.0 + b) * (1.0 - c) / 2.0, (1.0 - t) * (1.0 - b) * (1.0 + c) / 2.0)
-    } else {
-        ((1.0 - t) * (1.0 + b) * (1.0 + c) / 2.0, (1.0 - t) * (1.0 - b) * (1.0 - c) / 2.0)
-    };
-    std::array::from_fn(|k| fa * (cur.value[k] - prev.value[k]) + fb * (next.value[k] - cur.value[k]))
-}
-
-#[inline]
-fn finite_arr<const N: usize>(v: &[f32; N]) -> bool {
-    v.iter().all(|x| x.is_finite())
-}
-
-/// Cursor-cached equivalent of `Keys<N>::sample` [design].
-#[inline]
-pub(crate) fn sample_keys_cached<const N: usize>(keys: &Keys<N>, t: f32, cursor: &mut u32) -> Option<[f32; N]> {
-    let ks = &keys.keys;
-    let first = ks.first()?;
-    if ks.len() == 1 || t <= first.time {
-        *cursor = 0;
-        return Some(first.value);
-    }
-    let last = ks.last().unwrap();
-    if t >= last.time {
-        *cursor = (ks.len() - 2) as u32;
-        return Some(last.value);
-    }
-    let i = bracket_cached(keys, t, cursor);
-    let (a, b) = (&ks[i], &ks[i + 1]);
-    let span = b.time - a.time;
-    let u = if span > 0.0 { (t - a.time) / span } else { 0.0 };
-    Some(match keys.kind {
-        KeyKind::Constant => a.value,
-        KeyKind::Linear | KeyKind::XyzRotation => lerp_arr(a.value, b.value, u),
-        KeyKind::Quadratic => hermite_arr(a.value, a.backward, b.value, b.forward, u),
-        KeyKind::Tbc => {
-            let prev = if i > 0 { &ks[i - 1] } else { a };
-            let next = if i + 2 < ks.len() { &ks[i + 2] } else { b };
-            let out_a = tbc_tangent_arr(prev, a, b, true);
-            let in_b = tbc_tangent_arr(a, b, next, false);
-            hermite_arr(a.value, out_a, b.value, in_b, u)
-        }
-    })
-}
-
-/// Cursor-cached equivalent of `fnv_nif::anim::sample_quat_keys` [design].
-#[inline]
-pub(crate) fn sample_quat_keys_cached(keys: &Keys<4>, t: f32, cursor: &mut u32) -> Option<[f32; 4]> {
-    let ks = &keys.keys;
-    let first = ks.first()?;
-    if ks.len() == 1 || t <= first.time {
-        *cursor = 0;
-        return Some(first.value);
-    }
-    let last = ks.last().unwrap();
-    if t >= last.time {
-        *cursor = (ks.len() - 2) as u32;
-        return Some(last.value);
-    }
-    let i = bracket_cached(keys, t, cursor);
-    let (a, b) = (&ks[i], &ks[i + 1]);
-    if keys.kind == KeyKind::Constant {
-        return Some(a.value);
-    }
-    let span = b.time - a.time;
-    let u = if span > 0.0 { (t - a.time) / span } else { 0.0 };
-    Some(fnv_nif::anim::slerp(a.value, b.value, u))
-}
-
-#[inline]
-fn sample_channel_cached<const N: usize>(ch: &Channel<N>, t: f32, cursor: &mut u32) -> Option<[f32; N]> {
-    match ch {
-        Channel::Keys(k) => sample_keys_cached(k, t, cursor).filter(finite_arr),
-        other => other.sample(t),
-    }
-}
-
-#[inline]
-fn normalize_q(q: [f32; 4]) -> [f32; 4] {
-    let m = q.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-    if !(m > 0.0 && m.is_finite()) {
-        return [1.0, 0.0, 0.0, 0.0];
-    }
-    let q = q.map(|x| x / m);
-    let len = (q.iter().map(|x| x * x).sum::<f32>()).sqrt();
-    q.map(|x| x / len)
-}
-
-#[inline]
-fn quat_mul_wxyz(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    let [aw, ax, ay, az] = a;
-    let [bw, bx, by, bz] = b;
-    [
-        aw * bw - ax * bx - ay * by - az * bz,
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-    ]
-}
-
-#[inline]
-fn quat_pow_wxyz(d: [f32; 4], n: i64) -> [f32; 4] {
-    let [w, x, y, z] = d.map(f64::from);
-    let s = (x * x + y * y + z * z).sqrt();
-    if s == 0.0 {
-        return [1.0, 0.0, 0.0, 0.0];
-    }
-    let half = (s.atan2(w) * n as f64).rem_euclid(std::f64::consts::TAU);
-    let (sn, cs) = half.sin_cos();
-    [cs as f32, (x / s * sn) as f32, (y / s * sn) as f32, (z / s * sn) as f32]
-}
-
-#[inline]
-fn sample_rotation_after_cached(track: &TransformTrack, t: f32, cycles: i64, cur: &mut TrackCursor) -> Option<[f32; 4]> {
-    let q = if let Some(e) = &track.euler {
-        let a: [f32; 3] = std::array::from_fn(|k| sample_keys_cached(&e[k], t, &mut cur.euler[k]).filter(finite_arr).map_or(0.0, |v| v[0]));
-        Some(fnv_nif::anim::euler_xyz_to_quat(a)).filter(finite_arr)?
-    } else {
-        let raw = match &track.rotation {
-            Channel::Keys(k) => sample_quat_keys_cached(k, t, &mut cur.rot)?,
-            other => other.sample(t)?,
-        };
-        Some(normalize_q(raw)).filter(finite_arr)?
-    };
-    match track.per_cycle {
-        Some(d) if cycles != 0 => Some(normalize_q(quat_mul_wxyz(q, quat_pow_wxyz(d, cycles)))).filter(finite_arr),
-        _ => Some(q),
-    }
 }
 
 /// How many whole cycles the clip in one [`BlendPlayer`] slot has looped, for the tracks
@@ -1279,7 +1070,6 @@ impl BlendPlayer {
             rest_changes: 0,
             posed_from: None,
             loops: Default::default(),
-            cursors: Default::default(),
             part_nodes: Vec::new(),
             over_movement: 0,
             script_layers: Vec::new(),
@@ -1361,15 +1151,12 @@ impl BlendPlayer {
             let phase = if bc.clip.stop > bc.clip.start { (time - bc.clip.start) / (bc.clip.stop - bc.clip.start) } else { 0.0 };
             // Whole cycles count only for a looping clip (cycle type 0).
             let cycles = if bc.clip.cycle_type == 0 { self.loops[k].cycles } else { 0 };
-            let mut layer_cursors = std::mem::take(&mut self.cursors[k]);
-            layer_cursors.sync(bc);
             for (j, (i, track, p)) in bc.tracks.iter().enumerate() {
                 if k == MAX_LAYERS && self.pose_only_mask.as_ref().is_some_and(|m| m.tracks.get(j) != Some(&true)) {
                     continue;
                 }
                 let b = self.rest_of(*i);
-                let cur = &mut layer_cursors.tracks[j];
-                let mut t = sample_channel_cached(&track.translation, time, &mut cur.trans).map_or(b.translation, Vec3::from_array);
+                let mut t = track.translation.sample(time).map_or(b.translation, Vec3::from_array);
                 let mut turn_out = None;
                 if let Some((rj, per_cycle, start_z, start_rot)) = bc.root_track {
                     if rj == j {
@@ -1389,9 +1176,9 @@ impl BlendPlayer {
                         t.z -= start_z;
                     }
                 }
-                let r = sample_rotation_after_cached(track, time, cycles, cur).map_or(b.rotation, |[w, x, y, z]| Quat::from_xyzw(x, y, z, w).normalize());
+                let r = track.rotation_after(time, cycles).map_or(b.rotation, |[w, x, y, z]| Quat::from_xyzw(x, y, z, w).normalize());
                 let r = turn_out.map_or(r, |q| (q.inverse() * r).normalize());
-                let s = sample_channel_cached(&track.scale, time, &mut cur.scale).map_or(b.scale.x, |[s]| s);
+                let s = track.scale.sample(time).map_or(b.scale.x, |[s]| s);
                 self.add(*i, Contrib { t, r, s, w, p: *p, k: k as u8 });
                 sampled += 1;
             }
@@ -1403,15 +1190,13 @@ impl BlendPlayer {
                     }
                     let Some(i) = self.part_node(name) else { continue };
                     let b = self.rest_of(i);
-                    let cur = &mut layer_cursors.unbound[j];
-                    let t = sample_channel_cached(&track.translation, time, &mut cur.trans).map_or(b.translation, Vec3::from_array);
-                    let r = sample_rotation_after_cached(track, time, cycles, cur).map_or(b.rotation, |[w, x, y, z]| Quat::from_xyzw(x, y, z, w).normalize());
-                    let s = sample_channel_cached(&track.scale, time, &mut cur.scale).map_or(b.scale.x, |[s]| s);
+                    let t = track.translation.sample(time).map_or(b.translation, Vec3::from_array);
+                    let r = track.rotation_after(time, cycles).map_or(b.rotation, |[w, x, y, z]| Quat::from_xyzw(x, y, z, w).normalize());
+                    let s = track.scale.sample(time).map_or(b.scale.x, |[s]| s);
                     self.add(i, Contrib { t, r, s, w, p: *p, k: k as u8 });
                     sampled += 1;
                 }
             }
-            self.cursors[k] = layer_cursors;
             if let (Some(root), None) = (bc.root, bc.root_track) {
                 self.add(root, Contrib { t: Vec3::ZERO, r: Quat::IDENTITY, s: 1.0, w, p: UNDRIVEN_ROOT_PRIORITY, k: k as u8 });
             }
@@ -1597,7 +1382,7 @@ impl BlendPlayer {
         let n = self.sample(scratch);
         for (i, tr) in scratch.iter() {
             if let Some(Ok(mut t)) = self.nodes.get(*i).map(|e| transforms.get_mut(*e)) {
-                set_transform_eps(&mut t, *tr);
+                t.set_if_neq(*tr);
             }
         }
         n
@@ -1718,23 +1503,6 @@ impl AnimState {
     }
 }
 
-/// [design] Epsilon-guarded `Transform` update (`~1e-4` pos/scale, `~1e-5` rot dot) so
-/// dormant or floating-point-jittering bones do not mark `Transform` changed and trigger
-/// Bevy's `GlobalTransform` propagation trees unnecessarily.
-#[inline]
-pub fn set_transform_eps(t: &mut Mut<Transform>, next: Transform) -> bool {
-    const POS_EPS_SQ: f32 = 1e-8;
-    const SCALE_EPS_SQ: f32 = 1e-8;
-    const ROT_DOT_EPS: f32 = 1e-5;
-    let moved = (t.translation - next.translation).length_squared() > POS_EPS_SQ
-        || (t.scale - next.scale).length_squared() > SCALE_EPS_SQ
-        || (1.0 - t.rotation.dot(next.rotation).abs()) > ROT_DOT_EPS;
-    if moved {
-        **t = next;
-    }
-    moved
-}
-
 /// Map a running time onto the sequence according to nif.xml CycleType
 /// (0 loop, 1 reverse = ping-pong, 2 clamp) [documented: nif.xml CycleType].
 pub fn cycle_time(t: f32, start: f32, stop: f32, cycle: i64) -> f32 {
@@ -1756,7 +1524,7 @@ pub fn cycle_time(t: f32, start: f32, stop: f32, cycle: i64) -> f32 {
 pub fn advance(time: Res<Time>, mut state: ResMut<AnimState>, mut transforms: Query<&mut Transform>) {
     for (e, t) in std::mem::take(&mut state.pending) {
         if let Ok(mut tr) = transforms.get_mut(e) {
-            set_transform_eps(&mut tr, t);
+            tr.set_if_neq(t);
         }
     }
     let paused = state.paused;
@@ -3013,59 +2781,5 @@ mod tests {
         assert_eq!(q.sample_held_into(false, &mut scratch, &mut out), Some(0), "clearing script layers must restore bind pose");
         assert!((out.last().unwrap().1.translation.x - 5.0).abs() < 1e-5);
         assert_eq!(q.sample_held_into(false, &mut scratch, &mut out), None, "restored bind pose holds again");
-    }
-
-    #[test]
-    fn keyframe_cursor_cache_matches_uncached_sampling_across_modes() {
-        use fnv_nif::anim::{Key, KeyKind, Keys};
-        let make_keys = |kind: KeyKind| -> Keys<3> {
-            let keys = (0..12)
-                .map(|i| {
-                    let t = i as f32 * 0.1;
-                    Key {
-                        time: t,
-                        value: [t * 10.0, (t * 3.0).sin() * 5.0, t * t],
-                        forward: [1.0, 0.5, 0.25],
-                        backward: [1.0, -0.5, 0.25],
-                        tbc: [0.2, -0.1, 0.3],
-                    }
-                })
-                .collect();
-            Keys { kind, keys }
-        };
-        let quat_keys = Keys {
-            kind: KeyKind::Linear,
-            keys: (0..10)
-                .map(|i| {
-                    let t = i as f32 * 0.12;
-                    let q = Quat::from_rotation_z(t * 2.0);
-                    Key { time: t, value: [q.w, q.x, q.y, q.z], forward: [0.0; 4], backward: [0.0; 4], tbc: [0.0; 3] }
-                })
-                .collect(),
-        };
-        // Sequential forward, wrap around, backward step, and random jumps.
-        let times = [
-            -0.05, 0.0, 0.03, 0.07, 0.10, 0.15, 0.22, 0.49, 0.51, 0.88, 1.09, 1.15,
-            0.02, 0.09, 0.61, 0.59, 0.55, 0.12, 0.95, 0.0, 1.1,
-        ];
-        for kind in [KeyKind::Constant, KeyKind::Linear, KeyKind::Quadratic, KeyKind::Tbc] {
-            let ks = make_keys(kind);
-            let mut cursor = 0u32;
-            for &t in &times {
-                let got = sample_keys_cached(&ks, t, &mut cursor).unwrap();
-                let want = ks.sample(t).unwrap();
-                for c in 0..3 {
-                    assert!((got[c] - want[c]).abs() < 1e-5, "{kind:?} t={t}: got={got:?} want={want:?}");
-                }
-            }
-        }
-        let mut qcursor = 0u32;
-        for &t in &times {
-            let got = sample_quat_keys_cached(&quat_keys, t, &mut qcursor).unwrap();
-            let want = fnv_nif::anim::sample_quat_keys(&quat_keys, t).unwrap();
-            for c in 0..4 {
-                assert!((got[c] - want[c]).abs() < 1e-5, "quat t={t}: got={got:?} want={want:?}");
-            }
-        }
     }
 }

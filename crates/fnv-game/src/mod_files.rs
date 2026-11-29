@@ -73,6 +73,32 @@ impl Roots {
         if path.contains(['\\', '/']) { self.disk_roots() } else { self.read.iter().collect() }
     }
 
+    pub(crate) fn list_files(&self, rel: &str, deep: bool) -> Vec<String> {
+        let (mut seen, mut out) = (std::collections::HashSet::new(), Vec::new());
+        for root in self.disk_roots() {
+            if let Some(dir) = find_dir(root, rel) {
+                let mut open: Vec<PathBuf> = dir.canonicalize().into_iter().collect();
+                walk_files(&dir, "", deep, &mut open, &mut seen, &mut out);
+            }
+        }
+        // Then the host's own loose files there (a Mod Organizer 2 merge's), after the roots.
+        for name in host_listing(self, rel) {
+            if (deep || !name.contains('\\')) && seen.insert(name.clone()) {
+                out.push(name);
+            }
+        }
+        out.sort_by_key(|n| n.to_ascii_lowercase());
+        out
+    }
+
+    pub(crate) fn read_loose(&self, rel: &str) -> Option<Vec<u8>> {
+        let host = rel.replace('/', "\\");
+        self.disk_roots_for(rel)
+            .into_iter()
+            .find_map(|root| std::fs::read(find_file(root, rel)?).ok())
+            .or_else(|| (self.lookup.as_ref().is_some_and(|f| f(&host) == 1)).then(|| self.reader.as_ref().and_then(|f| f(&host))).flatten())
+    }
+
     /// Whether some read roots are left to the host's index ([`Roots::disk_roots`]).
     fn hosted(&self) -> bool {
         self.disk_roots().len() < self.read.len()
@@ -222,12 +248,18 @@ pub fn knows_archives() -> bool {
 }
 
 fn roots() -> Roots {
-    ROOTS.lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+    roots_snapshot().1
+}
+
+pub(crate) fn roots_snapshot() -> (u64, Roots) {
+    let guard = ROOTS.lock().unwrap_or_else(|err| err.into_inner());
+    (roots_generation(), guard.clone().unwrap_or_default())
 }
 
 /// The session's view of mods' files.
 #[derive(Default)]
 pub struct ModFiles {
+    file_index: FileIndex,
     /// Files written this session, by lower-case Data path (the disk copy, if any, is
     /// written too).
     written: HashMap<String, String>,
@@ -308,7 +340,7 @@ fn find_dir(base: &Path, rel: &str) -> Option<PathBuf> {
 /// the same path, compared without regard to case, in a later one. Sorted without
 /// regard to case. kNVSE's AnimGroupOverride folders (`crate::nvse_anim_folders`).
 pub fn files_under(rel: &str) -> Vec<String> {
-    list_files(rel, true)
+    roots().list_files(rel, true)
 }
 
 /// The files and folders directly in a Data folder, through every read root (an earlier
@@ -339,7 +371,7 @@ pub fn entries_in(rel: &str) -> Vec<String> {
 
 /// The loose files directly in a Data folder (no subfolders), as [`files_under`].
 pub fn files_in(rel: &str) -> Vec<String> {
-    list_files(rel, false)
+    roots().list_files(rel, false)
 }
 
 /// The files under `dir` added to `out` as paths relative to it (`\` between parts), a
@@ -379,25 +411,6 @@ fn walk_files(dir: &Path, prefix: &str, deep: bool, open: &mut Vec<PathBuf>, see
     }
 }
 
-fn list_files(rel: &str, deep: bool) -> Vec<String> {
-    let (mut seen, mut out) = (std::collections::HashSet::new(), Vec::new());
-    let r = roots();
-    for root in r.disk_roots() {
-        if let Some(dir) = find_dir(root, rel) {
-            let mut open: Vec<PathBuf> = dir.canonicalize().into_iter().collect();
-            walk_files(&dir, "", deep, &mut open, &mut seen, &mut out);
-        }
-    }
-    // Then the host's own loose files there (a Mod Organizer 2 merge's), after the roots.
-    for name in host_listing(&r, rel) {
-        if (deep || !name.contains('\\')) && seen.insert(name.clone()) {
-            out.push(name);
-        }
-    }
-    out.sort_by_key(|n| n.to_ascii_lowercase());
-    out
-}
-
 /// The host's loose files under `rel` ([`Roots::list`]), relative to it, lower case.
 fn host_listing(r: &Roots, rel: &str) -> Vec<String> {
     let Some(list) = &r.list else { return Vec::new() };
@@ -424,12 +437,7 @@ fn find_file(base: &Path, rel: &str) -> Option<PathBuf> {
 /// parts matched without regard to case; else, when the host answers that the path is a
 /// loose file (a Mod Organizer 2 merge's, which no root holds on disk), through its reader.
 pub fn read_loose(rel: &str) -> Option<Vec<u8>> {
-    let r = roots();
-    let host = rel.replace('/', "\\");
-    r.disk_roots_for(rel)
-        .into_iter()
-        .find_map(|root| std::fs::read(find_file(root, rel)?).ok())
-        .or_else(|| (r.lookup.as_ref().is_some_and(|f| f(&host) == 1)).then(|| r.reader.as_ref().and_then(|f| f(&host))).flatten())
+    roots().read_loose(rel)
 }
 
 /// Strip a leading UTF-8 BOM (either decoded as `\u{feff}` or as three latin-1 chars
@@ -519,6 +527,86 @@ fn write_disk_bytes(path: &Path, bytes: &[u8]) -> bool {
     std::fs::write(path, bytes).is_ok()
 }
 
+type DirectoryEntries = HashMap<String, LooseEntry>;
+type Directories = HashMap<PathBuf, DirectoryEntries>;
+
+static PREPARED_DIRECTORIES: Mutex<Option<(u64, Arc<Directories>)>> = Mutex::new(None);
+
+/// Case-insensitive loose entries and lookup results for one generation of Data roots [design].
+/// A script write invalidates the snapshot so a previously missing file can become visible.
+#[derive(Default)]
+struct FileIndex {
+    generation: (u64, u64),
+    answers: HashMap<(String, bool), u8>,
+    directories: Directories,
+    prepared: Option<Arc<Directories>>,
+}
+
+#[derive(Default)]
+struct LooseEntry {
+    file: bool,
+    directory: Option<PathBuf>,
+}
+
+impl FileIndex {
+    fn directory(&mut self, path: &Path) -> &DirectoryEntries {
+        if let Some(entries) = self.prepared.as_ref().and_then(|prepared| prepared.get(path)) {
+            return entries;
+        }
+        if !self.directories.contains_key(path) {
+            let mut entries = DirectoryEntries::new();
+            if let Ok(children) = std::fs::read_dir(path) {
+                for child in children.flatten() {
+                    let Ok(kind) = child.file_type() else { continue };
+                    let entry = entries.entry(child.file_name().to_string_lossy().to_ascii_lowercase()).or_default();
+                    if kind.is_dir() || (kind.is_symlink() && child.path().is_dir()) {
+                        entry.directory = Some(child.path());
+                    } else if kind.is_file() || (kind.is_symlink() && child.path().is_file()) {
+                        entry.file = true;
+                    }
+                }
+            }
+            self.directories.insert(path.to_path_buf(), entries);
+        }
+        &self.directories[path]
+    }
+
+    fn on_disk(&mut self, root: &Path, path: &str, folder: bool) -> bool {
+        let mut parts = path.split('\\').peekable();
+        let mut directory = root.to_owned();
+        while let Some(part) = parts.next() {
+            let Some(entry) = self.directory(&directory).get(part) else { return false };
+            if !folder && parts.peek().is_none() {
+                return entry.file;
+            }
+            let Some(next) = &entry.directory else { return false };
+            directory = next.clone();
+        }
+        folder
+    }
+
+    fn lookup(&mut self, r: &Roots, path: &str, folder: bool) -> u8 {
+        let lower = path.split('\\').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\\").to_ascii_lowercase();
+        let archived = if folder {
+            u8::from(r.hosted() && !host_listing(r, path).is_empty())
+        } else {
+            r.lookup.as_ref().map_or(0, |lookup| lookup(path))
+        };
+        if archived == 1 {
+            return 1;
+        }
+        let disk = if folder { r.disk_roots() } else { r.disk_roots_for(path) };
+        let loose = disk.into_iter().any(|root| {
+            if lower.is_empty() {
+                folder && root.is_dir()
+            } else {
+                self.on_disk(root, &lower, folder)
+            }
+        });
+        if loose { 1 } else { archived }
+    }
+}
+
 /// Bytes as the one-byte-a-character text the readers give a disk file as.
 fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&c| c as char).collect()
@@ -530,6 +618,36 @@ fn norm(p: &str) -> String {
 }
 
 impl ModFiles {
+    /// FileExists preserves loose-file precedence over archives, including writes
+    /// made by the current game. Folder queries never report archived folders.
+    fn file_exists(&mut self, path: String, folder: bool) -> u8 {
+        if on_disk(Path::new(""), &path).is_none() {
+            return 0;
+        }
+        let key = (norm(&path), folder);
+        if !folder && self.written.contains_key(&key.0) {
+            return 1;
+        }
+        let mut generation = (roots_generation(), self.generation);
+        if let Some(&answer) = self.file_index.answers.get(&key).filter(|_| self.file_index.generation == generation) {
+            return answer;
+        }
+        let (roots_generation, roots) = roots_snapshot();
+        generation.0 = roots_generation;
+        if self.file_index.generation != generation {
+            let prepared = if self.generation == 0 {
+                PREPARED_DIRECTORIES.lock().unwrap_or_else(|err| err.into_inner()).as_ref()
+                    .filter(|(version, _)| *version == roots_generation).map(|(_, index)| index.clone())
+            } else {
+                None
+            };
+            self.file_index = FileIndex { generation, prepared, ..FileIndex::default() };
+        }
+        let answer = self.file_index.lookup(&roots, &path, folder);
+        self.file_index.answers.insert(key, answer);
+        answer
+    }
+
     /// Monotonic counter bumped on session file writes and deletes.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
@@ -1649,21 +1767,7 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         "fileexists" => {
             let p = text(args, 0).unwrap_or_default().replace('/', "\\");
             let folder = num(args, 1, 0.0) != 0.0;
-            let r = roots();
-            // The host's index first (a Mod Organizer 2 merge's mod folders are not walked
-            // on disk, `Roots::disk_roots`); then the disk roots, in any case and never
-            // outside the root (`find_dir`, `find_file`).
-            let hosted = if folder { r.hosted() && !host_listing(&r, &p).is_empty() } else { r.lookup.as_ref().is_some_and(|f| f(&p) == 1) };
-            let loose = hosted
-                || (!folder && g.mod_files.written.contains_key(&norm(&p)))
-                || (if folder { r.disk_roots() } else { r.disk_roots_for(&p) }).into_iter().any(|root| if folder { find_dir(root, &p).is_some() } else { find_file(root, &p).is_some() });
-            if loose {
-                XVal::Num(1.0)
-            } else if !folder {
-                XVal::Num(f64::from(r.lookup.as_ref().map_or(0, |f| f(&p))))
-            } else {
-                zero
-            }
+            XVal::Num(f64::from(g.mod_files.file_exists(p, folder)))
         }
         // [documented: file-enumeration-data-roots.md] Both APIs use Data-relative
         // directories and optional name filters; read roots include the mods layer.
@@ -1752,6 +1856,36 @@ mod hosted_roots_tests {
 
 #[cfg(test)]
 mod path_tests {
+    #[test]
+    fn file_index_reuses_directory_entries_and_preserves_loose_precedence() {
+        let dir = std::env::temp_dir().join(format!("nvf-file-index-{}", std::process::id()));
+        let folder = dir.join("MixedCase");
+        std::fs::create_dir_all(&folder).unwrap();
+        let loose = folder.join("Sound.ogg");
+        std::fs::write(&loose, b"test").unwrap();
+        let roots = super::Roots {
+            read: vec![dir.clone()],
+            lookup: Some(std::sync::Arc::new(|path| match path.to_ascii_lowercase().as_str() {
+                r"mixedcase\sound.ogg" | r"mixedcase\packed.ogg" => 2,
+                _ => 0,
+            })),
+            ..super::Roots::default()
+        };
+        let mut index = super::FileIndex::default();
+        assert_eq!(index.lookup(&roots, r"mixedcase\SOUND.ogg", false), 1);
+        assert_eq!(index.lookup(&roots, r"MIXEDCASE\packed.ogg", false), 2);
+        assert_eq!(index.lookup(&roots, "mixedcase", true), 1);
+        let missing = r"mixedcase\added.ogg";
+        assert_eq!(index.lookup(&roots, missing, false), 0);
+        std::fs::write(folder.join("added.ogg"), b"new").unwrap();
+        assert_eq!(index.lookup(&roots, missing, false), 0, "a cached directory suffices for repeated misses");
+        assert_eq!(super::FileIndex::default().lookup(&roots, missing, false), 1, "a new generation sees new files");
+        std::fs::remove_file(loose).unwrap();
+        std::fs::remove_file(folder.join("added.ogg")).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     use super::{on_disk, on_disk_any_case, walk_files};
 
     /// A folder link at `link` to `target`: a symlink on unix, an NTFS junction on Windows

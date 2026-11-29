@@ -53,7 +53,7 @@
 //!   the Boomers took the player in; [`leave_reported`]].
 
 use crate::script::Runtime;
-use crate::script_events::{trigger_changes, Capsule, TriggerKind, TriggerShape};
+use crate::script_events::{Capsule, TriggerKind, TriggerShape};
 use crate::phys::PhysState;
 use crate::PlayWorld;
 use fnv_game::game::event;
@@ -61,13 +61,47 @@ use fnv_phys::CharacterParams;
 use fnv_script::vm::Value;
 use fnv_sim::FormId;
 use fnv_world::transform::ref_rotation;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+#[derive(Default)]
+struct TriggerScratch {
+    candidates: Vec<FormId>,
+    hit_candidates: Vec<FormId>,
+    shapes: Vec<(FormId, TriggerShape, [f32; 3])>,
+    actor_ids: HashSet<FormId>,
+    actors: Vec<(FormId, Capsule)>,
+    now: BTreeSet<(FormId, FormId)>,
+    touching: Vec<(FormId, FormId)>,
+}
+
+fn trigger_half_extents(shape: &TriggerShape) -> [f32; 3] {
+    let scale = if shape.scale > 0.0 { shape.scale } else { 1.0 };
+    match shape.kind {
+        TriggerKind::Sphere { radius } => [radius.abs() * scale; 3],
+        TriggerKind::Box { half_extents } => {
+            // Include the tolerance in TriggerShape::touches, measured in local units.
+            std::array::from_fn(|i| {
+                let row = &shape.rot[i * 3..][..3];
+                let extent: f32 = row.iter().zip(half_extents).map(|(r, h)| r.abs() * h.abs()).sum();
+                (extent + 0.01) * scale
+            })
+        }
+    }
+}
+
+fn overlaps_trigger_bounds(shape: &TriggerShape, half: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> bool {
+    !(0..3).any(|i| {
+        let margin = shape.pos[i].abs().max(lo[i].abs()).max(hi[i].abs()) * (8.0 * f32::EPSILON) + 0.001;
+        lo[i] > shape.pos[i] + half[i] + margin || hi[i] < shape.pos[i] - half[i] - margin
+    })
+}
 
 #[derive(Default)]
 pub struct Triggers {
     /// Actors that entered a trigger so far (each OnTriggerEnter), for the game digest test
     /// aid (nvforever game_digest.rs).
     pub entered: u64,
+    scratch: TriggerScratch,
     /// The volumes of each candidate, once read (empty: no usable primitive or model
     /// trigger), with the pose they were built at: a reference a script moves, turns
     /// or rescales gets them built again at its new pose (#1091).
@@ -282,9 +316,9 @@ pub fn model_shapes(objects: &[fnv_collide::CollisionObject], pos: [f32; 3], rot
 
 /// The actors that can fire triggers now, with their capsules: the player (its physics
 /// capsule, `player`) and the present, living NPCs and creatures of the loaded cells.
-fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, Capsule)> {
+fn actors(rt: &mut Runtime, phys: &PhysState, ids: &mut HashSet<FormId>, out: &mut Vec<(FormId, Capsule)>) {
     let placed = rt.game.world.placed;
-    let mut ids: BTreeSet<FormId> = BTreeSet::new();
+    ids.clear();
     for c in &rt.game.loaded_cells {
         let list = rt.triggers.actors_by_cell.entry(*c).or_insert_with(|| {
             placed.by_cell.get(c).map_or_else(Vec::new, |v| v.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))).collect())
@@ -295,8 +329,7 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
     // Actors a script moved in from elsewhere.
     ids.extend(g.moved.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))));
     let npc = CharacterParams::default();
-    let mut out = vec![(FormId::PLAYER_REF, player)];
-    for r in ids {
+    for r in ids.drain() {
         if !g.present(r) || g.extra.get(&r).is_some_and(|e| e.dead) || !g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)) {
             continue;
         }
@@ -307,7 +340,6 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         out.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
-    out
 }
 
 /// Decode a reference's Projectile Zone primitive (`XPRM` with `XTRI == PROJECTILE_ZONE`
@@ -377,8 +409,12 @@ pub fn crossed_projectile_zones(vols: &[(FormId, TriggerShape)], from: [f32; 3],
 pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Option<Capsule>, joining: bool) {
     let guest = rt.triggers.held_for_guest(rt.game.coop_guest, joining);
     let data = rt.game.data;
-    let mut candidates: Vec<FormId> = Vec::new();
-    let mut hit_candidates: Vec<FormId> = Vec::new();
+    let mut scratch = std::mem::take(&mut rt.triggers.scratch);
+    let TriggerScratch { candidates, hit_candidates, shapes, actor_ids, actors: caps, now, touching } = &mut scratch;
+    candidates.clear();
+    hit_candidates.clear();
+    shapes.clear();
+    caps.clear();
     for c in &rt.game.loaded_cells {
         for &r in data.scripted_by_cell.get(c).map_or(&[][..], |v| v.as_slice()) {
             let Some(placed) = rt.game.world.placed.get(r) else { continue };
@@ -397,8 +433,7 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
             }
         }
     }
-    let mut shapes = Vec::new();
-    for r in candidates {
+    for r in candidates.drain(..) {
         if !rt.game.present(r) {
             continue;
         }
@@ -457,10 +492,10 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
             }
             rt.triggers.waiting_since.remove(&r);
         }
-        shapes.extend(rt.triggers.shapes[&r].1.iter().map(|s| (r, *s)));
+        shapes.extend(rt.triggers.shapes[&r].1.iter().map(|s| (r, *s, trigger_half_extents(s))));
     }
     rt.triggers.prune_unloaded_projectile_zones(&rt.game);
-    for r in hit_candidates {
+    for r in hit_candidates.drain(..) {
         if !rt.game.present(r) {
             continue;
         }
@@ -497,50 +532,92 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
     let time = rt.game.time;
     rt.triggers.waiting_since.retain(|r, _| rt.triggers.waiting.contains_key(r));
     rt.game.scripts_held = held(&rt.triggers.waiting_since, time);
-    let Some(player) = player else { return };
-    let mut now = BTreeSet::new();
+    let Some(player) = player else {
+        rt.triggers.scratch = scratch;
+        return;
+    };
+    touching.clear();
     if !shapes.is_empty() {
+        let mut union_min = [f32::INFINITY; 3];
+        let mut union_max = [f32::NEG_INFINITY; 3];
+        for (_, shape, half) in shapes.iter().filter(|_| shapes.len() > 1) {
+            for i in 0..3 {
+                if shape.pos[i].is_finite() && half[i].is_finite() {
+                    union_min[i] = union_min[i].min(shape.pos[i] - half[i]);
+                    union_max[i] = union_max[i].max(shape.pos[i] + half[i]);
+                } else {
+                    union_min[i] = f32::NEG_INFINITY;
+                    union_max[i] = f32::INFINITY;
+                }
+            }
+        }
         // A co-op guest's game: only its own player, in the traps' volumes (above).
-        let who = if guest { vec![(FormId::PLAYER_REF, player)] } else { actors(rt, phys, player) };
-        for (a, cap) in who {
-            for (t, s) in &shapes {
-                if s.touches(&cap) {
-                    now.insert((*t, a));
+        caps.push((FormId::PLAYER_REF, player));
+        if !guest {
+            actors(rt, phys, actor_ids, caps);
+        }
+        for &(a, cap) in caps.iter() {
+            let (bottom, top) = cap.axis();
+            let radius = cap.radius.max(0.0);
+            let lo = bottom.map(|x| x - radius);
+            let hi = top.map(|x| x + radius);
+            if shapes.len() > 1 && (0..3).any(|i| {
+                let margin = union_min[i].abs().max(union_max[i].abs()).max(lo[i].abs()).max(hi[i].abs())
+                    * (8.0 * f32::EPSILON) + 0.001;
+                lo[i] > union_max[i] + margin || hi[i] < union_min[i] - margin
+            }) {
+                continue;
+            }
+            for (t, shape, half) in shapes.iter() {
+                if overlaps_trigger_bounds(shape, *half, lo, hi) && shape.touches(&cap) {
+                    touching.push((*t, a));
                 }
             }
         }
     }
-    let ch = trigger_changes(&rt.triggers.inside, &now);
+    touching.sort_unstable();
+    touching.dedup();
+    // Retain the nodes for pairs still touching, so an idle actor inside a
+    // trigger does not allocate the same set entry every frame.
+    if !now.iter().eq(touching.iter()) {
+        now.retain(|pair| touching.binary_search(pair).is_ok());
+        now.extend(touching.iter().copied());
+    }
     let g = &mut rt.game;
     let who = |g: &fnv_game::Game, a: FormId| if a == FormId::PLAYER_REF { "player".to_string() } else { g.data.name(a) };
-    rt.triggers.entered += ch.entered.len() as u64;
-    for &(t, a) in &ch.entered {
+    for &(t, a) in now.difference(&rt.triggers.inside) {
+        rt.triggers.entered += 1;
         bevy::log::info!("script: {} entered trigger {}", who(g, a), g.data.name(t));
         g.ref_event(t, event::ON_TRIGGER_ENTER, Some(Value::Ref(a.0)), Some(a));
     }
     // Each trigger's OnTrigger is its script's run for this frame, once however many
     // actors are inside (`Game::trigger_frame`: GetSecondsPassed counts from it).
-    let running: BTreeSet<FormId> = ch.inside.iter().map(|&(t, _)| t).collect();
-    for &t in &running {
-        g.trigger_frame(t);
+    let mut previous = None;
+    for &(t, _) in now.iter() {
+        if previous != Some(t) {
+            g.trigger_frame(t);
+            previous = Some(t);
+        }
     }
     // The runs for the second and later actors inside one trigger come 0 s after its
     // first (`Game::trigger_again`, issue #2455).
-    let mut ran = BTreeSet::new();
-    for &(t, a) in &ch.inside {
-        if !ran.insert(t) {
+    let mut previous = None;
+    for &(t, a) in now.iter() {
+        if previous == Some(t) {
             g.trigger_again(t);
         }
+        previous = Some(t);
         g.ref_event(t, event::ON_TRIGGER, Some(Value::Ref(a.0)), Some(a));
     }
-    for &(t, a) in &ch.left {
+    for &(t, a) in rt.triggers.inside.difference(now) {
         let loaded = g.cell_of(t).is_some_and(|c| g.loaded_cells.contains(&c));
         if leave_reported(a, g.present(t), loaded) {
             bevy::log::info!("script: {} left trigger {}", who(g, a), g.data.name(t));
             g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
         }
     }
-    rt.triggers.inside = now;
+    std::mem::swap(&mut rt.triggers.inside, now);
+    rt.triggers.scratch = scratch;
 }
 
 /// The triggers whose scripts wait for their volumes at game time `now`: those that
@@ -559,6 +636,23 @@ fn leave_reported(actor: FormId, present: bool, loaded: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rotated_scaled_trigger_keeps_capsule_tangencies() {
+        let shape = TriggerShape {
+            pos: [1000.0, 2000.0, 0.0],
+            rot: ref_rotation([0.0, 0.0, std::f32::consts::FRAC_PI_2]),
+            scale: 2.0,
+            kind: TriggerKind::Box { half_extents: [90.0, 10.0, 10.0] },
+        };
+        let capsule = Capsule { feet: [1000.0, 2190.0, 0.0], radius: 10.0, height: 30.0 };
+        // The capsule just touches the end of the long side in Y.
+        assert!(shape.touches(&capsule));
+        let (a, b) = capsule.axis();
+        let half = trigger_half_extents(&shape);
+        assert!(overlaps_trigger_bounds(&shape, half, a.map(|x| x - 10.0), b.map(|x| x + 10.0)));
+        assert!(!overlaps_trigger_bounds(&shape, half, [1100.0, 2190.0, 0.0], [1120.0, 2210.0, 30.0]));
+    }
 
     /// A co-op guest's game runs no trigger blocks: held while a guest, with
     /// what was inside forgotten, and run again once it is not.

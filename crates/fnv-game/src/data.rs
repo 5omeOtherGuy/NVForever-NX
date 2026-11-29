@@ -995,6 +995,10 @@ pub struct GameData {
     /// at their Info Index [hypothesis: dialogue.md §1.2], the order
     /// [`GameData::lines_tried`] starts from (dialogue.md §1.2).
     pub shared_lines: HashMap<FormId, Vec<FormId>>,
+    /// Pre-sorted topic lines by priority when priority differs from authored order [design].
+    priority_topics: HashMap<FormId, Vec<FormId>>,
+    /// Pre-sorted shared topic lines by priority when priority differs from authored order [design].
+    priority_shared_lines: HashMap<FormId, Vec<FormId>>,
     /// Link From turned round: for a topic X, the topics with a line whose Link From
     /// names X, in topic record order ([`TopicDef::order`]). A line of X leads to them as
     /// to its choices, in player dialogue, conversations between actors and on the radio
@@ -2043,6 +2047,8 @@ impl GameData {
             topics: HashMap::new(),
             lines_moved_by_previous: 0,
             shared_lines: HashMap::new(),
+            priority_topics: HashMap::new(),
+            priority_shared_lines: HashMap::new(),
             linked_from: HashMap::new(),
             follow_up_targets: HashSet::new(),
             topic_defs: HashMap::new(),
@@ -2498,6 +2504,20 @@ impl GameData {
             t.order = order.get(id).copied().unwrap_or((usize::MAX, 0));
         }
         d.shared_lines = shared_lines(&d.topics, &d.topic_defs, &d.infos);
+        let priority_orders = |topics: &HashMap<FormId, Vec<FormId>>| {
+            topics.iter().filter_map(|(&topic, lines)| {
+                let priorities = |&line: &FormId| std::cmp::Reverse(d.line_priority(line));
+                if lines.is_sorted_by_key(priorities) {
+                    return None;
+                }
+                let mut ranked = lines.clone();
+                ranked.sort_by_key(priorities);
+                Some((topic, ranked))
+            }).collect()
+        };
+        let (topics, shared) = (priority_orders(&d.topics), priority_orders(&d.shared_lines));
+        d.priority_topics = topics;
+        d.priority_shared_lines = shared;
         d.linked_from = linked_from(&d.topic_defs, &d.infos);
         d.follow_up_targets = d.infos.values().flat_map(|i| i.follow_ups.iter().copied()).collect();
         let mut top: Vec<&TopicDef> = d.topic_defs.values().filter(|t| t.top_level() && t.topic_type == topic_type::TOPIC).collect();
@@ -2694,9 +2714,11 @@ impl GameData {
     /// Tab, priority; owner statement 2026-10-10 for equal priorities and for the order
     /// inside a quest; docs/spec-notes/dialogue.md §4].
     pub fn lines_by_priority(&self, topic: FormId) -> Vec<FormId> {
-        let mut lines: Vec<FormId> = self.topics.get(&topic).cloned().unwrap_or_default();
-        lines.sort_by_key(|i| std::cmp::Reverse(self.line_priority(*i)));
-        lines
+        self.lines_by_priority_slice(topic).to_vec()
+    }
+
+    fn lines_by_priority_slice(&self, topic: FormId) -> &[FormId] {
+        self.priority_topics.get(&topic).or_else(|| self.topics.get(&topic)).map_or(&[], Vec::as_slice)
     }
 
     /// The lines an actor can say for `topic`, in the order they are tried: its own lines
@@ -2706,10 +2728,13 @@ impl GameData {
     /// player lines whose choices all lack lines of their own, 250 get a choice with
     /// lines this way, dialogue.md §1.2], sorted as [`GameData::lines_by_priority`].
     pub fn lines_tried(&self, topic: FormId) -> Vec<FormId> {
-        let Some(merged) = self.shared_lines.get(&topic) else { return self.lines_by_priority(topic) };
-        let mut lines = merged.clone();
-        lines.sort_by_key(|i| std::cmp::Reverse(self.line_priority(*i)));
-        lines
+        self.lines_tried_slice(topic).to_vec()
+    }
+
+    /// Borrow the pre-ranked lines for run-time selection.
+    pub(crate) fn lines_tried_slice(&self, topic: FormId) -> &[FormId] {
+        self.priority_shared_lines.get(&topic).or_else(|| self.shared_lines.get(&topic))
+            .map_or_else(|| self.lines_by_priority_slice(topic), Vec::as_slice)
     }
 
     /// The text the player sees for a topic whose line would be `info`: the line's

@@ -241,7 +241,7 @@ impl<'a> Game<'a> {
     /// Whether the line has been said, for its Say Once flag: a value a script set first,
     /// else whether any actor said it.
     pub fn said_once(&self, info: FormId) -> bool {
-        self.dialogue_edits.said_once.get(&info).copied().unwrap_or_else(|| self.said.iter().any(|&(_, i)| i == info))
+        self.dialogue_edits.said_once.get(&info).copied().unwrap_or_else(|| self.said.contains_info(info))
     }
 
     /// Set the line's said-once value: `bake` writes it into the said lines the save
@@ -253,10 +253,36 @@ impl<'a> Game<'a> {
             if said {
                 self.said.insert((FormId(0), info));
             } else {
-                self.said.retain(|&(_, i)| i != info);
+                self.said.remove_info(info);
             }
         } else {
             self.dialogue_edits.said_once.insert(info, said);
         }
+    }
+}
+#[cfg(test)]
+mod said_history_tests {
+    use super::*;
+    use crate::game::SaidLines;
+
+    #[test]
+    fn duplicate_speakers_and_baked_reset_keep_the_info_index_in_sync() {
+        let (info, other) = (FormId(10), FormId(11));
+        let (speaker, baked) = ((FormId(7), info), (FormId(0), info));
+        let mut said = SaidLines::default();
+        assert!(said.insert(speaker));
+        assert!(!said.insert(speaker));
+        assert!(said.insert(baked));
+        assert!(said.insert((FormId(7), other)));
+        assert!(said.contains_info(info));
+        assert_eq!(said.len(), 3);
+        said.remove_info(info);
+        assert!(!said.contains_info(info));
+        assert!(!said.contains(&speaker));
+        assert!(!said.contains(&baked));
+        assert!(said.contains_info(other));
+        said.clear();
+        assert!(!said.contains_info(other));
+        assert!(said.is_empty());
     }
 }

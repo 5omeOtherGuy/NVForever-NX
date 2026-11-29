@@ -89,8 +89,45 @@ impl<const N: usize> Keys<N> {
         self.keys.is_empty()
     }
 
+    /// Find interval index `i` such that `ks[i].time <= t < ks[i + 1].time` (or clamped to
+    /// `0..=ks.len() - 2`), probing the uniform-interval estimate first so uniformly spaced
+    /// 30 Hz `.kf` tracks resolve in O(1) without binary-search cache misses [design].
+    #[inline]
+    fn bracket(&self, t: f32) -> usize {
+        let ks = &self.keys;
+        let last_idx = ks.len() - 2;
+        if last_idx == 0 {
+            return 0;
+        }
+        if last_idx <= 4 {
+            let mut i = 0;
+            while i < last_idx && ks[i + 1].time <= t {
+                i += 1;
+            }
+            return i;
+        }
+        let t0 = ks[0].time;
+        let span = ks[last_idx + 1].time - t0;
+        if span > 0.0 {
+            let est = (((t - t0) / span) * ((last_idx + 1) as f32)) as usize;
+            let est = est.min(last_idx);
+            if ks[est].time <= t {
+                if t < ks[est + 1].time {
+                    return est;
+                }
+                if est < last_idx && ks[est + 1].time <= t && t < ks[est + 2].time {
+                    return est + 1;
+                }
+            } else if est > 0 && ks[est - 1].time <= t {
+                return est - 1;
+            }
+        }
+        ks.partition_point(|k| k.time <= t).saturating_sub(1).min(last_idx)
+    }
+
     /// Value at time `t`, clamped to the first/last key. Quaternions (N = 4) are
     /// interpolated component-wise and normalised by the caller.
+    #[inline]
     pub fn sample(&self, t: f32) -> Option<[f32; N]> {
         let ks = &self.keys;
         let first = ks.first()?;
@@ -101,7 +138,7 @@ impl<const N: usize> Keys<N> {
         if t >= last.time {
             return Some(last.value);
         }
-        let i = ks.partition_point(|k| k.time <= t).saturating_sub(1).min(ks.len() - 2);
+        let i = self.bracket(t);
         let (a, b) = (&ks[i], &ks[i + 1]);
         let span = b.time - a.time;
         let u = if span > 0.0 { (t - a.time) / span } else { 0.0 };
@@ -445,6 +482,7 @@ impl<const N: usize> Channel<N> {
         self.sample_raw(t).filter(finite)
     }
 
+    #[inline]
     fn sample_raw(&self, t: f32) -> Option<[f32; N]> {
         match self {
             Channel::Static(v) => *v,
@@ -588,7 +626,7 @@ pub fn sample_quat_keys(k: &Keys<4>, t: f32) -> Option<[f32; 4]> {
     if t >= last.time {
         return Some(last.value);
     }
-    let i = ks.partition_point(|x| x.time <= t).saturating_sub(1).min(ks.len() - 2);
+    let i = k.bracket(t);
     let (a, b) = (&ks[i], &ks[i + 1]);
     if k.kind == KeyKind::Constant {
         return Some(a.value);
@@ -1031,6 +1069,32 @@ pub fn sequences(file: &crate::NifFile, dec: &Decoded) -> Vec<Sequence> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estimated_key_brackets_preserve_values_at_irregular_and_uniform_times() {
+        for times in [
+            vec![0.0, 1.0],
+            (0..32).map(|i| i as f32 / 30.0).collect(),
+            vec![0.0, 0.05, 0.11, 0.11, 0.12, 0.68, 0.8, 0.99, 1.0],
+        ] {
+            let keys: Vec<_> = times.iter().enumerate().map(|(i, &time)| key(time, [i as f32])).collect();
+            let channel = Channel::Keys(Keys { kind: KeyKind::Linear, keys: keys.clone() });
+            let first = &keys[0];
+            let last = keys.last().unwrap();
+            for t in times.iter().copied().chain((-25..=125).map(|i| i as f32 / 100.0)) {
+                let expected = if t <= first.time {
+                    first.value
+                } else if t >= last.time {
+                    last.value
+                } else {
+                    let next = keys.partition_point(|k| k.time <= t);
+                    let (a, b) = (&keys[next - 1], &keys[next]);
+                    lerp(a.value, b.value, (t - a.time) / (b.time - a.time))
+                };
+                assert_eq!(channel.sample(t), Some(expected), "at {t} with keys {times:?}");
+            }
+        }
+    }
 
     #[test]
     fn path_places_follow_the_share_of_the_curve() {

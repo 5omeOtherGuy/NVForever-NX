@@ -91,10 +91,10 @@ impl<'a> Game<'a> {
 
     /// A package's definition: a script's change of it, else the record's.
     pub fn package_def(&self, p: &FormId) -> Option<&'a PackageDef> {
-        match self.package_overrides.get(p) {
-            Some(d) => Some(*d),
-            None => self.data.package_defs.get(p),
+        if self.package_overrides.is_empty() {
+            return self.data.package_defs.get(p);
         }
+        self.package_overrides.get(p).copied().or_else(|| self.data.package_defs.get(p))
     }
 
     /// The time schedules are checked against: GameHour and the calendar day (the

@@ -375,7 +375,7 @@ impl<'a> Game<'a> {
     pub(crate) fn no_line_for_speaker(&self, speaker: FormId, topic: FormId) -> bool {
         let data = self.data;
         let dv = self.dialogue_view();
-        let lines = data.lines_tried(topic);
+        let lines = data.lines_tried_slice(topic);
         !lines.is_empty() && lines.iter().all(|i| dv.info(i).is_some_and(|def| self.fixed_speaker_refuses(def, speaker)))
     }
 
@@ -491,7 +491,7 @@ impl<'a> Game<'a> {
     pub fn has_greeting(&mut self, speaker: FormId) -> bool {
         let data = self.data;
         let Some(topic) = data.greeting else { return false };
-        data.lines_tried(topic).iter().any(|&i| self.can_say(speaker, Some(FormId::PLAYER_REF), i))
+        data.lines_tried_slice(topic).iter().any(|&i| self.can_say(speaker, Some(FormId::PLAYER_REF), i))
     }
 
     /// [`Game::select_line`] among the lines `keep` accepts: the others count as lines
@@ -503,8 +503,8 @@ impl<'a> Game<'a> {
     /// [`Game::select_line_where`] for an actor or a radio station ([`Game::can_say_as`]).
     pub(crate) fn select_line_as(&mut self, speaker: FormId, listener: Option<FormId>, topic: FormId, keep: impl Fn(&InfoDef) -> bool, says: Says) -> Option<FormId> {
         let data = self.data;
-        let lines = data.lines_tried(topic);
-        self.select_among(speaker, listener, &lines, &keep, false, says)
+        let lines = data.lines_tried_slice(topic);
+        self.select_among(speaker, listener, lines, &keep, false, says)
     }
 
     /// [`Game::select_line_where`] for a topic the player chooses from a list: lines that
@@ -520,13 +520,13 @@ impl<'a> Game<'a> {
     pub(crate) fn select_choice_line(&mut self, speaker: FormId, listener: Option<FormId>, topic: FormId, keep: impl Fn(&InfoDef) -> bool) -> Option<FormId> {
         let data = self.data;
         let dv = self.dialogue_view();
-        let lines = data.lines_tried(topic);
+        let lines = data.lines_tried_slice(topic);
         if lines.iter().any(|i| dv.is_follow_up(i)) {
-            if let Some(i) = self.select_among(speaker, listener, &lines, &keep, true, Says::Actor) {
+            if let Some(i) = self.select_among(speaker, listener, lines, &keep, true, Says::Actor) {
                 return Some(i);
             }
         }
-        self.select_among(speaker, listener, &lines, &keep, false, Says::Actor)
+        self.select_among(speaker, listener, lines, &keep, false, Says::Actor)
     }
 
     /// Steps 2 and 3 of [`Game::select_line`] over `lines` in their order; with
@@ -1037,7 +1037,7 @@ impl<'a> Game<'a> {
         let (data, dv, listener) = (self.data, self.dialogue_view(), Some(FormId::PLAYER_REF));
         self.next_follow_up(actor, def).is_none()
             && !self.player_links(topic, def).iter().any(|l| {
-                let lines = data.lines_tried(l.topic);
+                let lines = data.lines_tried_slice(l.topic);
                 lines.iter().any(|i| dv.info(i).is_some_and(|d| l.takes_for_player(d)) && self.can_say(actor, listener, *i))
             })
     }
@@ -1799,9 +1799,9 @@ impl<'a> Game<'a> {
         self.idle_said.retain(|_, at| now - *at < IDLE_LINE_MEMORY);
         let stale: BTreeSet<FormId> = self.idle_said.keys().copied().collect();
         let data = self.data;
-        let lines = data.lines_tried(topic);
+        let lines = data.lines_tried_slice(topic);
         let listener = Some(FormId::PLAYER_REF);
-        let Some(info) = self.select_among_but(actor, listener, &lines, &keep, false, Says::Actor, &stale) else {
+        let Some(info) = self.select_among_but(actor, listener, lines, &keep, false, Says::Actor, &stale) else {
             if kind != LineKind::Hello {
                 self.emit(EventKind::NoLine { speaker: actor, topic });
             }
@@ -1953,11 +1953,11 @@ impl<'a> Game<'a> {
         if !self.present(speaker) || self.extra.get(&speaker).is_some_and(|e| e.dead) || self.is_talking(speaker) {
             return;
         }
-        let lines = data.lines_tried(said.topic);
+        let lines = data.lines_tried_slice(said.topic);
         let Some(at) = lines.iter().position(|&i| i == said.info) else { return };
-        let later: Vec<FormId> = lines[at + 1..].to_vec();
+        let later = &lines[at + 1..];
         let listener = said.target.or(Some(FormId::PLAYER_REF));
-        let Some(info) = self.select_among(speaker, listener, &later, &|_: &InfoDef| true, false, Says::Actor) else { return };
+        let Some(info) = self.select_among(speaker, listener, later, &|_: &InfoDef| true, false, Says::Actor) else { return };
         let kind = if said.say_to { LineKind::SayTo } else { LineKind::Say };
         self.say_line(speaker, said.target, said.topic, info, kind);
         self.set_line_look(speaker, said.look);

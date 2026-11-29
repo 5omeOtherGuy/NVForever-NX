@@ -33,7 +33,7 @@
 use super::frame::{Align, Ctx, Kit, FILL, LINE, MAIN, TEXT, THICK};
 use super::{Phase, PipBoy, PipBoyScreen, UsePipBoy, CANVAS, CLIP_SECONDS, HOLD_SECONDS};
 use crate::bindings::{Control, ControlHold, ControlInput};
-use crate::control::{PlayerControl, Pov};
+use crate::control::{ControlLocks, PlayerControl, Pov};
 use crate::interface::{at, pipboy_amber as amber};
 use crate::menu::model::{Category, Command, MenuModel, Side};
 use crate::menu::ActiveMenu;
@@ -152,7 +152,7 @@ pub struct Glance {
 
 impl Default for Glance {
     fn default() -> Self {
-        Glance { on: true, phase: Phase::Down, clip_time: 0.0, tab: 0, zoom: 1, saved_pov: None, model: None, status: None, items_age: 0.0, map_age: f32::MAX }
+        Glance { on: false, phase: Phase::Down, clip_time: 0.0, tab: 0, zoom: 1, saved_pov: None, model: None, status: None, items_age: 0.0, map_age: f32::MAX }
     }
 }
 
@@ -291,10 +291,23 @@ fn make_image(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(MapImage(images.add(image)));
 }
 
-/// Whether the glance may be up now.
+/// Whether the glance may be up now. A script's Pip-Boy lock holds it as it holds the
+/// full Pip-Boy [documented: GECK wiki DisablePlayerControls, PipboyFlag]; a knocked down
+/// or dead player has every lock on (`crate::script::ScriptState::locks`), and furniture
+/// holding the player ([`crate::furniture::PlayerSeat`]) leaves no arm free [design].
 #[allow(clippy::too_many_arguments)]
-fn allowed(glance: &Glance, state: PlayState, active: &ActiveMenu, paused: bool, pip: &PipBoy, use_pipboy: &UsePipBoy, sim: Option<&SimState>, control: &PlayerControl) -> bool {
-    glance.on && state == PlayState::Playing && active.0.is_none() && !paused && !pip.shown() && use_pipboy.on && sim.is_some_and(super::wears_pipboy) && control.portrait.is_none() && !control.cinematic
+fn allowed(glance: &Glance, state: PlayState, active: &ActiveMenu, paused: bool, pip: &PipBoy, use_pipboy: &UsePipBoy, wears: bool, control: &PlayerControl, locks: ControlLocks, seated: bool) -> bool {
+    glance.on
+        && state == PlayState::Playing
+        && active.0.is_none()
+        && !paused
+        && !pip.shown()
+        && use_pipboy.on
+        && wears
+        && control.portrait.is_none()
+        && !control.cinematic
+        && !locks.pipboy
+        && !seated
 }
 
 /// The Pip-Boy Glance control raises and lowers the glance; anything that leaves no room for it puts it down. Runs
@@ -312,8 +325,11 @@ pub(super) fn update(
     sim: Option<Res<SimState>>,
     mut control: ResMut<PlayerControl>,
     mut glance: ResMut<Glance>,
+    (locks, seat): (Option<Res<ControlLocks>>, Option<Res<crate::furniture::PlayerSeat>>),
 ) {
-    let ok = allowed(&glance, *state.get(), &active, paused.0, &pip, &use_pipboy, sim.as_deref(), &control);
+    let locks = locks.as_deref().copied().unwrap_or_default();
+    let seated = seat.is_some_and(|s| s.hold.is_some());
+    let ok = allowed(&glance, *state.get(), &active, paused.0, &pip, &use_pipboy, sim.as_deref().is_some_and(super::wears_pipboy), &control, locks, seated);
     if glance.shown() && (!ok || active.0.is_some()) {
         // The full Pip-Boy (or another menu) takes over: the arm is gone at once.
         glance.drop_now();
@@ -368,27 +384,31 @@ pub enum Ask {
     Drop,
 }
 
-/// The keyboard's and the controller's asks ([`Ask`]).
-pub fn asks(keys: &ButtonInput<KeyCode>, pads: &[&Gamepad], controller: bool) -> Vec<Ask> {
+/// The keyboard's and the controller's asks ([`Ask`]). A key the player bound to one of
+/// the game's controls (the arrows to movement, say) stays that control's: the glance
+/// leaves it alone, so the player does not both walk and switch tabs [design].
+pub fn asks(keys: &ButtonInput<KeyCode>, pads: &[&Gamepad], controller: bool, bindings: &crate::bindings::Bindings) -> Vec<Ask> {
     use KeyCode::*;
+    let bound: Vec<KeyCode> = bindings.all().filter(|(c, _)| *c != Control::PipBoyGlance).filter_map(|(_, b)| b.key).collect();
+    let key = |k: KeyCode| !bound.contains(&k) && keys.just_pressed(k);
     let mut out = Vec::new();
     let pad = |b: GamepadButton| controller && pads.iter().any(|g| g.just_pressed(b));
-    if keys.just_pressed(ArrowLeft) || pad(GamepadButton::DPadLeft) {
+    if key(ArrowLeft) || pad(GamepadButton::DPadLeft) {
         out.push(Ask::Tab(-1));
     }
-    if keys.just_pressed(ArrowRight) || pad(GamepadButton::DPadRight) {
+    if key(ArrowRight) || pad(GamepadButton::DPadRight) {
         out.push(Ask::Tab(1));
     }
-    if keys.just_pressed(ArrowUp) || pad(GamepadButton::DPadUp) {
+    if key(ArrowUp) || pad(GamepadButton::DPadUp) {
         out.push(Ask::Row(-1));
     }
-    if keys.just_pressed(ArrowDown) || pad(GamepadButton::DPadDown) {
+    if key(ArrowDown) || pad(GamepadButton::DPadDown) {
         out.push(Ask::Row(1));
     }
-    if keys.any_just_pressed([Enter, NumpadEnter]) || pad(GamepadButton::West) {
+    if key(Enter) || key(NumpadEnter) || pad(GamepadButton::West) {
         out.push(Ask::Use);
     }
-    if keys.any_just_pressed([Backspace, Delete]) || pad(GamepadButton::North) {
+    if key(Backspace) || key(Delete) || pad(GamepadButton::North) {
         out.push(Ask::Drop);
     }
     out
@@ -414,7 +434,7 @@ pub(super) fn keys(
     let Some(mut sim) = sim else { return };
     let g = &mut *glance;
     let pads: Vec<&Gamepad> = pads.iter().collect();
-    let asks = asks(&keys, &pads, bindings.device == crate::bindings::InputDevice::Controller);
+    let asks = asks(&keys, &pads, bindings.device == crate::bindings::InputDevice::Controller, &bindings);
     let dt = time.delta_secs();
     g.items_age += dt;
     let tab_before = g.tab;
@@ -625,7 +645,7 @@ pub(super) fn draw(
         for (i, t) in TABS.iter().enumerate() {
             let x = MAIN.min.x + w * (i as f32 + 0.5);
             let b = if i == view.tab { TEXT } else { super::frame::DIMMED };
-            c.text(r, 2, t, x, y + 10.0, Align::Centre, amber(b));
+            c.text(r, 2, fnv_util::words::tr(t), x, y + 10.0, Align::Centre, amber(b));
             if i == view.tab {
                 c.line(r, x - w * 0.4, y + 48.0, w * 0.8, THICK, amber(LINE));
             }
@@ -778,6 +798,35 @@ pub fn render_map(map: &LiveMap, per_px: f32, size: [usize; 2], rgb: [u8; 3]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script's Pip-Boy lock (DisablePlayerControls; every lock while knocked down) and
+    /// furniture holding the player keep the glance down, as they keep the full Pip-Boy shut.
+    #[test]
+    fn the_glance_stays_down_under_the_pipboy_lock_and_in_furniture() {
+        let glance = Glance { on: true, ..Glance::default() };
+        let (active, pip, use_pipboy, control) = (ActiveMenu::default(), PipBoy::default(), UsePipBoy::default(), PlayerControl::default());
+        let ok = |locks: ControlLocks, seated: bool| allowed(&glance, PlayState::Playing, &active, false, &pip, &use_pipboy, true, &control, locks, seated);
+        assert!(ok(ControlLocks::default(), false));
+        assert!(!ok(ControlLocks { pipboy: true, ..ControlLocks::default() }, false), "the script's Pip-Boy lock");
+        assert!(!ok(ControlLocks::ALL, false), "knocked down: every lock");
+        assert!(ok(ControlLocks { movement: true, ..ControlLocks::default() }, false), "a movement lock alone leaves the arm");
+        assert!(!ok(ControlLocks::default(), true), "seated in furniture");
+        assert!(!allowed(&Glance::default(), PlayState::Playing, &active, false, &pip, &use_pipboy, true, &control, ControlLocks::default(), false), "off by default");
+    }
+
+    /// A key bound to a game control is that control's, not the glance's.
+    #[test]
+    fn keys_bound_to_controls_are_left_alone() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::ArrowLeft);
+        keys.press(KeyCode::ArrowUp);
+        let mut b = crate::bindings::Bindings::game_defaults();
+        assert_eq!(asks(&keys, &[], false, &b), [Ask::Tab(-1), Ask::Row(-1)]);
+        b.set(Control::Forward, crate::bindings::Binding { key: Some(KeyCode::ArrowUp), mouse: None });
+        assert_eq!(asks(&keys, &[], false, &b), [Ask::Tab(-1)], "the arrow walks forward instead");
+        b.set(Control::PipBoyGlance, crate::bindings::Binding { key: Some(KeyCode::ArrowLeft), mouse: None });
+        assert_eq!(asks(&keys, &[], false, &b), [Ask::Tab(-1)], "the glance's own key is not a game control's");
+    }
 
     fn lit(px: &[u8], size: [usize; 2], at: Vec2) -> bool {
         let (x, y) = (at.x as usize, at.y as usize);

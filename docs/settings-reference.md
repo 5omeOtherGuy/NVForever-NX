@@ -1846,7 +1846,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
   Additional Features). Left and Right change the tab, Up and Down the row (on the map,
   the zoom), Enter uses the item and Backspace drops it (the D-pad, X and Y on a
-  controller). On by default; its key is unbound, so it changes nothing until the key is used.
+  controller). Off by default, as every NVF Features part; once on, its key is still unbound until you bind it.
   Not in the original.
 - Registered in `engine/nvf-play/src/pipboy/glance.rs`
 

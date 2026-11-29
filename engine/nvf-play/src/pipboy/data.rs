@@ -825,7 +825,7 @@ pub struct Game<'w> {
 /// What the player presses.
 #[derive(SystemParam)]
 pub struct Input<'w, 's> {
-    keys: crate::pad::ActionButtons<'w, KeyCode>,
+    keys: crate::pad::PageKeys<'w>,
     wheel: MessageReader<'w, 's, MouseWheel>,
     touch_wheel: Option<Res<'w,super::touch_scroll::WheelFrame>>,
     physical:Option<Res<'w,super::touch_scroll::PhysicalPriority>>,
@@ -3307,38 +3307,6 @@ fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_worl
     while !o.done() && started.elapsed() < budget {
         o.advance(OUTLINE_BATCH, |p, reach| q.ray(p, [0.0, 0.0, -1.0], reach, &filter).map(|h| h.point[2]).or_else(|| ground(p[0], p[1])));
     }
-}
-
-/// The map the Pip-Boy glance shows (`super::glance`): the DATA page's own map, the Local Map
-/// (`world_tab` false) or the World Map, gathered as the full page gathers it but for the
-/// view the glance keeps: centred on the player, at the magnification `mag`, no pointer. The
-/// full page's pan and zoom are put back after, so opening it finds them as it left them.
-/// Drawn by [`draw_map`], the page's own drawing.
-pub(crate) fn glance_map(st: &mut DataState, game: &mut Game, images: &mut Assets<Image>, world_tab: bool, mag: f32) -> MapShown {
-    let saved = (st.centre, st.magnify, st.cursor);
-    st.centre = [None, None];
-    st.cursor = [None, None];
-    st.magnify = [mag.clamp(ZOOM.0, ZOOM.1); 2];
-    let shown = if world_tab {
-        world_map(st, game, None, false)
-    } else {
-        advance_outline(st, game, images);
-        local_map(st, game, None)
-    };
-    (st.centre, st.magnify, st.cursor) = saved;
-    shown
-}
-
-/// Whether the player is indoors (the glance opens on the Local Map there, on the World Map
-/// outdoors); `None` before the player is placed.
-pub(crate) fn indoors(game: &Game) -> Option<bool> {
-    game.player.as_ref()?;
-    game.location.as_ref().map(|l| l.interior.is_some())
-}
-
-/// A map in its window as the DATA page draws it (the glance, `super::glance`).
-pub(super) fn draw_map(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MapShown) {
-    map(p, c, m);
 }
 
 /// Whether two outlines' keys are of the same place and floor (the interior, the worldspace

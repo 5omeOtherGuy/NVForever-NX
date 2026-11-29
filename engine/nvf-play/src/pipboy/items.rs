@@ -464,7 +464,7 @@ pub fn keys(
     pip: Res<PipBoy>,
     (repair, modding): (Res<super::repair::PipRepair>, Res<super::item_mod::PipItemMod>),
     active: Res<ActiveMenu>,
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     (mut wheel,touch_wheel,physical): (MessageReader<MouseWheel>,Option<Res<super::touch_scroll::WheelFrame>>,Option<Res<super::touch_scroll::PhysicalPriority>>),
     mut lines: Local<f32>,
     mut out: MessageWriter<MenuInput>,
@@ -550,11 +550,11 @@ pub fn keys(
 /// (`super::hover_takes`: the list redrawn under a resting pointer as the keys or the D-pad
 /// step it leaves their choice alone, #2310) and the wheel does not hold it
 /// (`crate::menu::WheelHold`: a list redrawn under a resting pointer would undo the wheel).
-fn on_row_over(over: On<PointerOver>, rows: Query<&RowButton>, active: Res<ActiveMenu>, glance: Option<Res<super::glance::Glance>>, hold: Option<Res<crate::menu::WheelHold>>, moved: Option<Res<super::PointerMoved>>, mut out: MessageWriter<MenuInput>) {
+fn on_row_over(over: On<PointerOver>, rows: Query<&RowButton>, active: Res<ActiveMenu>, hold: Option<Res<crate::menu::WheelHold>>, moved: Option<Res<super::PointerMoved>>, mut out: MessageWriter<MenuInput>) {
     if hold.is_some_and(|h| h.held()) || !super::hover_takes(moved.as_deref()) {
         return;
     }
-    let (Ok(r), Some(m)) = (rows.get(over.entity), active.0.as_ref().or(glance.as_deref().and_then(|g| g.model.as_ref()))) else { return };
+    let (Ok(r), Some(m)) = (rows.get(over.entity), active.0.as_ref()) else { return };
     if m.selected[Side::Player as usize] != r.0 {
         out.write(MenuInput(Command::Hover(Side::Player, r.0)));
     }
@@ -574,8 +574,8 @@ pub(super) fn binding_fixture_row(world: &mut World, index: usize) -> Entity {
 }
 fn on_row_click(
     click: On<PointerClick>,
-    (rows, active, glance): (Query<&RowButton>, Res<ActiveMenu>, Option<Res<super::glance::Glance>>),
-    keys: crate::pad::ActionButtons<KeyCode>,
+    (rows, active): (Query<&RowButton>, Res<ActiveMenu>),
+    keys: crate::pad::PageKeys,
     (mut hold, mut hotkeys): (ResMut<HotkeyHold>, ResMut<Hotkeys>),
     mut out: MessageWriter<MenuInput>,
     (touch,admission): (Option<Res<super::touch_items::TouchItems>>,super::touch_items::Admission),
@@ -593,8 +593,7 @@ fn on_row_click(
     if click.button == PointerButton::Secondary && !no_right_drop {
         if hold.slot.is_none() {
             let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-            let model = active.0.as_ref().or(glance.as_deref().and_then(|g| g.model.as_ref()));
-            let ctrl = model.is_some_and(|m| m.qtt_select_short_keys) && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+            let ctrl = active.0.as_ref().is_some_and(|m| m.qtt_select_short_keys) && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
             out.write(MenuInput(Command::Hover(Side::Player, r.0)));
             out.write(MenuInput(if shift { Command::DropStack } else if ctrl { Command::DropSingle } else { Command::Drop }));
         }
@@ -602,7 +601,7 @@ fn on_row_click(
     }
     match hold.slot {
         Some(slot) if click.button == PointerButton::Primary => {
-            if let Some(row) = active.0.as_ref().or(glance.as_deref().and_then(|g| g.model.as_ref())).and_then(|m| m.list(Side::Player).rows.get(r.0)) {
+            if let Some(row) = active.0.as_ref().and_then(|m| m.list(Side::Player).rows.get(r.0)) {
                 hold.said = Some(super::hotkey_panel::assign_row(&mut hotkeys, slot, row, deselect));
             }
         }
@@ -769,36 +768,6 @@ pub fn draw(
             m.scroll[Side::Player as usize] = first;
         }
     }
-}
-
-/// The ITEMS page as the Pip-Boy glance shows it (`super::glance`): the page's own heading,
-/// list and selected item's figures, drawn by the pieces above from the glance's model
-/// (the hints and the hotkey panel stay the full Pip-Boy's). Returns the first row drawn,
-/// which the model keeps as its scroll position as the full page does.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn glance_page(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, sim: &mut SimState, mut script: Option<&mut crate::script::ScriptState>, combat: Option<&crate::combat::Combat>, tab: usize, first: usize, heights: &[f32]) {
-    let caps = sim.world.item_count(FormId::PLAYER_REF, model::CAPS).unwrap_or(0);
-    let selected = m.list(Side::Player).rows.get(m.selected[Side::Player as usize]);
-    let info = selected.map(|r| (r.icon.clone(), Info { dps: None, ..info_of(r, combat, sim, None, script.as_deref_mut()) }));
-    let (hp, dt) = heading(sim, script, combat);
-    let cards = [
-        Card::new(WG.0, WG.1, built_in_label("sInventoryWeight"), wg_text(m)),
-        Card::new(HP.0, HP.1, built_in_label("sHitPointsShort"), hp),
-        Card::new(DT.0, DT.1, built_in_label("sInventoryDamageThreshold"), dt),
-        Card::new(CAPS.0, CAPS.1, built_in_label("sInventoryCaps"), caps.to_string()),
-    ];
-    frame::heading(p, c, Page::Items.title(), &cards);
-    list(p, c, m, first, heights, tab);
-    if let Some((icon, i)) = &info {
-        item_info(p, c, icon.as_deref(), i);
-    }
-}
-
-/// The rows' heights and the first row the glance draws ([`glance_page`]).
-pub(super) fn glance_rows(c: &mut Ctx, m: &MenuModel) -> (usize, Vec<f32>) {
-    let heights = row_heights(c, m);
-    let first = if m.pointer_pick { m.scroll[Side::Player as usize].min(heights.len()) } else { first_shown(&heights, m.scroll[Side::Player as usize], m.selected[Side::Player as usize], LIST.height()) };
-    (first, heights)
 }
 
 /// The ITEMS page's hints on the tab of `tab`, top to bottom, for the selected row

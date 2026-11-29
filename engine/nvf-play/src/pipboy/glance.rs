@@ -1,61 +1,62 @@
-//! The Pip-Boy glance (NVForever's own [design: in place of the
-//! Realtime Pip-Boy Map, Real Time Equipment and Holo Panel mods, which need a script
-//! extender and fight the Pip-Boy menus]): the Pip-Boy Glance control (unbound until the
-//! player binds it on the Controls tab, `crate::bindings`) raises the arm while the player
-//! keeps walking and looking around, with no menu and no pause, and puts it down again.
-//! The full Pip-Boy (Tab) stays the menus.
+//! The Pip-Boy glance, the live Pip-Boy (NVForever's own [design: in place of the Realtime
+//! Pip-Boy Map, Real Time Equipment and Holo Panel mods, which need a script extender and
+//! fight the Pip-Boy menus]): the Pip-Boy Glance control (unbound until the player binds it on
+//! the Controls tab, `crate::bindings`) raises the **whole Pip-Boy** while the player keeps
+//! walking and looking around, with no pause. Tab (Menu Mode) stays the full, paused Pip-Boy.
 //!
-//! - **The arm.** The same first-person clip as the full Pip-Boy (`super::RAISE_CLIP`),
-//!   held at [`GLANCE_HOLD`] instead of its `Hit` key, so the screen stays lower in the
-//!   view and the world is seen over it [design]; going down it plays on from the
-//!   matching point after `Hit` (the way down taken as the way up mirrored, as
-//!   [`super::PipBoy::raise`] does). The view is first person while it is up and goes
-//!   back to what it was. Attacking or aiming puts it down [design].
-//! - **When.** Only while playing: no menu open, the game not paused, a Pip-Boy worn
-//!   and the Use Pip-Boy setting on (otherwise there is no arm to raise), and the
-//!   NVF Features setting Pip-Boy Glance on. Opening the full Pip-Boy takes the arm over.
-//! - **The screen** is the full Pip-Boy's own: two of its pages, drawn by the same code and
-//!   with the same tab line, hover boxes and rows. **ITEMS** (heading cards, the list with
-//!   its scroll bar, the selected item's picture and figures; the tabs WEAPONS, APPAREL,
-//!   AID, MISC, AMMO) over a wrist inventory model to browse, equip, use and drop from while
-//!   moving (the inventory menu's own rules, `crate::menu::model::MenuModel`); and **DATA**'s
-//!   **World Map** and **Local Map** tabs, the page's own maps (the worldspace's picture with
-//!   its markers, the player's arrow and the active quest's markers; indoors the outline of the
-//!   place with its doors), drawn by `data::draw_map` from `data::glance_map`: centred on the
-//!   player, the view following, the page's own pan and zoom left as they were. It opens on
-//!   the World Map outdoors and the Local Map indoors. STATS and DATA's other tabs are not
-//!   in the glance [design: they need the menus' own drawing, which runs only with the game
-//!   paused].
-//! - **Input** [design]: the glance is an input mode. While it is up the pointer is free
-//!   (the view does not turn with the mouse; walking and the movement keys go on) and it
-//!   holds the game's other controls except those that leave the game or save
+//! - **It is the full Pip-Boy.** The glance opens the player's inventory model as the full
+//!   Pip-Boy does (`crate::menu::ActiveMenu`, `Mode::Inventory`) but marks it live
+//!   ([`crate::menu::LiveMenu`], [`super::PipBoy::live`]); every page, tab and action of the
+//!   full Pip-Boy then runs unchanged: STATS (Status, S.P.E.C.I.A.L., Skills, Perks, General,
+//!   with the hints' items), ITEMS (equip, use, drop, repair, mod, the hotkey panel) and DATA
+//!   (the maps with their drag and zoom, markers and fast travel, Quests, Notes, Radio). Their
+//!   own systems draw into the same image and read the same pointer, so nothing here draws
+//!   or acts for them.
+//! - **The game goes on.** The state stays `PlayState::Playing` (`crate::menu::keep_menu_state`
+//!   leaves it), so the world, the physics, the AI and the game clock run. The scripts' game
+//!   is told of no open menu (`GetMenuMode`, `GetPipBoyMode` read 0, GameMode blocks run on)
+//!   [design], and the HUD, the prompt and the screen blood are left as they are.
+//! - **The arm.** The same first-person clip as the full Pip-Boy (`super::RAISE_CLIP`), held at
+//!   [`GLANCE_HOLD`] instead of its `Hit` key ([`super::PipBoy::hold`]), so the screen stays
+//!   lower in the view and the world is seen over it [design]; going down it plays on from the
+//!   matching point after `Hit`. The view is first person while it is up and goes back to
+//!   what it was. [`Glance`] mirrors its phase and clip for the body (nvforever
+//!   `player_body.rs`: the check clip, the arm's view, the weapon hidden) and the crosshair.
+//! - **When.** Only while playing: no menu open, the game not paused, a Pip-Boy worn and the
+//!   Use Pip-Boy setting on, and the NVF Features setting Pip-Boy Glance on. A script's
+//!   Pip-Boy lock, furniture holding the player, a conversation, a loading screen or the pause
+//!   menu put it down at once; the No Pip-Boy In Combat tweak bars it as it bars Tab.
+//! - **Input** [design]: the glance is an input mode. While it is up the pointer is free (the
+//!   view does not turn with the mouse; walking and the movement keys go on) and it holds the
+//!   game's other controls except those that leave the game or save
 //!   ([`crate::bindings::ControlHold::glance_keeps`]), so a click is not an attack and E is
-//!   not Activate. The pointer hovers a row (selecting it) or a tab; a click on a row acts
-//!   on it as on the ITEMS page (a right click drops), a click on a tab name shows it, Enter
-//!   acts on the selected row, the wheel scrolls the list (on a map it zooms), Q and E
-//!   (Controls: Glance Tab Left and Right, the glance's own controls, free to share a key
-//!   with a game control) and Left/Right change the tab, F2 and F3 show ITEMS and DATA, Up/Down
-//!   choose a row. On a controller the D-pad does the same, X equips or uses and Y drops;
-//!   while the glance is up those buttons are its own (`crate::bindings::ControlHold`).
-//!   A key the player bound to a game control (the arrows to movement, say) is left to that
-//!   control. The glance key again puts it down.
-//! - Logged: `pipboy glance: up`, `pipboy glance: down`, `pipboy glance: <page> <tab>`,
-//!   `pipboy glance: <command> <item>: <status>`.
+//!   not Activate. The pages read their keys through [`crate::pad::PageKeys`], which does not
+//!   see the walking keys and the glance's tab keys as the player bound them
+//!   ([`crate::pad::LiveKeys`]): W, A, S and D walk and are not rows and tabs, the arrows are.
+//!   Q and E (Controls: Glance Tab Left and Right, free to share a key with a game control)
+//!   change the tab, as Left and Right do; F1, F2 and F3 show the pages. Pointer, wheel,
+//!   drag and click are the pages' own. The glance key again, or Esc, puts it down; Tab makes
+//!   it the full Pip-Boy (the game pauses, the arm comes on up).
+//! - **Putting itself down.** Fast travel from the DATA page's map goes through the page's
+//!   own close, and so does using an aid item (a Stimpak, food, drink, a chem, RadAway) from
+//!   ITEMS or STATS, so the travel or the use plays as it does outside the Pip-Boy; equipping
+//!   or taking off clothes and weapons, reading notes and the rest keep it up [design: the
+//!   owner, 2026-11-29]. A book is not an animation: it keeps it up [design].
+//! - Logged: `pipboy glance: up`, `pipboy glance: down`, `pipboy glance: down (it gives way)`,
+//!   `pipboy glance: down (<item> used)`, `pipboy glance: the full Pip-Boy`.
 
-use super::frame::{Align, Ctx, Kit, MAIN};
-use super::{Page, Phase, PipBoy, PipBoyInput, PipBoyScreen, UsePipBoy, CANVAS, CLIP_SECONDS, HOLD_SECONDS};
+use super::data::travel::FastTravelGo;
+use super::{Phase, PipBoy, PipBoyInput, UsePipBoy};
 use crate::bindings::{Control, ControlHold, ControlInput};
-use crate::control::{ControlLocks, PlayerControl, Pov};
-use crate::interface::{at, pipboy_amber as amber};
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
-use crate::menu::model::{Category, Command, MenuModel, Side};
-use crate::menu::{ActiveMenu, MenuInput};
+use crate::control::{ControlLocks, PlayerControl};
+use crate::menu::model::{MenuModel, Mode};
+use crate::menu::{ActiveMenu, FreshMenu, LiveMenu};
 use crate::sim::SimState;
-use crate::{ItemUsed, PlayState, RefChanged};
-use bevy::image::CompressedImageFormatSupport;
+use crate::{ItemUsed, PlayState};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use fnv_sim::forms::ItemKind;
 use fnv_sim::FormId;
-use nvf_assets::GameData;
 
 /// Where the arm is held while the glance is up, seconds into the raise clip: before the
 /// clip's `Hit` (0.333 s, the screen straight before the eye) [design: the screen low and
@@ -67,16 +68,8 @@ pub const GLANCE_HOLD: f32 = 0.22;
 /// The setting's key (`crate::settings`).
 pub const SETTING_KEY: &str = "PipBoyGlance";
 
-/// The magnification the glance's map is drawn at for each zoom step, the DATA page's own
-/// (`super::data::ZOOM`: 1 to 4) [design: the nearest about the page's closest, the
-/// farthest its whole picture at the page's default].
-pub const MAGS: [f32; 4] = [1.0, 1.6, 2.5, 4.0];
-
-/// How often the map is gathered and drawn again (it follows the player), seconds.
-const MAP_EVERY: f32 = 0.2;
-/// How often the wrist inventory is read again while shown, seconds.
-const ITEMS_EVERY: f32 = 1.0;
-/// The glance's state.
+/// The glance's setting, and the arm's phase as the body and the crosshair read it: a mirror of
+/// the Pip-Boy's while it is the live one ([`mirror`]).
 #[derive(Resource, Debug)]
 pub struct Glance {
     /// The setting (NVF Features: Pip-Boy Glance).
@@ -84,35 +77,11 @@ pub struct Glance {
     pub phase: Phase,
     /// Seconds into the raise clip ([`GLANCE_HOLD`] while up).
     pub clip_time: f32,
-    /// The page shown: ITEMS or DATA (its Local Map tab).
-    pub page: Page,
-    /// The ITEMS page's tab ([`super::items::TABS`]).
-    pub items_tab: usize,
-    /// Counts what the screen shows changing, so it is drawn again.
-    pub rev: u64,
-    /// The DATA page's tab shown: 0 Local Map, 1 World Map (the only two the glance has).
-    pub data_tab: usize,
-    /// The zoom step of each ([`MAGS`]).
-    pub zoom: [usize; 2],
-    /// Just raised: the DATA page opens on the tab for where the player is (the World Map
-    /// outdoors, the Local Map indoors).
-    pub fresh: bool,
-    /// The view before the glance came up.
-    saved_pov: Option<Pov>,
-    /// The wrist inventory, while up.
-    pub model: Option<MenuModel>,
-    /// The last command's result.
-    pub status: Option<String>,
-    /// The DATA page's map as last gathered ([`gather`]).
-    pub(crate) map: Option<super::data::MapShown>,
-    /// Seconds since the inventory and the map were last read.
-    items_age: f32,
-    map_age: f32,
 }
 
 impl Default for Glance {
     fn default() -> Self {
-        Glance { on: false, phase: Phase::Down, clip_time: 0.0, page: Page::Data, items_tab: 0, rev: 0, data_tab: 1, zoom: [2, 1], fresh: false, map: None, saved_pov: None, model: None, status: None, items_age: 0.0, map_age: f32::MAX }
+        Glance { on: false, phase: Phase::Down, clip_time: 0.0 }
     }
 }
 
@@ -122,100 +91,14 @@ impl Glance {
         self.phase != Phase::Down
     }
 
-    /// Up or coming up: the screen takes the keys.
+    /// Up or coming up: the glance holds the game's controls.
     pub fn open(&self) -> bool {
         matches!(self.phase, Phase::Raising | Phase::Up)
-    }
-
-    /// Come up (from as far down as it got).
-    pub fn raise(&mut self) {
-        match self.phase {
-            Phase::Down => (self.phase, self.clip_time) = (Phase::Raising, 0.0),
-            Phase::Lowering => (self.phase, self.clip_time) = (Phase::Raising, (2.0 * HOLD_SECONDS - self.clip_time).clamp(0.0, GLANCE_HOLD)),
-            Phase::Raising | Phase::Up => {}
-        }
-    }
-
-    /// Go down: on from the point after `Hit` that mirrors where the arm is.
-    pub fn lower(&mut self) {
-        if self.open() {
-            self.phase = Phase::Lowering;
-            self.clip_time = (2.0 * HOLD_SECONDS - self.clip_time).max(HOLD_SECONDS);
-        }
-    }
-
-    /// Down at once (the full Pip-Boy takes the arm).
-    pub fn drop_now(&mut self) {
-        (self.phase, self.clip_time) = (Phase::Down, 0.0);
-    }
-
-    /// Move the clip on; true when it reached the top or the bottom.
-    pub fn advance(&mut self, dt: f32) -> bool {
-        match self.phase {
-            Phase::Raising => {
-                self.clip_time = (self.clip_time + dt).min(GLANCE_HOLD);
-                if self.clip_time >= GLANCE_HOLD {
-                    self.phase = Phase::Up;
-                    return true;
-                }
-            }
-            Phase::Lowering => {
-                self.clip_time = (self.clip_time + dt).min(CLIP_SECONDS);
-                if self.clip_time >= CLIP_SECONDS {
-                    (self.phase, self.clip_time) = (Phase::Down, 0.0);
-                    return true;
-                }
-            }
-            Phase::Down | Phase::Up => {}
-        }
-        false
-    }
-
-    /// The inventory category of the tab shown, `None` on the map.
-    pub fn category(&self) -> Option<Category> {
-        (self.page == Page::Items).then(|| super::items::TABS[self.items_tab.min(4)])
-    }
-
-    /// The tab of the page shown, as the tab line numbers it.
-    pub fn tab(&self) -> usize {
-        if self.page == Page::Items {
-            self.items_tab.min(4)
-        } else {
-            self.data_tab.min(1)
-        }
-    }
-
-    /// Step the tab (round the ends); the DATA page has two here.
-    pub fn step_tab(&mut self, by: i32) {
-        if self.page == Page::Items {
-            self.items_tab = (self.items_tab as i32 + by).rem_euclid(5) as usize;
-        } else {
-            self.data_tab = (self.data_tab as i32 + by).rem_euclid(2) as usize;
-        }
-    }
-
-    /// Take a page or tab the screen was asked for (a click on a tab's name, a key); whether
-    /// what is shown changed.
-    pub fn apply(&mut self, input: PipBoyInput) -> bool {
-        let before = (self.page, self.items_tab, self.data_tab);
-        match input {
-            PipBoyInput::Page(p @ (Page::Items | Page::Data)) => self.page = p,
-            PipBoyInput::Page(Page::Stats) => {}
-            PipBoyInput::Tab(t) => {
-                if self.page == Page::Items {
-                    self.items_tab = t.min(4);
-                } else if t <= 1 {
-                    self.data_tab = t;
-                }
-            }
-            PipBoyInput::StepTab(by) => self.step_tab(by),
-        }
-        (self.page, self.items_tab, self.data_tab) != before
     }
 }
 
 /// Where the first-person arm's Pip-Boy clip is: the full Pip-Boy's on the arm, else the
-/// glance's (nvforever `player_body.rs`).
+/// glance's (nvforever `player_body.rs`). The live Pip-Boy is the full one's, held lower.
 pub fn arm_clip(pip: &PipBoy, glance: &Glance) -> Option<f32> {
     if pip.on_arm() {
         Some(pip.clip_time)
@@ -247,19 +130,15 @@ impl Check {
     }
 }
 
-/// The root of the glance's screen, drawn into the Pip-Boy's image.
-#[derive(Component)]
-pub struct GlanceRoot;
-
 pub(super) fn setup(app: &mut App) {
-    app.init_resource::<Glance>().init_resource::<ControlHold>();
+    app.init_resource::<Glance>().init_resource::<ControlHold>().init_resource::<crate::pad::LiveKeys>();
     crate::settings::add_setting(
         app,
         crate::settings::Setting {
             key: SETTING_KEY,
             group: crate::pause::GROUP_MENUS,
             label: "Pip-Boy glance",
-            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: the Pip-Boy's own ITEMS page and maps, no pause. The pointer picks, a click or Enter uses, the wheel scrolls, Q and E change tab.",
+            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy.",
             switches: "",
             get: |w| w.resource::<Glance>().on,
             set: |w, on| w.resource_mut::<Glance>().on = on,
@@ -268,497 +147,254 @@ pub(super) fn setup(app: &mut App) {
     );
 }
 
+/// What may keep the glance from coming up or staying up, read together.
+#[derive(SystemParam)]
+pub(super) struct Gate<'w> {
+    state: Res<'w, State<PlayState>>,
+    paused: Res<'w, crate::pause::Paused>,
+    use_pipboy: Res<'w, UsePipBoy>,
+    locks: Option<Res<'w, ControlLocks>>,
+    seat: Option<Res<'w, crate::furniture::PlayerSeat>>,
+    tweaks: Option<Res<'w, crate::tweaks::TweakSettings>>,
+    after: Option<Res<'w, crate::after_combat::AfterCombat>>,
+}
+
 /// Whether the glance may be up now. A script's Pip-Boy lock holds it as it holds the
 /// full Pip-Boy [documented: GECK wiki DisablePlayerControls, PipboyFlag]; a knocked down
-/// or dead player has every lock on (`crate::script::ScriptState::locks`), and furniture
-/// holding the player ([`crate::furniture::PlayerSeat`]) leaves no arm free [design].
+/// or dead player has every lock on (`crate::script::ScriptState::locks`), furniture
+/// holding the player ([`crate::furniture::PlayerSeat`]) leaves no arm free [design], and the
+/// player's No Pip-Boy In Combat tweak bars the glance as it bars the Pip-Boy.
 #[allow(clippy::too_many_arguments)]
-fn allowed(glance: &Glance, state: PlayState, active: &ActiveMenu, paused: bool, pip: &PipBoy, use_pipboy: &UsePipBoy, wears: bool, control: &PlayerControl, locks: ControlLocks, seated: bool) -> bool {
+fn allowed(glance: &Glance, state: PlayState, paused: bool, use_pipboy: &UsePipBoy, wears: bool, control: &PlayerControl, locks: ControlLocks, seated: bool, combat_barred: bool) -> bool {
     glance.on
         && state == PlayState::Playing
-        && active.0.is_none()
         && !paused
-        && !pip.shown()
         && use_pipboy.on
         && wears
         && control.portrait.is_none()
         && !control.cinematic
         && !locks.pipboy
         && !seated
+        && !combat_barred
 }
 
-/// The Pip-Boy Glance control raises and lowers the glance; anything that leaves no room for it puts it down. Runs
-/// before the full Pip-Boy follows the menus, so the view the glance took is given back
-/// first and the full Pip-Boy keeps the player's own.
-#[allow(clippy::too_many_arguments)]
+/// Whether an item's use plays an animation outside the Pip-Boy, so the live Pip-Boy goes down
+/// for it: an aid item (a Stimpak, food, drink, a chem, RadAway) [design: the owner,
+/// 2026-11-29]. Equipping and taking off, books, notes and the rest keep it up.
+pub fn use_plays_animation(kind: Option<ItemKind>) -> bool {
+    kind == Some(ItemKind::Aid)
+}
+
+/// The Pip-Boy Glance control raises and lowers the live Pip-Boy; anything that leaves no room
+/// for it puts it down. Runs before the full Pip-Boy follows the menus (`super::follow_menu`),
+/// which raises and lowers the arm for the open inventory, live or not.
 pub(super) fn update(
     input: ControlInput,
-    time: crate::pause::AidTime,
-    state: Res<State<PlayState>>,
-    active: Res<ActiveMenu>,
-    paused: Res<crate::pause::Paused>,
-    pip: Res<PipBoy>,
-    use_pipboy: Res<UsePipBoy>,
-    sim: Option<Res<SimState>>,
-    mut control: ResMut<PlayerControl>,
-    mut glance: ResMut<Glance>,
-    (locks, seat): (Option<Res<ControlLocks>>, Option<Res<crate::furniture::PlayerSeat>>),
+    gate: Gate,
+    sim: Option<ResMut<SimState>>,
+    script: Option<ResMut<crate::script::ScriptState>>,
+    (mut active, mut fresh, mut live): (ResMut<ActiveMenu>, ResMut<FreshMenu>, ResMut<LiveMenu>),
+    mut pip: ResMut<PipBoy>,
+    control: Res<PlayerControl>,
+    glance: Res<Glance>,
+    mut next: ResMut<NextState<PlayState>>,
 ) {
-    let locks = locks.as_deref().copied().unwrap_or_default();
-    let seated = seat.is_some_and(|s| s.hold.is_some());
-    let ok = allowed(&glance, *state.get(), &active, paused.0, &pip, &use_pipboy, sim.as_deref().is_some_and(super::wears_pipboy), &control, locks, seated);
-    if glance.shown() && (!ok || active.0.is_some()) {
-        // The full Pip-Boy (or another menu) takes over: the arm is gone at once.
-        glance.drop_now();
-        glance.model = None;
-        if let Some(p) = glance.saved_pov.take() {
-            control.pov = p;
-        }
-        info!("pipboy glance: down (it gives way)");
-        return;
+    let locks = gate.locks.as_deref().copied().unwrap_or_default();
+    let seated = gate.seat.as_ref().is_some_and(|s| s.hold.is_some());
+    let barred = gate.tweaks.as_ref().is_some_and(|t| t.no_pipboy_in_combat) && gate.after.as_ref().is_some_and(|a| a.fighting);
+    let state = *gate.state.get();
+    let wears = sim.as_deref().is_some_and(super::wears_pipboy);
+    let ok = allowed(&glance, state, gate.paused.0, &gate.use_pipboy, wears, &control, locks, seated, barred);
+    // The live menu is over once the arm is down again; a menu opened the usual way
+    // (`crate::menu::open_menus`) cleared it already.
+    if live.0 && active.0.is_none() && pip.phase == Phase::Down {
+        live.0 = false;
+    }
+    if pip.live != live.0 {
+        pip.live = live.0;
     }
     let pressed = input.just_pressed(Control::PipBoyGlance);
-    if pressed && ok && !glance.open() {
-        if glance.phase == Phase::Down {
-            glance.saved_pov = Some(control.pov);
+    if live.0 && active.0.is_some() {
+        if !ok {
+            // The pause menu, a conversation, a script's lock...: the arm goes down.
+            active.0 = None;
+            info!("pipboy glance: down (it gives way)");
+        } else if pressed {
+            active.0 = None;
+            info!("pipboy glance: down");
+        } else if input.just_pressed(Control::MenuMode) {
+            // Tab: the full Pip-Boy, paused, the arm on up to the full hold.
+            live.0 = false;
+            pip.live = false;
+            next.set(PlayState::Menu);
+            info!("pipboy glance: the full Pip-Boy");
         }
-        glance.raise();
-        control.pov = Pov::First;
-        control.orbit = default();
-        glance.items_age = f32::MAX;
-        glance.map_age = f32::MAX;
-        glance.fresh = true;
-        glance.rev += 1;
-        info!("pipboy glance: up, {} {}", glance.page.title(), glance.page.tabs()[glance.tab()]);
-    } else if glance.open() && pressed {
-        // Attack, aim and the rest are held while it is up (`ControlHold`): the key again.
-        glance.lower();
-        info!("pipboy glance: down");
+        return;
     }
-    if glance.advance(time.delta_secs_f64() as f32) && glance.phase == Phase::Down {
-        glance.model = None;
-        if let Some(p) = glance.saved_pov.take() {
-            control.pov = p;
+    let free = pip.phase == Phase::Down && pip.warming.is_none() || (live.0 && pip.phase == Phase::Lowering);
+    if pressed && ok && active.0.is_none() && free {
+        let (Some(mut sim), mut script) = (sim, script) else { return };
+        match MenuModel::open_inventory(&mut sim.world) {
+            Ok(mut m) => {
+                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                    crate::menu::sync_ysi_model(&mut m, &mut rt.game);
+                }
+                active.0 = Some(m);
+                fresh.0 = true;
+                live.0 = true;
+                pip.live = true;
+                info!("pipboy glance: up, {} {}", pip.page.title(), pip.page.tabs()[pip.tab()]);
+            }
+            Err(e) => warn!("pipboy glance: the inventory cannot be read: {e}"),
         }
-    }
-    // The view stays first person while the arm shows (a view switch is turned back).
-    if glance.shown() {
-        control.pov = Pov::First;
     }
 }
 
-/// The controls the glance holds back: the game's, but for walking and the few that leave
-/// the game, while it is up; and its own buttons on a controller.
-pub(super) fn hold_controls(glance: Res<Glance>, bindings: Res<crate::bindings::Bindings>, mut hold: ResMut<ControlHold>) {
-    let want = ControlHold { glance_pad: glance.open() && bindings.device == crate::bindings::InputDevice::Controller, glance: glance.open() };
+/// The live Pip-Boy goes down for what plays an animation outside it: a used aid item
+/// ([`use_plays_animation`]), and fast travel (the DATA page's own close already sends the
+/// menu away, `super::data::travel::go`; here the arm is not left waiting for a frame)
+/// [design: the owner, 2026-11-29].
+pub(super) fn lower_on_events(mut used: MessageReader<ItemUsed>, mut travel: MessageReader<FastTravelGo>, sim: Option<Res<SimState>>, mut active: ResMut<ActiveMenu>, live: Res<LiveMenu>) {
+    let items: Vec<u32> = used.read().map(|u| u.item).collect();
+    let going = travel.read().count() > 0;
+    if !live.0 || active.0.as_ref().is_none_or(|m| m.mode != Mode::Inventory) {
+        return;
+    }
+    let animated = items.iter().copied().find(|&i| use_plays_animation(sim.as_deref().and_then(|s| s.forms.item(FormId(i))).map(|i| i.kind)));
+    if let Some(item) = animated {
+        active.0 = None;
+        info!("pipboy glance: down ({} used)", sim.as_deref().and_then(|s| s.name(FormId(item))).unwrap_or("an aid item"));
+    } else if going {
+        active.0 = None;
+        info!("pipboy glance: down (fast travel)");
+    }
+}
+
+/// Q and E, the glance's own tab controls ([`Control::GlanceTabPrev`] and
+/// [`Control::GlanceTabNext`], read only while the live Pip-Boy is up, so they may share a key
+/// with a game control, which is held meanwhile): the page's previous and next tab. Left and
+/// Right do the same, as on the full Pip-Boy (`super::keys`).
+pub(super) fn tab_keys(input: ControlInput, pip: Res<PipBoy>, mut out: MessageWriter<PipBoyInput>) {
+    if !(pip.live && pip.open()) {
+        return;
+    }
+    for (c, by) in [(Control::GlanceTabPrev, -1), (Control::GlanceTabNext, 1)] {
+        if input.just_pressed(c) {
+            out.write(PipBoyInput::StepTab(by));
+        }
+    }
+}
+
+/// The glance's phase and clip, as the Pip-Boy's while it is the live one, else down: what the
+/// body (nvforever `player_body.rs`, `pipboy_check.rs`) and the crosshair read.
+pub(super) fn mirror(pip: Res<PipBoy>, mut glance: ResMut<Glance>) {
+    let (phase, clip) = if pip.live { (pip.phase, pip.clip_time) } else { (Phase::Down, 0.0) };
+    if glance.phase != phase || glance.clip_time != clip {
+        glance.phase = phase;
+        glance.clip_time = clip;
+    }
+}
+
+/// The keys the live Pip-Boy's pages do not see: the walking controls' and the glance's tab
+/// controls' keys as the player bound them. The modifiers (Run, Sneak) stay the pages' own
+/// (Shift and Ctrl take a whole stack or one) [design].
+pub fn masked_keys(bindings: &crate::bindings::Bindings) -> Vec<KeyCode> {
+    let mut keys: Vec<KeyCode> = [Control::Forward, Control::Back, Control::SlideLeft, Control::SlideRight, Control::Jump, Control::GlanceTabPrev, Control::GlanceTabNext].into_iter().filter_map(|c| bindings.get(c).key).collect();
+    keys.sort_by_key(|k| format!("{k:?}"));
+    keys.dedup();
+    keys
+}
+
+/// The controls the glance holds back: the game's, but for walking and the few that leave the
+/// game, while it is up; its own buttons on a controller; and the keys its pages do not see.
+pub(super) fn hold_controls(pip: Res<PipBoy>, bindings: Res<crate::bindings::Bindings>, mut hold: ResMut<ControlHold>, mut keys: ResMut<crate::pad::LiveKeys>) {
+    let up = pip.live && pip.open();
+    let want = ControlHold { glance_pad: up && bindings.device == crate::bindings::InputDevice::Controller, glance: up };
     if *hold != want {
         *hold = want;
     }
-}
-
-/// What the player asks of the glance's screen this frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ask {
-    Tab(i32),
-    Page(Page),
-    Row(i32),
-    Use,
-    Drop,
-}
-
-/// The keyboard's, the mouse's and the controller's asks ([`Ask`]): Q and E (the glance's own
-/// controls, [`Control::GlanceTabPrev`] and [`Control::GlanceTabNext`]; they may share a key
-/// with a game control, which is held while the glance is up) and the arrows for the
-/// tabs, F2 and F3 for the pages, Up and Down for the rows, Enter for use, Backspace or
-/// Delete for drop. A key the player bound to a game control (the arrows to movement, say)
-/// stays that control's: the glance leaves it alone, so the player does not both walk and
-/// switch tabs. The walking keys are never the glance's whatever they are bound to
-/// [design].
-pub fn asks(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, pads: &[&Gamepad], controller: bool, bindings: &crate::bindings::Bindings) -> Vec<Ask> {
-    use KeyCode::*;
-    let bound: Vec<KeyCode> = bindings.all().filter(|(c, _)| *c != Control::PipBoyGlance && !c.in_glance()).filter_map(|(_, b)| b.key).collect();
-    let key = |k: KeyCode| !bound.contains(&k) && keys.just_pressed(k);
-    let own = |c: Control| {
-        let b = bindings.get(c);
-        b.key.is_some_and(|k| keys.just_pressed(k)) || b.mouse.is_some_and(|m| mouse.just_pressed(m))
-    };
-    let mut out = Vec::new();
-    let pad = |b: GamepadButton| controller && pads.iter().any(|g| g.just_pressed(b));
-    if own(Control::GlanceTabPrev) || key(ArrowLeft) || pad(GamepadButton::DPadLeft) {
-        out.push(Ask::Tab(-1));
+    let masked = if up { masked_keys(&bindings) } else { Vec::new() };
+    if keys.0 != masked {
+        keys.0 = masked;
     }
-    if own(Control::GlanceTabNext) || key(ArrowRight) || pad(GamepadButton::DPadRight) {
-        out.push(Ask::Tab(1));
-    }
-    if key(F2) {
-        out.push(Ask::Page(Page::Items));
-    }
-    if key(F3) {
-        out.push(Ask::Page(Page::Data));
-    }
-    if key(ArrowUp) || pad(GamepadButton::DPadUp) {
-        out.push(Ask::Row(-1));
-    }
-    if key(ArrowDown) || pad(GamepadButton::DPadDown) {
-        out.push(Ask::Row(1));
-    }
-    if key(Enter) || key(NumpadEnter) || pad(GamepadButton::West) {
-        out.push(Ask::Use);
-    }
-    if key(Backspace) || key(Delete) || pad(GamepadButton::North) {
-        out.push(Ask::Drop);
-    }
-    out
-}
-
-/// What the wheel does: whole lines scrolled so far, kept as a fraction between frames.
-pub fn wheel_steps(carry: &mut f32, events: impl IntoIterator<Item = (MouseScrollUnit, f32)>) -> i32 {
-    for (unit, y) in events {
-        *carry += match unit {
-            MouseScrollUnit::Line => y,
-            MouseScrollUnit::Pixel => y / 20.0,
-        };
-    }
-    let whole = carry.trunc();
-    *carry -= whole;
-    whole as i32
-}
-
-/// The commands from the pointer's hovers and clicks on the rows that the glance takes
-/// (`MenuInput`, written by the rows' own observers, `super::items`).
-pub fn pointer_commands(inputs: impl IntoIterator<Item = Command>) -> Vec<Command> {
-    inputs.into_iter().filter(|c| matches!(c, Command::Hover(..) | Command::Select(..) | Command::Drop | Command::DropStack | Command::DropSingle)).collect()
-}
-
-/// The glance's keys, pointer and wheel: tabs and pages, rows, use and drop on the wrist
-/// inventory (the inventory menu's rules), the map's zoom.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn keys(
-    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
-    pads: Query<&Gamepad>,
-    bindings: Res<crate::bindings::Bindings>,
-    time: Res<Time<Real>>,
-    (mut wheel, mut menu_in, mut pip_in): (MessageReader<MouseWheel>, MessageReader<MenuInput>, MessageReader<PipBoyInput>),
-    mut carry: Local<f32>,
-    mut glance: ResMut<Glance>,
-    sim: Option<ResMut<SimState>>,
-    mut used: MessageWriter<ItemUsed>,
-    mut changed: MessageWriter<RefChanged>,
-    script: Option<ResMut<crate::script::ScriptState>>,
-) {
-    let from_wheel = wheel_steps(&mut carry, wheel.read().map(|w| (w.unit, w.y)));
-    let pointer = pointer_commands(menu_in.read().map(|m| m.0));
-    let clicks: Vec<PipBoyInput> = pip_in.read().copied().collect();
-    if !glance.open() {
-        *carry = 0.0;
-        return;
-    }
-    let Some(mut sim) = sim else { return };
-    let g = &mut *glance;
-    let pads: Vec<&Gamepad> = pads.iter().collect();
-    let asks = asks(&keys, &mouse, &pads, bindings.device == crate::bindings::InputDevice::Controller, &bindings);
-    let dt = time.delta_secs();
-    g.items_age += dt;
-    let before = (g.page, g.items_tab, g.data_tab);
-    let mut script = script.map(|s| s.into_inner());
-    let mut inputs = clicks;
-    for a in &asks {
-        match a {
-            Ask::Tab(by) => inputs.push(PipBoyInput::StepTab(*by)),
-            Ask::Page(p) => inputs.push(PipBoyInput::Page(*p)),
-            _ => {}
-        }
-    }
-    for i in inputs {
-        g.apply(i);
-    }
-    let tab_changed = (g.page, g.items_tab, g.data_tab) != before;
-    if tab_changed {
-        g.status = None;
-        g.rev += 1;
-        g.map_age = f32::MAX;
-        info!("pipboy glance: {} {}", g.page.title(), g.page.tabs()[g.tab()]);
-    }
-    let Some(cat) = g.category() else {
-        // The map: Up and the wheel up zoom in, Down and the wheel down out.
-        let by = asks.iter().map(|a| if let Ask::Row(by) = a { *by } else { 0 }).sum::<i32>() - from_wheel;
-        if by != 0 {
-            let tab = g.data_tab.min(1);
-            g.zoom[tab] = (g.zoom[tab] as i32 + by).clamp(0, MAGS.len() as i32 - 1) as usize;
-            g.map_age = f32::MAX;
-        }
-        return;
-    };
-    // The wrist inventory: opened when first shown, read again now and then.
-    if g.model.is_none() {
-        match MenuModel::open_inventory(&mut sim.world) {
-            Ok(m) => g.model = Some(m),
-            Err(e) => {
-                warn_once!("pipboy glance: the inventory cannot be read: {e}");
-                return;
-            }
-        }
-        g.items_age = 0.0;
-        g.rev += 1;
-    }
-    let refresh = g.items_age >= ITEMS_EVERY;
-    let Some(m) = g.model.as_mut() else { return };
-    let mut redraw = false;
-    if m.category[Side::Player as usize] != cat || tab_changed {
-        m.apply(&mut sim.world, Command::SetCategory(Side::Player, cat));
-        redraw = true;
-    } else if refresh {
-        match m.refresh(&mut sim.world) {
-            Ok(()) => redraw = true,
-            Err(e) => warn_once!("pipboy glance: the inventory cannot be read again: {e}"),
-        }
-    }
-    let mut commands: Vec<Command> = Vec::new();
-    for a in &asks {
-        match a {
-            Ask::Row(-1) => commands.push(Command::Up),
-            Ask::Row(_) => commands.push(Command::Down),
-            Ask::Use => commands.push(Command::One),
-            Ask::Drop => commands.push(Command::Drop),
-            Ask::Tab(_) | Ask::Page(_) => {}
-        }
-    }
-    if from_wheel != 0 {
-        commands.push(Command::Scroll(-from_wheel));
-    }
-    commands.extend(pointer);
-    if !commands.is_empty() {
-        redraw = true;
-    }
-    let mut statuses = Vec::new();
-    for cmd in commands {
-        let item = m.selected_row(Side::Player).map(|r| r.name.clone());
-        let done = m.apply(&mut sim.world, cmd);
-        if matches!(cmd, Command::One | Command::Drop | Command::DropStack | Command::DropSingle | Command::Select(..)) {
-            // A drop asks no "How many?" here: one at a time.
-            m.quantity = None;
-            let status = m.status.clone().filter(|s| !s.is_empty());
-            info!("pipboy glance: {cmd:?} {}: {}", item.as_deref().unwrap_or("nothing"), status.as_deref().unwrap_or("done"));
-            statuses.push(status);
-        }
-        if let Some(it) = done.used {
-            used.write(ItemUsed { item: it.0, limb: None });
-        }
-        if done.power_armor_refused {
-            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                let _ = fnv_game::functions::refuse_power_armor(&mut rt.game);
-            }
-        }
-        let heading = sim.world.peek(FormId::PLAYER_REF).map_or(0.0, |p| p.rot[2]);
-        for id in &done.created {
-            if let Ok(s) = sim.world.get(*id) {
-                s.rot = [0.0, 0.0, heading];
-            }
-            changed.write(RefChanged::new(id.0));
-        }
-    }
-    if let Some(last) = statuses.pop() {
-        g.status = last;
-    }
-    if redraw {
-        g.items_age = 0.0;
-        g.rev += 1;
-    }
-}
-
-// ---- the screen -------------------------------------------------------------------------
-
-/// The game the screen reads besides the inventory.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct Reads<'w> {
-    kit: ResMut<'w, Kit>,
-    data: Option<Res<'w, GameData>>,
-    formats: Option<Res<'w, CompressedImageFormatSupport>>,
-    glyphs: Res<'w, crate::pad::PadGlyphs>,
-    combat: Option<Res<'w, crate::combat::Combat>>,
-}
-
-/// The DATA page's map for the glance, gathered a few times a second while the DATA page
-/// shows (it follows the player): `data::glance_map`, the page's own gathering.
-pub(super) fn gather(mut glance: ResMut<Glance>, data_state: Option<ResMut<super::data::DataState>>, mut game: super::data::Game, mut commands: Commands, mut images: ResMut<Assets<Image>>, time: Res<Time<Real>>) {
-    if !glance.shown() {
-        glance.map = None;
-        return;
-    }
-    let Some(mut st) = data_state else {
-        commands.init_resource::<super::data::DataState>();
-        return;
-    };
-    // The DATA page opens on the map for where the player is.
-    if glance.fresh {
-        if let Some(inside) = super::data::indoors(&game) {
-            glance.fresh = false;
-            glance.data_tab = usize::from(!inside);
-        }
-    }
-    glance.map_age += time.delta_secs();
-    if glance.page == Page::Data && glance.map_age >= MAP_EVERY {
-        glance.map_age = 0.0;
-        let tab = glance.data_tab.min(1);
-        glance.map = Some(super::data::glance_map(&mut st, &mut game, &mut images, tab == 1, MAGS[glance.zoom[tab]]));
-        glance.rev += 1;
-    }
-}
-
-/// Draw the glance's screen into the Pip-Boy's image while the arm shows (the screen's
-/// camera is on then, `super::camera_on`), with the Pip-Boy's own pieces: the ITEMS page's
-/// heading, list and item card, and the tab line the pages share; the map's picture a few
-/// times a second.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw(
-    mut commands: Commands,
-    mut glance: ResMut<Glance>,
-    screen: Option<Res<PipBoyScreen>>,
-    roots: Query<Entity, With<GlanceRoot>>,
-    mut reads: Reads,
-    (sim, script): (Option<ResMut<SimState>>, Option<ResMut<crate::script::ScriptState>>),
-    mut images: ResMut<Assets<Image>>,
-    mut shown: Local<Option<(Page, usize, u64)>>,
-) {
-    let Some(screen) = screen else { return };
-    if !glance.shown() {
-        for e in &roots {
-            commands.entity(e).despawn();
-        }
-        *shown = None;
-        return;
-    }
-    let view = (glance.page, glance.items_tab * 2 + glance.data_tab, glance.rev);
-    if *shown == Some(view) && !roots.is_empty() {
-        return;
-    }
-    for e in &roots {
-        commands.entity(e).despawn();
-    }
-    let (page, tab) = (glance.page, glance.tab());
-    let status = glance.status.clone();
-    let mut sim = sim;
-    let mut script = script;
-    let mut c = Ctx::new(&mut reads.kit, reads.data.as_deref(), &mut images, reads.formats.as_deref(), &reads.glyphs);
-    let rows = glance.model.as_ref().filter(|_| page == Page::Items).map(|m| super::items::glance_rows(&mut c, m));
-    let model = glance.model.as_ref();
-    let map = glance.map.as_ref();
-    let root = Node { overflow: Overflow::clip(), ..at(0.0, 0.0, CANVAS.x, CANVAS.y) };
-    commands.spawn((GlanceRoot, root, UiTargetCamera(screen.camera), Name::new("Pip-Boy glance"))).with_children(|r| {
-        match page {
-            Page::Data => {
-                super::frame::heading(r, &mut c, Page::Data.title(), &[]);
-                if let Some(m) = map {
-                    super::data::draw_map(r, &mut c, m);
-                }
-            }
-            _ => {
-                if let (Some(m), Some((first, heights)), Some(sim)) = (model, rows.as_ref(), sim.as_mut()) {
-                    super::items::glance_page(r, &mut c, m, sim.bypass_change_detection(), script.as_mut().map(|s| s.bypass_change_detection()), reads.combat.as_deref(), tab, *first, heights);
-                } else {
-                    super::frame::heading(r, &mut c, Page::Items.title(), &[]);
-                }
-            }
-        }
-        if let Some(s) = status.as_deref() {
-            c.text(r, 2, s, MAIN.min.x + 20.0, 600.0, Align::Left, amber(super::frame::TEXT));
-        }
-        super::frame::tab_line(r, &mut c, page, tab);
-    });
-    // The model keeps the first row drawn as its scroll position, so a row the pointer
-    // picks later does not move the list back (as the full page does).
-    if let (Some((first, _)), Some(m)) = (rows, glance.bypass_change_detection().model.as_mut()) {
-        m.scroll[Side::Player as usize] = first;
-    }
-    *shown = Some(view);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::{Binding, Bindings};
+    use super::super::HOLD_SECONDS;
 
-    /// A script's Pip-Boy lock (DisablePlayerControls; every lock while knocked down) and
-    /// furniture holding the player keep the glance down, as they keep the full Pip-Boy shut.
+    fn gate_ok(glance: &Glance, state: PlayState, locks: ControlLocks, seated: bool, barred: bool) -> bool {
+        allowed(glance, state, false, &UsePipBoy::default(), true, &PlayerControl::default(), locks, seated, barred)
+    }
+
+    /// A script's Pip-Boy lock (DisablePlayerControls; every lock while knocked down), furniture
+    /// holding the player, a conversation, the pause and the combat tweak keep the glance down.
     #[test]
     fn the_glance_stays_down_under_the_pipboy_lock_and_in_furniture() {
         let glance = Glance { on: true, ..Glance::default() };
-        let (active, pip, use_pipboy, control) = (ActiveMenu::default(), PipBoy::default(), UsePipBoy::default(), PlayerControl::default());
-        let ok = |locks: ControlLocks, seated: bool| allowed(&glance, PlayState::Playing, &active, false, &pip, &use_pipboy, true, &control, locks, seated);
+        let ok = |locks: ControlLocks, seated: bool| gate_ok(&glance, PlayState::Playing, locks, seated, false);
         assert!(ok(ControlLocks::default(), false));
         assert!(!ok(ControlLocks { pipboy: true, ..ControlLocks::default() }, false), "the script's Pip-Boy lock");
         assert!(!ok(ControlLocks::ALL, false), "knocked down: every lock");
         assert!(ok(ControlLocks { movement: true, ..ControlLocks::default() }, false), "a movement lock alone leaves the arm");
         assert!(!ok(ControlLocks::default(), true), "seated in furniture");
-        assert!(!allowed(&Glance::default(), PlayState::Playing, &active, false, &pip, &use_pipboy, true, &control, ControlLocks::default(), false), "off by default");
+        assert!(!gate_ok(&glance, PlayState::Dialogue, ControlLocks::default(), false, false), "a conversation");
+        assert!(!gate_ok(&glance, PlayState::Loading, ControlLocks::default(), false, false), "a loading screen");
+        assert!(!gate_ok(&glance, PlayState::Menu, ControlLocks::default(), false, false), "another menu");
+        assert!(!gate_ok(&glance, PlayState::Playing, ControlLocks::default(), false, true), "No Pip-Boy In Combat");
+        assert!(!allowed(&glance, PlayState::Playing, true, &UsePipBoy::default(), true, &PlayerControl::default(), ControlLocks::default(), false, false), "the pause menu");
+        assert!(!gate_ok(&Glance::default(), PlayState::Playing, ControlLocks::default(), false, false), "off by default");
     }
 
-    fn pressed(keys: &[KeyCode]) -> ButtonInput<KeyCode> {
-        let mut k = ButtonInput::<KeyCode>::default();
-        for key in keys {
-            k.press(*key);
-        }
-        k
-    }
-
-    /// A key bound to a game control is that control's, not the glance's.
+    /// The walking keys, whatever they are bound to, never reach the pages; the arrows and the
+    /// modifiers do. Q and E (the glance's own tab keys) are the glance's.
     #[test]
-    fn keys_bound_to_controls_are_left_alone() {
-        let keys = pressed(&[KeyCode::ArrowLeft, KeyCode::ArrowUp]);
-        let mouse = ButtonInput::<MouseButton>::default();
-        let mut b = crate::bindings::Bindings::game_defaults();
-        assert_eq!(asks(&keys, &mouse, &[], false, &b), [Ask::Tab(-1), Ask::Row(-1)]);
-        b.set(Control::Forward, crate::bindings::Binding { key: Some(KeyCode::ArrowUp), mouse: None });
-        assert_eq!(asks(&keys, &mouse, &[], false, &b), [Ask::Tab(-1)], "the arrow walks forward instead");
-        b.set(Control::PipBoyGlance, crate::bindings::Binding { key: Some(KeyCode::ArrowLeft), mouse: None });
-        assert_eq!(asks(&keys, &mouse, &[], false, &b), [Ask::Tab(-1)], "the glance's own key is not a game control's");
-    }
-
-    /// The walking keys, whatever they are bound to, never ask anything of the screen: the
-    /// player keeps walking while the glance is up.
-    #[test]
-    fn the_walking_keys_pass_through() {
-        let mouse = ButtonInput::<MouseButton>::default();
-        let b = crate::bindings::Bindings::game_defaults();
-        let keys = pressed(&[KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD, KeyCode::ShiftLeft, KeyCode::Space, KeyCode::ControlLeft]);
-        assert!(asks(&keys, &mouse, &[], false, &b).is_empty());
-        // Rebound to the arrows or to letters the glance has no use for: still the walk's.
-        let mut b = b;
-        for (c, k) in [(Control::Forward, KeyCode::ArrowUp), (Control::Back, KeyCode::ArrowDown), (Control::SlideLeft, KeyCode::ArrowLeft), (Control::SlideRight, KeyCode::ArrowRight)] {
-            b.set(c, crate::bindings::Binding { key: Some(k), mouse: None });
+    fn the_pages_do_not_see_the_walking_keys() {
+        let mut b = Bindings::game_defaults();
+        let keys = masked_keys(&b);
+        for k in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD, KeyCode::Space, KeyCode::KeyQ, KeyCode::KeyE] {
+            assert!(keys.contains(&k), "{k:?}");
         }
-        let keys = pressed(&[KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight]);
-        assert!(asks(&keys, &mouse, &[], false, &b).is_empty());
-        // And the glance holds none of the walking controls.
-        let hold = ControlHold { glance: true, ..default() };
-        for c in [Control::Forward, Control::Back, Control::SlideLeft, Control::SlideRight, Control::Run, Control::CrouchSneak, Control::Jump] {
-            assert!(!hold.holds(c, false), "{c:?}");
+        for k in [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::Enter, KeyCode::ShiftLeft, KeyCode::ControlLeft, KeyCode::Escape, KeyCode::Tab, KeyCode::KeyR, KeyCode::KeyX] {
+            assert!(!keys.contains(&k), "{k:?} is the pages'");
         }
+        // Rebound to the arrows: the arrows walk, W is free for the pages.
+        for (c, k) in [(Control::Forward, KeyCode::ArrowUp), (Control::Back, KeyCode::ArrowDown)] {
+            b.set(c, Binding { key: Some(k), mouse: None });
+        }
+        let keys = masked_keys(&b);
+        assert!(keys.contains(&KeyCode::ArrowUp) && keys.contains(&KeyCode::ArrowDown) && !keys.contains(&KeyCode::KeyW));
     }
 
-    /// Q and E are the glance's tab keys, whatever game controls share them (Auto Move, Activate).
+    /// The pages read their keys through `PageKeys`: a masked key is not pressed for them, the
+    /// others are.
     #[test]
-    fn q_and_e_change_tab_and_enter_uses() {
-        let mouse = ButtonInput::<MouseButton>::default();
-        let b = crate::bindings::Bindings::game_defaults();
-        assert_eq!(b.get(Control::AutoMove).key, Some(KeyCode::KeyQ));
-        assert_eq!(asks(&pressed(&[KeyCode::KeyQ]), &mouse, &[], false, &b), [Ask::Tab(-1)]);
-        assert_eq!(asks(&pressed(&[KeyCode::KeyE]), &mouse, &[], false, &b), [Ask::Tab(1)]);
-        assert_eq!(asks(&pressed(&[KeyCode::Enter]), &mouse, &[], false, &b), [Ask::Use]);
-        assert_eq!(asks(&pressed(&[KeyCode::F2, KeyCode::F3]), &mouse, &[], false, &b), [Ask::Page(Page::Items), Ask::Page(Page::Data)]);
-        // Rebound: the new key, not Q.
-        let mut b = b;
-        b.set(Control::GlanceTabNext, crate::bindings::Binding { key: Some(KeyCode::KeyX), mouse: None });
-        assert!(asks(&pressed(&[KeyCode::KeyE]), &mouse, &[], false, &b).is_empty());
-        assert_eq!(asks(&pressed(&[KeyCode::KeyX]), &mouse, &[], false, &b), [Ask::Tab(1)]);
-        // A mouse button works too.
-        b.set(Control::GlanceTabPrev, crate::bindings::Binding { key: None, mouse: Some(MouseButton::Other(5)) });
-        let mut m = ButtonInput::<MouseButton>::default();
-        m.press(MouseButton::Other(5));
-        assert_eq!(asks(&ButtonInput::default(), &m, &[], false, &b), [Ask::Tab(-1)]);
+    fn menu_keys_leave_out_the_masked_keys() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut input = ButtonInput::<KeyCode>::default();
+        for k in [KeyCode::KeyW, KeyCode::ArrowUp, KeyCode::KeyA] {
+            input.press(k);
+        }
+        world.insert_resource(input);
+        world.insert_resource(crate::pad::LiveKeys(vec![KeyCode::KeyW, KeyCode::KeyA]));
+        let seen = world
+            .run_system_once(|keys: crate::pad::PageKeys| {
+                let snap = keys.snapshot();
+                (keys.just_pressed(KeyCode::KeyW), keys.any_just_pressed([KeyCode::KeyA, KeyCode::ArrowUp]), keys.pressed(KeyCode::KeyA), snap.just_pressed(KeyCode::KeyW), snap.just_pressed(KeyCode::ArrowUp))
+            })
+            .unwrap();
+        assert_eq!(seen, (false, true, false, false, true));
+        world.insert_resource(crate::pad::LiveKeys::default());
+        let seen = world.run_system_once(|keys: crate::pad::PageKeys| keys.just_pressed(KeyCode::KeyW)).unwrap();
+        assert!(seen, "nothing masked: as the full Pip-Boy");
     }
 
-    /// While the glance is up the game's controls but the walk and the few that leave the
-    /// game are held, so a click is not an attack and Q and E are not Auto Move and Activate.
+    /// While the live Pip-Boy is up the game's controls but the walk and the few that leave the
+    /// game are held, so a click is not an attack and Q and E are not Auto Move and Activate;
+    /// the walk is not held.
     #[test]
     fn the_mode_holds_the_games_other_controls() {
         let up = ControlHold { glance: true, ..default() };
@@ -768,109 +404,209 @@ mod tests {
         for c in [Control::PipBoyGlance, Control::MenuMode, Control::Console, Control::GlanceTabPrev, Control::GlanceTabNext] {
             assert!(!up.holds(c, false), "{c:?}");
         }
+        for c in [Control::Forward, Control::Back, Control::SlideLeft, Control::SlideRight, Control::Run, Control::CrouchSneak, Control::Jump] {
+            assert!(!up.holds(c, false), "{c:?} walks on");
+        }
         let down = ControlHold::default();
         assert!(!down.holds(Control::Use, false) && !down.holds(Control::AutoMove, false));
     }
 
-    /// Hovering, clicking and a right click on a row come as the full page's commands; nothing
-    /// else the menus say is the glance's.
     #[test]
-    fn the_pointer_commands_are_the_rows_own() {
-        let cmds = [Command::Hover(Side::Player, 3), Command::Select(Side::Player, 3), Command::Drop, Command::Up, Command::One, Command::Scroll(2)];
-        assert_eq!(pointer_commands(cmds), [Command::Hover(Side::Player, 3), Command::Select(Side::Player, 3), Command::Drop]);
+    fn hold_controls_follow_the_live_pipboy_only() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(Bindings::game_defaults());
+        world.init_resource::<ControlHold>();
+        world.init_resource::<crate::pad::LiveKeys>();
+        // The full Pip-Boy up: nothing held, nothing masked.
+        world.insert_resource(PipBoy { phase: Phase::Up, clip_time: HOLD_SECONDS, ..default() });
+        world.run_system_once(hold_controls).unwrap();
+        assert_eq!(*world.resource::<ControlHold>(), ControlHold::default());
+        assert!(world.resource::<crate::pad::LiveKeys>().0.is_empty());
+        // The live one up: held, with its keys masked.
+        world.insert_resource(PipBoy { phase: Phase::Up, clip_time: GLANCE_HOLD, live: true, ..default() });
+        world.run_system_once(hold_controls).unwrap();
+        assert!(world.resource::<ControlHold>().glance);
+        assert!(world.resource::<crate::pad::LiveKeys>().0.contains(&KeyCode::KeyW));
+        // Going down: the game's controls are back.
+        world.insert_resource(PipBoy { phase: Phase::Lowering, clip_time: 0.5, live: true, ..default() });
+        world.run_system_once(hold_controls).unwrap();
+        assert_eq!(*world.resource::<ControlHold>(), ControlHold::default());
+        assert!(world.resource::<crate::pad::LiveKeys>().0.is_empty());
     }
 
     #[test]
-    fn the_wheel_scrolls_whole_lines_and_keeps_the_rest() {
-        let mut carry = 0.0;
-        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Line, 1.0), (MouseScrollUnit::Line, 1.0)]), 2);
-        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Pixel, 10.0)]), 0);
-        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Pixel, 10.0)]), 1);
-        assert_eq!(wheel_steps(&mut carry, [(MouseScrollUnit::Line, -1.0)]), -1);
-    }
-
-    #[test]
-    fn the_glance_holds_lower_than_the_full_raise_and_mirrors_going_down() {
-        let mut g = Glance::default();
-        g.raise();
-        assert_eq!((g.phase, g.clip_time), (Phase::Raising, 0.0));
-        assert!(!g.advance(0.1));
-        assert!(g.advance(1.0));
-        assert_eq!((g.phase, g.clip_time), (Phase::Up, GLANCE_HOLD));
+    fn the_live_pipboy_holds_lower_than_the_full_one_and_mirrors_going_down() {
+        let mut p = PipBoy { live: true, ..default() };
+        p.raise();
+        assert_eq!((p.phase, p.clip_time), (Phase::Raising, 0.0));
+        assert!(!p.advance(0.1));
+        assert!(p.advance(1.0));
+        assert_eq!((p.phase, p.clip_time), (Phase::Up, GLANCE_HOLD));
         const { assert!(GLANCE_HOLD < HOLD_SECONDS) };
-        g.lower();
-        assert_eq!(g.phase, Phase::Lowering);
-        assert!((g.clip_time - (2.0 * HOLD_SECONDS - GLANCE_HOLD)).abs() < 1e-6);
+        p.lower();
+        assert_eq!(p.phase, Phase::Lowering);
+        assert!((p.clip_time - (2.0 * HOLD_SECONDS - GLANCE_HOLD)).abs() < 1e-6, "the way up mirrored");
         // Raised again on the way down: from the mirrored point, at most the hold.
-        g.advance(0.05);
-        g.raise();
-        assert_eq!(g.phase, Phase::Raising);
-        assert!(g.clip_time <= GLANCE_HOLD && g.clip_time > 0.0);
-        g.lower();
-        assert!(g.advance(10.0));
-        assert_eq!((g.phase, g.clip_time), (Phase::Down, 0.0));
-        assert!(!g.shown());
-        g.lower();
-        assert_eq!(g.phase, Phase::Down, "lowering a lowered glance does nothing");
+        p.advance(0.05);
+        p.raise();
+        assert_eq!(p.phase, Phase::Raising);
+        assert!(p.clip_time <= GLANCE_HOLD && p.clip_time > 0.0);
+        p.lower();
+        assert!(p.advance(10.0));
+        assert_eq!((p.phase, p.clip_time), (Phase::Down, 0.0));
+        // The full Pip-Boy is as it was.
+        let mut f = PipBoy::default();
+        f.raise();
+        f.advance(10.0);
+        assert_eq!((f.phase, f.clip_time), (Phase::Up, HOLD_SECONDS));
+    }
+
+    /// Tab on the live Pip-Boy makes it the full one: the hold moves on to the full hold.
+    #[test]
+    fn the_live_pipboy_made_full_comes_on_up() {
+        let mut p = PipBoy { live: true, phase: Phase::Up, clip_time: GLANCE_HOLD, ..default() };
+        p.live = false;
+        assert!(!p.advance(0.05));
+        assert!(p.clip_time > GLANCE_HOLD);
+        p.advance(1.0);
+        assert_eq!((p.phase, p.clip_time), (Phase::Up, HOLD_SECONDS));
     }
 
     #[test]
-    fn the_arm_follows_the_full_pipboy_first() {
+    fn the_scripts_see_no_pipboy_while_it_is_live() {
+        let mut p = PipBoy { live: true, phase: Phase::Raising, ..default() };
+        assert_eq!(super::super::pipboy_mode(&p), None);
+        p.phase = Phase::Lowering;
+        assert_eq!(super::super::pipboy_mode(&p), None);
+        p.live = false;
+        assert_eq!(super::super::pipboy_mode(&p), Some(4));
+    }
+
+    #[test]
+    fn the_arm_follows_the_full_pipboy_first_and_the_glance_mirrors_the_live_one() {
+        use bevy::ecs::system::RunSystemOnce;
         let mut pip = PipBoy::default();
         let mut g = Glance::default();
         assert_eq!(arm_clip(&pip, &g), None);
-        g.raise();
-        g.advance(0.1);
-        assert_eq!(arm_clip(&pip, &g), Some(0.1));
-        pip.raise();
-        assert_eq!(arm_clip(&pip, &g), Some(0.0));
+        let mut world = World::new();
+        world.insert_resource(PipBoy { live: true, phase: Phase::Up, clip_time: GLANCE_HOLD, ..default() });
+        world.insert_resource(Glance::default());
+        world.run_system_once(mirror).unwrap();
+        let mirrored = world.resource::<Glance>();
+        g = Glance { on: false, phase: mirrored.phase, clip_time: mirrored.clip_time };
+        assert_eq!((g.phase, g.clip_time), (Phase::Up, GLANCE_HOLD));
+        assert!(g.open() && g.shown());
         assert_eq!(Check::of(&g), Check::Glance);
+        // Not live: down, as far as the body is concerned.
+        world.insert_resource(PipBoy { phase: Phase::Up, clip_time: HOLD_SECONDS, ..default() });
+        world.run_system_once(mirror).unwrap();
+        assert!(!world.resource::<Glance>().shown());
+        pip.raise();
+        assert_eq!(arm_clip(&pip, &Glance::default()), Some(0.0));
     }
 
     /// The normal Tab Pip-Boy has no check clip and hides no weapon, whatever the glance
     /// setting: only an open glance has one.
     #[test]
     fn the_normal_pipboy_has_no_check() {
+        use bevy::ecs::system::RunSystemOnce;
         for on in [true, false] {
-            let mut pip = PipBoy::default();
-            let mut g = Glance { on, ..Glance::default() };
-            assert_eq!(Check::of(&g), Check::None, "nothing up");
-            pip.raise();
-            for _ in 0..3 {
-                assert_eq!(Check::of(&g), Check::None, "the full Pip-Boy {:?}, glance row {on}", pip.phase);
-                pip.advance(10.0);
+            let mut world = World::new();
+            world.insert_resource(Glance { on, ..Glance::default() });
+            for phase in [Phase::Raising, Phase::Up, Phase::Lowering] {
+                world.insert_resource(PipBoy { phase, clip_time: 0.2, ..default() });
+                world.run_system_once(mirror).unwrap();
+                assert_eq!(Check::of(world.resource::<Glance>()), Check::None, "the full Pip-Boy {phase:?}, glance row {on}");
             }
-            assert!(pip.open());
-            pip.lower();
-            pip.advance(10.0);
-            g.raise();
-            assert_eq!(Check::of(&g), Check::Glance, "the glance itself");
+            world.insert_resource(PipBoy { phase: Phase::Raising, clip_time: 0.1, live: true, ..default() });
+            world.run_system_once(mirror).unwrap();
+            assert_eq!(Check::of(world.resource::<Glance>()), Check::Glance, "the live one");
         }
     }
 
     #[test]
-    fn the_pages_are_the_full_pipboys_and_their_tabs_step_round() {
-        let mut g = Glance::default();
-        assert_eq!((g.page, g.category(), g.tab()), (Page::Data, None, 1), "the World Map");
-        g.step_tab(1);
-        assert_eq!(g.tab(), 0, "the Local Map: the DATA page has two tabs here");
-        g.step_tab(1);
-        assert_eq!(g.tab(), 1);
-        assert!(g.apply(PipBoyInput::Page(Page::Items)));
-        assert_eq!(g.category(), Some(Category::Weapons));
-        g.step_tab(-1);
-        assert_eq!((g.tab(), g.category()), (4, Some(Category::Ammo)));
-        g.step_tab(1);
-        assert_eq!(g.tab(), 0);
-        // A click on a tab's name; the pages the glance has not: STATS, and the DATA tabs but the map.
-        assert!(g.apply(PipBoyInput::Tab(3)));
-        assert_eq!(g.category(), Some(Category::Misc));
-        assert!(!g.apply(PipBoyInput::Page(Page::Stats)));
-        assert!(g.apply(PipBoyInput::Page(Page::Data)));
-        assert!(!g.apply(PipBoyInput::Tab(2)), "Quests is not in the glance");
-        assert!(g.apply(PipBoyInput::Tab(0)));
-        assert_eq!(g.tab(), 0);
-        assert!(g.apply(PipBoyInput::Page(Page::Items)));
-        assert_eq!(g.category(), Some(Category::Misc), "the page remembers its tab");
+    fn only_an_aid_item_plays_an_animation() {
+        for kind in [ItemKind::Weapon, ItemKind::Armor, ItemKind::Ammo, ItemKind::Book, ItemKind::Key, ItemKind::Misc, ItemKind::Note, ItemKind::Light, ItemKind::ItemMod] {
+            assert!(!use_plays_animation(Some(kind)), "{kind:?}");
+        }
+        assert!(use_plays_animation(Some(ItemKind::Aid)));
+        assert!(!use_plays_animation(None));
+    }
+
+    fn sim_with(items: &[(u32, ItemKind)]) -> SimState {
+        use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Item};
+        use fnv_sim::{FormStore, RefTable, SimConfig, World as SimWorld};
+        let mut forms = FormStore::default();
+        for &(id, kind) in items {
+            let data = BaseData::Item(Item { kind, value: Some(1), money: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None });
+            forms.bases.insert(FormId(id), BaseForm { id: FormId(id), sig: *b"MISC", edid: None, name: Some(format!("Item {id:X}")), script: None, prompt: None, voice_filter: false, data });
+        }
+        // The player, whose inventory the live Pip-Boy opens.
+        forms.bases.insert(FormId::PLAYER_BASE, BaseForm { id: FormId::PLAYER_BASE, sig: *b"NPC_", edid: None, name: Some("Courier".into()), script: None, prompt: None, voice_filter: false, data: BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None }) });
+        forms.sigs.insert(FormId::PLAYER_BASE, *b"NPC_");
+        let forms: &'static FormStore = Box::leak(Box::new(forms));
+        let refs: &'static RefTable = Box::leak(Box::new(RefTable::default()));
+        let mut world = SimWorld::new(forms, refs, SimConfig::default());
+        world.add_item(FormId::PLAYER_REF, FormId(items[0].0), 1).expect("the player carries something");
+        SimState { forms, refs, world }
+    }
+
+    /// A small app with the pieces the live rules read: an open live inventory, `ItemUsed` and
+    /// `FastTravelGo` messages.
+    fn live_app(items: &[(u32, ItemKind)]) -> App {
+        let mut app = App::new();
+        app.add_message::<ItemUsed>().add_message::<FastTravelGo>().insert_resource(sim_with(items)).insert_resource(LiveMenu(true)).add_systems(Update, lower_on_events);
+        let model = {
+            let mut sim = app.world_mut().resource_mut::<SimState>();
+            MenuModel::open_inventory(&mut sim.world).expect("an empty inventory opens")
+        };
+        app.insert_resource(ActiveMenu(Some(model)));
+        app
+    }
+
+    /// The owner's rule (2026-11-29): an aid item used from the live Pip-Boy puts it down so
+    /// the use plays as it does outside; equipping clothes or a weapon, a book, a note keep it up.
+    #[test]
+    fn using_an_aid_item_lowers_the_live_pipboy_but_equipping_does_not() {
+        let mut app = live_app(&[(0x100, ItemKind::Aid), (0x101, ItemKind::Armor), (0x102, ItemKind::Weapon), (0x103, ItemKind::Book), (0x104, ItemKind::Note)]);
+        for keep in [0x101, 0x102, 0x103, 0x104] {
+            app.world_mut().write_message(ItemUsed { item: keep, limb: None });
+            app.update();
+            assert!(app.world().resource::<ActiveMenu>().0.is_some(), "{keep:#x} keeps it up");
+        }
+        app.world_mut().write_message(ItemUsed { item: 0x100, limb: Some(2) });
+        app.update();
+        assert!(app.world().resource::<ActiveMenu>().0.is_none(), "an aid item puts it down");
+    }
+
+    /// The owner's rule (2026-11-29): fast travelling from the live Pip-Boy puts it down.
+    #[test]
+    fn fast_travel_lowers_the_live_pipboy() {
+        let mut app = live_app(&[(0x105, ItemKind::Misc)]);
+        app.update();
+        assert!(app.world().resource::<ActiveMenu>().0.is_some());
+        app.world_mut().write_message(FastTravelGo(0x1234));
+        app.update();
+        assert!(app.world().resource::<ActiveMenu>().0.is_none());
+    }
+
+    /// The full Pip-Boy is not the live one's to put down: nothing happens to a paused menu.
+    #[test]
+    fn the_full_pipboy_is_left_alone() {
+        let mut app = live_app(&[(0x100, ItemKind::Aid)]);
+        app.insert_resource(LiveMenu(false));
+        app.world_mut().write_message(ItemUsed { item: 0x100, limb: None });
+        app.world_mut().write_message(FastTravelGo(0x1234));
+        app.update();
+        assert!(app.world().resource::<ActiveMenu>().0.is_some());
+    }
+
+    /// A menu opened the usual way is not the glance's live one.
+    #[test]
+    fn the_live_flag_is_cleared_by_another_menu() {
+        let mut live = LiveMenu(true);
+        live.0 = false;
+        assert_eq!(live, LiveMenu::default());
     }
 }

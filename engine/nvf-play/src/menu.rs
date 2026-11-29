@@ -88,6 +88,14 @@ use nvf_assets::GameData;
 #[derive(Resource, Default)]
 pub struct ActiveMenu(pub Option<MenuModel>);
 
+/// The open inventory is the Pip-Boy glance's live one (`crate::pipboy::glance`): the full
+/// Pip-Boy's pages and rules, but the game goes on under them. The state stays
+/// `PlayState::Playing` ([`keep_menu_state`] leaves it), the scripts see no menu open
+/// (`engine_menu_opened` is not called), and any menu opened by the normal ways
+/// ([`open_menus`]) is not live. Cleared once the arm is down again.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveMenu(pub bool);
+
 /// Open the barter menu with this merchant (an actor reference); `discount` as
 /// `ShowBarterMenu`'s.
 #[derive(Message, Clone, Copy, Debug)]
@@ -213,6 +221,7 @@ impl Plugin for MenuPlugin {
             .init_resource::<QuantitySelectShortKeys>()
             .insert_resource(DevKeys::from_env())
             .init_resource::<FreshMenu>()
+            .init_resource::<LiveMenu>()
             .init_resource::<PromptKeys>()
             .init_resource::<WheelHold>()
             .add_message::<MenuInput>()
@@ -415,6 +424,7 @@ pub(crate) fn open_menus(
     mut fresh: ResMut<FreshMenu>,
     animated: (Option<ResMut<crate::doors::Doors>>, Option<ResMut<crate::container_anim::ContainerOpening>>),
     (after, tweaks, mut corner): CombatGate,
+    mut live: Option<ResMut<LiveMenu>>,
 ) {
     let mut script = script.map(|s| s.into_inner());
     let steal = steals.read().last().copied();
@@ -538,6 +548,10 @@ pub(crate) fn open_menus(
             let walk_on = matches!(m.mode, Mode::Inventory) && tweaks.as_ref().is_some_and(|t| t.move_during_pipboy_raise);
             active.0 = Some(m);
             fresh.0 = true;
+            // A menu opened this way is not the glance's live one.
+            if let Some(l) = live.as_deref_mut().filter(|l| l.0) {
+                l.0 = false;
+            }
             if walk_on {
                 info!("menu: the player moves on while the Pip-Boy comes up (tweak)");
             } else if !talking {
@@ -564,9 +578,10 @@ fn keep_menu_state(
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
     (pip, tweaks): (Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::tweaks::TweakSettings>>),
+    live: Option<Res<LiveMenu>>,
     mut waited: Local<u8>,
 ) {
-    if active.0.is_none() || *state.get() != PlayState::Playing {
+    if active.0.is_none() || *state.get() != PlayState::Playing || live.is_some_and(|l| l.0) {
         *waited = 0;
         return;
     }
@@ -800,7 +815,7 @@ fn menu_mouse(
 
 /// The "How many?" prompt's keys, while it is open (see the module's notes).
 fn quantity_keys(
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     active: Res<ActiveMenu>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     mut held: ResMut<PromptKeys>,

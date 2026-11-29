@@ -507,7 +507,7 @@ pub fn tab_boxes(widths: &[f32]) -> (Vec<Rect>, f32) {
 
 /// The tab line along the foot: a vertical line rising at each end, the tabs' names in
 /// font 2 joined by lines at their middle, the tab shown boxed and filled.
-pub(super) fn tab_line(p: &mut ChildSpawnerCommands, c: &mut Ctx, page: Page, current: usize) {
+fn tab_line(p: &mut ChildSpawnerCommands, c: &mut Ctx, page: Page, current: usize) {
     let line = amber(LINE);
     let bright = c.bright();
     let names = page.tabs();
@@ -561,13 +561,11 @@ fn on_tab_out(out: On<PointerOut>, nodes: Query<&Clickable>, mut pip: ResMut<Pip
 }
 
 /// Show the hover box of the tab under the pointer (none while the Pip-Boy is down).
-pub fn hover_boxes(mut pip: ResMut<PipBoy>, glance: Option<Res<super::glance::Glance>>, mut boxes: Query<(&TabHoverBox, &mut Visibility)>) {
+pub fn hover_boxes(mut pip: ResMut<PipBoy>, mut boxes: Query<(&TabHoverBox, &mut Visibility)>) {
     // Laid out in the Pip-Boy's screen texture, at its size whatever the UI scale (#1631).
     let _canvas = crate::interface::original_units();
     // A page drawn from its tiles has no hand-built tabs for this to be left over from.
-    // The glance's screen has the same tab line (`super::glance`).
-    let up = pip.open() || glance.is_some_and(|g| g.open());
-    if (!up || boxes.is_empty()) && pip.hover_tab.is_some() {
+    if (!pip.open() || boxes.is_empty()) && pip.hover_tab.is_some() {
         pip.hover_tab = None;
     }
     for (b, mut v) in &mut boxes {

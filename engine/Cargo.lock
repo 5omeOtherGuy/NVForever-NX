@@ -5089,6 +5089,7 @@ version = "0.8.1"
 dependencies = [
  "bevy",
  "bevy_winit",
+ "directories",
  "fnv-actor",
  "fnv-collide",
  "fnv-combat",
@@ -5114,10 +5115,12 @@ dependencies = [
  "png",
  "rand_chacha",
  "rand_core 0.9.5",
+ "rfd",
  "rodio",
  "serde",
  "serde_json",
  "swash",
+ "tempfile",
 ]
 
 [[package]]

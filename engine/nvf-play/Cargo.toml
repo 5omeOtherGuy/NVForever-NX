@@ -50,6 +50,14 @@ png = "0.18"
 # fnv-game already builds (docs/design/dependencies.md), no second copy.
 jiff = "1"
 
+# Reuse fnv-install's known-folder lookup dependency and the engine's tempfile
+# for atomic, no-replace publication of imported saves.
+directories = "6"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+
 [features]
 # nvforever's `dev-aids`: the developer aids kept out of release builds
 # (`NVF_PLAY_TEST_SHOT_DIFF`, src/test_aid.rs).

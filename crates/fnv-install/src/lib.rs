@@ -271,8 +271,8 @@ impl EngineHome {
 }
 
 /// The original game's per-user folder (INIs, saves; its plugins.txt is in
-/// `%LOCALAPPDATA%\FalloutNV` [observed]). NVForever must not
-/// read or write it. Windows: `Documents\My Games\FalloutNV` [documented: community/xEdit
+/// `%LOCALAPPDATA%\FalloutNV` [observed]). NVForever reads saves here only on explicit
+/// import actions and never writes here. Windows: `Documents\My Games\FalloutNV` [documented: community/xEdit
 /// docs; verify on the user's PC], where Documents is the Documents known folder, so a
 /// Documents folder redirected (e.g. to OneDrive or another drive) is followed.
 pub fn original_user_dir() -> Option<PathBuf> {

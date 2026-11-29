@@ -1,7 +1,7 @@
-//! Clean-room offline `.fos` -> `.nvfsave` save converter (docs/design/save-load.md,
+//! Clean-room `.fos` -> `.nvfsave` save converter (docs/design/save-load.md,
 //! docs/spec-notes/save-files.md).
 //!
-//! The NVForever runtime never reads or writes `.fos` files directly. This module builds a
+//! Used by the in-game import actions and the offline CLI. This module builds a
 //! real Layer 4 [`fnv_sim::World`] + Layer 5 [`Game`] from the loaded plugin order and the
 //! documented/observed state decoded by [`fnv_save::fos`], validates the resulting
 //! [`GameSnapshot`], and emits a standard `NVFSAVE\0` v1 header, optional PNG thumbnail,

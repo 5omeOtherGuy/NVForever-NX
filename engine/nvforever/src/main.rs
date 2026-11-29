@@ -180,6 +180,8 @@ mod combat_face;
 mod combat_stance;
 mod combat_tactics;
 mod console_toggles;
+#[cfg(windows)]
+mod launch_console;
 mod npc_combat;
 mod destroyed;
 mod npc_grenades;
@@ -331,6 +333,10 @@ const MASTERS: [&str; 10] = [
 #[derive(Parser, Clone, Resource)]
 #[command(name = "nvforever", version)]
 struct Args {
+    /// On Windows, use the parent terminal or open a console for this game run.
+    #[cfg(windows)]
+    #[arg(long)]
+    console: bool,
     /// Carries the Android launcher's renderer defaults across an in-app restart.
     #[cfg(any(target_os = "android", test))]
     #[arg(id = "android_player_start", long = "android-player-start", hide = true)]
@@ -1277,6 +1283,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             std::env::set_var("NVF_PLAY_SCRIPT_FUNCTIONS", &functions);
         }
     }
+    let parsed = Args::try_parse_from(&line);
+    // Even help, version and parse errors need their standard streams before printing.
+    #[cfg(windows)]
+    launch_console::init(parsed.as_ref().is_ok_and(|args| args.console));
+    let mut args = parsed.unwrap_or_else(|error| error.exit());
     if std::env::var_os("NVF_GAMECONTROLLERDB_FILE").is_none() {
         if let Some(db) = setup::user_controller_db() {
             // Before any thread starts; read by vendored gilrs (`MappingDb::add_env_mappings`).
@@ -1284,7 +1295,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             eprintln!("setup: controller mappings from {}", db.display());
         }
     }
-    let mut args = Args::parse_from(&line);
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -3306,6 +3316,18 @@ mod tests {
             let args = parse(a);
             assert!(args.play && args.menu && !args.explore, "{a:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_is_opt_in_and_survives_a_handoff() {
+        assert!(!parse(&[]).console);
+        let args = parse(&["--console"]);
+        assert!(args.console && args.play && args.menu);
+        assert!(!parse(&["--cell", "--console"]).console);
+
+        let restart = restart_args(&["--console".into(), "--play".into(), "--menu".into()]);
+        assert_eq!(restart, ["--console", "--play"]);
     }
 
     /// `--ambient-occlusion` alone means Quality, `=performance` the cheaper level; the value

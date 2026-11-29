@@ -35,6 +35,17 @@ nvforever.cmd --help                     # every option
 nvf-viewer.cmd --mesh meshes\clutter\...
 ```
 
+On Windows, double-click `nvforever.exe` or use the graphical launcher for a start
+without a console. Pass `--console` to reuse the parent terminal or open a new console
+if there is no parent terminal. Redirected streams still go to their assigned pipes or
+files, and run logs still go to the NVForever home's `logs/` folder.
+
+Interactive shells can return to the prompt before a GUI executable exits. In Command
+Prompt, use `nvforever.cmd --help` to wait for output. In PowerShell, use
+`& .\nvforever.exe --help | Out-Host`. For PowerShell file redirection, use
+`& .\nvforever.cmd --help > help.txt 2> errors.txt` or
+`& .\nvforever.exe --help 2> errors.txt | Set-Content help.txt`.
+
 The explorer used to be what `nvforever` opened without `--play`; it now needs `--explore`
 (or `--cell` / `--pos` without `--play`).
 

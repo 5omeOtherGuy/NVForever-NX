@@ -24,7 +24,7 @@
 // SHADE_LIGHT (shapes with NifSurface::shade_light, the player's first-person arms): the
 // sun's shadows on the shape are those in the shade light's shadow map, which holds only
 // casters near the camera, and those in the sun's own map cast from beyond the player's
-// unseen body (`with_shade_light`, `shadow_past_body`) [engineering choice].
+// unseen body (`apply_shade_light`, `shadow_past_body`) [engineering choice].
 //
 // REFRACT (shapes with the Refraction shader flag, main pass): what lies behind the shape
 // (Bevy's view transmission texture), shifted on the screen by the shape's normal (normal
@@ -81,26 +81,24 @@ import bevy_pbr::{
 @if(!PREPASS_PIPELINE) import bevy_pbr::{
     render::forward_io::{VertexOutput, FragmentOutput},
     render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, calculate_F0},
-    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
+    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT},
     render::pbr_lighting::{EnvBRDFApprox, F_AB},
     render::mesh_view_bindings::{lights, view, globals, view_transmission_texture, view_transmission_sampler, fog},
     render::mesh_view_types::FOG_MODE_ATMOSPHERIC,
     render::view_transformations::{position_ndc_to_world, depth_ndc_to_view_z},
 };
+@if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_functions::apply_fog;
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_world_from_local;
 @if(!PREPASS_PIPELINE) import nvf_assets::first_person_depth;
+@if(!PREPASS_PIPELINE) import nvf_assets::tone_input::tony_inverse_each;
 @if(!PREPASS_PIPELINE && SHADE_LIGHT) import bevy_pbr::{
     render::pbr_types::PbrInput,
-    render::mesh_types::{MESH_FLAGS_SHADOW_RECEIVER_BIT, NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT},
+    render::mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     render::shadows::{fetch_directional_shadow, get_cascade_index},
     render::shadow_sampling::sample_shadow_map,
 };
-// The sun visibility (nvforever sun_visibility.rs) for the shade light's algebra, only
-// while the view has the plumbing (the shader def then exists: bevy_pbr mesh.rs).
-@if(!PREPASS_PIPELINE && SHADE_LIGHT && NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
-@if(!PREPASS_PIPELINE && SHADE_LIGHT && NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 // The probe volume's bounce light (nvforever rtgi_volume.rs), only in the pipelines that read
 // it (nif_material.rs `reads_rtgi_volume`).
 @if(!PREPASS_PIPELINE && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::nvf_rtgi_face;
@@ -112,7 +110,6 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
-@if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
 // NVF_PBR_VIEW=reflection (nvf-assets authored.rs `PbrView::Reflection`): the view's cube,
 // read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one.
@@ -339,19 +336,6 @@ fn multiply_factor(lit: vec3<f32>, emissive: vec3<f32>) -> vec3<f32> {
 // tonemapper it lands where clipping would put it. Lit surfaces without emitted light
 // keep the tonemapper [hypothesis from the original's frames of Dead Money's lantern].
 const HOT_MAX: f32 = 0.95;
-const TONY_N: u32 = 24u;
-var<private> TONY_IN: array<f32, 24> = array<f32, 24>(0.0, 0.005, 0.01, 0.02, 0.04, 0.07, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2, 3.0, 5.0, 8.0, 16.0, 40.0, 100.0);
-var<private> TONY_OUT: array<f32, 24> = array<f32, 24>(0.0, 0.0056, 0.0113, 0.0222, 0.0437, 0.0723, 0.0999, 0.1470, 0.1812, 0.2542, 0.3140, 0.3663, 0.4125, 0.4910, 0.5457, 0.6172, 0.6867, 0.7454, 0.8070, 0.8796, 0.9216, 0.9473, 0.9771, 0.9875);
-
-fn tony_inverse(y: f32) -> f32 {
-    for (var i = 1u; i < TONY_N; i++) {
-        if y <= TONY_OUT[i] {
-            let t = (y - TONY_OUT[i - 1u]) / max(TONY_OUT[i] - TONY_OUT[i - 1u], 1e-6);
-            return mix(TONY_IN[i - 1u], TONY_IN[i], t);
-        }
-    }
-    return TONY_IN[TONY_N - 1u];
-}
 
 // `lit` plus the emitted light `e` as a hot source: held per channel, mapped through
 // the inverse response. Only light that goes past white is a hot source: blended in as
@@ -366,7 +350,7 @@ fn hot_light(lit: vec3<f32>, e: vec3<f32>) -> vec3<f32> {
     var out = lit + e;
     if hot_share > 0.0 {
         let d = min(lit + e, vec3(HOT_MAX));
-        let hot = vec3(tony_inverse(d.r), tony_inverse(d.g), tony_inverse(d.b));
+        let hot = tony_inverse_each(d);
         out = mix(lit + e, hot, hot_share);
     }
     // HDR output (nvforever hdr.rs): the SDR picture up to white, and above white the light
@@ -487,62 +471,24 @@ const BODY_CLEARANCE: f32 = 24.0;
     return sample_shadow_map(uv, depth, array_index, in.frag_coord.xy, (*cascade).texel_size);
 }
 
-// The lit colour of a fragment whose sun shadows are those of the shade light and those
-// from beyond the unseen body, the darker of the two (nif_material.rs, "Shade light").
-// Of the directional lights with shadows, the brightest
-// is the sun and the next the shade light, which has the sun's colour at `share` of its
-// strength. `shadowed` is Bevy's lighting of `in`, each light with its own shadows.
-// Without two such lights it is the result.
+// Prepare `PbrInput` for a fragment whose sun shadows are the darker of the shade light's
+// shadow map and the sun's own shadow map beyond the unseen body (nif_material.rs,
+// "Shade light"). Of the directional lights with shadows, the brightest is the sun and
+// the next is the auxiliary shade light (`ArmsShade`), which carries a tiny share of the
+// sun's strength only so Bevy keeps its shadow map active.
 //
-// Bevy's lighting has no opening for another shadow value, so the result is put together
-// from two of its results. With S the sun's unshadowed light on the fragment and R the
-// rest of its light:
-//   shadowed = R + S * (own + share * shade)    (the shadow values of the two maps)
-//   lit      = R + S * (1 + share)              (the same without shadows)
-// so S = (lit - shadowed) / ((1 - own) + share * (1 - shade)), and the colour wanted,
-// R + S * wanted with wanted = min(shade, past), is lit - S * (1 + share - wanted).
-// Whatever shades the point past the body lies on the fragment's own line to the sun, so
-// past >= own: where neither map has a shadow (own = shade = 1) the result is `shadowed`.
-//
-// With the sun visibility (nvforever sun_visibility.rs, shader def NVF_SUN_VISIBILITY) the
-// outdoor sun's shadow value C becomes V(C) inside apply_pbr_lighting, for receivers and
-// non-receivers alike (non-receivers with C = 1); the shade light is never flagged, so
-// its values stay as they were. Then
-//   shadowed = R + S * (V(own) + share * shade)
-//   lit      = R + S * (V(1) + share)
-// so S = (lit - shadowed) / missing with missing = (V(1) - V(own)) + share * (1 - shade),
-// and the colour wanted, R + S * V(wanted) (the sun's light with the visibility of the
-// wanted shadow value, the shade light's taken out as before), is
-// lit - S * (V(1) + share - V(wanted)): k = (V(1) + share - V(wanted)) / missing.
-// Off (no def, or the sun not flagged: indoors) V(C) = C, so V(1) = 1, V(own) = own and
-// V(wanted) = wanted, and both lines are the ones above term for term:
-//   missing = (1 - own) + share * (1 - shade),   k = (1 + share - wanted) / missing.
-// `missing` near 0 (V(1) = V(own), e.g. own = 1, or a fully opaque cloud, with shade = 1)
-// returns `shadowed`, which keeps the shade light's share there as it did before.
-@if(!PREPASS_PIPELINE && SHADE_LIGHT) fn sun_shadow_value(sun: u32, in: PbrInput, cascade: f32, view_z: f32) -> f32 {
-    @if(NVF_SUN_VISIBILITY)
-    if (lights.directional_lights[sun].flags & DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u {
-        // As the hook in apply_pbr_lighting computes it (same position, light, view_z).
-        return nvf_sun_visibility(in.world_position.xyz, lights.directional_lights[sun].direction_to_light, cascade, view_z);
-    }
-    return cascade;
-}
-
-// The sRGB transfer both ways, held at 0 below, as the display-value sum uses it
-// (nvforever lights/display_shader.rs `nvf_linear_to_display`, `nvf_display_to_linear`).
-@if(!PREPASS_PIPELINE && SHADE_LIGHT) fn shade_display(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3(0.0));
-    return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
-}
-
-@if(!PREPASS_PIPELINE && SHADE_LIGHT) fn shade_linear(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3(0.0));
-    return select(pow((x + 0.055) / 1.055, vec3(2.4)), x / 12.92, x <= vec3(0.04045));
-}
-
-@if(!PREPASS_PIPELINE && SHADE_LIGHT) fn with_shade_light(in: PbrInput, shadowed: vec4<f32>) -> vec4<f32> {
+// Vendored `bevy_pbr::render::pbr_functions::apply_pbr_lighting` reads `nvf_shade_shadow`,
+// `nvf_shade_sun`, and `nvf_shade_aux` under `@if(SHADE_LIGHT)`, substituting `wanted`
+// directly as the sun's cascade shadow (before `NVF_SUN_VISIBILITY` applies cloud/terrain
+// transmittance `V(wanted)`) and zeroing the auxiliary shade light (`shadow = 0.0`).
+// Doing this in one lighting pass avoids the earlier two-pass linear extrapolation
+// (`lit_d - (lit_d - shadowed_d) * k`, with `k >= 1/share = 1024`), which broke whenever
+// `GAME_CLIP` (nvforever lights/display_shader.rs) clamped bright sunlit channels to 1.0
+// independently—leaving clipped channels blown out white while multiplying unclipped
+// channels into neon red/orange/yellow blotches on bright first-person sleeves and hands.
+@if(!PREPASS_PIPELINE && SHADE_LIGHT) fn apply_shade_light(in: PbrInput) -> PbrInput {
     if (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u {
-        return shadowed;
+        return in;
     }
     let none = lights.n_directional_lights;
     var sun = none;
@@ -566,9 +512,15 @@ const BODY_CLEARANCE: f32 = 24.0;
         }
     }
     if shade_light == none || shade_amount <= 0.0 {
-        return shadowed;
+        return in;
     }
-    let share = shade_amount / sun_amount;
+    var out = in;
+    out.nvf_shade_sun = sun;
+    out.nvf_shade_aux = shade_light;
+    if dot(in.N, lights.directional_lights[sun].direction_to_light) <= 0.0 {
+        out.nvf_shade_shadow = 0.0;
+        return out;
+    }
     // As in apply_pbr_lighting.
     let view_z = dot(vec4(
         view.view_from_world[0].z,
@@ -576,37 +528,9 @@ const BODY_CLEARANCE: f32 = 24.0;
         view.view_from_world[2].z,
         view.view_from_world[3].z
     ), in.world_position);
-    let own = fetch_directional_shadow(sun, in.world_position, in.world_normal, view_z, in.frag_coord.xy);
     let shade = fetch_directional_shadow(shade_light, in.world_position, in.world_normal, view_z, in.frag_coord.xy);
-    // V(1) and V(own): 1 and own without the sun visibility (see above).
-    let v_lit = sun_shadow_value(sun, in, 1.0, view_z);
-    let v_own = sun_shadow_value(sun, in, own, view_z);
-    let missing = (v_lit - v_own) + share * (1.0 - shade);
-    if missing < 0.000001 {
-        // Neither map has a shadow here (or the clouds leave no sun to tell apart).
-        return shadowed;
-    }
-    let wanted = min(shade, shadow_past_body(sun, in, view_z));
-    // Only the directional lights' shadows are taken off (vendored bevy_pbr mesh_types.wesl):
-    // with the receiver bit cleared instead, the lamps' shadows (lamp shadows, the Pip-Boy
-    // light) and the ambient occlusion's factor on lamps (nvforever ssao_lighting) differed
-    // between `lit` and `shadowed` too, and k (up to 1/share) multiplied that difference
-    // into the colour: first-person shapes glowed in the lamps' colour [observed 2026-11-19,
-    // Prospector Saloon at 22:00, lamp shadows Quality with ambient occlusion].
-    var unshadowed = in;
-    unshadowed.flags |= NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT;
-    let lit = apply_pbr_lighting(unshadowed);
-    let k = (v_lit + share - sun_shadow_value(sun, in, wanted, view_z)) / missing;
-    if lights.ambient_color.a < 0.0 {
-        // The display-value sum (nvforever lights.rs DISPLAY_HELPERS): the diffuse light is
-        // the linear colour of the texture's display value × the sum (sRGB curve), so its
-        // display value is linear in the shadow values; the same algebra there (the
-        // specular part is taken along).
-        let lit_d = shade_display(lit.rgb);
-        let shadowed_d = shade_display(shadowed.rgb);
-        return vec4(shade_linear(lit_d - (lit_d - shadowed_d) * k), shadowed.a);
-    }
-    return lit - (lit - shadowed) * k;
+    out.nvf_shade_shadow = min(shade, shadow_past_body(sun, in, view_z));
+    return out;
 }
 
 @if(FIRST_PERSON_DEPTH) struct FirstPersonOutput {
@@ -858,8 +782,7 @@ fn nif_fragment(
     }
     // A view with a cube: its reflection (bevy_pbr pbr_functions' environment blocks, compiled
     // for this fragment only by nvforever lights/reflection_gate.rs) is weighted by
-    // specular_occlusion, set here for both lighting calls below (the second is the
-    // first-person shadow correction, with_shade_light): the authored mark (every other
+    // specular_occlusion, set here for the lighting call below: the authored mark (every other
     // material gets 0, and the gate then skips the cube lookup), the ORM's occlusion (red;
     // pbr_input.diffuse_occlusion holds it alone, Bevy's screen-space occlusion being unused)
     // and the mesh's share under the mesh terrain blend.
@@ -902,36 +825,40 @@ fn nif_fragment(
         // Hot light source (hot_light): the emitted light is added after the lighting.
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY) let hot_e = pbr_input.material.emissive.rgb;
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY) pbr_input.material.emissive = vec4(vec3(0.0), pbr_input.material.emissive.a);
+        @if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);
         out.color = apply_pbr_lighting(pbr_input);
-        @if(!PREPASS_PIPELINE && SHADE_LIGHT) out.color = with_shade_light(pbr_input, out.color);
         // Bevy's ambient specular, with the same inputs as in apply_pbr_lighting and
-        // bevy_pbr::ambient::ambient_light (no lightmaps are used here).
-        let m = pbr_input.material;
-        let F0 = calculate_F0(m.base_color.rgb, m.metallic, m.reflectance);
-        let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
-        let spec = EnvBRDFApprox(F0, F_AB(m.perceptual_roughness, NdotV));
-        let spec_occlusion = saturate(dot(F0, vec3(50.0 * 0.33)));
-        var ambient_spec = spec * spec_occlusion * lights.ambient_color.rgb * pbr_input.diffuse_occlusion;
-        if lights.ambient_color.a < 0.0 {
-            // A world view (nvforever lights.rs DISPLAY_HELPERS): the highlight Bevy added
-            // took the ambient colour as linear light (`nvf_ambient_ratio`).
-            ambient_spec *= pow(max(lights.ambient_color.rgb * view.exposure, vec3(1e-6)), vec3(1.2));
+        // bevy_pbr::ambient::ambient_light (no lightmaps are used here). Not under Physical
+        // lighting, which keeps the physical specular image-based light.
+        @if(!NVF_PHYSICAL_PBR) {
+            let m = pbr_input.material;
+            let F0 = calculate_F0(m.base_color.rgb, m.metallic, m.reflectance);
+            let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
+            let spec = EnvBRDFApprox(F0, F_AB(m.perceptual_roughness, NdotV));
+            let spec_occlusion = saturate(dot(F0, vec3(50.0 * 0.33)));
+            var ambient_spec = spec * spec_occlusion * lights.ambient_color.rgb * pbr_input.diffuse_occlusion;
+            if lights.ambient_color.a < 0.0 {
+                // A world view (nvforever lights.rs DISPLAY_HELPERS): the highlight Bevy added
+                // took the ambient colour as linear light (`nvf_ambient_ratio`).
+                ambient_spec *= pow(max(lights.ambient_color.rgb * view.exposure, vec3(1e-6)), vec3(1.2));
+            }
+            // Removed in full, also from a metal (metallic 1 with reflections on): the reflection
+            // cube's light, where the view has one, takes the highlight's place (#2981 reflections).
+            @if(!NVF_PBR_METALLIC) out.color = vec4(max(out.color.rgb - view.exposure * ambient_spec, vec3(0.0)), out.color.a);
+            // NVF_PBR_METALLIC (nvf-assets authored.rs `metallic_debug`, a debug switch, not set
+            // while reflections are on, which retire it): on a
+            // material shaded from an authored set (emissive_rule.w), only the dielectric share
+            // (1 - m) of the highlight is removed, m the sampled metallic after the terrain mix,
+            // so a metal keeps its ambient highlight; m = 0 removes it all, as above. Other
+            // materials remove it all.
+            @if(NVF_PBR_METALLIC) let removed = select(1.0, 1.0 - saturate(m.metallic), surface.emissive_rule.w > 0.5);
+            @if(NVF_PBR_METALLIC) out.color = vec4(max(out.color.rgb - view.exposure * ambient_spec * removed, vec3(0.0)), out.color.a);
         }
-        // Removed in full, also from a metal (metallic 1 with reflections on): the reflection
-        // cube's light, where the view has one, takes the highlight's place (#2981 reflections).
-        @if(!NVF_PBR_METALLIC) out.color = vec4(max(out.color.rgb - view.exposure * ambient_spec, vec3(0.0)), out.color.a);
-        // NVF_PBR_METALLIC (nvf-assets authored.rs `metallic_debug`, a debug switch, not set
-        // while reflections are on, which retire it): on a
-        // material shaded from an authored set (emissive_rule.w), only the dielectric share
-        // (1 - m) of the highlight is removed, m the sampled metallic after the terrain mix,
-        // so a metal keeps its ambient highlight; m = 0 removes it all, as above. Other
-        // materials remove it all.
-        @if(NVF_PBR_METALLIC) let removed = select(1.0, 1.0 - saturate(m.metallic), surface.emissive_rule.w > 0.5);
-        @if(NVF_PBR_METALLIC) out.color = vec4(max(out.color.rgb - view.exposure * ambient_spec * removed, vec3(0.0)), out.color.a);
         // The lit colour without the hot light, for the environment map's received-light
         // debug switch below.
         @if(!NIF_SURFACE_BLEND) let lit_rgb = out.color.rgb;
-        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
+        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
+        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) out.color = vec4(out.color.rgb + hot_e, out.color.a);
         // Environment map (nif_material.rs NifSurface::env, env_how; docs/spec-notes/nif.md
         // §6 "Window glass and environment maps", "Environment maps on other shapes"): the
         // cube read in the view direction reflected about the normal (`env_lookup`), × the scale × the
@@ -991,6 +918,15 @@ fn nif_fragment(
                 let luma_weights = vec3(0.2126, 0.7152, 0.0722);
                 reflection *= saturate(dot(lit_rgb, luma_weights) / max(dot(pbr_input.material.base_color.rgb, luma_weights), 0.02));
             }
+            // Physical lighting: the received light and a Schlick-shaped Fresnel weight
+            // (glass steeper than other shapes) [design, tuned by eye on #3828's branch].
+            @if(NVF_PHYSICAL_PBR) if surface.env_how.z < 0.5 {
+                let luma_w = vec3(0.2126, 0.7152, 0.0722);
+                let recv = clamp(dot(lit_rgb, luma_w) / max(dot(pbr_input.material.base_color.rgb, luma_w), 0.04), 0.02, 1.0);
+                let ndotv = max(dot(pbr_input.N, pbr_input.V), 0.0001);
+                let fresnel_w = select(0.35 + 0.65 * pow(1.0 - ndotv, 3.0), 0.08 + 0.92 * pow(1.0 - ndotv, 4.0), surface.env.y < 0.5);
+                reflection *= recv * fresnel_w;
+            }
             out.color = vec4(out.color.rgb + reflection, out.color.a);
         }
     } else {
@@ -1021,10 +957,24 @@ fn nif_fragment(
         }
     }
     @if(!PREPASS_PIPELINE) out.color = vec4(mix(out.color.rgb, surface.holes_edge.rgb, holes_band), out.color.a);
+    // Physical lighting: a blended unlit colour is scaled before the fog and tonemapping
+    // (the original-look order scales it after them, below).
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
+        out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);
+    }
     // The colour is a factor, not light: no fog and no tonemapping. Bevy's multiply blend
     // is destination × colour + destination × (1 − alpha), so the colour is premultiplied
-    // as bevy_pbr::pbr_functions::premultiply_alpha does.
-    @if(!PREPASS_PIPELINE && BLEND_MULTIPLY) let factor = multiply_factor(out.color.rgb, multiply_emissive);
+    // as bevy_pbr::pbr_functions::premultiply_alpha does. Under Physical lighting the
+    // factor goes towards 1 with the fog's transmittance, so grime and occlusion decals
+    // recede behind fog instead of showing through it.
+    @if(!PREPASS_PIPELINE && BLEND_MULTIPLY) var factor = multiply_factor(out.color.rgb, multiply_emissive);
+    @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u {
+        let fog_black = apply_fog(fog, vec4(0.0, 0.0, 0.0, 1.0), pbr_input.world_position.xyz, view.world_position.xyz, pbr_input.frag_coord.xy).rgb;
+        let fog_white = apply_fog(fog, vec4(1.0, 1.0, 1.0, 1.0), pbr_input.world_position.xyz, view.world_position.xyz, pbr_input.frag_coord.xy).rgb;
+        let transmittance = saturate(fog_white - fog_black);
+        factor = mix(vec3(1.0), factor, transmittance);
+    }
     @if(!PREPASS_PIPELINE && BLEND_MULTIPLY) out.color = vec4(factor * out.color.a, out.color.a);
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && BLEND_PREMULTIPLIED_ALPHA) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
         // Additive: fog (and, in views without HDR, the tonemapping) on the colour at
@@ -1054,8 +1004,8 @@ fn nif_fragment(
     // tone maps here when the view has no HDR (the Glow setting off).
     @if(PIPBOY_SCREEN) out.color.r = min(out.color.r, 0.67);
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !BLEND_PREMULTIPLIED_ALPHA) out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
-    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) let blend_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) if blend_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = vec4(out.color.rgb * blend_colour_scale(out.color.a), out.color.a);
     }
     // NifSurface::pipboy_screen: the mark that keeps these pixels out of the image-space grade

@@ -375,6 +375,11 @@ pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResM
     if found.is_empty() {
         return;
     }
+    // A co-op guest sharing quest progress keeps what it found for its own save
+    // (coop-shared-progress.md §2).
+    if rt.game.coop_guest && rt.game.coop_joint_on {
+        rt.game.player.claims.markers.extend(found.iter().map(|(f, _)| FormId(*f)));
+    }
     let mut messages = messages;
     let xp = sim.forms.setting_f32("iXPRewardDiscoverMapMarker").map_or(DISCOVER_XP, |v| v as f64);
     for (form, name) in found {
@@ -871,8 +876,14 @@ fn draw(
     mut spawned: Local<Spawned>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     (alpha, rise): (Option<Res<CompassAlpha>>, Option<Res<CompassRise>>),
+    mut rebuild: crate::interface::HudRebuild,
     mut ticks_logged: Local<[bool; 3]>,
 ) {
+    // The HUD made again (`crate::hud`): its new layer gets the marks from the next frame.
+    if rebuild.stale() {
+        spawned.0.clear();
+        return;
+    }
     let rise_of_mark = |k: usize| rise.as_ref().and_then(|r| r.0.get(k)).copied().unwrap_or(0);
     let companion = crate::tweaks::companion_colour(tweaks.as_deref());
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).

@@ -92,13 +92,13 @@
 //! Shade light: a shape can take the sun's shadows from another light's shadow map
 //! instead of the sun's own ([`NifSurface::shade_light`]). That light is a second
 //! directional light with shadows, pointing as the sun does, so its shadow map holds the
-//! sun's shadows of the things on its own render layers. It carries a small share of the
-//! sun's light (any share; the shader reads it from the two lights' colours), which is
-//! what lets the shader tell the sun's part of a fragment's light from the rest using
-//! Bevy's lighting alone (`with_shade_light` in the shader). For the player's
-//! first-person arms, which the unseen body that casts the player's shadow stands in the
-//! middle of [engineering choice, nvforever `player_body.rs`]. Every other shape is lit
-//! by Bevy's lighting alone.
+//! sun's shadows of the things on its own render layers. `apply_shade_light` in the shader
+//! computes the wanted shadow (`min(shade, shadow_past_body)`) and passes it into vendored
+//! `bevy_pbr`'s `apply_pbr_lighting` (under `@if(SHADE_LIGHT)`), which substitutes it on
+//! the sun directly before sun visibility and zeroes the auxiliary shade light in a single
+//! lighting pass. For the player's first-person arms, which the unseen body that casts the
+//! player's shadow stands in the middle of [engineering choice, nvforever `player_body.rs`].
+//! Every other shape is lit by Bevy's lighting alone.
 //!
 //! FaceGen tint: an NPC's face and skin shapes carry the `.egt` colour offset of its
 //! texture coefficients ([`NifSurface::facegen_offset`], made by nvforever `facegen.rs`)
@@ -168,6 +168,8 @@ const COVERAGE_SHADER: Handle<Shader> = uuid_handle!("5a1f8e3c-0d72-4b96-8c4e-e1
 
 /// first_person_depth.wesl.
 const FIRST_PERSON_DEPTH_SHADER: Handle<Shader> = uuid_handle!("9e4a7c12-58d3-4f6b-a0e1-2c7b5d8f3a64");
+/// tone_input.wesl: the tonemapper's input, shared with nvforever's sky and clouds.
+const TONE_INPUT_SHADER: Handle<Shader> = uuid_handle!("3c8f1e5a-7b2d-4a96-9e04-d61b8a2f5c37");
 
 /// Make a depth-only prepass pipeline of a crossfading mesh dither as the main pass does
 /// (module docs). Call from `MaterialExtension::specialize` of materials whose meshes
@@ -435,6 +437,29 @@ pub fn ambient_occlusion_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_
     if !descriptor.vertex.shader_defs.contains(&def) {
         descriptor.vertex.shader_defs.push(def);
     }
+}
+
+fn push_canopy_def(descriptor: &mut RenderPipelineDescriptor, name: &'static str) {
+    let def = ShaderDefVal::from(name);
+    if !descriptor.vertex.shader_defs.contains(&def) {
+        descriptor.vertex.shader_defs.push(def.clone());
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        if !fragment.shader_defs.contains(&def) {
+            fragment.shader_defs.push(def);
+        }
+    }
+}
+
+/// Canopy shading (part 3b of #3828's split, graphics-enhanced.md §3.25) on the game's own
+/// foliage materials (grass, SpeedTree leaf cards and billboards) outside prepass pipelines:
+/// `NVF_CANOPY` and `NVF_PHYSICAL_PBR`, under Physical lighting only.
+pub fn enable_foliage_canopy(descriptor: &mut RenderPipelineDescriptor) {
+    if descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) || !crate::authored::physical_pbr() {
+        return;
+    }
+    push_canopy_def(descriptor, "NVF_CANOPY");
+    push_canopy_def(descriptor, "NVF_PHYSICAL_PBR");
 }
 
 /// The shader def under which the lighting takes the bounce light of a probe volume
@@ -939,10 +964,13 @@ impl MaterialExtension for NifSurface {
         let metallic_def: &[&str] = if crate::authored::metallic_debug() && !reflect { &["NVF_PBR_METALLIC"] } else { &[] };
         let mask_def: &[&str] = if crate::authored::parallax_mask() { &[PARALLAX_MASK_DEF] } else { &[] };
         let reflect_def: &[&str] = if reflect { &[crate::reflection_cube::REFLECT_DEF] } else { &[] };
+        // Physical lighting (graphics-enhanced.md §3.25): the shade-light mix, the hot light,
+        // the ambient highlight and the environment map's weight take their physical forms.
+        let physical_def: &[&str] = if crate::authored::physical_pbr() { &["NVF_PHYSICAL_PBR"] } else { &[] };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && physical_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(physical_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         // StandardMaterial has set the rasteriser's bias from the material's depth bias.
@@ -1213,6 +1241,7 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, NIF_PREPASS_SHADER, "nif_prepass.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/nif_prepass.wesl"));
         load_internal_asset!(app, COVERAGE_SHADER, "coverage.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/coverage.wesl"));
         load_internal_asset!(app, FIRST_PERSON_DEPTH_SHADER, "first_person_depth.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/first_person_depth.wesl"));
+        load_internal_asset!(app, TONE_INPUT_SHADER, "tone_input.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/tone_input.wesl"));
         // Landscape anti-tiling (terrain_sampling.rs), imported by nvforever's terrain.wesl
         // and by this crate's nif_material.wesl only with TERRAIN_ANTI_TILING.
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
@@ -1793,25 +1822,31 @@ mod tests {
     }
 
     #[test]
-    fn shade_light_relight_takes_off_only_the_directional_shadows() {
-        // The relight in `with_shade_light` must differ from Bevy's lighting in the
-        // directional lights' shadows alone: clearing the receiver bit also dropped the lamps'
-        // shadows and changed the ambient occlusion's factor on lamps, and k multiplied that
-        // into a glow on first-person shapes [observed 2026-11-19].
+    fn shade_light_applies_shadow_override_in_single_lighting_pass() {
+        // First-person `SHADE_LIGHT` shapes must apply their shade-light / past-body shadow
+        // directly inside a single `apply_pbr_lighting` call rather than extrapolating from
+        // two lighting passes (which broke across `GAME_CLIP` channel clamping and amplified
+        // non-linear differences by `1 / ARMS_SHADE_SHARE = 1024`).
         let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
-        assert!(shader.contains("    unshadowed.flags |= NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT;\n"));
-        assert!(!shader.contains("unshadowed.flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT"));
-        // The vendored bevy_pbr reads the bit in the directional loop only (its shadow-map,
-        // crown-shadow, transmitted-lobe and contact-shadow conditions), never in the point
-        // or spot loops.
+        let apply = shader.find("@if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);").expect("apply_shade_light call");
+        let light = shader.find("out.color = apply_pbr_lighting(pbr_input);").expect("single lighting call");
+        assert!(apply < light, "shade-light override must be populated before apply_pbr_lighting");
+        assert_eq!(shader.matches("apply_pbr_lighting(").count(), 1, "nif_material.wesl must call apply_pbr_lighting once");
+        assert!(!shader.contains("with_shade_light"));
+
+        // Vendored bevy_pbr reads the override strictly under `@if(SHADE_LIGHT)` inside the
+        // directional light loop, before the cascade fetch and sun-visibility hook, and
+        // never touches point or spot lights.
         let pbr = include_str!("../../vendor/bevy_pbr/src/render/pbr_functions.wesl").replace("\r\n", "\n");
         let directional = pbr.find("    // directional lights (direct)\n").expect("directional loop");
         let end = directional + pbr[directional..].find("    // Ambient light (indirect)").expect("after the loop");
-        let at = |s: &str| pbr.match_indices(s).map(|(i, _)| i).collect::<Vec<_>>();
-        let reads = at("(in.flags & NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT) == 0u");
-        assert_eq!(reads.len(), 4);
-        assert!(reads.iter().all(|&i| directional < i && i < end));
-        assert!(include_str!("../../vendor/bevy_pbr/src/render/mesh_types.wesl").contains("const NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT: u32 = 1u << 26u;"));
+        let override_at = pbr.find("@if(SHADE_LIGHT)\n        if in.nvf_shade_shadow >= 0.0").expect("SHADE_LIGHT override in pbr_functions");
+        let fetch_at = directional + pbr[directional..].find("shadows::fetch_directional_shadow(").expect("directional shadow fetch");
+        assert!(directional < override_at && override_at < fetch_at && fetch_at < end);
+
+        let types = include_str!("../../vendor/bevy_pbr/src/render/pbr_types.wesl").replace("\r\n", "\n");
+        assert!(types.contains("@if(SHADE_LIGHT)\n    nvf_shade_shadow: f32,"));
+        assert!(types.contains("@if(SHADE_LIGHT)\n    pbr_input.nvf_shade_shadow = -1.0;"));
     }
 
     /// First-person depth (module notes): the squeeze keeps the near plane at 1, puts the

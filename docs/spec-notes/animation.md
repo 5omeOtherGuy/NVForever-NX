@@ -1104,6 +1104,42 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   `1hpequip.kf` arms and `Camera1st` (55), `Attach` at 0.167 s as in third person;
   `1hpholster.kf` has `Prn: Bip01 Translate`; `2hraimis.kf` the arms at 54. No clip
   drives `Bip01 Looking`.
+- The walk's bob in the files (#4682; translation ranges in units, the root left out).
+  Every `locomotion\1hp*` and `1hm*` movement clip moves `Bip01 Translate` and `Camera1st`
+  and no other node (priority 30): forward and back 0.88–0.90 side to side and 0.19 up
+  and down for the arms, 0.22 up and down for the view; running 0.58–0.74 and 0.35–0.61,
+  the view 0.45–0.58; sideways 0.30 and 0, the view 0.22–0.23. No `locomotion\mt*` clip
+  moves anything but the root, and there are no `2hr`/`2ha`/`2hh`/`2hl`/`2hm` ones.
+  Limping it is the other way: every `hurt\mt*_hurt.kf` moves `Bip01 Translate` (0.86 and
+  0.18 forward and back, 0.30 and 0 sideways, 0.54–0.63 and 0.31–0.41 running) and no
+  `hurt\1hp*` or `hurt\1hm*` moves anything. `sneakmt*` and `sneak2hh*` move only
+  `Camera1st` (0.09 walking, 0.40 running). The weapons' hold clips key these nodes
+  lower, at 25 (`2hraim.kf` in `Update.bsa` only `Bip01 NonAccum`), so a movement clip's
+  bob shows under them. Cycles: `1hp`/`1hm` forward 1.267 s, `mt` 1.200 s, every run
+  0.800 s; in the third-person folder `2hr`/`2ha`/`2hh` walk forward in 1.200 s and
+  `1hp`/`1hm` in 1.267 s.
+- The walk's bob in the original, first person (#4682, 2026-11-28) [observed: three
+  videos of the original, unmodded, about 9 minutes, in Goodsprings; the weapon's place
+  on screen tracked frame by frame, the movement read from the ground's motion, the step
+  dips counted; sneaking left out]. Every weapon bobs, one dip per footstep and a sway
+  side to side per stride. Standing there's no step bob, only a slow sway about every
+  1.9 s, which goes on under the steps. Steps a second:
+
+  | | Varmint Rifle | 9mm Pistol | Fists |
+  |---|---|---|---|
+  | Walking forward | 1.64–1.67 | 1.94 | 2.13 (blocking) |
+  | Running forward | about 2.56 | 2.81–2.91 | 2.97 |
+  | Walking sideways | 1.85–1.86 | 1.88–2.06 | 2.14 |
+  | Walking back | 2.00 | 2.18 | 2.31–2.35 |
+  | Left leg crippled, forward | 1.95–2.21 | 2.01–2.12 | – |
+
+  With the leg crippled, no long-short limp rhythm shows on screen. Ours with Weapon
+  Inertia off: a rifle, fists and a limping pistol don't bob (#4682, #4940); the pistol
+  bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941).
+- Readings [hypothesis]: fists and a limping pistol bob although their clips move
+  nothing, so the original bobs the first-person arms by code, whatever the clips hold.
+  Whether the `1hp`/`1hm` clips' own bob adds to it isn't known. The weapons differ only
+  in rate, which may follow the ground speed (not measured in the original).
 - Readings [hypothesis]: the game turns `Bip01 Looking` with the view's pitch (it is the
   only node at camera height between the root and the arms, and `Bip01 Translate` undoes
   its offset), so arms and weapon stay in front of the camera at `Camera1st`; crouching

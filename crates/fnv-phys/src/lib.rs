@@ -50,6 +50,7 @@ pub mod quarantine;
 pub mod ragdoll;
 pub mod script;
 pub mod swim;
+mod tapered_cylinder;
 pub mod terrain;
 pub mod water;
 pub mod world;

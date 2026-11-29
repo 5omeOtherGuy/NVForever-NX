@@ -211,7 +211,9 @@ re-reading `IsAlwaysHardcore`: `1,0,0`; no DLL or source consulted]. [hypothesis
 not turn off Hardcore mode or toggle needs accumulation; the documentation describes only
 the eligibility flag.
 This is separate from `ToggleHardcoreTracking` and `GetHardcoreTracking`, whose
-existing needs-tracking switch is unchanged.
+existing needs-tracking switch is unchanged. `GetHardcoreTracking` reads 0 while the game
+is not Hardcore [observed: extender lab gaps7 `hctracking` 0 where gaps5 `save.hardcore`
+(IsHardcore) reads 0, #2130], and 1 in Hardcore until `ToggleHardcoreTracking 0`.
 
 [hypothesis] Receiver quirks, exact native return values and native command/condition
 encoding remain capture work. Source compiler support is exercised independently

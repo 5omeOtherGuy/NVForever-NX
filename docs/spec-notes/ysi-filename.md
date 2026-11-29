@@ -41,7 +41,7 @@ remain [hypothesis] until an interactive-desktop multi-rule capture runs.
   were previously treated as unknown in NVForever. NVForever now compares a resolved
   non-`FLST` target directly against the item and its uncloned original, and treats an
   absent local ID in a loaded plugin as `Match::No`, allowing lower-priority rules to
-  run. Both choices remain [hypothesis] pending observer check 293. Modes outside
+  run. Both choices remain [hypothesis] pending observer check 295. Modes outside
   `0..=2` remain unknown. [hypothesis] `formlist: 2` matches an
   item whose effective repair list (`REPL`, honoring live `SetRepairList`
   overrides) equals the referenced `FLST`, or that is recursively reachable
@@ -105,7 +105,7 @@ remain [hypothesis] until an interactive-desktop multi-rule capture runs.
     - `weaponSoundLevel` [documented: Sorting Icons 1.4b `menus/ySI/ySI.json` (value `2`);
       `schemas/fnv/objects.json` `WEAP.VNAM`; array support via `number_set`: hypothesis].
       [hypothesis] For a weapon with omitted `VNAM`, the ySI predicate compares against
-      `0` (Loud); whether original yUI does so is part of observer check 293.
+      `0` (Loud); whether original yUI does so is part of observer check 295.
     - `ammoMod` + `ammoForm` [documented: Sorting Icons 1.4b `menus/ySI/ySI.json`
       (`"ammoMod": "FalloutNV.esm", "ammoForm": "166F63"`); `schemas/fnv/objects.json`
       `WEAP.NAM0` via `Game::weapon_ammo`; hypothesis: hex local FormID and array support,
@@ -376,7 +376,7 @@ Per `docs/design/extender-compat.md` §5.7 and `docs/spec-notes/ext-version.md` 
 advertising `yUI`:
 - Native original-game probe verification for `ySIGetTrait "filename"` strict-refusal
   reconciliation on non-item / `CLAS` forms (used by contextual-prompt mods),
-  and equal-priority file-order tie policies. Observer check 293 covers `formlist: 1`
+  and equal-priority file-order tie policies. Observer check 295 covers `formlist: 1`
   mixed non-`FLST` targets (`ySI.json` armor entries), absent local IDs and weapons
   without `VNAM`.
 - Non-ySI `yUI` configuration features outside Sorting Icons (cursor matching,

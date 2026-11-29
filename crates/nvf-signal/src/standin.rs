@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::code::Code;
 use crate::wire::{
-    is_key, key_fingerprint, wire_supported, BrowseAnswer, BrowseQuery, BrowseRow, CreateLobby, ErrorBody, FromService,
+    clean_origin, is_key, key_fingerprint, wire_supported, BrowseAnswer, BrowseQuery, BrowseRow, CreateLobby, ErrorBody, FromService,
     Listing, LobbyCreated, LobbyInfo, PeerNo, Report, ToService,
 };
 
@@ -46,6 +46,9 @@ pub struct Config {
     /// outputs give its state away, so a host that saw its own code and secret could work out
     /// the next lobby's secret: fine for tests, not for a service.
     pub random: Option<fn() -> u64>,
+    /// Build origins refused for hosting and joining, lowercased (the Worker's
+    /// `BLOCKED_ORIGINS`, #4939).
+    pub blocked_origins: Vec<String>,
 }
 
 impl Default for Config {
@@ -56,6 +59,7 @@ impl Default for Config {
             grace: Duration::from_secs(120),
             seed: 0x6e76_666f_7265_7672,
             random: None,
+            blocked_origins: Vec::new(),
         }
     }
 }
@@ -139,6 +143,9 @@ fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).expect("wire types serialise")
 }
 
+/// The refusal of a blocked origin, as the Worker words it.
+const ORIGIN_BLOCKED: &str = "this build of NVForever may not use the co-op service";
+
 fn error_body(error: &str, message: &str) -> String {
     json(&ErrorBody { error: error.into(), message: message.into() })
 }
@@ -163,7 +170,7 @@ impl StandIn {
 
     /// `POST /v1/lobbies`: (status, body). `unix_now` fills `expires`.
     pub fn create(&mut self, body: &str, now: Instant, unix_now: u64) -> (u16, String) {
-        let Ok(req) = serde_json::from_str::<CreateLobby>(body) else {
+        let Ok(mut req) = serde_json::from_str::<CreateLobby>(body) else {
             return (400, error_body("bad_request", "not a lobby request"));
         };
         if !wire_supported(req.wire) {
@@ -175,6 +182,11 @@ impl StandIn {
         if !is_key(&req.host_key) || !(2..=6).contains(&req.max_players) {
             return (400, error_body("bad_request", "bad host key or player count"));
         }
+        let origin = clean_origin(req.origin.as_deref());
+        if self.cfg.blocked_origins.contains(&origin) {
+            return (403, error_body("origin_blocked", ORIGIN_BLOCKED));
+        }
+        req.origin = Some(origin);
         let code = loop {
             let c = Code::from_random(self.random() as u32).compact();
             if !self.lobbies.contains_key(&c) {
@@ -216,6 +228,7 @@ impl StandIn {
         let info = LobbyInfo {
             protocol: l.req.protocol,
             build: l.req.build.clone(),
+            origin: clean_origin(l.req.origin.as_deref()),
             load_order_hash: l.req.load_order_hash.clone(),
             players,
             max_players: l.req.max_players,
@@ -282,13 +295,18 @@ impl StandIn {
                 self.conns.get_mut(&conn).unwrap().role = Role::Host;
                 Self::send(&mut out, conn, &FromService::Hosting { code, peers });
             }
-            (Role::Unbound, ToService::Join { wire, name, key, candidates, password }) => {
+            (Role::Unbound, ToService::Join { wire, name, key, candidates, password, origin }) => {
                 if !wire_supported(wire) {
                     self.fail(&mut out, conn, "wire_version", "this service speaks wire versions 1 and 2", true);
                     return out;
                 }
                 if !is_key(&key) {
                     self.fail(&mut out, conn, "bad_key", "a key is 64 lowercase hex digits", true);
+                    return out;
+                }
+                let origin = clean_origin(origin.as_deref());
+                if self.cfg.blocked_origins.contains(&origin) {
+                    self.fail(&mut out, conn, "origin_blocked", ORIGIN_BLOCKED, true);
                     return out;
                 }
                 let lobby = self.lobbies.get_mut(&code).unwrap();
@@ -315,7 +333,7 @@ impl StandIn {
                 lobby.guests.insert(peer, Guest { conn, accepted: false, helper: false });
                 self.conns.get_mut(&conn).unwrap().role = Role::Guest(peer);
                 Self::send(&mut out, conn, &FromService::Waiting { peer });
-                Self::send(&mut out, host, &FromService::Join { peer, name, key, candidates });
+                Self::send(&mut out, host, &FromService::Join { peer, name, key, candidates, origin });
             }
             (Role::Host, ToService::Accept { peer, candidates }) => {
                 let lobby = self.lobbies.get_mut(&code).unwrap();
@@ -535,6 +553,7 @@ impl StandIn {
                 age: now.saturating_duration_since(l.created).as_secs(),
                 protocol: l.req.protocol,
                 build: l.req.build.clone(),
+                origin: clean_origin(l.req.origin.as_deref()),
                 load_order_hash: l.req.load_order_hash.clone(),
             })
             .filter(|r| q.protocol.is_none_or(|p| r.protocol == p))

@@ -146,8 +146,11 @@ fn answer<T: serde::de::DeserializeOwned>(resp: Result<ureq::http::Response<ureq
         404 => Err(not_found.into()),
         429 => Err("Too many tries: wait a minute and try again.".into()),
         _ => {
-            let why = serde_json::from_str::<ErrorBody>(&text).map(|b| b.error).unwrap_or_default();
-            Err(refusal(status, &why))
+            let body = serde_json::from_str::<ErrorBody>(&text).ok();
+            match body {
+                Some(b) if b.error == "offensive_text" => Err(offensive_text(&b.fields)),
+                b => Err(refusal(status, &b.map(|b| b.error).unwrap_or_default())),
+            }
         }
     }
 }
@@ -164,6 +167,26 @@ fn refusal(status: u16, error: &str) -> String {
         _ => format!("The matchmaking service said no ({status} {error})."),
     }
 }
+
+/// A create the service's word filter refused (wire 3, `offensive_text`
+/// [documented: docs/design/coop-signal-wire.md, "Offensive text (wire 3)"]), as the player is
+/// told it: what to change. The lobby's default title holds the character's name, so a name
+/// refused comes first.
+fn offensive_text(fields: &[String]) -> String {
+    if fields.iter().any(|f| f == "name") {
+        OFFENSIVE_NAME.into()
+    } else if fields.iter().any(|f| f == "title") {
+        OFFENSIVE_TITLE.into()
+    } else {
+        "Co-op does not allow a word in this lobby's texts: change them and host again.".into()
+    }
+}
+
+/// A host's character name the word filter refused.
+pub const OFFENSIVE_NAME: &str = "Co-op does not allow a word in your character's name, so this character cannot host. Join a game instead, or host with another character.";
+
+/// A lobby title the word filter refused.
+pub const OFFENSIVE_TITLE: &str = "Co-op does not allow a word in your lobby's title: change the title and host again.";
 
 /// A moderator's block, as the player is told it.
 pub const BLOCKED: &str = "You can't host or join co-op games right now: a moderator has blocked this game or network for a while.";
@@ -391,6 +414,17 @@ mod tests {
         assert_eq!(refusal(403, "blocked"), BLOCKED);
         assert!(refusal(403, "origin_blocked").contains("official download"));
         assert_eq!(refusal(403, "something_new"), "The matchmaking service said no (403 something_new).");
+        // Wire 3: a create the word filter refused says what to change; the name first, since
+        // the default title holds it.
+        let fields = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(offensive_text(&fields(&["title"])), OFFENSIVE_TITLE);
+        assert_eq!(offensive_text(&fields(&["name"])), OFFENSIVE_NAME);
+        assert_eq!(offensive_text(&fields(&["title", "name"])), OFFENSIVE_NAME);
+        assert!(offensive_text(&[]).contains("change them"));
+        let body: ErrorBody = serde_json::from_str(r#"{"error":"offensive_text","message":"m","fields":["title"]}"#).unwrap();
+        assert_eq!(body.fields, ["title"]);
+        let old: ErrorBody = serde_json::from_str(r#"{"error":"blocked","message":"m"}"#).unwrap();
+        assert!(old.fields.is_empty());
         let resp = |body: Option<&str>| {
             let mut r = tungstenite::http::Response::new(body.map(|b| b.as_bytes().to_vec()));
             *r.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;

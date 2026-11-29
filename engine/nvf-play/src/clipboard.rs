@@ -7,8 +7,8 @@
 /// The most characters the console's input line holds after a paste [design].
 pub const INPUT_MAX: usize = 1000;
 
-/// The clipboard's text, or `None` when it holds none (or cannot be opened, or this is not
-/// Windows).
+/// The clipboard's text, or `None` when it holds none (or cannot be opened, or this is neither
+/// Windows nor Linux).
 pub fn read_text() -> Option<String> {
     imp::read_text()
 }
@@ -69,7 +69,15 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod imp {
+    /// X11 and Wayland through `arboard` (the crate Bevy's clipboard uses): text only.
+    pub fn read_text() -> Option<String> {
+        arboard::Clipboard::new().ok()?.get_text().ok()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     pub fn read_text() -> Option<String> {
         None

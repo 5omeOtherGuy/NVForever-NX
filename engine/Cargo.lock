@@ -5087,6 +5087,7 @@ dependencies = [
 name = "nvf-play"
 version = "0.8.1"
 dependencies = [
+ "arboard",
  "bevy",
  "bevy_winit",
  "fnv-actor",

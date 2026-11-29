@@ -113,10 +113,12 @@ impl Game<'_> {
             if !pass {
                 continue;
             }
-            // NPCs' actor values go as whole numbers unless flag bit 0 asks for floats
-            // [documented: SetOnNPCActorValueChangeEventHandler].
+            // NPCs' actor values truncate toward zero unless flag bit 0 asks for floats
+            // [documented: SetOnNPCActorValueChangeEventHandler; observed: w6d3p3_17c,
+            // positive 64.40 -> 63.80 reports 64.0 -> 63.0; hypothesis: negative values
+            // also use trunc toward zero rather than floor].
             let args = if ev == Ev::NpcActorValue && h.flag & 1 == 0 {
-                args.iter().map(|a| if let XVal::Num(n) = a { XVal::Num(n.round()) } else { a.clone() }).collect()
+                args.iter().map(|a| if let XVal::Num(n) = a { XVal::Num(n.trunc()) } else { a.clone() }).collect()
             } else {
                 args.clone()
             };
@@ -261,9 +263,9 @@ fn safe(path: &str) -> bool {
     !path.is_empty() && !path.starts_with(['\\', '/']) && !path.contains(':') && !path.split(['\\', '/']).any(|s| s == "..")
 }
 
-/// A file "relative to the Fallout folder" [documented: MD5File, SHA1File,
-/// GetPixelFromBMP]: under `Data\` through NVForever's mod files (loose files and
-/// archives), else the game folder above Data, read only.
+/// A file "relative to the Fallout folder" [documented: GetPixelFromBMP]: under `Data\`
+/// through NVForever's mod files (loose files and archives), else the game folder above
+/// Data, read only.
 fn game_file(path: &str) -> Option<Vec<u8>> {
     if !safe(path) {
         return None;
@@ -271,6 +273,21 @@ fn game_file(path: &str) -> Option<Vec<u8>> {
     let lower = path.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("data\\").or_else(|| lower.strip_prefix("data/")) {
         return crate::mod_files::read_data_file(&path[path.len() - rest.len()..]);
+    }
+    let dir = crate::mod_files::data_dir()?;
+    let p = dir.parent()?.join(path.replace('\\', "/"));
+    std::fs::read(p).ok()
+}
+
+/// A loose file on disk relative to the Fallout folder (never reading inside BSA
+/// archives), matching MD5File and SHA1File [observed: w6d3p2_16].
+fn loose_game_file(path: &str) -> Option<Vec<u8>> {
+    if !safe(path) {
+        return None;
+    }
+    let lower = path.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("data\\").or_else(|| lower.strip_prefix("data/")) {
+        return crate::mod_files::read_loose_data_file(&path[path.len() - rest.len()..]);
     }
     let dir = crate::mod_files::data_dir()?;
     let p = dir.parent()?.join(path.replace('\\', "/"));
@@ -488,6 +505,9 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 .enumerate()
                 .map(|(k, a)| match a {
                     XVal::Ref(0) => None,
+                    // XMarker (0x0000003B) acts as a wildcard on form filter slots (also observed
+                    // on SetOnNPCActorValueChangeEventHandler slot 0: w6d3_17_npc_av_change_trunc_and_xmarker,
+                    // xm=2,pSeen=0).
                     XVal::Ref(XMARKER) if !numeric.contains(&k) => None,
                     XVal::Num(n) if !numeric.contains(&k) && *n == 0.0 => None,
                     XVal::Num(n) if ev == Ev::KeyboardSelection && *n <= 0.0 => None,
@@ -523,9 +543,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             XVal::Num(1.0)
         }
         // ---- files [documented: MD5File, SHA1File; observed: upper-case hex (probe set
-        // jg8); hypothesis: "" for a file that cannot be read].
-        "md5file" => XVal::Str(text(args, 0).and_then(|p| game_file(&p)).map(|b| hex(&md5(&b))).unwrap_or_default()),
-        "sha1file" => XVal::Str(text(args, 0).and_then(|p| game_file(&p)).map(|b| hex(&sha1(&b))).unwrap_or_default()),
+        // jg8), "" for missing or archive-only files
+        // (w6d3p2_16_md5_sha1_bsa_and_sleepwait_state)].
+        "md5file" => XVal::Str(text(args, 0).and_then(|p| loose_game_file(&p)).map(|b| hex(&md5(&b))).unwrap_or_default()),
+        "sha1file" => XVal::Str(text(args, 0).and_then(|p| loose_game_file(&p)).map(|b| hex(&sha1(&b))).unwrap_or_default()),
         // `name`: an archive the game loaded, by its file name in Data, any case
         // [documented: IsBSALoaded; the host lists them, `mod_files::Roots::archives`;
         // observed: a name with `Data\` before it reads 0 (probe set jg8)].
@@ -533,14 +554,17 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let n = text(args, 0).unwrap_or_default();
             yes(!n.is_empty() && crate::mod_files::archives().iter().any(|a| a.eq_ignore_ascii_case(&n)))
         }
-        // `path`, under Data\Textures [documented: GetTexture…]; 0 without the file
-        // [observed 2026-11-24: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +
+        // `path`, under Data\Textures [documented: GetTexture…]; 0 without the file or with
+        // a forward-slash `textures/` prefix (`textures\` backslash prefix works)
+        // [observed 2026-11-24/25: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +
         // JohnnyGuitarNVSE 528, 10 official base masters, `GSDocMitchellHouse`, committed
-        // probe `w6t2_23_jg_dds_texture_format_and_bounds`
-        // (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`):
-        // `dds(w=64,h=64,m=0,fmt=5,miss=0)` confirming DXT5 = 5 and missing file = 0].
-        // GetTextureFormat: 1-5 for DXT1-DXT5 [documented], 0 for another format
-        // [hypothesis].
+        // probes `w6t2_23_jg_dds_texture_format_and_bounds`
+        // (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`:
+        // `dds(w=64,h=64,m=0,fmt=5,miss=0)`) and `w6d3_12_texture_format_dxt1_dxt3_dxt5_uncomp`].
+        // GetTextureFormat: 1/3/5 for DXT1/DXT3/DXT5 (including pimpboy3billion_n.dds f=5)
+        // and -48 for the probed uncompressed 24-bit DDS [observed: w6d3_12]; 2/4 for
+        // DXT2/DXT4 [documented], generalizing -48 to other zero-FourCC uncompressed DDS
+        // and 0 to other non-zero FourCC formats [hypothesis].
         "gettexturewidth" | "gettextureheight" | "gettexturemipmapcount" | "gettextureformat" => {
             let p = text(args, 0).unwrap_or_default();
             let path = if p.to_ascii_lowercase().starts_with("textures\\") { p } else { format!("textures\\{p}") };
@@ -549,30 +573,47 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 "gettexturewidth" => f64::from(w),
                 "gettextureheight" => f64::from(ht),
                 "gettexturemipmapcount" => f64::from(mips),
+                // DXT1/3/5 -> 1/3/5 (including pimpboy3billion_n.dds f=5) and probed
+                // uncompressed 24-bit DDS -> -48 [observed: w6d3_12_texture_format_dxt1_dxt3_dxt5_uncomp];
+                // DXT2/4 -> 2/4 [documented]; generalizing -48 to other zero-FourCC
+                // uncompressed DDS and 0 to other non-zero FourCC formats [hypothesis].
                 _ => match &cc {
                     b"DXT1" => 1.0,
                     b"DXT2" => 2.0,
                     b"DXT3" => 3.0,
                     b"DXT4" => 4.0,
                     b"DXT5" => 5.0,
+                    [0, 0, 0, 0] => -48.0,
                     _ => 0.0,
                 },
             }))
         }
-        // `path rOut gOut bOut x y` (the VM passes path, x, y) [documented]; 0 0 0 when
-        // the file or the pixel is not there [hypothesis].
+        // `path rOut gOut bOut x y` (the VM passes path, x, y) [documented]; returns 0
+        // and leaves caller output variables untouched for missing files
+        // (`Data\W6D3_NoSuch.bmp`) [observed: w6d3p3_13_get_pixel_from_bmp_missing_only];
+        // preserving caller output variables for unreadable existing BMPs or out-of-range
+        // pixel coordinates is [hypothesis] / [design].
         "getpixelfrombmp" => {
             let px = text(args, 0).and_then(|p| game_file(&p)).and_then(|b| bmp_pixel(&b, num(args, 1, 0.0) as i64, num(args, 2, 0.0) as i64));
-            let c = px.unwrap_or([0; 3]);
-            return Some(Ok(outputs(g, 0.0, &[f64::from(c[0]), f64::from(c[1]), f64::from(c[2])])));
+            return Some(Ok(match px {
+                Some(c) => outputs(g, 0.0, &[f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]),
+                None => outputs(g, 0.0, &[]),
+            }));
         }
         // ---- arrays [documented: Ar_Shuffle, a new shuffled array; Ar_SortEditor, a new
         // array of the forms by editor ID, `reverse` the other way; observed: IDs compared
         // without case in `jg_30_ar_sort_editor_case_order` (`wave4a_extenders.json`),
         // see docs/spec-notes/ext-jg8.md §2; hypothesis: forms without an editor ID first].
         "ar_shuffle" => {
-            let Some(XVal::Array(id)) = args.first() else { return Some(Ok(zero)) };
+            // Empty array returns ar_Null (ar_Size == -1)
+            // [observed: w6d3p5_15_ar_shuffle_var_one_empty: emp=-1]; invalid, non-array,
+            // or ar_Null arguments also returning ar_Null (XVal::Array(0)) is
+            // [hypothesis] / [design].
+            let Some(XVal::Array(id)) = args.first() else { return Some(Ok(XVal::Array(0))) };
             let mut vals: Vec<XVal> = g.ext.array(*id).map(|a| a.entries.iter().map(|(_, v)| v.clone()).collect()).unwrap_or_default();
+            if vals.is_empty() {
+                return Some(Ok(XVal::Array(0)));
+            }
             for i in (1..vals.len()).rev() {
                 let j = (g.rng.next_u32() as usize) % (i + 1);
                 vals.swap(i, j);
@@ -604,6 +645,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // `ext-jg8.md` §2)].
         "getsystemcolor" => XVal::Num(system_colour(g, num(args, 0, 0.0) as i64).map_or(0.0, |c| f64::from((u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2])))),
         "getsystemcoloralt" => {
+            // Invalid type -1 and SetSystemColor readback on type 1 also verified
+            // leaving caller out-variables untouched [observed: 2026-11-25,
+            // `w6d3p2_20_get_system_color_alt_edges_and_set`
+            // (`tools/capture/nvse/catalogs/wave6d3_get_system_color_alt_preserve_outvars.json`)].
             return Some(Ok(match system_colour(g, num(args, 0, 0.0) as i64) {
                 Some(c) => outputs(g, 0.0, &[f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]),
                 None => outputs(g, 0.0, &[]),

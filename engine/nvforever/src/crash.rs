@@ -315,6 +315,7 @@ pub fn install(data: &Path, previous_running: bool) {
         let text = std::fs::read_to_string(&p).ok().filter(|t| ended_abnormally(t))?;
         let exit = crate::exit_watch::said(&text).map(str::to_string);
         let _ = OUTSIDE.set(crate::run_end::said(&text).map(str::to_string));
+        let _ = OVERLAY.set(overlay_said(&text).map(str::to_string));
         Some((p, exit))
     });
     let _ = UNCLEAN.set(unclean);
@@ -326,6 +327,13 @@ static UNCLEAN: OnceLock<Option<(PathBuf, Option<String>)>> = OnceLock::new();
 /// What the run before this one says ended it from outside (run_end.rs), when it did not
 /// end normally.
 static OUTSIDE: OnceLock<Option<String>> = OnceLock::new();
+/// The overlay the run before this one crashed inside ([`OVERLAY_CRASH`]), when it did.
+static OVERLAY: OnceLock<Option<String>> = OnceLock::new();
+
+/// What a run log's overlay line says (the overlay and the advice), when it has one.
+fn overlay_said(text: &str) -> Option<&str> {
+    text.lines().find_map(|l| l.split_once(OVERLAY_CRASH)).map(|(_, said)| said.trim())
+}
 
 /// Lines an allocation failure may write (a loop of failing allocations must not fill the log).
 const ALLOC_FAIL_LINES: u32 = 4;
@@ -600,16 +608,56 @@ impl Write for RunLogWriter {
     }
 }
 
-/// A native crash (native_crash.rs): a line in the run log naming the exception and the
-/// dump, written straight to the file (the log plugin may be where it crashed). Never waits
-/// on the log's lock: a crash while it was held writes nothing rather than hang.
+/// Overlays other programs put into the game's process (a DLL injected to draw over the
+/// picture), by module file name, lower case, and what the line calls each (#4958). A crash
+/// inside one is that program's code; the player is told which and what to do.
+/// `rtsshooks64.dll`: RivaTuner Statistics Server's hook [documented: the module is RTSS's
+/// own, shipped with it and MSI Afterburner; observed in a player's crash, #4958].
+const KNOWN_OVERLAYS: &[(&str, &str)] = &[("rtsshooks64.dll", "RivaTuner Statistics Server (RTSS, which comes with MSI Afterburner)")];
+
+/// The start of the line naming an overlay a native crash was in; the next run repeats it.
+const OVERLAY_CRASH: &str = "native crash inside an overlay another program puts into the game: ";
+
+/// What [`KNOWN_OVERLAYS`] calls the module at `path` (a file name or a whole path).
+fn overlay_of(path: &str) -> Option<&'static str> {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    KNOWN_OVERLAYS.iter().find(|(m, _)| name.eq_ignore_ascii_case(m)).map(|(_, what)| *what)
+}
+
+/// Where a native crash's code was: its address, the module's file name and the offset in it.
+pub struct FaultAt<'a> {
+    pub address: usize,
+    pub module: &'a str,
+    pub offset: usize,
+}
+
+/// The run log's lines for a native crash: the exception, the dump and where the code was;
+/// then, when that was in a known overlay, which and what the player can do.
+fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>) -> Vec<String> {
+    let dump = dump.map_or_else(|| "no dump written".to_string(), |p| format!("dump written to {p}"));
+    let mut line = format!("native crash, exception 0x{code:08X}; {dump}");
+    let Some(at) = at else { return vec![line] };
+    line.push_str(&format!("; at 0x{:X} {}+0x{:X}", at.address, at.module, at.offset));
+    let mut lines = vec![line];
+    if let Some(what) = overlay_of(at.module) {
+        lines.push(format!("{OVERLAY_CRASH}{what}, in {}. If it happens again, turn that overlay off or exclude nvforever.exe from it", at.module));
+    }
+    lines
+}
+
+/// A native crash (native_crash.rs): lines in the run log naming the exception, the dump and
+/// where the code was ([`native_lines`]), written straight to the file (the log plugin may be
+/// where it crashed). Never waits on the log's lock: a crash while it was held writes nothing
+/// rather than hang.
 // Called only by native_crash.rs's Windows filter.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn native_crash_line(code: u32, dump: Option<&Path>) {
-    let dump = dump.map_or_else(|| "no dump written".to_string(), |p| format!("dump written to {}", redact(&p.display().to_string())));
-    let line = format!("native crash, exception 0x{code:08X}; {dump}");
+pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>>) {
+    let dump = dump.map(|p| redact(&p.display().to_string()).into_owned());
+    let lines = native_lines(code, dump.as_deref(), at);
     // The console too (stderr is not locked by the log plugin): the smoke runner reads it.
-    let _ = writeln!(std::io::stderr(), "{line}");
+    for line in &lines {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
     let Some(log) = RUN_LOG.get() else { return };
     let Ok(mut w) = log.writer.try_lock() else { return };
     if let Some(f) = w.as_mut() {
@@ -621,7 +669,9 @@ pub fn native_crash_line(code: u32, dump: Option<&Path>) {
                 last.1 = 0;
             }
         }
-        let _ = writeln!(f, "{} ERROR nvforever::crash: {line}", stamp(now_secs()));
+        for line in &lines {
+            let _ = writeln!(f, "{} ERROR nvforever::crash: {line}", stamp(now_secs()));
+        }
         crate::events_log::flush();
         let _ = f.flush();
     }
@@ -796,6 +846,9 @@ pub fn report_start(mut commands: Commands) {
         if let Some(Some(why)) = OUTSIDE.get() {
             warn!("run log: the previous run was ended from outside: {why}");
         }
+        if let Some(Some(said)) = OVERLAY.get() {
+            warn!("run log: the previous run crashed inside an overlay another program puts into the game: {said}");
+        }
     }
     commands.insert_resource(bevy::render::error_handler::RenderErrorHandler(render_error));
 }
@@ -886,6 +939,22 @@ pub fn report_exit(mut exit: MessageReader<AppExit>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_native_crash_names_its_module_and_a_known_overlay() {
+        let at = FaultAt { address: 0x7FFA_1234_271E, module: "RTSSHooks64.dll", offset: 0x7271E };
+        let lines = native_lines(0xC000_0005, Some("<home>\\logs\\crash-1.dmp"), Some(&at));
+        assert_eq!(lines[0], "native crash, exception 0xC0000005; dump written to <home>\\logs\\crash-1.dmp; at 0x7FFA1234271E RTSSHooks64.dll+0x7271E");
+        assert!(lines[1].starts_with(OVERLAY_CRASH) && lines[1].contains("RivaTuner Statistics Server") && lines[1].contains("exclude nvforever.exe"), "{lines:?}");
+        let log = format!("20261128-213823 ERROR nvforever::crash: {}\n", lines.join("\n20261128-213823 ERROR nvforever::crash: "));
+        assert!(overlay_said(&log).is_some_and(|s| s.starts_with("RivaTuner Statistics Server")), "{log}");
+        // Our own code, or no module found: no overlay line.
+        let ours = FaultAt { address: 0x10, module: "nvforever.exe", offset: 0x10 };
+        assert_eq!(native_lines(0xC000_0005, None, Some(&ours)).len(), 1);
+        assert_eq!(native_lines(0xC000_0005, None, None), ["native crash, exception 0xC0000005; no dump written"]);
+        assert_eq!(overlay_of("C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSSHooks64.dll"), overlay_of("rtsshooks64.dll"));
+        assert!(overlay_said("no such line\n").is_none());
+    }
 
     struct ReportDir(PathBuf);
 

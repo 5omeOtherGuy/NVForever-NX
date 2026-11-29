@@ -73,7 +73,7 @@ fn apply(script: Option<ResMut<ScriptState>>, phys: Option<ResMut<PhysState>>, m
     if watched.is_empty() {
         return;
     }
-    p.world.update_queries();
+    p.world.update_queries_no_hitvol();
     for r in watched {
         let view = view_of(p, r);
         g.set_phys_view(r, view);
@@ -88,7 +88,9 @@ fn view_of(p: &mut PhysState, r: FormId) -> Option<PhysView> {
             return None;
         }
         let from = [c.feet[0], c.feet[1], c.feet[2] + 2.0];
-        let h = p.world.queries().ray(from, [0.0, 0.0, -1.0], GROUND_REACH, &Filter::excluding(c.key()));
+        let down = [0.0, 0.0, -1.0];
+        let filter = Filter::excluding(c.key());
+        let h = p.world.queries_for_ray(from, down, GROUND_REACH, &filter).ray(from, down, GROUND_REACH, &filter);
         Some(match h {
             Some(h) => {
                 let on = match h.owner {

@@ -356,7 +356,13 @@ fn near_line(aabb: &bevy::camera::primitives::Aabb, at: &GlobalTransform, eye: V
 /// is squeezed in front of the world, so no wall, door or actor the camera stands against
 /// hides the arms or the weapon (`NifSurface::first_person`; `m` itself is shared with
 /// other actors and weapons).
-fn arms_material(materials: &mut Assets<NifMaterial>, m: &Handle<NifMaterial>) -> Handle<NifMaterial> {
+/// Marks entities attached to the player's third-person rig (`AttachModel` / `ANIO`) so
+/// [`sync_third_layers`] keeps them on `SHADOW_LAYER` while the camera is in first person
+/// and on `BODY_LAYER` in third person [design].
+#[derive(Component)]
+pub(crate) struct PlayerThirdLayer;
+
+pub(crate) fn arms_material(materials: &mut Assets<NifMaterial>, m: &Handle<NifMaterial>) -> Handle<NifMaterial> {
     let Some(mut copy) = materials.get(m).cloned() else { return m.clone() };
     copy.extension.shade_light = true;
     copy.extension.first_person = true;
@@ -820,6 +826,10 @@ struct Rig {
     /// clip-driven emitter ([`crate::particles::ModelEmitter::held`]) and the systems'
     /// names (the dynamite's fuse sparks, [`drive_weapon_emitters`]).
     weapon_emitter: Option<(Entity, Vec<String>)>,
+    /// The weapon model's own idle/free material tracks (such as `shishkebab.nif`'s
+    /// looping `NiTextureTransformController`s on `FlameEffectMesh`), paired with the
+    /// elapsed play clock in seconds (`actor_materials::pose_player`) [design].
+    weapon_materials: Option<(Arc<Clip>, f32)>,
     /// The weapon model's shapes.
     weapon_parts: Vec<WeaponPart>,
     /// The weapon is in the hand with no draw, attack or reload clip playing, and the
@@ -1362,6 +1372,13 @@ pub struct PlayerBody {
     force_anim_refresh: bool,
 }
 
+/// Borrowed material-driving view of a player rig for `actor_materials::pose_player` [design].
+pub(crate) struct MaterialRig<'a> {
+    pub root: Entity,
+    pub animator: &'a Animator,
+    pub weapon_materials: Option<(&'a Clip, f32)>,
+}
+
 impl PlayerBody {
     /// [design: show_rigs] Add-ons follow the part at their attachment, with the body
     /// as the fallback for an attachment outside the known skeleton.
@@ -1383,11 +1400,31 @@ impl PlayerBody {
         self.body.as_ref().is_some_and(|b| b.third.animator.layers.iter().any(|l| l.tag == TAG_LAND && !l.finished()))
     }
 
-    /// The rigs built, root entity and animator (the body's, then the arms rig's): their
-    /// clips drive the materials of their shapes too (`actor_materials.rs`).
-    pub fn animators(&self) -> Vec<(Entity, &Animator)> {
+    /// The rigs built with their animators and any held weapon's own idle/free material
+    /// clip + elapsed clock (`actor_materials::pose_player`) [design].
+    pub(crate) fn material_rigs(&self) -> Vec<MaterialRig<'_>> {
         let Some(b) = self.body.as_ref() else { return Vec::new() };
-        std::iter::once((b.third.root, &b.third.animator)).chain(b.first.as_ref().map(|f| (f.root, &f.animator))).collect()
+        fn one(r: &Rig) -> MaterialRig<'_> {
+            MaterialRig {
+                root: r.root,
+                animator: &r.animator,
+                weapon_materials: r.weapon_materials.as_ref().map(|(c, t)| (c.as_ref(), *t)),
+            }
+        }
+        std::iter::once(one(&b.third)).chain(b.first.as_ref().map(one)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_weapon_materials(&mut self, first_person: bool, clip: Option<(Arc<Clip>, f32)>) {
+        if let Some(b) = self.body.as_mut() {
+            if first_person {
+                if let Some(f) = b.first.as_mut() {
+                    f.weapon_materials = clip;
+                }
+            } else {
+                b.third.weapon_materials = clip;
+            }
+        }
     }
 
     /// Whether the first-person rig is drawn (`pipboy_arm.rs`).
@@ -1507,7 +1544,7 @@ impl PlayerBody {
                 clips: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
                 eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None, script_used: None, translate: None,
                 weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
-                weapon_model: None, weapon_emitter: None, weapon_parts: Vec::new(),
+                weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(),
                 idle_logged: false, sights_turned: None, muzzle: None, muzzle_entity: None,
                 casing: None, casing_entity: None, sighting: None, scope_eye: None, sight_relief: None,
                 use_lens: false, drawn: Vec::new(), spawned_forms: Vec::new(), shown: Some(false), seen: None,
@@ -1545,6 +1582,14 @@ impl PlayerBody {
             Some(f) => Some((&f.animator, true, &b.worn)),
             None => Some((&b.third.animator, false, &b.worn)),
         }
+    }
+
+    /// The active render layer for entities attached to the player's third-person rig
+    /// (`BODY_LAYER` when the third-person body is seen by the camera or before the first
+    /// `show_rigs` pass; `SHADOW_LAYER` while hidden in first person) [design].
+    pub fn third_person_layer(&self) -> RenderLayers {
+        let on = self.body.as_ref().and_then(|b| b.third.seen).is_none_or(|s| s.body);
+        Seen::layer(on)
     }
 }
 
@@ -1748,7 +1793,7 @@ impl Plugin for PlayerBodyPlugin {
             .init_resource::<PlayerBlows>()
             .add_systems(Update, collect_blows.in_set(nvf_play::player::BodySet).before(drive_body))
             .init_resource::<crate::script_sequences::PlayerSequences>()
-            .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, crate::script_sequences::prepare, drive_body, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
+            .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, sync_runtime_extra, crate::script_sequences::prepare, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
             .add_systems(Update, toggle_iron_sights)
             .add_systems(PostUpdate, follow_script_nodes.after(crate::nif_mirror::MirrorSystems).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
@@ -2079,6 +2124,7 @@ fn ensure_body(
         }
         rig.animator.set_extra(Vec::new());
         rig.weapon_emitter = None;
+        rig.weapon_materials = None;
         rig.muzzle = None;
         rig.muzzle_entity = None;
         rig.casing = None;
@@ -2111,6 +2157,10 @@ fn ensure_body(
                         commands.entity(holder).insert(crate::particles::ModelEmitter::held(path.clone()));
                         rig.weapon_emitter = Some((holder, names));
                     }
+                }
+                if let Some(idle) = pm.rig.as_ref().and_then(|r| r.idle.as_ref()).filter(|c| !c.materials.is_empty()) {
+                    info!("player weapon model ({:?} person): {} idle material track(s)", rig.view, idle.materials.len());
+                    rig.weapon_materials = Some((Arc::new(idle.clone()), 0.0));
                 }
                 // A node of the model whose `UPB` string names a bone hangs its shapes
                 // from that bone instead [observed: the minigun's `Backpack` node says
@@ -2163,6 +2213,7 @@ fn ensure_body(
                     }
                     info!("player weapon model (First person): {}", if rig.sighting.is_some() { "a sighting node: aimed with the down-the-sights clips" } else { "no sighting node: aimed with the hip clips, the view zoomed" });
                 }
+                let mut shapes = 0usize;
                 for s in &pm.shapes {
                     let bone = s.ancestors.iter().find_map(|a| skel.by_name.get(bones.get(a)?.trim()).copied());
                     if bone.is_some() && rig.view == View::First {
@@ -2199,25 +2250,36 @@ fn ensure_body(
                     if let (None, Some(name)) = (bone, &s.name) {
                         extra.push(ExtraNode { name: name.clone(), entity: e, bind: place });
                     }
+                    shapes += 1;
                     rig.weapon_parts.push(WeaponPart { entity: e, tags, on_bone: bone.is_some(), never, shown: Some(shown) });
                 }
                 rig.weapon_model = Some(holder);
                 rig.seen = None;
-                info!(
-                    "player weapon model ({:?} person): {path}, {} nodes, {} named parts for the clips, {}",
-                    rig.view,
-                    pm.nodes.len(),
-                    extra.len(),
-                    match &rig.muzzle {
-                        Some(p) => format!("{} {} node(s) down: shots are drawn from it", MUZZLE_NODES[0], p.len()),
-                        None => format!("no {}: shots are drawn from the eye", MUZZLE_NODES[0]),
-                    }
-                );
+                info!("{}", weapon_model_summary(rig.view, &path, pm.nodes.len(), shapes, extra.len(), rig.muzzle.as_ref().map(Vec::len)));
+                if let Some(warning) = weapon_zero_shapes_warning(rig.view, &path, shapes) {
+                    warn!("{warning}");
+                }
                 rig.animator.set_extra(extra);
             }
             None => warn!("player weapon {path}: model not loaded"),
         }
     }
+}
+
+/// Summary line logged when a player weapon model is attached (#3282).
+fn weapon_model_summary(view: View, path: &str, nodes: usize, shapes: usize, named_parts: usize, muzzle_depth: Option<usize>) -> String {
+    format!(
+        "player weapon model ({view:?} person): {path}, {nodes} nodes, {shapes} shape(s), {named_parts} named parts for the clips, {}",
+        match muzzle_depth {
+            Some(p) => format!("{p} {} node(s) down: shots are drawn from it", MUZZLE_NODES[0]),
+            None => format!("no {}: shots are drawn from the eye", MUZZLE_NODES[0]),
+        }
+    )
+}
+
+/// Warning line logged when a loaded player weapon model spawns zero drawn shapes (#3282).
+fn weapon_zero_shapes_warning(view: View, path: &str, shapes: usize) -> Option<String> {
+    (shapes == 0).then(|| format!("player weapon model ({view:?} person): {path} spawned 0 drawn shapes"))
 }
 
 /// The least time between two body rebuilds for a changed look, seconds.
@@ -2401,6 +2463,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         attached: weapon_parent,
         weapon_model: None,
         weapon_emitter: None,
+        weapon_materials: None,
         weapon_parts: Vec::new(),
         idle_logged: false,
         sights_turned: None,
@@ -3586,6 +3649,80 @@ fn apply_anim_overrides(mut script: Option<ResMut<nvf_play::script::ScriptState>
     }
 }
 
+/// Bind `InsertNode` and `AttachModel` descendants of the player's rigs into each rig's
+/// `Animator` (`set_runtime_extra`) so KF clips can drive attachment points and attached
+/// item sub-parts (e.g. B42 Inject's `B42AttachPointL`, `##Needle_B42`, `##Stim_B42`,
+/// `##Cap_B42`). Steady frames with no structural changes do zero walks [design].
+#[allow(clippy::type_complexity)]
+fn sync_runtime_extra(
+    mut state: ResMut<PlayerBody>,
+    children: Query<&Children>,
+    runtime_nodes: Query<(&Name, Option<&crate::nif_attachments::AttachedNode>), Or<(With<crate::nif_mirror::InsertedNode>, With<crate::nif_attachments::AttachedNode>)>>,
+    changed: Query<(), Or<(Added<crate::nif_mirror::InsertedNode>, Added<crate::nif_attachments::AttachedNode>, Changed<Name>)>>,
+    mut removed_inserted: RemovedComponents<crate::nif_mirror::InsertedNode>,
+    mut removed_attached: RemovedComponents<crate::nif_attachments::AttachedNode>,
+    mut last_roots: Local<[Option<Entity>; 2]>,
+) {
+    let dirty = !changed.is_empty()
+        || removed_inserted.read().next().is_some()
+        || removed_attached.read().next().is_some();
+    let Some(body) = state.body.as_mut() else {
+        *last_roots = [None, None];
+        return;
+    };
+    let rigs = [Some(&mut body.third), body.first.as_mut()];
+    for (i, rig) in rigs.into_iter().enumerate() {
+        let Some(rig) = rig else {
+            last_roots[i] = None;
+            continue;
+        };
+        let root_changed = last_roots[i] != Some(rig.root);
+        let stale = rig.animator.runtime_extra().iter().any(|x| runtime_nodes.get(x.entity).is_err());
+        if !dirty && !root_changed && !stale {
+            continue;
+        }
+        last_roots[i] = Some(rig.root);
+        let mut found = Vec::new();
+        let mut stack = vec![rig.root];
+        let mut steps = 0usize;
+        while let Some(e) = stack.pop() {
+            steps += 1;
+            if steps > 4096 {
+                break;
+            }
+            if e != rig.root {
+                if let Ok((name, attached)) = runtime_nodes.get(e) {
+                    let s = name.as_str();
+                    if !s.is_empty() {
+                        let bind = attached.map_or(Transform::IDENTITY, |a| a.source.local);
+                        found.push(ExtraNode { name: s.to_string(), entity: e, bind });
+                    }
+                }
+            }
+            if let Ok(ch) = children.get(e) {
+                stack.extend(ch.iter().rev());
+            }
+        }
+        rig.animator.set_runtime_extra(found);
+    }
+}
+
+/// Keep entities attached to the player's third-person rig (`AttachModel` / `ANIO`) on
+/// `SHADOW_LAYER` while the camera is in first person and on `BODY_LAYER` in third person
+/// so third-person hand attachments never float visibly in first-person view [design].
+fn sync_third_layers(
+    state: Res<PlayerBody>,
+    mut commands: Commands,
+    attached: Query<(Entity, Option<&RenderLayers>), With<PlayerThirdLayer>>,
+) {
+    let want = state.third_person_layer();
+    for (e, current) in &attached {
+        if current != Some(&want) {
+            commands.entity(e).insert(want.clone());
+        }
+    }
+}
+
 fn drive_weapon_emitters(state: Res<PlayerBody>, mut emitters: Query<&mut crate::particles::ModelEmitter>) {
     let Some(body) = state.body.as_ref() else { return };
     let first_seen = body.first.as_ref().is_some_and(|f| f.shown == Some(true));
@@ -3685,6 +3822,14 @@ fn drive_body(
     }
     // Turbo slows the world's clock, not the player's clips (magic-archetypes.md §2).
     let dt = time.delta_secs() * turbo.as_deref().map_or(1.0, |t| t.0);
+    if !paused.as_deref().is_some_and(|p| p.0) {
+        if let Some((_, clock)) = body.third.weapon_materials.as_mut() {
+            *clock += dt;
+        }
+        if let Some((_, clock)) = body.first.as_mut().and_then(|f| f.weapon_materials.as_mut()) {
+            *clock += dt;
+        }
+    }
     let m = &mut state.motion;
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
 
@@ -4721,7 +4866,7 @@ mod tests {
             clips: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
-            weapon_model: None, weapon_emitter: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, scope_eye: None, use_lens: false, sight_relief: None, drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None,
@@ -4735,7 +4880,7 @@ mod tests {
             variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
-            weapon_model: None, weapon_emitter: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, scope_eye: None, use_lens: false, sight_relief: None, drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None,
@@ -4806,7 +4951,7 @@ mod tests {
             clips: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
-            weapon_model: None, weapon_emitter: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, scope_eye: None, use_lens: false, sight_relief: None, drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None,
@@ -5236,6 +5381,23 @@ mod tests {
         }
         app.update();
         assert_eq!(app.world().resource::<PlayerBody>().body.as_ref().unwrap().third.clips.len(), 1);
+    }
+
+    #[test]
+    fn weapon_model_log_reports_shape_count_and_warns_when_zero() {
+        let line = weapon_model_summary(View::First, r"meshes\weapons\1handpistol\32snubnose.nif", 8, 7, 15, Some(2));
+        assert!(
+            line.contains(r"player weapon model (First person): meshes\weapons\1handpistol\32snubnose.nif, 8 nodes, 7 shape(s), 15 named parts for the clips, 2 ProjectileNode node(s) down"),
+            "{line}"
+        );
+        assert_eq!(weapon_zero_shapes_warning(View::First, r"meshes\weapons\1handpistol\32snubnose.nif", 7), None);
+
+        let empty = weapon_model_summary(View::Third, r"meshes\weapons\empty.nif", 8, 0, 8, None);
+        assert!(empty.contains("8 nodes, 0 shape(s), 8 named parts for the clips, no ProjectileNode"), "{empty}");
+        assert_eq!(
+            weapon_zero_shapes_warning(View::Third, r"meshes\weapons\empty.nif", 0).as_deref(),
+            Some(r"player weapon model (Third person): meshes\weapons\empty.nif spawned 0 drawn shapes")
+        );
     }
 }
 

@@ -2517,6 +2517,7 @@ dependencies = [
 name = "nvf-nat"
 version = "0.8.1"
 dependencies = [
+ "proptest",
  "sha2",
 ]
 
@@ -2541,6 +2542,7 @@ name = "nvf-signal"
 version = "0.8.1"
 dependencies = [
  "nvf-nat",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",

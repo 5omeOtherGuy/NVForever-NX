@@ -51,9 +51,6 @@ struct MinimapCamera;
 struct MinimapImage {
     handle: Handle<Image>,
     size: u32,
-    /// Last rendered request & frame counter so static/barely-moving HUD polls reuse the
-    /// 1024x1024 minimap texture instead of re-rendering the entire world every frame [design].
-    last_render: Option<(Request, u64)>,
 }
 
 /// Outcome of parsing `[General] textureSize` from `ModernMinimap.ini` bytes.
@@ -211,94 +208,41 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, data: Option
         Projection::Orthographic(OrthographicProjection::default_3d()),
         RenderLayers::layer(0),
     ));
-    commands.insert_resource(MinimapImage { handle, size, last_render: None });
+    commands.insert_resource(MinimapImage { handle, size });
 }
 
 fn publish_image(runtime: &mut nvf_play::tiles::runtime_images::RuntimeImages, image: &MinimapImage) -> String {
     runtime.set(IMAGE, image.handle.clone(), Vec2::splat(image.size as f32))
 }
 
-/// Minimum 3D player displacement (game units) before forcing an immediate minimap
-/// redraw inside the cooldown window [design].
-const REDRAW_MOVE_SQ: f32 = 32.0 * 32.0;
-/// Minimum frames between redundant stationary minimap redraws (~6 Hz at 60 FPS) [design].
-const REDRAW_COOLDOWN_FRAMES: u64 = 10;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum RenderDecision {
-    Inactive,
-    ReuseCached(Request),
-    Render(Request),
-}
-
-/// Decide whether this frame should leave the camera off, reuse the cached minimap render
-/// with its original centre, or perform a fresh render, updating `last_render` accordingly
-/// [design]. Returns `(decision, is_first_render)`.
-fn decide_render(req: Option<Request>, last_render: &mut Option<(Request, u64)>, frame: u64) -> (RenderDecision, bool) {
-    let Some(r) = req else {
-        *last_render = None;
-        return (RenderDecision::Inactive, false);
-    };
-    if let Some((last, last_frame)) = *last_render {
-        let dx = r.centre[0] - last.centre[0];
-        let dy = r.centre[1] - last.centre[1];
-        let dz = r.centre[2] - last.centre[2];
-        if frame.wrapping_sub(last_frame) < REDRAW_COOLDOWN_FRAMES
-            && dx * dx + dy * dy + dz * dz < REDRAW_MOVE_SQ
-            && (r.half - last.half).abs() < 1e-2
-            && (r.offset - last.offset).abs() < 1e-2
-        {
-            return (RenderDecision::ReuseCached(last), false);
-        }
-    }
-    let first = last_render.is_none();
-    *last_render = Some((r, frame));
-    (RenderDecision::Render(r), first)
-}
-
 /// Render when the window asks (`request`), then write the render's centre and the
 /// picture's name to the window (`rendered`); otherwise the camera stays off.
 fn update(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
-    mut image: Option<ResMut<MinimapImage>>,
+    image: Option<Res<MinimapImage>>,
     runtime: Option<ResMut<nvf_play::tiles::runtime_images::RuntimeImages>>,
     mut camera: Query<(&mut Camera, &mut Transform, &mut GlobalTransform, &mut Projection), With<MinimapCamera>>,
-    mut frame: Local<u64>,
 ) {
-    *frame = frame.wrapping_add(1);
     let Ok((mut cam, mut t, mut gt, mut proj)) = camera.single_mut() else { return };
-    let Some(image) = image.as_deref_mut() else {
-        cam.is_active = false;
-        return;
-    };
     let rt = script.as_deref_mut().and_then(|s| s.rt.as_mut());
-    let (Some(rt), Some(mut runtime)) = (rt, runtime) else {
+    let (Some(rt), Some(image), Some(mut runtime)) = (rt, image, runtime) else {
         cam.is_active = false;
-        image.last_render = None;
         return;
     };
-    match decide_render(request(&rt.game.ui_tree), &mut image.last_render, *frame) {
-        (RenderDecision::Inactive, _) => {
-            cam.is_active = false;
-        }
-        (RenderDecision::ReuseCached(last), _) => {
-            cam.is_active = false;
-            let name = publish_image(&mut runtime, image);
-            rendered(&mut rt.game.ui_tree, &last, &name);
-        }
-        (RenderDecision::Render(r), first) => {
-            let (place, view) = camera_for(&r);
-            *t = place;
-            *gt = GlobalTransform::from(place);
-            *proj = Projection::Orthographic(view);
-            if first {
-                info!("modern minimap: map picture rendered round ({:.0}, {:.0}), {:.0} units each way", r.centre[0], r.centre[1], r.half);
-            }
-            cam.is_active = true;
-            let name = publish_image(&mut runtime, image);
-            rendered(&mut rt.game.ui_tree, &r, &name);
-        }
+    let Some(r) = request(&rt.game.ui_tree) else {
+        cam.is_active = false;
+        return;
+    };
+    let (place, view) = camera_for(&r);
+    *t = place;
+    *gt = GlobalTransform::from(place);
+    *proj = Projection::Orthographic(view);
+    if !cam.is_active {
+        info!("modern minimap: map picture rendered round ({:.0}, {:.0}), {:.0} units each way", r.centre[0], r.centre[1], r.half);
     }
+    cam.is_active = true;
+    let name = publish_image(&mut runtime, &image);
+    rendered(&mut rt.game.ui_tree, &r, &name);
 }
 
 #[cfg(test)]
@@ -342,6 +286,7 @@ mod tests {
             assert!(!cascades.contains_key(&view));
         }
     }
+
 
     #[test]
     fn the_camera_looks_down_with_north_up_over_the_whole_frustum() {
@@ -433,7 +378,7 @@ mod tests {
         assert_eq!((extent.width, extent.height), (512, 512));
         let published = {
             let mut runtime = app.world_mut().resource_mut::<nvf_play::tiles::runtime_images::RuntimeImages>();
-            publish_image(&mut runtime, &MinimapImage { handle: handle.clone(), size, last_render: None })
+            publish_image(&mut runtime, &MinimapImage { handle: handle.clone(), size })
         };
         let entry = app.world().resource::<nvf_play::tiles::runtime_images::RuntimeImages>().get(&published).expect("runtime entry");
         assert_eq!(entry.size, Vec2::splat(512.0));
@@ -453,39 +398,5 @@ mod tests {
         assert_eq!((vanilla_extent.width, vanilla_extent.height), (1024, 1024));
 
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn cached_reuse_preserves_last_origin_and_clears_when_request_stops() {
-        let mut last_render = None;
-        let initial = Request { centre: [1000.0, -500.0, 300.0], half: 2048.0, offset: 10000.0 };
-        let nearby = Request { centre: [1015.0, -490.0, 300.0], half: 2048.0, offset: 10000.0 };
-        let far = Request { centre: [1060.0, -500.0, 300.0], half: 2048.0, offset: 10000.0 };
-        let vertical = Request { centre: [1060.0, -500.0, 340.0], half: 2048.0, offset: 10000.0 };
-
-        // First request renders and flags first-render logging.
-        assert_eq!(decide_render(Some(initial), &mut last_render, 1), (RenderDecision::Render(initial), true));
-        assert_eq!(last_render, Some((initial, 1)));
-
-        // Within cooldown and 32u 3D displacement: reuses cached texture and keeps `initial` origin.
-        assert_eq!(decide_render(Some(nearby), &mut last_render, 2), (RenderDecision::ReuseCached(initial), false));
-        assert_eq!(last_render, Some((initial, 1)));
-
-        // Past cooldown: re-renders without re-triggering first-render log.
-        assert_eq!(decide_render(Some(nearby), &mut last_render, 1 + REDRAW_COOLDOWN_FRAMES), (RenderDecision::Render(nearby), false));
-        assert_eq!(last_render, Some((nearby, 1 + REDRAW_COOLDOWN_FRAMES)));
-
-        // Beyond 32u 3D displacement (horizontal or vertical) inside cooldown: re-renders immediately.
-        assert_eq!(decide_render(Some(far), &mut last_render, 2 + REDRAW_COOLDOWN_FRAMES), (RenderDecision::Render(far), false));
-        assert_eq!(last_render, Some((far, 2 + REDRAW_COOLDOWN_FRAMES)));
-        assert_eq!(decide_render(Some(vertical), &mut last_render, 3 + REDRAW_COOLDOWN_FRAMES), (RenderDecision::Render(vertical), false));
-        assert_eq!(last_render, Some((vertical, 3 + REDRAW_COOLDOWN_FRAMES)));
-
-        // Dropping `_Render` (None) clears `last_render` so a subsequent cell/transition
-        // request re-renders immediately even within the cooldown window at identical coordinates.
-        assert_eq!(decide_render(None, &mut last_render, 4 + REDRAW_COOLDOWN_FRAMES), (RenderDecision::Inactive, false));
-        assert_eq!(last_render, None);
-        assert_eq!(decide_render(Some(vertical), &mut last_render, 5 + REDRAW_COOLDOWN_FRAMES), (RenderDecision::Render(vertical), true));
-        assert_eq!(last_render, Some((vertical, 5 + REDRAW_COOLDOWN_FRAMES)));
     }
 }

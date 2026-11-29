@@ -8,8 +8,15 @@
 ShowOffNVSE `184`, JohnnyGuitarNVSE `528`, and lStewieAl's Tweaks `1005`
 with only `bUseConsoleOutputFile=1` enabled, in isolated read-only staging.
 The [threshold probe](../../tools/capture/nvse/catalogs/wave6d7_hardcore_stage_threshold.json)
-sets Water1 to 50 and Dehydration to 60, waits four ticks, then samples
-the player's stage spell. It printed:
+records the original Hardcore mode, Water1 threshold, tracking status, and
+Dehydration. It enables Hardcore, zeros Dehydration, changes Water1 from 200
+to 50, reads the new threshold, and sets Dehydration to 60. After four ticks
+it checks whether the player has the Dehydration200 stage spell.
+
+For the tracking phase it zeros Dehydration, resets Water1 to 200, calls
+`ToggleHardcoreTracking 0`, reads the tracking status, and sets Dehydration
+to 250. After another four ticks it checks the same spell, restores the
+original settings, clears its temporary variables, and prints this line.
 
 ```text
 PROBE|w6d7_25_hardcore_stage_threshold_and_tracking_live|thr(200->50,spAt60=1)|trk(0->1,spAt250=1)
@@ -23,7 +30,7 @@ PrintToConsole "%z" sOut
 ```
 
 [design] NVForever reads valid overrides during the normal player stage
-evaluation. The capture sampled the spell after four ticks.
+evaluation. Each phase sampled the spell after its four-tick wait.
 
 ### AddSpellNS return contract
 

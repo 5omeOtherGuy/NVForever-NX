@@ -1020,6 +1020,43 @@ in `engine/nvf-play/src/pause.rs` (`row_note`, `AUTOMATIC_INPUT_NOTE`) and
   fall or an explosion goes off near you. Kept as "Rumble" in [Controller].
 - In full: harder for a heavier weapon. Kept in [Controller] of NVForever.ini.
 
+### Hold time
+
+- On the page: Left/Right or A: how long a button is held before a Hold binding acts. Kept
+  as "Hold Time" in [Controller].
+- In full: 0.25, 0.3, 0.4 (the default), 0.5, 0.6 or 0.8 seconds, for every Hold binding
+  the player makes ("Hold X"); the holds built into another control (holding Menu Mode for
+  the light) keep their own times. With a controller only. docs/design/controller.md §2a.
+
+### Double-tap window
+
+- On the page: Left/Right or A: how soon the second press of a Double-tap binding must come.
+  Kept as "Double Tap Window" in [Controller].
+- In full: 0.2, 0.25, 0.3 (the default), 0.35, 0.4 or 0.5 seconds from the first press to
+  the second. A press sharing its button with a double tap acts when the window ends. With
+  a controller only.
+
+### Combo window
+
+- On the page: Left/Right or A: how far apart a combo's two buttons may go down, in either
+  order; a button in a combo waits this long. Kept as "Combo Window" in [Controller].
+- In full: 50, 75, 100 (the default), 125, 150 or 200 milliseconds. Two buttons of a combo
+  that go down within it, in either order, act as the combo only; neither button's own
+  binding acts. Any button that is part of a combo waits this long before its own binding
+  acts (Sneak on LB with LB + RB bound), or acts late when let go sooner. With a controller
+  only. docs/design/controller.md §2a.
+
+### The controller's bindings and split holds
+
+- A controller row binds a press, a hold, a double tap or a combo by the gesture made (A on
+  the row, then the gesture; Start cancels), kept in [Controller] as `A`, `Hold X`,
+  `Double Y` or `LB + A`. Overlapping bindings are kept and warned of in the row's note.
+- With a controller, Toggle Light stands under Actions after Menu Mode, Holster Weapon
+  under Combat after Ready Item, Grab (Hold) after Activate and Orbit Camera after Toggle
+  POV (Actions), Weapon Wheel last under Hotkeys; each reads "Hold B (Menu Mode)" and the
+  like until bound elsewhere. With the keyboard Toggle Light and Holster Weapon stay with
+  the Tweaks keys and the other three have no row. docs/design/controller.md §2a.
+
 ## Controls › Look
 
 ### Invert Y
@@ -1397,6 +1434,20 @@ below cover them all.
   surfaces take flat ambient light in place of the sky's.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
+
+### `subsurface-scattering`: Subsurface scattering (experimental)
+
+- On the page: On: light passes softly through skin; eyes get a wet cornea, hair a strand
+  sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at
+  the next start. Not in the original.
+- In full: Skin takes pre-integrated scattering with per-vertex curvature and a warm shadow
+  edge, and its diffuse light is blurred on the screen; eyes take a cornea clear coat, iris
+  depth and lid occlusion; hair takes a strand BSDF along the texture's painted strands;
+  outfits and armour are shaded as leather, cloth or metal by their texture's path and
+  their normal map's specular mask. Greyed while Physical lighting is off.
+  Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.26
 
 ### `tonemap-preset`: Tonemapping preset
 

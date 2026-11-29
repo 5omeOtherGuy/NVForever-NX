@@ -37,6 +37,9 @@ pub mod stack;
 pub mod story;
 pub mod world;
 
+// Arbitrary and mutated bytes against every decoder a peer or the network reaches (#4948).
+#[cfg(test)]
+mod fuzz;
 /// Where this build came from, as it tells the co-op service (#4939): the GitHub repository
 /// whose CI built it (release.yml sets `NVF_BUILD_ORIGIN` to `github.repository`, so a fork's
 /// CI names the fork), or `source` for a local build. Self-reported, so a label for telling

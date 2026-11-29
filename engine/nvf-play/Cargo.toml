@@ -66,5 +66,8 @@ test-support = []
 intro-video = ["dep:infinitier_bik_decoder"]
 
 [dev-dependencies]
+# Arbitrary bytes against the co-op blob decoders (coop_social::wire, world_marks; #4948).
+# MIT/Apache.
+proptest = "1"
 # Exercises the production native-result consumer without creating an OS window.
 bevy_winit = { version = "=0.20.1", features = ["cursor-test-support"] }

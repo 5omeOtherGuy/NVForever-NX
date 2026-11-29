@@ -800,6 +800,10 @@ Graphics pass 2026-11-23, four more changes:
   4K DLSS Quality, maxed settings] `uniform_allocation` 0.21 and `bin_unpacking` 0.20 ms
   a frame → both under 0.05; process CPU time 27.3 → 23.6 ms a frame.
 
+EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
+`LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
+view-dependent factor once per fragment and reuses it across its direct lights.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18, unchanged but for three patches. The first (shadow caster candidates, for

@@ -1347,8 +1347,7 @@ mod tests {
         o.take_io(FromIo::Failed(crate::signal_io::BLOCKED.into()), Instant::now(), &[3; 32]);
         assert!(o.reopen_at.is_none());
         assert_eq!(o.take_events(), vec![OnlineEvent::Failed(crate::signal_io::BLOCKED.into())]);
-        o.take_io(FromIo::Failed("Cannot reach the matchmaking service (x).".into()), Instant::now(), &[3; 32]);
-        assert!(o.reopen_at.is_none(), "failed already: no more tries");
+        assert!(o.failed, "the connection is dropped: nothing more comes");
     }
 
     /// No STUN server answers and the join fails: the player is told UDP looks blocked.

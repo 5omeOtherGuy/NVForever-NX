@@ -34,7 +34,7 @@ pub const ENDED_ENV: &str = "NVF_COOP_ENDED";
 /// (`--host` and `--join` stay on its command line).
 pub const NO_LOBBY_ENV: &str = "NVF_COOP_NO_LOBBY";
 /// The longest a leaving guest waits for its autosave (seconds, real time) [design].
-const SAVE_WAIT: f64 = 10.0;
+pub(crate) const SAVE_WAIT: f64 = 10.0;
 
 /// A guest's way out, while it saves.
 #[derive(Default)]

@@ -1489,8 +1489,6 @@ fn players(v: &mut Vec<Piece>, state: &LobbyState) {
     }
 }
 
-/// The panel's backing: dark, mostly opaque [design].
-const BACKING: f32 = 0.92;
 /// The panel's outline, as bright as the report form's (`reports/form.rs`) [design].
 const PANEL_LINE: f32 = 170.0;
 /// Buttons side by side at most, across the panel [design].
@@ -1599,7 +1597,9 @@ fn draw(
             border: UiRect::all(u(LINE)),
             ..default()
         };
-        root.spawn((panel, BackgroundColor(Color::BLACK.with_alpha(BACKING)), BorderColor::all(amber(PANEL_LINE)))).with_children(|p| {
+        root.spawn((panel, // Opaque, the report form's fill: black of 0.92 blended in linear light let a
+        // third of the menu's logo through.
+        crate::pause::form_panel(), BorderColor::all(amber(PANEL_LINE)))).with_children(|p| {
             for (piece, slot) in now.iter().zip(&slots) {
                 let (y, h) = (PAD + slot.y, slot.h);
                 let at = |w: f32, h: f32| Node { position_type: PositionType::Absolute, left: u(PAD), top: u(y), width: u(w), height: u(h), ..default() };

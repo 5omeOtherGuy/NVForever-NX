@@ -154,7 +154,7 @@ const ORIGIN_BLOCKED: &str = "this build of NVForever may not use the co-op serv
 const BLOCKED: &str = "this address or key is blocked from co-op";
 
 fn error_body(error: &str, message: &str) -> String {
-    json(&ErrorBody { error: error.into(), message: message.into() })
+    json(&ErrorBody { error: error.into(), message: message.into(), fields: Vec::new() })
 }
 
 impl StandIn {
@@ -181,7 +181,7 @@ impl StandIn {
             return (400, error_body("bad_request", "not a lobby request"));
         };
         if !wire_supported(req.wire) {
-            return (400, error_body("wire_version", "this service speaks wire versions 1 and 2"));
+            return (400, error_body("wire_version", "this service speaks wire versions 1 to 3"));
         }
         if req.protocol < self.cfg.min_protocol {
             return (403, error_body("protocol", "this game version can no longer host; update NVForever"));
@@ -287,7 +287,7 @@ impl StandIn {
         match (role, msg) {
             (Role::Unbound, ToService::Host { wire, host_secret }) => {
                 if !wire_supported(wire) {
-                    self.fail(&mut out, conn, "wire_version", "this service speaks wire versions 1 and 2", true);
+                    self.fail(&mut out, conn, "wire_version", "this service speaks wire versions 1 to 3", true);
                     return out;
                 }
                 let lobby = self.lobbies.get_mut(&code).unwrap();
@@ -307,7 +307,7 @@ impl StandIn {
             }
             (Role::Unbound, ToService::Join { wire, name, key, candidates, password, origin }) => {
                 if !wire_supported(wire) {
-                    self.fail(&mut out, conn, "wire_version", "this service speaks wire versions 1 and 2", true);
+                    self.fail(&mut out, conn, "wire_version", "this service speaks wire versions 1 to 3", true);
                     return out;
                 }
                 if !is_key(&key) {

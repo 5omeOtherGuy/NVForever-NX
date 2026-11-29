@@ -28,6 +28,13 @@ and its model. Code: `crates/fnv-combat/src/data.rs` (`WeaponStats::modded`, the
 item_mod.rs` (the menu), `engine/nvf-play/src/combat.rs` (the player's modded figures),
 `engine/nvforever/src/player_body.rs` (the modded model in hand).
 
+### JohnnyGuitar calculated damage with Split Beam [observed]
+
+The calculation in the original Split Beam observation returned 28.60 instead
+of 22.00 for `GetCalculatedWeaponDamage`, or a 1.30 multiplier after additive damage
+mods. `GetCalculatedWeaponDPS` retained its previous value. The focused probe in
+`tools/capture/nvse/catalogs/wave6d6_split_beam_calculated.json` repeats those queries.
+
 ## 1. Sources
 
 - **The game's interface file** in `Fallout - Misc.bsa`: `menus\item_mod_menu.xml`

@@ -1160,6 +1160,38 @@ fn rad_child_regenerates_by_the_second_in_a_stage() {
     assert_eq!(av(&mut g, HEALTH), h);
 }
 
+#[test]
+fn add_spell_ns_reports_new_and_duplicate_spells() {
+    let f = fixture();
+    let mut g = game(&f);
+    let query = "Begin Function {}\nSetFunctionValue (PlayerREF.AddSpellNS Dehydration200)\nEnd\n";
+    assert!(matches!(g.run_query(query, Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0)));
+    assert!(matches!(g.run_query(query, Default::default()).unwrap(), fnv_script::vm::XVal::Num(0.0)));
+}
+
+#[test]
+fn set_hardcore_stage_threshold_applies_live_to_need_stages() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(true);
+    let run_q = |g: &mut Game, src: &str| {
+        g.run_query(&format!("Begin Function {{ }}\n{src}\nEnd\n"), fnv_game::game::RunCtx::default()).unwrap();
+    };
+    run_q(&mut g, "Player.SetAV Dehydration 60");
+    g.frames(1);
+    assert!(!g.extra.get(&FormId::PLAYER_REF).is_some_and(|e| e.spells.contains(&FormId(THIRST1))));
+    run_q(&mut g, "SetHardcoreStageThreshold Water1 50");
+    assert!(
+        g.extra.get(&FormId::PLAYER_REF).is_some_and(|e| e.spells.contains(&FormId(THIRST1))),
+        "lowering Water1 threshold to 50 activates Dehydration200 at Dehydration 60"
+    );
+    run_q(&mut g, "SetHardcoreStageThreshold Water1 200");
+    assert!(
+        !g.extra.get(&FormId::PLAYER_REF).is_some_and(|e| e.spells.contains(&FormId(THIRST1))),
+        "restoring Water1 threshold to 200 clears Dehydration200 at Dehydration 60"
+    );
+}
+
 /// #3471: saved while active, the regeneration goes on at its rate, neither lost nor
 /// twice; one saved as a single restoration (before the fix) goes on by the second too.
 #[test]

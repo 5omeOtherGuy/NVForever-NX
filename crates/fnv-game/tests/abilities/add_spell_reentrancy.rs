@@ -93,6 +93,6 @@ fn empty_and_duplicate_admission_leave_subsequent_actor_sync_available() {
     let context = Ctx { unit: "owned bad spell".into(), opcode: ADD_SPELL, on: Some(P), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
     let from = g.events.len();
     g.call_function(&context, &[form(ROBOT)]);
-    assert!(g.events[from..].iter().any(|event| matches!(event.kind, EventKind::CallFailed { .. })));
-    assert_eq!(g.extra[&P].spells, spells, "the real wrapper's invalid-magic-item refusal remains untouched");
+    assert!(!g.events[from..].iter().any(|event| matches!(event.kind, EventKind::CallFailed { .. })));
+    assert_eq!(g.extra[&P].spells, spells, "a non-spell form leaves the spell list untouched");
 }

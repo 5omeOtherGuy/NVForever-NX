@@ -38,6 +38,16 @@ use nvf_signal::wire::{key_hex, CreateLobby, PeerNo, WIRE_VERSION};
 use crate::portmap::{MapEvent, PortMap};
 use crate::signal_io::{self, FromIo, SignalIo};
 
+/// What the player is told when the service ends the lobby: a moderator's close in words of
+/// its own [documented: docs/design/coop-signal-wire.md, Moderation], anything else as
+/// `lead` with the service's reason.
+pub fn closed_why(reason: &str, lead: &str) -> String {
+    match reason {
+        "moderated" => "A moderator closed this lobby.".into(),
+        _ => format!("{lead} ({reason})."),
+    }
+}
+
 pub const KIND_PROBE: u8 = 0xE5;
 pub const KIND_ANSWER: u8 = 0xE6;
 /// The peer relay's checks, between a player that cannot reach the host and a guest that
@@ -491,7 +501,8 @@ impl Online {
                 }
             }
             FromIo::Failed(why) => {
-                if matches!(self.side, Side::Host { code: Some(_), .. }) {
+                // A host coming back to its lobby tries again, unless a moderator blocked it.
+                if matches!(self.side, Side::Host { code: Some(_), .. }) && why != crate::signal_io::BLOCKED {
                     // The lobby is still there for 120 s: try again soon.
                     self.reopen_at = Some(now + std::time::Duration::from_secs(3));
                     self.events.push(OnlineEvent::Note(format!("the service: {why}; trying again")));
@@ -602,7 +613,7 @@ impl Online {
                                 self.events.push(OnlineEvent::JoinAskOver(peer));
                             }
                         }
-                        HostEvent::Closed { reason } => self.events.push(OnlineEvent::Failed(format!("The matchmaking service closed the lobby ({reason})."))),
+                        HostEvent::Closed { reason } => self.events.push(OnlineEvent::Failed(closed_why(&reason, "The matchmaking service closed the lobby"))),
                         HostEvent::Error { error, message } if error == "too_many_public" => {
                             self.events.push(OnlineEvent::Note(format!("not listed: too many public lobbies from this network ({message}); the lobby stays private")));
                         }
@@ -663,13 +674,14 @@ impl Online {
                             self.events.push(OnlineEvent::Failed(why));
                         }
                         GuestEvent::Closed { reason } => {
-                            self.events.push(OnlineEvent::Failed(format!("The lobby closed ({reason}).")));
+                            self.events.push(OnlineEvent::Failed(closed_why(&reason, "The lobby closed")));
                         }
                         GuestEvent::Error { error, message } => {
                             let why = match error.as_str() {
                                 "full" => "The host's lobby is full.".to_string(),
                                 "host_away" => "The host's game is reconnecting: try again in a moment.".to_string(),
                                 "rate_limited" => "Too many wrong passwords: wait a minute, then try again.".to_string(),
+                                "blocked" => crate::signal_io::BLOCKED.to_string(),
                                 _ => format!("The matchmaking service refused ({error}: {message})."),
                             };
                             self.events.push(OnlineEvent::Failed(why));
@@ -1310,6 +1322,32 @@ mod tests {
         let ev = o.take_events();
         assert_eq!(ev.iter().filter(|e| matches!(e, OnlineEvent::Failed(_))).count(), 1, "{ev:?}");
         assert!(ev.contains(&OnlineEvent::Failed("Wrong password for this lobby.".into())));
+    }
+
+    /// A moderator's close and block are told in words of their own (#5005).
+    #[test]
+    fn a_moderators_close_and_block_are_explained() {
+        let mut o = guest_at(3, "10.0.0.3:50003", false);
+        o.take_io(FromIo::Text(r#"{"type":"closed","reason":"moderated"}"#.into()), Instant::now(), &[3; 32]);
+        o.take_io(FromIo::Closed, Instant::now(), &[3; 32]);
+        assert_eq!(o.take_events(), vec![OnlineEvent::Failed("A moderator closed this lobby.".into())]);
+
+        let mut o = guest_at(3, "10.0.0.3:50003", false);
+        o.take_io(FromIo::Text(r#"{"type":"error","error":"blocked","message":"m"}"#.into()), Instant::now(), &[3; 32]);
+        assert!(o.take_events().contains(&OnlineEvent::Failed(crate::signal_io::BLOCKED.into())));
+
+        assert_eq!(closed_why("expired", "The lobby closed"), "The lobby closed (expired).");
+    }
+
+    /// A host blocked while coming back to its lobby stops trying.
+    #[test]
+    fn a_blocked_host_does_not_try_again() {
+        let side = Side::Host { client: None, peers: HashMap::new(), asking: HashMap::new(), secret: Some("s".into()), code: Some("K7QM2X".into()) };
+        let mut o = Online::new("http://127.0.0.1:1", None, side, vec!["192.168.1.2:47960".parse().unwrap()]);
+        o.take_io(FromIo::Failed(crate::signal_io::BLOCKED.into()), Instant::now(), &[3; 32]);
+        assert!(o.reopen_at.is_none());
+        assert_eq!(o.take_events(), vec![OnlineEvent::Failed(crate::signal_io::BLOCKED.into())]);
+        assert!(o.failed, "the connection is dropped: nothing more comes");
     }
 
     /// No STUN server answers and the join fails: the player is told UDP looks blocked.

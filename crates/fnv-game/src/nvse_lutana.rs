@@ -945,5 +945,6 @@ fn set_playable(g: &mut Game, f: FormId, on: bool) {
 #[cfg(test)]
 #[path = "w6d10_zone_flag_tests.rs"]
 mod w6d10_zone_flag_tests;
+#[cfg(test)]
 #[path = "w6d9_service_flag_mask_tests.rs"]
 mod w6d9_service_flag_mask_tests;

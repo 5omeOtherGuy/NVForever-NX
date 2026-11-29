@@ -209,10 +209,13 @@ fn outputs(g: &mut Game, ret: f64, vals: &[f64]) -> XVal {
     XVal::Array(g.ext.new_array(ArrayKind::List, entries))
 }
 
-/// Hue (degrees), saturation and value (0-1) from 0-255 channels [documented: RGBtoHSV;
-/// the conversion is the standard hexcone one, hypothesis].
+/// Hue (degrees), saturation and value (0-1) from 0-255 channels without input clamping
+/// [documented: RGBtoHSV; observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +
+/// JohnnyGuitarNVSE 528, 2026-11-24, `w6_t1_07_jg_hsv_rgb`
+/// (`tools/capture/nvse/catalogs/wave6_t1_jg_colors.json`, `ext-jg7.md`):
+/// `(300, -10, 128) -> (333.290, 1.033, 1.176)`].
 pub fn rgb_to_hsv(r: f64, g: f64, b: f64) -> [f64; 3] {
-    let (r, g, b) = (r.clamp(0.0, 255.0) / 255.0, g.clamp(0.0, 255.0) / 255.0, b.clamp(0.0, 255.0) / 255.0);
+    let (r, g, b) = (r / 255.0, g / 255.0, b / 255.0);
     let max = r.max(g).max(b);
     let d = max - r.min(g).min(b);
     let h = if d == 0.0 {
@@ -227,8 +230,8 @@ pub fn rgb_to_hsv(r: f64, g: f64, b: f64) -> [f64; 3] {
     [h, if max == 0.0 { 0.0 } else { d / max }, max]
 }
 
-/// 0-255 channels from hue, saturation and value, rounded [documented: HSVtoRGB; the
-/// hexcone conversion and the rounding, hypothesis].
+/// 0-255 channels from hue, saturation and value, rounded to whole channels [documented:
+/// HSVtoRGB; observed: same `w6_t1_07_jg_hsv_rgb` probe — `(30, 0.5, 0.5) -> (128, 96, 64)`].
 pub fn hsv_to_rgb(h: f64, s: f64, v: f64) -> [f64; 3] {
     let (h, s, v) = (h.rem_euclid(360.0), s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
     let c = v * s;
@@ -246,8 +249,13 @@ pub fn hsv_to_rgb(h: f64, s: f64, v: f64) -> [f64; 3] {
 }
 
 /// A `key = value` of an INI file's section, case-insensitively.
-fn ini_value(path: &std::path::Path, section: &str, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+/// A Data text file through the merged Data: NVForever's layer, then the game's Data and
+/// the host's index (a Mod Organizer 2 merge's mod folders).
+fn data_text(rel: &str) -> Option<String> {
+    crate::mod_files::read_data_file(rel).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+fn ini_text_value(text: &str, section: &str, key: &str) -> Option<String> {
     let mut here = false;
     for line in text.lines() {
         let l = line.trim();
@@ -287,14 +295,19 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.other.jg7.menu_arrow_keys_off = name == "disablemenuarrowkeys";
             zero
         }
-        // `seconds`: counts down in game seconds from when it was set; 0 when run out or
-        // never set [documented: Get/SetYieldTimer; hypothesis: game time].
+        // `seconds`: positive values count down to 0 over time while negative values read
+        // back raw without clamping to 0 [documented: Get/SetYieldTimer; observed:
+        // 2026-11-25, FNV 1.4.0.525 + JohnnyGuitarNVSE 528,
+        // w6d8_22_yield_timer_countdown_and_negative_bounds:
+        // y0=0.000 y1=10.000 y2=9.314 dec=1 y3=0.000 y4=-5.000].
         "setyieldtimer" => {
             let now = g.time;
             g.other.jg7.yield_timer = Some((num(args, 0, 0.0), now));
             zero
         }
-        "getyieldtimer" => XVal::Num(g.other.jg7.yield_timer.map_or(0.0, |(v, at)| (v - (g.time - at)).max(0.0))),
+        "getyieldtimer" => XVal::Num(g.other.jg7.yield_timer.map_or(0.0, |(v, at)| {
+            if v < 0.0 { v } else { (v - (g.time - at)).max(0.0) }
+        })),
         // 0 is the default [documented: Get/SetViewmodelClipDistance]; stores raw finite
         // values including negatives without clamping to 0 [observed: Fallout: New Vegas
         // 1.4.0.525 + xNVSE 6.4.9 + JohnnyGuitarNVSE 528, 2026-11-24, `GSDocMitchellHouse`
@@ -309,7 +322,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "getviewmodelclipdistance" => XVal::Num(g.other.jg7.viewmodel_clip),
         "setnilodlevel" => {
-            g.other.jg7.lod_level = int(args, 0);
+            // Positive float arguments truncate toward zero (1.5 -> 1)
+            // [observed: w6d3p2_22a_jg7_switches_and_lod_float: lod=-1,2,1,-1];
+            // negative-float truncation direction (trunc vs floor) [hypothesis];
+            // non-finite (NaN/inf) resetting lod_level to None (-1) [design].
+            let v = num(args, 0, f64::NAN);
+            g.other.jg7.lod_level = v.is_finite().then_some(v.trunc() as i64);
             zero
         }
         "getnilodlevel" => XVal::Num(g.other.jg7.lod_level.unwrap_or(-1) as f64),
@@ -337,8 +355,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // `reputation tier path`: 1 when set [documented: SetCustomReputationChangeIcon];
-        // a tier outside 1-4 or a form that is no REPU gives 0 [hypothesis].
+        // `reputation tier path`: 1 when set for tiers 1 and 4 on a `REPU`, and 0 for tiers
+        // 0 and 5 or a non-`REPU` form [documented: SetCustomReputationChangeIcon; observed:
+        // `b3_jg7_01_ui_sound_and_rep_icon_bounds` (`wave4b_extenders.json`) and
+        // `w4c_b3_05_jg7_bounds_heap` (`wave4c_extenders.json`), see
+        // docs/spec-notes/ext-jg7.md §1]; tiers 2 and 3 (and other out-of-range tiers beyond
+        // 0 and 5) remain [hypothesis].
         "setcustomreputationchangeicon" => {
             let (r, t, p) = (form(args, 0).filter(|&f| g.data.sig(f) == Some(*b"REPU")), int(args, 1).filter(|t| (1..=4).contains(t)), text(args, 2));
             match (r, t, p) {
@@ -353,12 +375,17 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.other.jg7.dpc_hud_flags = Some(num(args, 0, 0.0).max(0.0) as u32);
             zero
         }
-        // `button on`: 0 Stats, 1 Items, 2 Data [documented: ToggleNthPipboyLight].
+        // `button on`: 0 Stats, 1 Items, 2 Data [documented: ToggleNthPipboyLight];
+        // returns 1 for button 0 and 0 for out-of-range button 3 [observed: w6d3p2_22b:
+        // pl=1,0]; returning 1 for buttons 1 and 2 and 0 for < 0 or non-integer indices
+        // [hypothesis].
         "togglenthpipboylight" => {
             if let Some(b) = int(args, 0).filter(|b| (0..3).contains(b)) {
                 g.other.jg7.pipboy_lights[b as usize] = num(args, 1, 0.0) != 0.0;
+                XVal::Num(1.0)
+            } else {
+                zero
             }
-            zero
         }
         "pushuiquesttotop" => {
             let q = form(args, 0).filter(|&f| g.data.sig(f) == Some(*b"QUST"));
@@ -523,8 +550,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 Some(8) => "bJIPFixes",
                 _ => return Some(Ok(zero)),
             };
-            let path = crate::mod_files::data_dir().map(|d| d.join("NVSE").join("Plugins").join("JohnnyGuitar.ini"));
-            let on = path.and_then(|p| ini_value(&p, "MAIN", key)).and_then(|v| v.parse::<f64>().ok()).is_some_and(|v| v != 0.0);
+            // Through the merged Data (a Mod Organizer 2 mod folder holds it) [observed:
+            // Nuclear Sunset's JohnnyGuitar.ini, `bJIPFixes = 1`, sits only in its mod
+            // folders; read from the stock Data, MCM Extender showed "Please enable the
+            // following JohnnyGuitar patches: > JIP Fixes: 0 -> 1", log
+            // nvforever-20261125-154352-15152.log].
+            let text = data_text("NVSE\\Plugins\\JohnnyGuitar.ini");
+            let on = text.and_then(|t| ini_text_value(&t, "MAIN", key)).and_then(|v| v.parse::<f64>().ok()).is_some_and(|v| v != 0.0);
             yes(on)
         }
         // DefaultHeapInitialAllocMB of Data\NVSE\nvse_config.ini [documented:
@@ -533,8 +565,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters,
         // `w4c_b3_05_jg7_bounds_heap`: `heap=200`].
         "getdefaultheapsize" => {
-            let path = crate::mod_files::data_dir().map(|d| d.join("NVSE").join("nvse_config.ini"));
-            let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            let text = data_text("NVSE\\nvse_config.ini").unwrap_or_default();
             let v = text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim().eq_ignore_ascii_case("DefaultHeapInitialAllocMB")).and_then(|(_, v)| v.trim().parse::<f64>().ok());
             XVal::Num(v.unwrap_or(200.0))
         }
@@ -549,3 +580,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
     };
     Some(Ok(v))
 }
+
+#[cfg(test)]
+#[path = "w6d8_yield_timer_tests.rs"]
+mod w6d8_yield_timer_tests;

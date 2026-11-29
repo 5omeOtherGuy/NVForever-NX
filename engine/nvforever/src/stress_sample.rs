@@ -5,14 +5,22 @@
 //! refs drawn <n>, meshes <n>, images <n>, materials <n>, models cached <n>, textures
 //! cached <n>, audio <n>, cells <n>,
 //! bodies <fixed>/<kinematic>/<dynamic>, bodies awake <n>, contact pairs <n>, manifolds <n>,
-//! solver contacts <n>, joints <n>, solver ms <a>/<r>/<d>/<i>/<c>/<s>, actors <n>,
+//! solver contacts <n>, joints <n>, solver ms <a>/<r>/<d>/<i>/<c>/<s>[, step cores
+//! <p>/<e>/<moved>, step ghz <g>], actors <n>,
 //! nan actors <n>, ragdolls <n>,
-//! projectiles <n>[, gpu allocated <MB>, gpu reserved <MB>, gpu blocks <n>], startup frames
-//! <n>, hidden frames <n>, phase changes <n>, window <ms> ms, at <place>`
+//! projectiles <n>[, gpu allocated <MB>, gpu reserved <MB>, gpu blocks <n>], mesh alloc
+//! <ms> ms, mesh alloc worst <ms> ms, meshes written <n>, meshes freed <n>, slabs made <n>,
+//! slab mb <MB>, slab mb copied <MB>, startup frames <n>, hidden frames <n>, phase changes
+//! <n>, window <ms> ms, at <place>`
+//! (the mesh allocator's work over the window: vendored bevy_render `nvf_mesh_alloc`,
+//! #3057)
 //! with what the engine holds now and where the camera is (the crash report's place text);
 //! `bodies awake` to `joints` are the physics solver's load now, and `solver ms` rapier's
 //! stage timers summed since the start (`fnv_phys::Stats::solver_us`: set-up, solve,
 //! collision detection, islands, CCD, the whole step; 0 outside the profile build) (#1798),
+//! `step cores` the steps begun on performance and efficiency cores and those moved to
+//! another processor mid-step, `step ghz` the cycles the stepping thread got per
+//! nanosecond of step (`fnv_phys::step_cores`; profile build on Windows only, #2082),
 //! and `stress gpu labels: <label> <MB> in <n>; …` (the GPU allocator's report, where the
 //! backend gives one: [`gpu_memory`]). At the exit, `stress frames: <n> frames, mean <m> ms,
 //! 1% low <l> ms (<fps> fps), worst <w> ms` over the run after its start-up ([`frame_stats`]),
@@ -395,6 +403,8 @@ struct Samples {
     actor_frames: Vec<(f32, usize, f64)>,
     /// This window, and every seen frame's time (milliseconds).
     window: Window,
+    /// The mesh allocator's counts at the last sample (#3057).
+    mesh_from: bevy::render::mesh::allocator::NvfMeshAlloc,
     all: Vec<f32>,
     /// After start-up, frames behind a loading screen and frames across a phase change
     /// (both left out of the frame times).
@@ -577,19 +587,36 @@ fn sample(
     let (mean, _, worst) = frame_stats(&window.frames);
     let frames = window.frames.len();
     let window = window.fields();
+    let mesh_now = bevy::render::mesh::allocator::nvf_mesh_alloc();
+    let m = mesh_now.since(&s.mesh_from);
+    s.mesh_from = mesh_now;
+    let mesh = format!(
+        ", mesh alloc {:.1} ms, mesh alloc worst {:.1} ms, meshes written {}, meshes freed {}, slabs made {}, slab mb {:.1}, slab mb copied {:.1}",
+        m.ms,
+        m.worst_ms,
+        m.written,
+        m.freed,
+        m.slabs_made,
+        m.slab_bytes as f64 / 1e6,
+        m.copied_bytes as f64 / 1e6
+    );
     let nan = actors.iter().filter(|r| r.nodes.first().and_then(|&e| globals.get(e).ok()).is_some_and(|g| !g.translation().is_finite())).count();
     let loaded = counts.read();
     let cells = loaded.cells;
     let (bodies, ragdolls) = phys.as_deref().map_or(("0/0/0".to_string(), 0), |p| {
         let st = p.world.stats();
         let solver = format!(", bodies awake {}, contact pairs {}, manifolds {}, solver contacts {}, joints {}, solver ms {:.0}/{:.0}/{:.0}/{:.0}/{:.0}/{:.0}", st.bodies_awake, st.contact_pairs, st.manifolds, st.solver_contacts, st.joints, st.solver_us[0] as f64 / 1000.0, st.solver_us[1] as f64 / 1000.0, st.solver_us[2] as f64 / 1000.0, st.solver_us[3] as f64 / 1000.0, st.solver_us[4] as f64 / 1000.0, st.solver_us[5] as f64 / 1000.0);
+        // Where the steps ran (profile build on Windows only, #2082): steps begun on
+        // performance / efficiency cores / moved mid-step, and the clock they ran at.
+        let c = st.step_cores;
+        let solver = if c.on_performance + c.on_efficiency > 0 { format!("{solver}, step cores {}/{}/{}, step ghz {:.2}", c.on_performance, c.on_efficiency, c.migrated, c.ghz()) } else { solver };
         (format!("{}/{}/{}{solver}", st.bodies_fixed, st.bodies_kinematic, st.bodies_dynamic), p.world.ragdolls().count())
     });
     let gpu = cached.2.as_deref().map_or(String::new(), gpu_memory);
     // The full-detail ring's draw-only meshes, only while it draws any (full_detail.rs).
     let ring = if loaded.ring_refs > 0 { format!(", ring meshes {}", loaded.ring_refs) } else { String::new() };
     info!(
-        "stress sample: t {:.1} s, frames {frames}, frame mean {mean:.2} ms, frame worst {worst:.2} ms, entities {}, refs drawn {}, meshes {}, images {}, materials {}, models cached {}, textures cached {}, audio {}, cells {cells}, bodies {bodies}, actors {}, nan actors {nan}, ragdolls {ragdolls}, projectiles {}{ring}{gpu}{window}, at {}",
+        "stress sample: t {:.1} s, frames {frames}, frame mean {mean:.2} ms, frame worst {worst:.2} ms, entities {}, refs drawn {}, meshes {}, images {}, materials {}, models cached {}, textures cached {}, audio {}, cells {cells}, bodies {bodies}, actors {}, nan actors {nan}, ragdolls {ragdolls}, projectiles {}{ring}{gpu}{mesh}{window}, at {}",
         t,
         loaded.entities,
         loaded.refs,

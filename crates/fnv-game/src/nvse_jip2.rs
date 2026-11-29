@@ -46,6 +46,7 @@ pub struct PlayerTold {
     pub pad: Pad,
 }
 
+
 /// This batch's session state.
 #[derive(Debug, Default)]
 pub struct Jip2State {
@@ -240,7 +241,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             zero
         }
         "isstickdisabled" => yes(pad.disabled_sticks[usize::from(num(args, 0, 0.0) != 0.0)]),
-        "getdeadzonels" | "getdeadzoners" => XVal::Num(f64::from(pad.dead_zones[usize::from(name.ends_with("rs"))].unwrap_or(0.0))),
+        // Default stick deadzones before SetDeadZoneLS/RS: LS 0.24, RS 0.27 [observed:
+        // w6d13_22_gamepad_controller_buttons_triggers_sticks_deadzones, dz(0.24->0.35,0.27->0.40)].
+        "getdeadzonels" | "getdeadzoners" => {
+            let rs = name.ends_with("rs");
+            let default = if rs { 0.27_f32 } else { 0.24_f32 };
+            XVal::Num(f64::from(pad.dead_zones[usize::from(rs)].unwrap_or(default)))
+        }
         "setdeadzonels" | "setdeadzoners" => {
             g.jip2.told.pad.dead_zones[usize::from(name.ends_with("rs"))] = Some(num(args, 0, 0.0) as f32);
             zero
@@ -496,10 +503,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // 528 + JIP LN 57.30 with the 10 official base masters, clean-room script probe
         // `w4c_b3_06_toggle_pipboy_tab` (`tools/capture/nvse/catalogs/wave4c_extenders.json`,
         // #3678 / PR #3679): `init(pb=0)|open1003(mm=1003,pb=2)|close(mm=1003,pb=3)|reopenNoArg(mm=0,pb=0)`;
-        // no DLL or source consulted]. NVForever reports 3 whenever any Pip-Boy page is
-        // open (`Game::menu_open(menus::PIPBOY)`, including underneath a tutorial overlay)
-        // and 0 otherwise [not built: opening/closing animation transition modes 1/2/4/5].
-        "getpipboymode" => XVal::Num(if g.menu_open(crate::game::menus::PIPBOY) { 3.0 } else { 0.0 }),
+        // no DLL or source consulted]. When the engine drives a Pip-Boy transition
+        // (`Game::ui.pipboy_mode`), reports 2 while raising, 4 while lowering, or 0 while
+        // covered during startup warming; resting phases and headless runs leave it `None`
+        // so `GetPipBoyMode` evaluates live `Game::menu_open(menus::PIPBOY)` (3 when open,
+        // including under a tutorial overlay, else 0) [design].
+        "getpipboymode" => XVal::Num(f64::from(
+            g.ui.pipboy_mode.unwrap_or(if g.menu_open(crate::game::menus::PIPBOY) { 3 } else { 0 }),
+        )),
         // [observed: an unknown stat is -1, and ModExtraMiscStat did not create one]
         "getextramiscstat" => XVal::Num(g.jip2.misc_stats.get(&text(args, 0).to_ascii_lowercase()).copied().unwrap_or(-1.0)),
         // ModExtraMiscStat and InitExtraMiscStat: `crate::nvse_ttw`.

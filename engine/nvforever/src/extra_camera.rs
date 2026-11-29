@@ -7,7 +7,7 @@
 //! registered in `Game::extra_cameras`, the system exits immediately with zero queries or
 //! allocations [design].
 
-use crate::nif_mirror::{rig_names, root_of, MirrorSystems, RenamedNifNode, RigNames, Rigs, Visuals};
+use crate::nif_mirror::{rig_names, root_of_cached, MirrorSystems, RenamedNifNode, RigNames, Rigs, VisualRootCache, Visuals};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::camera::{CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget};
@@ -237,9 +237,16 @@ fn view_order(r: u32, rigs: &Rigs) -> &'static [ModelView] {
     }
 }
 
-fn resolve_node(r: u32, node: Option<&str>, rigs: &Rigs, visuals: &Visuals, nodes: &NodesRead) -> Option<Entity> {
+fn resolve_node(
+    r: u32,
+    node: Option<&str>,
+    rigs: &Rigs,
+    visuals: &Visuals,
+    cache: Option<&VisualRootCache>,
+    nodes: &NodesRead,
+) -> Option<Entity> {
     for &view in view_order(r, rigs) {
-        let Some(root) = root_of(r, view, rigs, visuals) else { continue };
+        let Some(root) = root_of_cached(r, view, rigs, visuals, cache) else { continue };
         match node {
             None => return Some(root),
             Some(name) => {
@@ -331,6 +338,7 @@ fn sync(
     commands: Commands,
     rigs: Rigs,
     visuals: Visuals,
+    visual_cache: Option<Res<VisualRootCache>>,
     nodes: NodesRead,
     globals: Query<&GlobalTransform, Without<ExtraCameraTag>>,
     drawn: DrawnMaterials,
@@ -349,12 +357,13 @@ fn sync(
         return;
     };
     let (Some(images), Some(materials)) = (images, materials) else { return };
-    sync_game(
+    sync_game_with_cache(
         &rt.game,
         &mut state,
         commands,
         &rigs,
         &visuals,
+        visual_cache.as_deref(),
         &nodes,
         &globals,
         &drawn,
@@ -368,12 +377,32 @@ fn sync(
 /// Core extra-camera reconciler separated from `ScriptState` so headless ECS tests can
 /// exercise the full attach -> project -> update -> detach -> session-reset pipeline.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn sync_game(
+    game: &fnv_game::game::Game<'_>,
+    state: &mut ExtraCameraState,
+    commands: Commands,
+    rigs: &Rigs,
+    visuals: &Visuals,
+    nodes: &NodesRead,
+    globals: &Query<&GlobalTransform, Without<ExtraCameraTag>>,
+    drawn: &DrawnMaterials,
+    main_cam: &MainCamQuery,
+    live_cams: LiveCameras,
+    images: ResMut<Assets<Image>>,
+    materials: ResMut<Assets<NifMaterial>>,
+) {
+    sync_game_with_cache(game, state, commands, rigs, visuals, None, nodes, globals, drawn, main_cam, live_cams, images, materials);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_game_with_cache(
     game: &fnv_game::game::Game<'_>,
     state: &mut ExtraCameraState,
     mut commands: Commands,
     rigs: &Rigs,
     visuals: &Visuals,
+    visual_cache: Option<&VisualRootCache>,
     nodes: &NodesRead,
     globals: &Query<&GlobalTransform, Without<ExtraCameraTag>>,
     drawn: &DrawnMaterials,
@@ -433,8 +462,8 @@ pub(crate) fn sync_game(
             continue;
         };
         let order = EXTRA_CAMERA_BASE_ORDER - idx as isize;
-        let anchor_entity = resolve_node(cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, nodes);
-        let target_entity = resolve_node(target_ref.0, Some(target_node.as_str()), rigs, visuals, nodes);
+        let anchor_entity = resolve_node(cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, visual_cache, nodes);
+        let target_entity = resolve_node(target_ref.0, Some(target_node.as_str()), rigs, visuals, visual_cache, nodes);
         let cam_tf = anchor_entity.and_then(|e| globals.get(e).ok()).and_then(safe_camera_transform);
 
         let (Some(cam_tf), Some(target_entity)) = (cam_tf, target_entity) else {
@@ -493,7 +522,9 @@ pub(crate) fn sync_game(
                     main_fog.clone(),
                     // Render world and water only; exclude `ARMS_LAYER` and `DECAL_LAYER`
                     // (avoiding a per-PiP-camera `DepthPrepass` requirement for ForwardDecal) [design].
-                    RenderLayers::from_layers(&[0, crate::reflection::WATER_LAYER]),
+                    // The weather's flat clouds too while the volumetric clouds take their place in
+                    // the main view, as the mirror and the scope's lens (the layer is empty otherwise).
+                    RenderLayers::from_layers(&[0, crate::reflection::WATER_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER]),
                     cam_tf,
                     cam_global,
                 ))
@@ -679,6 +710,41 @@ mod tests {
         (app, anchor, lens, orig_mat)
     }
 
+    /// Two shapes of a reference drawn flat below its cell, the first with a solid core
+    /// (solid_cores.rs, a loose entity): switching the light in the air leaves the shapes'
+    /// components and children, the reference's root and the node lookups as they were.
+    #[test]
+    fn a_solid_core_of_one_flat_shape_does_not_change_the_root() {
+        use crate::solid_cores::tests as cores;
+        let mut app = cores::app(Some(true));
+        let cored = cores::add(&mut app, cores::tank());
+        let plain = cores::add(&mut app, nvf_assets::nif_material::nif_material(StandardMaterial::default()));
+        let cell = app.world_mut().spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+        let shapes = [(&cored, "Tank"), (&plain, "Lens")].map(|(m, name)| {
+            let e = cores::place(&mut app, m);
+            app.world_mut().entity_mut(e).insert((RefVisual(STAT_REF), Name::new(name), ChildOf(cell)));
+            e
+        });
+        let mut resolve = |on: bool| {
+            app.insert_resource(crate::medium_air_demand::AirDraws(on));
+            app.update();
+            assert_eq!(cores::cores(&mut app).len(), usize::from(on));
+            let w = app.world_mut();
+            let kept = shapes.map(|e| (w.entity(e).archetype().id(), w.get::<Children>(e).map(|c| c.to_vec())));
+            let found = w
+                .run_system_once(|rigs: Rigs, visuals: Visuals, nodes: NodesRead| {
+                    [None, Some("Tank"), Some("Lens")].map(|n| resolve_node(STAT_REF, n, &rigs, &visuals, None, &nodes))
+                })
+                .unwrap();
+            (kept, found)
+        };
+        let off = resolve(false);
+        assert_eq!(off.1[0], Some(shapes[0]));
+        for on in [true, false, true] {
+            assert!(resolve(on) == off, "light {on}");
+        }
+    }
+
     fn run_sync(app: &mut App, game: &Game<'_>) {
         let game_ptr = game as *const Game<'_> as usize;
         app.world_mut()
@@ -810,6 +876,10 @@ mod tests {
         let cam_e = cam_q.single(app.world()).expect("spawned camera");
         assert!(app.world().get::<Camera>(cam_e).unwrap().is_active);
         assert_ne!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), orig_mat.id());
+        // The weather's flat clouds while the volume draws in the main view; the volume itself never.
+        let layers = app.world().get::<RenderLayers>(cam_e).unwrap();
+        assert!(layers.intersects(&RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER)));
+        assert!(!layers.intersects(&RenderLayers::layer(crate::volumetric_clouds::VOLUME_LAYER)));
 
         // Zero-scale anchor must deactivate camera and restore original material without panicking.
         *app.world_mut().get_mut::<GlobalTransform>(anchor).unwrap() = GlobalTransform::from(Transform::from_scale(Vec3::ZERO));

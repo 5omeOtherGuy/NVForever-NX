@@ -887,7 +887,7 @@ fn json_backed_tag_and_icon_traits_honor_overrides_tag_sharing_and_clearing() {
     );
 
     // Explicitly clearing a tag to "" suppresses the JSON tag without affecting other forms;
-    // with ySI.json loaded, untagged "icon" falls back to Misc_Unknown.dds [hypothesis].
+    // with ySI.json loaded, untagged "icon" falls back to Misc_Unknown.dds (see crates/fnv-game/src/nvse_small.rs and docs/spec-notes/ysi-filename.md).
     success(&mut g, "ySISetTrait \"tag\" \"\" OwnYsiItem");
     assert_eq!(
         success(&mut g, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiItem)"),
@@ -1020,33 +1020,61 @@ fn formlist_predicate_supports_authored_and_live_flst_membership_and_refuses_unk
         XVal::Str("Owned/list-b.dds".into())
     );
 
-    // Unverified formlist mode (3) and non-FLST targets on mode 1 remain conservative Match::Unknown.
-    for extra in [
-        serde_json::json!({"priority": 30, "mod": "OwnedYsi.esm", "form": "00000840", "formlist": 3, "tag": "(mode3)"}),
-        serde_json::json!({"priority": 30, "mod": "OwnedYsi.esm", "form": "00000820", "formlist": 1, "tag": "(notFlst)"}),
-    ] {
-        files.write(
-            "ySI.json",
-            &config(
-                serde_json::json!([
-                    {"priority": 10, "formType": 31, "tag": "(base)"},
-                    extra
-                ]),
-                serde_json::json!([
-                    {"priority": 10, "tag": "(base)", "filename": "Owned/base.dds"}
-                ]),
-            ),
-        );
-        let mut fresh = game(&f);
-        assert_eq!(
-            success(&mut fresh, "SetFunctionValue (ySIGetTrait \"filename\" OwnYsiItem)"),
-            XVal::Str("interface\\icons\\Misc_Unknown.dds".into())
-        );
-        assert_eq!(
-            success(&mut fresh, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiItem)"),
-            XVal::Str(String::new())
-        );
-    }
+    // Unverified formlist mode (3) remains conservative Match::Unknown.
+    files.write(
+        "ySI.json",
+        &config(
+            serde_json::json!([
+                {"priority": 10, "formType": 31, "tag": "(base)"},
+                {"priority": 30, "mod": "OwnedYsi.esm", "form": "00000840", "formlist": 3, "tag": "(mode3)"}
+            ]),
+            serde_json::json!([
+                {"priority": 10, "tag": "(base)", "filename": "Owned/base.dds"}
+            ]),
+        ),
+    );
+    let mut fresh = game(&f);
+    assert_eq!(
+        success(&mut fresh, "SetFunctionValue (ySIGetTrait \"filename\" OwnYsiItem)"),
+        XVal::Str("interface\\icons\\Misc_Unknown.dds".into())
+    );
+    assert_eq!(
+        success(&mut fresh, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiItem)"),
+        XVal::Str(String::new())
+    );
+
+    // On formlist: 1, live non-FLST item targets match by direct equality and absent local IDs
+    // yield Match::No rather than poisoning lower-priority rules for every other item.
+    files.write(
+        "ySI.json",
+        &config(
+            serde_json::json!([
+                {"priority": 10, "formType": 31, "tag": "(base)"},
+                {"priority": 30, "mod": "OwnedYsi.esm", "form": ["00000820", "0000FFFF"], "formlist": 1, "tag": "(directViaList1)"}
+            ]),
+            serde_json::json!([
+                {"priority": 10, "tag": "(base)", "filename": "Owned/base.dds"},
+                {"priority": 10, "tag": "(directViaList1)", "filename": "Owned/direct-via-list1.dds"}
+            ]),
+        ),
+    );
+    let mut mixed = game(&f);
+    assert_eq!(
+        success(&mut mixed, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiItem)"),
+        XVal::Str("(directViaList1)".into())
+    );
+    assert_eq!(
+        success(&mut mixed, "SetFunctionValue (ySIGetTrait \"filename\" OwnYsiItem)"),
+        XVal::Str("Owned/direct-via-list1.dds".into())
+    );
+    assert_eq!(
+        success(&mut mixed, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiItemB)"),
+        XVal::Str("(base)".into())
+    );
+    assert_eq!(
+        success(&mut mixed, "SetFunctionValue (ySIGetTrait \"filename\" OwnYsiItemB)"),
+        XVal::Str("Owned/base.dds".into())
+    );
 }
 
 #[test]
@@ -1404,7 +1432,7 @@ fn weapon_armor_and_aid_record_predicates_match_and_disqualify_cleanly() {
     }
 
     // Explicit `form` selector (`formlist: 0`) ignores non-applicable record-type predicates
-    // on mismatched record types (e.g. weaponSkill on ALCH, aidIsFood on MISC) [hypothesis],
+    // on mismatched record types (e.g. weaponSkill on ALCH, aidIsFood on MISC; see crates/fnv-game/src/ysi_filename.rs),
     // while non-explicit-form rules still disqualify mismatched record types.
     files.write(
         "ySI.json",
@@ -1792,8 +1820,8 @@ fn ysi_get_and_set_trait_match_observed_yui140_string_metadata_fallback_and_worl
     let f = armor_and_mode2_fixture();
     let mut g = game(&f);
 
-    // "string" returns only the raw sorting tag (not "{tag} {name}") [hypothesis].
-    // Priority-25 weaponIsAutomatic=false (JSON bool [hypothesis]) beats priority-20 (w01)
+    // "string" returns only the raw sorting tag (not "{tag} {name}"; see crates/fnv-game/src/nvse_small.rs and docs/spec-notes/ysi-filename.md).
+    // Priority-25 weaponIsAutomatic=false (JSON bool; see crates/fnv-game/src/ysi_filename.rs `bool_pred` and docs/spec-notes/ysi-filename.md) beats priority-20 (w01)
     // for non-auto weapons; verify JSON bool matching first, then restore clean (w01) config.
     assert_eq!(
         success(&mut g, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiDirectGun)"),
@@ -1823,7 +1851,7 @@ fn ysi_get_and_set_trait_match_observed_yui140_string_metadata_fallback_and_worl
     );
     let mut g = game(&f);
 
-    // "string" is an exact alias for "tag" on both get and set (leaving siblings unchanged) [hypothesis].
+    // "string" is an exact alias for "tag" on both get and set (leaving siblings unchanged; see crates/fnv-game/src/nvse_small.rs and docs/spec-notes/ysi-filename.md).
     assert_eq!(
         success(&mut g, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiReplGun)"),
         XVal::Str("(w01)".into())
@@ -1837,7 +1865,7 @@ fn ysi_get_and_set_trait_match_observed_yui140_string_metadata_fallback_and_worl
         XVal::Str(String::new())
     );
 
-    // All 6 metadata names return "" on get and 0 (no-op) on set [hypothesis].
+    // All 6 metadata names return "" on get and 0 (no-op) on set (see crates/fnv-game/src/nvse_small.rs and docs/spec-notes/ysi-filename.md).
     for meta in ["template", "systemcolor", "category", "name", "tab", "count"] {
         assert_eq!(
             success(&mut g, &format!("SetFunctionValue (ySIGetTrait \"{meta}\" OwnYsiReplGun)")),
@@ -1994,3 +2022,51 @@ fn ysi_get_and_set_trait_match_observed_yui140_string_metadata_fallback_and_worl
     assert_eq!(success(&mut g, "SetFunctionValue (IsPluginInstalled \"yUI\")"), XVal::Num(0.0));
     assert_eq!(success(&mut g, "SetFunctionValue (GetPluginVersion \"yUI\")"), XVal::Num(-1.0));
 }
+
+#[test]
+fn absent_weapon_vnam_defaults_to_loud_zero_without_poisoning_lower_rules() {
+    let files = Files::new();
+    files.write(
+        "ySI.json",
+        &config(
+            serde_json::json!([
+                {"priority": 10, "formType": 40, "tag": "(gun)"},
+                {"priority": 20, "weaponSoundLevel": 0, "tag": "(loud)"},
+                {"priority": 40, "weaponSoundLevel": 2, "tag": "(silent)"}
+            ]),
+            serde_json::json!([
+                {"priority": 10, "tag": "(gun)", "filename": "Owned/gun.dds"},
+                {"priority": 10, "tag": "(loud)", "filename": "Owned/loud.dds"},
+                {"priority": 10, "tag": "(silent)", "filename": "Owned/silent.dds"}
+            ]),
+        ),
+    );
+    let mut weap_data = vec![0u8; 15];
+    weap_data[0..4].copy_from_slice(&50i32.to_le_bytes());
+    let weap = record(b"WEAP", 0, 0x870, &[sub(b"EDID", z("OwnYsiNoVnamGun")), sub(b"DATA", weap_data)]);
+    let bytes = [
+        tes4(),
+        top(b"WEAP", &weap),
+        top(b"NPC_", &record(b"NPC_", 0, 7, &[sub(b"EDID", z("Player"))])),
+    ]
+    .concat();
+    let plugins = vec![Plugin::parse(&bytes, "OwnedYsi.esm".into()).unwrap()];
+    let order = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let catalogue = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let forms = FormStore::build(&order, &schema);
+    let refs = RefTable::build(&order, &schema);
+    let data = GameData::build(&order, &schema, FunctionTable::load(&path).unwrap(), &catalogue, &refs);
+    let f = Fixture { data, forms, refs };
+    let mut g = game(&f);
+    assert_eq!(
+        success(&mut g, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiNoVnamGun)"),
+        XVal::Str("(loud)".into())
+    );
+    assert_eq!(
+        success(&mut g, "SetFunctionValue (ySIGetTrait \"filename\" OwnYsiNoVnamGun)"),
+        XVal::Str("Owned/loud.dds".into())
+    );
+}
+

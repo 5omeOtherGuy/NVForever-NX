@@ -9,6 +9,11 @@ license.workspace = true
 nvf-nat = { path = "../nvf-nat" }
 serde.workspace = true
 serde_json.workspace = true
+# Lobby password hashes (wire::password_hash). MIT/Apache-2.0.
+sha2 = "0.10"
 
 [dev-dependencies]
 nvf-nat = { path = "../nvf-nat", features = ["natsim"] }
+# Arbitrary and mutated frames against the clients and the stand-in (tests/fuzz.rs,
+# #4948). MIT/Apache.
+proptest = "1"

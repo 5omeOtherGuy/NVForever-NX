@@ -21,7 +21,7 @@
 //!   list 5 item 12 asked for a range by Perception (Perception × 2048 until #2348); the
 //!   fixed range follows the original instead (docs/owner-review.md).
 //! - **Discovery**: the Pip-Boy's DATA page notes the markers the player comes within the
-//!   radius of (`crate::pipboy::data`); each new one shows "You have discovered" over its
+//!   radius of (`crate::pipboy::data`); each new one shows "Place found" over its
 //!   name where quests are announced (`crate::quest_messages`), and gives the player
 //!   `iXPRewardDiscoverMapMarker` experience [observed: 10 in FalloutNV.esm, and "+10 XP"
 //!   on the owner's screenshot]. A save keeps the markers found.
@@ -375,6 +375,11 @@ pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResM
     if found.is_empty() {
         return;
     }
+    // A co-op guest sharing quest progress keeps what it found for its own save
+    // (coop-shared-progress.md §2).
+    if rt.game.coop_guest && rt.game.coop_joint_on {
+        rt.game.player.claims.markers.extend(found.iter().map(|(f, _)| FormId(*f)));
+    }
     let mut messages = messages;
     let xp = sim.forms.setting_f32("iXPRewardDiscoverMapMarker").map_or(DISCOVER_XP, |v| v as f64);
     for (form, name) in found {
@@ -539,7 +544,8 @@ fn gather(
                     continue;
                 }
                 let fighting = g.awareness.get(r).and_then(|a| a.combat_target()).is_some_and(|(t, _)| t == FormId::PLAYER_REF);
-                let hostile = fighting || g.would_attack(r, FormId::PLAYER_REF);
+                // On a co-op guest, the host's word too (`Game::coop_hostile`, empty outside co-op).
+                let hostile = fighting || g.coop_hostile.contains(&r) || g.would_attack(r, FormId::PLAYER_REF);
                 if hostile {
                     let x = offset(heading, here, [at[0], at[1]]);
                     let unseen = ["Invisibility", "Chameleon"].iter().filter_map(|n| fnv_game::functions::av_by_name(n)).any(|c| fnv_game::functions::actor_value_capped(g, r, c) > 0.0);
@@ -870,8 +876,14 @@ fn draw(
     mut spawned: Local<Spawned>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     (alpha, rise): (Option<Res<CompassAlpha>>, Option<Res<CompassRise>>),
+    mut rebuild: crate::interface::HudRebuild,
     mut ticks_logged: Local<[bool; 3]>,
 ) {
+    // The HUD made again (`crate::hud`): its new layer gets the marks from the next frame.
+    if rebuild.stale() {
+        spawned.0.clear();
+        return;
+    }
     let rise_of_mark = |k: usize| rise.as_ref().and_then(|r| r.0.get(k)).copied().unwrap_or(0);
     let companion = crate::tweaks::companion_colour(tweaks.as_deref());
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).

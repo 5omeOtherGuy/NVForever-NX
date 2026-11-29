@@ -20,8 +20,14 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 
 ```json
 {"wire":1,"protocol":138,"build":"0.8.1","load_order_hash":"…","max_players":6,
- "host_key":"<64 lowercase hex>","name":"Courier"}
+ "host_key":"<64 lowercase hex>","name":"Courier","origin":"LootJunkieAzza/NVForever"}
 ```
+
+- `origin` (optional, #4939) says where the build came from: the GitHub repository
+  (`owner/name`) whose CI built it, or `source` for a local build. Up to 64 characters of
+  letters, digits and `._/-`. The service lowercases it. A missing or malformed one reads as
+  `unknown`. It is self-reported: a label for telling builds apart and blocking a misbehaving
+  one, never proof that a build is genuine.
 
 - 200: `{"code":"K7QM2X","host_secret":"…","stun":["stun.cloudflare.com:3478","stun.l.google.com:19302"],"expires":1764000000}`.
   - `code` is 6 random characters of Crockford base32. The game shows it as `K7Q-M2X`.
@@ -30,12 +36,13 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
     (grace: 120 s).
 - 400 `bad_request` (not this shape, a bad key, `max_players` outside 2..6) or `wire_version`.
 - 403 `protocol`: this game version is turned off.
+- 403 `origin_blocked`: the owner has blocked this build's `origin` (`BLOCKED_ORIGINS`).
 
 ### `GET /v1/lobbies/{code}`: look a code up (the guest, before connecting)
 
 - The code is accepted in any typed form: dash or not, any case, with `O`, `I` and `L` read as
   `0`, `1` and `1`.
-- 200: `{"protocol":138,"build":"0.8.1","load_order_hash":"…","players":2,"max_players":6,"full":false}`.
+- 200: `{"protocol":138,"build":"0.8.1","origin":"lootjunkieazza/nvforever","load_order_hash":"…","players":2,"max_players":6,"full":false}`.
   The game compares `protocol` and `load_order_hash` with its own and explains a mismatch
   before it tries anything.
 - 404 `not_found`.
@@ -60,7 +67,7 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 | type | From | Fields | Meaning |
 |---|---|---|---|
 | `host` | host | `wire`, `host_secret` | I am this lobby's host. Again after a reconnect: a new socket replaces the old one. |
-| `join` | guest | `wire`, `name`, `key`, `candidates` | Let me in. `key` is 64 lowercase hex. |
+| `join` | guest | `wire`, `name`, `key`, `candidates`, `origin` (optional) | Let me in. `key` is 64 lowercase hex. `origin` as for `POST /v1/lobbies`. A blocked origin gets `error` `origin_blocked`, and the socket closes. |
 | `accept` | host | `peer`, `candidates` | Let this guest in. My candidates so far. |
 | `decline` | host | `peer`, `reason` | Turn this guest away. |
 | `candidates` | either | `peer` (host only, optional), `candidates` | Found more (trickle). From the host, no `peer` means every accepted guest. |
@@ -71,7 +78,9 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 | `bye` | either | none | Leaving. From the host, this ends the lobby. |
 
 A candidate is `{"kind":"host"|"mapped"|"srflx"|"prflx"|"relay","addr":"203.0.113.5:47960"}`, or
-`"[2001:db8::5]:47960"` for IPv6. `relay` is a relay a player hosts (`nvf-relay`, issue #3880). A receiver skips kinds it does not know.
+`"[2001:db8::5]:47960"` for IPv6. `relay` is a relay a player hosts (`nvf-relay`, issues #3880
+and #3908; UDP wire version 2 with a Challenge/cookie return check before forwarding, specified
+in `docs/spec-notes/nat-traversal.md`, "Hosted relay"). A receiver skips kinds it does not know.
 
 ## Socket messages, service to game
 
@@ -79,7 +88,7 @@ A candidate is `{"kind":"host"|"mapped"|"srflx"|"prflx"|"relay","addr":"203.0.11
 |---|---|---|---|
 | `hosting` | host | `code`, `peers` | After a good `host`. `peers` lists the guests still in the lobby. |
 | `waiting` | guest | `peer` | After a good `join`. `peer` is the guest's number (1, 2, …, never reused in a lobby). |
-| `join` | host | `peer`, `name`, `key`, `candidates` | A guest asks. |
+| `join` | host | `peer`, `name`, `key`, `candidates`, `origin` | A guest asks. `origin` is the guest's, cleaned (`unknown` when it sent none). |
 | `accepted` | guest | `host_key`, `host_name`, `candidates` | The host accepted. |
 | `declined` | guest | `reason` | The host declined. The socket closes. |
 | `candidates` | either | `peer` (to the host), `candidates` | Passed on. A guest's candidates go only after it is accepted. |
@@ -116,6 +125,69 @@ guest to guest and the host takes no part in it.
 - After an accept, C and the helper run connectivity checks against each other's candidates.
   The forwarding is the game's: it is end-to-end encrypted, C to host.
 
+## Lobby browser (wire 2)
+
+[design: NVForever `docs/design/coop-lobby-browser.md`; the owner's decisions of 2026-11-25]
+
+The service takes wire versions 1 and 2. A wire-1 game works as before, and its lobbies stay
+private. Wire 2 adds the following.
+
+**Create** takes an optional `listing`:
+`{"public": true, "title": "…", "place": "…", "friendly_fire": false, "plugins": 14, "locked": true}`.
+- `title` is cut to 40 characters and `place` to 32. A text in all capitals is lowered.
+- A text the word filter blocks becomes empty. An empty title shows as "<host name>'s game".
+- `locked` says a password will be set. Until the host's first `password`, every join is
+  declined `bad_password`.
+
+**Look-up** (`GET /v1/lobbies/{code}`) gains `locked`.
+
+**Socket messages:**
+
+| Message | From | Fields | Meaning |
+|---|---|---|---|
+| `listing` | host | `public`, `title`, `place`, `friendly_fire` | The listing changed. `public: false` takes the lobby off the browser at once. The game may send it whenever the place changes; the service updates the browser at most every 5 s. |
+| `password` | host | `hash` | The password as hex SHA-256 over `lobby-password v1`, a zero byte, the compact code, a zero byte and the password's UTF-8. An empty `hash` removes it. Any lobby, private or public, may have one. |
+| `join` | guest | `password` (optional) | The same hash of what the player typed. A wrong one gets `declined` `bad_password`. |
+
+**Password lockout:** after 3 wrong passwords from one IP within a minute, that IP's socket
+upgrades to that lobby get a 429 with `Retry-After: 60`.
+
+**`GET /v1/browse`**: public lobbies.
+- Query:
+  - `protocol`;
+  - `load_order` (a load-order hash);
+  - `q` (search in title, host name and place, at most 32 characters, case-insensitive);
+  - `empty=0` (hide lobbies with only the host);
+  - `full=0`;
+  - `cursor`.
+- The answer:
+  `{"lobbies": [row…], "cursor": "100" | null, "total": n}`, newest first, 100 rows a page.
+- A row:
+  `{code, title, host_name, host_fp, place, players, max_players, locked, friendly_fire, plugins, region, km, age, protocol, build, origin, load_order_hash}`.
+  - `host_fp` is the first 16 hex digits of the host's key, for favourites.
+  - `region` is "continent/country" as Cloudflare places the host's socket.
+  - `km` is the distance between where Cloudflare places the host's socket and the browsing
+    request, rounded to 250 km. It is `null` when Cloudflare gives no location.
+  - Rows carry no addresses.
+- A lobby is listed while it is public, its host socket is open and fewer than 5 IPs have
+  reported it.
+- At most 2 public lobbies per IP. A third stays private, and its host gets an `error`
+  `too_many_public`.
+- One browse every 2 s per IP (`browse_rate_limited`, `Retry-After: 2`).
+
+**`POST /v1/lobbies/{code}/report`**: body `{}` or `{"reason": "…"}`, answered `{"ok": true}`.
+- Each IP counts once.
+- At 5 reports, the lobby leaves the browser. It can still be joined by its code.
+- Reports are kept only while the lobby lives.
+
+**The Directory:** one Durable Object holds every public lobby's row in memory.
+- A lobby renews its row every 30 s, and a row not renewed for 90 s is gone.
+- Nothing is stored. A restarted Directory fills again within 30 s.
+- IPs reach the Durable Objects only hashed, with a fixed label.
+
+The stand-in (`crates/nvf-signal`) and `nvf-signal-server` serve the same calls. They have no
+word filter, no rate limits, `km: null` and an empty `region`.
+
 ## Lifetimes
 
 - A lobby lives while its host socket is open.
@@ -129,7 +201,8 @@ guest to guest and the host takes no part in it.
 
 - Only memory: the code, the secret, the keys, the sockets and the candidates in flight.
 - No database rows, no stored objects, invocation logs off.
-- The client's IP is used only for the rate limit.
+- The client's IP is used only for the rate limits; the Durable Objects see it only hashed (the
+  password lockout, reports, 2 public lobbies per IP).
 
 ## Self-hosting
 

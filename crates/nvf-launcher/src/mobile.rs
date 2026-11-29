@@ -117,7 +117,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             let list = plugin_list(home)?;
             let ttw = list.entries.iter().find(|p| p.name.eq_ignore_ascii_case(start::TTW_PLUGIN)).map(|p| p.active);
             let entries: Vec<_> = list.entries.iter().map(|p| json!({"name": p.name, "active": p.active})).collect();
-            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::ttw(), "entries": entries}))
+            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries}))
         }
         Request::Plugin { name, change } => {
             let game = ready().ok_or(IMPORT_FIRST)?;
@@ -388,8 +388,9 @@ fn safe_value(value: &str) -> bool {
 
 fn allowed_row(key: &str) -> bool {
     // Android has no player-report controls. Desktop controls and in-game
-    // actions do not represent editable Android INI settings.
-    !matches!(key, "monitor" | "resolution" | "borderless" | "dlss-model" | "frame-generation-frames"
+    // actions do not represent editable Android INI settings. Split screen
+    // (`split-layout`) shares a desktop screen between two windows: desktop only.
+    !matches!(key, "monitor" | "resolution" | "borderless" | "split-layout" | "dlss-model" | "frame-generation-frames"
         | "send-reports" | "reports-delete" | "touch-layout-editor-v1" | "touch-practice-v1"
         | "touch-tray-editor-v1" | "mobile-thermal-status")
 }

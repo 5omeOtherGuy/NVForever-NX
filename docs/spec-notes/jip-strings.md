@@ -40,8 +40,15 @@ statement fails, the script goes on), the same decision as for Sv_Replace with a
 old text.
 
 **Dialect.** The wiki does not name it. ValidateRegex's error names are the error kinds
-of the C++ standard library's regex [hypothesis: the dialect is that library's default,
-ECMAScript]. Behaviour to keep: whole-string match for RegexMatch, `\b`, groups,
+of the C++ standard library's regex (`std::regex` ECMAScript dialect: `\d+`, lookahead
+`(?=...)`, lazy quantifier `+?`, backreference `\1`, and `ValidateRegex "[unclosed"`
+returning `5`) [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30,
+2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only
+`PrintToConsole` probe `w4c_b1_24_jip_regex`
+(`tools/capture/nvse/catalogs/wave4c_extenders.json`, #3679, testing `sv_RegexMatch`,
+`sv_RegexReplace`, `sv_RegexSearch`, and `ValidateRegex`):
+`PROBE|w4c_b1_24_jip_regex|dig=1,look=1,lazy=1,back=1,rep=[item X cost X],srchN=3(s0=[1]),valBad=5`;
+no DLL or source consulted]. Behaviour to keep: whole-string match for RegexMatch, `\b`, groups,
 `[^ ]`, `.*`. A Rust implementation needs back-references (ECMAScript has them), which
 the `regex` crate lacks. Candidate: `fancy-regex` (dependencies.md), anchored with
 `^(?:…)$` for RegexMatch. Owner review is not needed: the observed cases decide it.
@@ -86,7 +93,14 @@ SetProjectileMuzzleFlash replace the field the matching getter reads; `SetMapMar
 (`Game::map_marker_name_override`) also reaches the Pip-Boy World and Local Maps,
 discovery notices, and HUD marker names, and `SetMapMarkerRep`
 (`Game::map_marker_reputation_override`) reaches the World Map reputation line
-(clearing it when set to `0` or a non-`REPU` form) [design]. The texts of
+[design]; passing a valid `REPU` sets it, omitting the argument clears it, and passing
+`0` or a non-`REPU` form (`ALCH` Stimpak) is a no-op that preserves the prior reputation
+[observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+(5730), 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters,
+read-only console probe `w6d10_37_mapmarker_name_type_oob_and_reputation`
+(`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`):
+`PROBE|w6d10_37_mapmarker_name_type_oob_and_reputation|nm([Goodsprings]->[W6D10 Town],docLen=0)|ty(3,14=14,20=14,-1=14)|rep(0=00104C22,nov=1,badEqNov=1,nullZ=0,omitZ=1)`;
+zero DLL, PDB, or third-party source consulted]. The texts of
 SetFormDescription and SetObjectiveText are formatted strings (up to 20 values)
 [documented: their pages]. Whether the others last past a reload is not documented
 [hypothesis: no, like base-game form changes without a save record]. Probing this needs

@@ -69,7 +69,7 @@ fn canonical_critical_damage_preserves_readback_and_reaches_the_combat_view() {
     );
     // TempCloneForm snapshots live modified critical damage at clone time and stays
     // bi-directionally isolated from later source/clone edits (including clone chains)
-    // [hypothesis; design: `ext-last-core.md` §7].
+    // (see docs/spec-notes/ext-last-core.md §7).
     query(&mut g, "SetWeaponCritDamage 77 OwnedCriticalWeapon");
     let XVal::Ref(clone_id) = query(&mut g, "SetFunctionValue (TempCloneForm OwnedCriticalWeapon 0)") else {
         panic!("expected clone ref");
@@ -149,6 +149,19 @@ fn player_swimming_source_tracks_player_motion_across_call_contexts() {
     g.set_motion(FormId::PLAYER_REF, Motion { swimming: true, ..Default::default() });
     assert_eq!(query(&mut g, "if IsPlayerSwimming\nSetFunctionValue 9\nelse\nSetFunctionValue 4\nendif"), XVal::Num(9.0));
     assert_eq!(source(&mut game(&f), "IsPlayerSwimming"), XVal::Num(0.0));
+}
+
+#[test]
+fn hardcore_tracking_reads_off_outside_hardcore() {
+    // [observed: gaps7 hctracking 0 in a game that is not Hardcore, #2130]
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(false);
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
+    g.set_hardcore(true);
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(1.0));
+    query(&mut g, "ToggleHardcoreTracking 0");
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
 }
 
 #[test]

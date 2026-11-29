@@ -105,24 +105,53 @@ pub fn text_code_page() -> Result<(fnv_util::text::CodePage, bool, Option<PathBu
 
 /// The code page read from the plugins' own text when no setting names one (#1443,
 /// `fnv_esm::text_guess`): set and said in the log when it is not the default. Runs after
-/// the plugins are opened and before their record text is decoded.
-pub fn guess_code_page(plugins: &[fnv_esm::Plugin]) {
+/// the plugins are opened and before their record text is decoded. False: the text tells
+/// none.
+pub fn guess_code_page(plugins: &[fnv_esm::Plugin]) -> bool {
     let g = fnv_esm::text_guess::guess(plugins);
-    if let Some(c) = g.code_page {
-        eprintln!(
-            "setup: game text read as {c}, found in the plugins' text ({}); set [Text] CodePage in NVForever.ini to choose another",
-            g.supporting_plugins().join(", ")
-        );
-        fnv_util::text::set_code_page(c);
-    }
+    let Some(c) = g.code_page else { return false };
+    eprintln!(
+        "setup: game text read as {c}, found in the plugins' text ({}); set [Text] CodePage in NVForever.ini to choose another",
+        g.supporting_plugins().join(", ")
+    );
+    fnv_util::text::set_code_page(c);
+    true
 }
 
-/// NVForever's own words in the language of the game's text (#1948,
+/// The language Steam installed the game in (`fnv_install::steam`, #1443): its code page
+/// and the language of NVForever's own words, said in the log when it is not English.
+/// `data` is the game's `Data` folder; `None` outside a Steam library or for a language
+/// this build does not know.
+pub fn steam_language(data: &std::path::Path) -> Option<(fnv_util::text::CodePage, Option<&'static str>)> {
+    let name = fnv_install::steam::manifest_language(data.parent()?)?;
+    let found = fnv_util::words::for_steam_language(&name);
+    match found {
+        Some((page, _)) if name != "english" => eprintln!("setup: Steam installed the game in {name} ({page}), used when no setting and no plugin text names a code page"),
+        None => eprintln!("setup: Steam installed the game in {name}, a language this build does not know; the code page comes from the plugins' text"),
+        _ => {}
+    }
+    found
+}
+
+/// The code page Steam's language names (`steam_language`), set when no setting names one.
+pub fn use_code_page(page: fnv_util::text::CodePage) {
+    fnv_util::text::set_code_page(page);
+}
+
+/// NVForever's own words in the language Steam installed the game in, when its file was
+/// read and the run reads the game's text in that language's code page; else in the
+/// language of the game's text (#1948,
 /// `fnv_util::words::follow_code_page`): chosen and said in the log when the run's code
 /// page names a language and its file was read. Runs after the code page is settled and
 /// before NVForever.ini's rows are applied, so a `language=` there wins.
-pub fn follow_text_language() {
+pub fn follow_text_language(steam: Option<(fnv_util::text::CodePage, Option<&'static str>)>) {
     let page = fnv_util::text::code_page();
+    if let Some((steam_page, Some(id))) = steam.filter(|s| s.0 == page) {
+        if let Some(id) = fnv_util::words::follow_language(id) {
+            eprintln!("setup: NVForever's own words in {id}, the language Steam installed the game in ({steam_page}); set language in NVForever.ini or on the settings page to choose another");
+            return;
+        }
+    }
     if let Some(id) = fnv_util::words::follow_code_page(page) {
         eprintln!("setup: NVForever's own words in {id}, the language of the game's text ({page}); set language in NVForever.ini or on the settings page to choose another");
     }
@@ -256,4 +285,39 @@ pub fn plugin_list(game: &GameInstall) -> Result<Vec<String>, String> {
     }
     eprintln!("setup: plugins: {}", s.load.join(", "));
     Ok(s.load)
+}
+
+/// Optional user SDL controller mapping file in NVForever's home directory
+/// (`gamecontrollerdb.txt`), loaded by vendored `gilrs` before `SDL_GAMECONTROLLERCONFIG_FILE`
+/// and `SDL_GAMECONTROLLERCONFIG` (#4858, [design]).
+pub fn user_controller_db() -> Option<PathBuf> {
+    let home = EngineHome::user()?;
+    user_controller_db_in(&home.root)
+}
+
+fn user_controller_db_in(root: &Path) -> Option<PathBuf> {
+    let path = root.join("gamecontrollerdb.txt");
+    path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_controller_db_in_returns_file_when_present() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("nvf-setup-pad-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(user_controller_db_in(&dir), None);
+
+        let db = dir.join("gamecontrollerdb.txt");
+        std::fs::write(&db, "# custom\n").unwrap();
+        assert_eq!(user_controller_db_in(&dir), Some(db));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

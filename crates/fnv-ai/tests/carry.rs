@@ -1675,7 +1675,7 @@ fn arrival_heading_needs_an_existing_link() {
     assert_eq!(s.ai.agents[&FormId(R_TO_HEADING)].face_to, None);
 }
 
-// [hypothesis, #2526, observer check 213] Travel and standing Guard restore the
+// (#2526, observer check 213; see crates/fnv-ai/src/carry.rs) Travel and standing Guard restore the
 // editor heading on returning to a small editor location, using the standing turn.
 #[test]
 fn arrival_heading_at_small_editor_locations_restores_editor_rotation() {
@@ -2496,6 +2496,35 @@ fn a_sandbox_that_only_wanders_walks_about_inside_its_radius() {
 }
 
 #[test]
+fn a_sandbox_with_always_run_runs_between_its_spots() {
+    // Freeside's chased rat: a Sandbox package with Always Run (#4487). Without the flag
+    // the wanderer walks at its walk speed (100); with it, at its run (400).
+    let f = fixture();
+    let fastest = |s: &mut Sim| {
+        let mut top = 0.0f32;
+        for _ in 0..60 {
+            s.run(1.0);
+            let a = &s.ai.agents[&FormId(R_SB_WANDER)];
+            if a.activity == Activity::Travelling {
+                top = top.max(a.walker.speed);
+            }
+        }
+        top
+    };
+    let mut walking = sim(&f, &[R_SB_WANDER]);
+    let walk = fastest(&mut walking);
+    assert!(walk > 0.0 && walk <= 100.0 + 1e-3, "walks at its walk: {walk}");
+    let mut running = sim(&f, &[R_SB_WANDER]);
+    running.game.run_query("Begin Function { }
+SetPackageFlag SandboxWander 13 1
+End
+", Default::default()).unwrap();
+    let run = fastest(&mut running);
+    assert!((run - 400.0).abs() < 1.0, "runs at its run: {run}");
+    assert!(doings(&running, R_SB_WANDER).iter().all(|d| *d == Doing::Wandering));
+}
+
+#[test]
 fn a_sandbox_without_wandering_takes_turns_at_the_chair_and_the_idle_marker() {
     let f = fixture();
     let mut s = sim(&f, &[R_SB_OBJECTS]);
@@ -2581,6 +2610,28 @@ fn a_sandboxer_walking_up_to_a_conversation_partner_walks_the_whole_way() {
     s.run(6.0);
     assert_eq!(s.ai.agents[&a].activity, Activity::There);
     assert!(dist(s.feet(R_SB_NOTHING), to) < 20.0, "{:?}", s.feet(R_SB_NOTHING));
+}
+
+/// Issue #4935: a script's StartConversation walk-up from a sandboxer standing inside its
+/// sandbox's radius walks the whole way to the player and talks there. Before, the walk
+/// "arrived" in its first frame (inside the package's radius) and the conversation opened
+/// from where it stood, as a Goodsprings settler did from 1,000 units; the original's
+/// walked over (observer, 2026-11-28).
+#[test]
+fn a_sandboxer_called_by_start_conversation_walks_up_to_the_player() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    s.run(5.0);
+    let from = s.feet(R_SB_NOTHING);
+    let player = [from[0] + 310.0, from[1], 0.0];
+    s.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL_C)), player, 0.0).unwrap();
+    assert!(s.game.walk_up_greet(FormId(R_SB_NOTHING), None), "310 units off: it walks up");
+    s.run(1.0);
+    let walked = |s: &Sim| s.events(R_SB_NOTHING).into_iter().find_map(|e| match e { AiEvent::WalkedUp { away, reached, .. } => Some((*away, *reached)), _ => None });
+    assert_eq!(walked(&s), None, "still on its way after a second: {:?}", s.events(R_SB_NOTHING));
+    assert_eq!(s.ai.agents[&FormId(R_SB_NOTHING)].activity, Activity::Travelling);
+    s.run(4.0);
+    assert!(matches!(walked(&s), Some((away, true)) if away <= 150.0), "{:?}", s.events(R_SB_NOTHING));
 }
 
 /// After a load a sandboxer keeps the day's sleep and meal times it had and rolls the
@@ -3138,7 +3189,7 @@ fn an_actor_going_into_combat_stands_a_moment_then_turns_at_the_combat_rate() {
 #[test]
 fn a_creature_going_into_combat_turns_at_once() {
     // People only stand 1.1 s on going into combat (#1352); a creature turns to its
-    // target at once, as before [hypothesis: a creature's reaction is unmeasured].
+    // target at once, as before (see crates/fnv-ai/src/carry.rs).
     let f = fixture();
     let mut s = sim(&f, &[R_HOUND]);
     s.run(1.0);
@@ -4196,7 +4247,7 @@ fn weapon_worlds(f: &mut Fixture, sibling: bool) -> Space {
     Space::World(a.0)
 }
 
-/// [hypothesis, #2652] Only non-actor targets with a shared immediate parent project;
+/// (#2652; see crates/fnv-ai/src/goal.rs) Only non-actor targets with a shared immediate parent project;
 /// [design] ordinary place_of_ref and actor/interior space checks stay unchanged.
 #[test]
 fn weapon_target_place_projects_only_sibling_objects() {
@@ -5111,8 +5162,8 @@ fn a_cornered_fighter_with_only_an_explosive_weapon_fights_with_its_fists_until_
 }
 
 /// Stay-at locations given by an object, and a Guard that remains near what it guards
-/// (#961, `goal::stay_at`, packages.md §7.7) [hypothesis: no source says how either
-/// chooses its place]: Near Object ID walks to the nearest reference of the base (the
+/// (#961, `goal::stay_at`, see docs/spec-notes/packages.md §7.7): Near Object ID walks
+/// to the nearest reference of the base (the
 /// idle marker, 500 units off); Remain Near Reference to Guard walks to the guarded
 /// reference, within the target's distance (120), though the location is "near current".
 #[test]
@@ -7196,4 +7247,64 @@ fn set_package_flag_location_and_travel_to_ref_reach_ai_carry() {
     });
     assert_eq!(loner_running, Some(true));
     assert!(dist(travel.feet(R_LONER), [350.0, 350.0, 0.0]) < 80.0, "TravelToRef moved R_LONER to MarkA: {:?}", travel.feet(R_LONER));
+}
+
+/// #3224: combat tactical posts (flank, cover, etc.) must never route through a load door
+/// into another space (even when a two-door shortcut connects two disconnected islands of
+/// the same space), and excessive same-space detours are rejected while short steps stay allowed.
+#[test]
+fn combat_post_refuses_load_door_route_and_excessive_detours() {
+    use fnv_ai::alert::{post_route_allowed, POST_MAX_DETOUR, POST_MIN_DETOUR_ALLOWANCE};
+    use fnv_game::combat_group::{Post, PostKind};
+    use fnv_nav::{NavGraph, Place};
+
+    // Pure route policy checks: load-door paths (legs > 1) and long compound detours are refused;
+    // short steps around walls/corners stay allowed.
+    assert!(!post_route_allowed(1536.0, 4733.0, 2), "route crossing a load door is refused");
+    assert!(!post_route_allowed(905.0, 7953.0, 1), "8.8x same-space detour is refused");
+    assert!(post_route_allowed(100.0, 450.0, 1), "short step under floor allowance is permitted");
+    assert!(post_route_allowed(1000.0, 1000.0 * POST_MAX_DETOUR, 1));
+    assert!(post_route_allowed(50.0, POST_MIN_DETOUR_ALLOWANCE, 1));
+
+    // Two disconnected navmesh islands in space C joined ONLY via load doors through
+    // interior space B (mirrors NCRCF door 000D7843).
+    let (d_out_1, d_in_1, d_in_2, d_out_2) = (0xD7843, 0xD7844, 0xD7845, 0xD7846);
+    let mut island1 = grid_of(10, [10000.0, 10000.0], 10, 100.0, 0.0);
+    let mut room = grid_of(11, [5000.0, 5000.0], 4, 100.0, 0.0);
+    let mut island2 = grid_of(12, [12000.0, 10000.0], 4, 100.0, 0.0);
+    island1.door_links.push(DoorLink { door: d_out_1, triangle: 0 });
+    island1.triangles[0].flags |= tri_flags::DOOR;
+    room.door_links.push(DoorLink { door: d_in_1, triangle: 0 });
+    room.triangles[0].flags |= tri_flags::DOOR;
+    let room_far = room.triangles.len() - 1;
+    room.door_links.push(DoorLink { door: d_in_2, triangle: room_far as u16 });
+    room.triangles[room_far].flags |= tri_flags::DOOR;
+    island2.door_links.push(DoorLink { door: d_out_2, triangle: 0 });
+    island2.triangles[0].flags |= tri_flags::DOOR;
+    let input = [(&island1, Some(CELL_C), Some(C)), (&room, Some(CELL_B), Some(B)), (&island2, Some(CELL_C), Some(C))];
+    let mut nav = NavGraph::assemble(&input);
+    nav.join_doors(&input, |door| match door {
+        d if d == d_out_1 => Some((d_in_1, [5050.0, 5050.0, 0.0], 0.0, B)),
+        d if d == d_in_1 => Some((d_out_1, [10050.0, 10050.0, 0.0], 0.0, C)),
+        d if d == d_in_2 => Some((d_out_2, [12050.0, 10050.0, 0.0], 0.0, C)),
+        d if d == d_out_2 => Some((d_in_2, [5350.0, 5350.0, 0.0], 0.0, B)),
+        _ => None,
+    });
+    // Sanity check: with doors allowed, the pathfinder WOULD route through the load doors into B!
+    let with_doors = nav.find_path(Place { space: C, pos: [10450.0, 10450.0, 0.0] }, Place { space: C, pos: [12200.0, 10200.0, 0.0] }, &fnv_nav::PathParams::default());
+    assert!(with_doors.as_ref().is_ok_and(|p| p.legs.len() == 3), "baseline path crosses load doors into B: {with_doors:?}");
+
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    s.nav = nav;
+    s.run(1.0);
+    fighting(&mut s, R_SB_NOTHING, [10500.0, 10900.0, 0.0]);
+    s.game.awareness.engage.insert(FormId(R_SB_NOTHING), (2000.0, 2500.0));
+    // Ask for a Flank post on island 2 (only reachable via load doors through B): must be refused!
+    s.game.awareness.tactics.posts.insert(FormId(R_SB_NOTHING), Post { at: [12200.0, 10200.0, 0.0], kind: PostKind::Flank, run: true });
+    s.run(2.0);
+    let ev = s.events(R_SB_NOTHING);
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::NoPost { post: PostKind::Flank })), "load-door flank must be refused: {ev:?}");
+    assert!(!s.game.awareness.tactics.posts.contains_key(&FormId(R_SB_NOTHING)));
+    assert_eq!(s.ai.agents[&FormId(R_SB_NOTHING)].walker.space, C, "fighter never left its space through the load door");
 }

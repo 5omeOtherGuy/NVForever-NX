@@ -8,8 +8,13 @@ are kept on the other machine); choices the pages leave open are tagged [hypothe
 Setters change the form for the session and are read by this batch's getters and the
 earlier ones (GetAmmoSpeed, GetAmmoConsumedPercent, GetAmmoCasing, GetNumAmmoEffects,
 GetNthAmmoEffect, GetAmmoEffectTraitNumeric, GetClimateNumWeatherTypes,
-GetClimateNthWeather…). The setters of a trait return 0 [hypothesis: as the record
-setters of batch 5 were observed to, jip-records-5.md].
+GetClimateNthWeather…). The setters of a trait return 0 [observed: jip7 below; Fallout:
+New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-23, `GSDocMitchellHouse`
+(`0x00103DF9`), 10 official base masters, read-only `PrintToConsole` probe
+`b3_jip_ex_04_set_ammo_trait_ret` (`tools/capture/nvse/catalogs/wave4b_extenders.json`,
+#3679, calling `SetAmmoTraitNumeric rAm 0 1.5` on 10mm Ammo `0x4241`):
+`PROBE|b3_jip_ex_04_set_ammo_trait_ret|s0=1.00,ret=0,s1=1.50`; no DLL or source
+consulted].
 
 ## 1. Ammunition and ammo effects
 
@@ -59,6 +64,7 @@ readers through these views).
 | SetImpactDataTraitNumeric `ipct trait value` | the same without the forms: 0-4, 5-12 the decal data, 13 the flags, 14 the colour [documented] |
 | SetImpactDataTraitForm `ipct trait form` | 0 texture set, 1 sound 1, 2 sound 2 [documented]; a form of the wrong type (a creature for a sound) sets none [observed: jip7 ipct.setform.sound1] |
 | SetImpactDataSet `weapon dataset` | WEAP INAM |
+| Get/SetImpactDataSetForm `dataset material [impact]` | IPDS DATA slot 0–11; setter requires an `IPDS` target and `IPCT` impact form, leaves the slot unchanged on non-`IPCT` or explicit `0`, and clears to `0` when omitted [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d12_34_impact_dataset_form_model_and_trait_setters` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `ipds(0=00019079->0006C666,bad=0006C666,nul=0006C666,om=00000000,m11=000A18F0,m12=00000000,mM1=00000000)|mod(len0=29,eq=1)|it(0=0.03->2.50,tx=00000000->0000444F/b=00000000,sn=0005FD18->0000012C/b=00000000)`; no DLL or source consulted] |
 | Get/SetImpactMaterialType `[material] [baseActor]` | NAM4 of the NPC or creature, 0-11 [documented: the table]; a number past 11 is not set |
 
 The flags combine two records' bits: 1 No Decal Data is DATA's flag bit 0, 2 Parallax, 4
@@ -71,6 +77,7 @@ table; the bits: xEdit IPCT and the decal data].
 |---|---|
 | Get/SetWeatherPrecipitationModel `weather [path]` | MODL |
 | Get/SetWeatherTexture `weather layer [path]` | the cloud layers 0-3: DNAM, CNAM, ANAM, BNAM [documented: layers 0-3; the fields: xEdit WTHR] |
+| Get/SetWeatherImageSpaceMod `weather time [imad]` | `time` `0..=5` (`\x00IAD`..`\x05IAD`); omitting `imad` clears to `0`, while non-`IMAD` forms and explicit null (`0`) are no-ops [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only probe; zero writes to game install or Saves), `w6d2p2_17_weather_traits_rgb_imad_textures` (`tools/capture/nvse/catalogs/wave6d2_set_weather_imad_validate.json`): `PROBE\|w6d2p2_17_weather_traits_rgb_imad_textures\|f15=-10.0->1234.5,oob21=0.0\|im(set=1,badEqI=1,badZ=0,nullEqI=1,nullZ=0,omitZ=1)\|txLen=13/0`; zero DLL, PDB, or third-party source consulted] |
 | SetWeatherTransitionTimeOverride `[seconds]` | kept (`Game::weather_transition_override`); none or 0 removes it [documented] |
 | ClimateAddWeatherType `climate weather chance [global]` | adds to WLST, or sets the chance and global of a weather already there [documented]; 1 [documented: `successful`] |
 | ClimateRemoveWeatherType `climate weather` | 1 when it was there, 0 otherwise [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 with the 10 official base masters, clean-room script probe jip_18_climate_remove_missing_weather (ClimateRemoveWeatherType): 0; no DLL or source consulted] |
@@ -84,6 +91,7 @@ transitions take their own time (follow-up: the sky through these changes).
 |---|---|
 | SetArmorClass `armor class` | 1 light, 2 medium, 3 heavy [documented]: BMDT's general flags Medium (bit 3) and Heavy (bit 7), read by `Game::armor_class` |
 | SetArmorRCT `armor path` | BMCT, the ragdoll constraint template |
+| Get/SetBipedModelList `armor [list]` | ARMO BIPL (`nvse_plugins.rs`); validates `ARMO` target and `FLST` list, treats non-`FLST` and explicit null (`0`) as no-ops, and clears only when `list` is omitted [documented: GECK wiki GetBipedModelList, SetBipedModelList; observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only probe; zero writes to game install or Saves), `w6d2p5_04_biped_model_list_omit` (`tools/capture/nvse/catalogs/wave6d2_set_biped_model_list_validate.json`): `PROBE\|w6d2p5_04_biped_model_list_omit\|set=1,badEqFl=1,badZ=0,nullZ=0,omitZ=1`; zero DLL, PDB, or third-party source consulted] |
 | SetArmorConditionPenalty `[multiplier]` | kept; returns the value before the call; left out, unchanged; defaults to Stewie's `Tweaks::armor_condition_penalty` (1.0 by default) until a script sets it [documented; observed: jip7 armor.condpenalty; design: docs/design/tweaks.md]; any finite float is stored raw without clamping (5.0, 3.0, -1.0) [observed: jip7b armor.condpenalty.neg; Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 with the 10 official base masters, clean-room script probe jip_19_armor_cond_penalty_clamp (SetArmorConditionPenalty): 1.000,1.000,5.000,5.000,-1.000; no DLL or source consulted] |
 | SetDamageToArmorMaxPercent `[share]` | kept, 0-1 only (2 and -1 set nothing); returns the value before the call; left out, unchanged; 1 until set [observed: jip7 armor.maxpercent, jip7b armor.maxpercent.range] |
 

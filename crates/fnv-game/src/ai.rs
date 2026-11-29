@@ -517,13 +517,28 @@ impl<'a> Game<'a> {
     /// package the actor keeps the ended one [hypothesis, as the keep rule of
     /// [`Game::select_package`]]. A package changed in the meantime drops the timer.
     pub fn end_timed_packages(&mut self) {
+        self.extra.refresh_index();
+        if self.extra.index.package_ends.is_empty() {
+            return;
+        }
         let now = self.world.calendar().map(|c| c.days_passed as f64).unwrap_or(0.0);
-        let due: Vec<FormId> = self
-            .extra
-            .iter()
-            .filter_map(|(a, e)| e.package_ends.filter(|(p, until)| e.current_package == Some(*p) && now >= *until).map(|_| *a))
-            .collect();
-        self.extra.values_mut().filter(|e| e.package_ends.is_some_and(|(p, _)| e.current_package != Some(p))).for_each(|e| e.package_ends = None);
+        let mut due = Vec::new();
+        let mut stale = Vec::new();
+        for &a in &self.extra.index.package_ends {
+            match self.extra.get(&a).and_then(|e| e.package_ends.map(|(p, until)| (e.current_package, p, until))) {
+                Some((curr, p, until)) if curr == Some(p) => {
+                    if now >= until {
+                        due.push(a);
+                    }
+                }
+                _ => stale.push(a),
+            }
+        }
+        for a in stale {
+            if let Some(e) = self.extra.get_mut(&a) {
+                e.package_ends = None;
+            }
+        }
         for a in due {
             if self.extra.get(&a).is_some_and(|e| e.dead) || self.ai_off(a) {
                 self.extra.entry(a).or_default().package_ends = None;

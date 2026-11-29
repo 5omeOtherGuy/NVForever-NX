@@ -282,7 +282,11 @@ pub fn sight_filter(player: Option<Key>, npcs: impl Iterator<Item = u32>) -> Fil
 /// (or its own capsule) first, or nothing up to it.
 pub fn seen(q: &fnv_phys::Queries<'_>, filter: &Filter, origin: [f32; 3], c: &Candidate) -> bool {
     let to = [c.aim[0] - origin[0], c.aim[1] - origin[1], c.aim[2] - origin[2]];
-    match q.ray(origin, to, c.distance + FRICTION_RADIUS, filter) {
+    seen_hit(q.ray(origin, to, c.distance + FRICTION_RADIUS, filter), c)
+}
+
+fn seen_hit(hit: Option<fnv_phys::world::RayHit>, c: &Candidate) -> bool {
+    match hit {
         Some(h) => match h.owner {
             Owner::Actor { form_id, .. } => form_id == c.form_id,
             Owner::Character { id } => id == c.form_id,
@@ -432,8 +436,13 @@ fn assist(
         Some(mut p) if !foes.is_empty() => {
             let p = &mut *p;
             let filter = sight_filter(p.player.as_ref().map(|c| c.key()), p.npcs.keys().copied());
-            let q = p.world.queries();
-            foes.into_iter().filter(|c| seen(&q, &filter, origin, c)).collect()
+            foes.into_iter().filter(|c| {
+                // The sight filter passes walking capsules but still tests actor hit volumes.
+                let to = std::array::from_fn(|i| c.aim[i] - origin[i]);
+                let reach = c.distance + FRICTION_RADIUS;
+                let q = p.world.queries_for_ray(origin, to, reach, &filter);
+                seen_hit(q.ray(origin, to, reach, &filter), c)
+            }).collect()
         }
         _ => Vec::new(),
     };

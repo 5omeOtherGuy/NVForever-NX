@@ -643,9 +643,12 @@ fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f:
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let mut w = world.borrow_mut();
         let hit = match kind {
-            fnv_game::ray::CastKind::Scene => w.queries().ray(a, d, len, &filter),
-            fnv_game::ray::CastKind::World => w.queries().ray(a, d, len, &fnv_phys::world::Filter { no_terrain: false, ..filter.clone() }),
-            fnv_game::ray::CastKind::CameraClearance => w.queries().ray(a, d, len, &fnv_phys::world::Filter {
+            fnv_game::ray::CastKind::Scene => w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter),
+            fnv_game::ray::CastKind::World => {
+                let filter = fnv_phys::world::Filter { no_terrain: false, ..filter.clone() };
+                w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter)
+            }
+            fnv_game::ray::CastKind::CameraClearance => w.queries_no_hitvol().ray(a, d, len, &fnv_phys::world::Filter {
                 exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
                 no_dynamic: true,
                 no_actors: true,
@@ -985,7 +988,7 @@ impl Runtime {
 
     /// References newly marked for delete (no trace event for it).
     fn newly_marked(&mut self) -> Vec<FormId> {
-        let now: Vec<FormId> = self.game.extra.iter().filter(|(_, e)| e.marked_for_delete).map(|(r, _)| *r).collect();
+        let now = self.game.marked_for_delete_refs();
         now.into_iter().filter(|r| self.marked.insert(*r)).collect()
     }
 

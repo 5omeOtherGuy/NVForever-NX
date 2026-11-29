@@ -322,7 +322,7 @@ fn calculated_equipped_weight_honors_weightless_tweaks_and_perks() {
     use fnv_sim::inventory::{WeightRules, WEIGHTLESS_ARMOR, WEIGHTLESS_WEAPONS};
     let f = fixture();
     let mut g = game(&f);
-    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 960.0);
+    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 970.0);
 
     // Equip gun (6.0), power armor (20.0), and hat (1.0).
     let inv = g.world.inventory_mut(FormId::PLAYER_REF).unwrap();
@@ -372,7 +372,7 @@ fn calculated_equipped_weight_honors_weightless_tweaks_and_perks() {
 fn weapon_flag_overrides_sync_getters_playability_and_equipment() {
     let f = fixture();
     let mut g = game(&f);
-    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 960.0);
+    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 970.0);
     dressed(&mut g);
 
     let gun = FormId(GUN);
@@ -535,4 +535,19 @@ AuxTimerStop "*w6t" 1 player"#,
 AuxTimerStop "*w6t" 1 player"#,
     );
     assert_eq!(n(&mut g, "player.AuxVarGetFlt \"*stop_n\""), 2.0, "removed stop handler silent after tick");
+}
+
+#[test]
+fn get_equipped_items_nonzero_high_mask_returns_empty() {
+    let f = fixture();
+    let mut g = game(&f);
+    let p = FormId::PLAYER_REF;
+    for id in [GUN, VEST, HAT] {
+        g.world.add_item(p, FormId(id), 1).unwrap();
+        g.world.equip(p, FormId(id)).unwrap();
+    }
+    let mut want = vec![f64::from(GUN), f64::from(VEST), f64::from(HAT)];
+    want.sort_by(f64::total_cmp);
+    assert_eq!(sorted(&mut g, "player.GetEquippedItems 0"), want);
+    assert!(sorted(&mut g, "player.GetEquippedItems (1 << 20)").is_empty(), "nonzero out-of-range mask matches nothing");
 }

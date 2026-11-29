@@ -1161,35 +1161,53 @@ fn rad_child_regenerates_by_the_second_in_a_stage() {
 }
 
 #[test]
-fn add_spell_ns_reports_new_and_duplicate_spells() {
+fn add_spell_ns_ignores_non_spell_and_continues_the_script() {
     let f = fixture();
     let mut g = game(&f);
-    let query = "Begin Function {}\nSetFunctionValue (PlayerREF.AddSpellNS Dehydration200)\nEnd\n";
-    assert!(matches!(g.run_query(query, Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0)));
-    assert!(matches!(g.run_query(query, Default::default()).unwrap(), fnv_script::vm::XVal::Num(0.0)));
+    let result = g.run_query(
+        "Begin Function {}\nPlayerREF.AddSpellNS TestCell\nPlayerREF.AddSpellNS Dehydration200\nPlayerREF.AddSpellNS Dehydration200\nSetFunctionValue 42\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(result, fnv_script::vm::XVal::Num(42.0));
+    assert_eq!(g.extra[&P].spells, vec![FormId(THIRST1)]);
 }
 
 #[test]
-fn set_hardcore_stage_threshold_applies_live_to_need_stages() {
+fn set_hardcore_stage_threshold_ignores_a_non_stage_form() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(true);
+    let result = g.run_query(
+        "Begin Function {}\nPlayer.SetAV Dehydration 250\nSetHardcoreStageThreshold TestCell 25\nSetFunctionValue (GetHardcoreStageThreshold TestCell)\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(result, fnv_script::vm::XVal::Num(0.0));
+    assert!(!g.jip2.stage_thresholds.contains_key(&FormId(CELL)));
+    assert!(!g.extra[&P].spells.contains(&FormId(THIRST1)));
+    g.frames(1);
+    assert!(g.extra[&P].spells.contains(&FormId(THIRST1)));
+}
+
+#[test]
+fn set_hardcore_stage_threshold_takes_effect_on_stage_evaluation() {
     let f = fixture();
     let mut g = game(&f);
     g.set_hardcore(true);
     let run_q = |g: &mut Game, src: &str| {
-        g.run_query(&format!("Begin Function {{ }}\n{src}\nEnd\n"), fnv_game::game::RunCtx::default()).unwrap();
+        g.run_query(&format!("Begin Function {{ }}\n{src}\nEnd\n"), Default::default()).unwrap()
     };
-    run_q(&mut g, "Player.SetAV Dehydration 60");
-    g.frames(1);
-    assert!(!g.extra.get(&FormId::PLAYER_REF).is_some_and(|e| e.spells.contains(&FormId(THIRST1))));
-    run_q(&mut g, "SetHardcoreStageThreshold Water1 50");
-    assert!(
-        g.extra.get(&FormId::PLAYER_REF).is_some_and(|e| e.spells.contains(&FormId(THIRST1))),
-        "lowering Water1 threshold to 50 activates Dehydration200 at Dehydration 60"
-    );
+    let has_stage = |g: &Game| g.extra[&P].spells.contains(&FormId(THIRST1));
+
+    run_q(&mut g, "SetHardcoreStageThreshold Water1 50\nPlayer.SetAV Dehydration 60");
+    assert_eq!(run_q(&mut g, "SetFunctionValue (GetHardcoreStageThreshold Water1)"), fnv_script::vm::XVal::Num(50.0));
+    assert!(!has_stage(&g));
+    g.frames(4);
+    assert!(has_stage(&g));
+
     run_q(&mut g, "SetHardcoreStageThreshold Water1 200");
-    assert!(
-        !g.extra.get(&FormId::PLAYER_REF).is_some_and(|e| e.spells.contains(&FormId(THIRST1))),
-        "restoring Water1 threshold to 200 clears Dehydration200 at Dehydration 60"
-    );
+    assert!(has_stage(&g));
+    g.frames(1);
+    assert!(!has_stage(&g));
 }
 
 /// #3471: saved while active, the regeneration goes on at its rate, neither lost nor

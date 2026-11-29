@@ -30,10 +30,22 @@ item_mod.rs` (the menu), `engine/nvf-play/src/combat.rs` (the player's modded fi
 
 ### JohnnyGuitar calculated damage with Split Beam [observed]
 
-The calculation in the original Split Beam observation returned 28.60 instead
-of 22.00 for `GetCalculatedWeaponDamage`, or a 1.30 multiplier after additive damage
-mods. `GetCalculatedWeaponDPS` retained its previous value. The focused probe in
-`tools/capture/nvse/catalogs/wave6d6_split_beam_calculated.json` repeats those queries.
+The 2026-11-25 capture started in `GSDocMitchellHouse` (`0x00103DF9`) on Hard
+with Fallout: New Vegas `1.4.0.525 (040020D0)`, xNVSE `6.4.9`, JIP LN NVSE `57.30 (5730)`,
+JohnnyGuitarNVSE `528`, and ten official masters. The accompanying vanilla split
+commits `w6d6p4_23b_split_beam_slot1` in
+`tools/capture/nvse/catalogs/wave6d6_split_beam.json` with the result in its spec notes.
+With no mods, Split Beam, Focus Optics, and both mods, `GetCalculatedWeaponDamage` returned 22.00,
+28.60, 25.00, and 32.50, respectively. Split Beam applied a 1.30 multiplier
+after Focus Optics' additive bonus. `GetCalculatedWeaponDPS` was 67.80 in both
+of the tested configurations.
+
+```text
+PROBE|w6d6p4_23b_split_beam_slot1|v1=(2.00,0.00)|calc(0=22.00/67.80,1=28.60/67.80,4=25.00,5=32.50)|m0(h=16.50,n=1,d=16.50)|m1(h=7.15,n=3,d=21.45)|m5(h=8.12,n=3,d=24.38)
+```
+
+The focused [calculated damage and DPS probe](../../tools/capture/nvse/catalogs/wave6d6_split_beam_calculated.json)
+repeats the command queries.
 
 ## 1. Sources
 

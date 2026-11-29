@@ -434,18 +434,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: AddSpellNS] AddSpell without its message; returns the add result (1 when newly added, 0 when already present or non-SPEL).
+        // [documented: AddSpellNS] AddSpell without its message, with a void return.
         "addspellns" => {
             let (Some(a), Some(s)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
             if g.data.sig(g.unclone(s)) != Some(*b"SPEL") {
                 return Some(Ok(zero));
             }
-            g.sync_actor_effects(a);
-            let already = g.extra.get(&a).is_some_and(|e| e.spells.contains(&s));
             if let Err(e) = crate::functions::console::call_words(g, Some(a), "AddSpell", &[format!("{:08X}", s.0)], "AddSpellNS") {
                 return Some(Err(e));
             }
-            XVal::Num(f64::from(!already))
+            zero
         }
         // [documented: EndVATScam] exits VATS mode and queues a one-shot camera/mode exit
         // request for the engine (`Game::end_vats_cam`, `Game::take_end_vats_cam_request`).

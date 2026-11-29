@@ -32,7 +32,10 @@
 
 use bevy::prelude::*;
 
+pub mod binding;
+pub mod capture;
 pub(crate) mod device;
+pub mod resolver;
 pub mod pointer;
 pub use device::{ActionButtons, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
 
@@ -977,6 +980,13 @@ pub struct MenuKeys {
     held: Vec<KeyCode>,
 }
 
+impl MenuKeys {
+    /// Whether a controller's button or stick holds `k` down now.
+    pub fn holds(&self, k: KeyCode) -> bool {
+        self.held.contains(&k)
+    }
+}
+
 /// Start: Esc, always.
 const ALWAYS: [(GamepadButton, KeyCode); 1] = [(GamepadButton::Start, KeyCode::Escape)];
 /// In a menu.
@@ -1465,8 +1475,13 @@ impl Plugin for PadPlugin {
             .init_resource::<PadInUse>()
             .init_resource::<PadGlyphs>()
             .init_resource::<pointer::PadPointer>()
+            .init_resource::<resolver::PadResolver>()
+            .init_resource::<capture::PadCapture>()
             .add_message::<bevy::window::CursorMoved>()
             .add_systems(PreUpdate, (track_pad, update_stick_buttons, menu_keys, sync_labels).chain().after(InputSystems).after(device::automatic))
+            // The binding kinds (docs/design/controller.md §2a): after the switching filter,
+            // before every reader (Update).
+            .add_systems(PreUpdate, resolver::resolve.after(update_stick_buttons).after(device::automatic))
             // The pointer sleeps with the controller (#2310): before UI focus and picking read it.
             .add_systems(PreUpdate, pointer::follow.after(InputSystems).after(device::automatic).before(bevy::ui::UiSystems::Focus).before(bevy::picking::PickingSystems::ProcessInput))
             .add_systems(Update, (log_pads, load_pad_glyphs.before(crate::PlaySet::Ui)));

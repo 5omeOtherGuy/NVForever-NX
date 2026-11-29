@@ -12688,6 +12688,17 @@ expect = [
 forbid = [{ text = "explore: the free-camera explorer", label = "not the explorer" }]
 
 [[scenario]]
+name = "windows-console-redirection"
+source = "[design] #4982: the Windows GUI executable preserves the smoke runner's redirected output with --console"
+areas = ["main-menu", "release"]
+paths = ["engine/nvforever/src/bin/nvforever.rs", "engine/nvforever/src/launch_console.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "windows-console-home" }
+args = ["--console", "--no-voice"]
+run_seconds = 10
+expect = [{ re = 'main menu: open \(\d+ loading screens, \d+ saves\)', label = "the main menu opens and tracing reaches the redirected log" }]
+
+[[scenario]]
 name = "code-page-936"
 source = "#1443: explicit code page 936 selects the GB18030 codec and starts the game"
 areas = ["main-menu", "settings"]

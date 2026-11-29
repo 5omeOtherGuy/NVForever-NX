@@ -8,10 +8,10 @@ stored here: only script text, FormIDs and positions in Goodsprings chosen with
   python tools/capture/jobs/make_movement_jobs.py
 
 Script functions used, from the GECK wiki [documented]: HoldKey / ReleaseKey (fake a held
-key by DirectX scan code), TapControl (control codes: 0 forward, 8 crouch, 9 run,
-10 always run, 12 jump), GetControl (the scan code bound to a control),
+key by DirectX scan code), TapControl (control codes: 0 forward, 6 block, 7 ready item,
+8 crouch, 9 run, 10 always run, 12 jump), GetControl (the scan code bound to a control),
 GetSecondsPassed, GetCurrentTime, GetNumericGameSetting, GetNumericINISetting,
-IsRunning, SetAngle, SetPos, GetPos.
+IsRunning, IsWeaponOut, IsControlPressed, SetAngle, SetPos, GetPos.
 """
 import json
 import os
@@ -216,6 +216,72 @@ def values():
     return j
 
 
+PISTOL = "0x000E3778"   # WeapNV9mmPistol [observed: FalloutNV.esm WEAP]
+RIFLE = "0x0007EA24"    # WeapNVVarmintRifle [observed: FalloutNV.esm WEAP]
+READY, BLOCK = 7, 6     # control codes [documented: GECK wiki TapControl]
+
+
+def weapon_speeds():
+    """The player's ground speed with a weapon out (#4941, observer check
+    4941-walk-run-speed-by-weapon): holstered, the 9mm Pistol out, the Varmint Rifle out,
+    fists raised, fists blocking, the pistol out with the left leg crippled; walking forward,
+    back and right (the Run key held, so walking), running forward. A tap of Ready Item
+    draws; with a weapon out a tap reloads and holding the key holsters [observed:
+    hud.md 14.1, hud_states; the 1 s hold is longer than the 0.5 s of controls.md 3,
+    hypothesis]. Block is bound to a mouse button only, so its key is GetControl 6 1
+    (257) [observed: ext-input.md 2, hud.md 14.1]. God mode is off while the leg is
+    crippled [hypothesis: it may keep the limb whole]. Each stretch logs IsWeaponOut and
+    IsRunning, so a state that did not take shows."""
+    x, y = RUN_START
+    steps = list(PROTECT) + leave_doc_house()
+    steps += [{"script": cs.run_script(["player.AddItem {0} 1 1", "player.AddItem {1} 1 1", "player.EquipItem {0} 0 1"],
+                                       CTX, [PISTOL, RIFLE])},
+              {"frames": 60}]
+
+    def stretch(label, controls, start_y):
+        s = [setpos(x, start_y, GROUND_Z + 4), script("player.SetAngle Z 0"), {"frames": 120},
+             num("player.IsWeaponOut", f"{label} out", "value"), remember_t0()] + samples(label, 3)
+        s += [hold(c) for c in controls] + samples(f"{label} held", 90)
+        s += [num("player.IsRunning", f"{label} held", "running")] + [release(c) for c in controls]
+        return s + [{"frames": 30}]
+
+    def gaits(prefix, walks=("forward", "back", "right")):
+        s = []
+        moves = {"forward": [9, 0], "back": [9, 1], "right": [9, 3]}
+        for w in walks:
+            s += stretch(f"{prefix} walk {w}", moves[w], y if w == "forward" else y + 300)
+        return s + stretch(f"{prefix} run forward", [0], y)
+
+    def draw(label, frames=90):
+        return [script(f"TapControl {READY}"), {"frames": frames}, num("player.IsWeaponOut", f"{label} drawn", "value")]
+
+    def holster(label):
+        return [hold(READY), {"frames": 60}, release(READY), {"frames": 90},
+                num("player.IsWeaponOut", f"{label} holstered", "value")]
+
+    def equip(op, item, label):
+        return [{"script": cs.run_script([f"player.{op} {{0}} 0 1"], CTX, [item])}, {"frames": 60}] + draw(label, 120)
+
+    block_key = [f"let iK := GetControl {BLOCK} 1"]
+    steps += gaits("holstered")
+    steps += draw("pistol") + gaits("pistol")
+    steps += holster("pistol") + equip("EquipItem", RIFLE, "rifle") + gaits("rifle")
+    steps += holster("rifle") + equip("UnequipItem", RIFLE, "fists") + gaits("fists")
+    steps += [script(*block_key, "HoldKey iK", decls=["int iK"]), {"frames": 30},
+              num(f"IsControlPressed {BLOCK}", "fists blocking", "pressed")]
+    steps += stretch("fists blocking walk forward", [9, 0], y)
+    steps += [script(*block_key, "ReleaseKey iK", decls=["int iK"]), {"frames": 30}]
+    steps += holster("fists") + equip("EquipItem", PISTOL, "pistol crippled")
+    steps += [{"console": "tgm"}, script("player.DamageAV LeftMobilityCondition 100"), {"frames": 60},
+              num("player.GetAV LeftMobilityCondition", "left leg", "condition")]
+    steps += gaits("pistol crippled", walks=("forward",))
+    steps += [num("player.GetAV LeftMobilityCondition", "left leg after", "condition"),
+              script("player.RestoreAV LeftMobilityCondition 100"), {"console": "tgm"}]
+    j = cs.job("mv_weapon_speeds", START, steps, cs.MASTERS)
+    j["title"] = "Speeds with a weapon out: holstered, 9mm Pistol, Varmint Rifle, fists, crippled (#4941; about 2 min, no input)"
+    return j
+
+
 def air():
     """Calibration (no scenario): horizontal motion in the air. The running-jump capture
     showed the speed rising from 102 to 340 units/s over about 0.2 s after a jump started
@@ -307,7 +373,7 @@ def main():
             lab_job("mv_b11_drops_rep_b", ["b11_goodsprings.drops.json"], repeats=2),
             lab_job("mv_traces", ["move_fence_slide.walk.json", "move_fence_stop.walk.json",
                                   "move_running_jump.walk.json", "move_porch_steps.walk.json"]),
-            clutter(), values(), air(),
+            clutter(), values(), weapon_speeds(), air(),
             lab_job("mv_followup_traces", ["move_hill_run.walk.json", "move_portal_wall.walk.json"]),
             diag_job(), air2(), drops_job("mv_diag_fence_edge", "diag_fence_edge.drops.json"),
             drops_job("mv_diag_fence_low", "diag_fence_low.drops.json")]

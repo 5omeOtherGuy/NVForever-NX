@@ -621,7 +621,12 @@ fn open_process(pid: u32) -> Result<usize, bool> {
 }
 
 #[cfg(not(windows))]
-fn open_process(_pid: u32) -> Result<usize, bool> {
+fn open_process(pid: u32) -> Result<usize, bool> {
+    // Nothing can be waited on here, but a process that is not there is known to have ended
+    // (Linux lists processes under /proc); any other system knows nothing of it.
+    if cfg!(target_os = "linux") && !Path::new("/proc").join(pid.to_string()).exists() {
+        return Err(true);
+    }
     Err(false)
 }
 

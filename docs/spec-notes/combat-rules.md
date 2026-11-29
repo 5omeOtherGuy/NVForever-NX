@@ -1163,6 +1163,13 @@ module notes).
   - the stages' explosions go off 40 units above the object [design] and can damage
     other objects.
 
+  [hypothesis, #4798] A destroyed object in a burning stage continues advancing
+  through the stage's timed self-damage. Additional hits from outside do not
+  advance it. A destruction-stage blast can damage other destructibles and
+  does not damage its emitter. Observer check
+  [4798-burning-vehicle-stage-damage](../handoff/observer-checks/4798-burning-vehicle-stage-damage.md)
+  covers the original-game timing and stage progression.
+
   [design] Numerical policy (`crates/fnv-game/src/combat.rs`,
   `destruction_damage_threshold` / `destruction_threshold_reached`;
   `crates/fnv-game/src/functions/objects.rs`, `destruction_stage`): compute the required

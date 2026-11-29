@@ -1617,8 +1617,7 @@ struct QueuedBlast {
     normal: Option<V3>,
     source: Option<FormId>,
     /// The destructible reference whose stage change emitted this explosion, excluded
-    /// from its own blast damage so an intermediate stage blast does not self-nuke it
-    /// into later stages [design].
+    /// from its own blast damage [hypothesis, #4798].
     emitter: Option<FormId>,
 }
 
@@ -6701,9 +6700,8 @@ fn fly(
         }
         // Not one gone from the world this frame: a mine that went off is disabled
         // before its explosion, so its blast does not set off its destruction stage too.
-        // Not the destructible that emitted this stage explosion either [design]: a car's
-        // intermediate stage blast (e.g. stage 2 MediumExplosion) must not self-damage it
-        // into later stages and skip its burning countdown.
+        // [hypothesis, #4798] An emitting destructible takes no damage from its
+        // own stage blast. Nearby destructibles still take that blast's damage.
         for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius)
             .into_iter()
             .filter(|(r, _)| Some(*r) != emitter && sim.present(r.0))

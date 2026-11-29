@@ -2320,16 +2320,16 @@ forbid = [
 [[scenario]]
 name = "advanced-movement-menu"
 source = "owner 2026-11-15 (\"simplify the Advanced Movement menu\"; engine/nvf-play/src/settings_layout.rs, settings_view.rs; docs/design/player-body.md §1.4a.3): the NVF Features tab lists the Global Toggle and Movement Weight (owner 2026-11-15) under Advanced Movement, then an empty line, Gameplay's three switches, an empty line and Visual Only's three, in the owner's order"
-note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Poker tables after Sprint (the owner's word, 2026-11-27) 26. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the empty line before Visual Only, so lines 1-10 are drawn, ending at Poker tables"
+note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
 areas = ["player-body", "settings"]
 paths = ["engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:15", NVF_PLAY_TEST_SETTINGS = "11:tab:NVF Features", NVF_PLAY_TEST_PAUSE_MENU = "12:inspect", NVF_PLAY_TEST_SHOTS = "13:advanced_movement_menu.png" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
-  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-10 of 26$', label = "twenty-six lines in the tab, 24, Sprint and Poker tables; lines 1 to 10 drawn (the note)" },
-  { text = "pause menu: inspect: window 11 lines, 10 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing ten: its last would be the empty line before Visual Only" },
+  { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 28$', label = "twenty-eight lines in the tab (24, Sprint, Light campfires, Poker tables and Pip-Boy glance); lines 1 to 11 drawn (the note)" },
+  { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
 [[scenario]]
@@ -14568,7 +14568,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 131 of 131 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15210,7 +15210,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 131 of 131 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15241,7 +15241,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 131 of 131 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -37724,6 +37724,61 @@ forbid = [
 ]
 
 [[scenario]]
+name = "crosshair-under-glance"
+source = "[observed: buckallobill, in game]: the crosshair still drew under the Pip-Boy glance, which opens without a pause, so the state stays Playing (`reticle::pipboy_hides_crosshair`)"
+note = "The glance's control ships unbound: the settings aid binds it to G on the Controls tab during a pause from 2 to 4 s (as sprint-run binds Sprint); the glance is raised with the real G key at 9 s and put down at 12 s"
+areas = ["hud", "pipboy"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/tiles/mod.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "9:g,12:g", NVF_PLAY_TEST_SHOTS = "8.5:glance_before.png,10.5:glance_up.png,14:glance_down.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { text = "crosshair: hidden under the Pip-Boy", label = "the crosshair goes while it is up" },
+  { text = "crosshair: back from under the Pip-Boy", label = "and comes back when it is down" },
+]
+order = [["pipboy glance: up", "crosshair: hidden under the Pip-Boy", "crosshair: back from under the Pip-Boy"]]
+manual = "glance_up.png: no crosshair over the world above the raised Pip-Boy; glance_before.png and glance_down.png have it"
+
+[[scenario]]
+name = "pipboy-glance-tabs"
+source = "[design, #4748] engine/nvf-play/src/pipboy/glance.rs: the glance comes up on its live map, Right steps to the wrist inventory's Weapons and Apparel tabs, and its key puts it down; the stills show the screen (the review of 2026-11-27 asked for them)"
+note = "First person in NCR trooper armour on the Goodsprings road at noon. The glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s; G at 6 s, Right at 8.5 and 10.5 s, G at 12.5 s"
+areas = ["pipboy", "hud"]
+paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy/data.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g,8.5:right,10.5:right,12.5:g", NVF_PLAY_TEST_SHOTS = "8:glance_map.png,10:glance_weapons.png,12:glance_apparel.png,14.5:glance_put_away.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 16
+expect = [
+  { text = "pipboy glance: up, MAP", label = "the glance comes up on its map" },
+  { text = "pipboy glance: WEAPONS", label = "Right steps to the wrist inventory" },
+  { text = "pipboy glance: APPAREL", label = "and on to Apparel" },
+  { re = 'pipboy glance: down(?! \()', label = "its key puts it down" },
+]
+order = [["pipboy glance: up, MAP", "pipboy glance: WEAPONS", "pipboy glance: APPAREL", "pipboy glance: down"]]
+manual = "glance_map.png: the raised Pip-Boy's live map around the player; glance_weapons.png / glance_apparel.png: the wrist inventory's rows with weight; glance_put_away.png: the arm down, the crosshair back"
+
+[[scenario]]
+name = "pipboy-check-lets-go"
+source = "[observed: buckallobill, in game]: a glance put away before 0.6 s left the third-person check's arm raised the clip's next several seconds (pipboyexamine.kf, 7.37 s, its arm up at 0.6 s); the check now goes within its out-blend however early the glance is put away"
+note = "Third person in NCR trooper armour on the Goodsprings road: G held 0.4 s and 2 s (the glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s, so the view switch is at 4.5 s). Each check must be gone within its out-blend: 0.5 s faded where it is before the arm is up, else the clip from AccessDown to its end (0.64 s). The full Tab Pip-Boy has no check clip (unit test `the_normal_pipboy_has_no_check`)"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvforever/src/pipboy_check.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONTROL = "4.5:view", NVF_PLAY_TEST_KEYS = "6:g,6.4:g,11:g,13:g", NVF_PLAY_TEST_SHOTS = "5:check_before.png,6.2:check_glance_quick_up.png,7.5:check_glance_quick_after_1.1s.png,9:check_glance_quick_after_2.6s.png,12.5:check_glance_up.png,14:check_glance_after_1s.png,15.5:check_glance_after_2.5s.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 18
+
+expect = [
+  { re = 'Third rig: Pip-Boy check Glance put away', min = 2, label = "the glance check is put away twice" },
+  { re = 'Third rig: Pip-Boy check \w+ gone (?P<n>[\d.]+) s after it was put away', range = [0, 1.3], all = true, label = "every check is gone within its out-blend (the bug: several seconds)" },
+  { re = 'Third rig: Pip-Boy check \w+ gone', min = 2, label = "both checks end" },
+]
+forbid = [
+  { text = "Pip-Boy check Full", label = "no check for the full Tab Pip-Boy" },
+]
+manual = "check_before.png: third-person body, arms down; check_glance_*after_*.png: arms down, no left arm raised to the wrist; check_*_up.png: the glance up with the weapon hidden"
+
+[[scenario]]
 name = "physical-lighting"
 source = "[design, #3827 part 5] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/lights.rs `physical_patched`, physical_ibl.rs, fog.rs, eye_adapt.rs): with --graphics-only physical-pbr at Goodsprings at noon, the run's switch is on, the physical light loop is installed and the sky's image-based light is made, without a pipeline or rendering error. Whether the look is right is checked in pictures by hand"
 areas = ["renderer", "graphics"]
@@ -37991,40 +38046,3 @@ forbid = [
   { text = "the table's pictures are not in the archives", label = "the felt's pictures missing" },
 ]
 manual = "poker_tops_off.png and poker_tops_off_again.png: the blackjack table; poker_tops_on.png: the oval poker top in its place"
-
-[[scenario]]
-name = "crosshair-under-glance"
-source = "[observed: buckallobill, in game]: the crosshair still drew under the Pip-Boy glance, which opens without a pause, so the state stays Playing (`reticle::pipboy_hides_crosshair`)"
-note = "The glance's control ships unbound: the settings aid binds it to G on the Controls tab during a pause from 2 to 4 s (as sprint-run binds Sprint); the glance is raised with the real G key at 9 s and put down at 12 s"
-areas = ["hud", "pipboy"]
-paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/tiles/mod.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "9:g,12:g", NVF_PLAY_TEST_SHOTS = "8.5:glance_before.png,10.5:glance_up.png,14:glance_down.png" }
-args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
-run_seconds = 15
-expect = [
-  { re = 'pipboy glance: up', label = "the glance comes up" },
-  { text = "crosshair: hidden under the Pip-Boy", label = "the crosshair goes while it is up" },
-  { text = "crosshair: back from under the Pip-Boy", label = "and comes back when it is down" },
-]
-order = [["pipboy glance: up", "crosshair: hidden under the Pip-Boy", "crosshair: back from under the Pip-Boy"]]
-manual = "glance_up.png: no crosshair over the world above the raised Pip-Boy; glance_before.png and glance_down.png have it"
-
-[[scenario]]
-name = "pipboy-check-lets-go"
-source = "[observed: buckallobill, in game]: a glance put away before 0.6 s left the third-person check's arm raised the clip's next several seconds (pipboyexamine.kf, 7.37 s, its arm up at 0.6 s); the check now goes within its out-blend however early the glance is put away"
-note = "Third person in NCR trooper armour on the Goodsprings road: G held 0.4 s and 2 s (the glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s, so the view switch is at 4.5 s). Each check must be gone within its out-blend: 0.5 s faded where it is before the arm is up, else the clip from AccessDown to its end (0.64 s). The full Tab Pip-Boy has no check clip (unit test `the_normal_pipboy_has_no_check`)"
-areas = ["pipboy", "animation"]
-paths = ["engine/nvforever/src/pipboy_check.rs", "engine/nvforever/src/player_body.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONTROL = "4.5:view", NVF_PLAY_TEST_KEYS = "6:g,6.4:g,11:g,13:g", NVF_PLAY_TEST_SHOTS = "5:check_before.png,6.2:check_glance_quick_up.png,7.5:check_glance_quick_after_1.1s.png,9:check_glance_quick_after_2.6s.png,12.5:check_glance_up.png,14:check_glance_after_1s.png,15.5:check_glance_after_2.5s.png" }
-args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
-run_seconds = 18
-
-expect = [
-  { re = 'Third rig: Pip-Boy check Glance put away', min = 2, label = "the glance check is put away twice" },
-  { re = 'Third rig: Pip-Boy check \w+ gone (?P<n>[\d.]+) s after it was put away', range = [0, 1.3], all = true, label = "every check is gone within its out-blend (the bug: several seconds)" },
-  { re = 'Third rig: Pip-Boy check \w+ gone', min = 2, label = "both checks end" },
-]
-forbid = [
-  { text = "Pip-Boy check Full", label = "no check for the full Tab Pip-Boy" },
-]
-manual = "check_before.png: third-person body, arms down; check_glance_*after_*.png: arms down, no left arm raised to the wrist; check_*_up.png: the glance up with the weapon hidden"

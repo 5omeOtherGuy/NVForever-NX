@@ -1383,6 +1383,127 @@ pub enum LineKind {
 /// See [`Game::ui_dialogue_hook`].
 pub type DialogueHook = Box<dyn for<'g> FnMut(&mut Game<'g>) + Send + Sync>;
 
+/// Lazy secondary indices over sparse flags in `Game::extra` so per-frame ticks
+/// (`end_timed_packages`, `tick_knockouts`, `tick_concussions`, `companions_sneak`,
+/// `destruction_tick`, `burning_explosives`, `marked_for_delete_refs`) stay `O(matching)`
+/// instead of full-scanning thousands of `RefExtra` entries every frame on long
+/// playthrough saves [design]. Never serialized.
+#[derive(Default)]
+pub(crate) struct ExtraIndex {
+    pub(crate) initialized: bool,
+    pub(crate) package_ends: BTreeSet<FormId>,
+    pub(crate) knocked_out: BTreeSet<FormId>,
+    pub(crate) fatigue_damaged: BTreeSet<FormId>,
+    pub(crate) head_crippled: BTreeSet<FormId>,
+    pub(crate) teammates: BTreeSet<FormId>,
+    pub(crate) marked_for_delete: BTreeSet<FormId>,
+    pub(crate) burning: BTreeSet<FormId>,
+}
+
+/// Runtime reference state. The map can be read directly, but every mutable
+/// access records the affected reference for the next indexed query. Snapshots
+/// store the underlying map and rebuild the transient indices after restore.
+#[derive(Default)]
+pub struct ExtraState {
+    refs: BTreeMap<FormId, RefExtra>,
+    pub(crate) index: ExtraIndex,
+    dirty: BTreeSet<FormId>,
+}
+
+impl std::ops::Deref for ExtraState {
+    type Target = BTreeMap<FormId, RefExtra>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.refs
+    }
+}
+
+impl<'a> IntoIterator for &'a ExtraState {
+    type Item = (&'a FormId, &'a RefExtra);
+    type IntoIter = std::collections::btree_map::Iter<'a, FormId, RefExtra>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.refs.iter()
+    }
+}
+
+impl ExtraState {
+    fn mark_dirty(&mut self, r: FormId) {
+        if self.index.initialized {
+            self.dirty.insert(r);
+        }
+    }
+
+    pub fn entry(&mut self, r: FormId) -> std::collections::btree_map::Entry<'_, FormId, RefExtra> {
+        self.mark_dirty(r);
+        self.refs.entry(r)
+    }
+
+    pub fn get_mut(&mut self, r: &FormId) -> Option<&mut RefExtra> {
+        self.mark_dirty(*r);
+        self.refs.get_mut(r)
+    }
+
+    pub fn insert(&mut self, r: FormId, extra: RefExtra) -> Option<RefExtra> {
+        self.mark_dirty(r);
+        self.refs.insert(r, extra)
+    }
+
+    pub fn remove(&mut self, r: &FormId) -> Option<RefExtra> {
+        self.mark_dirty(*r);
+        self.refs.remove(r)
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> std::collections::btree_map::IterMut<'_, FormId, RefExtra> {
+        self.index.initialized = false;
+        self.refs.iter_mut()
+    }
+
+    pub(crate) fn values_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, FormId, RefExtra> {
+        self.index.initialized = false;
+        self.refs.values_mut()
+    }
+
+    /// Read-only queries can check pending writes alongside the current index.
+    pub(crate) fn dirty_refs(&self) -> &BTreeSet<FormId> {
+        &self.dirty
+    }
+
+    pub(crate) fn refresh_index(&mut self) {
+        if !self.index.initialized {
+            self.index = ExtraIndex { initialized: true, ..ExtraIndex::default() };
+            for (&r, e) in &self.refs {
+                self.index.update(r, Some(e));
+            }
+            self.dirty.clear();
+        } else {
+            for r in std::mem::take(&mut self.dirty) {
+                self.index.update(r, self.refs.get(&r));
+            }
+        }
+    }
+}
+
+impl ExtraIndex {
+    fn update(&mut self, r: FormId, e: Option<&RefExtra>) {
+        fn set(index: &mut BTreeSet<FormId>, r: FormId, active: bool) {
+            if active {
+                index.insert(r);
+            } else {
+                index.remove(&r);
+            }
+        }
+
+        set(&mut self.package_ends, r, e.is_some_and(|e| e.package_ends.is_some()));
+        set(&mut self.knocked_out, r, e.is_some_and(|e| e.knocked_out.is_some()));
+        set(&mut self.fatigue_damaged, r, e.is_some_and(|e| e.av_damage.contains_key(&crate::actor_values::FATIGUE)));
+        set(&mut self.head_crippled, r, e.is_some_and(|e| e.head_crippled));
+        set(&mut self.teammates, r, r != FormId::PLAYER_REF && e.is_some_and(|e| e.teammate));
+        set(&mut self.marked_for_delete, r, e.is_some_and(|e| e.marked_for_delete));
+        set(&mut self.burning, r, e.is_some_and(|e| e.burning.is_some()));
+    }
+}
+
 pub struct Game<'a> {
     pub data: &'a GameData,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
@@ -1787,7 +1908,7 @@ pub struct Game<'a> {
     pub cfg: GameConfig,
     pub quests: BTreeMap<FormId, QuestState>,
     pub instances: BTreeMap<InstKey, Instance>,
-    pub extra: BTreeMap<FormId, RefExtra>,
+    pub extra: ExtraState,
     pub player: PlayerState,
     /// Players 2–4 of a co-op game, in slot order (`crate::coop`; docs/design/coop-save.md).
     /// Kept and saved; nothing plays them yet.
@@ -2874,7 +2995,19 @@ impl fnv_script::compile::Env for GameEnv<'_, '_> {
     }
     fn script_vars(&self, form: u32) -> Option<Vec<fnv_script::VarDecl>> {
         let (_, script) = self.g.instance_of(FormId(form))?;
-        Some(self.g.data.script(script)?.unit.variables.clone())
+        let mut vars = self.g.data.script(script)?.unit.variables.clone();
+        if let Some(added) = self.g.other.jip10.added_vars.get(&script) {
+            for (i, name) in added.iter().enumerate() {
+                if !name.is_empty() {
+                    vars.push(fnv_script::VarDecl {
+                        index: u32::from(crate::nvse_jip10::ADDED_VAR_BASE) + i as u32,
+                        ty: VarType::FloatOrRef,
+                        name: name.clone(),
+                    });
+                }
+            }
+        }
+        Some(vars)
     }
 }
 
@@ -3071,7 +3204,7 @@ impl<'a> Game<'a> {
             cfg,
             quests: BTreeMap::new(),
             instances: BTreeMap::new(),
-            extra: BTreeMap::new(),
+            extra: ExtraState::default(),
             player: PlayerState::default(),
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
@@ -3512,6 +3645,7 @@ impl<'a> Game<'a> {
                     tracing::info!("quest: {q} stage {stage} completes it; its Next Quest {next} becomes the active quest");
                     self.ui.active_quest = Some(next);
                     self.ui.active_quest_count += 1;
+                    self.refresh_current_objective();
                 }
             }
             if e.flags & STAGE_FAIL != 0 {
@@ -3613,7 +3747,22 @@ impl<'a> Game<'a> {
             let silent = !d1 || self.quest(q).completed;
             self.emit(EventKind::ObjectiveCompleted { quest: q, index, on: c1, silent });
         }
+        self.refresh_current_objective();
         true
+    }
+
+    /// Update `other.last_current_objective` from the active quest's open displayed
+    /// objective whenever quest or objective state changes, retaining the last value
+    /// when no open objective remains [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN
+    /// 57.30, w6d9p2_05_getcurrentobjective_details; hypothesis: lowest-index tie-break
+    /// when multiple objectives are displayed, since `w6d9p2_05` displayed `30` then `10`
+    /// where `10` is both lowest and most-recently-displayed].
+    pub fn refresh_current_objective(&mut self) {
+        if let Some(q) = self.ui.active_quest {
+            if let Some((&i, _)) = self.quest_state(q).objectives.iter().find(|(_, o)| o.displayed && !o.completed) {
+                self.other.last_current_objective = i;
+            }
+        }
     }
 
     // ---- instances and variables -------------------------------------------------
@@ -3663,20 +3812,22 @@ impl<'a> Game<'a> {
     pub fn store(&mut self, key: InstKey, script: Option<FormId>, index: u16, v: Value, unit: &str, letter_int: bool) {
         let data = self.data;
         let decl = script.and_then(|s| data.script(s)).and_then(|c| c.var_type(index).cloned());
-        if script.is_some() && decl.is_none() {
+        let is_added = script.is_some_and(|s| self.added_var_name(s, index).is_some());
+        if script.is_some() && decl.is_none() && !is_added {
             self.emit(EventKind::UndeclaredVariable { owner: key.label(), index, unit: unit.to_string() });
         }
         let int = match decl {
             Some(VarType::Int) => true,
             Some(_) => false,
-            None => letter_int,
+            None => !is_added && letter_int,
         };
         let v = if int { Value::Num(to_int_storage(v.num()) as f64) } else { v };
         self.instance(key, script).vars.insert(index, v);
     }
 
     pub fn var_name(&self, script: Option<FormId>, index: u16) -> Option<String> {
-        script.and_then(|s| self.data.script(s)).and_then(|c| c.var_name(index)).map(str::to_string)
+        let s = script?;
+        self.data.script(s).and_then(|c| c.var_name(index)).or_else(|| self.added_var_name(s, index)).map(str::to_string)
     }
 
     // ---- running scripts ---------------------------------------------------------
@@ -5385,7 +5536,7 @@ impl<'a> Game<'a> {
                 let script = def.script.filter(|s| data.scripts.contains_key(s))?;
                 let counter = if in_menu { &mut s.since_menu_run } else { &mut s.since_run };
                 *counter += dt;
-                let delay = s.delay.unwrap_or_else(|| def.script_delay());
+                let delay = crate::quest::effective_delay(s.delay, Some(def));
                 (*counter + 1e-9 >= delay).then_some((*q, script))
             })
             .collect();
@@ -8026,7 +8177,7 @@ impl<'a> Game<'a> {
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.clone(),
+            extra: self.extra.refs.clone(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
@@ -8134,7 +8285,7 @@ impl<'a> Game<'a> {
         for q in g.quests_added_since(s) {
             g.start_quest(q);
         }
-        g.extra = s.extra.clone();
+        g.extra = ExtraState { refs: s.extra.clone(), ..ExtraState::default() };
         g.stand_everyone_up();
         g.player = s.player.clone();
         // The world does not save the level it rolls at.
@@ -8236,7 +8387,34 @@ impl<'a> Game<'a> {
         g.rng.set_word_pos(pos);
         Ok(g)
     }
+
+    /// References marked for deletion (`RefExtra::marked_for_delete`), using the lazy
+    /// `ExtraIndex` so per-frame checks stay `O(marked)` instead of scanning `self.extra`.
+    pub fn marked_for_delete_refs(&mut self) -> Vec<FormId> {
+        self.extra.refresh_index();
+        self.extra.index
+            .marked_for_delete
+            .iter()
+            .copied()
+            .filter(|r| self.extra.get(r).is_some_and(|e| e.marked_for_delete))
+            .collect()
+    }
+
+    /// Living teammates, sorted by FormID, using the lazy `ExtraIndex`.
+    pub(crate) fn teammates_indexed(&mut self) -> Vec<FormId> {
+        self.extra.refresh_index();
+        self.extra.index
+            .teammates
+            .iter()
+            .copied()
+            .filter(|r| *r != FormId::PLAYER_REF && self.extra.get(r).is_some_and(|e| e.teammate && !e.dead))
+            .collect()
+    }
 }
+
+#[cfg(test)]
+#[path = "extra_and_package_index_tests.rs"]
+mod extra_and_package_index_tests;
 
 /// Seconds of a line per response without its voice file: a base plus a time per
 /// character of the response text. The game takes the length from the voice file; these
@@ -8442,6 +8620,93 @@ impl Host for Exec<'_, '_> {
         named(f).or_else(|| crate::functions::base_of(g, f).and_then(named))
     }
 
+    fn format_name_component(&mut self, form: u32, index: i32) -> Option<String> {
+        if form == 0 {
+            return None;
+        }
+        let f = FormId(form);
+        let g = &*self.game;
+        let base = crate::functions::base_of(g, f).unwrap_or(f);
+        let orig = g.unclone(base);
+        match g.data.sig(orig) {
+            Some(s) if &s == b"AMMO" => {
+                let traits = g.ammo_traits(base)?;
+                Some(match index {
+                    1 => traits.short_name.unwrap_or_default(),
+                    2 => traits.abbrev.unwrap_or_default(),
+                    _ => traits.full_name.unwrap_or_default(),
+                })
+            }
+            Some(s) if &s == b"FACT" => {
+                let i = usize::try_from(index).ok()?;
+                if let Some(t) = g.other.ranks.get(&(orig, i, false)) {
+                    return Some(t.clone());
+                }
+                let ranks = g.data.faction_ranks(orig);
+                Some(ranks.get(i).map(|r| r.0.clone()).unwrap_or_default())
+            }
+            _ => None,
+        }
+    }
+
+    fn format_pronoun(&mut self, form: u32, kind: char) -> &'static str {
+        if form == 0 {
+            return "";
+        }
+        let f = FormId(form);
+        let g = &*self.game;
+        let is_npc_and_female = if f == FormId::PLAYER_REF {
+            Some(g.actor_female(f))
+        } else if crate::functions::base_of(g, f).is_some() {
+            // Placed reference: resolve through traits_source so LVLN carriers resolve to
+            // their seeded NPC_ (and CREA/LVLC fall through to neuter) [hypothesis].
+            g.traits_source(f).filter(|(_, def)| &def.sig == b"NPC_").map(|_| g.actor_female(f))
+        } else {
+            // Unplaced base form: check NPC_ directly and read female flag through
+            // face_from_base / base_template_source + acbs_flag so female, cloned, and
+            // templated NPC_ base forms resolve accurately [observed: w6d5p4_format_pronouns;
+            // cloned/templated base inheritance is hypothesis].
+            let orig = g.unclone(f);
+            if g.data.sig(orig) == Some(*b"NPC_") {
+                let src = g
+                    .face_from_base
+                    .get(&f)
+                    .copied()
+                    .unwrap_or_else(|| g.data.base_template_source(orig, |d| d.template_traits));
+                let flag_id = if src == orig { f } else { src };
+                let female = g.data.actors.get(&src).is_some_and(|a| {
+                    &a.sig == b"NPC_"
+                        && g.acbs_flag(flag_id, a, crate::actor_values::acbs::FEMALE, |d| d.female)
+                });
+                Some(female)
+            } else {
+                None
+            }
+        };
+        if let Some(female) = is_npc_and_female {
+            match (kind, female) {
+                ('s', false) => "he",
+                ('o', false) => "him",
+                ('p', false) => "his",
+                ('s', true) => "she",
+                ('o', true) => "her",
+                ('p', true) => "her",
+                _ => "",
+            }
+        } else if crate::functions::base_of(g, f).is_some()
+            || g.data.sig(g.unclone(f)).is_some()
+            || g.world.peek(f).is_some()
+        {
+            match kind {
+                's' | 'o' => "it",
+                'p' => "its",
+                _ => "",
+            }
+        } else {
+            ""
+        }
+    }
+
     fn get_var(&mut self, var: &VarRef) -> Result<Value, String> {
         match (var.on, var.var) {
             (_, VarSlot::Global { global }) => {
@@ -8455,7 +8720,7 @@ impl Host for Exec<'_, '_> {
             }),
             (Some(r), VarSlot::Local { index, .. }) => {
                 let (key, script) = self.remote(r)?;
-                if self.game.data.script(script).is_some_and(|c| c.var_type(index).is_none()) {
+                if self.game.data.script(script).is_some_and(|c| c.var_type(index).is_none()) && self.game.added_var_name(script, index).is_none() {
                     let unit = self.unit.key();
                     self.game.emit(EventKind::UndeclaredVariable { owner: key.label(), index, unit });
                 }
@@ -8924,6 +9189,11 @@ impl Host for Exec<'_, '_> {
             let source_ctx = Ctx { unit: self.unit.shared_key().clone(), opcode: 0, on: None, self_ref: self.ctx.self_ref,
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };
             return functions::refs::call_source(self.game, &source_ctx, on, name, args);
+        }
+        if functions::objects::handles_source(name) {
+            let source_ctx = Ctx { unit: self.unit.shared_key().clone(), opcode: 0, on: None, self_ref: self.ctx.self_ref,
+                action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };
+            return functions::objects::call_source(self.game, &source_ctx, on, name, args);
         }
         let on = on.and_then(|v| v.as_form()).map(FormId);
         let ctx = self.ctx;

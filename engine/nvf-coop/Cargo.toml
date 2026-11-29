@@ -38,3 +38,7 @@ ureq = { version = "3", default-features = false, features = ["native-tls-no-def
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+# Arbitrary and mutated bytes against every decoder (src/fuzz.rs, #4948). MIT/Apache.
+proptest = "1"

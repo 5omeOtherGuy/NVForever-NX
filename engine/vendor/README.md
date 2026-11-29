@@ -64,6 +64,35 @@ where `b4` (`Y`) maps to `Button::LeftTrigger` (`LB`), `b0`/`b3`/`b8` shift (`A 
 `X -> Y`, `LT -> Back`), and idle trigger axis `a5` at `-1.0` maps to `Axis::RightStickY`,
 aiming the camera continuously upward.
 
+Third change (#4858), in `src/mapping/mod.rs`, `src/mapping/parser.rs`, `src/gamepad.rs`,
+and `SDL_GameControllerDB/gamecontrollerdb.txt`:
+
+- **3-tier SDL2/SDL3-compatible GUID lookup** in `MappingDb` (`src/mapping/mod.rs`):
+  upstream `gilrs` only checks an exact 16-byte `Uuid`, which misses both SDL 2.26+
+  CRC16-tagged entries (`bytes[2..4]`, since `gilrs-core` always writes `0x0000` there)
+  and firmware-revision siblings (`bytes[12..14]`, e.g. Linux Nacon GC-100XF `0x0110`
+  `03000000-8532-0000-0706-000010010000` missing bundled `0x0112`
+  `03000000-8532-0000-0706-000012010000`, falling back to Linux evdev `Mapping::default`
+  where `BTN_NORTH`/`BTN_WEST` swaps `X`/`Y`). `MappingDb::get` now checks (1) exact
+  16-byte `Uuid`, (2) CRC-masked (`bytes[2..4] = 0`), and (3) firmware-version-masked
+  `(bus, vid, pid)` (`bytes[2..4] = 0` and `bytes[12..14] = 0`, preferring wildcard
+  `version == 0` else nearest firmware revision with deterministic higher-version tie-break).
+  Tiers 2 and 3 require non-zero `vid` and `pid`, zero reserved bytes (`bytes[6..8]` and
+  `bytes[10..12]`), and zero SDL driver signature (`bytes[14..16]`) so generic, name-based,
+  and HIDAPI-tagged GUIDs never cross-match.
+- **Refreshed bundled `SDL_GameControllerDB/gamecontrollerdb.txt`** from official
+  `mdqinc/SDL_GameControllerDB` commit `01af257a606ebec9b932f274129c383873bbda67`
+  (2026-11-26, zlib license unchanged in `SDL_GameControllerDB/LICENSE`), preserving the
+  two GameSir `3537:100E` Windows entries from `#4661`.
+- **User mapping override files** in `MappingDb::add_env_mappings()`: supports
+  `NVF_GAMECONTROLLERDB_FILE` (set by `nvforever` when `<NVForever home>/gamecontrollerdb.txt`
+  exists) and standard `SDL_GAMECONTROLLERCONFIG_FILE` alongside `SDL_GAMECONTROLLERCONFIG`
+  in ascending precedence (`bundled < API < NVF_GAMECONTROLLERDB_FILE <
+  SDL_GAMECONTROLLERCONFIG_FILE < SDL_GAMECONTROLLERCONFIG`), with CRLF/comment trimming
+  and a dedicated `MappingLayer` per precedence level so higher-precedence overrides
+  (including CRC16-tagged or version-wildcard entries) always beat lower-precedence exact
+  entries across all 3 lookup tiers.
+
 The crate ships no licence files of its own; its `Cargo.toml` names Apache-2.0/MIT. The
 bundled `SDL_GameControllerDB` keeps its LICENSE. `Cargo.lock` and `Cargo.toml.orig` from
 the archive are left out.
@@ -225,21 +254,21 @@ docs/design/graphics-enhanced.md §3.17), each part marked `NVForever (main pass
 Without the override the scale and offset are (1, 1) and (0, 0), upstream's march. Bevy's
 screen-space reflections (`ssr.wesl`) keep the defaults.
 
-No directional shadows for one lighting call (the NIF shader's shade light,
-nvf_assets `nif_material.wesl` `with_shade_light`), each part marked `NVForever (no
-directional shadows)`:
+First-person shade light shadow override (nvf_assets `nif_material.wesl`
+`apply_shade_light`), each part marked `NVForever (first-person shade light)`:
 
-- `src/render/mesh_types.wesl`: `NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT` (bit 26 of a
-  `PbrInput`'s flags, which bevy_pbr leaves unused; set by shaders only, never by the CPU).
-- `src/render/pbr_functions.wesl` `apply_pbr_lighting`: the directional loop's shadow-map,
-  transmitted-lobe and contact-shadow conditions skip the light's shadow while the bit is
-  set; point and spot lights keep theirs. `with_shade_light` relit with the receiver bit
-  cleared before, which also dropped the lamps' shadows and changed the ambient occlusion's
-  factor on lamps; its extrapolation (by up to 1/share) turned that difference into a glow
-  on the first-person arms, weapon and Pip-Boy [observed 2026-11-19, Prospector Saloon at
-  22:00, ALC shadows Quality with ambient occlusion; gone after the change].
+- `src/render/pbr_types.wesl`: under `@if(SHADE_LIGHT)`, adds `nvf_shade_shadow: f32`
+  (default `-1.0`), `nvf_shade_sun: u32`, and `nvf_shade_aux: u32` to `PbrInput`.
+- `src/render/pbr_functions.wesl` `apply_pbr_lighting`: under `@if(SHADE_LIGHT)`, when
+  `in.nvf_shade_shadow >= 0.0`, substitutes `in.nvf_shade_shadow` directly as the sun's
+  cascade shadow value (before `NVF_SUN_VISIBILITY` applies cloud/terrain visibility) and
+  zeroes the auxiliary `ArmsShade` light (`shadow = 0.0`), skipping their cascade fetches
+  in the single lighting pass. This replaces the earlier two-pass `with_shade_light`
+  extrapolation (and its `NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT` workaround), which
+  broke whenever `GAME_CLIP` (nvforever `lights/display_shader.rs`) clamped bright sunlit
+  channels independently and amplified channel differences by `1 / ARMS_SHADE_SHARE = 1024`.
 
-Without the bit set the lighting is upstream's.
+Without the `SHADE_LIGHT` shader def the lighting is upstream's.
 
 Another change (one resolve, docs/design/frame-rate-audit.md §9), in `src/transmission/`,
 each part marked `NVForever one resolve`, with `ViewTarget::set_resolve_deferred` in
@@ -584,6 +613,16 @@ systems, loads its shaders and makes its allocator at startup, and a plugin cann
 after startup; nvforever's mesh terrain blend, off in most runs, gates its two material
 types with it. Drop it if upstream gains a way to register a material type lazily.
 
+Material reverse indices (#4719), in `src/material.rs`, marked `NVForever material reverse index`:
+`mark_meshes_as_changed_if_their_materials_changed` and `check_entities_needing_specialization`
+replace `AssetChanged<Mesh3d>` / `AssetChanged<MeshMaterial3d<M>>` full-world entity scans with
+incremental `Local` reverse maps (`MaterialMeshIndex<M>` and `MaterialSpecIndex<M>`) fed by
+pure `Changed<...>`/`Added<...>` component queries, `RemovedComponents`, and `MessageReader<AssetEvent<...>>`
+(with `mark_meshes_as_changed_if_their_materials_changed` ordered `.after(AssetEventSystems)`).
+This keeps both systems O(changed components + entities referencing changed assets) instead of
+scanning every mesh entity whenever any mesh or material asset event fires. Drop this patch if
+upstream Bevy indexes `AssetChanged` lookups by asset ID.
+
 Another change (sun visibility, #2670 and #2671, docs/design/sun-visibility.md), each part
 marked `NVForever sun visibility`, for nvforever's `sun_visibility.rs`:
 
@@ -768,6 +807,31 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   views' entries here was taken out again; what is left of this change is that no bind
   groups are made for a held light view.
 
+Another change (the skin's colour for the screen-space skin scattering, 2026-11-26,
+docs/design/graphics-enhanced.md, experimental), each part marked `NVForever skin colour`,
+for nvforever's `sss/screen.rs`, built the same way as the ambient occlusion's:
+
+- `src/render/mesh_view_bindings.rs`: the render-world view component
+  `NvfSkinAlbedoBindings` (two write-only storage textures the size of the main texture:
+  `Rgba8Unorm` post-scatter albedo/mark at binding 51 and `Rgba16Float` HDR RGB specular
+  at binding 52), the layout key bit `MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO` (21) and
+  bindings 51–52 of the mesh view bind group, present only for a view with it.
+- `src/render/mesh.rs`: `MeshPipelineKey::NVF_SKIN_ALBEDO` (bit 31, after the RTGI volume's
+  30, so the last flag; the bit fields above it move up by one more, the colour target format
+  then ending at bit 52, still below the base mesh key's bits from 58), set by
+  `check_views_need_specialization` from the same component, and the shader def of the same
+  name.
+
+The shader that writes the binding is nvforever's (`sss.wesl` `nvf_skin_post_scatter`,
+reached from the `sss/hook.rs` edits of `apply_pbr_lighting`), only in pipelines that also
+carry nvf-assets' `NVF_SKIN_SPLIT`, which needs the key. Bevy inserts no such component;
+without it the layouts and shader defs are upstream's.
+
+Also `src/render/pbr_functions.wesl` (the `NVForever shadow early-out` blocks below): under
+nvforever's `NVF_SKIN_SSS` or `NVF_HAIR` defs, the facing test is the geometric normal's,
+to 30 degrees past the terminator (`@elif`), since the skin's and the hair's light wraps
+past it.
+
 Graphics pass 2026-11-23, four more changes:
 
 - `src/cluster/gpu.rs`, `src/cluster/mod.rs`: bevy#25869 (GPU clustering keeps each view's
@@ -924,6 +988,14 @@ cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CA
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+[design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
+test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead
+of `Rgba16Float` (64), read once. Nothing changes without it. With it the target has no
+alpha, so the Pip-Boy screen's mark (`imagespace.wesl` `SCREEN_MARK`) is lost and the
+screen takes the image-space grade; HDR output and the upscalers are not tested with it. It
+is there to measure the bandwidth saving (#3973: 1.1-1.5 ms a frame at 1080p on a Steam
+Deck with Light glow on) until the owner decides where the format applies.
 
 [documented: `src/render_resource/pipeline_cache.rs::create_pipeline_task`, #2317]
 `RENDER_DEVICE_API_GATE` gates pipeline creation on task threads (and synchronous creation).
@@ -1245,6 +1317,25 @@ offered; `nvf_hdr_changed` compares the asked-for output with the configured for
 frame, and a change reconfigures the surface at once (no restart). Test aid
 `NVF_PLAY_TEST_SDR_SURFACE=1`: the surface counts as offering no `Rgba16Float`.
 
+MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
+`NVForever (#4792)` in `src/mesh/allocator.rs` and `src/slab_allocator.rs`:
+
+- `SlabAllocator::try_reuse_in_place` / `allocate_or_reuse` and
+  `MeshAllocator::free_meshes_except_extracted` reuse an existing resident general-slab
+  slice in place when a re-extracted mesh's layout, slot count, and padding match,
+  overwriting the existing GPU buffer range instead of freeing and reallocating slab slots
+  every frame.
+- `MeshAllocator` maintains dense `Vec`-backed lookup tables (`dense_cache` indexed by
+  `AssetId::Index` slot with generation check, and `dense_buffers` indexed by `SlabId`),
+  refreshed on allocation, slab-growth displacement, and deallocation so
+  `mesh_vertex_slice`, `mesh_index_slice`, `mesh_metadata_slice`,
+  `mesh_morph_target_slice`, and `mesh_slabs` avoid repeated `HashMap` probes on the render
+  thread. `AssetId::Uuid` and out-of-range indices fall back to upstream's `HashMap` path.
+- Unit test `dense_index_cache_matches_slab_allocations_across_alloc_reextract_and_free`
+  covers allocation, re-extraction with dropped index/metadata buffers, generation mismatch,
+  and deallocation. Drop this patch if upstream adopts in-place slab reuse and dense
+  allocator lookups.
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
@@ -1268,6 +1359,11 @@ seconds after it from 6.3 s to 1.2 s (asked to ready, all together) [observed, n
 `pipeline_disk_cache.rs`]. Composing on several threads instead was tried and is slower
 (wesl 0.6's identifiers share reference counts). The test `composed_store_skips_compositions_of_unchanged_sources`
 checks a second cache composes nothing the first kept and composes again after a change.
+In `src/nvf_composed.rs` (`#4785`, `[design]`): entries hold `Arc<str>` WGSL and
+`Arc<[(String, Option<u64>)]>` deps so `to_bytes` snapshots handles under the mutex and
+releases the lock before sorting and serializing up to ~96 MiB of WGSL; `pending_new()`
+tracks newly inserted compositions separately from cache-hit `used` touches so callers can
+throttle mid-session rewrites.
 Drop it when Bevy caches compositions itself.
 
 `NVForever modules off the lock` (`src/shader_cache.rs`): `get` is split into `prepare`
@@ -1284,6 +1380,29 @@ is queued again rather than failed for the run. `get` is
 takes the pipeline as an `Option` (`None` for the list's builds, which are not compiled
 again when a shader changes). Tests: `a_module_asked_twice_at_once_is_made_once_and_a_stale_one_is_not_kept`,
 `a_build_dropped_unfinished_wakes_its_waiters`, `shaders_are_found_by_a_path_only_they_have`.
+
+## bevy_transform 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+Hierarchy transform propagation (`#4790`, `[design]`). One change in `src/systems.rs`
+(`parallel::propagate_parent_transforms`, `propagation_worker`, `WorkQueue::send_batches` /
+`send_batches_with`), marked `NVForever (#4790)`:
+
+- `WorkQueue::send_batches` returns the number of queued chunks; a single batch runs inline
+  without waking `ComputeTaskPool` workers.
+- Multi-batch propagation caps extra spawned workers to
+  `(sent - 1).min(task_pool.thread_num().saturating_sub(1)).min(4)` instead of always
+  spawning `thread_num() - 1` workers.
+- Idle workers waiting on another busy worker drop the receiver mutex and call
+  `std::thread::yield_now()` after 32 empty spins instead of busy-spinning continuously.
+
+Why: upstream spawns `thread_num() - 1` workers whenever any non-empty batch exists and
+busy-spins idle workers on the shared receiver lock, wasting CPU time across deep character
+skeletons on high-core-count machines. Computed `GlobalTransform` values are unchanged. Both
+upstream license files (`LICENSE-APACHE`, `LICENSE-MIT`) are retained. Drop this patch if
+upstream bounds transform-propagation worker count and empty-queue spinning.
+
+Source: crates.io `bevy_transform` 0.20.1, archive SHA-256
+`ef20be97ccdd905cc3f9b66dbea1108ac6bffb1bb9cf9d0b44acd057d10116e9`.
 
 ## wgpu-hal 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
@@ -1324,6 +1443,37 @@ Test aid (marked `NVForever (2026-11-19)`, `src/vulkan/mod.rs` `spirv_salt` and
 into each shader module's SPIR-V generator word, which names only the tool that wrote it, so
 a driver's own shader cache sees new code: a first launch after a driver update, on demand,
 for measuring (perf/pipeline-cache). Without it nothing changes.
+
+Older Vulkan drivers (marked `NVForever (2026-11-28)`, `src/vulkan/descriptor.rs`
+`create_descriptor_pool`, #4951): a descriptor pool for a layout with no descriptors gets one
+`SAMPLER` pool size of 1 instead of none. wgpu-core makes such a layout in `Device::new`
+(its internal empty bind group layout), and wgpu-hal 30 makes a pool for every new layout
+up front, so every start called `vkCreateDescriptorPool` with `poolSizeCount = 0`, which
+Vulkan required to be non-zero before 1.3.215 [documented: gfx-rs/wgpu#10124's description,
+citing the Vulkan-Docs changelog]. On an Intel HD 630 (driver 27.20.100.9664) that faulted
+inside the driver before the first frame in 5 of 6 launches [observed, 2026-11-28]. It is
+upstream's change exactly: gfx-rs/wgpu#10124 on trunk, the 30.x backport gfx-rs/wgpu#10985
+open. Drop it when the wgpu-hal that Bevy uses carries it.
+
+Windows swapchain acquire-fence timeout and diagnostics (marked `NVForever (2026-11-26)`,
+`src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`):
+
+- `NativeSwapchain::acquire` (`wait_and_reset_acquire_fence`): on Windows, wgpu creates a
+  post-acquire `VkFence` (`self.fence`) and calls `vkWaitForFences(&[fence], true, timeout_ns)`
+  with wgpu-core's 1000 ms `FRAME_TIMEOUT_MS` after `vkAcquireNextImageKHR` has already
+  returned an image. Upstream passed that result directly to `map_host_device_oom_and_lost_err`,
+  which does not handle `VK_TIMEOUT` and turns it into `DeviceError::Unexpected` (`"Unexpected
+  error variant (driver implementation is at fault)"`), causing wgpu-core to permanently lose
+  a healthy Vulkan device during transient >1 s DWM/maximize/resize presentation stalls.
+  `wait_and_reset_acquire_fence` now logs a warning and retries `VK_TIMEOUT` up to
+  `MAX_ACQUIRE_FENCE_WAITS` (10) times before returning `SurfaceError::Outdated` so the
+  swapchain reconfigures cleanly, while preserving real `VK_ERROR_DEVICE_LOST` and OOM errors.
+- `map_acquire_next_image_error` and `map_present_error`: map
+  `VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT` to `SurfaceError::Outdated` instead of
+  `DeviceError::Unexpected`.
+- `vulkan::get_unexpected_err`: logs the raw `vk::Result` (`log::error!`) before returning
+  `DeviceError::Unexpected` so any remaining unexpected driver error code is preserved in run
+  logs.
 
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
@@ -1454,6 +1604,16 @@ Shaderc) and run `cargo xtask compile-shaders` in `engine/vendor/wgpu-ffx` (`--o
 for one); `cargo xtask vendor` downloads the whole AMD SDK and is not needed. Not used:
 AMD's signed DLLs (FSR SDK 2.x), its frame-generation swapchain and DLLs, the SDK's samples
 and prebuilt binaries.
+
+## SGSR 2 (BSD-3-Clause, Qualcomm Innovation Center, Inc.)
+
+[SnapdragonGameStudios/snapdragon-gsr](https://github.com/SnapdragonGameStudios/snapdragon-gsr)
+at `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e`. The GLSL sources from
+`sgsr/v2/include/glsl_2_pass_cs/` (trailing whitespace trimmed) and the upstream
+`LICENSE` live in `sgsr2/`.
+The engine compiles the two WGSL ports through wgpu. There are zero proprietary
+DLLs or precompiled shader blobs. The release's third-party notices include the
+full BSD-3-Clause text.
 
 ## Dropped
 

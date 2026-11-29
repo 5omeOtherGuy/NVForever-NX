@@ -75,6 +75,7 @@ mod medium;
 mod medium_air;
 mod medium_air_compose;
 mod medium_air_grid;
+mod mesh_asset_sync;
 mod medium_air_light;
 mod volumetric_clouds;
 mod volumetric_clouds_light;
@@ -251,6 +252,7 @@ mod sneaking;
 mod swimming;
 mod ssao;
 mod ssao_lighting;
+mod sss;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
@@ -649,7 +651,7 @@ struct Args {
     /// --upscaler, both must say the same. Off when neither is given.
     #[arg(long, value_enum)]
     fsr: Option<graphics::FsrMode>,
-    /// The temporal upscaler: off, fsr (FSR 3.1) or dlss (NVIDIA DLSS through Streamline, with
+    /// The temporal upscaler: off, fsr (FSR 3.1), sgsr2 (SGSR 2) or dlss (NVIDIA DLSS through Streamline, with
     /// NVIDIA's files in the dlss folder beside the program; upscaler.rs, dlss/), at
     /// --upscaler-quality. Saved Graphics settings take precedence in normal play, as for other
     /// switches. Streamline is loaded when the start chooses DLSS or the files are in the dlss
@@ -1273,6 +1275,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if std::env::var_os("NVF_PLAY_SCRIPT_FUNCTIONS").is_none() && functions.is_file() {
             // Before any thread starts; read by the script engines (nvf_play::script, residents.rs).
             std::env::set_var("NVF_PLAY_SCRIPT_FUNCTIONS", &functions);
+        }
+    }
+    if std::env::var_os("NVF_GAMECONTROLLERDB_FILE").is_none() {
+        if let Some(db) = setup::user_controller_db() {
+            // Before any thread starts; read by vendored gilrs (`MappingDb::add_env_mappings`).
+            std::env::set_var("NVF_GAMECONTROLLERDB_FILE", &db);
+            eprintln!("setup: controller mappings from {}", db.display());
         }
     }
     let mut args = Args::parse_from(&line);
@@ -1984,6 +1993,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // fixed before the first shader hook and material; the page's row changes the next start's.
     let physical_pbr = settings::physical_pbr_after_ini(graphics.physical_pbr, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
     nvf_assets::authored::set_physical_pbr(physical_pbr);
+    let sss = settings::sss_after_ini(graphics.subsurface_scattering, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    nvf_assets::authored::set_sss_enabled(sss);
+    // The screen-space skin pass's developer aid (`NVF_SSSS=0`, only in a build with the aids).
+    nvf_assets::authored::set_screen_sss_off(nvf_assets::authored::screen_sss_env_off(dev_aids::var(nvf_assets::authored::SCREEN_SSS_ENV).as_deref()));
+    app.add_systems(Startup, move || info!("subsurface scattering: {}", if !sss { "off" } else if nvf_assets::authored::sss_enabled() { "on" } else { "off (needs Physical lighting)" }));
     app.add_systems(Startup, move || info!("physical PBR: {}", if physical_pbr { "on" } else { "off" }));
     app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
@@ -2067,6 +2081,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .disable::<bevy::ui_widgets::ScrollbarPlugin>()
         .disable::<bevy::ui_widgets::SliderPlugin>()
         .disable::<bevy::ui_widgets::TabPlugin>()
+        .disable::<bevy::mesh::MeshPlugin>()
+        .add_before::<bevy::pbr::PbrPlugin>(mesh_asset_sync::MeshAssetSyncPlugin)
         .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
         // The console's lines go to the run log too (crash.rs).
         .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
@@ -2122,6 +2138,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(sun_visibility::SunVisibilityPlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
+    // Subsurface scattering (the row, part 6 of #3828's split): skin, eyes, hair, outfits.
+    .add_plugins(sss::SssPlugin)
     // The bounce light volume: its shader for the lighting (imported only under its def), its bindings (only on request).
     .add_plugins(rtgi_volume::RtgiVolumePlugin)
     // Shadows of placed lights, the ALC shadows row (off by default).
@@ -2766,6 +2784,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         });
     }
     let exit = app.run();
+    // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
+    // on Linux a thread still polling while `main` returns faults inside the GPU driver's
+    // destructors, and Streamline's shutdown below wants no Vulkan call in parallel.
+    gpu_poll::stop();
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
     dlss::shutdown();

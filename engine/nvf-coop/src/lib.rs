@@ -36,3 +36,33 @@ pub mod sockets;
 pub mod stack;
 pub mod story;
 pub mod world;
+
+// Arbitrary and mutated bytes against every decoder a peer or the network reaches (#4948).
+#[cfg(test)]
+mod fuzz;
+/// Where this build came from, as it tells the co-op service (#4939): the GitHub repository
+/// whose CI built it (release.yml sets `NVF_BUILD_ORIGIN` to `github.repository`, so a fork's
+/// CI names the fork), or `source` for a local build. Self-reported, so a label for telling
+/// builds apart and for the service to block a misbehaving one, never proof a build is genuine.
+pub const BUILD_ORIGIN: &str = match option_env!("NVF_BUILD_ORIGIN") {
+    Some(o) => o,
+    None => "source",
+};
+
+/// Whether a build of this origin (as the service cleaned it) is from somewhere other than the
+/// main repository. A build from before the field (`unknown`) says nothing, so it is not.
+pub fn unofficial(origin: &str) -> bool {
+    origin != nvf_signal::wire::OFFICIAL_ORIGIN && origin != nvf_signal::wire::UNKNOWN_ORIGIN
+}
+
+#[cfg(test)]
+mod origin_tests {
+    #[test]
+    fn origins_from_elsewhere_are_unofficial() {
+        assert!(!super::unofficial("lootjunkieazza/nvforever"));
+        assert!(!super::unofficial("unknown"));
+        assert!(super::unofficial("source"));
+        assert!(super::unofficial("someone/nvforever"));
+        assert_eq!(nvf_signal::wire::clean_origin(Some("LootJunkieAzza/NVForever")), nvf_signal::wire::OFFICIAL_ORIGIN);
+    }
+}

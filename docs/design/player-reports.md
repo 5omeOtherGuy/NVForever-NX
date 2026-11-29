@@ -167,6 +167,14 @@ collection is still attempted when writing the text fails.
   files by hand); sending it does. Symbols (PDBs) for each release are uploaded to the
   server's private store at release time (§5.4), never shipped.
 
+  The run log's crash line names the module the code was in and the offset in it (its
+  file name only: the folder can be the player's), as the Linux line does. A module that
+  is a known overlay another program injects to draw over the picture gets a second line
+  naming that program and telling the player to turn its overlay off or exclude
+  `nvforever.exe` from it; the next start repeats that line as a warning [documented:
+  `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`, #4958: RTSS's `RTSSHooks64.dll` so
+  far; more as the store shows them].
+
   Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
   `SIGILL`, on a `sigaltstack` of its own (so a stack overflow is covered too), writes the

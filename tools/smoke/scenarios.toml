@@ -33612,6 +33612,8 @@ exit = 3221225477
 ends = "test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now"
 expect = [
   { re = 'native crash, exception 0xC0000005; dump written to .*crash-\d{8}-\d{6}-\d+\.dmp', label = "the dump beside the run log" },
+  { re = '\.dmp; at 0x[0-9A-F]+ nvforever\.exe\+0x[0-9A-F]+', label = "where the code was: the game's own module and the offset (#4958)" },
+  { re = 'native crash inside an overlay', max = 0, label = "no overlay named for a crash in the game's own code" },
 ]
 
 [[scenario]]

@@ -31,7 +31,8 @@ The Controls tab's own rows (Input Device, Automatic Input Switching, Rumble, In
 sensitivities, the controls) stand under the Controls headings the page shows them in. The
 Tweaks tab's rows (#1892) are listed in docs/design/settings-tweaks-layout.md (including
 `tweak-keep-chosen-ammo` — Keep Chosen Ammo, under Tweaks › Combat › Weapons and Armour,
-off by default, saved in `NVForever.ini` `[Settings]` [design: #3305]).
+off by default, saved in `NVForever.ini` `[Settings]` [design: #3305]); the flashlight's
+own rows, on that tab too, are listed here (Tweaks › Flashlight).
 
 Android-specific rows and HUD compatibility are documented in [the Android settings supplement](settings-reference-android.md); they are not part of the desktop launcher's built-in table.
 
@@ -377,6 +378,39 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
+The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
+table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
+
+### `name-tags`: Player name tags
+
+- On the page: On: the other players' names are shown over their heads, through walls. Off:
+  not shown.
+- Registered in `engine/nvf-play/src/world_marks.rs`
+
+### `name-tag-near`: Name tags fade from
+
+- On the page: A player's name tag is in full up to this distance, then fades and shrinks.
+- Its choices: 500, 1000, 1500 (the default), 2000, 3000, 4000 and 6000 units. Shown as a
+  list; an older slider number in the INI still loads as the choice it stood for.
+- Greyed while Player name tags is off.
+- Registered in `engine/nvf-play/src/world_marks.rs`
+
+### `name-tag-far`: Name tags gone at
+
+- On the page: A player's name tag is gone at this distance (at least 500 units past where
+  it starts to fade).
+- Its choices: 2000, 3000, 4000 (the default), 6000, 8000, 12000 and 16000 units. Shown as a
+  list; an older slider number in the INI still loads as the choice it stood for.
+- Greyed while Player name tags is off.
+- Registered in `engine/nvf-play/src/world_marks.rs`
+
+### `kill-in-conversation`: Players can kill NPCs in conversation
+
+- On the page: On: a player can hurt and kill an NPC another player is talking to (nothing
+  else can meanwhile). Off: nobody can until the talk ends. The host's choice counts for
+  everyone.
+- Registered in `engine/nvf-play/src/coop_talk.rs`
 
 ### `coop-connection`: Co-op connection
 
@@ -442,6 +476,14 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   chosen above for full screen. Off: a window of the resolution chosen for a window.
 - Command-line switches: `--window`
 - Registered in `engine/nvforever/src/settings.rs`
+
+### `split-layout`: Split screen layout
+
+- On the page: How the screen is shared with player 2. Top and bottom: player 1 above, player
+  2 below. Side by side: player 1 left, player 2 right. Changes at once.
+- A list of two, Top and bottom (the default) and Side by side; greyed while Co-op is off
+  [design].
+- Registered in `engine/nvf-play/src/split_screen.rs` (player 1's game: `engine/nvforever/src/split.rs`)
 
 ## Display › Frame Rate
 
@@ -1343,8 +1385,7 @@ below cover them all.
 ### `physical-pbr`: Physical lighting (experimental)
 
 - On the page: On: light, sky, fog and exposure follow physical rules instead of the
-  original's display values. Still being tuned. Takes effect at the next start. Not in the
-  original.
+  original's display values. Takes effect at the next start. Not in the original.
 - In full: The world is lit with Oren-Nayar diffuse and Cook-Torrance GGX specular with
   Schlick Fresnel, lamps fall off with the square of the distance, the sky lights everything
   as image-based light, the game's fog fades into the physical sky's horizon, the picture
@@ -1359,9 +1400,9 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: A look laid on the tonemapper: exposure, contrast and highlight roll-off.
-  Default keeps the shipped look. Presets are files in the Tonemapping folder of
-  NVForever's home. Not in the original.
+- On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
+  the shipped look. Presets are files in NVForever's Tonemapping folder. Not in the
+  original.
 - In full: Default and the presets found in `<NVForever home>\Tonemapping\` at the start,
   one TOML file each (docs/design/tonemapping-presets.md has the format). The pick takes
   effect at once, in either lighting mode and with HDR output, and is kept by its name; a
@@ -1797,6 +1838,25 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Off by default.
 - Registered in `engine/nvf-play/src/player.rs`
 
+### `poker-tables`: Poker tables
+
+- On the page: On: a few of the Strip casinos' blackjack tables become poker tables. Off:
+  every table plays blackjack, as in the original.
+- Registered in `engine/nvf-play/src/poker_tables.rs`
+
+### `PipBoyGlance`: Pip-Boy glance
+
+- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as
+  you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down
+  rows, Enter uses.
+- In full: On: the Pip-Boy Glance key raises the arm while you keep moving: a live map and
+  a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
+  Additional Features). Left and Right change the tab, Up and Down the row (on the map,
+  the zoom), Enter uses the item and Backspace drops it (the D-pad, X and Y on a
+  controller). Off by default, as every NVF Features part; once on, its key is still unbound until you bind it.
+  Not in the original.
+- Registered in `engine/nvf-play/src/pipboy/glance.rs`
+
 ## NVF Features › Visual Only
 
 ### `weapon-inertia`: Weapon Inertia
@@ -1830,6 +1890,18 @@ graphics preset leaves the switch off. Enhanced turns it on.
   a short way, burns anyone standing in it and goes out, and the grass grows back once you
   leave the area. Off: fire stays where it hits, as in the original.
 - Registered in `engine/nvf-play/src/grass_fire.rs`
+
+### `light-campfires`: Light campfires
+
+- On the page: On: at a campfire with no fire, Ready Item lights it; Activate still opens
+  crafting. Off: campfires are the original's. Not in the original.
+- In full: On: over a campfire with no fire burning at it, the prompt shows a second
+  action, Ready Item's "Light fire", beside Activate's "Craft"; Ready Item then places a
+  small fire and its light at the campfire instead of drawing or holstering the weapon.
+  The fire is saved with the game and stays lit. Campfires that already burn are left as
+  they are. Off: the prompt and Ready Item are the original's. Not in the original
+  (docs/design/campfires.md).
+- Registered in `engine/nvf-play/src/campfire.rs`
 
 ## NVF Features › Quick Loot
 
@@ -1873,6 +1945,108 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - On the page: Quick Loot lists each item's value divided by its weight.
 - Greyed while Quick Loot is off. Off by default.
 - Registered in `engine/nvf-play/src/quick_loot.rs`
+
+## Tweaks › Flashlight
+
+The rows of the player's flashlight (`engine/nvforever/src/flashlight.rs`), in the Tweaks
+tab's Quality of Life group. None is in the original, whose Pip-Boy light is no such light
+[design]: the flashlight itself is NVForever's, and these rows are those flashlight mods of
+other games commonly offer. They apply at once: the light is made again each time one of
+them changes. At their defaults it is the light the flashlight had before them: warm white,
+about 40 m of reach, a cone 60 degrees across that casts shadows.
+
+In co-op each player's rows are their own: the other players see that player's light as
+that player has set it (type, colour, with Pip-Boy their own Pip-Boy's colour, reach,
+brightness, beam and shadows), on their body, and see it change as they change the rows
+(#3279; `PlayerState::light`, engine/nvf-coop net.rs).
+
+### `flashlight-shadows`: Shadows
+
+- On the page: On: walls and objects stop the flashlight and cast shadows from it. Off: it
+  costs less, but lights through walls. Not in the original.
+- In full: A spot's shadows are one map of Shadow resolution's size; a point light's are a
+  cube of six, which costs more frame time. The player casts none either way. On by
+  default [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-type`: Type
+
+- On the page: Spot: a cone of light ahead of you, as a flashlight. Point: light all round
+  you, as a lantern. Not in the original.
+- In full: Which of Bevy's lights the flashlight is: `SpotLight` (Spot) or `PointLight`
+  (Point). Both sit in front of the face and both can cast shadows. A list: Spot, Point;
+  Spot by default [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-colour`: Colour
+
+- On the page: Warm white (the default), Pip-Boy (your Pip-Boy's colour, as the original's
+  light) or another; the sliders below set any colour. Not in the original.
+- In full: A list: Warm white (the default), Pip-Boy, Cool white, Amber, Red, Green and
+  Blue; Custom is listed too while the sliders make none of the named colours. Taking a
+  named colour sets the three sliders [design]. **Pip-Boy** makes the light the colour of
+  Display › Colours › Pip-Boy colour, and follows it when that changes: the original's
+  Pip-Boy light takes the Pip-Boy's colour [observed: buckallobill, in game, FNV 1.4.0.525,
+  2026-11-21 (#3279): changed the Pip-Boy colour in the original's display settings,
+  turned the Pip-Boy light on, and in third person saw the light's colour on the world
+  change to match]. It leaves the
+  sliders as they were and greys them ("Not while Colour is Pip-Boy."); taking Custom
+  or a named colour gives the sliders' colour back. The INI keeps it as
+  `flashlight-colour=Pip-Boy`.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-red`: Red
+
+- On the page: The red in the flashlight's colour, 0 to 255. Not in the original.
+- Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
+- A slider: 0 to 255 in ones; 255 by default.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-green`: Green
+
+- On the page: The green in the flashlight's colour, 0 to 255. Not in the original.
+- Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
+- A slider: 0 to 255 in ones; 242 by default.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-blue`: Blue
+
+- On the page: The blue in the flashlight's colour, 0 to 255. Not in the original.
+- Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
+- A slider: 0 to 255 in ones; 219 by default.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-range`: Range
+
+- On the page: How far the flashlight reaches, in metres (40 by default). Not in the
+  original.
+- A slider: 400 to 8000 game units in steps of 200 (about 6 to 114 m, 70 units a metre);
+  2800 (40 m) by default [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-brightness`: Brightness
+
+- On the page: How bright the flashlight is, as a part of its default brightness (100%).
+  Not in the original.
+- A slider: 25% to 400% of the default brightness in steps of 25%; 100% by default
+  [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-beam-width`: Beam width
+
+- On the page: How wide the spot's cone of light is, edge to edge, in degrees (60 by
+  default). Not in the original.
+- A slider: 10 to 160 degrees across in steps of 5; 60 by default. Greyed while the type
+  is Point, which has no cone [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-beam-softness`: Beam softness
+
+- On the page: How much of the spot's cone fades out to its edge: low draws a hard rim,
+  high a soft glow. Not in the original.
+- A slider: 0% to 100% of the cone in thirtieths; 53% by default (the default light's
+  bright middle, 28 of its 60 degrees). Greyed while the type is Point [design].
+- Registered in `engine/nvforever/src/settings.rs`
 
 ## Debug
 

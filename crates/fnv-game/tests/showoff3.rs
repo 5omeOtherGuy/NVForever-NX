@@ -138,6 +138,8 @@ fn equipped_items_by_slot_mask() {
     assert_eq!(sorted(&mut g, "player.GetEquippedItems"), ids(&[GUN, VEST, HAT]));
     assert_eq!(sorted(&mut g, "player.GetEquippedItems 64"), ids(&[PIP]));
     assert_eq!(sorted(&mut g, "player.GetEquippedItems (1 << 10 | 1 << 2)"), ids(&[VEST, HAT]), "the hat once though it takes two slots");
+    // A mask of bit 20 alone names no slot and picks nothing [observed: so3.items.bit20, #2130].
+    assert_eq!(sorted(&mut g, "player.GetEquippedItems (1 << 20)"), ids(&[]));
     assert_eq!(n(&mut g, "player.GetEquippedItemsAsBitMask"), f64::from(1 | 4 | 32 | 64 | 1024));
     assert_eq!(n(&mut g, "player.GetOccupiedEquipSlots"), f64::from(1 | 4 | 32 | 64 | 1024));
     assert_eq!(sorted(&mut g, "player.GetEquippedItemRefs").len(), 3);

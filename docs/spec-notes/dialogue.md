@@ -856,6 +856,13 @@ Joe Cobb and Trudy (below).
   result at the start, end result at the end, in game time; only the first response in
   response order is said and timed [documented, above]; Say Once is kept as for SayTo.
   No SayToDone block runs [hypothesis].
+- **A result script that repeats its own line** (issue #4976). [documented] `SayTo`
+  speaks one line to a target, and `Say` speaks one line. [GECK wiki SayTo](https://geckwiki.com/index.php?oldid=39377),
+  [GECK wiki Say](https://geckwiki.com/index.php?oldid=39376).
+  [hypothesis] A `SayTo` from an NPC conversation line's result script with the same
+  speaker, listener and topic refers to the line the conversation is already playing or
+  has just finished. Ignore that speech request and run the rest of the result script at
+  its usual time. Issue #4976 reports the closing line played again just as it ended.
 - **No topic twice** (2026-10-25): "If this box is unchecked, conversations will never use
   the same topic twice (in the same conversation)" [documented: GECK wiki Quest Data Tab,
   Allow Repeated Conversation Topics]. The next line's linked topics leave out one the

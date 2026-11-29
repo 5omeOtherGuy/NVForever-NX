@@ -3356,6 +3356,79 @@ fn finish_speech(g: &mut Game) {
     panic!("speech never ended");
 }
 
+fn closing_say_to_fixture(target: FormId, topic_id: u32, begin: bool, immediate: bool) -> Fixture {
+    // Count the result, then say the requested line and reevaluate the listener's package.
+    let count = set(var(b'G', 1), ex(&[var(b'G', 1), a("1"), a("+")]));
+    let say = [le16(0x1C), le16(2), st(0x1034, &[le16(2), var(b'r', 3), var(b'r', 4)].concat())].concat();
+    let evp = [le16(0x1C), le16(5), st(0x105E, &le16(0))].concat();
+    let result = unit(0, &[count, say, evp].concat(), &[], &[G_COUNT, NPC2_REF, target.0, topic_id, NPC1_REF]);
+    let extra = topic(0x980, "ClosingResult", "", topic_type::TOPIC, 0, 50.0, vec![L { id: 0xF80, quest: QA, end_raw: Some(result), ..L::default() }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let result = f.data.infos[&FormId(0xF80)].end.unwrap();
+    let last = f.data.infos.get_mut(&FormId(K_LAST)).unwrap();
+    if begin {
+        last.begin = Some(result);
+    } else {
+        last.end = Some(result);
+    }
+    if immediate {
+        last.flags |= info_flag::RUN_IMMEDIATELY;
+    }
+    f
+}
+
+fn start_linked_closing_line(g: &mut Game) {
+    assert_eq!(g.start_actor_conversation(actor(), FormId(NPC2_REF), Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    for info in [K_OPEN, K_REPLY] {
+        assert_eq!(g.speech[0].info, FormId(info));
+        g.speech[0].remaining = 0.0;
+        g.tick();
+    }
+}
+
+#[test]
+fn linked_closing_lines_same_say_to_plays_once() {
+    let speaker = FormId(NPC2_REF);
+    for (begin, immediate) in [(false, false), (true, false), (false, true)] {
+        let f = closing_say_to_fixture(actor(), T_LAST, begin, immediate);
+        let mut g = game(&f);
+        g.walk_up_greets.insert(actor(), None);
+        start_linked_closing_line(&mut g);
+        assert_eq!((g.speech[0].info, g.speech[0].conversation), (FormId(K_LAST), Some(3)));
+        let count = |g: &Game| g.world.global(FormId(G_COUNT)).unwrap();
+        assert_eq!(count(&g), if begin || immediate { 1.0 } else { 0.0 });
+        assert_eq!(g.walk_up_pending(actor()), if begin || immediate { None } else { Some(None) });
+
+        g.speech[0].remaining = 0.0;
+        g.tick();
+        let starts = |g: &Game| g.events.iter().filter(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(K_LAST))).count();
+        assert_eq!(starts(&g), 1);
+        assert_eq!(count(&g), 1.0);
+        assert_eq!(g.walk_up_pending(actor()), None);
+        assert!(g.speech.is_empty());
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { reason: "goodbye", lines: 3, .. })));
+
+        // The same standalone call can start the topic now that the result script is over.
+        assert_eq!(g.say_by_script(speaker, Some(actor()), FormId(T_LAST), true), Some(FormId(K_LAST)));
+        assert_eq!(starts(&g), 2);
+    }
+}
+
+#[test]
+fn linked_closing_lines_unrelated_say_to_still_plays() {
+    for (target, topic_id) in [(actor(), T_REPLY), (FormId::PLAYER_REF, T_LAST)] {
+        let f = closing_say_to_fixture(target, topic_id, true, false);
+        let mut g = game(&f);
+        start_linked_closing_line(&mut g);
+        assert_eq!(g.speech.len(), 1);
+        let s = &g.speech[0];
+        assert_eq!((s.speaker, s.target, s.topic), (FormId(NPC2_REF), Some(target), FormId(topic_id)));
+        assert!(s.say_to && s.conversation.is_none());
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { speaker, target: Some(to), topic, .. }
+            if speaker == FormId(NPC2_REF) && to == target && topic == FormId(topic_id))));
+    }
+}
+
 #[test]
 fn immediate_actor_conversation_results_run_in_order_once() {
     let mut f = ordered_fixture(K_OPEN, None);

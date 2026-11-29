@@ -45,15 +45,23 @@ ran.
     (`Player` `0x00000014` when placed on the player; `0` when there is no source actor
     [observed: showoff1]).
 - `GetExplosionHitDamage` read 100 inside the handler; after `SetExplosionHitDamage 5` the
-  player lost 5 Health [observed]. Both are unusable outside the event [documented]; outside
-  it NVForever reads 0 and ignores a set.
+  player lost 5 Health [observed]. Both are unusable outside the event [documented].
+  Inside a `ShowOff:OnExplosionHit` handler, `GetExplosionHitDamage` reads pre-armor damage
+  (`100.0` even with `DT = 50`, where the player loses `75.0` Health, and
+  `SetExplosionHitDamage 30` yields `9.0` Health loss after armor DT), with `rad=192.0`
+  and `srcP=0`, while outside the handler `GetExplosionHitDamage` returns **`-1.0`**
+  [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, ShowOffNVSE 184,
+  `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters,
+  `tools/capture/nvse/catalogs/wave6d1_get_explosion_hit_damage_outside.json` probe
+  `w6d1_18_on_explosion_hit_armor_dt`:
+  `PROBE|w6d1_18_on_explosion_hit_armor_dt|dt50(dmg=100.0,loss=75.0)|set30(dmg=100.0,loss=9.0)|rad=192.0,srcP=0,out=-1.0`;
+  no binary, DLL, PDB, or third-party source consulted]. Outside the handler, NVForever
+  ignores `SetExplosionHitDamage` [documented: unusable outside the event; design: no-op].
 - NVForever asks for the damage in the engine's blast loop (`Game::explosion_hit_with_context`,
   passing the live `expl_ref` as calling reference and `cause.map(|c| c.actor).or(source)` as
   the source actor argument, including the caller ref forwarded by `PlaceAtMe` via
   `CombatRequest::Explode { source }` without fabricating a weapon `Cause`), before armour is
-  taken off, and deals what the handlers leave
-  [hypothesis: whether the original's value is before or after armour is not measured; the
-  player in nvfairport took exactly the set value].
+  taken off, and deals what the handlers leave, matching the observed pre-armor DT behavior.
 
 ## 3. SetOnAuxTimerStopHandler
 
@@ -144,11 +152,11 @@ lab `L5.ext.showoff2`): 49 of 50 rows match.
 | GetEquippedWeapon | the equipped weapon's base, Fists (000001F4) when none [documented] |
 | IsEquippedWeaponMelee, IsEquippedWeaponRanged, IsWeaponMelee `[weapon]` | melee is a weapon type (DNAM animation type) of 2 or below [documented: "type is <= 2"]; with no weapon, melee 1 and ranged 0 [documented] |
 | GetItemCanHaveHealth `[item]` | a weapon or armor [documented] |
-| IsLimbCrippled `[limb] [threshold]`, GetCrippledLimbsAsBitMask `[threshold]`, GetNumCrippledLimbs `[threshold]` | a limb's condition at or below the threshold (0); limbs head 0 … brain 6, bits head 1 … brain 64; -1 or none any limb [documented; observed: DamageAV 200 on the left leg gives 16, 1, 1] |
+| IsLimbCrippled `[limb] [threshold]`, GetCrippledLimbsAsBitMask `[threshold]`, GetNumCrippledLimbs `[threshold]` | a limb's condition at or below the threshold (0); limbs head 0 … brain 6, bits head 1 … brain 64; -1 or none any limb, while out-of-range limb indices including `7` and `-2` return `0` [documented; observed: DamageAV 200 on the left leg gives 16, 1, 1; 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + ShowOffNVSE Plugin 184 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d12_39_showoff_limb_crippled_bitmask_count_and_thresholds` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `init(m=0,c=0,any=0)\|bits(1,2,4,8,16,32,64)\|hd(i0=1,any=1,o7=0,m2=0,dmg=100)\|thr(t24=0,t25=1,t26=1,m50=3,c50=2)`; no DLL or source consulted] |
 | GetActorValueDamage (GetAVDamage) `av` | the damage, no more than the value had [observed: DamageAV 200 on a limb of 100 reads 100] |
 | GetActorValueName (GetAVName) `code` | the script name: 1 Confidence, 25 PerceptionCondition, 76 DamageThreshold, no spaces [observed]. The game compiles the code only in parentheses, as the page's example has it |
 | GetAmmoName `[type] [ammo]`, SetAmmoName `name [type] [ammo]` | 0 FULL, 1 ONAM (the short name), 2 QNAM (the abbreviation) [documented: the page; xEdit AMMO]; a name the record lacks reads "<no name>" [observed: 10mm's abbreviation] |
-| GetIngestibleConsumeSound `[aid]`, SetIngestibleConsumeSound `sound [aid]` | ENIT's consume sound [observed: the stimpak's 000296B9]; the setter true when set [documented; the game did not compile it in a `let`, so it is not observed]; routed through `Game::ingestible_def` with `TempCloneForm` `ALCH` support [design] |
+| GetIngestibleConsumeSound `[aid]`, SetIngestibleConsumeSound `sound [aid]` | ENIT's consume sound [observed: the stimpak's 000296B9]; the setter requires a `SOUN` sound form and `ALCH` target, returning `1` when updated and `0` unchanged for non-`SOUN`, null, or non-`ALCH` inputs [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + ShowOffNVSE Plugin 184 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d12_07_addiction_chance_effect_and_consume_sound_edges` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `ch(o=0.10,c0=0.10,c1=0.50,c2=-0.50,c3=50.00,o1=0.10,bad=0.00)|eff(o=00033066,c0=00033066,c1=00033067,bad=00000000,nul=00000000,o1=00033066)|snd(o=000211D0,c0=000211D0,s1=1:0000012C,bad=0:0000012C,nul=0:0000012C,nonA=0,o1=000211D0)`; no DLL or source consulted]; routed through `Game::ingestible_def` with `TempCloneForm` `ALCH` support [design] |
 | GetCreatureFootWeight, GetCreatureTurningSpeed `[creature]` | WNAM, TNAM; -1 for no creature [documented; observed: the dog 1 and 90, Doc -1] |
 | SetCreatureFootWeight, SetCreatureTurningSpeed, SetCreatureBaseScale, SetCreatureReach `value [creature]` | WNAM, TNAM, BNAM, RNAM for the session; refused below 0; 1 when set [documented; observed: turning speed 45 read back, -1 refused] |
 | GetCellEncounterZone (GetCellZone) `cell` | the cell's zone [documented; observed: Doc's house none] |
@@ -460,3 +468,10 @@ RemoveAllItemsShowOff.
   both handlers in `w6t2p3_04_fire_god_melee`].
 - Free when no `ShowOff:OnFireWeapon` handler is registered (unmodded vanilla weapon
   firing is unchanged). No ShowOff DLL or source code was consulted.
+
+## 12. `ListAddArray` and `ListAddList` append sentinel (`-2`)
+
+- Both `ListAddArray` and `ListAddList` accept index `-2` to append elements at the end of the target FormList (returning `1`), while rejecting `-1` and indices past the end (`999`) with `0` [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + ShowOffNVSE Plugin 184 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d11_05_listaddarray_and_listaddlist_showoff` (`tools/capture/nvse/catalogs/wave6d11_lists_arrays_strings_aux_math.json`): `arr(a0=1:n2,mix=1:n4,emp=1,big=0)|neg(m2=1:n6,m1=0:n6,bad=1)|lst(l0=1:n8,m2=1:n10,big=0)`; no DLL or source consulted].
+
+### `GetEquippedItems` high-bit mask (`w6d7p2_32`)
+- **Nonzero high-bit mask returns empty list** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, committed probe `w6d7p2_32_showoff_equipped_items_fixed` in `tools/capture/nvse/catalogs/wave6d7_showoff_equipped_mask.json`]: `GetEquippedItems (1 << 20)` returns `0` entries (`hi20=0`), while omitted/`0` returns all playable equipped items (`all=2`) (`PROBE|w6d7p2_32_showoff_equipped_items_fixed|eqItems(all=2,up=1,wp=1,hi20=0)|refs(w=1,l=1)|brk(t0=0,t50=2,t100=2)|ex=0`).

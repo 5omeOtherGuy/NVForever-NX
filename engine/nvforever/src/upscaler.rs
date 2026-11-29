@@ -1,7 +1,7 @@
-//! The temporal upscaler choice shared by FSR 3.1 (`fsr.rs`) and DLSS (`dlss/`), #2198
+//! The temporal upscaler choice shared by FSR 3.1, DLSS and SGSR 2
 //! (docs/design/dlss-upscaling.md, "Internal interfaces").
 //!
-//! - [`UpscalerChoice`] is what the player asks for: off, FSR at a quality or DLSS at a quality.
+//! - [`UpscalerChoice`] is what the player asks for: off or a backend at a quality.
 //!   It is the one requested setting, `Graphics::upscaler`; FSR's call sites read it through
 //!   `Graphics::fsr` and write it through `Graphics::set_fsr`.
 //! - [`UpscaleQuality`] is the quality list both upscalers use (`fsr::FsrQuality` is an alias;
@@ -35,25 +35,27 @@
 //! own rules, so they agree. [`follow_request`] then keeps the status.
 
 pub(crate) mod prep;
+pub(crate) mod sgsr2;
 
 use bevy::camera::Hdr;
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 
-/// The backend kind (`--upscaler off|fsr|dlss`).
+/// The backend kind (`--upscaler off|fsr|dlss|sgsr2`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, clap::ValueEnum)]
 pub enum Upscaler {
     #[default]
     Off,
     Fsr,
     Dlss,
+    Sgsr2,
 }
 
 impl Upscaler {
     // The tests' list of every kind.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [Upscaler; 3] = [Upscaler::Off, Upscaler::Fsr, Upscaler::Dlss];
+    pub const ALL: [Upscaler; 4] = [Upscaler::Off, Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2];
 
     /// The name for log lines (not a settings label: those come from the language files).
     pub fn name(self) -> &'static str {
@@ -61,11 +63,12 @@ impl Upscaler {
             Self::Off => "Off",
             Self::Fsr => "FSR 3.1",
             Self::Dlss => "DLSS",
+            Self::Sgsr2 => "SGSR 2",
         }
     }
 }
 
-/// The qualities both upscalers offer, in the settings' order. Native AA reconstructs at 1:1
+/// The qualities the upscalers offer, in the settings' order. Native AA reconstructs at 1:1
 /// (DLSS: DLAA). The `clap` names (`native-aa`, `quality`, `balanced`, `performance`,
 /// `ultra-performance`) are the ones `FsrQuality` had.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, clap::ValueEnum)]
@@ -152,6 +155,7 @@ pub enum UpscalerChoice {
     Off,
     Fsr(UpscaleQuality),
     Dlss(UpscaleQuality),
+    Sgsr2(UpscaleQuality),
 }
 
 impl UpscalerChoice {
@@ -160,6 +164,7 @@ impl UpscalerChoice {
             Upscaler::Off => Self::Off,
             Upscaler::Fsr => Self::Fsr(quality),
             Upscaler::Dlss => Self::Dlss(quality),
+            Upscaler::Sgsr2 => Self::Sgsr2(quality),
         }
     }
 
@@ -173,13 +178,14 @@ impl UpscalerChoice {
             Self::Off => Upscaler::Off,
             Self::Fsr(_) => Upscaler::Fsr,
             Self::Dlss(_) => Upscaler::Dlss,
+            Self::Sgsr2(_) => Upscaler::Sgsr2,
         }
     }
 
     pub fn quality(self) -> Option<UpscaleQuality> {
         match self {
             Self::Off => None,
-            Self::Fsr(q) | Self::Dlss(q) => Some(q),
+            Self::Fsr(q) | Self::Dlss(q) | Self::Sgsr2(q) => Some(q),
         }
     }
 
@@ -195,6 +201,13 @@ impl UpscalerChoice {
     pub fn dlss(self) -> Option<UpscaleQuality> {
         match self {
             Self::Dlss(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    pub fn sgsr2(self) -> Option<UpscaleQuality> {
+        match self {
+            Self::Sgsr2(q) => Some(q),
             _ => None,
         }
     }
@@ -242,6 +255,8 @@ pub enum Unavailable {
     EvaluateFailed,
     /// FSR 3.1 cannot run here (not Vulkan, or the GPU lacks its formats and limits).
     FsrUnsupported,
+    /// SGSR 2 needs baseline compute and the storage formats used by its WGSL shaders.
+    Sgsr2Unsupported,
 }
 
 /// A signature check's refusal (`nvf-dlss-files` `security`) as the reason DLSS is unavailable.
@@ -268,6 +283,7 @@ impl Unavailable {
             Self::GpuNotSupported => "gpu-not-supported",
             Self::EvaluateFailed => "evaluate-failed",
             Self::FsrUnsupported => "fsr-unsupported",
+            Self::Sgsr2Unsupported => "sgsr2-unsupported",
         }
     }
 
@@ -285,6 +301,7 @@ impl Unavailable {
             Self::GpuNotSupported => "Not on this GPU or driver (DLSS needs an NVIDIA RTX card)",
             Self::EvaluateFailed => "DLSS stopped working this session; it is tried again at the next start",
             Self::FsrUnsupported => "FSR 3.1 cannot run on this GPU",
+            Self::Sgsr2Unsupported => "SGSR 2 cannot run on this GPU",
         }
     }
 }
@@ -312,6 +329,8 @@ pub struct Session {
     pub dlss: DlssState,
     /// Why FSR cannot run, or `None` when it can (`fsr::FsrSupport`).
     pub fsr: Option<Unavailable>,
+    /// Why SGSR 2 cannot run, or `None` when baseline compute is available.
+    pub sgsr2: Option<Unavailable>,
 }
 
 /// What a requested choice comes to in a session.
@@ -348,6 +367,10 @@ pub fn resolve(requested: UpscalerChoice, previous: Option<UpscalerChoice>, sess
             }
         },
         UpscalerChoice::Fsr(_) => match session.fsr {
+            None => now(requested, None),
+            Some(why) => now(UpscalerChoice::Off, Some(why)),
+        },
+        UpscalerChoice::Sgsr2(_) => match session.sgsr2 {
             None => now(requested, None),
             Some(why) => now(UpscalerChoice::Off, Some(why)),
         },
@@ -589,15 +612,20 @@ fn before_loading(windows: bool, vulkan: bool) -> DlssState {
 /// The session's facts now: DLSS as [`dlss_state_now`] says, FSR as `fsr::FsrSupport` says,
 /// and whether the device came through Streamline (`dlss::streamline_loaded`, which stays true
 /// when DLSS turned out unsupported or stopped working).
-pub fn session_now(fsr_supported: bool) -> Session {
-    Session { streamline_loaded: crate::dlss::streamline_loaded(), dlss: dlss_state_now(), fsr: (!fsr_supported).then_some(Unavailable::FsrUnsupported) }
+pub fn session_now(fsr_supported: bool, sgsr2_supported: bool) -> Session {
+    Session {
+        streamline_loaded: crate::dlss::streamline_loaded(),
+        dlss: dlss_state_now(),
+        fsr: (!fsr_supported).then_some(Unavailable::FsrUnsupported),
+        sgsr2: (!sgsr2_supported).then_some(Unavailable::Sgsr2Unsupported),
+    }
 }
 
 /// Keeps [`UpscalerStatus`] with the request (`Graphics::upscaler`) and the session's facts,
 /// before `graphics::apply` puts the effective choice on the camera. Made on the first frame
 /// (after the INI is applied at `PostStartup`).
-pub fn follow_request(mut commands: Commands, graphics: Res<crate::graphics::Graphics>, fsr: Option<Res<crate::fsr::FsrSupport>>, status: Option<ResMut<UpscalerStatus>>, thermal: Option<Res<crate::mobile_performance::ThermalRuntime>>) {
-    let session = session_now(fsr.as_deref().is_some_and(|s| s.0));
+pub fn follow_request(mut commands: Commands, graphics: Res<crate::graphics::Graphics>, fsr: Option<Res<crate::fsr::FsrSupport>>, sgsr2: Option<Res<sgsr2::Support>>, status: Option<ResMut<UpscalerStatus>>, thermal: Option<Res<crate::mobile_performance::ThermalRuntime>>) {
+    let session = session_now(fsr.as_deref().is_some_and(|s| s.0), sgsr2.is_some_and(|s| s.0));
     let requested = thermal.as_deref().map_or(graphics.upscaler, |t| t.render_request(graphics.upscaler, fsr.as_deref().is_some_and(|s| s.0)));
     match status {
         None => {
@@ -664,22 +692,21 @@ impl UpscaleDrawn {
 }
 
 /// The temporal upscaler the main camera draws with: the status's effective choice, for every
-/// backend, once there is a status; without one (before [`follow_request`] makes it, and in
-/// tests) FSR's rule as it always was: FSR while it is asked for and `fsr_supported`, else off.
-pub fn effective_temporal(requested_fsr: Option<UpscaleQuality>, fsr_supported: bool, status: Option<&UpscalerStatus>) -> UpscalerChoice {
+/// backend, once there is a status. Direct FSR callers without a status use the device support flag.
+pub fn effective_temporal(requested: UpscalerChoice, fsr_supported: bool, status: Option<&UpscalerStatus>) -> UpscalerChoice {
     match status {
         Some(status) => status.effective(),
-        None => UpscalerChoice::from_fsr(requested_fsr.filter(|_| fsr_supported)),
+        None => UpscalerChoice::from_fsr(requested.fsr().filter(|_| fsr_supported)),
     }
 }
 
 /// [`effective_temporal`] for this world.
 pub fn effective(world: &World) -> UpscalerChoice {
     let fsr_supported = world.get_resource::<crate::fsr::FsrSupport>().is_some_and(|s| s.0);
-    effective_temporal(world.resource::<crate::graphics::Graphics>().fsr(), fsr_supported, world.get_resource::<UpscalerStatus>())
+    effective_temporal(world.resource::<crate::graphics::Graphics>().upscaler, fsr_supported, world.get_resource::<UpscalerStatus>())
 }
 
-/// Whether a temporal upscaler (FSR or DLSS) draws the main camera on this device: the
+/// Whether a temporal upscaler draws the main camera on this device: the
 /// question for what both need (the HDR view, the prepasses, cut-outs drawn alpha-tested, the
 /// native anti-aliasing replaced). `graphics::fsr_active` is FSR's own.
 pub fn temporal_active(world: &World) -> bool {
@@ -692,8 +719,8 @@ mod tests {
     use clap::ValueEnum;
     use UpscaleQuality::*;
 
-    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None };
-    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None };
+    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
+    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
 
     fn ok(effective: UpscalerChoice) -> Resolution {
         Resolution { effective, restart_pending: false, reason: None }
@@ -711,7 +738,7 @@ mod tests {
 
     #[test]
     fn command_line_names_parse() {
-        for (name, upscaler) in [("off", Upscaler::Off), ("fsr", Upscaler::Fsr), ("dlss", Upscaler::Dlss)] {
+        for (name, upscaler) in [("off", Upscaler::Off), ("fsr", Upscaler::Fsr), ("dlss", Upscaler::Dlss), ("sgsr2", Upscaler::Sgsr2)] {
             assert_eq!(Upscaler::from_str(name, true), Ok(upscaler));
         }
         assert!(Upscaler::from_str("xess", true).is_err());
@@ -741,6 +768,7 @@ mod tests {
                 assert_eq!(choice.quality(), (upscaler != Upscaler::Off).then_some(quality));
                 assert_eq!(choice.fsr(), (upscaler == Upscaler::Fsr).then_some(quality));
                 assert_eq!(choice.dlss(), (upscaler == Upscaler::Dlss).then_some(quality));
+                assert_eq!(choice.sgsr2(), (upscaler == Upscaler::Sgsr2).then_some(quality));
                 assert_eq!(choice.is_dlss(), upscaler == Upscaler::Dlss);
             }
         }
@@ -765,6 +793,7 @@ mod tests {
             Unavailable::GpuNotSupported,
             Unavailable::EvaluateFailed,
             Unavailable::FsrUnsupported,
+            Unavailable::Sgsr2Unsupported,
         ];
         let keys: std::collections::HashSet<&str> = all.iter().map(|r| r.key()).collect();
         assert_eq!(keys.len(), all.len());
@@ -779,6 +808,7 @@ mod tests {
             UpscalerChoice::Fsr(Quality),
             UpscalerChoice::Dlss(Quality),
             UpscalerChoice::Dlss(Performance),
+            UpscalerChoice::Sgsr2(Performance),
             UpscalerChoice::Off,
             UpscalerChoice::Dlss(NativeAa),
             UpscalerChoice::Fsr(Balanced),
@@ -875,25 +905,36 @@ mod tests {
     #[test]
     fn the_camera_draws_the_status_effective_choice_for_every_backend() {
         // No status (before follow_request makes it, and tests without one): FSR's rule.
-        assert_eq!(effective_temporal(Some(Quality), true, None), UpscalerChoice::Fsr(Quality));
-        assert_eq!(effective_temporal(Some(Quality), false, None), UpscalerChoice::Off, "unsupported FSR draws natively");
-        assert_eq!(effective_temporal(None, true, None), UpscalerChoice::Off);
+        assert_eq!(effective_temporal(UpscalerChoice::Fsr(Quality), true, None), UpscalerChoice::Fsr(Quality));
+        assert_eq!(effective_temporal(UpscalerChoice::Fsr(Quality), false, None), UpscalerChoice::Off, "unsupported FSR draws natively");
+        assert_eq!(effective_temporal(UpscalerChoice::Off, true, None), UpscalerChoice::Off);
         // DLSS drawing, then FSR asked for: FSR at once, never both.
         let mut status = UpscalerStatus::new(READY);
         status.update(UpscalerChoice::Dlss(Balanced));
-        assert_eq!(effective_temporal(None, true, Some(&status)), UpscalerChoice::Dlss(Balanced));
+        assert_eq!(effective_temporal(UpscalerChoice::Off, true, Some(&status)), UpscalerChoice::Dlss(Balanced));
         status.update(UpscalerChoice::Fsr(Quality));
-        assert_eq!(effective_temporal(Some(Quality), true, Some(&status)), UpscalerChoice::Fsr(Quality));
+        assert_eq!(effective_temporal(UpscalerChoice::Fsr(Quality), true, Some(&status)), UpscalerChoice::Fsr(Quality));
         // FSR drawing, DLSS asked for without Streamline loaded: the request's FSR quality is gone
         // (Graphics::fsr is None) but FSR keeps drawing until the restart, as the status says.
         let mut stock = UpscalerStatus::new(STOCK);
         stock.update(UpscalerChoice::Fsr(Balanced));
-        assert_eq!(effective_temporal(Some(Balanced), true, Some(&stock)), UpscalerChoice::Fsr(Balanced));
+        assert_eq!(effective_temporal(UpscalerChoice::Fsr(Balanced), true, Some(&stock)), UpscalerChoice::Fsr(Balanced));
         stock.update(UpscalerChoice::Dlss(Quality));
         assert!(stock.restart_pending());
-        assert_eq!(effective_temporal(None, true, Some(&stock)), UpscalerChoice::Fsr(Balanced), "restart pending: FSR keeps drawing");
+        assert_eq!(effective_temporal(UpscalerChoice::Off, true, Some(&stock)), UpscalerChoice::Fsr(Balanced), "restart pending: FSR keeps drawing");
         stock.update(UpscalerChoice::Off);
-        assert_eq!(effective_temporal(None, true, Some(&stock)), UpscalerChoice::Off);
+        assert_eq!(effective_temporal(UpscalerChoice::Off, true, Some(&stock)), UpscalerChoice::Off);
+    }
+
+    #[test]
+    fn sgsr2_switches_live_and_requires_its_own_device_support() {
+        let choice = UpscalerChoice::Sgsr2(Quality);
+        let no_fsr = Session { fsr: Some(Unavailable::FsrUnsupported), ..STOCK };
+        assert_eq!(resolve(choice, Some(UpscalerChoice::Off), no_fsr), ok(choice));
+        assert_eq!(resolve(UpscalerChoice::Off, Some(choice), no_fsr), ok(UpscalerChoice::Off));
+        let unsupported = Session { sgsr2: Some(Unavailable::Sgsr2Unsupported), ..READY };
+        assert_eq!(resolve(choice, Some(UpscalerChoice::Fsr(Quality)), unsupported),
+            Resolution { effective: UpscalerChoice::Off, restart_pending: false, reason: Some(Unavailable::Sgsr2Unsupported) });
     }
 
     #[test]
@@ -915,11 +956,11 @@ mod tests {
         assert_eq!(before_loading(false, true), DlssState::Unavailable(Unavailable::NotWindows));
         assert_eq!(before_loading(true, false), DlssState::Unavailable(Unavailable::NotVulkan));
         assert_eq!(before_loading(true, true), DlssState::NotLoaded);
-        let session = Session { streamline_loaded: false, dlss: before_loading(true, false), fsr: None };
+        let session = Session { streamline_loaded: false, dlss: before_loading(true, false), fsr: None, sgsr2: None };
         assert_eq!(resolve(UpscalerChoice::Dlss(Quality), Some(UpscalerChoice::Off), session).reason, Some(Unavailable::NotVulkan));
-        assert_eq!(session_now(false).fsr, Some(Unavailable::FsrUnsupported));
-        assert_eq!(session_now(true).fsr, None);
-        assert!(!session_now(true).streamline_loaded, "no loader ran in the tests");
+        assert_eq!(session_now(false, true).fsr, Some(Unavailable::FsrUnsupported));
+        assert_eq!(session_now(true, true).fsr, None);
+        assert!(!session_now(true, true).streamline_loaded, "no loader ran in the tests");
     }
 
     /// Without Streamline loaded at start, the files decide: there now, a restart brings DLSS
@@ -959,7 +1000,7 @@ mod tests {
         }
         // What the status makes of it: missing, DLSS asked for draws natively with the reason;
         // the files there, what drew (FSR) keeps drawing until the restart, no reason left.
-        let mut status = UpscalerStatus::new(Session { streamline_loaded: false, dlss: missing, fsr: None });
+        let mut status = UpscalerStatus::new(Session { streamline_loaded: false, dlss: missing, fsr: None, sgsr2: None });
         status.update(UpscalerChoice::Fsr(Quality));
         status.update(UpscalerChoice::Dlss(Quality));
         assert_eq!((status.effective(), status.reason()), (UpscalerChoice::Off, Some(Unavailable::FilesMissing)), "missing: native with the reason");
@@ -984,10 +1025,10 @@ mod tests {
         // What follow_request does: the session refreshed every frame.
         let mut status = UpscalerStatus::new(READY);
         status.update(UpscalerChoice::Dlss(Balanced));
-        assert_eq!(effective_temporal(None, true, Some(&status)), UpscalerChoice::Dlss(Balanced));
-        status.session = Session { streamline_loaded: true, dlss: state_now(failed, true, true, true, || true), fsr: None };
+        assert_eq!(effective_temporal(UpscalerChoice::Off, true, Some(&status)), UpscalerChoice::Dlss(Balanced));
+        status.session = Session { streamline_loaded: true, dlss: state_now(failed, true, true, true, || true), fsr: None, sgsr2: None };
         assert!(status.update(UpscalerChoice::Dlss(Balanced)));
-        assert_eq!(effective_temporal(None, true, Some(&status)), UpscalerChoice::Off, "native, not FSR");
+        assert_eq!(effective_temporal(UpscalerChoice::Off, true, Some(&status)), UpscalerChoice::Off, "native, not FSR");
         assert_eq!((status.restart_pending(), status.reason()), (false, Some(Unavailable::EvaluateFailed)));
         assert!(status.describe(UpscalerChoice::Dlss(Balanced)).ends_with("Off draws (evaluate-failed)"));
     }
@@ -1002,6 +1043,7 @@ mod tests {
         assert_eq!(cli(None, Some(Upscaler::Dlss), None), Ok(UpscalerChoice::Dlss(Quality)), "quality by default");
         assert_eq!(cli(None, Some(Upscaler::Dlss), Some(UltraPerformance)), Ok(UpscalerChoice::Dlss(UltraPerformance)));
         assert_eq!(cli(None, Some(Upscaler::Fsr), Some(NativeAa)), Ok(UpscalerChoice::Fsr(NativeAa)));
+        assert_eq!(cli(None, Some(Upscaler::Sgsr2), Some(Balanced)), Ok(UpscalerChoice::Sgsr2(Balanced)));
         assert_eq!(cli(None, Some(Upscaler::Off), None), Ok(UpscalerChoice::Off));
         // Both selectors given and agreeing.
         assert_eq!(cli(Some(FsrMode::Performance), Some(Upscaler::Fsr), None), Ok(UpscalerChoice::Fsr(Performance)), "--upscaler fsr takes --fsr's quality");
@@ -1112,6 +1154,7 @@ mod tests {
             Unavailable::GpuNotSupported,
             Unavailable::EvaluateFailed,
             Unavailable::FsrUnsupported,
+            Unavailable::Sgsr2Unsupported,
         ] {
             assert!(!why.words().is_empty() && !why.words().ends_with('.'), "{why:?}");
         }

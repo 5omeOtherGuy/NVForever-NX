@@ -505,8 +505,11 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
   SetStage / SetObjectiveDisplayed never run in the original either. That the in-game
   compiler makes the same bytes as the GECK for this text is a [hypothesis].
 - Comparisons give 1 or 0; `&&` and `||` test for non-zero; arithmetic is in double
-  precision; `/` by 0 gives 0; `%` is the remainder of both operands truncated to
-  integers, 0 for a zero divisor [hypothesis, all of this line].
+  precision [hypothesis]; vanilla `/` by 0 and `%` by 0 return the left-hand dividend
+  (`10 / 0 -> 10.0`, `10 % 0 -> 10.0`) and `%` truncates operands to integers
+  [observed: `w6d5_17_operators_div0_pow_mod_hex_bin_comments` in `ext-syntax.md`];
+  returning `x.trunc()` for fractional dividends or `0 < |y| < 1` divisors where
+  `y.trunc() == 0` is [hypothesis]/[design].
 - **`&&` and `||` do not short-circuit**: both operands are evaluated, calls included
   [observed: o5_01, 2026-10-31, issue #1112: `if 0 && player.ModAV Variable09 10`,
   `if 1 || …`, `if 0 == 1 && … == 0` and five more forms all ran the ModAV;
@@ -619,7 +622,10 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   field used whenever it is non-zero, and the observed rule is kept
   (docs/spec-notes/quests-dialogue.md §5). A stopped quest's script does not run.
   The first run after StartQuest is not modelled (it was irregular in game; the
-  scenarios skip it): the counter starts at 0 on StartQuest.
+  scenarios skip it): the counter starts at 0 on StartQuest. [observed: VMS40Timer's first
+  run came about 3.9 s after it; NVDLC03MQ01 (delay 0) first ran 98-99 game loops, about
+  1.65 s, after a console StartQuest, in 4 launches of 4, and not at all when set to 100
+  on the next loop, observer check 43, 2026-11-26, #1113.]
 - **ResetQuest keeps a SetQuestDelay override** and zeroes the variables [observed: o41,
   VMQ03aTimer, layer5-captures.md §5.7]; `reset_quest` keeps it (issue #1109).
 - **ResetQuest from another script stops the quest** [observed: o41, called from a job

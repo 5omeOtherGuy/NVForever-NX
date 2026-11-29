@@ -50,6 +50,7 @@
 pub mod data;
 pub mod device_screen;
 pub mod frame;
+pub mod glance;
 pub mod hotkey_panel;
 pub mod items;
 pub mod touch_items;
@@ -595,8 +596,7 @@ impl Plugin for PipBoyPlugin {
                     item_mod::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
                     hotkey_panel::track,
                     items::keys.run_if(takes_keys),
-                    report_menu,
-                    advance,
+                    (report_menu, advance, sync_pipboy_mode).chain(),
                     camera_on,
                     (image_scale, flat_screen),
                     // With `MapMenu` on, the DATA page's preparation too, before the tile pages'
@@ -615,8 +615,12 @@ impl Plugin for PipBoyPlugin {
             )
             .configure_sets(Update, WarmSet.after(follow_frame).before(reset_manager))
             .configure_sets(Update, PointerSet.after(crate::player::BodySet).before(PlaySet::Activation))
-            .add_systems(Update, flat_pointer.in_set(PointerSet));
-
+            .add_systems(Update, flat_pointer.in_set(PointerSet))
+            // The glance (`glance`): it gives way before the full Pip-Boy follows the
+            // menus; what it holds back is known before the frame's input is read.
+            .add_systems(Update, glance::hold_controls.before(PlaySet::Input))
+            .add_systems(Update, (glance::update.after(crate::menu::MenuSystems).before(follow_menu), glance::keys.run_if(takes_keys), glance::draw).chain().in_set(PlaySet::Ui));
+        glance::setup(app);
         test_aid::setup(app);
         crate::save::add_save_hook(app, data::CUSTOM_MARKER_SAVE_HOOK);
         crate::settings::add_setting(
@@ -686,6 +690,38 @@ fn report_menu(pip: Res<PipBoy>, repair: Res<repair::PipRepair>, modding: Res<it
         info!("pipboy: menu code {code}");
     }
 }
+
+/// The `GetPipBoyMode` transition override for the current Pip-Boy animation phase:
+/// `Some(2)` opening (`Phase::Raising`), `Some(4)` closing (`Phase::Lowering`), `Some(0)`
+/// while covered during hidden startup warming, and `None` in `Phase::Down`, `Phase::Up`,
+/// or `manual_pose` so `GetPipBoyMode` evaluates live `Game::menu_open(menus::PIPBOY)`
+/// (`3` / `0`) immediately on same-frame `TogglePipBoy` / `CloseAllMenus` calls
+/// [documented: GECK wiki GetPipBoyMode; observed: `w4c_b3_06_toggle_pipboy_tab`; design].
+pub fn pipboy_mode(pip: &PipBoy) -> Option<u8> {
+    if pip.warming.as_ref().is_some_and(|w| w.covered) {
+        return Some(0);
+    }
+    if pip.manual_pose {
+        return None;
+    }
+    match pip.phase {
+        Phase::Raising => Some(2),
+        Phase::Lowering => Some(4),
+        Phase::Down | Phase::Up => None,
+    }
+}
+
+/// Sync the Pip-Boy's animation phase into `fnv_game::Game` so scripts querying
+/// `GetPipBoyMode` see `2` while raising and `4` throughout the lowering/dismissal
+/// animation rather than dropping immediately to `0` when the menu closes, while resting
+/// phases defer to live `Game::menu_open(menus::PIPBOY)` [design].
+fn sync_pipboy_mode(pip: Res<PipBoy>, script: Option<ResMut<crate::script::ScriptState>>) {
+    let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
+    rt.game.ui.pipboy_mode = pipboy_mode(&pip);
+}
+
+#[cfg(test)]
+mod mode_transition_tests;
 
 /// ResetPipboyManager (`fnv_game::functions::ui::reset_pipboy_manager`): the Pip-Boy's
 /// pages start again on their defaults (ITEMS, every page on its first tab) and its
@@ -892,16 +928,25 @@ fn advance(time: crate::pause::AidTime, mut pip: ResMut<PipBoy>, mut control: Re
 /// The screen camera draws only while the Pip-Boy shows; in the screen menu onto a clear
 /// image, so the menus lie on the shade behind them and not on a black box; on the device
 /// onto the screen's undercoat (`device_screen.rs`).
-fn camera_on(pip: Res<PipBoy>, screen: Option<Res<PipBoyScreen>>, fx: Res<device_screen::ScreenFx>, mut cams: Query<&mut Camera>) {
+fn camera_on(pip: Res<PipBoy>, glance: Res<glance::Glance>, screen: Option<Res<PipBoyScreen>>, fx: Res<device_screen::ScreenFx>, mut cams: Query<&mut Camera>) {
     let Some(screen) = screen else { return };
+    // The glance draws into the same image (`glance::draw`).
+    let on = pip.shown() || glance.shown();
     if let Ok(mut c) = cams.get_mut(screen.camera) {
-        if c.is_active != pip.shown() {
-            c.is_active = pip.shown();
+        if c.is_active != on {
+            c.is_active = on;
             if !c.is_active {
                 info!("pipboy: screen camera off");
             }
         }
-        let clear = if pip.frame == Frame::Screen { Color::NONE } else { device_screen::undercoat(fx.kept) };
+        // The glance alone (the Pip-Boy down) keeps its black ground.
+        let clear = if !pip.shown() {
+            Color::BLACK
+        } else if pip.frame == Frame::Screen {
+            Color::NONE
+        } else {
+            device_screen::undercoat(fx.kept)
+        };
         if !matches!(c.clear_color, ClearColorConfig::Custom(now) if now == clear) {
             c.clear_color = ClearColorConfig::Custom(clear);
         }
@@ -1396,6 +1441,7 @@ mod tests {
         let camera = world.spawn(Camera { is_active: false, ..default() }).id();
         world.insert_resource(PipBoyScreen { camera, image: Handle::default(), on_model: false, pointer: None, scale: 1.0 });
         world.insert_resource(device_screen::ScreenFx::default());
+        world.insert_resource(glance::Glance::default());
         world.insert_resource(PipBoy { warming: Some(warming(true, true)), ..default() });
         world.run_system_once(camera_on).unwrap();
         assert!(world.get::<Camera>(camera).unwrap().is_active);

@@ -58,6 +58,12 @@ pub enum Action {
     /// Stimpak); `None`: this player has nothing to revive with. Never offered outside
     /// co-op [design].
     Revive { with: Option<String> },
+    /// Another player in co-op [design]: E opens the interaction wheel
+    /// (`crate::coop_social`), not the world's activation.
+    Player,
+    /// An NPC in a conversation with another player (co-op): E only says to wait for
+    /// them (`host`: that player's name) [design: one conversation per NPC].
+    HostOnly { host: String },
     /// A knocked-out companion a Stimpak gets up (the player's Revive Unconscious
     /// Companions tweak, docs/design/tweaks.md).
     ReviveCompanion,
@@ -91,6 +97,10 @@ pub fn terminal_lock_level(code: u8) -> u8 {
 }
 
 impl Action {
+    /// The prompt's verb: plain functional words of NVForever's own ("Take", "Open",
+    /// "Talk", ...), no game setting naming them in the data files [design, #4495; LEGAL.md:
+    /// the engine's short functional phrases]. A lock's level is named as the editor's
+    /// documentation names it ([`lock_text`]).
     pub fn label(&self) -> String {
         match self {
             Action::Take { .. } => "Take".into(),
@@ -117,6 +127,10 @@ impl Action {
             Action::Inaccessible => "Inaccessible".into(),
             // [design: the game's own rollover with the verb]
             Action::Revive { .. } => "Revive".into(),
+            // [design: an interact prompt, as Talk is on NPCs]
+            Action::Player => "Interact".into(),
+            // [design: "Wait for <name>"]
+            Action::HostOnly { host } => trf("Wait for {host}", &[("host", host)]),
             // Our word for the tweak's prompt.
             Action::ReviveCompanion => "Revive".into(),
         }
@@ -124,8 +138,8 @@ impl Action {
 }
 
 /// The two prompt lines under the crosshair, as the original sets them: the action (the
-/// key goes before it), then what it is done to [observed: the owner's screenshots,
-/// docs/spec-notes/reticle.md §3]. A stack is named with its count; a door that leads
+/// key goes before it), then what it is done to [observed: the two lines' order on the
+/// owner's screenshots, docs/spec-notes/reticle.md §3; the words are [`Action::label`]'s]. A stack is named with its count; a door that leads
 /// elsewhere by where it leads, with the action "Open" [hypothesis, reticle.md §5].
 pub fn prompt(name: &str, action: &Action) -> (String, String) {
     match action {

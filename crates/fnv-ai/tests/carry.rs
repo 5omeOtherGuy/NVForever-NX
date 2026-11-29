@@ -2612,6 +2612,28 @@ fn a_sandboxer_walking_up_to_a_conversation_partner_walks_the_whole_way() {
     assert!(dist(s.feet(R_SB_NOTHING), to) < 20.0, "{:?}", s.feet(R_SB_NOTHING));
 }
 
+/// Issue #4935: a script's StartConversation walk-up from a sandboxer standing inside its
+/// sandbox's radius walks the whole way to the player and talks there. Before, the walk
+/// "arrived" in its first frame (inside the package's radius) and the conversation opened
+/// from where it stood, as a Goodsprings settler did from 1,000 units; the original's
+/// walked over (observer, 2026-11-28).
+#[test]
+fn a_sandboxer_called_by_start_conversation_walks_up_to_the_player() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    s.run(5.0);
+    let from = s.feet(R_SB_NOTHING);
+    let player = [from[0] + 310.0, from[1], 0.0];
+    s.game.set_actor_place(FormId::PLAYER_REF, Some(FormId(CELL_C)), player, 0.0).unwrap();
+    assert!(s.game.walk_up_greet(FormId(R_SB_NOTHING), None), "310 units off: it walks up");
+    s.run(1.0);
+    let walked = |s: &Sim| s.events(R_SB_NOTHING).into_iter().find_map(|e| match e { AiEvent::WalkedUp { away, reached, .. } => Some((*away, *reached)), _ => None });
+    assert_eq!(walked(&s), None, "still on its way after a second: {:?}", s.events(R_SB_NOTHING));
+    assert_eq!(s.ai.agents[&FormId(R_SB_NOTHING)].activity, Activity::Travelling);
+    s.run(4.0);
+    assert!(matches!(walked(&s), Some((away, true)) if away <= 150.0), "{:?}", s.events(R_SB_NOTHING));
+}
+
 /// After a load a sandboxer keeps the day's sleep and meal times it had and rolls the
 /// next days as it would have (`fnv_ai::progress`); started afresh it rolls them anew.
 #[test]

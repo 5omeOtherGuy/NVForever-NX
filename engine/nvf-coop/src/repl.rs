@@ -205,9 +205,10 @@ impl Value {
             }
             comp::PLACE => {
                 let cell = r.u32()?;
-                let pos = [r.f32()?, r.f32()?, r.f32()?];
-                let rot = [r.f32()?, r.f32()?, r.f32()?];
-                Value::Place { cell, pos, rot, scale: r.f32()? }
+                // Every float finite, as everywhere else a peer's numbers are read: a NaN
+                // scale or position would reach the object's transform (#4948).
+                let (pos, rot) = (r.finite3()?, r.finite3()?);
+                Value::Place { cell, pos, rot, scale: r.finite()? }
             }
             comp::OPEN => Value::Open(r.u8()? != 0),
             comp::LOCK => {
@@ -230,8 +231,8 @@ impl Value {
             comp::EXISTS => {
                 let base = r.u32()?;
                 let cell = r.u32()?;
-                let pos = [r.f32()?, r.f32()?, r.f32()?];
-                Value::Exists { base, cell, pos, rot: [r.f32()?, r.f32()?, r.f32()?] }
+                let pos = r.finite3()?;
+                Value::Exists { base, cell, pos, rot: r.finite3()? }
             }
             comp::ANIM => Value::Anim { furniture: r.u32()?, weapon: r.u32()?, hostile: r.u8()? != 0, space: r.u32()? },
             comp::ITEM => {
@@ -690,7 +691,8 @@ fn put_i24(b: &mut Vec<u8>, v: f32) {
 fn get_i24(r: &mut Reader) -> Option<f32> {
     let b = r.take(3)?;
     let v = i32::from_le_bytes([b[0], b[1], b[2], if b[2] & 0x80 != 0 { 0xFF } else { 0 }]);
-    Some(v as f32 / QUARTER)
+    // -2^23 is one step past what `put_i24` writes (#4948).
+    Some(v.max(-I24_MAX) as f32 / QUARTER)
 }
 
 impl ActorPose {
@@ -711,7 +713,8 @@ impl ActorPose {
         let reference = r.u32()?;
         let feet = [get_i24(r)?, get_i24(r)?, get_i24(r)?];
         let heading = f32::from(r.u16()?) / 65536.0 * std::f32::consts::TAU;
-        let pitch = f32::from(r.u8()? as i8) / 127.0 * std::f32::consts::FRAC_PI_2;
+        // -128 is past straight down; `write` never sends it (#4948).
+        let pitch = f32::from((r.u8()? as i8).max(-127)) / 127.0 * std::f32::consts::FRAC_PI_2;
         Some(ActorPose { reference, feet, heading, pitch, flags: r.u8()?, attacks: r.u8()? })
     }
 

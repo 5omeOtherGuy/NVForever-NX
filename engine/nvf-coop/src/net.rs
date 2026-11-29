@@ -2271,7 +2271,7 @@ fn put_name(b: &mut Vec<u8>, name: &str) {
     b.extend_from_slice(name.as_bytes());
 }
 
-fn encode(msg: &Msg) -> Vec<u8> {
+pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
     let mut b = Vec::with_capacity(64);
     b.extend_from_slice(&MAGIC);
     b.push(VERSION);
@@ -2491,7 +2491,7 @@ fn encode(msg: &Msg) -> Vec<u8> {
 
 /// A message as [`encode`] wrote it; None for anything else. Every list has its bound,
 /// and every float read must be finite.
-fn decode(b: &[u8]) -> Option<Msg> {
+pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
     let rest = b.strip_prefix(&MAGIC)?;
     let (&version, rest) = rest.split_first()?;
     if version != VERSION {
@@ -2746,13 +2746,15 @@ impl<'a> Reader<'a> {
         }
         Some(String::from_utf8_lossy(self.take(len)?).into_owned())
     }
-    /// A name: its length byte (at most [`NAME_MAX`]), then its bytes.
+    /// A name: its length byte (at most [`NAME_MAX`]), then its bytes, cleaned as
+    /// [`put_name`] cleans what it writes (no control characters, invalid UTF-8 replaced and
+    /// cut to [`NAME_MAX`] bytes), so a decoded name encodes to the same bytes (#4948).
     fn name(&mut self) -> Option<String> {
         let len = self.u8()? as usize;
         if len > NAME_MAX {
             return None;
         }
-        Some(String::from_utf8_lossy(self.take(len)?).into_owned())
+        Some(crate::guard::clean_name(&String::from_utf8_lossy(self.take(len)?)))
     }
 }
 

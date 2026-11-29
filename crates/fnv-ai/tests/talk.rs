@@ -1106,7 +1106,7 @@ fn a_wait_during_an_approach_leaves_the_actor_at_talking_distance() {
 }
 
 /// A script's StartConversation from afar (issue #1544, `Game::walk_up_greet`): with the AI
-/// running, the speaker runs to the player and opens the conversation there, not from
+/// running, the speaker walks to the player and opens the conversation there, not from
 /// where it stood (the Legion explorers about Nelson greeted from 10,000 units off).
 #[test]
 fn start_conversation_from_afar_walks_up_to_the_player_first() {

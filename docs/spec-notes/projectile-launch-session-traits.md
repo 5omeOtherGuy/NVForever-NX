@@ -220,9 +220,15 @@ canonical helpers `fnv_game::Game::projectile_traits`,
 separate).
 
 - **Validation** [design; observed: `gaps6` null explosion leaves existing explosion;
-  `jip7`/`jip7b` type and VNAM ranges]: `SetProjectileExplosion` requires a `PROJ`
-  target and an `EXPL` form (including `TempCloneForm` aliases) and leaves the explosion
-  unchanged on null; `SetProjectileLight` clears on omitted/null and requires a `LIGH`
+  `jip7`/`jip7b` type and VNAM ranges; 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`),
+  Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base
+  masters, read-only `PrintToConsole` probe `w6d12_24_projectile_explosion_light_muzzle_clear_and_validation`
+  (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`):
+  `ex(0=00000000,1=000001F5,bad=00000000,nul=000001F5,om=00000000,o=00000000)|lg(0=00000000,1=000031D9,om=00000000,o=00000000)|mz(len0=46,eq=1,empLen=6,origEq=1,caLen=0)`;
+  no DLL or source consulted]: `SetProjectileExplosion` requires a `PROJ` target,
+  sets an `EXPL` form (including `TempCloneForm` aliases), leaves the explosion
+  unchanged on explicit null (`0`), and clears it to `0` when omitted or given a
+  non-null non-`EXPL` form; `SetProjectileLight` clears on omitted/null and requires a `LIGH`
   (or cloned `LIGH`) otherwise; `SetProjectileSound` accepts `PROJ`/`SOUN` (including
   `TempCloneForm` aliases) for slots `1..=3`; `SetProjectileTraitNumeric` rejects
   non-integer/out-of-range trait IDs without mutating state.
@@ -247,3 +253,12 @@ separate).
   `ProjectileStats::explodes`) without mutating loaded `CombatForms`/`CombatFx` caches or
   touching `DATA/flags`. Engine call-site wiring into `nvf-play` remains a separate
   engine step.
+
+### `GetProjectileRefImpactMaterial` on non-projectile vs live projectile refs [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted), `w6d6_38_proj_ref_getters_nonproj_and_live_shot` & `w6d6p2_38_proj_ref_live_shot` (`tools/capture/nvse/catalogs/wave6d6_projref_impact_material.json`)]: `GetProjectileRefImpactMaterial` returns `0` on a non-projectile reference (`Player`) and `-1` on a live unimpacted projectile (`40mm GL`):
+
+```text
+PROBE|w6d6_38_proj_ref_getters_nonproj_and_live_shot|non(d=0.0,s=0.0,l=0.0,m=0)|found=0|d=-1.0->-1.0|sp=-1.00->-1.00|src=00000000|w=00000000|lt=-1.000|dist=-1.0|imp=00000000(m=-2)
+PROBE|w6d6p2_38_proj_ref_live_shot|found=1|d=17.2->333.0|sp=1.00->0.25|src=00000014|w=0007EA25|lt=0.000|dist=0.0|imp=00000000(m=-1)
+```

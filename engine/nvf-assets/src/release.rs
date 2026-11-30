@@ -207,9 +207,11 @@ pub fn held_beyond<A: Asset>(h: &Handle<A>, own: usize) -> bool {
 }
 
 /// The images a material samples (the fields the game's materials set; nif_material.rs,
-/// nif_spawn.rs).
+/// nif_spawn.rs), and those its legacy look keeps to put back (the game's normal map,
+/// specular mask and height map, out of the base slots while a set is on: #5134).
 pub fn material_images(m: &crate::NifMaterial) -> impl Iterator<Item = &Handle<Image>> {
     let b = &m.base;
+    let legacy = m.extension.legacy.iter().flat_map(|l| [&l.normal, &l.specular, &l.parallax.depth_map]);
     [
         &b.base_color_texture,
         &b.emissive_texture,
@@ -222,6 +224,7 @@ pub fn material_images(m: &crate::NifMaterial) -> impl Iterator<Item = &Handle<I
         &m.extension.facegen_offset,
     ]
     .into_iter()
+    .chain(legacy)
     .flatten()
 }
 
@@ -330,6 +333,36 @@ fn release_unused(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5134: a material wearing a set yields its legacy look's images too (the game's normal
+    /// map, specular mask and height map, in no base slot while the set is on).
+    #[test]
+    fn material_images_include_the_legacy_looks() {
+        use crate::authored::{LegacyLook, Parallax};
+        let mut images = Assets::<Image>::default();
+        let mut add = || images.add(Image::default());
+        let (base, orm, set_n, game_n, mask, height) = (add(), add(), add(), add(), add(), add());
+        let mut m = crate::NifMaterial::default();
+        m.base.base_color_texture = Some(base.clone());
+        m.base.metallic_roughness_texture = Some(orm.clone());
+        m.base.normal_map_texture = Some(set_n.clone());
+        m.extension.legacy = Some(LegacyLook {
+            normal: Some(game_n.clone()),
+            specular: Some(mask.clone()),
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: Parallax::game(height.clone()),
+            scripted_tint: None,
+        });
+        let got: std::collections::HashSet<_> = material_images(&m).map(Handle::id).collect();
+        for h in [&base, &orm, &set_n, &game_n, &mask, &height] {
+            assert!(got.contains(&h.id()));
+        }
+        assert_eq!(got.len(), 6);
+    }
 
     #[test]
     fn unused_entries_go_after_the_grace_time() {

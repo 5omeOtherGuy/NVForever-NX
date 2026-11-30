@@ -129,6 +129,43 @@ struct CachedActorPicks {
     chosen: HashMap<PoolKey, String>,
 }
 
+/// Candidate entries in authored order [design]. The index is rebuilt for each
+/// periodic refresh so it reflects every edit to the public entries list.
+#[derive(Default)]
+struct FolderIndex {
+    global: Vec<usize>,
+    by_form: HashMap<FormId, Vec<usize>>,
+}
+
+impl FolderIndex {
+    fn new(entries: &[FolderEntry]) -> Self {
+        let mut index = Self::default();
+        for (i, entry) in entries.iter().enumerate() {
+            if entry.forms.is_empty() {
+                index.global.push(i);
+            }
+            for &form in &entry.forms {
+                index.by_form.entry(form).or_default().push(i);
+            }
+        }
+        index
+    }
+
+    fn for_actor(&self, actor: FormId, base: Option<FormId>, weapon: Option<FormId>) -> Vec<usize> {
+        let mut candidates = self.global.clone();
+        for form in [Some(actor), base, weapon].into_iter().flatten() {
+            if let Some(matches) = self.by_form.get(&form) {
+                candidates.extend_from_slice(matches);
+            }
+        }
+        // The original walk evaluates each matching entry once, in file order,
+        // including conditions shared by multiple entries.
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
+    }
+}
+
 /// What the folders give.
 #[derive(Debug)]
 pub struct AnimFolders {
@@ -834,6 +871,7 @@ impl Game<'_> {
     fn eval_anim_folders_for(
         &mut self,
         entries: &[FolderEntry],
+        index: Option<&FolderIndex>,
         a: FormId,
         cached_non_polled: &mut HashMap<FormId, Vec<usize>>,
         active: &mut HashMap<(FormId, bool), Vec<String>>,
@@ -843,14 +881,24 @@ impl Game<'_> {
         let weapon_mods = weapon.map_or(0, |w| self.world.get(a).ok().and_then(|s| s.inventory.as_ref()).map_or(0, |inv| inv.equipped_mods(w)));
         let mut non_polled_ids = Vec::new();
         let mut hold: Vec<&FolderEntry> = Vec::new();
-        for (idx, e) in entries.iter().enumerate() {
+        let mut evaluate = |idx: usize| {
+            let e = &entries[idx];
             if !self.folder_entry_holds(e, a, base, weapon) {
-                continue;
+                return;
             }
             if !e.poll_condition {
                 non_polled_ids.push(idx);
             }
             hold.push(e);
+        };
+        if let Some(index) = index {
+            for idx in index.for_actor(a, base, weapon) {
+                evaluate(idx);
+            }
+        } else {
+            for idx in 0..entries.len() {
+                evaluate(idx);
+            }
         }
         cached_non_polled.insert(a, non_polled_ids);
         self.write_active_for(a, weapon, weapon_mods, hold, active);
@@ -891,10 +939,11 @@ impl Game<'_> {
             actors.push(FormId::PLAYER_REF);
         }
         let entries = std::mem::take(&mut self.anim_folders.entries);
+        let index = FolderIndex::new(&entries);
         let mut cached_non_polled = HashMap::new();
         let mut active = HashMap::new();
         for &a in &actors {
-            self.eval_anim_folders_for(&entries, a, &mut cached_non_polled, &mut active);
+            self.eval_anim_folders_for(&entries, Some(&index), a, &mut cached_non_polled, &mut active);
         }
         self.anim_folders.picks.retain(|a, _| actors.contains(a));
         self.anim_folders.entries = entries;
@@ -931,7 +980,7 @@ impl Game<'_> {
         let entries = std::mem::take(&mut self.anim_folders.entries);
         let mut cached_non_polled = std::mem::take(&mut self.anim_folders.cached_non_polled);
         let mut active = std::mem::take(&mut self.anim_folders.active);
-        self.eval_anim_folders_for(&entries, actor, &mut cached_non_polled, &mut active);
+        self.eval_anim_folders_for(&entries, None, actor, &mut cached_non_polled, &mut active);
         self.anim_folders.entries = entries;
         self.anim_folders.cached_non_polled = cached_non_polled;
         self.anim_folders.active = active;
@@ -1068,3 +1117,7 @@ mod tests {
         assert_eq!(two_families[1].candidates.len(), 2);
     }
 }
+
+#[cfg(test)]
+#[path = "anim_folders_index_tests.rs"]
+mod anim_folders_index_tests;

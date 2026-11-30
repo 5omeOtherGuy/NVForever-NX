@@ -188,6 +188,7 @@ pub fn use_plays_animation(kind: Option<ItemKind>) -> bool {
 /// The Pip-Boy Glance control raises and lowers the live Pip-Boy; anything that leaves no room
 /// for it puts it down. Runs before the full Pip-Boy follows the menus (`super::follow_menu`),
 /// which raises and lowers the arm for the open inventory, live or not.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update(
     input: ControlInput,
     gate: Gate,

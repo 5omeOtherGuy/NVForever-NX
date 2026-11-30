@@ -487,7 +487,7 @@ fn nvf_apply_pbr_lighting(
 /// diffuse and specular loops active, routes world indirect lighting through procedural sky
 /// `ENVIRONMENT_MAP` IBL (without double-counting flat `ambient::ambient_light`), and keeps a
 /// fallback linear ambient path when `ENVIRONMENT_MAP` is absent.
-const PHYSICAL_EDITS: [(&str, &str); 9] = [
+const PHYSICAL_EDITS: [(&str, &str); 8] = [
     ("@if(!PREPASS_FRAGMENT)\nfn apply_pbr_lighting(\n    in: pbr_types::PbrInput,\n) -> vec4<f32> {", PHYSICAL_HELPERS),
     (
         "    lighting_input.diffuse_color = diffuse_color;",
@@ -551,21 +551,6 @@ const PHYSICAL_EDITS: [(&str, &str); 9] = [
     }
 
     // Total light\n",
-    ),
-    (
-        "    if fog_params.mode == mesh_view_types::FOG_MODE_LINEAR {",
-        "    if fog_params.bi.x > 0.5 && fog_params.bi.z <= 0.0 && fog_params.directional_light_color.a <= 0.0 && distance > 1e-4 {
-        let nvf_ray_dir = view_to_world / distance;
-        var nvf_sun_cos = 0.0;
-        var nvf_sun_elev = 0.25;
-        if view_bindings::lights.n_directional_lights > 0u {
-            let nvf_sun_dir = view_bindings::lights.directional_lights[0].direction_to_light.xyz;
-            nvf_sun_cos = dot(nvf_ray_dir, nvf_sun_dir);
-            nvf_sun_elev = nvf_sun_dir.y;
-        }
-        scattering = vec3<f32>(nvf_sun_cos, nvf_sun_elev, nvf_ray_dir.y);
-    }
-    if fog_params.mode == mesh_view_types::FOG_MODE_LINEAR {",
     ),
 ];
 

@@ -13,7 +13,7 @@
 //! the facts about DDS headers are fnv-dds' [documented: Microsoft, "Programming Guide for
 //! DDS", "DDS_HEADER_DXT10"].
 
-use fnv_dds::{DdsHeader, Format};
+use fnv_dds::DdsHeader;
 use fnv_pbr::{classify, parse_scalars, Member, PbrIndex, SetState};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -559,7 +559,7 @@ mod tests {
         assert!(check_file(p, &unsigned, unsigned.len() as u64).findings.is_empty());
         let signed_n = dx10_dds(84, 4, 4, 3, 0);
         assert!(check_file(r"textures\pbr\walls\brick_n.dds", &signed_n, signed_n.len() as u64).findings.is_empty(), "signed BC5 stays a normal map's format");
-        assert!(!allowed_formats(Member::Height).contains(&Format::Bc4S) && allowed_formats(Member::Normal).contains(&Format::Bc5S));
+        assert!(!allowed_formats(Member::Height).contains(&fnv_dds::Format::Bc4S) && allowed_formats(Member::Normal).contains(&fnv_dds::Format::Bc5S));
     }
 
     /// The estimate counts what the engine loads (#5132): a height-only set's `_n` is

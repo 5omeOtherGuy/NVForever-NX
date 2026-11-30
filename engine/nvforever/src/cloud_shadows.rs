@@ -1812,7 +1812,7 @@ pub fn produce_cloud_shadows(
     mut work: ResMut<CloudShadowWork>,
     mut published: ResMut<CloudShadowPublished>,
     mut images: ResMut<Assets<Image>>,
-    sky: Option<Res<crate::sky::SkyState>>,
+    (sky, streamer): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::world::Streamer>>),
     data: Option<Res<GameData>>,
     world: Option<Res<crate::world::WorldData>>,
     (time, real): (Res<Time>, Res<Time<Real>>),
@@ -1842,7 +1842,9 @@ pub fn produce_cloud_shadows(
     let ws = world.as_deref().map(|w| w.world);
     work.note_world(ws, &mut published, &mut images);
     work.note_weather((sky.weather.form_id, sky.prev.as_ref().map(|p| p.form_id)), &mut published, &mut images);
-    if sky.interior.is_some() {
+    // Indoors by the streamer's cell too: a cell without lighting of its own leaves the sky's
+    // interior unset (#5077, [`crate::sky::indoors`]).
+    if crate::sky::indoors(streamer.as_deref(), Some(&*sky)) {
         work.go_off("indoors", false, &mut published, &mut images);
         return;
     }
@@ -2628,6 +2630,50 @@ mod tests {
         assert!(!app.world().resource::<SunVisibility>().active());
         assert!(app.world().get::<SunVisibilityView>(cam).is_none());
         assert!(app.world().get::<OutdoorSunLight>(sun).is_none());
+    }
+
+    /// #5077: an interior cell without lighting of its own (the streamer's cell set, the sky's
+    /// interior lighting not) is indoors for the producer as for the markers: the published
+    /// output is cleared and the sun light unmarked, as through a door into a lit cell.
+    #[test]
+    fn a_lightless_interior_clears_the_cloud_shadows() {
+        use crate::sun_visibility::{mark_targets, marking_needed, OutdoorSunLight, SunVisibility};
+        let mut app = App::new();
+        app.insert_resource(CloudShadows { enabled: true, forced: false })
+            .init_resource::<CloudShadowPublished>()
+            .init_resource::<CloudShadowWork>()
+            .init_resource::<SunVisibility>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Time>()
+            .init_resource::<Time<Real>>()
+            .insert_resource(crate::sky::SkyState::default())
+            .add_systems(
+                Update,
+                (
+                    follow_switch.run_if(resource_changed::<CloudShadows>),
+                    produce_cloud_shadows.run_if(cloud_shadows_on),
+                    release_cloud_shadows.run_if(resource_changed::<CloudShadows>),
+                    publish_cloud_shadows,
+                    mark_targets.run_if(marking_needed),
+                )
+                    .chain(),
+            );
+        let sun = app.world_mut().spawn((crate::sky::Sun, DirectionalLight::default())).id();
+        app.world_mut().spawn((crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, Transform::default()));
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(new_image());
+        app.world_mut().resource_mut::<CloudShadowPublished>().0 =
+            Some(CloudShadowOutput { image, uv_scale: Vec2::splat(1.0 / REPEAT_UNITS), uv_offset: Vec2::ZERO, plane_height: PLANE_ABOVE_GROUND, strength: STRENGTH });
+        app.update();
+        app.update();
+        assert!(app.world().get::<OutdoorSunLight>(sun).is_some(), "outdoors: marked");
+
+        app.insert_resource(crate::sky::cartographer_live_tests::test_streamer(Some(0x0001_0000)));
+        app.update();
+        app.update();
+        assert!(app.world().resource::<crate::sky::SkyState>().interior.is_none(), "no cell lighting");
+        assert!(app.world().resource::<CloudShadowPublished>().0.is_none(), "the producer went off indoors");
+        assert!(app.world().resource::<SunVisibility>().cloud.is_none());
+        assert!(app.world().get::<OutdoorSunLight>(sun).is_none(), "the cell's light is not the outdoor sun");
     }
 
     fn empty_composed() -> Composed {

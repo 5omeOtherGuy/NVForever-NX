@@ -657,20 +657,20 @@ type ViewFilter = Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, Wi
 type LightCandidate = (Entity, Has<Sun>, Has<OutdoorSunLight>);
 type LightFilter = Or<(With<Sun>, With<OutdoorSunLight>)>;
 
-/// Put [`OutdoorSunLight`] on the sun light while outdoors and the plumbing is on or the
-/// light in the air wants it (absent: off), and [`SunVisibilityView`] on the world cameras
-/// while the plumbing is on; take them off otherwise.
+/// Put [`OutdoorSunLight`] on the sun light while outdoors ([`crate::sky::indoors`], the sky
+/// there) and the plumbing is on or the light in the air wants it (absent: off), and
+/// [`SunVisibilityView`] on the world cameras while the plumbing is on; take them off otherwise.
 pub(crate) fn mark_targets(
     mut commands: Commands,
     vis: Res<SunVisibility>,
     air: Option<Res<crate::medium_air_demand::AirWanted>>,
-    sky: Option<Res<SkyState>>,
+    (sky, streamer): (Option<Res<SkyState>>, Option<Res<crate::world::Streamer>>),
     lights: Query<LightCandidate, LightFilter>,
     views: Query<ViewCandidate, ViewFilter>,
 ) {
     let active = vis.active();
     let sun_wanted = active || air.is_some_and(|a| a.0);
-    let outdoors = sky.is_some_and(|s| s.interior.is_none());
+    let outdoors = sky.is_some() && !crate::sky::indoors(streamer.as_deref(), sky.as_deref());
     for (e, sun, marked) in &lights {
         let want = sun_wanted && outdoors && sun;
         if want && !marked {
@@ -1582,6 +1582,37 @@ pub(crate) mod tests {
         for cam in [world_cam, mirror, lens] {
             assert!(w.get::<SunVisibilityView>(cam).is_none());
         }
+    }
+
+    /// #5077: an interior cell without lighting of its own (the streamer's cell set, the sky's
+    /// interior lighting not) is indoors: the sun light is not marked, for the surface rows and
+    /// for the light in the air; out of the cell, marked again. No streamer: the sky decides.
+    #[test]
+    fn a_lightless_interior_is_indoors() {
+        use crate::medium_air_demand::AirWanted;
+        use crate::sky::cartographer_live_tests::test_streamer;
+        let images = Handle::<Image>::default();
+        for (surface, air) in [(true, false), (false, true)] {
+            let mut app = App::new();
+            let vis = if surface { SunVisibility { cloud: Some(checker_cloud(images.clone())), ..default() } } else { SunVisibility::default() };
+            app.insert_resource(vis).insert_resource(SkyState::default()).insert_resource(AirWanted(air)).add_systems(Update, mark_targets.run_if(marking_needed));
+            let sun = app.world_mut().spawn((Sun, DirectionalLight::default())).id();
+            app.update();
+            assert!(app.world().get::<OutdoorSunLight>(sun).is_some(), "no streamer, the sky outdoors: marked ({surface}, {air})");
+            app.insert_resource(test_streamer(Some(0x0001_0000)));
+            app.update();
+            assert!(app.world().resource::<SkyState>().interior.is_none());
+            assert!(app.world().get::<OutdoorSunLight>(sun).is_none(), "the streamer's interior, no cell lighting: unmarked ({surface}, {air})");
+            app.world_mut().resource_mut::<crate::world::Streamer>().interior = None;
+            app.update();
+            assert!(app.world().get::<OutdoorSunLight>(sun).is_some(), "outdoors again: marked ({surface}, {air})");
+        }
+        let (inside, outside) = (test_streamer(Some(1)), test_streamer(None));
+        let unlit = SkyState::default();
+        let mut lit = SkyState::default();
+        lit.interior = Some(Default::default());
+        assert!(crate::sky::indoors(Some(&inside), Some(&unlit)) && crate::sky::indoors(Some(&outside), Some(&lit)) && crate::sky::indoors(None, Some(&lit)));
+        assert!(!crate::sky::indoors(Some(&outside), Some(&unlit)) && !crate::sky::indoors(None, None) && !crate::sky::indoors(Some(&outside), None));
     }
 
     #[test]

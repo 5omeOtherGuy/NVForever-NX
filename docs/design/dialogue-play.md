@@ -805,11 +805,18 @@ the face is, and the view narrows where it looks).
   drawn in our run, about 185 of 720 px from 394 units at 8.7°]. About 32° from 90 units,
   10° from 300. Never wider than the view the player has (nearer than about 45 units at the
   default, the view stays), never narrower than 6° [design]. It follows a speaker walking
-  up over 0.5 s, not the mouse.
+  up over 0.5 s, not the mouse. On a conversation's first frame the renderer has not
+  drawn the head yet and the distance comes from the hit volume's point; when the drawn
+  head comes (the next frame) its distance is taken at once instead of being followed
+  over 0.5 s from the volume's, which a seated or hatted speaker has far off its face
+  [design, 2026-11-30].
 - **Times.** In 0.8 s, out 0.3 s [observed: fitted, rough]; smoothstep.
 - **Framing.** The opening turn (and `--dialogue-recentre`'s) aims under the face so that
   the head bone sits 0.38 of the height from the top, which puts the face's centre at
-  about 0.32: `atan(0.24 tan(v/2))` below it [design: `dialogue_zoom::face_drop`]. After
+  about 0.32: `atan(0.24 tan(v/2))` below it [design: `dialogue_zoom::face_drop`], `v`
+  being the field of view the camera shows that frame. Until 2026-11-30 `v` was the
+  field of view the zoom eases to, so while the view still narrowed (0.8 s, longer than
+  the aim's 0.4 s) the face sat lower than its place and slid up into it. After
   the 0.4 s opening ease, follow continues throughout the conversation, including while
   choices wait. Moving-face follow uses an exponential time constant of 0.08 s
   (`FACE_FOLLOW_SECONDS`) to soften frame-to-frame movement, taking the short way

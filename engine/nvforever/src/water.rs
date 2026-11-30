@@ -483,6 +483,9 @@ pub struct DistantWater {
     /// Per cell with a visible surface: the part of it where the water stands above the
     /// land, `[x0, y0, x1, y1]` in game units ([`DistantWater::wet_area`]).
     wet: HashMap<(i32, i32), [f32; 4]>,
+    /// Per No LOD Water cell: its own visible surface ([`DistantWater::near_surface`]),
+    /// which `surfaces` leaves out.
+    near: HashMap<(i32, i32), Option<(f32, u32)>>,
     planes: HashMap<(i32, i32), Entity>,
     /// The worldspace's cells that can have distant water ([`water_candidates`]), found
     /// once per worldspace (its FormID).
@@ -526,6 +529,25 @@ impl DistantWater {
         s
     }
 
+    /// The visible water surface of loaded cell `g` (height, water type), computed on first
+    /// use: [`DistantWater::surface`], and for a cell or worldspace flagged No LOD Water,
+    /// which has no distant water but draws its near plane all the same, the same rule
+    /// over [`near_water_surface`] (the plane, and some of the landscape under it) [design,
+    /// review 2026-11-30: no rain or wading ripples in Zion Canyon's cells or Big MT].
+    pub fn near_surface(&mut self, world: &WorldData, g: (i32, i32)) -> Option<(f32, u32)> {
+        let c = world.grid_cell(g)?;
+        let ws = world.index.worldspaces.get(&world.world)?;
+        if !c.no_lod_water() && ws.data_flags & 0x10 == 0 {
+            return self.surface(world, g);
+        }
+        if let Some(s) = self.near.get(&g) {
+            return *s;
+        }
+        let s = visible_surface_with(world, g, near_water_surface).map(|(h, w, _)| (h, w));
+        self.near.insert(g, s);
+        s
+    }
+
     /// The part of cell `g` where its visible water stands above the land, `[x0, y0, x1,
     /// y1]` in game units: the box round the landscape's vertices under the surface,
     /// widened by one vertex step (the shore lies between a vertex under it and one
@@ -548,6 +570,7 @@ impl DistantWater {
         }
         self.surfaces.clear();
         self.wet.clear();
+        self.near.clear();
         self.candidates = None;
         self.want.clear();
         self.unread.clear();
@@ -630,9 +653,19 @@ pub fn loaded_changed(seen: &mut Vec<(i32, i32)>, now: &mut Vec<(i32, i32)>, loa
 }
 
 fn visible_surface(world: &WorldData, g: (i32, i32)) -> Option<(f32, u32, [f32; 4])> {
+    visible_surface_with(world, g, lod_water)
+}
+
+/// [`visible_surface`] with the cell's water plane found by `plane` ([`lod_water`] or
+/// [`near_water_surface`]).
+fn visible_surface_with(
+    world: &WorldData,
+    g: (i32, i32),
+    plane: fn(&fnv_world::Cell, &fnv_world::Worldspace) -> Option<(f32, u32)>,
+) -> Option<(f32, u32, [f32; 4])> {
     let c = world.grid_cell(g)?;
     let ws = world.index.worldspaces.get(&world.world)?;
-    let (height, wid) = lod_water(c, ws)?;
+    let (height, wid) = plane(c, ws)?;
     let (x0, y0) = (g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE);
     let mut wet = [x0, y0, x0 + CELL_SIZE, y0 + CELL_SIZE];
     if let Some(land) = c.land {

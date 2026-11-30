@@ -478,12 +478,14 @@ fn worldspace_clear_resets_loaded_seen_and_rebuilds_planes() {
         // A cell the read budget left for later: the old worldspace's, not to be read in
         // the new one.
         dw.unread.push((9, 9));
+        dw.near.insert((9, 9), Some((1.0, WATER)));
         dw.clear(&mut commands);
     }).unwrap();
     let dw = a.world().resource::<DistantWater>();
     assert!(dw.planes.is_empty());
     assert!(dw.loaded_seen.is_empty());
     assert!(dw.unread.is_empty());
+    assert!(dw.near.is_empty());
     assert!(old_planes.iter().all(|e| a.world().get_entity(*e).is_err()));
 
     settle_distant_water(&mut a);
@@ -548,6 +550,23 @@ fn lens_camera_and_hdr_emissive_restore_sync_with_underwater_fog_in_same_frame()
     };
     assert_falloff(a.world().get::<DistanceFog>(camera).unwrap(), &expected);
     assert_falloff(a.world().get::<DistanceFog>(lens).unwrap(), &expected);
+}
+
+/// The ripples' surface for the body's cell: the distant one where there is one, and the
+/// cell's own plane in No LOD Water cells and worldspaces, which have none.
+#[test]
+fn near_surface_keeps_no_lod_water_cells_and_worlds() {
+    for (cell_flags, world_flags, distant) in [(2, 0, true), (2 | 8, 0, false), (2, 0x10, false)] {
+        let (mut a, _, _dir) = setup_flags(cell_flags, world_flags);
+        a.world_mut().resource_scope(|w, mut dw: Mut<DistantWater>| {
+            let world = w.resource::<WorldData>();
+            assert_eq!(dw.surface(world, (0, 0)).is_some(), distant, "{cell_flags:#x} {world_flags:#x}");
+            assert_eq!(dw.near_surface(world, (0, 0)), Some((100.0, WATER)), "{cell_flags:#x} {world_flags:#x}");
+            // A grid square without a cell.
+            assert_eq!(dw.near_surface(world, (9, 9)), None);
+            assert_eq!(dw.near.len(), usize::from(!distant));
+        });
+    }
 }
 
 /// Review 2026-11-30: the vanilla look took the camera cell's water from the distant

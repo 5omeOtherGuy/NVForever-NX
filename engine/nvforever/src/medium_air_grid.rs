@@ -986,6 +986,9 @@ pub(crate) struct AirViewGpu {
     pub(crate) terrain_view: Option<TextureView>,
     /// The Cloud shadows image's view while published and on the GPU; else the stand-in.
     pub(crate) cloud_view: Option<TextureView>,
+    /// What the composite keeps between frames (its bind groups, FSR's scratch target), here so
+    /// it goes with the rest of the view's air (medium_air_compose.rs `ComposeKept`).
+    pub(crate) compose_kept: std::sync::Mutex<crate::medium_air_compose::ComposeKept>,
 }
 
 /// A composite pipeline with what it was made for.
@@ -1388,7 +1391,7 @@ fn prepare_air(
                 let mut buffer = UniformBuffer::from(uniform);
                 buffer.set_label(Some("medium_air_uniform"));
                 buffer.write_buffer(&device, &queue);
-                commands.entity(entity).try_insert(AirViewGpu { grid, _volumes: (volume, filtered), grid_view, filter_target, volume_view, uniform: buffer, view: cam.tune.view, compose: compose_id, terrain_view, cloud_view });
+                commands.entity(entity).try_insert(AirViewGpu { grid, _volumes: (volume, filtered), grid_view, filter_target, volume_view, uniform: buffer, view: cam.tune.view, compose: compose_id, terrain_view, cloud_view, compose_kept: default() });
             }
         }
         state.held = true;

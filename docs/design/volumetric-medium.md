@@ -820,7 +820,10 @@ froxel grids with exponential slices; our own form and code.]
   filter's (with `FILTER` on; a filter pipeline still compiling or failed marks the frame not
   drawn) and the composite's. The composite checks that the volume it reads was written this
   frame before it flips the view's target, so a frame that cannot draw passes the picture through
-  untouched.
+  untouched. Under an upscaler the composite's viewport is the main pass's rectangle (the render
+  size; the target's pixels outside it are cleared, which no upscaler reads), and with FSR it is
+  drawn onto FSR's opaque copy too (medium_air_compose.rs, fsr-upscaling.md "The reactive mask"). Its
+  bind groups are kept with the view's air, at most the ping-pong pair's two [design].
 - **Its own bind group.** The grid pass binds Bevy's public light resources in a group of its
   own: the lights uniform (`LightMeta`, with the view's dynamic offset), the directional shadow
   maps (a depth 2D array) and their comparison sampler, our uniform, the terrain map, the Cloud
@@ -1312,7 +1315,9 @@ another; `solid cores: removed (...)` when the light is no longer drawn; nothing
 - The dither is fixed: it stays with the screen while the view pans (the filter softens it; a
   temporal filter is its cure).
 - FSR's reactive mask compares the picture after the air with its opaque reference captured
-  before, so it reads the air's change as transparency on opaque terrain and sky [design; deferred].
+  before: since #5079 the composite is drawn onto that reference too, at the render size (from it into a
+  scratch target, copied back), so the masks no longer read the air as transparency; the reference has
+  no transparent draws, so blended surfaces still differ by what they drew [design].
 - The composite's ray uses the raster pixel without the upscalers' temporal jitter offset (the
   depth texel itself is the right one) [design; deferred].
 - Night without a moon is off ("The moonlight", under "The medium").

@@ -2715,6 +2715,10 @@ fn apply_actor_inventory(
     inc_hyp: &mut impl FnMut(&str),
     inc_skip: &mut impl FnMut(&str, &str),
 ) -> bool {
+    // [design] Start from the base outfit before applying inventory deltas. Removal
+    // can then take worn pieces off, and saved worn pieces can replace matching slots.
+    let _ = g.world.outfit(holder);
+
     let mut applied_any = false;
     for it in items.iter().filter(|it| it.count != 0) {
         match it.item.ok_or("not in save form ID array").and_then(map_id) {
@@ -2802,6 +2806,20 @@ fn apply_actor_inventory(
             Ok(id) => {
                 for entry in it.entries.iter().filter(|e| e.worn) {
                     let cond = normalize_item_condition(forms, id, entry.condition);
+                    // [hypothesis] A zero-delta worn armour entry missing from the
+                    // reconstructed inventory was rolled from a leveled list in the save.
+                    // [design] Keep any armour displaced from the slot in inventory.
+                    // The rebuilt stacks do not identify which base entry supplied a unit.
+                    if it.count == 0
+                        && forms.item(id).is_some_and(|item| item.kind == ItemKind::Armor)
+                        && g.world.item_count(holder, id).is_ok_and(|count| count == 0)
+                    {
+                        let extra = Extra { condition: cond, mods: entry.weapon_mods, ..Extra::default() };
+                        if g.world.add_item_extra(holder, id, 1, extra).is_ok() {
+                            applied_any = true;
+                            inc_hyp("actor_worn_armor_from_base_roll [hypothesis]");
+                        }
+                    }
                     let pick = Pick::row(cond, entry.weapon_mods);
                     let already = g
                         .world
@@ -2896,3 +2914,7 @@ fn apply_actor_avs(
 #[cfg(test)]
 #[path = "w6d9_getcurrentobjective_tests.rs"]
 mod w6d9_getcurrentobjective_tests;
+
+#[cfg(test)]
+#[path = "fos_actor_outfit_tests.rs"]
+mod fos_actor_outfit_tests;

@@ -1185,6 +1185,40 @@ struct Body {
     first_addons: Vec<String>,
 }
 
+/// The first-person movement clock's steps while the player moves standing on the ground,
+/// walking and running, for the exit summary (smoke tests read it, #4941): two steps a
+/// cycle of the rig's synced phase, counted continuously.
+#[derive(Debug, Clone, Default)]
+struct StepCount {
+    last_phase: Option<f32>,
+    /// Walking (0) and running (1): seconds, steps, distance.
+    gait: [(f32, f32, f32); 2],
+}
+
+impl StepCount {
+    fn update(&mut self, dt: f32, phase: f32, speed: f32, fast: bool, moving: bool) {
+        if !moving || dt <= 0.0 {
+            self.last_phase = None;
+            return;
+        }
+        let g = &mut self.gait[usize::from(fast)];
+        if let Some(p) = self.last_phase {
+            let d = (phase - p).rem_euclid(1.0);
+            if d < 0.5 {
+                g.0 += dt;
+                g.1 += 2.0 * d;
+                g.2 += speed * dt;
+            }
+        }
+        self.last_phase = Some(phase);
+    }
+
+    fn summary(&self) -> String {
+        let one = |(secs, steps, dist): (f32, f32, f32)| if secs < 1.0 { "none".to_string() } else { format!("{:.2} a second at {:.0} u/s over {:.1} s", steps / secs, dist / secs, secs) };
+        format!("walking {}, running {}", one(self.gait[0]), one(self.gait[1]))
+    }
+}
+
 /// State kept across body rebuilds (an outfit change rebuilds the body).
 struct Motion {
     weapon: Option<FormId>,
@@ -1266,6 +1300,8 @@ struct Motion {
     sights_eased: f32,
     /// The true iron sights could run last frame (the sway's raise follows their share).
     sights_ran: bool,
+    /// The first-person rig's steps a second, walking and running (the exit summary).
+    steps: StepCount,
 }
 
 impl Motion {
@@ -1325,6 +1361,7 @@ impl Default for Motion {
             sights: nvf_play::ease::Settled::default(),
             sights_eased: 0.0,
             sights_ran: false,
+            steps: StepCount::default(),
         }
     }
 }
@@ -1947,6 +1984,7 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
     if exit.read().next().is_some() {
         let m = &body.motion;
         info!("player body summary: {} falls (the jump loop), {} landings", m.falls, m.landings);
+        info!("player first-person steps summary: {}", m.steps.summary());
         info!(
             "player body summary: weapon sway {}, most turn lag {:.2} degrees sideways and {:.2} up or down, deepest bob {:.2} units, deepest jump or landing dip {:.2} units, weapon weight {}",
             if body.weapon_sway { "on" } else { "off" },
@@ -2681,6 +2719,49 @@ fn ease_pipboy_layer(a:&mut Animator,time:f32) {
     }
 }
 
+/// First person, the pistols' (`1hp`) movement clips: their pace at the gait's full speed in
+/// any direction, times their own clock, walking and running [design: fitted to the
+/// original's 9mm Pistol, animation.md §9.5 and #4941: 1.94 steps a second walking forward over
+/// `1hpforward.kf`'s 1.267 s (2 / 1.267 × 1.23), 2.18 back over `1hpbackward.kf`'s 1.133 s
+/// (2.17), 1.88–2.06 sideways over `1hpleft.kf`'s 1.200 s (2.05); 2.81–2.91 running over
+/// `1hpfastforward.kf`'s 0.800 s (2 / 0.8 × 1.144 = 2.86)]. Matched to the ground speed (as
+/// the third person and every other clip are) they stepped 1.68 and 2.38. The original's
+/// own speeds with the pistol out (76.8 forward, 83.1 back, 62.3 sideways, 309.1 running
+/// [observed: physics.md §6.3]) don't give its rates; the clips' cycles do, in every
+/// direction (animation.md §9.5).
+const FIRST_PERSON_PISTOL_WALK_PACE: f32 = 1.23;
+const FIRST_PERSON_PISTOL_RUN_PACE: f32 = 1.144;
+
+/// The first-person movement clips' rate where the original's pace is known to differ from
+/// the ground-speed match: a pistol drawn (`drawn`, the movement clips' own prefix: a
+/// holstered pistol plays the unarmed `mt` clips), standing, the adult's unhurt clips. It
+/// scales with `speed` over the gait's full speed that way (`MoveSpeeds::OBSERVED`, backwards
+/// `BACK_SPEED_FRACTION` of it by `back_share` as `nvf_play::player::velocity` does), so a
+/// slower or faster player (armour, a sprint) steps in proportion. `full` has to stay the
+/// player's own full speed: once `nvf_play` moves at the original's slower speeds with a
+/// weapon out, it follows them, or the bob slows with the speed. `None` elsewhere: third
+/// person, limping (whose rate already matches the original's), the toddler, sneaking,
+/// swimming, other weapons [design: unobserved there, #4941].
+fn first_person_pace(first_person: bool, drawn: Option<&str>, stance: Stance, unhurt_adult: bool, fast: bool, speed: f32, back_share: f32) -> Option<f32> {
+    if !first_person || drawn != Some("1hp") || stance != Stance::Stand || !unhurt_adult {
+        return None;
+    }
+    let speeds = nvf_play::player::MoveSpeeds::OBSERVED;
+    let back = back_share.clamp(0.0, 1.0) * (1.0 - nvf_play::player::BACK_SPEED_FRACTION);
+    let full = if fast { speeds.run } else { speeds.walk } * (1.0 - back);
+    let pace = if fast { FIRST_PERSON_PISTOL_RUN_PACE } else { FIRST_PERSON_PISTOL_WALK_PACE };
+    Some((pace * speed / full).clamp(0.25, 2.5))
+}
+
+/// The backward share of the movement as `nvf_play::player::velocity` takes it (the backward
+/// component over the direction's length), from the clips' weights; 0 when not moving back.
+fn back_share(dirs: Option<[(Dir, f32); 2]>) -> f32 {
+    dirs.map_or(0.0, |[a, b]| {
+        let len = a.1.hypot(b.1);
+        if a.0 == Dir::Backward && len > 1e-6 { a.1 / len } else { 0.0 }
+    })
+}
+
 /// Pose `rig` for the frame, apply the weapon events, place it at its root; returns the
 /// eye (game space): the camera node in first person, between the eyes in third. With
 /// it, in first person while an idle drives the camera node, the node's rotation (game
@@ -3174,7 +3255,13 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     a.end();
     // Movement clips play at the speed the character actually moves [hypothesis: the
     // game matches the clip's root motion to the ground speed].
-    let rate = if expected_speed > 1.0 { (f.speed / expected_speed).clamp(0.25, 2.5) } else { 1.0 };
+    let matched = if expected_speed > 1.0 { (f.speed / expected_speed).clamp(0.25, 2.5) } else { 1.0 };
+    // First person, a pistol's movement clips step at the original's pace (#4941).
+    let pace = first_person_pace(rig.view == View::First, f.drawn, f.stance, !f.limping && !f.toddler, f.fast, f.speed, back_share(f.dirs));
+    let rate = match pace {
+        Some(p) if expected_speed > 1.0 => p,
+        _ => matched,
+    };
     let attack_time = |a: &Animator| {
         let (clip, _) = rig.attack_eject.as_ref()?;
         a.layers.iter().find(|l| l.tag == TAG_ATTACK && Arc::ptr_eq(&l.clip, clip)).map(|l| l.time)
@@ -4496,6 +4583,10 @@ fn drive_body(
     }
     let first = body.first.as_mut().and_then(|f| pose_rig(f, &frame, &events, first, &mut ctx, (&mut transforms, &parents)));
     let first_eye = first.map(|(e, _)| e);
+    // The steps of the phase the rig's movement clips just advanced, for the exit summary.
+    if let Some(phase) = body.first.as_ref().map(|f| f.animator.phase) {
+        m.steps.update(dt, phase, m.speed, fast, !third_view && !m.falling && stance == Stance::Stand && m.speed > 20.0);
+    }
     // The arms and the weapon are drawn as through the first-person view, narrower than
     // the world's, and narrower still while the Pip-Boy shows.
     let mut lens_k = 1.0;
@@ -4719,6 +4810,39 @@ fn drive_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_person_pistol_steps_at_the_originals_pace() {
+        let pistol = Some("1hp");
+        let fraction = nvf_play::player::BACK_SPEED_FRACTION;
+        let walk = first_person_pace(true, pistol, Stance::Stand, true, false, 86.8, 0.0).unwrap();
+        let run = first_person_pace(true, pistol, Stance::Stand, true, true, 344.0, 0.0).unwrap();
+        let back = first_person_pace(true, pistol, Stance::Stand, true, false, 86.8 * fraction, back_share(Some([(Dir::Backward, 1.0), (Dir::Right, 0.0)]))).unwrap();
+        let side = first_person_pace(true, pistol, Stance::Stand, true, false, 86.8, back_share(Some([(Dir::Forward, 0.0), (Dir::Left, 1.0)]))).unwrap();
+        assert!((2.0 / 1.267 * walk - 1.94).abs() < 0.01, "walking forward: {}", 2.0 / 1.267 * walk);
+        assert!((2.0 / 0.8 * run - 2.86).abs() < 0.01, "running: {}", 2.0 / 0.8 * run);
+        assert!((2.0 / 1.133 * back - 2.17).abs() < 0.01, "walking back: {}", 2.0 / 1.133 * back);
+        assert!((2.0 / 1.2 * side - 2.05).abs() < 0.01, "walking sideways: {}", 2.0 / 1.2 * side);
+        // A diagonal back takes the share `velocity` does (the backward component over the length).
+        assert!((back_share(Some([(Dir::Backward, 0.5), (Dir::Left, 0.5)])) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert_eq!(first_person_pace(false, pistol, Stance::Stand, true, false, 86.8, 0.0), None, "third person keeps the ground-speed match");
+        assert_eq!(first_person_pace(true, Some("2hr"), Stance::Stand, true, false, 86.8, 0.0), None, "other weapons keep it");
+        assert_eq!(first_person_pace(true, None, Stance::Stand, true, false, 86.8, 0.0), None, "a holstered pistol (and fists) keep it");
+        assert_eq!(first_person_pace(true, pistol, Stance::Stand, false, false, 74.0, 0.0), None, "limping keeps it");
+        assert_eq!(first_person_pace(true, pistol, Stance::Sneak, true, false, 49.0, 0.0), None, "sneaking keeps it");
+        assert_eq!(first_person_pace(true, pistol, Stance::Swim, true, false, 49.0, 0.0), None, "swimming keeps it");
+    }
+
+    #[test]
+    fn step_count_reads_two_steps_a_cycle() {
+        let mut s = StepCount::default();
+        for f in 0..180 {
+            s.update(1.0 / 60.0, (f as f32 / 60.0 / 0.8).fract(), 87.0, false, true);
+        }
+        let (secs, steps, _) = s.gait[0];
+        assert!((steps / secs - 2.5).abs() < 0.03, "{}", steps / secs);
+        assert!(s.summary().contains("running none"), "{}", s.summary());
+    }
 
     fn check_npc_dialogue_rig_visibility(drawn: bool) {
         use bevy::asset::{AssetApp, AssetPlugin};

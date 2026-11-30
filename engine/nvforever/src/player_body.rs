@@ -151,6 +151,18 @@ pub const GLANCE_FOV: f32 = 70.0;
 /// pointer, which is found on the posed model, keeps its rows].
 pub const GLANCE_SWAY: f32 = 0.35;
 
+/// How much smaller the live Pip-Boy's picture is drawn than the arms' view gives it, and where its
+/// centre moves to (rig units across the view: x right, y up), so it sits small in the lower left
+/// corner of the screen, about a quarter of it, with its screen still readable [design: the owner,
+/// 2026-11-29: "make it smaller and lower like the sketch"].
+pub const GLANCE_SCALE: f32 = 0.58;
+pub const GLANCE_SHIFT: Vec2 = Vec2::new(-6.5, -2.8);
+
+/// [`GLANCE_SCALE`] and [`GLANCE_SHIFT`].
+fn glance_frame() -> (f32, Vec2) {
+    (GLANCE_SCALE, GLANCE_SHIFT)
+}
+
 /// Whether the arms' sway runs this frame: as it always did (`advanced` movement inertia, the
 /// Weapon Inertia switch, first person, no idle holding the view) and not under the full Pip-Boy,
 /// but under the live one, which keeps it ([`GLANCE_SWAY`]).
@@ -3387,12 +3399,12 @@ fn keep_sights_facing(a: &mut Animator, spine: usize) -> f32 {
 /// second camera [design]. The rig's root keeps the place [`pose_rig`] gave it, under
 /// the lens nodes: the outer node stands at the eye looking along `forward`, the inner
 /// one scales across that look.
-fn place_lens(rig: &Rig, eye: Vec3, forward: Vec3, k: f32, transforms: &mut Query<&mut Transform>) {
+fn place_lens(rig: &Rig, eye: Vec3, forward: Vec3, k: f32, shift: Vec2, transforms: &mut Query<&mut Transform>) {
     let Some([outer, inner]) = rig.lens else { return };
     let Ok(root) = transforms.get(rig.root).copied() else { return };
     let at = Transform { translation: eye, rotation: Quat::from_rotation_arc(Vec3::Y, forward.normalize_or(Vec3::Y)), scale: Vec3::ONE };
     let local = Transform::from_matrix(at.to_matrix().inverse() * root.to_matrix());
-    for (e, t) in [(outer, at), (inner, Transform::from_scale(Vec3::new(k, 1.0, k))), (rig.root, local)] {
+    for (e, t) in [(outer, at), (inner, Transform { translation: Vec3::new(shift.x, 0.0, shift.y), scale: Vec3::new(k, 1.0, k), ..default() }), (rig.root, local)] {
         if let Ok(mut m) = transforms.get_mut(e) {
             *m = t;
         }
@@ -4527,17 +4539,23 @@ fn drive_body(
         // seen past it.
         let pip_size = &first_fov.2;
         let first_fov = viewmodel_fov;
+        let mut shift = Vec2::ZERO;
         let k = match (pipboy, vfov) {
             (Some(t), Some(v)) => {
                 let normal = arms_magnification(v, first_fov);
-                let (to, ease) = if pip.on_arm() && !pip.live { (pip_size.as_deref().map_or(PIPBOY_FOV, |s| s.device_fov(PIPBOY_FOV)), pipboy_ease(t)) } else { (GLANCE_FOV, glance_ease(t)) };
-                normal + (arms_magnification(v, to) - normal) * ease
+                let full = pip.on_arm() && !pip.live;
+                let (to, ease) = if full { (pip_size.as_deref().map_or(PIPBOY_FOV, |s| s.device_fov(PIPBOY_FOV)), pipboy_ease(t)) } else { (GLANCE_FOV, glance_ease(t)) };
+                // The live Pip-Boy sits small in the lower left corner (`GLANCE_SCALE`,
+                // `GLANCE_SHIFT`), the full one as before.
+                let (scale, at) = if full { (1.0, Vec2::ZERO) } else { glance_frame() };
+                shift = at * ease;
+                normal + (arms_magnification(v, to) * scale - normal) * ease
             }
             (None, Some(v)) => arms_magnification(v, first_fov),
             _ => 1.0,
         };
         let forward = Vec3::from_array(nvf_play::space::look_dir(player.heading, player.pitch));
-        place_lens(f, eye, forward, k, &mut transforms);
+        place_lens(f, eye, forward, k, shift, &mut transforms);
         lens_k = k;
     }
     match first.and_then(|(_, v)| v) {
@@ -4865,6 +4883,15 @@ mod tests {
 
     /// The arms' sway runs under the live Pip-Boy and not under the full one: a slight bob, so
     /// the glance is not a still picture of the arm.
+    /// The live Pip-Boy is drawn smaller than the arms' view gives it and moved down and left,
+    /// the full one as it was.
+    #[test]
+    fn the_live_pipboy_sits_small_in_the_lower_left() {
+        assert!(GLANCE_SCALE < 1.0 && GLANCE_SCALE > 0.3);
+        assert!(GLANCE_SHIFT.x < 0.0 && GLANCE_SHIFT.y < 0.0, "left and down");
+        assert_eq!(glance_frame(), (GLANCE_SCALE, GLANCE_SHIFT));
+    }
+
     #[test]
     fn the_arm_sways_under_the_live_pipboy_but_not_the_full_one() {
         // advanced, switch on, first person, no idle, no Pip-Boy: as ever.

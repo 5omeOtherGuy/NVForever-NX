@@ -1614,6 +1614,14 @@ impl PlayerBody {
         Some((r.root, rig))
     }
 
+    /// Both player rig animators `(first, third)` and whether the first-person rig is
+    /// currently shown, for KF `ScriptLine:` text-key dispatch (`anim_sounds.rs`) [design].
+    pub(crate) fn script_animators(&self) -> (Option<&Animator>, Option<&Animator>, bool) {
+        let Some(b) = self.body.as_ref() else { return (None, None, false) };
+        let first_shown = b.first.as_ref().is_some_and(|f| f.shown == Some(true));
+        (b.first.as_ref().map(|f| &f.animator), Some(&b.third.animator), first_shown)
+    }
+
     /// Authored CPU-only rigs for the real scene-mirror pipeline controls. This
     /// bypasses asset loading, not script_rig/root/name/publication or edit dispatch.
     #[cfg(test)]

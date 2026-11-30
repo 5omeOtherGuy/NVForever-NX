@@ -190,3 +190,21 @@ or source code was inspected or consulted.
     engine patch altering vanilla player idle locomotion and camera-hold behavior; out of
     scope here under `docs/design/extender-compat.md` §2 / §8.4 unless approved as a
     separate named NVForever option.
+
+## 6. KF `ScriptLine:` text keys
+
+- [hypothesis] kNVSE interprets a KF text key of the form `ScriptLine: <command>`
+  as a statement to run on the actor at the key time. The original extension's
+  case, whitespace, callable syntax, and execution context remain unverified.
+- [design] NVForever splits at the first `:`, compares the trimmed prefix
+  ASCII-case-insensitively, and ignores empty commands. It compiles nonempty
+  statements as mod-runtime syntax with the animated actor as `self` and an
+  empty plugin identity for public AuxVars.
+- [design] The shown player rig and drawn NPCs dispatch keys at their clip
+  times independently of audio and its weight threshold. Both player rigs'
+  clocks are tracked so switching POV does not replay earlier keys. A new
+  one-shot clip includes its initial keys, and a newly tracked looping clip
+  includes them only within 0.5 seconds of its start.
+- [design] The per-game compilation cache and the once-per-command diagnostic
+  set each retain at most 1,024 entries, with at most 16 KiB of source per entry.
+  The engine fixtures use authored commands and timelines.

@@ -38092,3 +38092,39 @@ expect = [
   { text = "dialogue: 0x0014F408 EvaluatePackage drops its pending StartConversation walk-up (#4919)", label = "explorer 01's evp drops his walk-up" },
   { re = 'actors in the player.s way: .*the nearest, 0014F408 .* is (?P<n>[\d.]+) units from touching the player', range = [900, 1400], label = "he is still about 1,200 units off at the end (the original: nobody came in 200 s)" },
 ]
+
+[[scenario]]
+name = "automated-fps-benchmark"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "saloon-interior", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames for the requested scene" },
+]
+
+[[scenario]]
+name = "benchmark-ttw-missing"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "ttw", "--plugins", "FalloutNV.esm"]
+run_seconds = 10
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: ttw-.* skipped\.', count = 3, label = "each TTW scene skips on the stock load order" },
+]
+
+[[scenario]]
+name = "benchmark-procedural-physics"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "physics"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "torture-physics", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| torture-physics \| 0 \| 0 \| 0 \| 0 \| 0 \| 1152 \| [0-9.]', label = "report contains the procedural body population and a solver time" },
+]

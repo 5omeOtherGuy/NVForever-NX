@@ -113,6 +113,7 @@ impl WorldData {
         world: &str,
         bos_sources: Vec<(String, String)>,
         merge_region_lists: bool,
+        bos_seed: Option<u64>,
     ) -> Result<WorldData, String> {
         let schema: &'static EsmSchema =
             Box::leak(Box::new(EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?));
@@ -125,7 +126,7 @@ impl WorldData {
             info!("hNVSE: bMergeRegionLists=1 enabled (merging exterior CELL XCLR region lists across overrides)");
         }
         if !bos_sources.is_empty() {
-            let bos = build_bos_table(lo, &bos_sources, bos_session_seed());
+            let bos = build_bos_table(lo, &bos_sources, bos_seed.unwrap_or_else(bos_session_seed));
             let rep = bos.report();
             if rep.files_loaded > 0 {
                 info!(
@@ -404,6 +405,10 @@ pub fn stream(
     loading: Option<Res<nvf_play::loading::Loading>>,
     children: Query<&Children>,
 ) {
+    // A handoff's new run loads nothing while the old run still holds its game.
+    if !crate::handoff::old_run_gone() {
+        return;
+    }
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     streamer.stats.frames += 1;
     let before = (streamer.stats.actors.equipment_spawns, streamer.stats.actors.record_spawns);
@@ -2199,6 +2204,13 @@ pub fn spawn_model(
         if scenery {
             commands.entity(e).insert(nvf_play::DrawOnly);
         }
+        #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+        if s.external_emittance && !scenery && !billboard && posed.is_none()
+            && crate::room_beam_census::enabled()
+            && !models.cache.morphs.ids().any(|id| id == s.mesh.id())
+        {
+            commands.entity(e).insert(crate::room_beam_census::RaySource::new(r, p.emittance, &path, s.block, rt * shape));
+        }
         if let Some((tracked, original)) = blend {
             if tracked.reasons == 0 {
                 commands.entity(e).insert(crate::mesh_terrain_blend::BlendShape::new(original));
@@ -3038,5 +3050,38 @@ mod blend_census_tests {
         for sig in [*b"MSTT", *b"DOOR", *b"ACTI", *b"TREE", *b"MISC"] {
             assert!(census_of(&world, &placement(false), 0x100, &base(sig), path, &model, false).is_none(), "{}", String::from_utf8_lossy(&sig));
         }
+    }
+}
+
+#[cfg(test)]
+mod late_mesh_tests {
+    use super::*;
+
+    #[test]
+    fn respecialize_late_meshes_retries_a_late_spawn_with_an_old_asset() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_resource::<LateMeshes>()
+            .insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame { max_bytes: Some(24 << 20) })
+            .add_systems(PreUpdate, respecialize_late_meshes);
+
+        let cached = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        // Allow the asset-added message to arrive before aging out the old mesh.
+        let max_retry_age = *LATE_MESH_FRAMES.last().unwrap();
+        for _ in 0..(2 * max_retry_age) {
+            app.update();
+        }
+
+        // An asset's age does not tell us whether it made it through the render upload queue.
+        let entity = app.world_mut().spawn(Mesh3d(cached)).id();
+        app.update();
+        for _ in 0..LATE_MESH_FRAMES[0] {
+            app.update();
+        }
+
+        let late = app.world().resource::<LateMeshes>();
+        assert!(late.waiting.iter().any(|&(waiting, _)| waiting == entity));
+        assert_eq!(late.marked, 1);
     }
 }

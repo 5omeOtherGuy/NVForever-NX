@@ -643,9 +643,12 @@ fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f:
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let mut w = world.borrow_mut();
         let hit = match kind {
-            fnv_game::ray::CastKind::Scene => w.queries().ray(a, d, len, &filter),
-            fnv_game::ray::CastKind::World => w.queries().ray(a, d, len, &fnv_phys::world::Filter { no_terrain: false, ..filter.clone() }),
-            fnv_game::ray::CastKind::CameraClearance => w.queries().ray(a, d, len, &fnv_phys::world::Filter {
+            fnv_game::ray::CastKind::Scene => w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter),
+            fnv_game::ray::CastKind::World => {
+                let filter = fnv_phys::world::Filter { no_terrain: false, ..filter.clone() };
+                w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter)
+            }
+            fnv_game::ray::CastKind::CameraClearance => w.queries_no_hitvol().ray(a, d, len, &fnv_phys::world::Filter {
                 exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
                 no_dynamic: true,
                 no_actors: true,
@@ -790,6 +793,10 @@ impl Runtime {
         let mut restored = Game::restore(data, world, cfg, &s)?;
         let session = self.game.take_session();
         restored.put_session(session);
+        // Preserve the live window surface size across save loads so load-time scripts
+        // calling `GetCursorPos` / `SetCursorPos` (`nvse_jip9::window`) see the current
+        // window bounds immediately before the next frame's refresh [design].
+        restored.other.jip9.window = self.game.other.jip9.window;
         self.game = restored;
         // The engine's seats are not saved, so a load stands the player and every NPC up
         // (docs/design/save-load.md §3.4): `Game::restore` clears each saved furniture use,
@@ -981,7 +988,7 @@ impl Runtime {
 
     /// References newly marked for delete (no trace event for it).
     fn newly_marked(&mut self) -> Vec<FormId> {
-        let now: Vec<FormId> = self.game.extra.iter().filter(|(_, e)| e.marked_for_delete).map(|(r, _)| *r).collect();
+        let now = self.game.marked_for_delete_refs();
         now.into_iter().filter(|r| self.marked.insert(*r)).collect()
     }
 
@@ -3527,3 +3534,6 @@ mod stewie_profile_tests;
 
 #[cfg(test)]
 mod clearance_tests;
+
+#[cfg(test)]
+mod window_size_restore_tests;

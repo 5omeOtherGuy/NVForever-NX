@@ -497,7 +497,8 @@ A speaker **can say** a line when:
   grows by the fraction of the day (simulation.md §5b); that the timer runs on game time
   at all is [hypothesis];
 - it is the line's fixed speaker, if the line has one [documented: Category:Dialogue] —
-  unless the line has its own GetIsID condition on the speaker, which then decides
+  unless the line, or the quest the line belongs to, has a condition on the speaker
+  naming who says it, which then decides
   [observed 2026-10-31: the Lucky 38 elevator Victor said 0x00165102, whose fixed
   speaker is the entrance Victor and whose condition is GetIsID the elevator Victor;
   observer check 29]. A condition on the speaker naming a group (GetInFaction,
@@ -509,6 +510,15 @@ A speaker **can say** a line when:
   FalloutNV.esm have a fixed speaker and such a condition without GetIsID [observed]:
   the Cottonwood Cove explorer lines (7), the Tops' random bartender (3) and the
   Strip's Securitron messenger (9 with VVictorFaction, said by the messenger itself).
+  The quest's condition on the speaker counts too, since the quest's conditions gate
+  every line of the quest and are checked before the line's own [documented: Quest Data
+  Tab]: a line of a quest that names its speakers by condition is said by them even when
+  its fixed speaker is someone else [observed: ED-E's log and radio lines 0x00157F17
+  (EDELog1), 0x00158829 (EDELog2), 0x0015FF67 and 0x0015FF65 name the recorded voices
+  VHDMikeLawson, HVKnightEDE and VFSEDEScientist with no condition of their own; their
+  quest vDialogueEDE has GetIsID on the three ED-Es, so its ED-E says them — its Dialogue
+  packages EDEDialoguePackage02 and 03 started no conversation before, so the logs never
+  played; checks: `fnvtool dialogue talk` with the package, the companion-ede walkthrough].
   Such a line said by another actor plays the fixed speaker's voice file when the
   actor's own voice has none (voice.rs, as for a GetIsID line);
   - **a script's Say or SayTo** whose topic has no line passing this check, judged from
@@ -607,9 +617,12 @@ All of it is in `GameSnapshot`.
 - **StartConversation from afar walks up first** (issue #1544, 2026-11-05). "The actor
   will walk to the target" before the conversation [documented: GECK wiki
   StartConversation]. With the AI running, a speaker more than 300 units from the
-  player, or in another space, records a walk-up (`Game::walk_up_greet`). The AI runs it
-  to the player, planning the way again as the player moves, and opens the conversation
-  within 150 units (`Ai::walk_up_step`). With no way there, or at the end of its way, it
+  player, or in another space, records a walk-up (`Game::walk_up_greet`). The AI walks it
+  to the player at its walking pace, planning the way again as the player moves, and
+  opens the conversation within 150 units (`Ai::walk_up_step`) [observed: the original's
+  Goodsprings settler walked at about 85 units/s, #4935; it ran before]. The walk goes on
+  inside the actor's own package radius: before #4935 a sandboxer standing in its
+  sandbox "arrived" on the walk's first frame and talked from where it stood. With no way there, or at the end of its way, it
   opens it where it is. Its package waits meanwhile, and a change of package plans the
   walk-up again. A speaker the AI does not walk (its cell not loaded) talks once it is
   within 300 units of the player, never from afar; out of the loaded area (the low
@@ -622,9 +635,24 @@ All of it is in `GameSnapshot`.
   walk-up to greet again after the conversation. Refused opens and greetings that
   do not open a conversation leave it pending; other speakers' walks are unchanged.
   [observed 2026-11-05] The Legion explorers about Nelson (nvNelsonExplorerBarkSCRIPT
-  calls StartConversation Player once its GameMode runs) greeted from 10,099 units off.
-  Now explorer 01 runs over and greets from 147 units (smoke
-  `start-conversation-walks-up`).
+  calls StartConversation Player once its GameMode runs) greeted from 10,099 units off;
+  with the walk-up explorer 01 ran over and greeted from 147 units.
+  **In the original the walk-up has no range limit, and an EvaluatePackage drops it**
+  [observed: issue #4919, save nvftest, observer follow-up 2026-11-28]:
+  - a Goodsprings settler (GSSettlerAM, Sandbox, no Dialogue package) called by a script
+    walked over from 1,200, 2,887 and 6,274 units (two exterior cells apart), and the
+    menu opened 13.0, 45.9 and 79.7 s later, 121 units off;
+  - with `evp` after the call in the same script he stayed in his sandbox for 96 s;
+  - the explorers' script calls both (`StartConversation Player`, then `evp` on all six),
+    which is why in the original none of them came from 1,224 units in 200 s (check 45);
+    explorer 01, whose Dialogue package (512 units, GREETING) was current, came within
+    about 430 units in 2.1 s of a later call with no evp.
+
+  Ours: the script's EvaluatePackage drops the actor's pending walk-up
+  (`functions::actor::evaluate_package`; the engine's own package choices keep it
+  [hypothesis]), so the explorers stay (smoke `nelson-explorers-stay`). The settler's
+  walk-up gave up on its first step in ours until #4935 (smoke
+  `start-conversation-walks-up`, now on that settler).
 - **The rule above is for the player talking to the actor. When the actor starts the
   conversation** (a force greet: StartConversation with the player, or the actor's
   Dialogue package that is not Say To), a greeting with the Goodbye flag **opens a
@@ -658,7 +686,10 @@ All of it is in `GameSnapshot`.
   topics [documented: xEdit "Add Topics"; hypothesis on the moment and that they stay
   known afterwards]; a Goodbye line ends the conversation [documented]; else the first
   follow-up the actor can say is said (§3.4) [owner statement]; else choices are offered;
-  with nothing to offer the conversation ends [hypothesis]. A `StartConversation player`
+  with nothing to offer the conversation ends [observed: observer check 72, 2026-11-26,
+  Sergeant Kilborn's vNiptonVulpes Topic003 (INFO 0x00138E1A), whose end script stops
+  the quest: the menu showed no topics and closed by itself within about 4 s of the line's
+  end, with no input; #1113]. A `StartConversation player`
   in the end result of the line that ends the conversation (Goodbye, or nothing to offer)
   is held and starts right after the conversation closes; when the conversation goes on
   it is refused, as any StartConversation while one runs (`Game::hold_force_greet`)
@@ -1255,3 +1286,8 @@ because her conversations start from packages and activations that part of the
 walk-through does not set up (the player's position, her travel). The real-data test
 `crates/fnv-game/tests/dialogue_data.rs` runs the walk-through and checks both
 conversations and the end at VCG01 200.
+
+## Wave 6D-9 Live Observations (2026-11-25)
+
+- **Live `SayTo` state, `GetTalkedToPC` / `GetTalkedToPCParam`, and ShowOff `SayTo_Get*`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_13_say_sayto_talking_emotion_and_talkedtopc`: `PROBE|w6d9_13_say_sayto_talking_emotion_and_talkedtopc|tpc(0,0,d=0,0)|t1(tk=0->1,tpc=0,e=0)|st1(1,1,0,0)|dg(0,0,0)|t2(tk=0,e=0,tpc=0,top=1,inf=1)`]: confirms `SayTo` sets `IsTalking == 1`, populates `SayTo_GetTopic` and `SayTo_GetTopicInfo` (`st1(1,1,0,0)`), leaves `GetTalkedToPC == 0` (`tpc=0`), and leaves `GetDialogueSpeaker`/`Target`/`Subject` null outside DialogueMenu (`dg(0,0,0)`).
+- **`GetActorVoiceType`, `GetLastHitCritical`, and `GetDisposition` baseline** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_23_disposition_mod_clamps_voice_and_lasthitcrit`: `PROBE|w6d9_23_disposition_mod_clamps_voice_and_lasthitcrit|disp(35,50=35,+80=35,-200=35)|vt(c1=1,c0=0,d1=1)|lhc(p=0,n=0)`; observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9p3_23_moddisposition_clamps_doc`: `PROBE|w6d9p3_23_moddisposition_clamps_doc|doc(35,50=35,+80=35,-200=35,rest=35)`]: confirms `GetActorVoiceType` returns `VTYP` for `GSChet` and `DocMitchell`, `GetLastHitCritical` starts at `0`, and `GetDisposition` reads `35` on both NPCs during initial chargen frame.

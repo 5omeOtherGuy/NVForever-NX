@@ -1780,7 +1780,7 @@ Code: `crates/fnv-world/src/sky.rs` `time_keys`, `NIGHT_KEY_BEYOND`.
     values onto an `IMGS` record's `Cinematic` grade: HDR (`0..=14`), Bloom (`15..=17`),
     and Cinematic (`25..=32`, converting tint RGB traits `29..=31` from 0–255 to 0–1).
     Traits `18..=24` (`GetHit` / `NightEye`) remain stored in `Game::traits` for script
-    readback (`GetImageSpaceTrait`) and have no rendered `Cinematic` field.
+    readback (`GetImageSpaceTrait`) and have no rendered `Cinematic` field. Traits `0..=32` round-trip cleanly on `TempCloneForm` `IMGS` clones without mutating the original, while `-1`, `33`, and non-`IMGS` forms read and stay `0.00` [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d12_21_imagespace_traits_0_to_32_and_oob` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `imgs(t0=0.90->2.25,t1=7.00,t16=0.70->1.50,t24=2.50,t32=0.00->0.75)|oob(m1=0.00,t33=0.00->0.00,ca=0.00,orig0=0.90)`; no DLL or source consulted].
   - `SetCellImageSpace` preserves the original game's documented next-load behaviour
     [documented: GECK wiki `SetCellImageSpace`, notes]: `nvforever::world::cell_image_space`
     binds an interior cell's active `IMGS` FormID (`SetCellImageSpace` override, else
@@ -1825,8 +1825,19 @@ Code: `crates/fnv-world/src/sky.rs` `time_keys`, `NIGHT_KEY_BEYOND`.
     these overrides in place (zero per-frame allocations) across both current and
     fading-out weathers, reaching `DistanceFog`, `GlobalAmbientLight`, `DirectionalLight`,
     `ClearColor`, `SkyDome`, `CloudLayer`, `GetCurrentSkyColor`, and `ImageSpaceGrade`.
-    An explicit `SetWeatherImageSpaceMod weather time 0` clears that time slot's adapter
-    rather than falling back to the authored ESM record [design].
+    Omitting the 3rd argument (`SetWeatherImageSpaceMod weather time`) clears that time
+    slot's adapter rather than falling back to the authored ESM record [design]; explicit
+    null `0` is a no-op [observed: `w6d2p2_17_weather_traits_rgb_imad_textures`].
+  - `SetWeatherRGBColor` ignores both negative values (`-1`) and values above `255255255`
+    (`256000000`) without overwriting the stored colour, while packing in-range values with
+    unmasked byte carry (`100999999` -> `100232002`) and supporting `PNAM` cloud layer
+    writes (`layer 2`: `10020030`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) +
+    xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`),
+    10 official base masters, read-only console probe
+    `w6d10_15_weather_rgb_color_nam0_pnam_layers_and_packing`
+    (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`):
+    `PROBE|w6d10_15_weather_rgb_color_nam0_pnam_layers_and_packing|nam0(0=50071135,1=150168190,3=87105138,4=255227170,9=127127127)|pnam(0=87196090,1=255255255,3=232235238)|oob(0,0)|set(ok=120200050,cry=100232002,ov=100232002,neg=100232002,p2=10020030)`;
+    zero DLL, PDB, or third-party source consulted].
 - **Game settings (`SetNumericGameSetting`, `SetStringSetting`)**:
   - Vanilla numeric (`f*`, `i*`) and string (`s*`) GMST edits write directly to
     `fnv_sim::World::setting_changes` and are visible live to `World::setting_f32`,
@@ -2166,6 +2177,14 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   same driven material (2026-10-23): the Strip's 32 street lamp beams
   (`StripLightBeamAct`, enable parents 0x0013BAE1-3, switched on at night) name the light
   `stripStreetLight` (0x0012762B, colour (150, 198, 102), fade 4) and had drawn white.
+  The Prospector Saloon's window models `indfxlightrays01`, `indfxlightraysleft01` and
+  `indfxlightraysnleftsm01` contain unlit additive shapes with bit 29 set. Their flat cards
+  share a sweep direction. Vertex alpha rises from zero near the window, peaks around
+  0.10–0.12 near that end, and fades to zero at the far end [observed, 2026-11-24,
+  vertex positions and colours read from the NIFs in Fallout - Meshes.bsa]. The geometry
+  and emittance source are enough to identify beam candidates. See the [beam census
+  design](../design/room-beams.md) for this engine's selection rules.
+
   XEMI on light references [observed, `light_survey --xemi`]: 2,508 of 10,087 interior
   lights carry one (1,497 name a LIGH, 1,011 a REGN such as NVInteriorRegion or
   NewVegasRegion); outdoors 304 of 1,070 (246 REGN, mostly InvertedDaylightRegion). In
@@ -2247,12 +2266,13 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
     "Dark values of the sum" below). The lights' and the
     ambient light's highlights (specular) take their colours back as linear light;
     taken as display values they put white sparkles on the floors of Jacobstown's lodge.
-    On first-person shapes (`FIRST_PERSON_DEPTH`: arms, held weapon, Pip-Boy),
-    shadow-casting spot lights (the player flashlight, `flashlight.rs`) are scaled down in
-    both display diffuse (`0.15`) and specular (`0.10`) (`lights/display_shader.rs`)
-    [design, #3121] so aiming into the beam's inner core does not clip the weapon and hand
-    to white, while world geometry, third-person body/weapon (`BODY_LAYER`), and
-    non-shadow-casting world spot lamps (`LIGH` `SPOT`) stay at full strength;
+    On first-person shapes (`FIRST_PERSON_DEPTH`: arms, held weapon, Pip-Boy), the
+    player flashlight (`flashlight.rs`, spot or point, with shadows or without; known by
+    the lightmapped-diffuse flag only it clears) is scaled down in both display diffuse
+    (`0.15`) and specular (`0.10`) (`lights/display_shader.rs`) [design, #3121, #3280] so
+    aiming into the beam's inner core does not clip the weapon and hand to white, while
+    world geometry, third-person body/weapon (`BODY_LAYER`), and the world's lights
+    (`LIGH`) stay at full strength;
   - shows the main view's colour clipped to 1 in the place of Tony McMapface (its curve
     in Bevy's tonemapping functions is swapped; the pass keeps running, and with it the
     eye adaptation's exposure, which Bevy applies there); the sky leaves out its inverse

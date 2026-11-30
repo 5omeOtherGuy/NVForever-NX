@@ -4,7 +4,7 @@
 mod plugin;
 pub use plugin::{finish_for_exit, FrameTelemetryPlugin};
 
-mod git_paths;
+pub(crate) mod git_paths;
 
 pub mod capture;
 pub mod records;

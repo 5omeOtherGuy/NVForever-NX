@@ -2,7 +2,7 @@
 //! "The prepared-view seam"). Lifted out of `fsr.rs` unchanged; FSR uses it, and DLSS (`dlss::dlss_pass`)
 //! uses it without creating any of FSR's state.
 //!
-//! Per camera that asks for a temporal upscaler ([`FsrUpscaling`] or [`DlssUpscaling`]):
+//! Per camera that asks for a temporal upscaler ([`FsrUpscaling`], [`DlssUpscaling`] or [`Sgsr2Upscaling`]):
 //! - [`extract`]: the camera's history metadata ([`UpscaleCamera`]), for cut detection;
 //! - [`prepare`] (`RenderSystems::PrepareViews`, before the view targets): the view checked,
 //!   the backend's [`Policy`] (render size, jitter phase count, mip bias: FSR's in `fsr.rs`,
@@ -40,6 +40,7 @@ use wgpu::util::DeviceExt;
 
 use super::{DlssUpscaling, DrawnUpscale, UpscaleDrawn, UpscaleQuality, Upscaler, UpscalerChoice};
 use crate::fsr::FsrUpscaling;
+use super::sgsr2::Sgsr2Upscaling;
 
 /// The common preparation's systems (graphics.rs adds it beside `fsr::FsrPlugin`, whose
 /// `prepare` runs after [`prepare`]).
@@ -68,6 +69,7 @@ pub(crate) enum UpscaleSettings {
     Fsr(FsrUpscaling),
     /// DLSS at a quality (`dlss::dlss_pass`).
     Dlss(UpscaleQuality),
+    Sgsr2(UpscaleQuality),
 }
 
 impl Default for UpscaleSettings {
@@ -81,6 +83,7 @@ impl UpscaleSettings {
         match self {
             Self::Fsr(fsr) => UpscalerChoice::Fsr(fsr.quality),
             Self::Dlss(quality) => UpscalerChoice::Dlss(quality),
+            Self::Sgsr2(quality) => UpscalerChoice::Sgsr2(quality),
         }
     }
 
@@ -169,6 +172,7 @@ pub(crate) fn policy(
     match settings {
         UpscaleSettings::Fsr(fsr) => crate::fsr::policy(fsr.quality, output, limits),
         UpscaleSettings::Dlss(quality) => crate::dlss::sizing::policy(quality, output, dlss_optimal(quality)),
+        UpscaleSettings::Sgsr2(quality) => super::sgsr2::policy(quality, output, limits),
     }
 }
 
@@ -178,22 +182,21 @@ pub(crate) fn jitter_offset(frame: u32, phases: i32) -> Vec2 {
     Vec2::from_array(wgpu_ffx::get_jitter_offset((frame % i32::MAX as u32) as i32, phases))
 }
 
-/// The upscaler a camera's components ask for: FSR where the device can run it, else DLSS's
-/// component. The graphics settings put `DlssUpscaling` on the camera only while DLSS is the
-/// effective choice (`graphics::apply`, `upscaler::UpscalerStatus`), and never both; FSR is
-/// taken first. A DLSS camera does not depend on FSR's support.
-pub(crate) fn camera_settings(fsr: Option<&FsrUpscaling>, dlss: Option<&DlssUpscaling>, fsr_supported: bool) -> Option<UpscaleSettings> {
-    match (fsr, dlss) {
-        (Some(fsr), _) => fsr_supported.then_some(UpscaleSettings::Fsr(*fsr)),
-        (None, Some(dlss)) => Some(UpscaleSettings::Dlss(dlss.quality)),
-        (None, None) => None,
+/// The upscaler a camera's components ask for. Graphics settings install the component
+/// for the effective choice. The FSR component also supports direct callers, so check
+/// the device flag before preparing it.
+pub(crate) fn camera_settings(fsr: Option<&FsrUpscaling>, dlss: Option<&DlssUpscaling>, sgsr2: Option<&Sgsr2Upscaling>, fsr_supported: bool) -> Option<UpscaleSettings> {
+    match (fsr, dlss, sgsr2) {
+        (Some(fsr), _, _) => fsr_supported.then_some(UpscaleSettings::Fsr(*fsr)),
+        (None, Some(dlss), _) => Some(UpscaleSettings::Dlss(dlss.quality)),
+        (None, None, sgsr2) => sgsr2.map(|s| UpscaleSettings::Sgsr2(s.0)),
     }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn extract(
     mut commands: Commands,
-    cameras: Extract<Query<(RenderEntity, &Camera, &Projection, &GlobalTransform, Option<&FsrUpscaling>, Option<&DlssUpscaling>)>>,
+    cameras: Extract<Query<(RenderEntity, &Camera, &Projection, &GlobalTransform, Option<&FsrUpscaling>, Option<&DlssUpscaling>, Option<&Sgsr2Upscaling>)>>,
     existing: Query<Entity, With<UpscaleCamera>>,
     frame: Extract<Res<FrameCount>>,
     time: Extract<Res<Time<Real>>>,
@@ -203,8 +206,8 @@ pub(crate) fn extract(
     pipboy_screen: Extract<Option<Res<nvf_play::pipboy::PipBoyScreen>>>,
 ) {
     let mut active = Vec::new();
-    for (entity, camera, projection, transform, fsr, dlss) in &cameras {
-        let (Some(settings), Projection::Perspective(projection)) = (camera_settings(fsr, dlss, support.0), projection) else { continue };
+    for (entity, camera, projection, transform, fsr, dlss, sgsr2) in &cameras {
+        let (Some(settings), Projection::Perspective(projection)) = (camera_settings(fsr, dlss, sgsr2, support.0), projection) else { continue };
         if !camera.is_active || camera.physical_viewport_size().is_none_or(|s| s.x < 32 || s.y < 32) {
             continue;
         }
@@ -387,8 +390,10 @@ pub(crate) fn prepare(
         let render_size = policy.render_size;
         renderer.0.get_or_insert_with(|| Pipelines::new(device.wgpu_device()));
         // DLSS's own usages on the cameras it draws (FSR adds its own in `fsr::prepare`).
-        if matches!(camera.settings, UpscaleSettings::Dlss(_)) {
-            usages.0 |= crate::dlss::main_texture_usages();
+        match camera.settings {
+            UpscaleSettings::Dlss(_) => usages.0 |= crate::dlss::main_texture_usages(),
+            UpscaleSettings::Sgsr2(_) => usages.0 |= wgpu::TextureUsages::STORAGE_BINDING,
+            UpscaleSettings::Fsr(_) => {}
         }
         // Bevy applies its projection jitter with the opposite displacement sign.
         jitter.offset = -jitter_offset(camera.frame, policy.jitter_phases);
@@ -605,6 +610,7 @@ mod tests {
         let (render, output) = (UVec2::new(853, 480), UVec2::new(1280, 720));
         assert!(allocates_fsr_state(Upscaler::Fsr));
         assert!(!allocates_fsr_state(Upscaler::Dlss));
+        assert!(!allocates_fsr_state(Upscaler::Sgsr2));
         assert!(!allocates_fsr_state(Upscaler::Off));
         let dlss = allocation_plan(Upscaler::Dlss, render, output);
         assert_eq!(dlss, common_textures(render, output).to_vec(), "only the common prepared view");
@@ -627,19 +633,19 @@ mod tests {
     #[test]
     fn switching_off_fsr_and_dlss_in_the_common_state() {
         let (render, output) = (UVec2::new(853, 480), UVec2::new(1280, 720));
-        let unsupported = || camera_settings(Some(&FsrUpscaling::default()), None, false);
+        let unsupported = || camera_settings(Some(&FsrUpscaling::default()), None, None, false);
         // Off: no component, no prepared view.
-        assert!(camera_settings(None, None, true).is_none());
+        assert!(camera_settings(None, None, None, true).is_none());
         assert!(unsupported().is_none(), "FSR where the device cannot run it renders natively");
         // Off -> FSR: made.
-        let fsr_camera = camera(camera_settings(Some(&FsrUpscaling::default()), None, true).unwrap(), 10);
+        let fsr_camera = camera(camera_settings(Some(&FsrUpscaling::default()), None, None, true).unwrap(), 10);
         assert_eq!(fsr_camera.settings.choice(), UpscalerChoice::Fsr(Quality));
         assert_eq!(transition(None, &fsr_camera, render, output), Transition::Recreate);
         // FSR, the next frame: kept, no reset.
         let next = camera(fsr(Quality), 11);
         assert_eq!(transition(Some((&fsr_camera, render, output)), &next, render, output), Transition::Keep { reset: false });
         // FSR -> DLSS at the same sizes: a new backend is made again.
-        let dlss_camera = camera(camera_settings(None, Some(&DlssUpscaling { quality: Quality }), true).unwrap(), 12);
+        let dlss_camera = camera(camera_settings(None, Some(&DlssUpscaling { quality: Quality }), None, true).unwrap(), 12);
         assert_eq!(dlss_camera.settings.choice(), UpscalerChoice::Dlss(Quality));
         assert_eq!(transition(Some((&next, render, output)), &dlss_camera, render, output), Transition::Recreate);
         // DLSS's quality changed at the sizes DLSS reported: kept, but a cut.
@@ -651,7 +657,7 @@ mod tests {
         // DLSS -> FSR: made again, with FSR's own state.
         assert_eq!(transition(Some((&balanced, render, output)), &camera(fsr(Quality), 14), render, output), Transition::Recreate);
         // FSR is taken when both components are there (the settings never put both).
-        assert_eq!(camera_settings(Some(&FsrUpscaling::default()), Some(&DlssUpscaling { quality: Performance }), true).unwrap().upscaler(), Upscaler::Fsr);
+        assert_eq!(camera_settings(Some(&FsrUpscaling::default()), Some(&DlssUpscaling { quality: Performance }), None, true).unwrap().upscaler(), Upscaler::Fsr);
     }
 
     #[test]
@@ -686,11 +692,11 @@ mod tests {
     fn the_components_choose_the_backend_and_a_dlss_camera_gets_no_fsr_state() {
         for quality in UpscaleQuality::ALL {
             for fsr_supported in [true, false] {
-                let dlss = camera_settings(None, Some(&DlssUpscaling { quality }), fsr_supported).unwrap();
+                let dlss = camera_settings(None, Some(&DlssUpscaling { quality }), None, fsr_supported).unwrap();
                 assert!(matches!(dlss, UpscaleSettings::Dlss(q) if q == quality), "{quality:?} {fsr_supported}");
                 assert!(!allocates_fsr_state(dlss.upscaler()));
             }
-            let fsr_camera = camera_settings(Some(&FsrUpscaling { quality, sharpness: 0.2 }), None, true).unwrap();
+            let fsr_camera = camera_settings(Some(&FsrUpscaling { quality, sharpness: 0.2 }), None, None, true).unwrap();
             assert!(matches!(fsr_camera, UpscaleSettings::Fsr(f) if f.quality == quality), "FSR stays FSR");
         }
     }

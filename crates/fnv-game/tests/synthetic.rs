@@ -2816,9 +2816,9 @@ fn weapon_out_and_weapon_animation_type() {
     // Nothing equipped: Hand to Hand.
     assert_eq!(ask(&mut g, GET_WEAPON_ANIM_TYPE), 1.0);
     // The record's 14 types (0 Hand to Hand … 13 Thrown) as the function numbers them:
-    // both pistols 4, the ballistic and energy rifles 5, Thrown the catch-all.
+    // both pistols 4, the ballistic and energy rifles 5, Thrown shares 9 with Grenade.
     let codes: Vec<i64> = (0..=13).map(weapon_anim_code).collect();
-    assert_eq!(codes, [1, 2, 3, 4, 4, 5, 6, 5, 7, 8, 9, 10, 11, 0]);
+    assert_eq!(codes, [1, 2, 3, 4, 4, 5, 6, 5, 7, 8, 9, 10, 11, 9]);
     assert_eq!(weapon_anim_code(99), 0);
 }
 
@@ -3829,6 +3829,49 @@ fn remove_event_handler_respects_priority_and_zero_wildcard() {
     assert_eq!(q(&mut g, "SetFunctionValue (RemoveEventHandler \"W6Rem\" TestSet \"priority\"::0)"), XVal::Num(1.0));
     assert_eq!(q(&mut g, "DispatchEventAlt \"W6Rem\" 77\nSetFunctionValue TestGlobal"), XVal::Num(0.0));
     assert_eq!(q(&mut g, "SetFunctionValue (RemoveEventHandler \"W6Rem\" TestSet)"), XVal::Num(0.0));
+}
+
+#[test]
+fn jip_quest_stage_handler_exact_stage_zero_and_duplicate_return() {
+    use fnv_script::vm::XVal;
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    let q = |g: &mut fnv_game::Game, body: &str| {
+        g.run_query(
+            &format!("ref cb10\nref cb0\nint r1\nint r2\nint r3\nint r4\nBegin Function {{ }}\n{body}\nEnd\n"),
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let res = q(
+        &mut g,
+        "set TestGlobal to 0
+         let cb10 := (Begin Function {ref qst, int stg}
+           if eval (GetSelfAlt == 0) && (qst == Q) && (stg == 10) && (GetStage Q == 10)
+             let TestGlobal := TestGlobal + 1
+           endif
+         End)
+         let cb0 := (Begin Function {ref qst, int stg}
+           let TestGlobal := TestGlobal + 100
+         End)
+         let r1 := SetOnQuestStageEventHandler cb10 1 Q 10
+         let r2 := SetOnQuestStageEventHandler cb10 1 Q 10
+         SetOnQuestStageEventHandler cb0 1 Q 0
+         SetStage Q 10
+         let r3 := SetOnQuestStageEventHandler cb10 0 Q 10
+         let r4 := SetOnQuestStageEventHandler cb10 0 Q 10
+         SetFunctionValue (r1 * 1000 + r2 * 100 + r3 * 10 + r4)",
+    );
+    assert!(
+        !g.events.iter().any(|e| matches!(e.kind, fnv_game::trace::EventKind::ScriptError { .. })),
+        "unexpected script error: {:?}",
+        g.events
+    );
+    // ret=1,0,1,0 (add=1, dup=0, rem=1, miss=0)
+    assert_eq!(res, XVal::Num(1010.0));
+    // cb10 fired once with GetSelfAlt==0 & POST-update GetStage==10 (+1); cb0 (stage 0) did NOT fire on stage 10.
+    assert_eq!(g.world.global(FormId(GLOBAL)).unwrap(), 1.0);
 }
 
 #[test]
@@ -5445,7 +5488,7 @@ fn jip_batch_four_reads_and_sets_record_traits() {
     assert_eq!(n(&mut g, "GetClassFlag TestClass 1"), num(0.0));
     assert_eq!(n(&mut g, "GetClassFlag TestClass 4"), num(1.0), "service bit 2, alcohol");
     assert_eq!(n(&mut g, "GetClassFlag TestClass 19"), num(1.0), "service bit 17, repair");
-    assert_eq!(n(&mut g, "SetClassTraitNumeric TestClass 2 34"), num(34.0));
+    assert_eq!(n(&mut g, "SetClassTraitNumeric TestClass 2 34"), num(0.0));
     assert_eq!(n(&mut g, "GetClassTraitNumeric TestClass 2"), num(34.0));
     q(&mut g, "SetClassFlag TestClass 19 0\nSetClassFlag TestClass 1 1");
     assert_eq!((n(&mut g, "GetClassFlag TestClass 19"), n(&mut g, "GetClassFlag TestClass 1"), n(&mut g, "GetClassFlag TestClass 4")), (num(0.0), num(1.0), num(1.0)));

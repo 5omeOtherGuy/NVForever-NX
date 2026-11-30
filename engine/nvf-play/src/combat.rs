@@ -2126,7 +2126,7 @@ impl Plugin for CombatPlugin {
                 key: "localized-dt-dr",
                 group: crate::pause::GROUP_MENUS,
                 label: "Localized armor DT/DR",
-                note: "On: head hits use only worn head armor DT/DR and body hits only worn body armor; explosions use all worn armor and innate DT/DR still applies. Off: full worn armor everywhere.",
+                note: "On: head hits use only head armor DT/DR, body hits only body armor; explosions use all armor, innate DT/DR still applies. Off: full worn armor.",
                 switches: "",
                 get: |w| w.resource::<LocalizedDtDr>().0,
                 set: |w, on| w.resource_mut::<LocalizedDtDr>().0 = on,

@@ -126,9 +126,15 @@ is not covered: the frames show no weapon.
   gripping hand came to the eye's depth (Trail Carbine 0.35 units ahead, Cowboy
   Repeater −1.6; Varmint Rifle 14.8) [observed: the motion trace, 2026-11-17] and the
   right forearm, reaching back past the camera, filled the bottom of the view (the
-  owner's video). The node goes on along the line of sight until the right hand is 12
+  owner's video). The node goes on along the line of sight until the right hand is 3
   units ahead of the eye (`iron_sights::eye_relief`, measured while the gun is only
   held, not while a lever is worked); the sights stay on the eye's line [design].
+  (12 units until 2026-11-30.) Down the sights the arms rig zooms with the view: drawn
+  as at the unzoomed view, the share of the way the sights are up, so the gun is
+  magnified as the world is and the hand and forearm leave the frame [design: the owner,
+  2026-11-30, a screenshot of the original's Cowboy Repeater down its sights, the rear
+  sight ring about two fifths of the view's height with the front post inside, no hand;
+  this section's "both points of view zoom" hypothesis]. Not with a 3D scope.
   Only weapons whose model has the node; the others keep the original aim
   [design: the owner, 2026-10-20, "check its nif for the sight node"]. The crosshair is
   hidden while the sights come up [design: the owner, 2026-10-20]. The switch is on the

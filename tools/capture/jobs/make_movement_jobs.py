@@ -42,6 +42,27 @@ def leave_doc_house():
             {"frames": cs.AFTER_DOOR_FRAMES}]
 
 
+# The message-box menu [observed: capture_quests.py MESSAGE_MENU]. Leaving Doc Mitchell's
+# house on a new character, the add-ons' intro boxes open and pause the game until closed
+# [observed: the owner, mv_weapon_speeds run of 2026-11-29: the clock stood still and held
+# keys moved nobody until the boxes were closed by hand].
+MESSAGE_MENU = 1001
+BOXES = 8
+BOX_WAIT_FRAMES = 300
+
+
+def close_message_boxes():
+    """Up to BOXES times: wait (at most BOX_WAIT_FRAMES) for a message box, note whether
+    one was open, close menus (the console's CloseAllMenus, as capture_quests.py does)."""
+    probe = cs.function(["float fV"], ["let fV := 0", f"if MenuMode {MESSAGE_MENU}", "  let fV := 1", "endif",
+                                       "SetFunctionValue fV"])
+    out = []
+    for k in range(BOXES):
+        out += [{"until": probe, "max_frames": BOX_WAIT_FRAMES}, cs.query(probe, f"message box {k}", "open"),
+                {"console": "CloseAllMenus"}, {"frames": 3}]
+    return out
+
+
 def num(expr, label, field, decls=()):
     return cs.query(cs.function(list(decls) + ["float fV"], [f"let fV := {expr}", "SetFunctionValue fV"]), label, field)
 
@@ -230,19 +251,23 @@ def weapon_speeds():
     hud.md 14.1, hud_states; the 1 s hold is longer than the 0.5 s of controls.md 3,
     hypothesis]. Block is bound to a mouse button only, so its key is GetControl 6 1
     (257) [observed: ext-input.md 2, hud.md 14.1]. God mode is off while the leg is
-    crippled [hypothesis: it may keep the limb whole]. Each stretch logs IsWeaponOut and
-    IsRunning, so a state that did not take shows."""
+    crippled [hypothesis: it may keep the limb whole]. Each stretch logs IsWeaponOut,
+    IsRunning and MenuMode, so a state that did not take, or a box that paused the game,
+    shows. The add-ons' intro boxes are closed after the door, and menus before each
+    stretch."""
     x, y = RUN_START
-    steps = list(PROTECT) + leave_doc_house()
+    steps = list(PROTECT) + leave_doc_house() + close_message_boxes()
     steps += [{"script": cs.run_script(["player.AddItem {0} 1 1", "player.AddItem {1} 1 1", "player.EquipItem {0} 0 1"],
                                        CTX, [PISTOL, RIFLE])},
               {"frames": 60}]
 
     def stretch(label, controls, start_y):
-        s = [setpos(x, start_y, GROUND_Z + 4), script("player.SetAngle Z 0"), {"frames": 120},
+        s = [{"console": "CloseAllMenus"}, {"frames": 3},
+             setpos(x, start_y, GROUND_Z + 4), script("player.SetAngle Z 0"), {"frames": 120},
              num("player.IsWeaponOut", f"{label} out", "value"), remember_t0()] + samples(label, 3)
         s += [hold(c) for c in controls] + samples(f"{label} held", 90)
-        s += [num("player.IsRunning", f"{label} held", "running")] + [release(c) for c in controls]
+        s += [num("player.IsRunning", f"{label} held", "running"), num("MenuMode", f"{label} held", "menu")]
+        s += [release(c) for c in controls]
         return s + [{"frames": 30}]
 
     def gaits(prefix, walks=("forward", "back", "right")):

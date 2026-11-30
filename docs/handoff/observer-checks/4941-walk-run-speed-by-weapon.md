@@ -17,6 +17,10 @@ way [hypothesis]. The speeds tell which.
 
 - Set-up: god mode and AI detection off, Always Run on, on the flat ground north of Doc
   Mitchell's house ((-72400, 4100), heading north).
+- The add-ons' intro message boxes open after the front door on a new character and pause
+  the game until closed [observed: the owner's first run of the job, 2026-11-29]: the job
+  closes them (`CloseAllMenus`) and closes menus again before each stretch; by hand, close
+  them first. A stretch whose `menu` reads 1, or whose clock stands still, is void.
 - For each of: the pistol equipped but holstered; the 9mm Pistol out (`000E3778`); the Varmint
   Rifle out (`0007EA24`); fists raised; fists raised and blocking (walking forward only); the
   pistol out with the left leg crippled (`player.DamageAV LeftMobilityCondition 100`, walking

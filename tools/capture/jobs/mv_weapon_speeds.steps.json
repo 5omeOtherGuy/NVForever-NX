@@ -71,10 +71,136 @@
    "frames": 300
   },
   {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 0",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 1",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 2",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 3",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 4",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 5",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 6",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
+   "until": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "max_frames": 300
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := 0\nif MenuMode 1001\n  let fV := 1\nendif\nSetFunctionValue fV\nEnd\n",
+   "label": "message box 7",
+   "field": "open"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
+  },
+  {
    "script": "float fM1\nref rF1\nref rF2\nBegin Function { }\nlet fM1 := GetModIndex \"FalloutNV.esm\"\nlet rF1 := BuildRef fM1 931704\nlet rF2 := BuildRef fM1 518692\nplayer.AddItem rF1 1 1\nplayer.AddItem rF2 1 1\nplayer.EquipItem rF1 0 1\nSetFunctionValue 1\nEnd\n"
   },
   {
    "frames": 60
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -571,6 +697,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "holstered walk forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -578,6 +709,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -1074,6 +1211,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "holstered walk back held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -1081,6 +1223,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -1577,6 +1725,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "holstered walk right held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -1584,6 +1737,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -2077,6 +2236,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "holstered run forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 0\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -2092,6 +2256,12 @@
    "query": "float fV\nBegin Function { }\nlet fV := player.IsWeaponOut\nSetFunctionValue fV\nEnd\n",
    "label": "pistol drawn",
    "field": "value"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -2588,6 +2758,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "pistol walk forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -2595,6 +2770,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -3091,6 +3272,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "pistol walk back held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -3098,6 +3284,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -3594,6 +3786,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "pistol walk right held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -3601,6 +3798,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -4094,6 +4297,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "pistol run forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 0\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -4132,6 +4340,12 @@
    "query": "float fV\nBegin Function { }\nlet fV := player.IsWeaponOut\nSetFunctionValue fV\nEnd\n",
    "label": "rifle drawn",
    "field": "value"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -4628,6 +4842,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "rifle walk forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -4635,6 +4854,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -5131,6 +5356,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "rifle walk back held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -5138,6 +5368,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -5634,6 +5870,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "rifle walk right held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -5641,6 +5882,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -6134,6 +6381,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "rifle run forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 0\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -6172,6 +6424,12 @@
    "query": "float fV\nBegin Function { }\nlet fV := player.IsWeaponOut\nSetFunctionValue fV\nEnd\n",
    "label": "fists drawn",
    "field": "value"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -6668,6 +6926,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "fists walk forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -6675,6 +6938,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -7171,6 +7440,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "fists walk back held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -7178,6 +7452,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4400\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -7674,6 +7954,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "fists walk right held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -7681,6 +7966,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -8174,6 +8465,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "fists run forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 0\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -8189,6 +8485,12 @@
    "query": "float fV\nBegin Function { }\nlet fV := IsControlPressed 6\nSetFunctionValue fV\nEnd\n",
    "label": "fists blocking",
    "field": "pressed"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -8685,6 +8987,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "fists blocking walk forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -8746,6 +9053,12 @@
    "query": "float fV\nBegin Function { }\nlet fV := player.GetAV LeftMobilityCondition\nSetFunctionValue fV\nEnd\n",
    "label": "left leg",
    "field": "condition"
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -9242,6 +9555,11 @@
    "field": "running"
   },
   {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "pistol crippled walk forward held",
+   "field": "menu"
+  },
+  {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 9\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"
   },
   {
@@ -9249,6 +9567,12 @@
   },
   {
    "frames": 30
+  },
+  {
+   "console": "CloseAllMenus"
+  },
+  {
+   "frames": 3
   },
   {
    "script": "Begin Function { }\nplayer.SetPos X -72400\nplayer.SetPos Y 4100\nplayer.SetPos Z 8356\nSetFunctionValue 1\nEnd\n"
@@ -9740,6 +10064,11 @@
    "query": "float fV\nBegin Function { }\nlet fV := player.IsRunning\nSetFunctionValue fV\nEnd\n",
    "label": "pistol crippled run forward held",
    "field": "running"
+  },
+  {
+   "query": "float fV\nBegin Function { }\nlet fV := MenuMode\nSetFunctionValue fV\nEnd\n",
+   "label": "pistol crippled run forward held",
+   "field": "menu"
   },
   {
    "script": "int iK\nBegin Function { }\nlet iK := GetControl 0\nReleaseKey iK\nSetFunctionValue 1\nEnd\n"

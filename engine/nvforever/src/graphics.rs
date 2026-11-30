@@ -273,6 +273,9 @@ pub struct Graphics {
     /// Physical PBR lighting (graphics-enhanced.md §3.25; off in both presets, fixed at the
     /// start: nvf_assets `authored::set_physical_pbr`) [design, #3827].
     pub physical_pbr: bool,
+    /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
+    /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
+    pub subsurface_scattering: bool,
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
@@ -287,7 +290,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
 /// order of [`Graphics::describe`].
-pub const KEYS: [&str; 33] = [
+pub const KEYS: [&str; 34] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -320,6 +323,7 @@ pub const KEYS: [&str; 33] = [
     "aerial-perspective",
     "night-sky-detail",
     "physical-pbr",
+    "subsurface-scattering",
     "distant-lights",
 ];
 
@@ -402,6 +406,7 @@ impl Graphics {
             // Off in every preset: an addition of our own [design, #2995].
             night_sky_detail: false,
             physical_pbr: false,
+            subsurface_scattering: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
         }
@@ -434,6 +439,7 @@ impl Graphics {
             "aerial-perspective" => &mut self.aerial_perspective,
             "night-sky-detail" => &mut self.night_sky_detail,
             "physical-pbr" => &mut self.physical_pbr,
+            "subsurface-scattering" => &mut self.subsurface_scattering,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
@@ -520,6 +526,7 @@ impl Graphics {
             (self.aerial_perspective, "aerial perspective"),
             (self.night_sky_detail, "night sky detail"),
             (self.physical_pbr, "physical PBR lighting"),
+            (self.subsurface_scattering, "subsurface scattering"),
             (self.distant_lights, "distant lights"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
@@ -786,7 +793,7 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain())
             .add_systems(PostUpdate, log_shadow_map.before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades));
@@ -1094,7 +1101,7 @@ fn apply(
     fsr_support: Res<crate::fsr::FsrSupport>,
     status: Option<Res<UpscalerStatus>>,
     mut sky: ResMut<SkyState>,
-    cams: Query<(Entity, &Msaa, Option<&FsrUpscaling>, Option<&DlssUpscaling>, Has<crate::taa::TemporalAa>, Has<Fxaa>, Has<Smaa>), With<FlyCam>>,
+    cams: Query<(Entity, &Msaa, Option<&FsrUpscaling>, Option<&DlssUpscaling>, Option<&crate::upscaler::sgsr2::Sgsr2Upscaling>, Has<crate::taa::TemporalAa>, Has<Fxaa>, Has<Smaa>), With<FlyCam>>,
     suns: Query<(Entity, &DirectionalLight), With<Sun>>,
     eye: Res<crate::eye_adapt::EyeCurve>,
     cutouts: Option<ResMut<nvf_assets::nif_material::BlendedCutouts>>,
@@ -1107,8 +1114,8 @@ fn apply(
     if cam_count == 0 {
         return;
     }
-    let upscaler = crate::upscaler::effective_temporal(g.fsr(), fsr_support.0, status.as_deref());
-    let (fsr, dlss) = (upscaler.fsr(), upscaler.dlss());
+    let upscaler = crate::upscaler::effective_temporal(g.upscaler, fsr_support.0, status.as_deref());
+    let (fsr, dlss, sgsr2) = (upscaler.fsr(), upscaler.dlss(), upscaler.sgsr2());
     let temporal = upscaler != UpscalerChoice::Off;
     // Blended shapes that draw the same as cut-outs (the corn rows) are cut-outs for a
     // temporal upscaler, which needs their depth and motion (nif_material::BlendedCutouts).
@@ -1116,8 +1123,9 @@ fn apply(
         cutouts.set_if_neq(nvf_assets::nif_material::BlendedCutouts(temporal));
     }
     let want_msaa = if g.screen_aa == ScreenAa::Off && !temporal { msaa.0 } else { Msaa::Off };
-    let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, taa, fxaa, smaa)| {
+    let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, actual_sgsr2, taa, fxaa, smaa)| {
         *actual_msaa == want_msaa && actual_fsr.map(|f| f.quality) == fsr && actual_dlss.map(|d| d.quality) == dlss
+            && actual_sgsr2.map(|s| s.0) == sgsr2
             && taa == (g.screen_aa == ScreenAa::Taa && !temporal)
             && fxaa == (g.screen_aa == ScreenAa::Fxaa && !temporal)
             && smaa == (g.screen_aa == ScreenAa::Smaa && !temporal)
@@ -1135,6 +1143,7 @@ fn apply(
         let previous_effective = if previous.screen_aa == ScreenAa::Off && *effective == UpscalerChoice::Off { *saved } else { Msaa::Off };
         previous_effective != want_msaa || *saved != msaa.0
     });
+    let sgsr2_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.sgsr2() != sgsr2);
     let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.fsr() != fsr);
     let dlss_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.dlss() != dlss);
     *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities, air));
@@ -1217,6 +1226,11 @@ fn apply(
         } else {
             e.remove::<DlssUpscaling>();
         }
+        if let Some(quality) = sgsr2 {
+            e.insert((crate::upscaler::sgsr2::Sgsr2Upscaling(quality), TemporalJitter::default(), MipBias(-1.0)));
+        } else {
+            e.remove::<crate::upscaler::sgsr2::Sgsr2Upscaling>();
+        }
         if !temporal {
             e.remove::<bevy::core_pipeline::prepass::MotionVectorPrepass>();
         }
@@ -1268,6 +1282,9 @@ fn apply(
     }
     if let Some(quality) = dlss.filter(|_| dlss_changed) {
         info!("graphics: DLSS {quality:?} active; native anti-aliasing off");
+    }
+    if let Some(quality) = sgsr2.filter(|_| sgsr2_changed) {
+        info!("graphics: SGSR 2 {} active; native anti-aliasing off", quality.name());
     }
 }
 
@@ -1335,7 +1352,7 @@ mod tests {
     #[test]
     fn dlss_owns_aa_like_fsr_without_fsr_components_and_off_restores_the_saved_native_choice() {
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None };
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             let (mut app, camera) = aa_app(selected, true);
             app.update();
@@ -1389,7 +1406,7 @@ mod tests {
     fn fsr_keeps_drawing_while_dlss_waits_for_a_restart() {
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
         let (mut app, camera) = aa_app(ScreenAa::Smaa, true);
-        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None };
+        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
         let mut status = UpscalerStatus::new(stock);
         status.update(UpscalerChoice::Fsr(UpscaleQuality::Balanced));
         app.insert_resource(status);
@@ -1423,7 +1440,7 @@ mod tests {
             g.sharpen = true;
             g.upscaler = requested;
         }
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None };
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
         let mut status = UpscalerStatus::new(ready);
         status.update(requested);
         app.insert_resource(status);
@@ -1431,7 +1448,7 @@ mod tests {
         let entity = app.world().entity(camera);
         assert!(!entity.contains::<FsrUpscaling>(), "no FSR component");
         assert!(!fsr_active(app.world()) && crate::upscaler::temporal_active(app.world()));
-        let settings = prep::camera_settings(entity.get::<FsrUpscaling>(), entity.get::<DlssUpscaling>(), true).expect("a temporal camera");
+        let settings = prep::camera_settings(entity.get::<FsrUpscaling>(), entity.get::<DlssUpscaling>(), None, true).expect("a temporal camera");
         assert!(matches!(settings, UpscaleSettings::Dlss(UpscaleQuality::Performance)));
         assert!(!prep::allocates_fsr_state(settings.upscaler()), "the common prepared view only");
         let output = UVec2::new(1280, 720);

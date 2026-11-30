@@ -4333,3 +4333,8 @@ capture setup, so every part of a check that needs an interior is still open.
      same way. Capture a frame aimed down the Red Glare (`NVDLC04WeapRedGlare`) in daylight
      or a lit interior (and optionally the K9000/FIDO and Gauss Rifle) and confirm the
      window shape, red tint strength, reticle colour/opacity, and edge framing.
+     In NVForever, stand beside reflective water with clouds visible in its mirror.
+     Note the water and reflected clouds before aiming, then aim the Red Glare with
+     the water and sky in view. Verify the tint is confined to the scope overlay:
+     the water reflection itself receives zero `SuperRedFilter:0` tint and no
+     mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.

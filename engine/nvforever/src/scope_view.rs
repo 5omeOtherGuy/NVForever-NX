@@ -69,10 +69,10 @@ use std::sync::Arc;
 pub const SCOPE_LAYER: usize = 13;
 /// The render layer of the scope's multiply-blended shapes (tinted filters/vignettes/reticles)
 /// rendered onto opaque white before multiplying the zoomed world [design, #3225].
-pub const SCOPE_MULTIPLY_LAYER: usize = 23;
+pub const SCOPE_MULTIPLY_LAYER: usize = 25;
 /// The render layer of the scope's additive shapes (lens glare, OWB colour filters) rendered
 /// onto black before adding to the zoomed world [design, #3225].
-pub const SCOPE_ADD_LAYER: usize = 24;
+pub const SCOPE_ADDITIVE_LAYER: usize = 26;
 /// Where the picture is put, far from the world and the other menus' models (Bevy space)
 /// [design].
 const PLACE: Vec3 = Vec3::new(0.0, -220_000.0, 0.0);
@@ -425,7 +425,7 @@ fn spawn_scope_overlay(
 ) -> (Vec<Entity>, ScopeCompositeTargets, ScopePassCounts, f32) {
     let over_layer = RenderLayers::layer(SCOPE_LAYER);
     let mul_layer = RenderLayers::layer(SCOPE_MULTIPLY_LAYER);
-    let add_layer = RenderLayers::layer(SCOPE_ADD_LAYER);
+    let add_layer = RenderLayers::layer(SCOPE_ADDITIVE_LAYER);
     // Game space (Z up) into Bevy's (Y up), as the world root does.
     let place = Affine3A::from_translation(PLACE) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_2);
     let to = |p: Vec3| place.transform_point3(p);
@@ -993,7 +993,7 @@ mod tests {
                 saw_mul_cam = true;
             }
             if name == "Scope Additive:5" || name == "Scope TintRing:0" {
-                assert_eq!(er.get::<RenderLayers>(), Some(&RenderLayers::layer(SCOPE_ADD_LAYER)));
+                assert_eq!(er.get::<RenderLayers>(), Some(&RenderLayers::layer(SCOPE_ADDITIVE_LAYER)));
                 let mat_handle = er.get::<MeshMaterial3d<NifMaterial>>().expect("material");
                 assert!(materials.get(&mat_handle.0).expect("asset").extension.add_linear);
                 saw_add_linear += 1;

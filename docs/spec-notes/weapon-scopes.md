@@ -56,6 +56,26 @@ Holorifle.
 
 ## 3. The picture (MOD3)
 
+Archive survey [observed, Fallout: New Vegas 1.4.0.525, 2026-11-30]. From the
+repository root, use the installed game’s `Data` directory as `$data`. List each
+of `Fallout - Meshes.bsa`, `DeadMoney - Main.bsa`, `HonestHearts - Main.bsa`,
+`OldWorldBlues - Main.bsa`, `LonesomeRoad - Main.bsa`, and
+`GunRunnersArsenal - Main.bsa` and take each scope’s full `files[].path` from its
+listing, including the `meshes` prefix. Decode that path in the same archive.
+For example, in PowerShell:
+
+```powershell
+fnvtool bsa list "$data/Fallout - Meshes.bsa" --no-content-hash
+fnvtool nif decode "$data/Fallout - Meshes.bsa" --path 'meshes\interface\hud\mildotscope.nif' --schema schemas/nif
+fnvtool nif decode "$data/LonesomeRoad - Main.bsa" --path 'meshes\nvdlc04\interface\hud\nvdlc04redglarescope.nif' --schema schemas/nif
+fnvtool esm decode "$data/LonesomeRoad.esm" --edid NVDLC04WeapRedGlare --schema schemas/fnv
+```
+
+The NIF decode provides the block names, alpha properties, geometry and vertex
+colours. The ESM decode confirms the Red Glare weapon's `MOD3`. The completeness
+of the six-master weapon mapping and the other weapon assignments below are
+[hypothesis] until each master’s WEAP records have been checked.
+
 Base-game four-shape scopes share one layout [observed: `fnvtool nif decode` of
 `mildotscope.nif`, `varmitscope.nif`, `duplexscope.nif`, `biggamescope.nif`,
 `germanscope.nif`, `laserscope.nif`, `scope3.nif`, `binoculars.nif` in
@@ -69,12 +89,11 @@ looked at along +Y:
 | `TintRing:0` | a faint coloured ring of vertex colours (additive, flags 4109; alpha 0–0.05 in `mildotscope.nif`, up to 0.60 in `laserscope.nif`) | ±373 |
 | `Additive01:5` | the lens glare (`scope01.dds`), additive (flags 4109) | ±435 |
 
-Other base-game and add-on scope models in the six masters (`FalloutNV.esm`,
-`DeadMoney.esm`, `HonestHearts.esm`, `OldWorldBlues.esm`, `LonesomeRoad.esm`,
-`GunRunnersArsenal.esm`; Dead Money, Honest Hearts and GRA add no new scope NIFs and reuse
-the base files) use different layouts, including multiply-blended and untextured
-full-window tint/vignette shapes [observed: `fnvtool bsa list` and `fnvtool nif decode`
-across `Fallout - Meshes.bsa`, `OldWorldBlues - Main.bsa`, `LonesomeRoad - Main.bsa`]:
+Other scope files in `Fallout - Meshes.bsa`, `OldWorldBlues - Main.bsa`, and
+`LonesomeRoad - Main.bsa` use different layouts with multiply-blended and
+untextured full-window tint and vignette shapes [observed: archive survey above].
+Dead Money, Honest Hearts, and Gun Runners' Arsenal may reuse base scope files
+without introducing more scope models [hypothesis].
 
 | File (archive) | Weapons | Layout & notable multiply / untextured full-window shapes |
 |---|---|---|
@@ -100,9 +119,11 @@ across `Fallout - Meshes.bsa`, `OldWorldBlues - Main.bsa`, `LonesomeRoad - Main.
     `RedEdge:0`, `Reticule:2`/`RtNumbers*:2`, `Inner Lens Shading:3`. Rendering multiply
     shapes onto white preserves their exact per-channel tint factor instead of multiplying
     against transparent black `(0, 0, 0, 0)` and turning the window opaque black (#3225).
-  - `SCOPE_ADD_LAYER` (`add`, cleared to black, spawned only when the model contains
+  - `SCOPE_ADDITIVE_LAYER` (`add`, cleared to black, spawned only when the model contains
     `AlphaMode::Add` shapes, with `add_linear = true` on private material copies):
     `Additive*:5`, `TintRing:0`, `GreenFilter:0`, `RedFilter:0`.
+  - [design] The scope multiply and additive layers reserve 25 and 26, separate
+    from the dialogue Pip-Boy (22) and mirrored clouds (23).
   - A full-screen post-process pass (`scope_composite_pass` / `scope_composite.wesl`) runs
     after `ImageSpaceGrade` and before Bevy's UI pass (`ui_pass`), computing
     `over.rgb + (max(world.rgb, 0) * mul + add) * (1 - over.a)` so multiply filters tint
@@ -154,3 +175,11 @@ night). Both passed on 2026-10-21; the sniper rifle's frame at 1280 × 800 showe
 reticle in a black-masked circle about 0.75 of the screen's height, the HUD over it, no
 arms or weapon [observed: `play-14s.png`, not committed]. The scenario's player had PSp
 0.671 (a new character's skill under the rifle's requirement), a sway radius of 1.0°.
+
+### Wave 6D-6 `IsEquippedWeaponScoped` settled states [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted; `tools/capture/nvse/catalogs/wave6d6_promote_observed.json`), `w6d6p2_31_weapon_scope_settled`]: `IsEquippedWeaponScoped` returns `1` for innate scopes (Sniper Rifle), `0` for unmodded Varmint Rifle, `2` for modded Varmint Rifle (`mods=7`), and `0 -> 1` when `SetWeaponFlag 2 1` is set on a clone (`clWf1=4`):
+
+```text
+PROBE|w6d6p2_31_weapon_scope_settled|sc(sn=1,vr0=0,vr7=2,cl0=0,clF2=1)|clWf1=4
+```

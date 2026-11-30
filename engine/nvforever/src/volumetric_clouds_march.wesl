@@ -1781,7 +1781,7 @@ fn vc_front_fold(height: f32) -> f32 {
 // The light a view sample `d` at `rel` gives toward the camera (linear), through the lean light
 // (volumetric_clouds_light.wesl `vc_lean_shade`), with the march's estimates of its column. `pw` is
 // the sample's placement footprint (`vc_place_width` along the ray's unit direction), which the
-// march already has: taking it from the caller, not from `normalize(rel)`, keeps a sample at
+// march already has: taking it from the caller, not by normalizing the camera-relative point, keeps a sample at
 // `t == 0` (a camera inside the slab with a zero start offset, `rel` = 0) finite.
 fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcShading, rel: vec3<f32>, cam: vec3<f32>, pw: f32, column: VcPreparedColumn, v: CloudVolume) -> vec3<f32> {
     if s.mode == 13u {

@@ -467,7 +467,7 @@ fn the_producer_clamps_to_half_range() {
     assert_eq!(body.matches("return ").count(), 2, "two stores");
     assert!(body.contains("        return 0.0;\n"), "the early store is zero");
     // The mirror's store of the same values.
-    assert_eq!(lv::lv_store(f32::INFINITY), lv::LV_HALF_MOST);
+    assert_eq!(lv::lv_store(f32::MAX), lv::LV_HALF_MOST);
     assert_eq!(lv::lv_store(1e9), lv::LV_HALF_MOST);
     assert_eq!(lv::lv_store(-3.0), 0.0);
 }

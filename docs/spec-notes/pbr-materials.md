@@ -1021,7 +1021,9 @@ and is off by default and in both presets [design].
   parallax (its pipeline key leaves it off): anti-tiling reads every texture at two or three
   offset and turned places taken from the world, and a march at the plain coordinate would
   measure other texels than the ones drawn. Sharing the taps would multiply every march
-  step's reads by the taps' count; left for a later stage.
+  step's reads by the taps' count; left for a later stage. So the Terrain parallax row is
+  greyed while anti-tiling is on, in the game and in the launcher, and no height is read
+  from a diffuse's alpha meanwhile (#5135; below).
 - [design] **The switch.** Settings row Terrain parallax (`terrain-parallax`, Graphics ›
   Detail and Distance), off by default and in both presets until its cost is measured
   (whether a look turns it on is the maintainer's call). In the game its availability follows
@@ -1063,11 +1065,14 @@ and is off by default and in both presets [design].
     [observed: jojokengly, #3486; world.md §3], so nothing is read from them. Other layouts with alpha
     (DXT3, BC7, uncompressed) are left out and stay flat, one log line for the first. An alpha
     that means something else would be read wrongly [hypothesis: none seen].
-  - *Only while Terrain parallax is on* (and the run's Authored materials state is): the
-    textures are made when the switch is on, so a player who leaves it off pays nothing. Switched
-    on in a game, the loaded materials take theirs over some frames
+  - *Only while Terrain parallax is on* (and the run's Authored materials state is), and
+    anti-tiling does not apply (on, with a texture repeat that places its reads: the march
+    never runs then; #5135): the textures are made when both hold, so a player who leaves
+    parallax off, or anti-tiling on, pays nothing. Switched on (or anti-tiling off) in a
+    game, the loaded materials take theirs over some frames
     (`terrain::sync_alpha_heights`: each file is read on the main thread, a few a frame);
-    switched off, they let go at once and the images leave graphics memory with the texture
+    switched off (or anti-tiling on), they let go at once, keeping the parallax switch's
+    own state so they march again when anti-tiling goes off, and the images leave graphics memory with the texture
     cache's usual grace (five minutes, sooner when memory runs short). On, each such layer
     costs half a byte a texel of graphics memory and a third more for the mips (a 2048 square
     one 2.7 MiB), and its file is read once more (not when it was read ahead).

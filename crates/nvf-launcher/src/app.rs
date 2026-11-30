@@ -6227,6 +6227,13 @@ mod tests {
         assert!(rule_holds(&rule("frame-generation", &["DLSS"]), None, "dlss", "DLSS"));
         assert!(!rule_holds(&rule("upscaler", &["FSR 3.1", "DLSS"]), None, "Off", "Off"));
         assert!(rule_holds(&rule(nvf_settings_layout::DEVICE_ROW, &["Controller"]), None, "controller", "controller"));
+        // A switch on one of its choices, On or Off, as the INI keeps it (#5135).
+        for kind in [Some(&menu::Kind::Switch), None] {
+            assert!(rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "0", "0"));
+            assert!(rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "", ""), "not in the INI: off");
+            assert!(!rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "1", "1"));
+            assert!(rule_holds(&rule("terrain-anti-tiling", &["On"]), kind, "1", "1"));
+        }
         // Typed into a slider of words: the word's part, else a number.
         let words: Vec<String> = ["Low", "Medium", "High"].map(String::from).to_vec();
         assert_eq!((word_part(&words, " high "), word_part(&words, "medium"), word_part(&words, "0.25")), (Some(1.0), Some(0.5), Some(0.25)));

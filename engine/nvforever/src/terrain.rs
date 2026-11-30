@@ -78,11 +78,13 @@
 //!
 //! [design, #3486; docs/spec-notes/pbr-materials.md "Heights from a ground pack's diffuse
 //! alpha"] The ground packs made for the original's terrain parallax shaders keep a height map
-//! in the landscape diffuse's alpha (DXT5). While Terrain parallax is on, a folded layer or base whose
+//! in the landscape diffuse's alpha (DXT5). While Terrain parallax is on and anti-tiling does
+//! not apply ([`alpha_heights_wanted`]: the march never runs where it does, so the heights
+//! would be read for nothing, #5135), a folded layer or base whose
 //! diffuse the authored index knows no set for takes that alpha as its height map
 //! (nvf_assets `TextureCache::alpha_height`: the alpha's blocks copied to a BC4 texture), at
 //! one depth for every pack. From there it is a height map like any other: same slot, same
-//! march, same blend. The switch gives them to the materials and takes them away in place
+//! march, same blend. The two switches give them to the materials and take them away in place
 //! ([`sync_alpha_heights`]); their images then go with the texture cache's usual grace.
 //!
 //! # Anti-tiling
@@ -760,9 +762,23 @@ pub struct AlphaHeightSync {
 /// texture, whole, may go over it) [engineering policy].
 const ALPHA_HEIGHTS_FRAME: std::time::Duration = std::time::Duration::from_millis(3);
 
+/// Whether the heights in diffuse alphas are wanted (module notes, "Heights from a diffuse's
+/// alpha"): parallax asked for, and anti-tiling not applied, which it is where it is asked for
+/// and the texture repeat `repeat` can place its reads, as [`TerrainLayersKey`] has it (the
+/// march never runs under it, so they would be read and held for nothing) [design, #5135].
+fn alpha_heights_wanted(parallax: bool, anti_tiling: bool, repeat: f32) -> bool {
+    parallax && !(anti_tiling && nvf_assets::terrain_sampling::repeat_valid(repeat))
+}
+
+/// [`alpha_heights_wanted`] by the settings and the texture repeat (0 without
+/// [`TerrainSettings`], which no anti-tiling applies at).
+fn alpha_heights_now(graphics: Option<&crate::graphics::Graphics>, settings: Option<&TerrainSettings>) -> bool {
+    alpha_heights_wanted(parallax_wanted(graphics), anti_tiling_wanted(graphics), settings.map_or(0.0, |s| s.tile))
+}
+
 /// Whether [`sync_alpha_heights`] has anything to do.
-fn alpha_heights_due(sync: Res<AlphaHeightSync>, graphics: Option<Res<crate::graphics::Graphics>>) -> bool {
-    sync.last != Some(parallax_wanted(graphics.as_deref())) || !sync.pending.is_empty()
+fn alpha_heights_due(sync: Res<AlphaHeightSync>, graphics: Option<Res<crate::graphics::Graphics>>, settings: Option<Res<TerrainSettings>>) -> bool {
+    sync.last != Some(alpha_heights_now(graphics.as_deref(), settings.as_deref())) || !sync.pending.is_empty()
 }
 
 /// [`sync_alpha_heights`] where a world's resources are (not in the tests of the other
@@ -777,16 +793,19 @@ fn alpha_heights_system() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::sys
         .run_if(alpha_heights_due)
 }
 
-/// Parallax switched on or off, for the heights read from diffuse alphas (module notes,
-/// "Heights from a diffuse's alpha"): on, each folded material's layers without a height map
+/// Parallax or anti-tiling switched, for the heights read from diffuse alphas (module notes,
+/// "Heights from a diffuse's alpha"; [`alpha_heights_wanted`]): wanted, each folded material's
+/// layers without a height map
 /// ask for their diffuse's, a few a frame ([`ALPHA_HEIGHTS_FRAME`]: each new one reads its
-/// file), so the relief comes in over some frames; off, the materials let go of them at once.
-/// A material given its first height is flipped with it (after [`sync_parallax`] has been);
+/// file), so the relief comes in over some frames; not, the materials let go of them at once.
+/// A material given its first height is flipped with it (after [`sync_parallax`] has been) to
+/// the parallax switch's own state, so turning anti-tiling off again brings the march back;
 /// the edits are noted in [`ParallaxEdits`] as that one's are (the mesh terrain blend's
 /// captures hold no height maps). New materials ask when they are made
 /// ([`TerrainCtx::folded_material`]).
 pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMaterials, mut assets: ModelCtx, mut edits: Option<ResMut<ParallaxEdits>>) {
-    let want = parallax_wanted(tm.graphics.as_deref());
+    let want = alpha_heights_now(tm.graphics.as_deref(), Some(&tm.settings));
+    let parallax = parallax_wanted(tm.graphics.as_deref());
     let sync = &mut *sync;
     if sync.last != Some(want) {
         sync.last = Some(want);
@@ -819,7 +838,7 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
                 for (k, height) in set {
                     m.extension.set_alpha_height(k, height);
                 }
-                m.extension.parallax = want;
+                m.extension.parallax = parallax;
                 sync.changed += 1;
                 if let Some(edits) = edits.as_deref_mut() {
                     *edits.0.entry(handle.id()).or_default() += 1;
@@ -1167,10 +1186,11 @@ impl TerrainCtx<'_, '_, '_> {
     }
 
     /// The height in a landscape texture's alpha (module notes, "Heights from a diffuse's
-    /// alpha"), while the switch is on: `None` otherwise, where the authored index knows a set
-    /// for the texture, and where its alpha is none.
+    /// alpha"), while it is wanted ([`alpha_heights_wanted`]: parallax on, anti-tiling not
+    /// applied): `None` otherwise, where the authored index knows a set for the texture, and
+    /// where its alpha is none.
     fn alpha_height(&mut self, diffuse: &str) -> Option<(Handle<Image>, f32)> {
-        if !parallax_wanted(self.tm.graphics.as_deref()) {
+        if !alpha_heights_now(self.tm.graphics.as_deref(), Some(&self.tm.settings)) {
             return None;
         }
         let a = &mut *self.assets;
@@ -3173,7 +3193,9 @@ mod tests {
 
     /// #3486, the switch over materials in place: on, a layer without a height takes its
     /// diffuse's alpha (an authored one beside it untouched) and the material marches; off, it
-    /// lets go; a layer whose alpha does not vary stays flat; the edits are all noted.
+    /// lets go; a layer whose alpha does not vary stays flat; the edits are all noted. #5135:
+    /// anti-tiling, where it applies, takes them as the switch off does, and gives them back
+    /// when it is turned off again.
     #[test]
     fn the_parallax_switch_gives_and_takes_the_alpha_heights_in_place() {
         use crate::graphics::Graphics;
@@ -3218,7 +3240,7 @@ mod tests {
             .init_resource::<ParallaxEdits>()
             .insert_resource(nvf_assets::GameData::new(std::sync::Arc::new(fnv_vfs::Vfs::open(&dir, &[]).unwrap()), std::sync::Arc::new(fnv_nif::Schema::default())))
             .insert_resource(Graphics { terrain_parallax: false, ..Graphics::preset(crate::graphics::Preset::Vanilla) });
-        app.add_systems(Update, (sync_parallax, alpha_heights_system()).chain());
+        app.add_systems(Update, (sync_anti_tiling, (sync_parallax, alpha_heights_system()).chain()));
         let authored = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
         let mut e = TerrainLayers { count: 3, tile: 256.0, texture_repeat: 256.0, height0: Some(authored.clone()), ..default() };
         e.parallax_depths[0] = 0.08;
@@ -3273,7 +3295,59 @@ mod tests {
             assert_eq!(found, [true, true, false, false, false], "switch {on}");
         }
         assert_eq!(app.world().resource::<TerrainCache>().base_marches.len(), 5);
+        // #5135: anti-tiling, where it applies, never marches, so no height is read from an
+        // alpha: the loaded materials let go of theirs (the authored one stays) and keep the
+        // parallax switch's own state, and a new material is made without; turned off again,
+        // they come back and the materials march.
+        let anti_tiling = |app: &mut App, on: bool| {
+            app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = on;
+            for _ in 0..8 {
+                app.update();
+            }
+        };
+        let alpha_of = |app: &mut App, p: &str| {
+            let p = path(p);
+            app.world_mut()
+                .run_system_once(move |mut tm: TerrainMaterials, mut assets: ModelCtx| TerrainCtx { tm: &mut tm, assets: &mut assets }.alpha_height(&p).is_some())
+                .unwrap()
+        };
+        let switch_kept = |app: &App, h: &Handle<TerrainMaterial>| app.world().resource::<Assets<TerrainMaterial>>().get(h).unwrap().extension.parallax;
+        set(&mut app, true);
+        assert_eq!((state(&app, &both), state(&app, &alone)), ((0b011, 0b010, true), (0b010, 0b010, true)));
+        anti_tiling(&mut app, true);
+        assert_eq!((state(&app, &both), state(&app, &alone), state(&app, &base)), ((0b001, 0, false), (0, 0, false), (0, 0, false)), "anti-tiled: the alpha heights let go");
+        assert!(switch_kept(&app, &both) && switch_kept(&app, &alone) && switch_kept(&app, &base), "the parallax switch's own state kept");
+        assert!(!alpha_of(&mut app, "deep"), "a new material reads none");
+        anti_tiling(&mut app, false);
+        assert_eq!((state(&app, &both), state(&app, &alone)), ((0b011, 0b010, true), (0b010, 0b010, true)), "anti-tiling off: back, and marched");
+        assert_eq!(state(&app, &base), (1 << BASE_HEIGHT, 1 << BASE_HEIGHT, true));
+        assert!(alpha_of(&mut app, "deep"));
+        // A texture repeat that cannot place the anti-tiled reads keeps the ordinary ones,
+        // and the march: the heights stay.
+        app.world_mut().resource_mut::<TerrainSettings>().tile = 0.0;
+        anti_tiling(&mut app, true);
+        assert_eq!(state(&app, &alone).1, 0b010, "no anti-tiling at repeat 0: the alpha height kept");
+        assert!(alpha_of(&mut app, "deep"));
+        app.world_mut().resource_mut::<TerrainSettings>().tile = 256.0;
+        for _ in 0..8 {
+            app.update();
+        }
+        assert_eq!(state(&app, &alone), (0, 0, false), "the repeat valid again: anti-tiling applies, the height goes");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #5135: the alpha heights are wanted with parallax on, unless anti-tiling applies (asked
+    /// for, and a texture repeat that places its reads: [`TerrainLayersKey`]'s own rule).
+    #[test]
+    fn alpha_heights_are_wanted_only_where_the_march_can_run() {
+        assert!(alpha_heights_wanted(true, false, 256.0));
+        assert!(!alpha_heights_wanted(true, true, 256.0), "anti-tiling applies: no march");
+        assert!(alpha_heights_wanted(true, true, 0.0) && alpha_heights_wanted(true, true, f32::NAN), "no repeat to place the reads: no anti-tiling, the march runs");
+        assert!(!alpha_heights_wanted(false, false, 256.0) && !alpha_heights_wanted(false, true, 0.0), "parallax off: never");
+        for (parallax, anti_tiling, repeat) in [(true, false, 256.0), (true, true, 256.0), (true, true, 0.0), (false, true, 256.0)] {
+            let key = TerrainLayersKey::from(&TerrainLayers { count: 1, anti_tiling, texture_repeat: repeat, parallax, height_base: Some(Handle::default()), base_depth: 0.03, ..default() });
+            assert_eq!(alpha_heights_wanted(parallax, anti_tiling, repeat), key.parallax, "the key's march: {parallax} {anti_tiling} {repeat}");
+        }
     }
 
     #[test]

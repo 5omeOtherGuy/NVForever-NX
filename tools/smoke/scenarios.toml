@@ -37394,6 +37394,36 @@ forbid = [
 manual = "Open terrain-alpha-height-shots/terrain_parallax_ab_9s_a.png and _b.png: the ridge grid in relief in b only."
 
 [[scenario]]
+name = "terrain-alpha-height-anti-tiling"
+source = "[design, #5135] engine/nvforever/src/terrain.rs \"Heights from a diffuse's alpha\" (`alpha_heights_wanted`), docs/spec-notes/pbr-materials.md \"Heights from a ground pack's diffuse alpha\": over the generated DXT5 diffuses with a height map in the alpha (NVF_PLAY_TEST_PBR_GROUND_PACK=alpha-height), started with Terrain parallax and Terrain anti-tiling both on, no folded material is made with or given an alpha height (the march never runs under anti-tiling) and the parallax row is greyed (a flip of it is refused); anti-tiling switched off, the loaded materials take their alpha heights (so none held one before)"
+note = "parallax is flipped at 11 s (refused: greyed) and anti-tiling at 12 s, on the settings page"
+areas = ["renderer", "graphics", "terrain", "textures", "settings"]
+paths = [
+  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/settings.rs", "engine/nvf-assets/src/texture.rs",
+  "engine/nvf-assets/src/pbr_field/ground.rs", "engine/nvf-assets/src/pbr_field/ground/", "crates/nvf-settings-layout/src/lib.rs",
+]
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", NVFOREVER_HOME = "terrain-alpha-height-anti-tiling-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "11:terrain-parallax,12:terrain-anti-tiling" }
+args = ["--pos=-72000,2152,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--no-grass", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,terrain-parallax,terrain-anti-tiling,no-eye-adaptation"]
+run_seconds = 22
+timeout = 180
+expect = [
+  { re = 'pbr ground pack: no sets; a diffuse for each landscape texture with the height map in its alpha', count = 1, label = "the generated alpha-height diffuses are in" },
+  { re = 'terrain: the first 6 texture layers of a quadrant are folded into its base', label = "the GPU folds the layers, so folded materials are made" },
+]
+order = [[
+  "settings: terrain-anti-tiling off",
+  { re = 'terrain: anti-tiling off \(\d+ folded quadrant materials, [1-9]\d* changed\)', label = "the loaded folded materials flipped back" },
+  { re = 'terrain: heights from diffuse alphas on: [1-9]\d* folded quadrant materials changed, [1-9]\d* textures', label = "anti-tiling off: the materials take the alpha heights, which none held while it was on" },
+]]
+forbid = [
+  { re = 'settings: terrain-parallax (on|off)', label = "the parallax row is greyed while anti-tiling is on: its flip is refused" },
+  { re = 'terrain: heights from diffuse alphas off', label = "no alpha height to let go of: none was read under anti-tiling" },
+  { text = "pbr ground pack: FAIL", label = "the ground pack was not written (terrain-alpha-height-anti-tiling)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the alpha heights" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (terrain-alpha-height-anti-tiling)" },
+]
+
+[[scenario]]
 name = "terrain-base-height"
 source = "[design, #3846] engine/nvforever/src/terrain.rs \"Parallax\", docs/spec-notes/pbr-materials.md \"The base marches too\": over generated height sets (NVF_PLAY_TEST_PBR_GROUND_PACK=1) a quadrant without painted layers is drawn by the folded material and its base's height map moves with the Terrain parallax switch, at the aid's spot on such a quadrant (NVF_PLAY_TEST_TERRAIN_PARALLAX_AB, base); off again the picture is the first one"
 areas = ["renderer", "graphics", "terrain", "textures"]

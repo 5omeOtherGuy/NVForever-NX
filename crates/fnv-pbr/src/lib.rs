@@ -34,8 +34,10 @@ const FIRST_PERSON: &str = "1stperson";
 /// `_n` BC5 (unsigned or signed), BC7, BC1 or BC3 (the last three as three-channel
 /// normals); `_p` BC4 unsigned, BC1 or BC3. The DX10 sRGB variants count as their format
 /// (the colour space follows the role). Signed BC4 is refused for `_p`: a height map holds
-/// 0 (low) to 1 (high). One list for `fnvtool pbr check` and the engine (nvf-assets
-/// `authored.rs`), so a file the check refuses is not drawn either (#5132).
+/// 0 (low) to 1 (high). This is the publishing rule `fnvtool pbr check` applies. The engine
+/// (nvf-assets `authored.rs`) judges `_p` by the same list, but refuses an `_orm` only in
+/// a format whose channels it would misread, so it draws some `_orm` files the check
+/// refuses (DXT3, uncompressed colour) (#5132).
 pub fn allowed_formats(m: Member) -> &'static [fnv_dds::Format] {
     use fnv_dds::Format;
     match m {

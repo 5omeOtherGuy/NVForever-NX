@@ -407,11 +407,12 @@ impl Parallax {
 /// The files [`find`] and the decoders already warned about (one warning per file and
 /// [`Warned`] kind), and the own formats and sizes of the members decoded under
 /// `textures\pbr\` ([`note_source`]) or read from their headers before a load
-/// ([`header_source`]).
+/// ([`header_source`]), and the loose members whose header could not be read there.
 #[derive(Default)]
 pub struct Memo {
     warned: Mutex<HashSet<(String, Warned)>>,
     sources: Mutex<HashMap<String, Source>>,
+    unread_heads: Mutex<HashSet<String>>,
 }
 
 /// What a warning about a file says ([`Memo::warn_once`]): each kind is logged once per file,
@@ -487,8 +488,10 @@ pub(crate) type Loaded = (Handle<Image>, Option<TextureFormat>);
 /// The set for the resolved diffuse `key` with its maps loaded by `load` (path as the index
 /// names it, exactly: never resolved again, so a `\xbox\` member stays the one listed; role),
 /// or `None`: the setting off (`enabled`; nothing is asked of the index then), no active
-/// set, an authored set whose `_orm` does not load (one warning per file; the shape keeps the
-/// game's material), or a height-only set without a height map to draw ([`height_map`]). An
+/// set, an authored set whose `_orm` does not load or is refused by its format
+/// ([`orm_refusal`]: one whose channels would be misread; judged by a loose file's header
+/// before the load) (one warning per file; the shape keeps the game's material), or a
+/// height-only set without a height map to draw ([`height_map`]). An
 /// `_n` that does not load leaves the game's normal map in use; an authored set's `_p` that
 /// gives no height map leaves the rest of the set in use.
 pub(crate) fn find(data: &GameData, enabled: bool, key: &str, memo: &Memo, mut load: impl FnMut(&str, TextureUsage) -> Option<Loaded>) -> Option<PbrSet> {
@@ -500,9 +503,9 @@ pub(crate) fn find(data: &GameData, enabled: bool, key: &str, memo: &Memo, mut l
     match found.state() {
         SetState::Authored => {
             let orm_path = found.path(Member::Orm)?;
-            // An `_orm` in a format `fnvtool pbr check` refuses is not used (#5132): judged
-            // by its header before it is loaded where the file is loose, else by its own
-            // format once decoded ([`note_source`]).
+            // An `_orm` in a format whose channels would be misread is not used (#5132):
+            // judged by its header before it is loaded where the file is loose, else by its
+            // own format once decoded ([`note_source`]).
             let refused = |source: Option<Source>| {
                 let why = source.and_then(orm_refusal)?;
                 Stats::add(&stats().orm_failed);
@@ -604,17 +607,19 @@ fn height_source_refusal(source: Source) -> Option<String> {
     height_size_refusal(source.width, source.height).map(|why| format!("{why}, so it is not drawn (`fnvtool pbr check` refuses it too)"))
 }
 
-/// Why an `_orm` is refused by its file's own format (`source`), or `None`: the formats
-/// `fnvtool pbr check` allows for it ([`fnv_pbr::allowed_formats`]: BC7, BC1, BC3) are
-/// taken, and so are the uncompressed layouts with a red, green and blue of their own
-/// ([`uncompressed_colour`]), which the check refuses but which read right: the engine's own
-/// generated packs (pbr_field.rs, pbr_field/reflect.rs) write their ORMs so, for exact
-/// values. Anything else reads wrong: a one-channel BC4 file as roughness 0 (a mirror), BC5
-/// with no metallic or signed values, L8 one grey in every channel [design, #5132;
-/// docs/spec-notes/pbr-materials.md "Compression and sizes"].
+/// Why an `_orm` is refused by its file's own format (`source`), or `None`. The engine
+/// refuses only a format whose channels it would misread, one without three colour
+/// channels: a one-channel BC4 file reads as roughness 0 (a mirror), BC5 has no metallic
+/// (and signed values when signed), L8 and A8L8 put one grey in every channel. Every format
+/// whose red, green and blue read right is taken: DXT1, DXT3, DXT5, BC7 and the uncompressed
+/// colour layouts ([`uncompressed_colour`]; the engine's own generated packs, pbr_field.rs
+/// and pbr_field/reflect.rs, write their ORMs so, for exact values). `fnvtool pbr check` is
+/// stricter (BC7, BC1 or BC3: [`fnv_pbr::allowed_formats`], the publishing rule) [design,
+/// #5132; docs/spec-notes/pbr-materials.md "Compression and sizes"].
 pub(crate) fn orm_refusal(source: Source) -> Option<String> {
-    let taken = fnv_pbr::allowed_formats(Member::Orm).contains(&source.format) || uncompressed_colour(source.format);
-    (!taken).then(|| format!("is in {}, not in an ORM map's format (BC7, BC1 or BC3)", source.format.name()))
+    use fnv_dds::Format;
+    let taken = matches!(source.format, Format::Dxt1 | Format::Dxt3 | Format::Dxt5 | Format::Bc7) || uncompressed_colour(source.format);
+    (!taken).then(|| format!("is in {}, which has no red, green and blue of its own for an ORM map (use BC7, BC1 or BC3)", source.format.name()))
 }
 
 /// An uncompressed layout holding red, green and blue apart (not the grey `L8`, `A8L8`).
@@ -626,20 +631,35 @@ fn uncompressed_colour(f: fnv_dds::Format) -> bool {
 /// The own format and top-level size of the member at `path`: as noted by an earlier decode
 /// or header read, else from the header of a loose file (its first bytes only; noted in
 /// `memo`, so each file's header is read once), else `None` (an archived file, which is
-/// judged once decoded; a file that is no readable DDS, which then fails to load).
+/// judged once decoded; a file whose header cannot be read or names no known format, which
+/// then fails to load: noted too, so its header is not read again on every lookup).
 pub(crate) fn header_source(data: &GameData, memo: &Memo, path: &str) -> Option<Source> {
     use std::io::Read;
     if let Some(known) = memo.source(path) {
         return Some(known);
     }
     let file = data.vfs.loose_path(path)?;
-    let most = (fnv_dds::HEADER_LEN + fnv_dds::DX10_HEADER_LEN) as u64;
-    let mut head = Vec::new();
-    std::fs::File::open(file).ok()?.take(most).read_to_end(&mut head).ok()?;
-    let header = fnv_dds::DdsHeader::parse(&head).ok()?;
-    let source = Source { format: header.format().ok()?, width: header.width, height: header.height };
-    memo.sources.lock().expect("authored sources").insert(fnv_vfs::normalize(path), source);
-    Some(source)
+    let key = fnv_vfs::normalize(path);
+    if memo.unread_heads.lock().expect("authored unread heads").contains(&key) {
+        return None;
+    }
+    let read = || {
+        let most = (fnv_dds::HEADER_LEN + fnv_dds::DX10_HEADER_LEN) as u64;
+        let mut head = Vec::new();
+        std::fs::File::open(file).ok()?.take(most).read_to_end(&mut head).ok()?;
+        let header = fnv_dds::DdsHeader::parse(&head).ok()?;
+        Some(Source { format: header.format().ok()?, width: header.width, height: header.height })
+    };
+    match read() {
+        Some(source) => {
+            memo.sources.lock().expect("authored sources").insert(key, source);
+            Some(source)
+        }
+        None => {
+            memo.unread_heads.lock().expect("authored unread heads").insert(key);
+            None
+        }
+    }
 }
 
 /// Why a `_p` whose top level is `width` x `height` is refused by its size, or `None`: each

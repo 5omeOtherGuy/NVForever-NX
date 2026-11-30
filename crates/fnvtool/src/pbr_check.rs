@@ -103,8 +103,9 @@ pub fn head_len(path: &str) -> Option<usize> {
 }
 
 /// The formats each member may use: fnv-pbr's list ([`fnv_pbr::allowed_formats`]), the
-/// one the engine refuses by too (nvf-assets `authored.rs`, #5132). The DX10 sRGB variants
-/// count as their format ([`check_file`] warns about them).
+/// publishing rule. The engine is more lenient for `_orm`: it refuses only formats whose
+/// channels it would misread (nvf-assets `authored.rs` `orm_refusal`, #5132). The DX10
+/// sRGB variants count as their format ([`check_file`] warns about them).
 pub use fnv_pbr::allowed_formats;
 
 fn allowed_text(m: Member) -> &'static str {
@@ -296,13 +297,14 @@ impl PackCheck {
         self.findings().iter().filter(|f| f.level == Level::Warning).count()
     }
 
-    /// GPU memory the pack would take: the payload bytes of the members without an error
-    /// that the engine loads (nvf-assets `authored.rs`, `find` and `find_height`), in a set
-    /// that changes a material (authored or height only): every `_orm`; an `_n` only beside
-    /// an `_orm` without an error (a height-only set's `_n` is never loaded, nor one of a
-    /// set whose `_orm` is refused); a `_p` unless the set's scalar file gives a depth of 0
-    /// (then it is never loaded). A `_p` beside a refused `_orm` counts: the landscape still
-    /// loads it (#5132).
+    /// GPU memory the pack would take once it passes the check: the payload bytes of the
+    /// members without an error that the engine would load from such a pack (nvf-assets
+    /// `authored.rs`, `find` and `find_height`), in a set that changes a material (authored
+    /// or height only): every `_orm`; an `_n` only beside an `_orm` without an error (a
+    /// height-only set's `_n` is never loaded); a `_p` unless the set's scalar file gives a
+    /// depth of 0 (then it is never loaded). Files with an error, and the `_n` beside an
+    /// `_orm` with one, are left out, as the pack must be fixed first; a `_p` beside such an
+    /// `_orm` counts, as the landscape loads it whatever the `_orm` (#5132).
     pub fn gpu_bytes_estimate(&self) -> u64 {
         let orm_ok: BTreeSet<String> = self.files.iter().filter(|f| f.member == Some(Member::Orm) && f.accepted()).filter_map(|f| classify(&f.path).map(|(stem, _)| stem)).collect();
         self.files

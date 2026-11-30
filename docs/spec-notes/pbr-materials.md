@@ -129,17 +129,18 @@ them correctly.
 - Recommended formats: `_orm` **BC7** (or BC1 when its quality is enough), `_n` **BC5**
   (unsigned), `_p` **BC4** (unsigned). BC1 and BC3 will be accepted for `_orm` and `_n`
   from stage 3, and for `_p` when height maps land (stage 4); `_albedo` stays reserved.
-- [design] The engine and `fnvtool pbr check` share one list of the formats each member may
-  use (`fnv_pbr::allowed_formats`, #5132). An `_orm` in another format (BC4, BC5, DXT3,
-  L8, A8L8) is refused by the engine as by the check: one warning naming the file and its
-  format, and the shapes keep the game's material (a one-channel BC4 `_orm` would
-  otherwise read as roughness 0, a mirror). The one difference: the engine still takes an
-  uncompressed `_orm` with red, green and blue of its own (A8R8G8B8 and the like), which
-  reads right and which its generated test packs use for exact values; the check refuses
-  it, so a pack that passes the check never relies on it. A loose `_orm` or `_p` is judged by its header
-  before it is loaded, so a refused one is never decoded or uploaded; one in an archive is
-  judged by its own format once decoded [documented: `authored.rs` `orm_refusal`,
-  `header_source`].
+- [design] The formats above are the publishing rule, the list `fnvtool pbr check` applies
+  (`fnv_pbr::allowed_formats`, #5132). The engine judges `_p` by the same list. For `_orm`
+  it is more lenient: it refuses only a format whose channels it would misread, one
+  without three colour channels (BC4, BC5, L8, A8L8), with one warning naming the file
+  and its format, and the shapes keep the game's material (a one-channel BC4 `_orm` would
+  otherwise read as roughness 0, a mirror). It still draws an `_orm` in DXT3 or an
+  uncompressed colour layout (A8R8G8B8 and the like), whose red, green and blue read
+  right; its own generated test packs use the uncompressed form for exact values. The
+  check refuses those, so a pack that passes it never relies on them. A loose `_orm` or
+  `_p` is judged by its header before it is loaded, so a refused one is never decoded or
+  uploaded; one in an archive is judged by its own format once decoded [documented:
+  `authored.rs` `orm_refusal`, `header_source`].
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0
@@ -165,8 +166,9 @@ them correctly.
   `textures` folder or the `pbr` folder). It reads each file's DDS headers and size and the
   scalar files: formats per member, sides that are multiples of 4, mip chains, cut-off or
   padded files, `_SRGB` codes, incomplete sets and unmatched files, and it estimates the
-  pack's GPU memory (the members the engine loads: no `_n` of a height-only set or beside
-  an `_orm` with an error, no `_p` at a depth of 0); it exits non-zero on an error. It does not decode or judge the maps'
+  pack's GPU memory (the members the engine would load once the pack passes: no `_n` of a
+  height-only set or beside an `_orm` with an error, no `_p` at a depth of 0); it exits
+  non-zero on an error. It does not decode or judge the maps'
   content (whether the roughness or normals look right): view them in the engine.
 
 ## Scalars: `<stem>.toml`

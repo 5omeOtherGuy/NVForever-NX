@@ -277,9 +277,9 @@ fn each_warning_kind_is_logged_once_per_file() {
     assert!(memo.warn_once(r"textures\pbr\walls\b_p.dds", Warned::Refused, || "another file".into()));
 }
 
-/// #5132: the engine refuses the `_orm` and `_p` formats `fnvtool pbr check` refuses, a loose
-/// file by its header before it is loaded (the load is never asked for it), one warning
-/// naming the file; an allowed `_orm` (BC7) is loaded and used.
+/// #5132: the engine refuses the `_p` formats `fnvtool pbr check` refuses and an `_orm` whose
+/// channels it would misread, a loose file by its header before it is loaded (the load is
+/// never asked for it), one warning naming the file; a BC7 `_orm` is loaded and used.
 #[test]
 fn members_in_formats_the_check_refuses_are_refused_before_they_load() {
     let dxt1 = legacy(b"DXT1", 4, 4, &[0xFF, 0xFF, 0, 0, 0, 0, 0, 0]);
@@ -318,13 +318,29 @@ fn members_in_formats_the_check_refuses_are_refused_before_they_load() {
     // The `_orm` refusal by the file's own format, wherever it was learnt.
     let source = |format| Source { format, width: 4, height: 4 };
     assert!(orm_refusal(source(fnv_dds::Format::Bc4U)).is_some_and(|w| w.contains("BC4_UNORM")));
-    // The check's list, and the uncompressed colour layouts the generated packs use.
-    for ok in [fnv_dds::Format::Bc7, fnv_dds::Format::Dxt1, fnv_dds::Format::Dxt5, fnv_dds::Format::A8B8G8R8, fnv_dds::Format::A8R8G8B8] {
+    // Every format whose red, green and blue read right is taken (DXT3 and the uncompressed
+    // colour layouts too, though the check refuses them); those without three colour
+    // channels are refused.
+    for ok in [fnv_dds::Format::Bc7, fnv_dds::Format::Dxt1, fnv_dds::Format::Dxt3, fnv_dds::Format::Dxt5, fnv_dds::Format::A8B8G8R8, fnv_dds::Format::A8R8G8B8] {
         assert_eq!(orm_refusal(source(ok)), None, "{ok:?}");
     }
-    for refused in [fnv_dds::Format::Bc4U, fnv_dds::Format::Bc5U, fnv_dds::Format::Bc5S, fnv_dds::Format::L8, fnv_dds::Format::A8L8, fnv_dds::Format::Dxt3] {
+    for refused in [fnv_dds::Format::Bc4U, fnv_dds::Format::Bc4S, fnv_dds::Format::Bc5U, fnv_dds::Format::Bc5S, fnv_dds::Format::L8, fnv_dds::Format::A8L8] {
         assert!(orm_refusal(source(refused)).is_some(), "{refused:?}");
     }
+}
+
+/// #5132: a loose member whose header cannot be read is noted, and its header is not read
+/// again on the next lookup (here: the file made valid afterwards still gives nothing).
+#[test]
+fn an_unreadable_header_is_read_once() {
+    let pack = Pack::of(vec![("textures/pbr/walls/junk_orm.dds", b"not a dds".to_vec())]);
+    let memo = Memo::default();
+    let junk = r"textures\pbr\walls\junk_orm.dds";
+    assert_eq!(header_source(&pack.data, &memo, junk), None);
+    assert!(memo.unread_heads.lock().unwrap().contains(junk));
+    std::fs::write(pack.root.join("textures/pbr/walls/junk_orm.dds"), dx10(98, 4, 4, &[0; 16])).unwrap();
+    assert_eq!(header_source(&pack.data, &memo, junk), None, "not read again");
+    assert!(header_source(&pack.data, &Memo::default(), junk).is_some_and(|s| s.format == fnv_dds::Format::Bc7), "a fresh memo reads it");
 }
 
 #[test]
@@ -549,7 +565,7 @@ fn the_summary_line_names_every_count() {
     s.stems.lock().unwrap().extend(["a".to_string(), "b".to_string()]);
     assert_eq!(
         s.line(),
-        "3 material builds applied an ORM set (2 distinct ORM set stems at build), 11 a height-only set's height map; builds without one: 5 not eligible, 1 on excluded textures; 2 ORM load failures at build or swap; 4 applied without their _n (no tangents); 6 role copies made legacy; 24 retexture calls (7 to an ORM set, 9 to a loaded height-only set (20 with its height map applied), 8 to the legacy look); height maps: 10 material builds applied one; not put on at build or swap: 12 alpha-tested, 21 blended, 13 double-sided, 14 decals, 15 without tangents, 16 unlit, refracting or holed; 17 _p not loaded, 18 _p refused (signed, in no height map's format or a side not a multiple of 4); 19 later copies dropped one"
+        "3 material builds applied an ORM set (2 distinct ORM set stems at build), 11 a height-only set's height map; builds without one: 5 not eligible, 1 on excluded textures; 2 ORM load failures or refusals at build or swap; 4 applied without their _n (no tangents); 6 role copies made legacy; 24 retexture calls (7 to an ORM set, 9 to a loaded height-only set (20 with its height map applied), 8 to the legacy look); height maps: 10 material builds applied one; not put on at build or swap: 12 alpha-tested, 21 blended, 13 double-sided, 14 decals, 15 without tangents, 16 unlit, refracting or holed; 17 _p not loaded, 18 _p refused (signed, in no height map's format or a side not a multiple of 4); 19 later copies dropped one"
     );
 }
 

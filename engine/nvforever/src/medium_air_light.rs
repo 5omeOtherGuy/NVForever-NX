@@ -623,7 +623,7 @@ mod tests {
         app.world_mut().spawn((Transform::default(), bevy::pbr::DistanceFog::default(), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
         let sun = app.world_mut().spawn((crate::sky::Sun, DirectionalLight::default(), Transform::IDENTITY)).id();
         app.update();
-        let light = app.world().get::<DirectionalLight>(sun).expect("the sun").clone();
+        let light = *app.world().get::<DirectionalLight>(sun).expect("the sun");
         let ambient = app.world().resource::<GlobalAmbientLight>().clone();
         (light, ambient, app.world().resource::<crate::sky::SkyState>().display_lights)
     }

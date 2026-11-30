@@ -18,6 +18,7 @@ mod actor_base_flags;
 mod actor_values;
 mod aid;
 mod ammo_overrides;
+mod anim_script_line;
 mod appearance;
 mod area_effects;
 mod armo_overrides;
@@ -153,6 +154,7 @@ mod unconscious;
 mod unlisted;
 mod vendor_services;
 mod voice_gate;
+mod w6d_jip_lutana_parity;
 mod weapon_sound_overrides;
 mod zones;
 

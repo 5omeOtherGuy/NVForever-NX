@@ -320,7 +320,7 @@ says `console: unselected <FormID>`.
 
 ## Keys
 
-Enter runs the line, Up/Down recall earlier lines, Page Up/Down scroll the scrollback.
+Enter runs the line, Up/Down recall earlier lines, Page Up/Down scroll the scrollback. Ctrl+V pastes the system clipboard's text into the line [design]: text only, read on Windows and Linux (X11 and Wayland; nothing on macOS), the first non-blank line of a multi-line paste, control characters and backquotes dropped, the line held to 1000 characters; the console keeps no cursor inside the line, so the text goes at its end, and Ctrl+V is one edit (nvf-play `clipboard`). Shift+Insert is not handled: the console reads no Shift keys.
 
 ## Log and test aid
 

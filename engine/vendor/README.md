@@ -208,6 +208,12 @@ A third auto-exposure change (#3917), marked `NVForever (#3917)`, in `src/auto_e
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
+previous mesh transforms only while an active 3D or shadow view uses
+`MotionVectorPrepass`. It backfills on activation and visits changed transforms
+on steady frames. `src/render/mesh.rs` inlines hot instance accessors and reuses the
+mesh asset ID in batch preparation.
+
 Skinning storage-buffer wrapping and normal hardening in `src/render/skinning.wesl`:
 storage `joint_matrices` and `prev_joint_matrices` are wrapped in
 `struct StorageJointMatrices`, an exactly singular skin matrix (`det == 0.0` in
@@ -873,9 +879,15 @@ Graphics pass 2026-11-23, four more changes:
   4K DLSS Quality, maxed settings] `uniform_allocation` 0.21 and `bin_unpacking` 0.20 ms
   a frame → both under 0.05; process CPU time 27.3 → 23.6 ms a frame.
 
+EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
+`LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
+view-dependent factor once per fragment and reuses it across its direct lights.
+Skin, hair and transmissive shading use their own parameters through the
+shared diffuse BRDF and compute their dielectric transmission locally.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
-Vendored 2026-11-18, unchanged but for three patches. The first (shadow caster candidates, for
+Vendored 2026-11-18. The first (shadow caster candidates, for
 the ALC shadows' (once Lamp shadows) performance pass: nvforever light_shadow_casters.rs, docs/design/graphics-enhanced.md
 §3.17 "Performance pass"), marked `NVForever shadow caster candidates`, in `src/lib.rs`:
 
@@ -986,6 +998,18 @@ The third (graphics pass 2026-11-23), marked `NVForever small casters`, in
 diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of a
 cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
+
+Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
+only for active `Camera3d` views on layers shared with the light. Missing
+`RenderLayers` uses the default layer. The minimap still renders world layer 0
+and opts out with `NoDirectionalLightCascades`. In bevy_pbr's
+`src/render/light.rs`, the per-view cascade count and shadow flags use the
+extracted cascades and frusta, so an opted-out view still receives direct
+lighting without allocating or sampling directional shadow views. For the shared
+directional/spot shadow texture, each camera contributes the sum of the configured
+cascade counts for its layer-matched shadowed directional lights, even if it opts out.
+The largest per-view sum, capped by the texture limits, sets the starting layer for
+spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -1336,6 +1360,13 @@ MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
   and deallocation. Drop this patch if upstream adopts in-place slab reuse and dense
   allocator lookups.
 
+GPU diagnostics ([design, #4934]): `src/diagnostic/{internal,mod}.rs` and
+`src/renderer/render_context.rs` close spans by `SpanId`, keep encoder spans
+top-level, and sum matching GPU measurements per frame. The recorder reserves
+1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
+only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
+maps and range reads so their staging buffers can be retired.
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
@@ -1604,6 +1635,16 @@ Shaderc) and run `cargo xtask compile-shaders` in `engine/vendor/wgpu-ffx` (`--o
 for one); `cargo xtask vendor` downloads the whole AMD SDK and is not needed. Not used:
 AMD's signed DLLs (FSR SDK 2.x), its frame-generation swapchain and DLLs, the SDK's samples
 and prebuilt binaries.
+
+## SGSR 2 (BSD-3-Clause, Qualcomm Innovation Center, Inc.)
+
+[SnapdragonGameStudios/snapdragon-gsr](https://github.com/SnapdragonGameStudios/snapdragon-gsr)
+at `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e`. The GLSL sources from
+`sgsr/v2/include/glsl_2_pass_cs/` (trailing whitespace trimmed) and the upstream
+`LICENSE` live in `sgsr2/`.
+The engine compiles the two WGSL ports through wgpu. There are zero proprietary
+DLLs or precompiled shader blobs. The release's third-party notices include the
+full BSD-3-Clause text.
 
 ## Dropped
 

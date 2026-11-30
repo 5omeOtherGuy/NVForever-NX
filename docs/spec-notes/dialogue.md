@@ -497,7 +497,8 @@ A speaker **can say** a line when:
   grows by the fraction of the day (simulation.md §5b); that the timer runs on game time
   at all is [hypothesis];
 - it is the line's fixed speaker, if the line has one [documented: Category:Dialogue] —
-  unless the line has its own GetIsID condition on the speaker, which then decides
+  unless the line, or the quest the line belongs to, has a condition on the speaker
+  naming who says it, which then decides
   [observed 2026-10-31: the Lucky 38 elevator Victor said 0x00165102, whose fixed
   speaker is the entrance Victor and whose condition is GetIsID the elevator Victor;
   observer check 29]. A condition on the speaker naming a group (GetInFaction,
@@ -509,6 +510,15 @@ A speaker **can say** a line when:
   FalloutNV.esm have a fixed speaker and such a condition without GetIsID [observed]:
   the Cottonwood Cove explorer lines (7), the Tops' random bartender (3) and the
   Strip's Securitron messenger (9 with VVictorFaction, said by the messenger itself).
+  The quest's condition on the speaker counts too, since the quest's conditions gate
+  every line of the quest and are checked before the line's own [documented: Quest Data
+  Tab]: a line of a quest that names its speakers by condition is said by them even when
+  its fixed speaker is someone else [observed: ED-E's log and radio lines 0x00157F17
+  (EDELog1), 0x00158829 (EDELog2), 0x0015FF67 and 0x0015FF65 name the recorded voices
+  VHDMikeLawson, HVKnightEDE and VFSEDEScientist with no condition of their own; their
+  quest vDialogueEDE has GetIsID on the three ED-Es, so its ED-E says them — its Dialogue
+  packages EDEDialoguePackage02 and 03 started no conversation before, so the logs never
+  played; checks: `fnvtool dialogue talk` with the package, the companion-ede walkthrough].
   Such a line said by another actor plays the fixed speaker's voice file when the
   actor's own voice has none (voice.rs, as for a GetIsID line);
   - **a script's Say or SayTo** whose topic has no line passing this check, judged from
@@ -1276,3 +1286,8 @@ because her conversations start from packages and activations that part of the
 walk-through does not set up (the player's position, her travel). The real-data test
 `crates/fnv-game/tests/dialogue_data.rs` runs the walk-through and checks both
 conversations and the end at VCG01 200.
+
+## Wave 6D-9 Live Observations (2026-11-25)
+
+- **Live `SayTo` state, `GetTalkedToPC` / `GetTalkedToPCParam`, and ShowOff `SayTo_Get*`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_13_say_sayto_talking_emotion_and_talkedtopc`: `PROBE|w6d9_13_say_sayto_talking_emotion_and_talkedtopc|tpc(0,0,d=0,0)|t1(tk=0->1,tpc=0,e=0)|st1(1,1,0,0)|dg(0,0,0)|t2(tk=0,e=0,tpc=0,top=1,inf=1)`]: confirms `SayTo` sets `IsTalking == 1`, populates `SayTo_GetTopic` and `SayTo_GetTopicInfo` (`st1(1,1,0,0)`), leaves `GetTalkedToPC == 0` (`tpc=0`), and leaves `GetDialogueSpeaker`/`Target`/`Subject` null outside DialogueMenu (`dg(0,0,0)`).
+- **`GetActorVoiceType`, `GetLastHitCritical`, and `GetDisposition` baseline** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_23_disposition_mod_clamps_voice_and_lasthitcrit`: `PROBE|w6d9_23_disposition_mod_clamps_voice_and_lasthitcrit|disp(35,50=35,+80=35,-200=35)|vt(c1=1,c0=0,d1=1)|lhc(p=0,n=0)`; observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9p3_23_moddisposition_clamps_doc`: `PROBE|w6d9p3_23_moddisposition_clamps_doc|doc(35,50=35,+80=35,-200=35,rest=35)`]: confirms `GetActorVoiceType` returns `VTYP` for `GSChet` and `DocMitchell`, `GetLastHitCritical` starts at `0`, and `GetDisposition` reads `35` on both NPCs during initial chargen frame.

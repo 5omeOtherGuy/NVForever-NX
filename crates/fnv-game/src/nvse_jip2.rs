@@ -78,6 +78,10 @@ fn form(args: &[XVal], k: usize) -> Option<FormId> {
     }
 }
 
+#[cfg(test)]
+#[path = "w6d12_castimmediate_area_tests.rs"]
+mod w6d12_castimmediate_area_tests;
+
 fn num(args: &[XVal], k: usize, dflt: f64) -> f64 {
     match args.get(k) {
         Some(XVal::Num(x)) => *x,
@@ -116,16 +120,18 @@ impl Game<'_> {
     /// `keyword` (case-insensitive, shared by `HasKeyword` and `HasKeywordCond`)
     /// [documented: GECK wiki HasKeyword, HasKeywordCond; observed: jip-n7].
     pub fn has_keyword(&self, form: FormId, keyword: &str) -> bool {
-        if keyword.is_empty() {
+        if keyword.is_empty() || self.jip2.keywords.is_empty() {
+            return false;
+        }
+        let b = crate::functions::base_of(self, form).unwrap_or(form);
+        let direct = self.jip2.keywords.get(&b);
+        let orig = self.unclone(b);
+        let inherited = (orig != b).then(|| self.jip2.keywords.get(&orig)).flatten();
+        if direct.is_none() && inherited.is_none() {
             return false;
         }
         let k = keyword.to_ascii_lowercase();
-        let b = crate::functions::base_of(self, form).unwrap_or(form);
-        if self.jip2.keywords.get(&b).is_some_and(|s| s.contains(&k)) {
-            return true;
-        }
-        let orig = self.unclone(b);
-        orig != b && self.jip2.keywords.get(&orig).is_some_and(|s| s.contains(&k))
+        direct.is_some_and(|s| s.contains(&k)) || inherited.is_some_and(|s| s.contains(&k))
     }
 
     /// GetActorVelocity's followed actors move on (`Game::tick`).
@@ -306,10 +312,30 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getcurrentweather" => XVal::Ref(g.weather.request.map(|r| r.weather).or(g.weather.shown).map_or(0, |w| w.0)),
         // ---- N7: actors and the game ----
         // Keywords: any text, without regard to case, on the base form; a form list
-        // assigns to its members [observed: jip-n7].
+        // assigns to its members [documented: GECK wiki HasKeyword `HasKeyword form
+        // "keyword"`; observed: jip-n7; observed: Fallout: New Vegas 1.4.0.525 +
+        // xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`),
+        // 10 official base masters, `w4d_05_haskeyword_1arg_ref`
+        // (`tools/capture/nvse/catalogs/wave4d_extenders.json`, #3679):
+        // `op(kw=10555,kwc=10558)|kw1(cmp=0,ret=-9)|kw2(cmp=1,ret=0)|kwc1(cmp=0,ret=-9)|kwc2(cmp=0,ret=-9)`
+        // — JIP LN 57.30 compiles only 2-arg `HasKeyword form "keyword"`, refusing 1-arg
+        // `ref.HasKeyword "keyword"` and `HasKeywordCond`; no DLL or source consulted].
+        // [design: one-argument reference syntax `ref.HasKeyword "keyword"` is accepted
+        // strictly while evaluating kNVSE `AnimGroupOverride` JSON conditions
+        // (`g.anim_folders.evaluating_condition`) so JSON conditions written with
+        // `this.HasKeyword "..."` evaluate against `subject`, while regular scripts
+        // require the documented/observed 2-arg form `HasKeyword form "keyword"`.]
         "assignkeyword" | "haskeyword" | "removekeyword" => {
-            let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
-            let k = text(args, 1).to_ascii_lowercase();
+            let (f, k) = match (args.first(), args.get(1)) {
+                (Some(XVal::Str(k)), None) if name == "haskeyword" && g.anim_folders.evaluating_condition => {
+                    let Some(f) = subject else { return Some(Ok(zero)) };
+                    (f, k.to_ascii_lowercase())
+                }
+                _ => {
+                    let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
+                    (f, text(args, 1).to_ascii_lowercase())
+                }
+            };
             let targets: Vec<FormId> = if g.data.sig(f) == Some(*b"FLST") { crate::functions::list_members(g, f) } else { vec![base(g, f)] };
             match name {
                 "haskeyword" => return Some(Ok(yes(g.has_keyword(f, &k)))),
@@ -335,7 +361,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(f64::from(t.unwrap_or(0)))
         }
         "sethardcorestagethreshold" => {
-            if let Some(f) = form(args, 0) {
+            let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
+            if g.data.need_stages.values().flatten().any(|s| s.stage == f) {
+                // The player's next need-stage evaluation reads this override.
                 g.jip2.stage_thresholds.insert(f, num(args, 1, 0.0).max(0.0) as u32);
             }
             zero
@@ -414,7 +442,17 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             match u8::try_from(point as i64) {
                 Ok(pt) => {
                     let tabs = [form(args, 2), form(args, 3)];
-                    XVal::Num(g.entry_point_with(a, pt, &tabs, v).0)
+                    let is_actor = |f: FormId| {
+                        f == FormId::PLAYER_REF
+                            || crate::functions::base_of(g, f).is_some_and(|b| {
+                                let raw = g.unclone(b);
+                                g.template_source(raw, f, |_| false).is_some()
+                                    || g.data.sig(raw).is_some_and(|s| s == *b"NPC_" || s == *b"CREA")
+                            })
+                    };
+                    // Prefer tabs[1] over tabs[0] when both are actor refs [design].
+                    let other = tabs[1].filter(|&f| is_actor(f)).or_else(|| tabs[0].filter(|&f| is_actor(f)));
+                    XVal::Num(g.entry_point_with_other(a, pt, &tabs, other, v).0)
                 }
                 Err(_) => XVal::Num(v),
             }
@@ -474,6 +512,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let (Some(r), Some(s)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
             let caster = form(args, 1).or(Some(r));
             g.apply_magic_item(r, s, caster, false);
+            g.spread_area(r, s, caster, false);
             zero
         }
         // Back to where the record placed it [observed: Chet back in his cell; the player

@@ -343,10 +343,22 @@ over the cycle (no rotation); the distance over the cycle divided by its length:
 | `…\male\mtfastleft.kf` / `mtfastright.kf` | 0.800 | 283.0 | 353.8 |
 | `…\female\mtforward.kf` / `mtfastforward.kf` | 1.200 / 0.800 | 102.1 / 283.1 | 85.1 / 353.9 |
 | `locomotion\1hpfastforward.kf` | 0.800 | 283.0 | 353.8 |
+| `locomotion\1hpforward.kf` / `1hmforward.kf` / `h2hforward.kf` | 1.267 | 102.8 / 98.2 / 98.2 | 81.2 / 77.5 / 77.5 |
+| `locomotion\2hrforward.kf` / `2haforward.kf` / `2hhforward.kf` | 1.200 | 102.3 / 102.3 / 101.7 | 85.3 / 85.3 / 84.7 |
+| `locomotion\2hrfastforward.kf` | 0.800 | 291.2 | 364.0 |
+| `locomotion\{h2h,1hm,2ha,2hh,2hm}fastforward.kf` | 0.800 | 283.0–283.1 | 353.8–353.9 |
+| `locomotion\1hpbackward.kf` / `1hpleft.kf` | 1.133 / 1.200 | 98.9 / 99.4 | 87.3 / 82.9 |
+| `_1stperson\locomotion\1hpforward.kf` / `1hpbackward.kf` / `1hpleft.kf` | 1.267 / 1.133 / 1.200 | 102.8 / 99.0 / 99.4 | 81.2 / 87.4 / 82.8 |
+| `_1stperson\locomotion\1hpfastforward.kf` | 0.800 | 283.0 | 353.8 |
 | `sneakmtforward.kf` / `sneakmtfastforward.kf` | 1.533 / 0.867 | 92.0 / 132.6 | 60.0 / 153.0 |
 | `sneakmtleft.kf` | 1.267 | 99.7 | 78.7 |
 | `sneakmtbackward.kf` / `sneakmtfastbackward.kf` | 1.733 / 0.933 | 83.5 / 100.6 | 48.2 / 107.8 |
 | `swimmtforward.kf` | 1.600 | 180.0 | 112.5 |
+
+The weapons' own clips stride about alike [observed: `kf_layer_survey` with `KF_ROOT=1` on
+`Fallout - Meshes.bsa`, 2026-11-29, #4941]: every forward walk 98–103 units a cycle and every
+forward run 283–291, so at one ground speed no weapon's clips step more than about 5% faster
+than another's. The first-person `1hp` clips stride as the third-person ones.
 
 Compared with the player measured in game (physics.md §6.3): walking 86.8 against 85.3,
 running 344.0 against 353.9, running backwards 272.8 against 282.5 — the backward share
@@ -1104,6 +1116,41 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   `1hpequip.kf` arms and `Camera1st` (55), `Attach` at 0.167 s as in third person;
   `1hpholster.kf` has `Prn: Bip01 Translate`; `2hraimis.kf` the arms at 54. No clip
   drives `Bip01 Looking`.
+- Down the sights the fire clips move the gun against the hold (#4960) [observed: the
+  clips decoded with `fnvtool nif decode` and posed on this skeleton from their own keys;
+  the engine's measure, the `player body summary` of smoke `sights-fire-bbgun`].
+  `2hrattackrightis.kf` (`AttackRight`, the CG02 BB gun's; 1.33 s; `Hit` 0.033 s,
+  `Sound: WPNBBGunPrime` 0.6 s, `Eject` 0.767 s, `BlendIn:1` 1.267 s, `a:R` 1.3 s) works
+  the lever by turning the gun muzzle up. The barrel is 39° off `2hraimis.kf`'s at
+  0.5 s, 78.5° at 0.67 s (nearly straight up) and 69° at 1.0 s, and back at the end,
+  while the right hand goes about 22 units forward and 11 down. `Camera1st` goes to
+  (−3.5, −11.9, 0) at 0.6 s, against its place at (0, −3.74, 0). The clip's first frame
+  has the `Weapon` node 6.2 units right of where `2hraimis.kf` holds it, the arms 17–30°
+  off. Blended in the engine the gun turns up to 82.3° off its hold. `2hrattack5is.kf`
+  (`Attack5`: the Cowboy Repeater's and the lootable BB gun's, which keys `##BBLever` too)
+  keeps the barrel within 3° of the hold (3.5° blended) and `Camera1st` within 0.3 units.
+  Both clips' arm tracks are linear quaternion keys; `Bip01 Translate`, `Bip01 Rotate` and
+  the BB gun's parts have Euler keys, the first two all zero.
+- The BB guns down the sights in the original (#4960) [observed: two recordings of the
+  original by the owner, 2026-11-29, unmodded, near Goodsprings, 800×452; frames read at
+  up to 20 a second against the ammo count]:
+  - The lootable BB gun (`WeapBBGun`, `Attack5`) fires a round every 0.53–0.55 s. It
+    racks the lever with almost no motion of the gun, which stays on the sights, and the
+    view looks over the stock's butt. Its reload (`ReloadE`, both records) stands the gun
+    muzzle up on the right while the left hand brings up a small red BB carton (about
+    1.5–2.0 s in) and pours it in at the top of the barrel (about 2.75 s). Ours matches
+    both.
+  - The CG02 BB gun (`AttackRight`, a shot about every 1.8 s) is broken in the original.
+    From about 0.3 s after each shot, for about half a second, the hand and sleeve fill
+    the view right in front of the camera and the barrel slashes across it, then the
+    view settles back over the stock's butt. Ours with true iron sights since #4960
+    tips the gun muzzle up in front of the eye with the arms clear of the view. That is
+    [design], not parity. Why the original breaks is not known [hypothesis: its hold
+    puts the gun's butt at the eye, so the stroke, which tips the gun up about the
+    hand, swings the gun and the hand through it].
+  - The recordings name no record: the Pip-Boy lists three "BB Gun" entries. Which record
+    each run used is taken from the timing [hypothesis]: `WeapBBGun` fires 1.54 shots a
+    second and `CG02WeapBBGun` 0.75.
 - The walk's bob in the files (#4682; translation ranges in units, the root left out).
   Every `locomotion\1hp*` and `1hm*` movement clip moves `Bip01 Translate` and `Camera1st`
   and no other node (priority 30): forward and back 0.88–0.90 side to side and 0.19 up
@@ -1140,6 +1187,35 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   nothing, so the original bobs the first-person arms by code, whatever the clips hold.
   Whether the `1hp`/`1hm` clips' own bob adds to it isn't known. The weapons differ only
   in rate, which may follow the ground speed (not measured in the original).
+- Readings [hypothesis] (#4941): at our speeds (86.8 walking, 344 running, physics.md §6.3) no
+  clip's stride gives the original's rates (§9.2): the 9mm Pistol's 1.94 walking would take about
+  100 units/s and its 2.81–2.91 running about 405. Walking back shows it more plainly: over
+  `1hpbackward.kf`'s 99-unit stride at 0.79 of the walk (68.8) ours steps 1.39 a second, and the
+  original 2.18. The pistol's clips at their own pace times one number per gait give all four of
+  its figures: ×1.23 walking (forward 1.94, sideways 2.05, back 2.17) and ×1.14 running (2.86);
+  the rifle's and the fists' would be about ×1.0–1.1 and ×1.3. The original's footsteps keep
+  time with its dips [observed: the reporter, by ear, 2026-11-29].
+- The original doesn't move faster with the pistol out: slower. It walks forward at 76.8, back
+  at 83.1, sideways at 62.3 and runs at 309.1 units/s [observed: physics.md §6.3,
+  `mv_weapon_speeds`]. So its pistol bob doesn't follow its ground speed. Between directions
+  the step rates go as the clips' cycles, not as the speeds: back over forward 2.18 / 1.94 =
+  1.12 (cycles 1.267 / 1.133 = 1.12, speeds 1.08), sideways 2.05 / 1.94 = 1.06 (cycles 1.06,
+  speeds 0.81). Reading [hypothesis]: at full speed the first-person pistol clips play at a
+  fixed pace of their own clock, ×1.23 walking and ×1.14 running, in every direction. How the
+  pace changes below full speed isn't measured.
+- The 9mm Pistol's bob in a second video of the original (#4941, 2026-11-29) [observed:
+  vanilla GOTY through Steam, no mods, 800×452 at 240 fps, every sound off but the footsteps;
+  the gun's dark pixels tracked frame by frame, the footsteps from the sound's
+  autocorrelation and onsets]. The gun dips once per footstep: walking 1.88 dips and 1.89
+  footsteps a second, running and crouched at full speed 2.73–2.93 dips. Walking, each
+  footstep falls at the gun's lowest point (median 0.00 of a step, spread 0.27); running and
+  crouched at full speed a little after (+0.06 to +0.13, spread about 0.5). How far the gun
+  moves (peak to peak, pixels of that frame): walking about 6.5 down and 20 sideways;
+  running and crouched at full speed about 16–19 and 20; standing about 1.3 and 7–8, a slow
+  sway. Ours measured the same way (our window recorded, scaled to 800 wide): walking 1.67
+  dips, about 4.6 and 11; crouched at full speed 3.0 dips, about 6.6 and 12; standing about 1
+  and 1. The size is #5011 and the standing sway #5012; whether both games draw the arms
+  with the same field of view at that size isn't checked.
 - Readings [hypothesis]: the game turns `Bip01 Looking` with the view's pitch (it is the
   only node at camera height between the root and the arms, and `Bip01 Translate` undoes
   its offset), so arms and weapon stay in front of the camera at `Camera1st`; crouching

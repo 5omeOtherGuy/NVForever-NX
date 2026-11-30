@@ -361,11 +361,21 @@ impl<'a> Game<'a> {
     }
 
     /// The fixed-speaker (ANAM) check alone, from the data: the line names a fixed speaker
-    /// that is neither `speaker` nor its base, and has no condition of its own naming
-    /// who says it (GetIsID, GetInFaction …)
-    /// ([`Game::can_say`]). It does not look at run-time state (Say Once, conditions).
+    /// that is neither `speaker` nor its base, and neither the line nor its quest names who
+    /// says it by a condition on the subject (GetIsID, GetInFaction …) ([`Game::can_say`]).
+    /// It does not look at run-time state (Say Once, conditions). The quest's conditions
+    /// gate every line of the quest and are checked before the line's own [documented:
+    /// Quest Data Tab], so a quest that names its speakers by condition lets them say a
+    /// line whose fixed speaker is someone else [observed: ED-E's log lines
+    /// 0x00157F17/0x00158829 name the recorded voice VHDMikeLawson with no condition of
+    /// their own; their quest vDialogueEDE has GetIsID on the three ED-Es, so its ED-E
+    /// says them].
     pub(crate) fn fixed_speaker_refuses(&self, def: &InfoDef, speaker: FormId) -> bool {
-        def.speaker.is_some_and(|s| !def.conditions.iter().any(is_own_speaker_condition) && s != speaker && Some(s) != crate::functions::base_of(self, speaker))
+        let quest_names = def
+            .quest
+            .and_then(|q| self.data.quests.get(&q))
+            .is_some_and(|q| q.conditions.iter().any(is_own_speaker_condition));
+        def.speaker.is_some_and(|s| !def.conditions.iter().any(is_own_speaker_condition) && !quest_names && s != speaker && Some(s) != crate::functions::base_of(self, speaker))
     }
 
     /// Whether every line of `topic` ([`GameData::lines_tried`]) fails the fixed-speaker

@@ -456,6 +456,11 @@ pub struct RefExtra {
     pub abilities_given: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ability_race: Option<FormId>,
+    /// True once [`Game::give_abilities`] verified `ability_race` equals the actor's
+    /// unoverridden base race with no active race override; cleared whenever a race
+    /// override is applied and not serialized so save loads always re-verify once [design].
+    #[serde(skip)]
+    pub ability_race_matches_base: bool,
     /// Abilities a Dispel took off while the actor is loaded (they come back when it is
     /// loaded again), and worn items whose enchantment a Dispel took off (until the item
     /// is unequipped).
@@ -1383,6 +1388,184 @@ pub enum LineKind {
 /// See [`Game::ui_dialogue_hook`].
 pub type DialogueHook = Box<dyn for<'g> FnMut(&mut Game<'g>) + Send + Sync>;
 
+/// Dialogue history, indexed both by speaker and by INFO [design]. The save format stores
+/// only the speaker/INFO pairs, so old saves rebuild the same index on load.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaidLines {
+    pairs: BTreeSet<(FormId, FormId)>,
+    said_infos: std::collections::HashMap<FormId, u32>,
+}
+
+impl SaidLines {
+    pub fn insert(&mut self, (speaker, info): (FormId, FormId)) -> bool {
+        if !self.pairs.insert((speaker, info)) {
+            return false;
+        }
+        *self.said_infos.entry(info).or_default() += 1;
+        true
+    }
+
+    pub fn contains(&self, pair: &(FormId, FormId)) -> bool {
+        self.pairs.contains(pair)
+    }
+
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(FormId, FormId)> {
+        self.pairs.iter()
+    }
+
+    pub fn clear(&mut self) {
+        self.pairs.clear();
+        self.said_infos.clear();
+    }
+
+    pub(crate) fn contains_info(&self, info: FormId) -> bool {
+        self.said_infos.contains_key(&info)
+    }
+
+    pub(crate) fn remove_info(&mut self, info: FormId) {
+        if self.said_infos.remove(&info).is_some() {
+            self.pairs.retain(|&(_, i)| i != info);
+        }
+    }
+
+    fn from_pairs(pairs: BTreeSet<(FormId, FormId)>) -> Self {
+        let mut said_infos = std::collections::HashMap::new();
+        for &(_, info) in &pairs {
+            *said_infos.entry(info).or_default() += 1;
+        }
+        Self { pairs, said_infos }
+    }
+}
+
+/// Lazy secondary indices over sparse flags in `Game::extra` so per-frame ticks
+/// (`end_timed_packages`, `tick_knockouts`, `tick_concussions`, `companions_sneak`,
+/// `destruction_tick`, `burning_explosives`, `marked_for_delete_refs`) stay `O(matching)`
+/// instead of full-scanning thousands of `RefExtra` entries every frame on long
+/// playthrough saves [design]. Never serialized.
+#[derive(Default)]
+pub(crate) struct ExtraIndex {
+    pub(crate) initialized: bool,
+    pub(crate) package_ends: BTreeSet<FormId>,
+    pub(crate) knocked_out: BTreeSet<FormId>,
+    pub(crate) fatigue_damaged: BTreeSet<FormId>,
+    pub(crate) head_crippled: BTreeSet<FormId>,
+    pub(crate) teammates: BTreeSet<FormId>,
+    pub(crate) marked_for_delete: BTreeSet<FormId>,
+    pub(crate) burning: BTreeSet<FormId>,
+}
+
+/// Runtime reference state. The map can be read directly, but every mutable
+/// access records the affected reference for the next indexed query. Snapshots
+/// store the underlying map and rebuild the transient indices after restore.
+#[derive(Default)]
+pub struct ExtraState {
+    refs: BTreeMap<FormId, RefExtra>,
+    pub(crate) index: ExtraIndex,
+    dirty: BTreeSet<FormId>,
+}
+
+impl std::ops::Deref for ExtraState {
+    type Target = BTreeMap<FormId, RefExtra>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.refs
+    }
+}
+
+impl<'a> IntoIterator for &'a ExtraState {
+    type Item = (&'a FormId, &'a RefExtra);
+    type IntoIter = std::collections::btree_map::Iter<'a, FormId, RefExtra>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.refs.iter()
+    }
+}
+
+impl ExtraState {
+    fn mark_dirty(&mut self, r: FormId) {
+        if self.index.initialized {
+            self.dirty.insert(r);
+        }
+    }
+
+    pub fn entry(&mut self, r: FormId) -> std::collections::btree_map::Entry<'_, FormId, RefExtra> {
+        self.mark_dirty(r);
+        self.refs.entry(r)
+    }
+
+    pub fn get_mut(&mut self, r: &FormId) -> Option<&mut RefExtra> {
+        self.mark_dirty(*r);
+        self.refs.get_mut(r)
+    }
+
+    pub fn insert(&mut self, r: FormId, extra: RefExtra) -> Option<RefExtra> {
+        self.mark_dirty(r);
+        self.refs.insert(r, extra)
+    }
+
+    pub fn remove(&mut self, r: &FormId) -> Option<RefExtra> {
+        self.mark_dirty(*r);
+        self.refs.remove(r)
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> std::collections::btree_map::IterMut<'_, FormId, RefExtra> {
+        self.index.initialized = false;
+        self.refs.iter_mut()
+    }
+
+    pub(crate) fn values_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, FormId, RefExtra> {
+        self.index.initialized = false;
+        self.refs.values_mut()
+    }
+
+    /// Read-only queries can check pending writes alongside the current index.
+    pub(crate) fn dirty_refs(&self) -> &BTreeSet<FormId> {
+        &self.dirty
+    }
+
+    pub(crate) fn refresh_index(&mut self) {
+        if !self.index.initialized {
+            self.index = ExtraIndex { initialized: true, ..ExtraIndex::default() };
+            for (&r, e) in &self.refs {
+                self.index.update(r, Some(e));
+            }
+            self.dirty.clear();
+        } else {
+            for r in std::mem::take(&mut self.dirty) {
+                self.index.update(r, self.refs.get(&r));
+            }
+        }
+    }
+}
+
+impl ExtraIndex {
+    fn update(&mut self, r: FormId, e: Option<&RefExtra>) {
+        fn set(index: &mut BTreeSet<FormId>, r: FormId, active: bool) {
+            if active {
+                index.insert(r);
+            } else {
+                index.remove(&r);
+            }
+        }
+
+        set(&mut self.package_ends, r, e.is_some_and(|e| e.package_ends.is_some()));
+        set(&mut self.knocked_out, r, e.is_some_and(|e| e.knocked_out.is_some()));
+        set(&mut self.fatigue_damaged, r, e.is_some_and(|e| e.av_damage.contains_key(&crate::actor_values::FATIGUE)));
+        set(&mut self.head_crippled, r, e.is_some_and(|e| e.head_crippled));
+        set(&mut self.teammates, r, r != FormId::PLAYER_REF && e.is_some_and(|e| e.teammate));
+        set(&mut self.marked_for_delete, r, e.is_some_and(|e| e.marked_for_delete));
+        set(&mut self.burning, r, e.is_some_and(|e| e.burning.is_some()));
+    }
+}
+
 pub struct Game<'a> {
     pub data: &'a GameData,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
@@ -1412,6 +1595,9 @@ pub struct Game<'a> {
     console_locals: ConsoleLocals,
     /// JIP's Script Runner: its files and their units (`crate::script_runner`).
     pub(crate) sr: crate::script_runner::SrState<'a>,
+    /// Compiled `ScriptLine:` KF animation text-key lines (kNVSE), cached for the session
+    /// under a bounded budget so repeated animation triggers do not recompile every pass.
+    anim_script_lines: std::collections::HashMap<String, ConsoleSource<'a>>,
     /// A lambda already made, by its unit, its number in the unit and whose variables it
     /// shares ([`LambdaKey`]).
     lambda_ids: std::collections::HashMap<LambdaKey, u32>,
@@ -1787,7 +1973,7 @@ pub struct Game<'a> {
     pub cfg: GameConfig,
     pub quests: BTreeMap<FormId, QuestState>,
     pub instances: BTreeMap<InstKey, Instance>,
-    pub extra: BTreeMap<FormId, RefExtra>,
+    pub extra: ExtraState,
     pub player: PlayerState,
     /// Players 2–4 of a co-op game, in slot order (`crate::coop`; docs/design/coop-save.md).
     /// Kept and saved; nothing plays them yet.
@@ -2114,7 +2300,7 @@ pub struct Game<'a> {
     pub idle_said: BTreeMap<FormId, f64>,
     /// (speaker, line) pairs of the Say Once lines already said, and of every line said
     /// in a conversation with the player (the shading of choices).
-    pub said: BTreeSet<(FormId, FormId)>,
+    pub said: SaidLines,
     /// Say Once a Day lines: speaker → line → the game clock in hours when it was last
     /// said (`crate::dialogue`).
     pub said_day: BTreeMap<FormId, BTreeMap<FormId, f64>>,
@@ -2850,6 +3036,11 @@ pub struct RunCtx {
 
 type ConsoleSource<'a> = Result<(&'a Compiled, Vec<String>), String>;
 
+/// Maximum size in bytes of a trimmed KF ScriptLine [design].
+pub const ANIM_SCRIPT_LINE_MAX_BYTES: usize = 16 * 1024;
+/// Maximum number of distinct KF ScriptLines retained for a game [design].
+pub const ANIM_SCRIPT_LINE_MAX_ENTRIES: usize = 1024;
+
 /// The compiler's view of a running game: names as the winning records give them, a
 /// form's script by [`Game::instance_of`] (`fnv_script::compile::Env`).
 pub struct GameEnv<'g, 'a> {
@@ -2942,6 +3133,7 @@ impl<'a> Game<'a> {
             console_locals: Default::default(),
             combat_style_edits: Default::default(),
             sr: Default::default(),
+            anim_script_lines: Default::default(),
             lambda_ids: Default::default(),
             handlers: Vec::new(),
             handler_seq: 0,
@@ -3083,7 +3275,7 @@ impl<'a> Game<'a> {
             cfg,
             quests: BTreeMap::new(),
             instances: BTreeMap::new(),
-            extra: BTreeMap::new(),
+            extra: ExtraState::default(),
             player: PlayerState::default(),
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
@@ -3178,7 +3370,7 @@ impl<'a> Game<'a> {
             coop_talking: BTreeSet::new(),
             coop_talk_kill: true,
             idle_said: BTreeMap::new(),
-            said: BTreeSet::new(),
+            said: SaidLines::default(),
             said_day: BTreeMap::new(),
             dialogue: None,
             talking_through: None,
@@ -3870,7 +4062,7 @@ impl<'a> Game<'a> {
     /// lines, a mod can run the same source every frame; cache it under bounded budgets
     /// (script-console-dispatch.md) and surface runtime errors as well as syntax.
     pub(crate) fn run_script_console_source(&mut self, src: &str, ctx: RunCtx) -> Result<Vec<String>, String> {
-        if src.len() > 16 * 1024 {
+        if src.len() > ANIM_SCRIPT_LINE_MAX_BYTES {
             return Err("script Console source exceeds the 16 KiB safety budget".into());
         }
         let compiled = match self.console_sources.get(src) {
@@ -3889,6 +4081,43 @@ impl<'a> Game<'a> {
         let (unit, warnings) = compiled?;
         let from = self.events.len();
         if !self.run_statements(unit, ctx) {
+            let error = self.events[from..].iter().find_map(|event| match &event.kind {
+                EventKind::ScriptError { error, .. } => Some(error.as_str()),
+                _ => None,
+            }).unwrap_or("statement evaluation failed");
+            return Err(format!("{src:?}: {error}"));
+        }
+        Ok(warnings)
+    }
+
+    /// Compile and run one `ScriptLine:` KF animation text-key statement on `actor`
+    /// (see `docs/spec-notes/ext-knvse.md`, KF text keys).
+    /// Compiled units are cached for the session under a bounded budget (1024 distinct
+    /// lines) using mod-runtime syntax and an empty plugin identity so public `*` AuxVars
+    /// and reference/extender calls work without inventing a private AuxVar namespace
+    /// [design].
+    pub fn run_anim_script_line(&mut self, actor: FormId, src: &str) -> Result<Vec<String>, String> {
+        let src = src.trim();
+        if src.is_empty() {
+            return Ok(Vec::new());
+        }
+        if src.len() > ANIM_SCRIPT_LINE_MAX_BYTES {
+            return Err("animation ScriptLine exceeds the 16 KiB safety budget".into());
+        }
+        let compiled = match self.anim_script_lines.get(src) {
+            Some(compiled) => compiled.clone(),
+            None => {
+                if self.anim_script_lines.len() >= ANIM_SCRIPT_LINE_MAX_ENTRIES {
+                    return Err("animation ScriptLine cache exceeds 1024 distinct lines in one game".into());
+                }
+                let compiled = self.compile_statements(src, "", "KF");
+                self.anim_script_lines.insert(src.to_string(), compiled.clone());
+                compiled
+            }
+        };
+        let (unit, warnings) = compiled?;
+        let from = self.events.len();
+        if !self.run_statements(unit, RunCtx { self_ref: Some(actor), ..Default::default() }) {
             let error = self.events[from..].iter().find_map(|event| match &event.kind {
                 EventKind::ScriptError { error, .. } => Some(error.as_str()),
                 _ => None,
@@ -8056,7 +8285,7 @@ impl<'a> Game<'a> {
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.clone(),
+            extra: self.extra.refs.clone(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
@@ -8068,7 +8297,7 @@ impl<'a> Game<'a> {
             queued: self.queued.clone(),
             speech: self.speech.clone(),
             planted: self.pickpocket.planted.clone(),
-            said: self.said.clone(),
+            said: self.said.pairs.clone(),
             said_day: self.said_day.clone(),
             said_day_days_clock: true,
             dialogue: self.dialogue.clone(),
@@ -8164,7 +8393,7 @@ impl<'a> Game<'a> {
         for q in g.quests_added_since(s) {
             g.start_quest(q);
         }
-        g.extra = s.extra.clone();
+        g.extra = ExtraState { refs: s.extra.clone(), ..ExtraState::default() };
         g.stand_everyone_up();
         g.player = s.player.clone();
         // The world does not save the level it rolls at.
@@ -8184,7 +8413,7 @@ impl<'a> Game<'a> {
         g.pickpocket.planted = s.planted.clone();
         // The live units in the restored inventories agree with the plants (#1640).
         g.reconcile_live_explosives();
-        g.said = s.said.clone();
+        g.said = SaidLines::from_pairs(s.said.clone());
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
@@ -8266,7 +8495,34 @@ impl<'a> Game<'a> {
         g.rng.set_word_pos(pos);
         Ok(g)
     }
+
+    /// References marked for deletion (`RefExtra::marked_for_delete`), using the lazy
+    /// `ExtraIndex` so per-frame checks stay `O(marked)` instead of scanning `self.extra`.
+    pub fn marked_for_delete_refs(&mut self) -> Vec<FormId> {
+        self.extra.refresh_index();
+        self.extra.index
+            .marked_for_delete
+            .iter()
+            .copied()
+            .filter(|r| self.extra.get(r).is_some_and(|e| e.marked_for_delete))
+            .collect()
+    }
+
+    /// Living teammates, sorted by FormID, using the lazy `ExtraIndex`.
+    pub(crate) fn teammates_indexed(&mut self) -> Vec<FormId> {
+        self.extra.refresh_index();
+        self.extra.index
+            .teammates
+            .iter()
+            .copied()
+            .filter(|r| *r != FormId::PLAYER_REF && self.extra.get(r).is_some_and(|e| e.teammate && !e.dead))
+            .collect()
+    }
 }
+
+#[cfg(test)]
+#[path = "extra_and_package_index_tests.rs"]
+mod extra_and_package_index_tests;
 
 /// Seconds of a line per response without its voice file: a base plus a time per
 /// character of the response text. The game takes the length from the voice file; these

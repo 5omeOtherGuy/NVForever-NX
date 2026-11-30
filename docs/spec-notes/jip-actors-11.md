@@ -50,7 +50,7 @@ probes, 2026-11-08, for JIP's list getters; hypothesis: the same here].
 
 | Function | NVForever |
 |---|---|
-| GetActiveEffects `[filter]` | the magic items with effects on the actor, once each, in the order they took; 1 object effects (ENCH), 2 actor effects (SPEL), 4 ingestibles (ALCH, INGR), summed [documented: the filter; observed: jip11; Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 with the 10 official base masters, clean-room script probe jip_35_active_effects_filter_forms (GetActiveEffects): -1,1,00015164; no DLL or source consulted] |
+| GetActiveEffects `[filter]` | the magic items with effects on the actor, once each, in the order they took; 1 object effects (ENCH), 2 actor effects (SPEL), 4 ingestibles (ALCH, INGR), summed [documented: the filter; observed: jip11; Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 with the 10 official base masters, clean-room script probe jip_35_active_effects_filter_forms (GetActiveEffects): -1,1,00015164; 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d12_05_getactiveeffects_filter_bitmask_inactive_and_tempclone` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `sz(om=2,f0=-1,f1=-1,f2=1,f4=1,f7=2,f8=-1,m1=2)|has(hat=0,fe=0,tgh=1,cl=1,orig=0)`, confirming omitted defaults to 7, explicit 0 returns `ar_Null` (-1), explicit -1 matches all bits, and `TempCloneForm` clones match under their base signature; no DLL or source consulted] |
 | RemoveNthEffect `item index` | the entry leaves the item's list (applying it and GetNumEffects skip it), for the session; the new count, -1 for no such entry or the last one [documented]. The index is the scripts' list's, AddNewEffect's entries included, as every Nth-effect function's (jip-last-14.md §1) [decision: #2016] |
 | RemoveNthTempEffect `index` | the index-th of GetTempEffects' list is dispelled [documented] |
 
@@ -106,3 +106,7 @@ on the ground (-0.004, the original's own residue).
 ```text
 PROBE|w6d6p3_05_cond_penalty_curve_invref|orig=0.670|set0(0.000,0.000)|set1(0.000,1.000)|rest(0.000,0.670)|dmg=22.00,22.00,18.31,14.63,11.68|p0=22.00
 ```
+
+## Wave 6D-8 Live Observation (2026-11-25)
+
+- **`ForceActorDetectionValue` baseline (`GetDetectionValue` / `GetDetected` / `GetDetectionLevel`)** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_43_force_detection_value_and_pc_detection_state`: `PROBE|w6d8_43_force_detection_value_and_pc_detection_state|pc0=0 pc1=0 lt=100.0 v0=-42 v1=-42 d1=0 v2=-42 d2=0 l2=0 v3=-42 v4=-42`]: calling `ForceActorDetectionValue` and clearing with `0` completed cleanly with `GetDetectionValue` returning `-42` and `GetDetected` / `GetDetectionLevel` returning `0` on the same tick (`v0=-42 v1=-42 d1=0 v2=-42 d2=0 l2=0 v3=-42 v4=-42`).

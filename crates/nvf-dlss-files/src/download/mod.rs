@@ -49,6 +49,9 @@ mod test_zip;
 #[cfg(any(windows, test))]
 mod zip;
 
+#[cfg(windows)]
+pub(crate) use fetch::{body_time, http_agent};
+
 // Off Windows only the tests use the list, and not through these names.
 #[cfg_attr(not(windows), allow(unused_imports))]
 pub use files::{DOWNLOAD_FILES, DownloadFile};

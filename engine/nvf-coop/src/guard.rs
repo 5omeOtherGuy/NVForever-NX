@@ -24,7 +24,10 @@
 //!   [`crate::rel::PACKET_BUDGET`] as a sender packs one.
 //! - **State**: every float finite, the feet within the world ([`WORLD_XY`], [`WORLD_Z`]),
 //!   the yaw wrapped into [0, 2π) and the pitch clamped to ±π/2, at most
-//!   [`crate::net::MAX_WORN`] worn items. Then the forms: the weapon, each worn item and
+//!   [`crate::net::MAX_WORN`] worn items; a flashlight look ([`PlayerState::light`], while
+//!   [`flag::LIGHT`] is set) of a known kind, every number finite and within the Flashlight
+//!   rows' own bounds ([`LIGHT_RANGE_MAX`], [`LIGHT_BRIGHTNESS_MAX`], [`LIGHT_HALF_ANGLE_MAX`],
+//!   a softness of 0 to 1); while it is off the look is the default. Then the forms: the weapon, each worn item and
 //!   the furniture must be 0 or pass the host's [`FormCheck`]; one that does not is
 //!   cleared to 0 (and counted), the rest of the state kept, so a player whose one item
 //!   the host's game does not know still moves. Then movement: in the same [`Place`] the
@@ -42,7 +45,7 @@
 //! `crate::world`'s ([`crate::world::add_world_rules`]).
 //!
 //! Every drop is counted by kind and reason ([`Guard::stats`]), and each drop other than
-//! the rate's counts as a bad message against the guest that sent it ([`Guard::bad`]),
+//! the rate's and [`Reason::Unknown`]'s counts as a bad message against the guest that sent it ([`Guard::bad`]),
 //! for a kick policy.
 
 use std::collections::{BTreeMap, HashMap};
@@ -51,7 +54,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::net::{attack, emote, more_flag, revive_perk, Msg, Place, PlayerState, COPIES, LOOK_MAX, MAX_WORN, NAME_MAX, REL_PACKETS, SEND_HZ, TICK};
+use crate::net::{attack, emote, flag, light_kind, more_flag, revive_perk, LightLook, Msg, Place, PlayerState, COPIES, LOOK_MAX, MAX_WORN, NAME_MAX, REL_PACKETS, SEND_HZ, TICK};
 use crate::rel::{Frame, ITEM_MAX, PACKET_BUDGET};
 use crate::repl::kind as repl_kind;
 
@@ -63,6 +66,7 @@ pub enum Kind {
     Welcome,
     Full,
     Who,
+    Kicked,
     State,
     Ping,
     Bye,
@@ -122,7 +126,7 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Rel => r(300.0, 1.5 * REL_PACKETS as f32 * TICKS),
         Kind::Hello => r(10.0, 5.0),
         Kind::Look => r(10.0, 5.0),
-        Kind::Bye | Kind::Welcome | Kind::Full | Kind::Who | Kind::Names => r(10.0, 10.0),
+        Kind::Bye | Kind::Welcome | Kind::Full | Kind::Who | Kind::Kicked | Kind::Names => r(10.0, 10.0),
         Kind::Item(repl_kind::CARRY) => r(60.0, 30.0),
         Kind::Item(repl_kind::LOOSE) => r(20.0, 10.0),
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
@@ -139,11 +143,26 @@ pub const BUCKETS_MAX: usize = 256;
 pub const WORLD_XY: f32 = 1_000_000.0;
 pub const WORLD_Z: f32 = 100_000.0;
 /// The highest reliable item kind (an item's first byte, the `crate::repl` kind): any other
-/// is refused [design: piece 1's 0x00-0x0F and the world's 0x10-0x2F; a later piece raises it
-/// with its own range].
-pub const ITEM_KIND_MAX: u8 = 0x2F;
+/// is refused, as is any between that no part here uses ([`item_kind_known`]).
+pub const ITEM_KIND_MAX: u8 = crate::action::ACTION;
+
+/// A reliable item kind this build uses [design: piece 1's 0x00-0x0F, the world's 0x10-0x2F,
+/// shared progress's 0x30-0x3F (`crate::progress::kind`) and the social layer's actions,
+/// `crate::action::ACTION`; the range between (0x41-0x5F, kept for later parts) is refused
+/// until a part with a rule for it is here; a kind in a used range with no rule is let
+/// through to the game side, whose `crate::repl` and `crate::progress` unpackers read only
+/// their own kinds and ignore the rest].
+pub fn item_kind_known(kind: u8) -> bool {
+    kind <= 0x3F || kind == crate::action::ACTION
+}
 /// The longest an emote's clip time can be, seconds [design].
 pub const EMOTE_T_MAX: f32 = 3600.0;
+/// The most a flashlight look may carry: the Flashlight rows' own tops (Tweaks, the game's
+/// `settings.rs`): a reach in game units, a brightness in display units, a spot's half-angle
+/// in degrees. A sender clamps to them, so a look beyond them is no player's [design].
+pub const LIGHT_RANGE_MAX: f32 = 8000.0;
+pub const LIGHT_BRIGHTNESS_MAX: f32 = 8.0;
+pub const LIGHT_HALF_ANGLE_MAX: f32 = 80.0;
 /// The fastest a player's feet move, game units a second [design: several times a
 /// sprinting player's speed, with room for a long fall].
 pub const MAX_SPEED: f32 = 2_000.0;
@@ -175,6 +194,12 @@ pub trait FormCheck: Send + Sync {
         let _ = form;
         true
     }
+    /// A placed actor: a reference of the plugins' to an NPC or creature, leveled or not.
+    /// By default none is known.
+    fn actor(&self, reference: u32) -> bool {
+        let _ = reference;
+        false
+    }
 }
 
 /// Why a message was dropped.
@@ -193,6 +218,9 @@ pub enum Reason {
     Secret,
     /// A registered [`Rule`], by its own name.
     Rule(&'static str),
+    /// A reference or form the host has no record of, made at run time say: refused, but
+    /// not the guest's doing, so it is not counted as a bad message.
+    Unknown,
 }
 
 /// What a check says.
@@ -335,10 +363,11 @@ impl Guard {
         self.bad.remove(&id);
     }
 
-    /// Count a drop of `kind` for `reason`, against guest `from_id` unless it is the rate.
+    /// Count a drop of `kind` for `reason`, against guest `from_id` unless it is the rate or
+    /// an unknown reference.
     pub fn note(&mut self, kind: Kind, reason: Reason, from_id: Option<u8>) {
         *self.dropped.entry((kind, reason)).or_default() += 1;
-        if let (Some(id), false) = (from_id, reason == Reason::Rate) {
+        if let (Some(id), false) = (from_id, matches!(reason, Reason::Rate | Reason::Unknown)) {
             self.note_bad(id);
         }
     }
@@ -387,7 +416,7 @@ impl Guard {
         // are refused before any rule sees them.
         let first = item.first().copied();
         let kind = Kind::Item(first.unwrap_or(0));
-        if first.is_none_or(|k| k > ITEM_KIND_MAX) {
+        if first.is_none_or(|k| !item_kind_known(k)) {
             self.note(kind, Reason::Bounds, Some(id));
             return Verdict::Drop(Reason::Bounds);
         }
@@ -413,7 +442,7 @@ impl Guard {
             return Err(Reason::Rate);
         }
         match msg {
-            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Who | Msg::Names { .. } => Err(Reason::HostOnly),
+            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => Err(Reason::HostOnly),
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => Err(Reason::HostOnly),
             Msg::Revive { perks, .. } => {
                 *perks &= revive_perk::KNOWN;
@@ -538,6 +567,21 @@ fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
     let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL;
     if s.pipboy > 2 || s.attack_kind > attack::POWER_RIGHT || s.emote.phase > emote::ONCE || !(0.0..=EMOTE_T_MAX).contains(&s.emote.t) || s.more & !known_more != 0 {
         return Err(Reason::Bounds);
+    }
+    if s.has(flag::LIGHT) {
+        let l = &s.light;
+        let in_range = |v: f32, max: f32| (0.0..=max).contains(&v);
+        if l.kind > light_kind::POINT
+            || !in_range(l.range, LIGHT_RANGE_MAX)
+            || !in_range(l.brightness, LIGHT_BRIGHTNESS_MAX)
+            || !in_range(l.outer_deg, LIGHT_HALF_ANGLE_MAX)
+            || !in_range(l.softness, 1.0)
+        {
+            return Err(Reason::Bounds);
+        }
+    } else {
+        // Not sent while the light is off: whatever a sender put there reads as the default.
+        s.light = LightLook::default();
     }
     s.yaw = s.yaw.rem_euclid(TAU);
     // rem_euclid can round up to TAU itself.
@@ -694,6 +738,51 @@ mod tests {
     }
 
     #[test]
+    fn a_flashlight_look_outside_the_rows_bounds_is_dropped() {
+        let now = Instant::now();
+        let on = LightLook::default();
+        // The rows' own tops, and a look at the default, pass.
+        let top = LightLook { kind: light_kind::POINT, range: LIGHT_RANGE_MAX, brightness: LIGHT_BRIGHTNESS_MAX, outer_deg: LIGHT_HALF_ANGLE_MAX, softness: 1.0, ..on };
+        for ok in [on, top, LightLook { range: 0.0, brightness: 0.0, outer_deg: 0.0, softness: 0.0, ..on }] {
+            let mut g = Guard::default();
+            let s = PlayerState { flags: flag::LIGHT, light: ok, ..at(0.0, 0.0) };
+            assert_eq!(check(&mut g, &mut state(s), now), Verdict::Accept, "{ok:?}");
+        }
+        for bad in [
+            LightLook { kind: 2, ..on },
+            LightLook { kind: u8::MAX, ..on },
+            LightLook { range: f32::NAN, ..on },
+            LightLook { brightness: f32::INFINITY, ..on },
+            LightLook { outer_deg: f32::NEG_INFINITY, ..on },
+            LightLook { softness: f32::NAN, ..on },
+            LightLook { range: LIGHT_RANGE_MAX + 1.0, ..on },
+            LightLook { range: -1.0, ..on },
+            LightLook { brightness: LIGHT_BRIGHTNESS_MAX + 0.5, ..on },
+            LightLook { brightness: -0.5, ..on },
+            LightLook { outer_deg: LIGHT_HALF_ANGLE_MAX + 1.0, ..on },
+            LightLook { outer_deg: -1.0, ..on },
+            LightLook { softness: 1.5, ..on },
+            LightLook { softness: -0.1, ..on },
+        ] {
+            let mut g = Guard::default();
+            let s = PlayerState { flags: flag::LIGHT, light: bad, ..at(0.0, 0.0) };
+            assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "{bad:?}");
+            assert_eq!(g.stats().dropped, vec![(Kind::State, Reason::Bounds, 1)]);
+            assert_eq!(g.bad(1), 1);
+        }
+    }
+
+    #[test]
+    fn a_flashlight_look_with_the_light_off_reads_as_the_default() {
+        let now = Instant::now();
+        let mut g = Guard::default();
+        let mut msg = state(PlayerState { light: LightLook { range: f32::NAN, kind: 9, ..LightLook::default() }, ..at(0.0, 0.0) });
+        assert_eq!(check(&mut g, &mut msg, now), Verdict::Accept);
+        let Msg::State { state, .. } = msg else { panic!() };
+        assert_eq!(state.light, LightLook::default());
+    }
+
+    #[test]
     fn a_state_outside_the_world_is_dropped() {
         let now = Instant::now();
         let mut g = Guard::default();
@@ -731,10 +820,17 @@ mod tests {
         assert_eq!(g.admit_item(1, &[], now), refused(Reason::Bounds));
         assert_eq!(g.admit_item(1, &[ITEM_KIND_MAX + 1, 0], now), refused(Reason::Bounds));
         assert_eq!(g.admit_item(1, &[0xFF], now), refused(Reason::Bounds));
+        // Shared progress's range is used; the range no part here uses, 0x41-0x5F, is not.
+        for kind in [0x2F, 0x30, 0x3F] {
+            assert_eq!(g.admit_item(1, &[kind, 0], now), Verdict::Accept, "kind {kind:#04X}");
+        }
+        for kind in [0x41, 0x5F] {
+            assert_eq!(g.admit_item(1, &[kind, 0], now), refused(Reason::Bounds), "kind {kind:#04X}");
+        }
         assert_eq!(g.admit_item(1, &[ITEM_KIND_MAX, 0], now), Verdict::Accept);
         assert_eq!(g.admit_item(1, &[0], now), Verdict::Accept);
         let refused: u64 = g.stats().dropped.iter().filter(|&&(k, r, _)| matches!(k, Kind::Item(_)) && r == Reason::Bounds).map(|&(_, _, n)| n).sum();
-        assert_eq!(refused, 3);
+        assert_eq!(refused, 5);
     }
 
     #[test]

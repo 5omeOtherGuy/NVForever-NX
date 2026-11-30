@@ -474,6 +474,12 @@ pub(crate) fn open_menus(
                     let list: Vec<String> = held.iter().map(|(i, c)| format!("{} ({c})", model::display_name(sim.world.forms, *i))).collect();
                     info!("barter: {merchant} holds back {} item(s) outside its services: {}", held.len(), if list.is_empty() { "none".into() } else { list.join(", ") });
                 }
+                // Its own items lying loose in its cell, offered too (`model::owned_loose`, #3350).
+                let loose = model::owned_loose(&sim.world, merchant);
+                if !loose.is_empty() {
+                    let names: Vec<String> = loose.iter().filter_map(|r| sim.world.peek(*r).map(|s| s.base).or_else(|| sim.refs.get(*r).map(|p| p.base))).map(|i| model::display_name(sim.world.forms, i)).collect();
+                    info!("barter: {merchant} also offers {} owned loose item(s) lying in its cell: {}", loose.len(), names.join(", "));
+                }
                 Ok(m)
             })
         }
@@ -495,7 +501,17 @@ pub(crate) fn open_menus(
                 Ok(m)
             })
         }
-        (None, Some(c)) => MenuModel::open_container(&mut sim.world, FormId(c.container)),
+        (None, Some(c)) => {
+            // A co-op guest's container: the host's quest items are not listed.
+            let guest = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+            MenuModel::open_container(&mut sim.world, FormId(c.container)).and_then(|mut m| {
+                if guest {
+                    m.guest = true;
+                    m.refresh(&mut sim.world)?;
+                }
+                Ok(m)
+            })
+        }
         (None, None) => MenuModel::open_inventory(&mut sim.world),
     };
     match opened {
@@ -1047,7 +1063,7 @@ fn publish_menu_picks(
             e.1 = p;
         }
     };
-    if let Some(m) = active.0.as_ref() {
+    if let Some(m) = active.0.as_ref().filter(|m| !m.coop) {
         let other = match m.mode {
             Mode::Container(c) | Mode::Barter(c) => Some(c),
             Mode::Inventory => None,
@@ -1155,6 +1171,10 @@ fn apply_input(
             for mut paint in &mut physical_meter {paint.requested=None;paint.accepted=None;}
         }
         let Some(m) = active.0.as_mut() else { return };
+        // A co-op trade's commands are `crate::coop_social::barter`'s.
+        if m.coop {
+            return;
+        }
         if let Command::Expect(guard) = cmd {
             dropping = if m.row_is(&guard) { 0 } else { guard.then };
             if dropping > 0 {
@@ -1362,6 +1382,10 @@ fn apply_input(
 
 /// The line under a container menu: the note for a container that refills.
 pub(crate) fn note(m: &MenuModel, sim: &SimState) -> Option<String> {
+    // A co-op trade: the line its module keeps (where the selected item's trade stands).
+    if m.coop {
+        return m.status.clone();
+    }
     let refused = m.status.as_deref().filter(|s| s.ends_with("enough caps.") || s.starts_with("Cannot"));
     if let Some(s) = refused {
         return Some(s.to_string());
@@ -1622,6 +1646,7 @@ mod wheel_hold_tests {
                 row: 0,
                 max: 5,
                 amount: 2,
+                label: None,
             });
             let mut tweaks = crate::tweaks::TweakSettings::default();
             tweaks.game.wasd_as_arrow_keys = wasd;

@@ -130,17 +130,21 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 16] = [
+pub const NVF_FEATURES_KEYS: [&str; 19] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
     "weapon-handling",
     "advanced-recoil",
     "sprint",
+    "poker-tables",
+    "PipBoyGlance",
     "weapon-inertia",
     "animation-smoothing",
     "camera-motion",
     "grass-fire",
+    // Lighting cold campfires (#4884) [owner 2026-11-28, #4885].
+    "light-campfires",
     // The Quick Loot menu and its columns [design, #2933].
     "quick-loot",
     "quick-loot-scale",
@@ -168,8 +172,12 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Combat"), &["localized-dt-dr"]),
     section("Gameplay", Some("Menus"), &["quantity-select-short-keys"]),
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
-    section("Gameplay", Some("Co-op"), &["coop"]),
-    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless"]),
+    // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
+    // a co-op game uses: the name tags (their switch first, its two distances right after),
+    // then who may hurt an NPC in a conversation. Those last are greyed while the Co-op switch
+    // is off ([`NEEDS`]: the launcher greys them too).
+    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask", "name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation"]),
+    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
     section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction"]),
@@ -194,7 +202,9 @@ pub const SECTIONS: &[Section] = &[
     ),
     section("Audio", Some("Volume"), &["volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio"]),
     section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb"]),
-    section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble"]),
+    // Hold time, Double-tap window and Combo window: the controller's binding kinds
+    // (controller.md §2a).
+    section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble", "controls:hold-time", "controls:double-tap", "controls:combo-window"]),
     section("Controls", Some("Look"), &["controls:invert", "controls:sensitivity", "controls:vertical", "controls:aim-sensitivity"]),
     section("Controls", Some("Aim Assist"), &["aim-assist", "aim-slowdown", "aim-lock"]),
     section(
@@ -214,16 +224,35 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Sprint",
         ],
     ),
-    section("Controls", Some("Combat"), &["controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon"]),
+    // The controller's split holds (`controls:padbind:`, nvf-play `bindings::SPLITS`) stand
+    // after the control they came out of; with the keyboard Holster Weapon and Toggle Light
+    // stay with the tweaks' keys below [design: a split control is found where its original is].
+    section(
+        "Controls",
+        Some("Combat"),
+        &["controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:padbind:Holster Weapon", "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon"],
+    ),
     section(
         "Controls",
         Some("Actions"),
-        &["controls:bind:Activate", "controls:bind:Grab", "controls:bind:Menu Mode", "controls:bind:Rest", "controls:bind:Toggle POV", "controls:bind:QuickSave", "controls:bind:QuickLoad", "controls:bind:Photo Mode"],
+        &[
+            "controls:bind:Activate",
+            "controls:padbind:Activate Grab",
+            "controls:bind:Grab",
+            "controls:bind:Menu Mode",
+            "controls:padbind:Toggle Light",
+            "controls:bind:Rest",
+            "controls:bind:Toggle POV",
+            "controls:padbind:Orbit Camera",
+            "controls:bind:QuickSave",
+            "controls:bind:QuickLoad",
+            "controls:bind:Photo Mode",
+        ],
     ),
     section(
         "Controls",
         Some("Hotkeys"),
-        &["controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5", "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8"],
+        &["controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5", "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8", "controls:padbind:Weapon Wheel"],
     ),
     // The tweaks' own keys (#1892, `crate::bindings::TWEAK_CONTROLS` on), none bound until the
     // player binds one, and the console's and the screenshot's (bound): their own category
@@ -233,6 +262,9 @@ pub const SECTIONS: &[Section] = &[
         "Controls",
         Some("Additional Features"),
         &[
+            // NVForever's own glance key, unbound until the player binds it, in the
+            // bindings table's order.
+            "controls:bind:Pip-Boy Glance",
             "controls:bind:Holster Weapon",
             "controls:bind:Toggle Light",
             "controls:bind:Toggle Crosshair",
@@ -259,6 +291,8 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Place Marker Here",
             "controls:bind:Hide HUD",
             "controls:bind:Skip Radio Song",
+            "controls:bind:Ping",
+            "controls:bind:Emote",
             "controls:bind:Console",
             "controls:bind:Screenshot",
         ],
@@ -267,16 +301,16 @@ pub const SECTIONS: &[Section] = &[
     // Shadow resolution sizes the flashlight's maps too, so it needs no Sun shadows (no NEEDS
     // line) (#2843).
     section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
-    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
+    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
     section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
     section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "sky-clock"]),
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
     section(NVF_FEATURES_TAB, Some("Advanced Movement"), &["advanced-movement", "movement-weight"]),
     // Sprint after Advanced Recoil (#3000).
-    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint"]),
+    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance"]),
     section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion"]),
-    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire"]),
+    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires"]),
     // The Quick Loot menu (docs/design/quick-loot.md) [design, #2933].
     section(NVF_FEATURES_TAB, Some("Quick Loot"), &["quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]),
     // The Tweaks tab (#1892), placed ahead of it: Stewie's Tweaks' groups, each in its
@@ -679,6 +713,24 @@ pub const SECTIONS: &[Section] = &[
             "tweak-min-splatter",
         ],
     ),
+    // The flashlight's own rows (nvforever `flashlight.rs`), not one of #1892's: the switch,
+    // the lists, then the sliders [design: not in the original].
+    group_section(
+        "Quality of Life",
+        "Flashlight",
+        &[
+            "flashlight-shadows",
+            "flashlight-type",
+            "flashlight-colour",
+            "flashlight-red",
+            "flashlight-green",
+            "flashlight-blue",
+            "flashlight-range",
+            "flashlight-brightness",
+            "flashlight-beam-width",
+            "flashlight-beam-softness",
+        ],
+    ),
     // Tweaks > HUD.
     group_section(
         "HUD",
@@ -1018,7 +1070,17 @@ pub const SECTIONS: &[Section] = &[
 /// "rows that can't apply: grey them out"]. `crate::settings::Settings::disabled_status`
 /// reads it; a row of a missing module is passed over.
 pub const NEEDS: &[(&str, &str, &str)] = &[
+    ("subsurface-scattering", "physical-pbr", "Needs Physical Lighting."),
     ("dialogue-recentre", "dialogue-look", "Needs Turn to Each Other."),
+    // What only a co-op game uses greys with the Co-op switch off (#4875); a name tag's
+    // distances say Co-op first, then the name tags' own switch.
+    ("name-tags", "coop", "Needs Co-op."),
+    ("name-tag-near", "coop", "Needs Co-op."),
+    ("name-tag-far", "coop", "Needs Co-op."),
+    ("kill-in-conversation", "coop", "Needs Co-op."),
+    ("name-tag-near", "name-tags", "Needs Player name tags."),
+    ("name-tag-far", "name-tags", "Needs Player name tags."),
+    ("split-layout", "coop", "Needs Co-op."),
     ("volume-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
@@ -1112,12 +1174,16 @@ pub const CONTROLLER_DEVICE: &str = "Controller";
 /// (`nvf_play::settings::Settings::hidden`) and the launcher both go by this table: a row
 /// hidden by another row's choice is written here, not in code, so the two stay one.
 pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
-    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS"]),
+    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS", "SGSR 2"]),
     ("dlss-model", "upscaler", &["DLSS"]),
     ("fsr-library", "upscaler", &["FSR 3.1"]),
     ("anti-aliasing", "upscaler", &["Off"]),
     ("frame-generation-frames", "frame-generation", &["DLSS"]),
 ];
+
+/// The Colour list's choices the Red, Green and Blue sliders do not apply under Pip-Boy:
+/// every name but Pip-Boy (`flashlight-colour`).
+const FLASHLIGHT_COLOUR_NAMES: &[&str] = &["Warm white", "Cool white", "Amber", "Red", "Green", "Blue", "Custom"];
 
 /// Rows greyed unless a list row has one of the named choices: (the row, the list row, the
 /// choices by name, why) [design: the menu overhaul], as [`NEEDS`] for a row that needs a
@@ -1125,6 +1191,13 @@ pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
 /// (`nvf_play::settings::Settings::disabled_status`) and the launcher both go by it.
 pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     ("vats-slowdown", "vats-style", &["Classic"], "Classic V.A.T.S. only."),
+    // A point light has no cone (Bevy's `PointLight`).
+    ("flashlight-beam-width", "flashlight-type", &["Spot"], "Spot flashlight only."),
+    // The light takes the Pip-Boy's colour, not the sliders'.
+    ("flashlight-red", "flashlight-colour", FLASHLIGHT_COLOUR_NAMES, "Not while Colour is Pip-Boy."),
+    ("flashlight-green", "flashlight-colour", FLASHLIGHT_COLOUR_NAMES, "Not while Colour is Pip-Boy."),
+    ("flashlight-blue", "flashlight-colour", FLASHLIGHT_COLOUR_NAMES, "Not while Colour is Pip-Boy."),
+    ("flashlight-beam-softness", "flashlight-type", &["Spot"], "Spot flashlight only."),
     // The Custom difficulty's own three, greyed under the five levels [design: #3570
     // review, maintainer decision 2026-11-24: greyed, not hidden].
     ("difficulty-player-damage", "difficulty", &["Custom"], "Custom difficulty only."),
@@ -1136,10 +1209,13 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     ("dialogue-background-tint-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
     ("dialogue-frame-opacity-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
     ("dialogue-hints-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
+    ("coop-router-port", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
+    ("coop-relay", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
 ];
 
 /// What a row needs of another row to apply: `parent` on (a switch on, a list past its first
-/// choice) when `choices` is empty, else `parent` on one of `choices` (by name). `why` is
+/// choice) when `choices` is empty, else `parent` on one of `choices` (by name; a switch's
+/// choices are "On" and "Off"). `why` is
 /// what the page says while it does not hold (English; the game shows it translated).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rule {

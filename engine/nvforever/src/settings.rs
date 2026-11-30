@@ -16,6 +16,7 @@
 //! slider's part still loading.
 
 use crate::draw_distance::{self, DrawClass, DrawDistances};
+use crate::flashlight::{FlashlightLook, LightKind, UNITS_PER_METRE};
 use crate::fly::FlyCam;
 use crate::frame_pace::{self, DisplaySync, FramePace};
 use crate::graphics::{self, Graphics};
@@ -387,6 +388,227 @@ pub fn register(app: &mut App) {
         );
     }
     register_terrain_wireframe(app);
+    if app.world().contains_resource::<FlashlightLook>() {
+        register_flashlight(app);
+    }
+}
+
+/// The group the flashlight's rows register with (Tweaks › Quality of Life › Flashlight,
+/// `nvf_settings_layout::SECTIONS`).
+const GROUP_FLASHLIGHT: &str = "Flashlight";
+
+/// The Flashlight colour list's named colours, the default first [design: not in
+/// the original].
+const FLASHLIGHT_COLOURS: [(&str, [u8; 3]); 6] = [
+    ("Warm white", crate::flashlight::COLOUR_RGB),
+    ("Cool white", [225, 236, 255]),
+    ("Amber", [255, 182, 66]),
+    ("Red", [255, 48, 32]),
+    ("Green", [64, 255, 96]),
+    ("Blue", [80, 150, 255]),
+];
+/// What the colour list shows for a colour that is none of [`FLASHLIGHT_COLOURS`].
+const FLASHLIGHT_CUSTOM: &str = "Custom";
+/// The colour list's choice that makes the light the Pip-Boy's colour
+/// (`FlashlightLook::pipboy_colour`), second in the list; its name is the data's own
+/// spelling [documented: FalloutNV.esm's loading screen text, "Pip-Boy light"].
+const FLASHLIGHT_PIPBOY: &str = "Pip-Boy";
+/// The Flashlight range slider's reach at its top, game units (about 115 m).
+const FLASHLIGHT_RANGE_MAX: f32 = nvf_coop::guard::LIGHT_RANGE_MAX;
+/// The Flashlight brightness slider's brightness at its top: four times the default.
+const FLASHLIGHT_BRIGHTNESS_MAX: f32 = 4.0 * crate::flashlight::BRIGHTNESS;
+/// The Beam width slider's half-angle at its top, degrees (a cone 160 degrees across).
+const FLASHLIGHT_HALF_ANGLE_MAX: f32 = nvf_coop::guard::LIGHT_HALF_ANGLE_MAX;
+
+fn flashlight_look(w: &World) -> FlashlightLook {
+    w.get_resource::<FlashlightLook>().copied().unwrap_or_default()
+}
+
+fn set_flashlight_look(w: &mut World, f: impl FnOnce(&mut FlashlightLook)) {
+    if let Some(mut l) = w.get_resource_mut::<FlashlightLook>() {
+        f(&mut l);
+    }
+}
+
+/// The colour list's name for `rgb`: its preset's, else [`FLASHLIGHT_CUSTOM`].
+fn flashlight_colour_name(rgb: [u8; 3]) -> &'static str {
+    FLASHLIGHT_COLOURS.iter().find(|(_, c)| *c == rgb).map_or(FLASHLIGHT_CUSTOM, |(n, _)| n)
+}
+
+/// The colour list's choice now: Pip-Boy while the light takes its colour, else the
+/// colour's name.
+fn flashlight_colour_chosen(w: &World) -> String {
+    let look = flashlight_look(w);
+    if look.pipboy_colour { FLASHLIGHT_PIPBOY } else { flashlight_colour_name(look.rgb) }.to_string()
+}
+
+/// The colour list's choices: the default, Pip-Boy, the other presets, and Custom while the
+/// colour is none of them.
+fn flashlight_colour_names(w: &World) -> Vec<String> {
+    let mut v: Vec<String> = FLASHLIGHT_COLOURS.iter().map(|(n, _)| n.to_string()).collect();
+    v.insert(1, FLASHLIGHT_PIPBOY.to_string());
+    if flashlight_colour_name(flashlight_look(w).rgb) == FLASHLIGHT_CUSTOM {
+        v.push(FLASHLIGHT_CUSTOM.to_string());
+    }
+    v
+}
+
+/// Take a colour by name: Pip-Boy follows the Pip-Boy's colour, a preset sets the colour,
+/// Custom keeps it as it is (the sliders' own, which Pip-Boy leaves alone).
+fn take_flashlight_colour(w: &mut World, name: &str) -> bool {
+    let name = name.trim();
+    if name.eq_ignore_ascii_case(FLASHLIGHT_PIPBOY) {
+        set_flashlight_look(w, |l| l.pipboy_colour = true);
+        return true;
+    }
+    if name.eq_ignore_ascii_case(FLASHLIGHT_CUSTOM) {
+        set_flashlight_look(w, |l| l.pipboy_colour = false);
+        return true;
+    }
+    let Some((_, rgb)) = FLASHLIGHT_COLOURS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else { return false };
+    set_flashlight_look(w, |l| (l.rgb, l.pipboy_colour) = (*rgb, false));
+    true
+}
+
+fn take_flashlight_kind(w: &mut World, name: &str) -> bool {
+    let Some(kind) = LightKind::from_name(name) else { return false };
+    set_flashlight_look(w, |l| l.kind = kind);
+    true
+}
+
+/// `v` to the thousandth, as the INI keeps a slider (`nvf_play::settings::Slider::fit`), so
+/// a value read back from the INI equals the getter's and is no change at the start.
+fn to_thousandth(v: f32) -> f32 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// `v` on a slider's step of `1 / per`: the INI keeps a slider to the thousandth, so 1/16
+/// comes back as 0.063; this puts it back on the step (10 degrees across, not 10.08).
+fn to_step(v: f32, per: f32) -> f32 {
+    (v * per).round() / per
+}
+
+/// A colour channel slider (0 to 255 in ones) of the flashlight's colour.
+fn flashlight_channel<const C: usize>() -> Slider {
+    Slider {
+        get: |w| to_thousandth(f32::from(flashlight_look(w).rgb[C]) / 255.0),
+        set: |w, v| set_flashlight_look(w, |l| l.rgb[C] = (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+        min: 0.0,
+        step: 1.0 / 255.0,
+        shown: Some(|v| format!("{:.0}", v * 255.0)),
+    }
+}
+
+/// The Tweaks tab's Flashlight rows (`crate::flashlight::FlashlightLook`): the switch, the
+/// lists, then the sliders; at their defaults, the light the flashlight had before them;
+/// the beam's two apply only to a spot (`nvf_settings_layout::NEEDS_CHOICE`)
+/// [design: not in the original; docs/settings-reference.md, Tweaks › Flashlight].
+fn register_flashlight(app: &mut App) {
+    add_setting(
+        app,
+        Setting {
+            key: "flashlight-shadows",
+            group: GROUP_FLASHLIGHT,
+            label: "Shadows",
+            note: "On: walls and objects stop the flashlight and cast shadows from it. Off: it costs less, but lights through walls. Not in the original.",
+            switches: "",
+            get: |w| flashlight_look(w).shadows,
+            set: |w, on| set_flashlight_look(w, |l| l.shadows = on),
+            slider: None,
+        },
+    );
+    add_choice_list(
+        app,
+        Setting {
+            key: "flashlight-type",
+            group: GROUP_FLASHLIGHT,
+            label: "Type",
+            note: "Spot: a cone of light ahead of you, as a flashlight. Point: light all round you, as a lantern. Not in the original.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| LightKind::ALL.iter().map(|k| k.name().to_string()).collect(),
+            chosen: |w| flashlight_look(w).kind.name().to_string(),
+            pick: take_flashlight_kind,
+            save: |w| flashlight_look(w).kind.name().to_string(),
+            load: take_flashlight_kind,
+            ask_keep: false,
+        },
+    );
+    add_choice_list(
+        app,
+        Setting {
+            key: "flashlight-colour",
+            group: GROUP_FLASHLIGHT,
+            label: "Colour",
+            note: "Warm white (the default), Pip-Boy (your Pip-Boy's colour, as the original's light) or another; the sliders below set any colour. Not in the original.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: flashlight_colour_names,
+            chosen: flashlight_colour_chosen,
+            pick: take_flashlight_colour,
+            save: flashlight_colour_chosen,
+            load: take_flashlight_colour,
+            ask_keep: false,
+        },
+    );
+    for (key, label, note, slider) in [
+        ("flashlight-red", "Red", "The red in the flashlight's colour, 0 to 255. Not in the original.", flashlight_channel::<0>()),
+        ("flashlight-green", "Green", "The green in the flashlight's colour, 0 to 255. Not in the original.", flashlight_channel::<1>()),
+        ("flashlight-blue", "Blue", "The blue in the flashlight's colour, 0 to 255. Not in the original.", flashlight_channel::<2>()),
+        (
+            "flashlight-range",
+            "Range",
+            "How far the flashlight reaches, in metres (40 by default). Not in the original.",
+            Slider {
+                get: |w| flashlight_look(w).range / FLASHLIGHT_RANGE_MAX,
+                set: |w, v| set_flashlight_look(w, |l| l.range = v * FLASHLIGHT_RANGE_MAX),
+                min: 0.05,
+                step: 0.025,
+                // No space: the page's Title Case keeps a word that starts with a figure.
+                shown: Some(|v| format!("{:.0}m", v * FLASHLIGHT_RANGE_MAX / UNITS_PER_METRE)),
+            },
+        ),
+        (
+            "flashlight-brightness",
+            "Brightness",
+            "How bright the flashlight is, as a part of its default brightness (100%). Not in the original.",
+            Slider {
+                get: |w| to_thousandth(flashlight_look(w).brightness / FLASHLIGHT_BRIGHTNESS_MAX),
+                set: |w, v| set_flashlight_look(w, |l| l.brightness = to_step(v, 16.0) * FLASHLIGHT_BRIGHTNESS_MAX),
+                min: 1.0 / 16.0,
+                step: 1.0 / 16.0,
+                shown: Some(|v| format!("{:.0}%", v * FLASHLIGHT_BRIGHTNESS_MAX / crate::flashlight::BRIGHTNESS * 100.0)),
+            },
+        ),
+        (
+            "flashlight-beam-width",
+            "Beam width",
+            "How wide the spot's cone of light is, edge to edge, in degrees (60 by default). Not in the original.",
+            Slider {
+                get: |w| to_thousandth(flashlight_look(w).outer_deg / FLASHLIGHT_HALF_ANGLE_MAX),
+                set: |w, v| set_flashlight_look(w, |l| l.outer_deg = to_step(v, 32.0) * FLASHLIGHT_HALF_ANGLE_MAX),
+                min: 2.0 / 32.0,
+                step: 1.0 / 32.0,
+                shown: Some(|v| format!("{:.0}", 2.0 * v * FLASHLIGHT_HALF_ANGLE_MAX)),
+            },
+        ),
+        (
+            "flashlight-beam-softness",
+            "Beam softness",
+            "How much of the spot's cone fades out to its edge: low draws a hard rim, high a soft glow. Not in the original.",
+            Slider { get: |w| to_thousandth(flashlight_look(w).softness), set: |w, v| set_flashlight_look(w, |l| l.softness = to_step(v, 30.0)), min: 0.0, step: 1.0 / 30.0, shown: None },
+        ),
+    ] {
+        add_setting(app, Setting::slider(key, GROUP_FLASHLIGHT, label, note, slider));
+    }
 }
 
 /// The Debug row Terrain wireframe (#2149, `crate::terrain_wireframe`): live, off by
@@ -872,7 +1094,7 @@ pub(crate) const QUALITY_KEY: &str = "upscaler-quality";
 pub(crate) const LEGACY_KEY: &str = "fsr-upscaling";
 
 /// The two rows' notes.
-pub(crate) const UPSCALER_NOTE: &str = "FSR 3.1 or NVIDIA DLSS rebuilds the world at display resolution, at the mode below. DLSS needs an NVIDIA RTX card and its files in the dlss folder.";
+pub(crate) const UPSCALER_NOTE: &str = "SGSR 2, FSR 3.1 and NVIDIA DLSS rebuild the world at display resolution. DLSS needs an NVIDIA RTX card and its files in the dlss folder.";
 pub(crate) const QUALITY_NOTE: &str = "The share of the screen the world is drawn at; the upscaler rebuilds the rest. Native AA: full size. Quality to Ultra Performance: ever faster.";
 
 /// The two rows' command-line switches: each row names all three, so a test run that gives
@@ -1082,7 +1304,7 @@ fn register_graphics(app: &mut App) {
         Setting {
             key: "light-shadows",
             group: GROUP_GRAPHICS,
-            label: "ALC shadows",
+            label: "ALCS (experimental)",
             note: LIGHT_SHADOWS_NOTE,
             switches: "--light-shadows",
             get: |_| false,
@@ -1153,7 +1375,7 @@ fn register_graphics(app: &mut App) {
         Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
     );
-    let switches: [Switch; 25] = [
+    let switches: [Switch; 27] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1325,6 +1547,22 @@ fn register_graphics(app: &mut App) {
             |w, on| w.resource_mut::<Graphics>().night_sky_detail = on,
         ),
         (
+            "physical-pbr",
+            "Physical lighting (experimental)",
+            PHYSICAL_PBR_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().physical_pbr,
+            |w, on| w.resource_mut::<Graphics>().physical_pbr = on,
+        ),
+        (
+            "subsurface-scattering",
+            "Subsurface scattering (experimental)",
+            SSS_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().subsurface_scattering,
+            |w, on| w.resource_mut::<Graphics>().subsurface_scattering = on,
+        ),
+        (
             "distant-lights",
             "Distant lights (experimental)",
             "On: at night, lamps in the places beyond the loaded area show as small glows, so towns can be seen from afar. They light nothing. Not in the original.",
@@ -1342,8 +1580,8 @@ fn register_graphics(app: &mut App) {
         ),
         (
             "water-effects",
-            "Water caustics and river flow",
-            "Sunlight shifts across shallow beds. Deeper water looks murkier from shore and underwater. Selected rivers drift downstream.",
+            "Enhanced water effects",
+            "Sunlight shifts across shallow beds. Deeper water looks murkier. Selected rivers flow, shorelines lap, and shots and blasts disturb the surface.",
             "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().water_effects,
             |w, on| w.resource_mut::<Graphics>().water_effects = on,
@@ -1403,7 +1641,7 @@ pub(crate) const VOLUMETRIC_LIGHT_STRENGTH_KEY: &str = "volumetric-light-strengt
 
 /// The Volumetric light row's note: what it does and what it looks best with (its rays are
 /// cut by the Cloud shadows image and the Terrain shadows map, medium_air_grid.rs) [design].
-pub(crate) const VOLUMETRIC_LIGHT_NOTE: &str = "On: sunlight and moonlight show in the air as rays and a glow toward a low sun, shaded by hills and clouds. Best with Cloud shadows and Terrain shadows on. An addition of NVForever's.";
+pub(crate) const VOLUMETRIC_LIGHT_NOTE: &str = "On: sunlight and moonlight show in the air as rays and a glow toward a low sun. An addition of NVForever's.";
 
 /// The strength slider's note [design].
 pub(crate) const VOLUMETRIC_LIGHT_STRENGTH_NOTE: &str = "How strongly the light in the air brightens lit air and darkens shaded air: 100% is the look as tuned, 0% none.";
@@ -1452,7 +1690,7 @@ pub(crate) const PARALLAX_RESTART: &str = "After a restart (Authored Materials)"
 
 /// The Authored materials row's note (#2981): it takes effect at the next start, as the run's
 /// state is fixed before the first material (main.rs).
-pub(crate) const AUTHORED_MATERIALS_NOTE: &str = "On: surfaces whose textures a texture pack gives material maps for (textures\\pbr\\) are shaded from them. Off: every surface uses the game's own values. Takes effect at the next start.";
+pub(crate) const AUTHORED_MATERIALS_NOTE: &str = "On: a material pack's maps (textures\\pbr\\) shade its surfaces. Off: the game's own values. Takes effect at the next start.";
 
 /// The command-line switches the Authored materials row weighs against the INI at the start
 /// (`authored_after_ini`).
@@ -1470,9 +1708,40 @@ pub(crate) fn authored_after_ini(command_line: bool, given: Option<&nvf_play::se
     nvf_play::settings::switch_after_ini(command_line, stored, given, AUTHORED_MATERIALS_SWITCHES)
 }
 
+/// The Physical lighting row's note (graphics-enhanced.md §3.25).
+const PHYSICAL_PBR_NOTE: &str = "On: light, sky, fog and exposure follow physical rules instead of the original's display values. Takes effect at the next start. Not in the original.";
+
+/// The run's Physical PBR lighting state, decided before the first shader hook and material
+/// by [`authored_after_ini`]'s rule: the command line's (`--graphics-only physical-pbr`),
+/// then the INI's stored row. In a build with the developer aids (dev_aids.rs),
+/// `NVF_PHYSICAL_PBR=1` or `0` overrides both, for comparing.
+pub(crate) fn physical_pbr_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(v) = crate::dev_aids::var("NVF_PHYSICAL_PBR") {
+        return v.trim() == "1";
+    }
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("physical-pbr").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
+/// The Subsurface scattering row's note (graphics-enhanced.md §3.26).
+const SSS_NOTE: &str = "On: light passes softly through skin; eyes get a wet cornea, hair a strand sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at the next start. Not in the original.";
+
+/// The run's Subsurface scattering state, decided before the first shader hook and material
+/// by [`physical_pbr_after_ini`]'s rule (`NVF_SSS=1`/`0` overrides in a build with the
+/// developer aids). nvf_assets `authored::sss_enabled` is off without Physical PBR.
+pub(crate) fn sss_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(v) = crate::dev_aids::var("NVF_SSS") {
+        return v.trim() == "1";
+    }
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("subsurface-scattering").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
 /// The Reflections on authored materials row's note (#2981 reflections): it needs a pack and
 /// Authored materials, and takes effect at the next start (main.rs).
-pub(crate) const AUTHORED_REFLECTIONS_NOTE: &str = "On: pack materials reflect the sky outdoors and an approximation of the room and nearby lights indoors. Needs a material pack and Authored materials on. Takes effect at the next start.";
+pub(crate) const AUTHORED_REFLECTIONS_NOTE: &str = "On: pack materials reflect the sky outside and nearby lights inside. Needs Authored materials on. Takes effect at the next start.";
 
 /// The run's Reflections on authored materials state (#2981 reflections), decided before the
 /// first NIF pipeline by [`authored_after_ini`]'s rule: the command line's
@@ -1517,7 +1786,7 @@ fn take_ao(world: &mut World, text: &str) -> bool {
 
 /// The Volumetric clouds row's key and note (volumetric_clouds.rs `CloudLevel`).
 const CLOUDS_KEY: &str = "volumetric-clouds";
-const CLOUDS_NOTE: &str = "The weather's clouds drawn with depth, lit by the sun: Off, or Performance, Normal or High, each finer and dearer than the last. A prototype. Not in the original.";
+const CLOUDS_NOTE: &str = "The weather's clouds drawn with depth and lit by the sun: Off, or Performance, Normal or High. A prototype. Not in the original.";
 
 /// The Volumetric clouds row's choice now: Off, or the level the clouds are drawn at.
 fn clouds_chosen(world: &World) -> String {
@@ -1639,7 +1908,7 @@ fn model_dimmed(world: &World) -> Option<&'static str> {
 
 /// The Upscaler row's choices by the names the INI, the log and the test aids use (the page
 /// shows them by [`upscaler_label`]).
-const UPSCALERS: [(&str, Upscaler); 3] = [("Off", Upscaler::Off), ("FSR 3.1", Upscaler::Fsr), ("DLSS", Upscaler::Dlss)];
+const UPSCALERS: [(&str, Upscaler); 4] = [("Off", Upscaler::Off), ("FSR 3.1", Upscaler::Fsr), ("DLSS", Upscaler::Dlss), ("SGSR 2", Upscaler::Sgsr2)];
 
 /// The quality the Upscaling mode row holds while the upscaler is Off, when the request
 /// (`Graphics::upscaler`) has none: an upscaler chosen again takes it up.
@@ -1717,7 +1986,7 @@ fn split_legacy(value: &str) -> Vec<(&'static str, String)> {
 }
 
 /// The Upscaler row's INI text applied to `state`: one of its own names (`Off`, `FSR 3.1`,
-/// `DLSS`) at the quality shown, or the older `fsr-upscaling` row's text, a whole choice (the
+/// `DLSS`, `SGSR 2`) at the quality shown, or the older `fsr-upscaling` row's text, a whole choice (the
 /// row reads that key while the INI lacks its own). The start reads the INI with it too
 /// ([`upscaler_after_ini`]), so the two cannot disagree.
 fn upscaler_text(state: RowsState, text: &str) -> Option<RowsState> {
@@ -1825,9 +2094,10 @@ fn take_shadow_resolution(w: &mut World, text: &str) -> bool {
     }
 }
 
-/// The ALC shadows row's note (light_shadows.rs; ALC: All Lights Cast, the user-visible
+/// The ALCS (experimental) row's note (light_shadows.rs; ALCS: All Lights Cast Shadows; the
+/// row was ALC shadows until 2026-11-24 and Lamp shadows until 2026-11-19; the user-visible
 /// name since 2026-11-19, once Lamp shadows; the INI key stays `light-shadows`).
-const LIGHT_SHADOWS_NOTE: &str = "ALC (All Lights Cast): lamps, fires and spot lights cast shadows within the shadow distance, so walls stop their light. Performance redraws less often. Costs frame rate. Not in the original.";
+const LIGHT_SHADOWS_NOTE: &str = "ALCS (All Lights Cast Shadows): lamps, fires and spot lights cast shadows in the shadow distance; Performance casts fewer. Costs frame rate. Not in the original.";
 
 fn light_shadows_chosen(w: &World) -> String {
     let choice = w.get_resource::<crate::light_shadows::LightShadows>().map_or(0, |l| l.choice);
@@ -1874,7 +2144,7 @@ fn upscaler_chosen(world: &World) -> String {
     UPSCALERS.iter().find(|(_, u)| *u == upscaler).map_or("Off", |(name, _)| *name).to_string()
 }
 
-/// The Upscaler row's choices: Off, FSR 3.1, DLSS, and Download DLSS… while DLSS's files are
+/// The Upscaler row's choices: Off, FSR 3.1, DLSS, SGSR 2, and Download DLSS… while DLSS's files are
 /// missing (`dlss_download`: picking it opens its dialog; #2250).
 fn upscaler_names(world: &World) -> Vec<String> {
     let mut names: Vec<String> = UPSCALERS.iter().map(|(name, _)| (*name).to_string()).collect();
@@ -1928,7 +2198,7 @@ fn load_quality(world: &mut World, value: &str) -> bool {
 fn render_share(upscaler: Upscaler, mode: UpscaleQuality) -> Option<u32> {
     match upscaler {
         Upscaler::Off => None,
-        Upscaler::Fsr => Some((100.0 / mode.ratio()).round() as u32),
+        Upscaler::Fsr | Upscaler::Sgsr2 => Some((100.0 / mode.ratio()).round() as u32),
         Upscaler::Dlss => Some(match mode {
             UpscaleQuality::NativeAa => 100,
             UpscaleQuality::Quality => 67,
@@ -1971,7 +2241,7 @@ fn upscaler_label(world: &World, name: &str) -> String {
                 "DLSS".to_string()
             }
         }
-        Some(Upscaler::Fsr) | None => name.to_string(),
+        Some(Upscaler::Fsr | Upscaler::Sgsr2) | None => name.to_string(),
     }
 }
 
@@ -2000,7 +2270,13 @@ pub(crate) fn dlss_download_offered(world: &World) -> bool {
 }
 
 fn upscaler_unavailable(world: &World, name: &str) -> Option<String> {
-    (upscaler_named(name)? == Upscaler::Dlss).then(|| dlss_unavailable(world)).flatten()
+    match upscaler_named(name)? {
+        Upscaler::Dlss => dlss_unavailable(world),
+        Upscaler::Sgsr2 if world.get_resource::<crate::upscaler::sgsr2::Support>().is_some_and(|support| !support.0) => {
+            Some(crate::upscaler::Unavailable::Sgsr2Unsupported.words().to_string())
+        }
+        _ => None,
+    }
 }
 
 /// The older row's name for the request now (the test aid's `settings: fsr-upscaling <name>`).
@@ -2374,7 +2650,7 @@ mod fsr_settings_tests {
     }
 
     #[test]
-    fn native_aa_row_is_locked_while_dlss_draws_and_follows_the_effective_upscaler() {
+    fn native_aa_row_is_locked_while_a_temporal_upscaler_draws() {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
         use crate::upscaler::{DlssState, Session, UpscaleQuality, UpscalerStatus};
         let mut app = App::new();
@@ -2383,22 +2659,27 @@ mod fsr_settings_tests {
             .insert_resource(crate::fsr::FsrSupport(true));
         register_graphics(&mut app);
         let row = app.world().resource::<nvf_play::settings::Settings>().index("anti-aliasing").unwrap();
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None };
-        let mut status = UpscalerStatus::new(ready);
-        status.update(UpscalerChoice::Dlss(UpscaleQuality::Quality));
-        app.insert_resource(status);
-        app.world_mut().resource_mut::<Graphics>().upscaler = UpscalerChoice::Dlss(UpscaleQuality::Quality);
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
+        app.insert_resource(UpscalerStatus::new(ready));
         let locked = |app: &App| app.world().resource::<nvf_play::settings::Settings>().disabled_status(app.world(), row);
-        assert_eq!(locked(&app), Some("Off (upscaling active)"), "DLSS draws");
-        assert!(nvf_play::settings::set_slider(app.world_mut(), row, 0.0).is_none());
-        // Off asked for: native at once (Streamline loaded), the row editable again.
-        app.world_mut().resource_mut::<Graphics>().upscaler = UpscalerChoice::Off;
-        app.world_mut().resource_mut::<UpscalerStatus>().update(UpscalerChoice::Off);
-        assert_eq!(locked(&app), None);
-        assert_eq!(graphics::aa_choice(app.world()), 2, "the saved 4x is back");
+        for choice in [
+            UpscalerChoice::Dlss(UpscaleQuality::Quality),
+            UpscalerChoice::Sgsr2(UpscaleQuality::Quality),
+        ] {
+            app.world_mut().resource_mut::<Graphics>().upscaler = choice;
+            app.world_mut().resource_mut::<UpscalerStatus>().update(choice);
+            assert_eq!(locked(&app), Some("Off (upscaling active)"), "{choice:?} draws");
+            assert!(nvf_play::settings::set_slider(app.world_mut(), row, 0.0).is_none());
+            assert!(!nvf_play::settings::pick(app.world_mut(), row, "Off"), "the named smoke aid pick is refused");
+            assert_eq!(graphics::aa_choice(app.world()), 2, "the saved 4x is kept");
+            app.world_mut().resource_mut::<Graphics>().upscaler = UpscalerChoice::Off;
+            app.world_mut().resource_mut::<UpscalerStatus>().update(UpscalerChoice::Off);
+            assert_eq!(locked(&app), None);
+            assert_eq!(graphics::aa_choice(app.world()), 2, "the saved 4x is back");
+        }
         // DLSS asked for in a session that started without Streamline (the files there now):
         // what drew, native, stays until the restart, so the row stays editable.
-        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None };
+        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
         let mut status = UpscalerStatus::new(stock);
         status.update(UpscalerChoice::Off);
         status.update(UpscalerChoice::Dlss(UpscaleQuality::Quality));
@@ -2478,8 +2759,8 @@ mod fsr_settings_tests {
         (upscaler_chosen(app.world()), quality_chosen(app.world()))
     }
 
-    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None };
-    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None };
+    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
+    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
 
     #[test]
     fn the_upscaler_and_its_quality_are_two_named_dropdowns_that_round_trip_every_choice() {
@@ -2493,13 +2774,17 @@ mod fsr_settings_tests {
         assert!(settings.index(LEGACY_KEY).is_none(), "the older row is no row of its own");
         let upscalers = settings.choices(u).expect("a native dropdown");
         let qualities = settings.choices(q).expect("a native dropdown");
-        assert_eq!((upscalers.names)(app.world()), ["Off", "FSR 3.1", "DLSS"]);
+        assert_eq!((upscalers.names)(app.world()), ["Off", "FSR 3.1", "DLSS", "SGSR 2"]);
         assert_eq!((qualities.names)(app.world()), ["Native AA", "Quality", "Balanced", "Performance", "Ultra Performance"]);
         assert_eq!(settings.older_key(u), Some(LEGACY_KEY));
         assert_eq!(chosen(&app), ("Off".to_string(), "Quality".to_string()), "off, the quality kept at Quality");
-        for upscaler in [Upscaler::Fsr, Upscaler::Dlss] {
-            let name = if upscaler == Upscaler::Fsr { "FSR 3.1" } else { "DLSS" };
+        let aa = row(&app, "anti-aliasing");
+        let aa_hidden = |app: &App| app.world().resource::<Settings>().hidden(app.world()).contains(&(aa, u));
+        assert!(!aa_hidden(&app), "AA is shown while Off");
+        for upscaler in [Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2] {
+            let name = upscaler.name();
             assert!(nvf_play::settings::pick(app.world_mut(), u, name), "{name}");
+            assert!(aa_hidden(&app), "AA is hidden with {name}");
             for quality in UpscaleQuality::ALL {
                 nvf_play::settings::pick(app.world_mut(), q, quality.name());
                 let want = UpscalerChoice::new(upscaler, quality);
@@ -2516,6 +2801,8 @@ mod fsr_settings_tests {
         assert_eq!(requested(&app), UpscalerChoice::Fsr(UltraPerformance));
         assert!(!pick_upscaler(app.world_mut(), "XeSS") && !load_quality(app.world_mut(), "Extreme") && !load_upscaler(app.world_mut(), "NaN"));
         assert_eq!(requested(&app), UpscalerChoice::Fsr(UltraPerformance), "nothing taken");
+        assert!(nvf_play::settings::pick(app.world_mut(), u, "Off"));
+        assert!(!aa_hidden(&app), "AA is shown again");
     }
 
     /// The Upscaling mode row's words follow the upscaler asked for: FSR's shares from its
@@ -2586,7 +2873,7 @@ mod fsr_settings_tests {
         let mut app = rows_app();
         let (u, q) = (row(&app, UPSCALER_KEY), row(&app, QUALITY_KEY));
         let label = |app: &App, i: usize, name: &str| app.world().resource::<Settings>().choice_label(app.world(), i, name);
-        assert_eq!([label(&app, u, "Off"), label(&app, u, "FSR 3.1"), label(&app, u, "DLSS")], ["Off", "FSR 3.1", "DLSS"]);
+        assert_eq!([label(&app, u, "Off"), label(&app, u, "FSR 3.1"), label(&app, u, "DLSS"), label(&app, u, "SGSR 2")], ["Off", "FSR 3.1", "DLSS", "SGSR 2"]);
         for quality in UpscaleQuality::ALL {
             assert_eq!(label(&app, q, quality.name()), quality.name(), "Off: the plain names");
         }
@@ -2612,17 +2899,17 @@ mod fsr_settings_tests {
     fn download_dlss_is_a_choice_only_while_the_files_are_missing() {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(true));
         use crate::dlss_download::{Asked, CHOICE};
-        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None };
+        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None, sgsr2: None };
         let mut app = rows_app();
         app.insert_resource(UpscalerStatus::new(missing));
         let u = row(&app, UPSCALER_KEY);
         let names = |app: &App| (app.world().resource::<Settings>().choices(u).unwrap().names)(app.world());
         if !cfg!(windows) {
-            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS"], "DLSS, and its download, are Windows only");
+            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2"], "DLSS, and its download, are Windows only");
             assert!(!pick_upscaler(app.world_mut(), CHOICE));
             return;
         }
-        assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", CHOICE]);
+        assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2", CHOICE]);
         let settings = app.world().resource::<Settings>();
         assert_eq!(settings.choice_unavailable(app.world(), u, CHOICE), None, "in reach while DLSS is not");
         assert_eq!(settings.choice_unavailable(app.world(), u, "DLSS").as_deref(), Some(Unavailable::FilesMissing.words()));
@@ -2633,13 +2920,13 @@ mod fsr_settings_tests {
         assert_eq!(upscaler_chosen(app.world()), "Off");
         // Other refusals: no download offered. Ready/restart can still lack frame generation.
         for session in [
-            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::NotVulkan), fsr: None },
-            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::UpdaterInFolder), fsr: None },
-            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::GpuNotSupported), fsr: None },
+            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::NotVulkan), fsr: None, sgsr2: None },
+            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::UpdaterInFolder), fsr: None, sgsr2: None },
+            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::GpuNotSupported), fsr: None, sgsr2: None },
         ] {
             let mut app = rows_app();
             app.insert_resource(UpscalerStatus::new(session));
-            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS"], "{session:?}");
+            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2"], "{session:?}");
             assert!(!pick_upscaler(app.world_mut(), CHOICE), "{session:?}");
             assert!(!app.world().contains_resource::<Asked>());
         }
@@ -2670,7 +2957,7 @@ mod fsr_settings_tests {
     #[test]
     fn download_choice_and_frame_generation_hint_follow_the_probe() {
         use crate::dlss_download::{Asked, CHOICE, TestOfferProbe};
-        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None };
+        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None, sgsr2: None };
         for probe in [Some(true), Some(false), None] {
             let _offer_probe = TestOfferProbe::new(probe);
             for session in [READY, STOCK, missing, READY] {
@@ -2700,7 +2987,7 @@ mod fsr_settings_tests {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
         for why in [Unavailable::FilesMissing, Unavailable::NotWindows, Unavailable::NotVulkan, Unavailable::GpuNotSupported, Unavailable::UpdaterInFolder, Unavailable::EvaluateFailed] {
             let mut app = rows_app();
-            app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: false, dlss: DlssState::Unavailable(why), fsr: None }));
+            app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: false, dlss: DlssState::Unavailable(why), fsr: None, sgsr2: None }));
             let (u, q) = (row(&app, UPSCALER_KEY), row(&app, QUALITY_KEY));
             let settings = app.world().resource::<Settings>();
             assert_eq!(settings.choice_unavailable(app.world(), u, "DLSS").as_deref(), Some(why.words()), "{why:?}");
@@ -2942,7 +3229,7 @@ mod fsr_settings_tests {
         ask(&mut app, UpscalerChoice::Dlss(Quality));
         assert!(app.world().resource::<UpscalerStatus>().restart_pending());
         assert_eq!(dimmed(&app), Some("DLSS only"), "DLSS asked for, not drawing yet");
-        app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: true, dlss: DlssState::Unavailable(Unavailable::EvaluateFailed), fsr: None }));
+        app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: true, dlss: DlssState::Unavailable(Unavailable::EvaluateFailed), fsr: None, sgsr2: None }));
         ask(&mut app, UpscalerChoice::Dlss(Quality));
         assert_eq!(dimmed(&app), Some("DLSS only"), "DLSS given up on: native draws");
     }
@@ -3175,6 +3462,8 @@ dlss-model=Preset K
             ("volumetric-clouds", &["--graphics-only"]),
             ("aerial-perspective", &["--graphics", "--graphics-only"]),
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
+            ("physical-pbr", &["--graphics-only"]),
+            ("subsurface-scattering", &["--graphics-only"]),
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
@@ -3574,6 +3863,100 @@ mod terrain_wireframe_tests {
 
     fn row_of(app: &App, key: &str) -> usize {
         app.world().resource::<Settings>().index(key).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod flashlight_tests {
+    use super::*;
+    use nvf_play::settings::Settings;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.insert_resource(FlashlightLook::default());
+        register_flashlight(&mut app);
+        app
+    }
+
+    /// The rows' tops are the co-op host's bounds on a guest's look (nvf-coop guard.rs).
+    #[test]
+    fn flashlight_tops_match_the_guards_bounds() {
+        assert_eq!(FLASHLIGHT_RANGE_MAX, nvf_coop::guard::LIGHT_RANGE_MAX);
+        assert_eq!(FLASHLIGHT_BRIGHTNESS_MAX, nvf_coop::guard::LIGHT_BRIGHTNESS_MAX);
+        assert_eq!(FLASHLIGHT_HALF_ANGLE_MAX, nvf_coop::guard::LIGHT_HALF_ANGLE_MAX);
+    }
+
+    /// Every Flashlight slider's value comes back unchanged from the INI's three places (as
+    /// the start reads it, `Slider::fit`): the defaults are no change at the start, and each
+    /// colour channel 0 to 255 is kept exactly.
+    #[test]
+    fn the_sliders_come_back_unchanged_from_the_ini() {
+        let mut app = app();
+        let list: Vec<_> = app.world().resource::<Settings>().list().to_vec();
+        let back = |s: &nvf_play::settings::Setting, w: &World| {
+            let sl = s.slider.expect("a slider");
+            let now = s.value(w);
+            (now, sl.fit(format!("{now:.3}").parse::<f32>().unwrap()))
+        };
+        for s in list.iter().filter(|s| s.slider.is_some()) {
+            let (now, read) = back(s, app.world());
+            assert_eq!(now, read, "{} at its default", s.key);
+        }
+        for (c, key) in ["flashlight-red", "flashlight-green", "flashlight-blue"].into_iter().enumerate() {
+            let s = list.iter().find(|s| s.key == key).unwrap();
+            for k in 0..=255u8 {
+                app.world_mut().resource_mut::<FlashlightLook>().rgb[c] = k;
+                let (now, read) = back(s, app.world());
+                assert_eq!(now, read, "{key} {k}");
+                s.put(app.world_mut(), read);
+                assert_eq!(app.world().resource::<FlashlightLook>().rgb[c], k, "{key} {k} read back");
+            }
+        }
+    }
+
+    /// Beam width reaches down to a 10-degree cone (#3279: smaller spots)
+    /// and up to 160, in steps of 5; the built-in 60 is one of its steps.
+    #[test]
+    fn the_beam_width_runs_from_10_to_160_degrees() {
+        let mut app = app();
+        let s = *app.world().resource::<Settings>().list().iter().find(|s| s.key == "flashlight-beam-width").unwrap();
+        let sl = s.slider.unwrap();
+        let shown = |v: f32| (sl.shown.unwrap())(v);
+        assert_eq!((shown(sl.fit(0.0)), shown(sl.fit(1.0))), ("10".to_string(), "160".to_string()));
+        assert_eq!(shown(s.value(app.world())), "60");
+        s.put(app.world_mut(), sl.fit(0.0));
+        assert_eq!(app.world().resource::<FlashlightLook>().outer_deg, 5.0);
+    }
+
+    /// Colour's Pip-Boy choice (#3279): second in the list, it makes the
+    /// light follow the Pip-Boy's colour and is kept by name; a named colour or Custom
+    /// leaves it, and Pip-Boy leaves the sliders' own colour as it was.
+    #[test]
+    fn the_pipboy_colour_is_a_choice_of_its_own() {
+        let mut app = app();
+        let w = app.world_mut();
+        assert_eq!(flashlight_colour_names(w)[..2], ["Warm white".to_string(), "Pip-Boy".to_string()]);
+        assert!(take_flashlight_colour(w, "pip-boy"));
+        assert!(w.resource::<FlashlightLook>().pipboy_colour);
+        assert_eq!(w.resource::<FlashlightLook>().rgb, crate::flashlight::COLOUR_RGB);
+        assert_eq!(flashlight_colour_chosen(w), "Pip-Boy");
+        assert!(take_flashlight_colour(w, "Custom"));
+        assert!(!w.resource::<FlashlightLook>().pipboy_colour);
+        assert!(take_flashlight_colour(w, "Pip-Boy") && take_flashlight_colour(w, "Amber"));
+        assert_eq!((w.resource::<FlashlightLook>().pipboy_colour, flashlight_colour_chosen(w).as_str()), (false, "Amber"));
+    }
+
+    /// The red, green and blue sliders are greyed while Colour is Pip-Boy, and only then:
+    /// the layout's list of the choices they need is every other choice.
+    #[test]
+    fn the_colour_sliders_need_a_colour_of_their_own() {
+        let mut names: Vec<String> = FLASHLIGHT_COLOURS.iter().map(|(n, _)| n.to_string()).collect();
+        names.push(FLASHLIGHT_CUSTOM.to_string());
+        for key in ["flashlight-red", "flashlight-green", "flashlight-blue"] {
+            let rules = nvf_play::settings_layout::needs(key);
+            assert_eq!(rules.len(), 1, "{key}");
+            assert_eq!((rules[0].parent, rules[0].choices.to_vec()), ("flashlight-colour", names.iter().map(String::as_str).collect::<Vec<_>>()), "{key}");
+        }
     }
 }
 

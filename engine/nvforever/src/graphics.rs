@@ -270,6 +270,12 @@ pub struct Graphics {
     /// Twinkling stars, a moon glow and moonlit clouds (night_sky.rs; off in every preset)
     /// [design, #2995].
     pub night_sky_detail: bool,
+    /// Physical PBR lighting (graphics-enhanced.md §3.25; off in both presets, fixed at the
+    /// start: nvf_assets `authored::set_physical_pbr`) [design, #3827].
+    pub physical_pbr: bool,
+    /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
+    /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
+    pub subsurface_scattering: bool,
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
@@ -284,7 +290,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
 /// order of [`Graphics::describe`].
-pub const KEYS: [&str; 32] = [
+pub const KEYS: [&str; 34] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -316,6 +322,8 @@ pub const KEYS: [&str; 32] = [
     "volumetric-light",
     "aerial-perspective",
     "night-sky-detail",
+    "physical-pbr",
+    "subsurface-scattering",
     "distant-lights",
 ];
 
@@ -397,6 +405,8 @@ impl Graphics {
             aerial_perspective: false,
             // Off in every preset: an addition of our own [design, #2995].
             night_sky_detail: false,
+            physical_pbr: false,
+            subsurface_scattering: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
         }
@@ -428,6 +438,8 @@ impl Graphics {
             "volumetric-clouds" => &mut self.volumetric_clouds,
             "aerial-perspective" => &mut self.aerial_perspective,
             "night-sky-detail" => &mut self.night_sky_detail,
+            "physical-pbr" => &mut self.physical_pbr,
+            "subsurface-scattering" => &mut self.subsurface_scattering,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
@@ -513,6 +525,8 @@ impl Graphics {
             (self.volumetric_light, "volumetric light"),
             (self.aerial_perspective, "aerial perspective"),
             (self.night_sky_detail, "night sky detail"),
+            (self.physical_pbr, "physical PBR lighting"),
+            (self.subsurface_scattering, "subsurface scattering"),
             (self.distant_lights, "distant lights"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
@@ -558,8 +572,37 @@ pub const SHADOW_RESOLUTIONS: [(&str, usize); 2] = [("2048", 2048), ("4096", 409
 /// The Shadow resolution row's choice now (an index into [`SHADOW_RESOLUTIONS`]; a side
 /// not among them reads as the first).
 pub fn shadow_resolution_choice(world: &World) -> usize {
-    let side = crate::sky::map_side(world.get_resource::<DirectionalLightShadowMap>());
+    let side = chosen_map_side(world);
     SHADOW_RESOLUTIONS.iter().position(|&(_, s)| s == side).unwrap_or(0)
+}
+
+/// The side the Shadow resolution row chose, kept apart from the maps' side in use while
+/// the split profile draws them one step smaller ([`split_map_side`]), so the row and the
+/// INI keep the player's choice.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChosenShadowMap(pub usize);
+
+/// The least side the split profile draws the shadow maps at [design].
+pub const SPLIT_MAP_FLOOR: usize = 1024;
+
+/// The split profile's shadow maps (one resolution step down): half the chosen side (4096 -> 2048, 2048 -> 1024), not under
+/// [`SPLIT_MAP_FLOOR`]. A 1024² layer takes 4 MiB against 16 MiB at 2048² (by
+/// arithmetic, 32-bit depth), and its shadow passes draw a quarter of the texels.
+pub fn split_map_side(side: usize) -> usize {
+    (side / 2).max(SPLIT_MAP_FLOOR).min(side)
+}
+
+/// The side the row chose: [`ChosenShadowMap`], or the maps' side before any choice.
+fn chosen_map_side(world: &World) -> usize {
+    world.get_resource::<ChosenShadowMap>().map_or_else(|| crate::sky::map_side(world.get_resource::<DirectionalLightShadowMap>()), |c| c.0)
+}
+
+/// The maps' side for the chosen side and the split profile (on or off) from now: the
+/// chosen side, or [`split_map_side`] of it while split (draw_distance.rs `set_split`).
+pub fn apply_shadow_map(world: &mut World, split: bool) {
+    let chosen = chosen_map_side(world);
+    world.insert_resource(ChosenShadowMap(chosen));
+    put_map_side(world, if split { split_map_side(chosen) } else { chosen });
 }
 
 /// Choose Shadow resolution `i` of [`SHADOW_RESOLUTIONS`]: the maps change size now, and
@@ -572,6 +615,14 @@ pub fn shadow_resolution_choice(world: &World) -> usize {
 /// resource is written only when the side changes.
 pub fn set_shadow_resolution_choice(world: &mut World, i: usize) {
     let side = SHADOW_RESOLUTIONS[i.min(SHADOW_RESOLUTIONS.len() - 1)].1;
+    world.insert_resource(ChosenShadowMap(side));
+    let split = world.get_resource::<crate::draw_distance::DrawDistances>().is_some_and(|d| d.split);
+    put_map_side(world, if split { split_map_side(side) } else { side });
+}
+
+/// The maps take `side` now, with the cascades laid out for it on the sun at once
+/// ([`set_shadow_resolution_choice`]).
+fn put_map_side(world: &mut World, side: usize) {
     let mut map = world.get_resource_or_insert_with(|| DirectionalLightShadowMap { size: SHADOW_MAP });
     if map.size == side {
         return;
@@ -742,7 +793,7 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain())
             .add_systems(PostUpdate, log_shadow_map.before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades));
@@ -752,6 +803,27 @@ impl Plugin for GraphicsPlugin {
             // What the player's fixed steps cost, counted while this resource exists and
             // logged with the frame time (`nvf_play::phys_load`).
             app.init_resource::<nvf_play::phys_load::PhysLoad>();
+            // What the GPU API holds, logged with the frame time: every command buffer costs
+            // by how many buffers, textures and bind groups exist, so a count that only grows
+            // over a session slows every frame (the playtest of 2026-11-24: a session an hour
+            // long ran at two thirds of a fresh one's frame rate in the same room).
+            let every = ft.every;
+            if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+                render_app.add_systems(bevy::render::Render, (move |instance: Res<bevy::render::renderer::RenderInstance>, mut last: Local<Option<std::time::Instant>>| {
+                    let now = std::time::Instant::now();
+                    if last.is_some_and(|l| now.duration_since(l).as_secs_f32() < every) {
+                        return;
+                    }
+                    *last = Some(now);
+                    if let Some(report) = instance.generate_report() {
+                        let h = report.hub_report();
+                        info!(
+                            "gpu resources: {} buffers, {} textures, {} texture views, {} bind groups, {} bind group layouts, {} samplers, {} render pipelines, {} compute pipelines, {} shader modules, {} command buffers",
+                            h.buffers.num_allocated, h.textures.num_allocated, h.texture_views.num_allocated, h.bind_groups.num_allocated, h.bind_group_layouts.num_allocated, h.samplers.num_allocated, h.render_pipelines.num_allocated, h.compute_pipelines.num_allocated, h.shader_modules.num_allocated, h.command_buffers.num_allocated
+                        );
+                    }
+                }).in_set(bevy::render::RenderSystems::Cleanup));
+            }
             // (time in this period, time counted, slowest, frames counted, cycle index)
             #[allow(clippy::type_complexity)]
             app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut g: ResMut<Graphics>, sky: Res<SkyState>, store: Res<bevy::diagnostic::DiagnosticsStore>, lights: Query<(Option<&Name>, &DirectionalLight, &bevy::camera::visibility::CascadesVisibleEntities)>, views: Query<Option<&Name>, With<Camera>>, mut acc: Local<(f32, f32, f32, u32, usize)>, mut cpu_at: Local<Option<(f64, f64)>>, mut start_shadows: Local<Option<(bool, f32, crate::sky::CascadeLayout, f32)>>, thin: Res<crate::shadow_thin::ShadowThin>, refs: Query<&nvf_play::RefVisual>, mut phys_load: ResMut<nvf_play::phys_load::PhysLoad>| {
@@ -1029,7 +1101,7 @@ fn apply(
     fsr_support: Res<crate::fsr::FsrSupport>,
     status: Option<Res<UpscalerStatus>>,
     mut sky: ResMut<SkyState>,
-    cams: Query<(Entity, &Msaa, Option<&FsrUpscaling>, Option<&DlssUpscaling>, Has<crate::taa::TemporalAa>, Has<Fxaa>, Has<Smaa>), With<FlyCam>>,
+    cams: Query<(Entity, &Msaa, Option<&FsrUpscaling>, Option<&DlssUpscaling>, Option<&crate::upscaler::sgsr2::Sgsr2Upscaling>, Has<crate::taa::TemporalAa>, Has<Fxaa>, Has<Smaa>), With<FlyCam>>,
     suns: Query<(Entity, &DirectionalLight), With<Sun>>,
     eye: Res<crate::eye_adapt::EyeCurve>,
     cutouts: Option<ResMut<nvf_assets::nif_material::BlendedCutouts>>,
@@ -1042,8 +1114,8 @@ fn apply(
     if cam_count == 0 {
         return;
     }
-    let upscaler = crate::upscaler::effective_temporal(g.fsr(), fsr_support.0, status.as_deref());
-    let (fsr, dlss) = (upscaler.fsr(), upscaler.dlss());
+    let upscaler = crate::upscaler::effective_temporal(g.upscaler, fsr_support.0, status.as_deref());
+    let (fsr, dlss, sgsr2) = (upscaler.fsr(), upscaler.dlss(), upscaler.sgsr2());
     let temporal = upscaler != UpscalerChoice::Off;
     // Blended shapes that draw the same as cut-outs (the corn rows) are cut-outs for a
     // temporal upscaler, which needs their depth and motion (nif_material::BlendedCutouts).
@@ -1051,8 +1123,9 @@ fn apply(
         cutouts.set_if_neq(nvf_assets::nif_material::BlendedCutouts(temporal));
     }
     let want_msaa = if g.screen_aa == ScreenAa::Off && !temporal { msaa.0 } else { Msaa::Off };
-    let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, taa, fxaa, smaa)| {
+    let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, actual_sgsr2, taa, fxaa, smaa)| {
         *actual_msaa == want_msaa && actual_fsr.map(|f| f.quality) == fsr && actual_dlss.map(|d| d.quality) == dlss
+            && actual_sgsr2.map(|s| s.0) == sgsr2
             && taa == (g.screen_aa == ScreenAa::Taa && !temporal)
             && fxaa == (g.screen_aa == ScreenAa::Fxaa && !temporal)
             && smaa == (g.screen_aa == ScreenAa::Smaa && !temporal)
@@ -1070,6 +1143,7 @@ fn apply(
         let previous_effective = if previous.screen_aa == ScreenAa::Off && *effective == UpscalerChoice::Off { *saved } else { Msaa::Off };
         previous_effective != want_msaa || *saved != msaa.0
     });
+    let sgsr2_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.sgsr2() != sgsr2);
     let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.fsr() != fsr);
     let dlss_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.dlss() != dlss);
     *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities, air));
@@ -1085,7 +1159,7 @@ fn apply(
         }
         // FSR already runs its own RCAS sharpening; do not sharpen the picture twice.
         if g.bloom || (g.sharpen && fsr.is_none()) {
-            e.insert(PostEffects::new(g.bloom, g.sharpen && fsr.is_none()));
+            e.insert(PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow));
         } else {
             e.remove::<PostEffects>();
         }
@@ -1105,12 +1179,13 @@ fn apply(
         // tonemapping (medium.rs, volumetric_clouds.rs), so its row keeps the view HDR whatever
         // the glow and the upscaler say [design, #3032 decision 10]; the light in the air of
         // stage 3 likewise.
-        if temporal || g.volumetric_clouds || crate::hdr::on() || air {
+        // Physical lighting works on linear light up to the tonemapper (§3.25).
+        if temporal || g.volumetric_clouds || crate::hdr::on() || air || nvf_assets::authored::physical_pbr() {
             e.insert(bevy::camera::Hdr);
         }
         // Eye adaptation (eye_adapt.rs) and the bright pass need the HDR view; each has
         // its own switch.
-        if g.glow && g.eye_adaptation {
+        if (g.glow || nvf_assets::authored::physical_pbr()) && g.eye_adaptation {
             e.insert(crate::eye_adapt::auto_exposure(&eye));
         } else {
             e.remove::<bevy::post_process::auto_exposure::AutoExposure>();
@@ -1150,6 +1225,11 @@ fn apply(
             ));
         } else {
             e.remove::<DlssUpscaling>();
+        }
+        if let Some(quality) = sgsr2 {
+            e.insert((crate::upscaler::sgsr2::Sgsr2Upscaling(quality), TemporalJitter::default(), MipBias(-1.0)));
+        } else {
+            e.remove::<crate::upscaler::sgsr2::Sgsr2Upscaling>();
         }
         if !temporal {
             e.remove::<bevy::core_pipeline::prepass::MotionVectorPrepass>();
@@ -1202,6 +1282,9 @@ fn apply(
     }
     if let Some(quality) = dlss.filter(|_| dlss_changed) {
         info!("graphics: DLSS {quality:?} active; native anti-aliasing off");
+    }
+    if let Some(quality) = sgsr2.filter(|_| sgsr2_changed) {
+        info!("graphics: SGSR 2 {} active; native anti-aliasing off", quality.name());
     }
 }
 
@@ -1269,7 +1352,7 @@ mod tests {
     #[test]
     fn dlss_owns_aa_like_fsr_without_fsr_components_and_off_restores_the_saved_native_choice() {
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None };
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             let (mut app, camera) = aa_app(selected, true);
             app.update();
@@ -1323,7 +1406,7 @@ mod tests {
     fn fsr_keeps_drawing_while_dlss_waits_for_a_restart() {
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
         let (mut app, camera) = aa_app(ScreenAa::Smaa, true);
-        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None };
+        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
         let mut status = UpscalerStatus::new(stock);
         status.update(UpscalerChoice::Fsr(UpscaleQuality::Balanced));
         app.insert_resource(status);
@@ -1357,7 +1440,7 @@ mod tests {
             g.sharpen = true;
             g.upscaler = requested;
         }
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None };
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
         let mut status = UpscalerStatus::new(ready);
         status.update(requested);
         app.insert_resource(status);
@@ -1365,7 +1448,7 @@ mod tests {
         let entity = app.world().entity(camera);
         assert!(!entity.contains::<FsrUpscaling>(), "no FSR component");
         assert!(!fsr_active(app.world()) && crate::upscaler::temporal_active(app.world()));
-        let settings = prep::camera_settings(entity.get::<FsrUpscaling>(), entity.get::<DlssUpscaling>(), true).expect("a temporal camera");
+        let settings = prep::camera_settings(entity.get::<FsrUpscaling>(), entity.get::<DlssUpscaling>(), None, true).expect("a temporal camera");
         assert!(matches!(settings, UpscaleSettings::Dlss(UpscaleQuality::Performance)));
         assert!(!prep::allocates_fsr_state(settings.upscaler()), "the common prepared view only");
         let output = UVec2::new(1280, 720);
@@ -1517,6 +1600,30 @@ mod tests {
         set_shadow_resolution_choice(&mut world, 9);
         assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 4096);
         assert_eq!(SHADOW_RESOLUTIONS[0].1, SHADOW_MAP, "the default first");
+    }
+
+    /// The split profile draws the maps one step smaller and the row keeps the player's
+    /// choice; ending split gives the chosen side back, and a choice made while split
+    /// takes the smaller side at once.
+    #[test]
+    fn the_split_profile_draws_the_shadow_maps_one_step_smaller() {
+        assert_eq!(split_map_side(4096), 2048);
+        assert_eq!(split_map_side(2048), 1024);
+        assert_eq!(split_map_side(1024), 1024, "not under the floor");
+        assert_eq!(split_map_side(512), 512, "never larger than chosen");
+        let mut world = World::new();
+        world.insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP });
+        apply_shadow_map(&mut world, true);
+        assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 1024);
+        assert_eq!(shadow_resolution_choice(&world), 0, "the row still reads 2048");
+        apply_shadow_map(&mut world, false);
+        assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 2048);
+        set_shadow_resolution_choice(&mut world, 1);
+        apply_shadow_map(&mut world, true);
+        assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 2048);
+        assert_eq!(shadow_resolution_choice(&world), 1, "the row still reads 4096");
+        apply_shadow_map(&mut world, false);
+        assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 4096);
     }
 
     /// The Shadow resolution row puts the cascades laid out for the new side on the sun at

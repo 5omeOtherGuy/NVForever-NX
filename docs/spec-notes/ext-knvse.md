@@ -60,7 +60,7 @@ through `Game::set_sequence_info` (follow-up: not wired yet). On a playing seque
 | CrossFadeAnims `source dest …` | 1 when the source plays and the destination does not (and exists): the source stops and the destination plays at `fWeight` (default 1); else 0 [documented: "a convenience function that calls DeactivateAnim on the source … and ActivateAnim on the destination"] |
 | BlendToAnim `source dest [first] [duration] [destFrame] [sourceWeight] [destWeight] …` | 1 when the destination exists, also with a source that does not play [observed: knvse2; the page says the source "must be an actively playing animation" and that 0 means the blend could not start]; the destination plays at `destWeight` (default 1) from `destFrame`; a playing source keeps `sourceWeight`, stopping at 0 [hypothesis: the default source weight 0] |
 | BlendToAnimFromPose `path [first] [duration] [destFrame] …` | the sequence plays from `destFrame`; returns 0 for a missing `.kf` file [observed: `w4c_b4_05_knvse_remaining` above (`blMiss=0`)], 1 when the file exists [hypothesis] |
-| CopyAnimationsToForm `from to` | SetActorAnimationPath's and SetWeaponAnimationPath's overrides of `from` added to `to`, both views [documented; hypothesis: added to the target's own] |
+| CopyAnimationsToForm `from to` | SetActorAnimationPath's and SetWeaponAnimationPath's overrides of `from` added to `to`, both views (`SetActorAnimationPath` returns `1` for an existing animation directory such as `Characters\_Male\IdleAnims`, `0` for a single `.kf` file path and `0` for a missing path) [documented; hypothesis: added to the target's own; observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + kNVSE 37, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated staging copy, read-only, `w6d13_39_knvse_pretick_attrs_and_setactoranimationpath` (`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`): `pl=0\|t0=0\|at(sz=-1,off=-1,last=-1,st=-1,wt=-1.00,fr=-1.00)\|sap(kf=0/0,dir=1/1,mis=0)`; no DLL or source consulted] |
 | AllowAttack | the actor's anim action set to 0 [documented: "Sets the current Anim Action … to 0"]; the call waits for the engine (`Game::take_allow_attack`). Not in the installed kNVSE 37 (a runtime compile of it fails) [observed: knvse2's first run] |
 | ForceFireWeapon | the equipped weapon fires as FireWeapon does (`CombatRequest::Fire`) [documented] |
 
@@ -95,6 +95,20 @@ Follow-ups (engine side, slice 2 of knvse-anim.md):
   priority, weight, ease-in/ease-out, sequence clocks, additive poses (`SetAnimAdditive`),
   and `Game::set_sequence_info` clip metadata publication in `play_npc_sequences`.
 - **Remaining:** runtime text-key triggers (`AddAnimTextKey` / `SetAnimTextKeys`).
+
+### 4.1 Wave 6D-4 clean-room `[observed]` confirmations
+
+Confirmed independent 3rd-person vs 1st-person `Get/SetGlobalAnimTime` clocks (`indep=1`),
+`GetDirectoryFiles`, `EraseCurrentAnimAction` (`1`), `PlayGroupAlt` (`1`), `GetActiveAnims`,
+`GetPlayingAnimBySequenceType` (`0` -> 22 keys, `2` -> `-1`), and
+`GetAnimPathBySequenceType` in Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only `PrintToConsole` probes; zero writes to game install or Saves); zero DLL, PDB, or third-party source consulted, kNVSE 37 + JIP LN 57.30 [observed: probes
+`w6d4_43_knvse_global_and_current_anim_time`:
+`PROBE|w6d4_43_knvse_global_and_current_anim_time|glob(3p=1.56->50.00,1p=1.56->1.56,indep=1)|cur(t0=0.00,same=0.00)`,
+`w6d4_47_knvse_unlisted_dirfiles_and_controls`:
+`PROBE|w6d4_47_knvse_unlisted_dirfiles_and_controls|dir(dllGt0=1,miss=0)|this(0,0)|era=1|ct(0,0)|df(0,0)|pg=1`,
+and `w6d4p4_41_knvse_live_anim`:
+`PROBE|w6d4p4_41_knvse_live_anim|live=[Meshes\Characters\_Male\IdleAnims\DynamicIdle_ChairSit.kf]|p1=[Characters\_1stPerson\mtidle.kf]|act(d=1,p3=1,p1=1,pth=8,grp=1,id=0,sq=22/-1)|attr(nr=-1,ref=-1,isp=0)|freq(-1.00,-1.00,-1.00)|w(-99.00/-99.00/-99.00,gw=0.00)|un(-1,0,-1,-1.00)`
+(`tools/capture/nvse/catalogs/wave6d4_promote_observed.json`)].
 
 ## 5. Runtime `kNVSE.ini` (`[Anim Fixes] sLegacyAnimTimePaths`)
 

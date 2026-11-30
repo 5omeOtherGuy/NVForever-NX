@@ -526,7 +526,9 @@ original's values, unless a line carries another tag. What is known of the origi
   when it ends (`player_body::sync_dialogue_rig_visibility`, issue #4975) [hypothesis:
   the original is reported not to show the raised weapon in the conversation view;
   not captured]. Before #4975 they followed the view, and a drawn weapon pointed into
-  the speaker's face after a ForceGreet.
+  the speaker's face after a ForceGreet. With the close-up (§8.8) the body drawn in
+  first person (`--first-person-body`) goes too, and a seat or a bed no longer takes
+  the view back from the conversation (§8.8, "The player's own body and view").
 
 ### 8.3 Pausing
 
@@ -808,6 +810,37 @@ the face is, and the view narrows where it looks).
   touched, so a script's IsPC1stPerson and a save see the player's own view. The detached
   camera (`control.rs`) gives its angle to the heading first; the zoom's lock then holds
   the view (§8.2).
+- **The player's own body and view** (`player_body::TalkZoom`, 2026-11-30) [design: the
+  dialogue-zoom review of 2026-11-30, fixes 1 and 5; the original's close-up shows no
+  player body, observed from third person, §8.5]:
+  - The body drawn in first person (`--first-person-body`, upright, seated or lying) is
+    not seen from the frame the zoom is wanted until it has eased all the way out, so it
+    never comes back into a narrowed view still aimed at the speaker. Before, looking
+    steeply down at a speaker lying in bed put the player's own chest, knee and arms in
+    the frame, and from third person the body came on in first person as the camera
+    reached the eye (`TALK_CAMERA_CLOSE`) [observed: user report 2026-11-30, Chet in
+    bed]. As with the slot machine's camera (`PlayerBody::out_of_view`) it still casts
+    its shadow. Without the zoom (the setting off, or a conversation the zoom does not
+    take) it is drawn as before. The arms and weapon go for the whole conversation, zoom
+    or not (§8.2, #4975).
+  - While the zoom is wanted (and from third person while the camera is at the eye) the
+    conversation's heading and pitch have the view: a seat (with the body drawn in first
+    person; without it the seated view is free anyway) does not turn it back within the
+    neck's reach or above 75° down, a bed does not turn it back within the lying head's
+    reach, and no sprint roll starts. The body's own view of the camera (a bed's
+    leaning picture, a sprint's roll, a script's lean; not an idle that drives the view,
+    as the opening's wake-up) gives way to the conversation's upright one as the zoom
+    comes in and comes back as it eases out (a turn over the zoom's 0.8 s and 0.3 s, not
+    a snap). The view itself is not turned back after a conversation (§8.2): a seat or a
+    bed then brings a view beyond the neck's reach round at 4 rad/s, as when sitting
+    down (`NECK_RETURN_RATE`); a seat's 75° down limit applies at once. Those limits are
+    the owner's of 2026-10-10 for the player's own looking (player-body.md §1.5); the
+    close-up is the conversation's view, not the player's head turning [design].
+  - The classic VATS style's target view uses the same zoom and gets the same.
+  - Log: `player body: the dialogue zoom hides the body drawn in first person` and
+    `player body: the dialogue zoom no longer hides the body drawn in first person`, when
+    it starts and stops hiding a body that would be drawn. Smoke: `dialogue-zoom-own-body`
+    (first person) and `dialogue-zoom-own-body-third` (from third person).
 - **No zoom**: through a talking activator (not in this version; logged once), a dead
   speaker, one that is not drawn, the free camera, the character creator, a kill camera.
   The Vigor Tester sets its own field of view: the zoom lets go at once. All else eases out.

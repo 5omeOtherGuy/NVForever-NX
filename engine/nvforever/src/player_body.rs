@@ -910,9 +910,12 @@ fn affine(t: Transform) -> Affine3A {
 /// motion trace and the exit summary, #4960). Angles in degrees.
 #[derive(Clone, Copy, Default)]
 struct SightsLine {
-    /// On the last frame they ran with no attack's, reload's or jam's clip in: the barrel's
-    /// axis in the frame of `Bip01 Translate`'s parent, and the turn they gave the arms.
-    held: Option<(Vec3, Quat)>,
+    /// The gun as last only held (no attack's, reload's or jam's clip in), in the frame of
+    /// `Bip01 Translate`'s parent: lined up in place of the gun while such a clip moves it
+    /// (`iron_sights::to_line_up`). Gone when the sights come down.
+    held: Option<crate::iron_sights::Aim>,
+    /// The turn the sights gave the arms then.
+    held_turn: Quat,
     /// How far they turned the arms (`Bip01 Translate`) this frame.
     turn: f32,
     /// While such a clip is in: how far it has turned the gun off the held gun's axis, and
@@ -1099,24 +1102,30 @@ impl Rig {
         let above = script_offset(a, t, parents, transforms).unwrap_or(Affine3A::IDENTITY);
         let (eye, view) = (at_camera.transform_point3(eye), at_camera.transform_vector3(view));
         let (sight, barrel) = (above.transform_point3(sight), above.transform_vector3(barrel));
-        let g = crate::iron_sights::correction(eye + view.normalize_or_zero() * relief, view, sight, barrel, share);
         let parent = above * a.skel.parents[t].map_or(Affine3A::IDENTITY, |p| a.model_space(p));
-        // The change in the frame of `t`'s parent (`Bip01 Looking`, which turns with the
-        // pitch).
-        let lined = parent.inverse() * g * parent;
+        // Taken in the frame of `t`'s parent (`Bip01 Looking`, which turns with the pitch),
+        // so a gun kept from before a clip stays lined up as the view turns. While an
+        // attack's, a reload's or a jam's clip moves the gun, the gun as it was held is lined
+        // up: the clip's motion of the gun, the arms and the camera node plays over the
+        // lined-up hold as the clip has it. Lined up on the moving gun, the sights undid that
+        // motion by turning the whole arms rig the other way about the eye: the CG02 BB gun's
+        // lever stroke put its right forearm across the view (#4960).
+        let into = parent.inverse();
+        let now = crate::iron_sights::Aim { eye: into.transform_point3(eye), sight: into.transform_point3(sight), barrel: into.transform_vector3(barrel) };
+        let line = &mut self.sights_line;
+        let held = line.held;
+        let aim = crate::iron_sights::to_line_up(&mut line.held, now, busy);
+        let view = into.transform_vector3(view);
+        let lined = crate::iron_sights::correction(aim.eye + view.normalize_or_zero() * relief, view, aim.sight, aim.barrel, share);
         let moved = lined * affine(self.animator.locals[t]);
         self.animator.locals[t] = Transform::from_matrix(Mat4::from(moved));
         let turn = lined.to_scale_rotation_translation().1;
-        let axis = parent.inverse().transform_vector3(barrel).normalize_or_zero();
-        let line = &mut self.sights_line;
         line.turn = turn.angle_between(Quat::IDENTITY).to_degrees();
-        match (busy, line.held) {
-            (false, _) => line.held = Some((axis, turn)),
-            (true, Some((held_axis, held_turn))) => {
-                line.gun_off_hold = held_axis.angle_between(axis).to_degrees();
-                line.arms_off_hold = held_turn.angle_between(turn).to_degrees();
-            }
-            (true, None) => {}
+        if !busy {
+            line.held_turn = turn;
+        } else if let Some(h) = held {
+            line.gun_off_hold = h.barrel.angle_between(now.barrel).to_degrees();
+            line.arms_off_hold = line.held_turn.angle_between(turn).to_degrees();
         }
     }
 
@@ -2181,6 +2190,7 @@ fn ensure_body(
         rig.sighting2 = None;
         rig.scope_eye = None;
         rig.sight_relief = None;
+        rig.sights_line = SightsLine::default();
         for p in rig.weapon_parts.drain(..).filter(|p| p.on_bone) {
             commands.entity(p.entity).despawn();
         }
@@ -3349,7 +3359,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         a.locals[l].rotation = Quat::from_rotation_x(look_pitch) * bind.rotation;
     }
     // This frame's measures start at nothing; the hold lasts while the sights are up.
-    rig.sights_line = SightsLine { held: rig.sights_line.held, ..default() };
+    rig.sights_line = SightsLine { held: rig.sights_line.held, held_turn: rig.sights_line.held_turn, ..default() };
     match (sights.filter(|(s, _)| *s > 0.0), rig.translate) {
         (Some((share, view)), Some(t)) => rig.line_up_sights(t, share, view, (parents, &*transforms)),
         _ => rig.sights_line.held = None,

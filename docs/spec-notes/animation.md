@@ -1104,6 +1104,22 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   `1hpequip.kf` arms and `Camera1st` (55), `Attach` at 0.167 s as in third person;
   `1hpholster.kf` has `Prn: Bip01 Translate`; `2hraimis.kf` the arms at 54. No clip
   drives `Bip01 Looking`.
+- Down the sights the fire clips move the gun against the hold (#4960) [observed: the
+  clips decoded with `fnvtool nif decode` and posed on this skeleton from their own keys;
+  the engine's measure, the `player body summary` of smoke `sights-fire-bbgun`].
+  `2hrattackrightis.kf` (`AttackRight`, the CG02 BB gun's; 1.33 s; `Hit` 0.033 s,
+  `Sound: WPNBBGunPrime` 0.6 s, `Eject` 0.767 s, `BlendIn:1` 1.267 s, `a:R` 1.3 s) works
+  the lever by turning the gun muzzle up. The barrel is 39° off `2hraimis.kf`'s at
+  0.5 s, 78.5° at 0.67 s (nearly straight up) and 69° at 1.0 s, and back at the end,
+  while the right hand goes about 22 units forward and 11 down. `Camera1st` goes to
+  (−3.5, −11.9, 0) at 0.6 s, against its place at (0, −3.74, 0). The clip's first frame
+  has the `Weapon` node 6.2 units right of where `2hraimis.kf` holds it, the arms 17–30°
+  off. Blended in the engine the gun turns up to 82.3° off its hold. `2hrattack5is.kf`
+  (`Attack5`: the Cowboy Repeater's and the lootable BB gun's, which keys `##BBLever` too)
+  keeps the barrel within 3° of the hold (3.5° blended) and `Camera1st` within 0.3 units.
+  Both clips' arm tracks are linear quaternion keys; `Bip01 Translate`, `Bip01 Rotate` and
+  the BB gun's parts have Euler keys, the first two all zero. How the original shows the
+  BB gun's stroke is not recorded (observer check 4960-bb-gun-sights-fire).
 - The walk's bob in the files (#4682; translation ranges in units, the root left out).
   Every `locomotion\1hp*` and `1hm*` movement clip moves `Bip01 Translate` and `Camera1st`
   and no other node (priority 30): forward and back 0.88–0.90 side to side and 0.19 up

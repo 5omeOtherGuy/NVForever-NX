@@ -287,6 +287,11 @@ impl MainMenu {
         self.newest = list.first().map(|(path, _)| path.clone());
     }
 
+    /// The newest save in the folder (what Continue loads).
+    pub fn newest(&self) -> Option<&std::path::Path> {
+        self.newest.as_deref()
+    }
+
     /// The entries shown, with their labels and whether each can be taken (the pause menu
     /// draws them under its pages): not Join Lobby while the Co-op switch is off.
     pub fn column(&self) -> Vec<(&'static str, bool)> {

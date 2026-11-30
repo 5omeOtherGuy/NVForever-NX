@@ -156,6 +156,8 @@ mod weapon_sound_bridge_tests;
 mod bullet_snap_tests;
 #[cfg(test)]
 mod showoff_combat_tests;
+#[cfg(test)]
+mod destruction_blast_tests;
 
 /// The shooter's id for projectiles (the player has no hit volume).
 const PLAYER: ActorId = u64::MAX;
@@ -399,6 +401,17 @@ fn script_weapon_critical_damage(game: Option<&fnv_game::Game<'_>>, weapon: Form
         stats.crit_damage = damage;
     }
 }
+
+/// JIP LN `SetWeaponOnHitSetting` (`DNAM/on_hit`): the same On Hit override that scripts
+/// set must reach every dismemberment check (shots, melee, blasts, test aid).
+pub(crate) fn script_weapon_on_hit(game: Option<&fnv_game::Game<'_>>, weapon: FormId, stats: &mut WeaponStats) {
+    if let Some(code) = game.and_then(|game| game.weapon_on_hit_override(weapon)) {
+        stats.on_hit = Some(fnv_combat::dismember::OnHit::from_code(code).label().to_string());
+    }
+}
+
+#[cfg(test)]
+mod dismember_on_hit_tests;
 
 fn armour_lines(script: Option<&mut ScriptState>, attacker: Option<FormId>, target: FormId, d: &damage::Damage, floor: f32) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
@@ -1578,7 +1591,7 @@ impl Combat {
         f.p.alive = false;
         let (explosion, at) = (f.p.explosion, f.p.pos);
         if let Some(x) = explosion {
-            self.boom.push(QueuedBlast { id: x, at, cause: Some(Cause { actor: by.0, weapon: by.1 }), normal: None, source: None });
+            self.boom.push(QueuedBlast { id: x, at, cause: Some(Cause { actor: by.0, weapon: by.1 }), normal: None, source: None, emitter: None });
         }
         Some(explosion.is_some())
     }
@@ -1602,7 +1615,7 @@ impl Combat {
     /// A mine goes off (`crate::mines`): its explosion at `at`, its blast the hits of
     /// `by` (the actor who put it down and that weapon), when someone did.
     pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
-        self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None });
+        self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None, emitter: None });
     }
 }
 
@@ -1614,6 +1627,9 @@ struct QueuedBlast {
     cause: Option<Cause>,
     normal: Option<V3>,
     source: Option<FormId>,
+    /// The destructible reference whose stage change emitted this explosion, excluded
+    /// from its own blast damage [hypothesis, #4798].
+    emitter: Option<FormId>,
 }
 
 /// A thrown weapon whose projectile ended (`crate::thrown`): the weapon it was, its PROJ,
@@ -1687,6 +1703,39 @@ impl Combat {
     pub fn player_stats(&self, id: FormId) -> Option<WeaponStats> {
         let w = self.forms.weapons.get(&id)?;
         Some(if self.equipped.flatten() == Some(id) && self.mods != 0 { w.modded(self.mods) } else { w.clone() })
+    }
+
+    /// Effective `(speed, gravity)` in game units for a non-hitscan, gravity-affected
+    /// projectile fired by `shooter` with `weapon` (thrown weapons, lobbers) [design,
+    /// #3062]. Returns `None` for hitscan, beam, or zero-gravity shots.
+    pub fn projectile_ballistics(
+        &self,
+        world: &fnv_sim::World<'_>,
+        game: Option<&fnv_game::game::Game<'_>>,
+        shooter: FormId,
+        weapon: FormId,
+        world_gravity: f32,
+    ) -> Option<(f32, f32)> {
+        let carried = |a: FormId| world.peek(shooter).and_then(|st| st.inventory.as_ref()).is_some_and(|i| i.count(a) > 0);
+        let ammo = self.forms.ammo_for(weapon, carried);
+        let chain = self.forms.chain(weapon, ammo)?;
+        let launch = projectile_launch::resolve(&self.forms, &chain, game);
+        let p = launch.projectile.as_ref()?;
+        if p.has("Hitscan") || matches!(p.kind.as_deref(), Some("Beam") | Some("Continuous Beam")) {
+            return None;
+        }
+        let gravity = p.fall() * world_gravity;
+        if gravity <= 0.0 {
+            return None;
+        }
+        let mut speed = p.speed;
+        let mods = world.peek(shooter).and_then(|st| st.inventory.as_ref()).map_or(0, |i| i.mods_in_use(weapon));
+        if let Some(m) = self.forms.weapons.get(&weapon).filter(|_| mods != 0).and_then(|w| w.modded(mods).projectile_speed_mult) {
+            if m > 0.0 {
+                speed *= m;
+            }
+        }
+        (speed > 0.0).then_some((speed, gravity))
     }
 
     /// The Fists (WEAP `Fists`), the unarmed weapon.
@@ -3380,6 +3429,31 @@ fn world_only() -> Filter {
 fn world_surface(phys: &mut PhysState, from: V3, dir: V3, reach: f32) -> Option<(V3, V3)> {
     let h = phys.world.queries().ray(from, dir, reach, &world_only())?;
     Some((h.point, h.normal))
+}
+
+/// For a gravity-affected `Always Hit` (`By::sure`) projectile that finished flight
+/// without hitting its target (ground/rock impact or expiry), resolve the live non-ghost
+/// target actor so thrown `Use Weapon` packages do not drop harmlessly beside a moving
+/// or partially obstructed target [design, #3062]. Zero-gravity shots, normal throws
+/// (`sure: None`), dead targets, non-actors, and ghosts are left untouched.
+fn sure_gravity_actor(
+    world: &PhysView<'_>,
+    script: Option<&ScriptState>,
+    sure: Option<FormId>,
+    gravity: f32,
+) -> Option<(ActorId, V3)> {
+    if gravity <= 0.0 {
+        return None;
+    }
+    let target = sure?;
+    if script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.extra.get(&target).is_some_and(|e| e.dead)) {
+        return None;
+    }
+    let aid = if target == FormId::PLAYER_REF { PLAYER } else { target.0 as ActorId };
+    if world.ghosts.contains(&aid) {
+        return None;
+    }
+    world.actors.iter().find(|(a, ..)| *a == aid).map(|&(a, center, _)| (a, center))
 }
 
 fn view<'p>(phys: &'p mut PhysState, script: Option<&ScriptState>, sim: Option<&SimState>) -> PhysView<'p> {
@@ -5147,7 +5221,9 @@ fn melee(
         return;
     }
     let mut w = c.player_stats(id).expect("weapon present");
-    script_weapon_critical_damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, &mut w);
+    let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    script_weapon_critical_damage(game_ref, id, &mut w);
+    script_weapon_on_hit(game_ref, id, &mut w);
     // The clip the body timed for the swing playing; a new swing runs on the weapon's
     // own timing until the body has read its clip (the next frame).
     // The Modify Attack Speed perks (Slayer, Melee Hacker …) speed the swing as the
@@ -5524,7 +5600,7 @@ fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &Destruction
         if ch.explosions.is_empty() { String::new() } else { format!(", {} explosion(s)", ch.explosions.len()) }
     );
     if let Some(at) = at {
-        c.boom.extend(ch.explosions.iter().map(|&id| QueuedBlast { id, at, cause, normal: None, source: None }));
+        c.boom.extend(ch.explosions.iter().map(|&id| QueuedBlast { id, at, cause, normal: None, source: None, emitter: Some(r) }));
         // Its stages' debris, thrown by the engine (nvforever `dismember.rs`).
         c.debris.extend(ch.debris.iter().map(|&(d, n)| ObjectDebris { reference: r, at, debris: d, count: n }));
     }
@@ -5752,7 +5828,9 @@ fn actor_attacks(
         // unmodded NPC weapons (`mods == 0`) stay identical to base weapon stats.
         let mods = if b.creature_damage.is_none() { sim.world.peek(b.attacker).and_then(|st| st.inventory.as_ref()).map_or(0, |i| i.mods_in_use(id)) } else { 0 };
         let Some(mut w) = c.forms.weapons.get(&id).map(|w| if mods != 0 { w.modded(mods) } else { w.clone() }) else { continue };
-        script_weapon_critical_damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, &mut w);
+        let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+        script_weapon_critical_damage(game_ref, id, &mut w);
+        script_weapon_on_hit(game_ref, id, &mut w);
         if let Some(d) = b.creature_damage {
             w.base_damage = d.round() as i32;
         }
@@ -6062,7 +6140,7 @@ fn fly(
                     continue;
                 }
                 CombatRequest::Explode { explosion, at, source } => {
-                    c.boom.push(QueuedBlast { id: explosion, at, cause: None, normal: None, source });
+                    c.boom.push(QueuedBlast { id: explosion, at, cause: None, normal: None, source, emitter: None });
                     continue;
                 }
                 CombatRequest::Dismember { actor, location, by, explode } => {
@@ -6077,7 +6155,7 @@ fn fly(
             let mut n = 0;
             for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter) {
                 if let Some(ProjEvent::Explode { explosion, point, normal }) = f.p.detonate() {
-                    c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None });
+                    c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     n += 1;
                 }
             }
@@ -6089,7 +6167,7 @@ fn fly(
                     continue;
                 }
                 effects.5.write(crate::RefChanged::new(id.0));
-                c.boom.push(QueuedBlast { id: explosion, at: pos, cause: Some(Cause { actor, weapon }), normal: None, source: None });
+                c.boom.push(QueuedBlast { id: explosion, at: pos, cause: Some(Cause { actor, weapon }), normal: None, source: None, emitter: None });
                 n += 1;
             }
             info!("combat: {actor} detonates placed explosives: {n}");
@@ -6330,7 +6408,20 @@ fn fly(
             let detonated_now = at_once && f.p.explosion.is_some() && !f.by.harmless && events.iter().any(|event| matches!(event, ProjEvent::Explode { .. }));
             for e in events {
                 match e {
-                    ProjEvent::Hit { actor, part, object, point, delay, normal, material } => {
+                    ProjEvent::Hit { mut actor, mut part, mut object, mut point, mut delay, mut normal, mut material } => {
+                        if actor.is_none() {
+                            if let Some((aid, center)) = sure_gravity_actor(&world, script.as_deref(), f.by.sure, f.p.gravity) {
+                                let d = vec::sub(center, f.origin);
+                                let rev = if vec::len(d) > 1e-3 { vec::scale(d, -1.0 / vec::len(d)) } else { [0.0, 0.0, 1.0] };
+                                actor = Some(aid);
+                                part = None;
+                                object = None;
+                                point = center;
+                                delay = 0.0;
+                                normal = rev;
+                                material = None;
+                            }
+                        }
                         let from = if f.p.hitscan { f.origin } else { before };
                         let d = vec::sub(point, from);
                         let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { [0.0; 3] };
@@ -6353,7 +6444,7 @@ fn fly(
                     }
                     // A harmless shot sets nothing off [design].
                     ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => {
-                        c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None });
+                        c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     }
                     ProjEvent::Explode { .. } => {}
                     ProjEvent::Settled { point, .. } => c.settled.push(SettledMine { proj: f.proj, point, dir: f.dir, actor: f.by.actor }),
@@ -6364,15 +6455,32 @@ fn fly(
                     }
                     // A tracer that meets nothing is drawn to where it ends.
                     ProjEvent::Expired { point } => {
-                        f.ended_at = Some(point);
-                        if let Some(weapon) = lands {
-                            c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: None, dir: f.dir, struck: None, by: f.by.actor });
-                        }
-                        if f.tracer {
-                            c.marks.push(line(point, hold.unwrap_or(0.08)));
-                        }
-                        if at_once && f.shown {
-                            c.ghosts.push(ghost(point, false));
+                        if let Some((aid, center)) = sure_gravity_actor(&world, script.as_deref(), f.by.sure, f.p.gravity) {
+                            let d = vec::sub(center, f.origin);
+                            let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { f.dir };
+                            let normal = vec::scale(dir, -1.0);
+                            let since = c.time - f.p.age;
+                            c.pending.push(Pending { due: c.time, actor: Some(aid), part: None, object: None, point: center, dir, normal, material: None, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult });
+                            if let Some(weapon) = lands {
+                                c.landed.push(LandedThrow { weapon, proj: f.proj, point: center, normal: Some(normal), dir: f.dir, struck: f.by.sure, by: f.by.actor });
+                            }
+                            if f.tracer {
+                                c.marks.push(line(center, hold.unwrap_or(0.08)));
+                            }
+                            if at_once && f.shown {
+                                c.ghosts.push(ghost(center, aid == PLAYER));
+                            }
+                        } else {
+                            f.ended_at = Some(point);
+                            if let Some(weapon) = lands {
+                                c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: None, dir: f.dir, struck: None, by: f.by.actor });
+                            }
+                            if f.tracer {
+                                c.marks.push(line(point, hold.unwrap_or(0.08)));
+                            }
+                            if at_once && f.shown {
+                                c.ghosts.push(ghost(point, false));
+                            }
                         }
                     }
                 }
@@ -6497,7 +6605,7 @@ fn fly(
     // Explosions, with those they set off, a bounded number per frame.
     let mut n = 0;
     while let Some(blast_req) = c.boom.pop() {
-        let QueuedBlast { id, at, cause, normal, source } = blast_req;
+        let QueuedBlast { id, at, cause, normal, source, emitter } = blast_req;
         n += 1;
         if n > MAX_EXPLOSIONS_PER_FRAME {
             warn!("combat: more than {MAX_EXPLOSIONS_PER_FRAME} explosions in one frame; {} left for the next", c.boom.len() + 1);
@@ -6616,7 +6724,11 @@ fn fly(
             // No Dismember/Explode; launchers, the Fat Man and dynamite are not. A blast with
             // no source weapon (a placed explosion, a mine without an actor owner) rolls none.
             if let Some(rr) = r.as_ref().filter(|r| r.died || r.corpse) {
-                let w = cause.and_then(|k| c.forms.weapons.get(&k.weapon)).cloned();
+                let w = cause.and_then(|k| {
+                    let mut w = c.forms.weapons.get(&k.weapon)?.clone();
+                    script_weapon_on_hit(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), k.weapon, &mut w);
+                    Some(w)
+                });
                 let (facing, check) = match w.as_ref() {
                     Some(_) => blast_gore(&view(&mut phys, script.as_deref(), Some(&sim)), target, b.actor, at, x.radius, w.as_ref(), rr, info.attacker, b.push),
                     None => (None, None),
@@ -6695,7 +6807,13 @@ fn fly(
         }
         // Not one gone from the world this frame: a mine that went off is disabled
         // before its explosion, so its blast does not set off its destruction stage too.
-        for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius).into_iter().filter(|(r, _)| sim.present(r.0)).collect::<Vec<_>>() {
+        // [hypothesis, #4798] An emitting destructible takes no damage from its
+        // own stage blast. Nearby destructibles still take that blast's damage.
+        for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius)
+            .into_iter()
+            .filter(|(r, _)| Some(*r) != emitter && sim.present(r.0))
+            .collect::<Vec<_>>()
+        {
             let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
             damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
         }
@@ -6780,7 +6898,9 @@ fn fly(
             c.forms.weapons.get(&id).map(|w| if mods != 0 { w.modded(mods) } else { w.clone() })
         };
         let Some(mut w) = w else { continue };
-        script_weapon_critical_damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, &mut w);
+        let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+        script_weapon_critical_damage(game_ref, id, &mut w);
+        script_weapon_on_hit(game_ref, id, &mut w);
         if let Some(s) = &shot {
             w.base_damage = s.damage.round() as i32;
         }
@@ -8752,6 +8872,72 @@ mod tests {
             sim.world.equip(FormId::PLAYER_REF, PISTOL).unwrap();
             equip_sync_step(&mut combat, &mut sim, &mut anim, true);
             assert_eq!(combat.magazine_for_save(), Some((PISTOL.0, 12)));
+        }
+
+        #[test]
+        fn projectile_ballistics_identifies_gravity_projectiles_and_ignores_hitscan_or_flat() {
+            let (sim, mut combat) = make_sim_and_combat();
+            const TOMAHAWK: FormId = FormId(0x9001);
+            const TOMAHAWK_PROJ: FormId = FormId(0x9002);
+            const HITSCAN_GUN: FormId = FormId(0x9003);
+            const HITSCAN_PROJ: FormId = FormId(0x9004);
+            const FLAT_GUN: FormId = FormId(0x9005);
+            const FLAT_PROJ: FormId = FormId(0x9006);
+
+            combat.forms.weapons.insert(TOMAHAWK, WeaponStats { projectile: Some(TOMAHAWK_PROJ), ..Default::default() });
+            combat.forms.projectiles.insert(TOMAHAWK_PROJ, ProjectileStats {
+                kind: Some("Missile".into()),
+                flags: vec!["Can Be Picked Up".into()],
+                speed: 1200.0,
+                gravity: 1.0,
+                range: 5000.0,
+                ..Default::default()
+            });
+            combat.forms.weapons.insert(HITSCAN_GUN, WeaponStats { projectile: Some(HITSCAN_PROJ), ..Default::default() });
+            combat.forms.projectiles.insert(HITSCAN_PROJ, ProjectileStats {
+                kind: Some("Missile".into()),
+                flags: vec!["Hitscan".into()],
+                speed: 5000.0,
+                gravity: 1.0,
+                range: 5000.0,
+                ..Default::default()
+            });
+            combat.forms.weapons.insert(FLAT_GUN, WeaponStats { projectile: Some(FLAT_PROJ), ..Default::default() });
+            combat.forms.projectiles.insert(FLAT_PROJ, ProjectileStats {
+                kind: Some("Missile".into()),
+                speed: 4000.0,
+                gravity: 0.0,
+                range: 5000.0,
+                ..Default::default()
+            });
+
+            let g = 686.7;
+            assert_eq!(combat.projectile_ballistics(&sim.world, None, FormId::PLAYER_REF, TOMAHAWK, g), Some((1200.0, g)));
+            assert_eq!(combat.projectile_ballistics(&sim.world, None, FormId::PLAYER_REF, HITSCAN_GUN, g), None);
+            assert_eq!(combat.projectile_ballistics(&sim.world, None, FormId::PLAYER_REF, FLAT_GUN, g), None);
+        }
+
+        #[test]
+        fn sure_gravity_actor_resolves_only_live_non_ghost_actor_targets_for_gravity_shots() {
+            let mut phys = PhysState::default();
+            let guard = FormId(0x0101_0055);
+            let ghost_ref = FormId(0x0101_0056);
+            let rock_ref = FormId(0x0101_0057);
+            phys.world.set_actor_volume(guard.0, fnv_phys::HitVolume { feet: [100.0, 200.0, 50.0], radius: 24.0, height: 120.0, dead: false });
+            phys.world.set_actor_volume(ghost_ref.0, fnv_phys::HitVolume { feet: [300.0, 200.0, 50.0], radius: 24.0, height: 120.0, dead: false });
+            let mut v = view(&mut phys, None, None);
+            v.ghosts.push(ghost_ref.0 as ActorId);
+
+            // Live non-ghost actor with gravity > 0 resolves to the actor's center.
+            let got = sure_gravity_actor(&v, None, Some(guard), 686.7).expect("live actor resolved");
+            assert_eq!(got.0, guard.0 as ActorId);
+            assert!((got.1[0] - 100.0).abs() < 1e-3 && (got.1[1] - 200.0).abs() < 1e-3);
+
+            // Zero gravity, non-sure, ghost, and non-actor targets are never redirected.
+            assert_eq!(sure_gravity_actor(&v, None, Some(guard), 0.0), None);
+            assert_eq!(sure_gravity_actor(&v, None, None, 686.7), None);
+            assert_eq!(sure_gravity_actor(&v, None, Some(ghost_ref), 686.7), None);
+            assert_eq!(sure_gravity_actor(&v, None, Some(rock_ref), 686.7), None);
         }
     }
 

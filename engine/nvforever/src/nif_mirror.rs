@@ -20,6 +20,7 @@ use fnv_sim::FormId;
 use nvf_assets::{GameData, NifHidden, NifMaterial};
 use nvf_play::script::ScriptState;
 use nvf_play::RefVisual;
+pub(crate) use nvf_play::visual_root_cache::VisualRootCache;
 use std::collections::{HashMap, HashSet};
 
 pub struct NifMirrorPlugin;
@@ -32,10 +33,10 @@ impl Plugin for NifMirrorPlugin {
         attach_model_probe::install(app);
         crate::camera_overlay::install(app);
         crate::nif_attachments::install(app);
-        app.init_resource::<VisualRootCache>().add_systems(
+        nvf_play::visual_root_cache::install(app);
+        app.add_systems(
             PostUpdate,
             (
-                sync_visual_root_cache,
                 crate::camera_overlay::sync,
                 crate::nif_attachments::produce,
                 mirror,
@@ -45,34 +46,6 @@ impl Plugin for NifMirrorPlugin {
                 .before(TransformSystems::Propagate),
         );
     }
-}
-
-/// Keeps the shared [`VisualRootCache`] resource incrementally synchronized before
-/// `nif_attachments::produce`, `mirror`, and `extra_camera::sync` run so none of them
-/// fall back to an O(N) scan across `RefVisual` entities, while preserving idle/`rt-None`
-/// suspension so unused frames drain `RemovedComponents` without scanning queries [design].
-fn sync_visual_root_cache(
-    script: Option<Res<ScriptState>>,
-    attachments: Option<Res<crate::nif_attachments::State>>,
-    mut cache: ResMut<VisualRootCache>,
-    visuals: Visuals,
-    mut changes: VisualChanges,
-) {
-    let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else {
-        cache.mirror_has_holds = false;
-        cache.suspend(&mut changes);
-        return;
-    };
-    let needed = cache.mirror_has_holds
-        || rt.game.scene.watched().next().is_some()
-        || rt.game.scene.wanted_vertices().next().is_some()
-        || !rt.game.extra_cameras().is_empty()
-        || attachments.as_deref().is_some_and(|s| s.has_active());
-    if !needed {
-        cache.suspend(&mut changes);
-        return;
-    }
-    cache.sync(&visuals, &mut changes);
 }
 
 /// [design] The scripted NIF edits ([`mirror`]), for systems that must see their material
@@ -127,247 +100,6 @@ struct Memory {
     /// transforms/hierarchy/visibility did not change skip `compute_node_bounds` and
     /// `Vec<SceneNode>` rebuilding [design].
     published_models: HashMap<(u32, ModelView), PublishedModelKey>,
-}
-
-/// Incremental `RefVisual(r) -> root Entity` index maintained across frames via Bevy
-/// change detection (`Added`/`Changed`/`RemovedComponents`) and shared across
-/// `nif_mirror`, `nif_attachments`, and `extra_camera` [design].
-#[derive(Resource, Default)]
-pub(crate) struct VisualRootCache {
-    initialized: bool,
-    mirror_has_holds: bool,
-    roots: HashMap<u32, Vec<Entity>>,
-    entity_ref: HashMap<Entity, u32>,
-}
-
-type VisualChangedQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static RefVisual, Option<&'static ChildOf>),
-    (
-        crate::lights::NotLightSource,
-        Without<nvf_play::DrawOnly>,
-        Or<(Added<RefVisual>, Changed<RefVisual>, Added<ChildOf>, Changed<ChildOf>)>,
-    ),
->;
-
-type VisualExcludedAddedQuery<'w, 's> = Query<
-    'w,
-    's,
-    Entity,
-    (
-        With<RefVisual>,
-        Or<(
-            Added<nvf_play::DrawOnly>,
-            Added<PointLight>,
-            Added<SpotLight>,
-            Added<crate::lights::SessionLight>,
-        )>,
-    ),
->;
-
-#[derive(bevy::ecs::system::SystemParam)]
-struct VisualChanges<'w, 's> {
-    changed: VisualChangedQuery<'w, 's>,
-    excluded_added: VisualExcludedAddedQuery<'w, 's>,
-    children: Query<'w, 's, &'static Children>,
-    removed_visual: RemovedComponents<'w, 's, RefVisual>,
-    removed_parent: RemovedComponents<'w, 's, ChildOf>,
-    removed_draw_only: RemovedComponents<'w, 's, nvf_play::DrawOnly>,
-    removed_point_light: RemovedComponents<'w, 's, PointLight>,
-    removed_spot_light: RemovedComponents<'w, 's, SpotLight>,
-    removed_session_light: RemovedComponents<'w, 's, crate::lights::SessionLight>,
-}
-
-impl VisualRootCache {
-    fn is_root(v: u32, p: Option<&ChildOf>, visuals: &Visuals) -> bool {
-        p.is_none_or(|p| visuals.get(p.parent()).map_or(true, |(_, pv, _)| pv.0 != v))
-    }
-
-    fn remove_entity(&mut self, e: Entity) -> Option<u32> {
-        let old = self.entity_ref.remove(&e)?;
-        if let Some(list) = self.roots.get_mut(&old) {
-            list.retain(|&x| x != e);
-            if list.is_empty() {
-                self.roots.remove(&old);
-            }
-        }
-        Some(old)
-    }
-
-    fn insert_root(&mut self, r: u32, e: Entity) {
-        if let Some(old) = self.entity_ref.insert(e, r) {
-            if old != r {
-                if let Some(list) = self.roots.get_mut(&old) {
-                    list.retain(|&x| x != e);
-                    if list.is_empty() {
-                        self.roots.remove(&old);
-                    }
-                }
-            }
-        }
-        let list = self.roots.entry(r).or_default();
-        if !list.contains(&e) {
-            list.push(e);
-        }
-    }
-
-    fn revalidate_ref(&mut self, r: u32, visuals: &Visuals) {
-        let Some(mut list) = self.roots.remove(&r) else { return };
-        list.retain(|&e| {
-            let keep = visuals.get(e).ok().is_some_and(|(_, v, p)| v.0 == r && Self::is_root(r, p, visuals));
-            if !keep && self.entity_ref.get(&e) == Some(&r) {
-                self.entity_ref.remove(&e);
-            }
-            keep
-        });
-        if !list.is_empty() {
-            self.roots.insert(r, list);
-        }
-    }
-
-    fn refresh_entity(&mut self, e: Entity, visuals: &Visuals) {
-        match visuals.get(e) {
-            Ok((_, v, p)) if v.0 != FormId::PLAYER_REF.0 => {
-                if Self::is_root(v.0, p, visuals) {
-                    self.insert_root(v.0, e);
-                } else {
-                    self.remove_entity(e);
-                }
-                self.revalidate_ref(v.0, visuals);
-            }
-            _ => {
-                self.remove_entity(e);
-            }
-        }
-    }
-
-    /// Re-evaluate direct children of `parent` whenever `parent` loses `RefVisual`, gains an
-    /// exclusion component (`DrawOnly`/`PointLight`/`SpotLight`/`SessionLight`), or mutates
-    /// its `RefVisual` so any direct child carrying the old reference is promoted to root.
-    fn promote_children(&mut self, parent: Entity, visuals: &Visuals, children: &Query<&Children>) {
-        let Ok(kids) = children.get(parent) else { return };
-        for child in kids.iter() {
-            if visuals.get(child).is_ok() {
-                self.refresh_entity(child, visuals);
-            }
-        }
-    }
-
-    fn drain_removed(changes: &mut VisualChanges) {
-        for _ in changes.removed_visual.read() {}
-        for _ in changes.removed_parent.read() {}
-        for _ in changes.removed_draw_only.read() {}
-        for _ in changes.removed_point_light.read() {}
-        for _ in changes.removed_spot_light.read() {}
-        for _ in changes.removed_session_light.read() {}
-    }
-
-    /// Idle-frame maintenance when `rt` is `None` or nothing wants a reference:
-    /// drain `RemovedComponents` readers without scanning `Added`/`Changed` queries
-    /// and reset `initialized` so the next active frame rebuilds the cache once.
-    fn suspend(&mut self, changes: &mut VisualChanges) {
-        Self::drain_removed(changes);
-        self.initialized = false;
-        self.roots.clear();
-        self.entity_ref.clear();
-    }
-
-    fn sync(&mut self, visuals: &Visuals, changes: &mut VisualChanges) {
-        if !self.initialized {
-            // Drain any initial deltas before doing the one-time full scan.
-            Self::drain_removed(changes);
-            self.roots.clear();
-            self.entity_ref.clear();
-            for (e, v, p) in visuals.iter() {
-                if v.0 != FormId::PLAYER_REF.0 && Self::is_root(v.0, p, visuals) {
-                    self.insert_root(v.0, e);
-                }
-            }
-            self.initialized = true;
-            return;
-        }
-
-        // 1. Removals / despawns of `RefVisual`: evict and promote any direct children
-        //    that kept `RefVisual` if the parent entity itself survived.
-        for e in changes.removed_visual.read() {
-            self.remove_entity(e);
-            self.promote_children(e, visuals, &changes.children);
-        }
-
-        // 2. Added exclusion components (`DrawOnly`, `PointLight`, `SpotLight`, `SessionLight`):
-        //    evict the excluded entity and promote any direct `RefVisual` children.
-        for e in changes.excluded_added.iter() {
-            self.remove_entity(e);
-            self.promote_children(e, visuals, &changes.children);
-        }
-
-        // 3. Removals of `ChildOf`, `DrawOnly`, `PointLight`, `SpotLight`, `SessionLight`
-        //    can make an existing `RefVisual` entity become a valid root (or shadow a child).
-        for e in changes.removed_parent.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_draw_only.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_point_light.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_spot_light.read() {
-            self.refresh_entity(e, visuals);
-        }
-        for e in changes.removed_session_light.read() {
-            self.refresh_entity(e, visuals);
-        }
-
-        // 4. Added or mutated `RefVisual` / `ChildOf`: update the entity and promote direct
-        //    children in case `RefVisual` changed from `old_r` to `new_r` or `PLAYER_REF`.
-        for (e, v, p) in changes.changed.iter() {
-            if v.0 == FormId::PLAYER_REF.0 {
-                self.remove_entity(e);
-            } else if Self::is_root(v.0, p, visuals) {
-                self.insert_root(v.0, e);
-                self.revalidate_ref(v.0, visuals);
-            } else {
-                self.remove_entity(e);
-                self.revalidate_ref(v.0, visuals);
-            }
-            self.promote_children(e, visuals, &changes.children);
-        }
-    }
-
-    pub(crate) fn is_initialized(&self) -> bool {
-        self.initialized
-    }
-
-    /// Read-only lookup of the live root entity for `r` without mutating the cache,
-    /// for sibling systems (`nif_attachments`, `extra_camera`) running after
-    /// `sync_visual_root_cache` [design].
-    pub(crate) fn get_live_ref(&self, r: u32, visuals: &Visuals) -> Option<Entity> {
-        let list = self.roots.get(&r)?;
-        list.iter().copied().find(|&e| {
-            visuals
-                .get(e)
-                .ok()
-                .is_some_and(|(_, v, p)| v.0 == r && Self::is_root(r, p, visuals))
-        })
-    }
-
-    /// Look up the live root entity for `r`, defensively pruning any stale entry.
-    fn get_live(&mut self, r: u32, visuals: &Visuals) -> Option<Entity> {
-        let list = self.roots.get_mut(&r)?;
-        while let Some(&e) = list.first() {
-            if visuals.get(e).ok().is_some_and(|(_, v, p)| v.0 == r && Self::is_root(r, p, visuals)) {
-                return Some(e);
-            }
-            list.remove(0);
-            if self.entity_ref.get(&e) == Some(&r) {
-                self.entity_ref.remove(&e);
-            }
-        }
-        self.roots.remove(&r);
-        None
-    }
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -747,8 +479,16 @@ pub(crate) fn root_of(r: u32, view: ModelView, rigs: &Rigs, visuals: &Visuals) -
     visuals.iter().filter(|(_, v, _)| v.0 == r).find(|(_, _, p)| p.is_none_or(|p| visuals.get(p.parent()).map_or(true, |(_, v, _)| v.0 != r))).map(|(e, _, _)| e)
 }
 
-/// Cached root lookup for sibling systems (`nif_attachments`, `extra_camera`), falling back
-/// to [`root_of`] when [`VisualRootCache`] is absent or not yet initialized [design].
+fn cached_visual_root(reference: u32, visuals: &Visuals, cache: &VisualRootCache) -> Option<Entity> {
+    cache.entities(reference).iter().copied().find(|&entity| {
+        visuals.get(entity).ok().is_some_and(|(_, visual, parent)| {
+            visual.0 == reference
+                && parent.is_none_or(|p| visuals.get(p.parent()).map_or(true, |(_, v, _)| v.0 != reference))
+        })
+    })
+}
+
+/// Cached root lookup for sibling systems (`nif_attachments`, `extra_camera`) [design].
 pub(crate) fn root_of_cached(
     r: u32,
     view: ModelView,
@@ -762,8 +502,8 @@ pub(crate) fn root_of_cached(
     if r == FormId::PLAYER_REF.0 {
         return None;
     }
-    if let Some(cache) = cache.filter(|c| c.is_initialized()) {
-        return cache.get_live_ref(r, visuals);
+    if let Some(cache) = cache {
+        return cached_visual_root(r, visuals, cache);
     }
     visuals
         .iter()
@@ -988,7 +728,7 @@ impl<'a> MirrorIndex<'a> {
         rigs: &'a Rigs,
         visuals: &Visuals,
         (roots, nested): &Dropped,
-        cache: &mut VisualRootCache,
+        cache: &VisualRootCache,
     ) -> Self {
         if wanted_refs.is_empty() {
             return Self::default();
@@ -1024,7 +764,7 @@ impl<'a> MirrorIndex<'a> {
             if r == FormId::PLAYER_REF.0 || rigs_by_ref.contains_key(&r) {
                 continue;
             }
-            if let Some(e) = cache.get_live(r, visuals) {
+            if let Some(e) = cached_visual_root(r, visuals, cache) {
                 visual_roots.insert(r, e);
             }
         }
@@ -1220,7 +960,7 @@ fn mirror(
     mut script: Option<ResMut<ScriptState>>,
     rigs: Rigs,
     visuals: Visuals,
-    mut visual_cache: Option<ResMut<VisualRootCache>>,
+    visual_cache: Option<Res<VisualRootCache>>,
     parents: Query<&ChildOf>,
     nodes: NodeQuery,
     changed_nodes: ChangedNodes,
@@ -1233,9 +973,6 @@ fn mirror(
     dropped: Dropped,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
-        if let Some(cache) = visual_cache.as_deref_mut() {
-            cache.mirror_has_holds = false;
-        }
         removed_nodes.drain();
         mem.published_models.clear();
         mem.flat_published.clear();
@@ -1255,7 +992,7 @@ fn mirror(
         shapes,
         extra,
         dropped,
-        visual_cache.as_deref_mut(),
+        visual_cache.as_deref(),
     );
 }
 
@@ -1296,7 +1033,7 @@ fn mirror_game_impl(
     (shapes, meshes): Shapes,
     (globals, boxes, mut particles, world, sim): Extra,
     dropped: Dropped,
-    mut visual_cache: Option<&mut VisualRootCache>,
+    visual_cache: Option<&VisualRootCache>,
 ) {
     let Memory {
         logged,
@@ -1362,7 +1099,7 @@ fn mirror_game_impl(
     wanted_refs.extend(wanted.iter().map(|(r, _)| r.0));
     let index = if wanted_refs.is_empty() {
         MirrorIndex::default()
-    } else if let Some(visual_cache) = visual_cache.as_deref_mut().filter(|c| c.is_initialized()) {
+    } else if let Some(visual_cache) = visual_cache {
         MirrorIndex::build_from_cache(&wanted_refs, &rigs, &visuals, &dropped, visual_cache)
     } else {
         MirrorIndex::build(&wanted_refs, &rigs, &visuals, &dropped)
@@ -1893,10 +1630,6 @@ fn mirror_game_impl(
                 _ => None,
             });
         game.scene.set_vertices(r, &node, verts);
-    }
-    if let Some(cache) = visual_cache {
-        cache.mirror_has_holds =
-            !held.is_empty() || !pending_held.is_empty() || !bound_held.is_empty();
     }
 }
 

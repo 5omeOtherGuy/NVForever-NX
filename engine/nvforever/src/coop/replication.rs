@@ -205,6 +205,11 @@ pub(super) struct Repl {
     /// The guest's: corrections since the last perf line, by reference and component,
     /// so a run of them names what the host keeps changing.
     corrected: HashMap<(u32, u8), u64>,
+    /// The guest's: the place the host last sent for each reference. A new place for one
+    /// this game still has where the host put it is the host's object moving (a tumbleweed
+    /// in the wind), followed here, not a correction (#5002: three tumbleweeds counted as
+    /// about 16 corrections a second each, nearly all of a guest's).
+    heard_place: HashMap<u32, Value>,
     poses_heard: u64,
     /// The lowest (here - host) clock difference seen, and the newest round's.
     lag_floor: Option<i64>,
@@ -955,12 +960,18 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         if let Value::Pose { bones } = &c.value {
                             r.poses_in.push((c.reference, bones.clone()));
                         }
+                        let followed = followed_place(&r.heard_place, sim, &c);
+                        if matches!(c.value, Value::Place { .. }) {
+                            r.heard_place.insert(c.reference, c.value.clone());
+                        }
                         if apply(sim, &mut r.slow, &c, residents.as_deref_mut(), commands) {
                             if matches!(c.value, Value::Enabled { .. }) && !sim.is_actor(c.reference) {
                                 r.refreshed.push(c.reference);
                             }
-                            r.corrections += 1;
-                            *r.corrected.entry((c.reference, c.value.comp())).or_default() += 1;
+                            if !followed {
+                                r.corrections += 1;
+                                *r.corrected.entry((c.reference, c.value.comp())).or_default() += 1;
+                            }
                             if matches!(c.value.comp(), comp::PLACE | comp::ITEM) && !moved.contains(&c.reference) {
                                 moved.push(c.reference);
                             }
@@ -1111,6 +1122,19 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         }
     }
     moved
+}
+
+/// The place reference `rf` has here, as the stream carries it.
+fn place_here(sim: &nvf_play::sim::SimState, rf: u32) -> Option<Value> {
+    let st = sim.world.peek(FormId(rf))?;
+    Some(Value::Place { cell: st.cell.map_or(0, |c| c.0), pos: st.pos, rot: st.rot, scale: st.scale.unwrap_or(0.0) })
+}
+
+/// Whether the host's change `c` only moves on a place this game still has as the host
+/// last sent it ([`Repl::heard_place`]): the host's object moving, not this game's copy
+/// put right.
+fn followed_place(heard: &HashMap<u32, Value>, sim: &nvf_play::sim::SimState, c: &Change) -> bool {
+    matches!(c.value, Value::Place { .. }) && heard.get(&c.reference).is_some_and(|h| place_here(sim, c.reference).as_ref() == Some(h))
 }
 
 /// Apply one of the host's changes here; whether it changed anything.
@@ -1619,6 +1643,30 @@ fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host's object moving (#5002, the tumbleweeds) is followed, not corrected: a new
+    /// place counts as a correction only when this game's copy is not where the host last
+    /// put it.
+    #[test]
+    fn a_host_object_moving_is_followed_not_corrected() {
+        let mut forms = fnv_sim::forms::FormStore::default();
+        let base = FormId(0x000C_D5AE);
+        forms.bases.insert(base, fnv_sim::forms::BaseForm { id: base, sig: *b"ACTI", edid: None, name: None, script: None, prompt: None, voice_filter: false, data: fnv_sim::forms::BaseData::Activator });
+        forms.sigs.insert(base, *b"ACTI");
+        let forms = Box::leak(Box::new(forms));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut sim = nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        let rf = 0xFF00_0001;
+        sim.world.place_as(FormId(rf), base, None, [0.0; 3], [0.0; 3]).unwrap();
+        let place = |x: f32| Change { reference: rf, value: Value::Place { cell: 0, pos: [x, 0.0, 0.0], rot: [0.0; 3], scale: 0.0 } };
+        let mut heard = HashMap::new();
+        assert!(!followed_place(&heard, &sim, &place(10.0)), "nothing heard yet: the first place may put it right");
+        heard.insert(rf, place(0.0).value);
+        assert!(followed_place(&heard, &sim, &place(10.0)), "still where the host put it: the host's object moving");
+        sim.world.get(FormId(rf)).unwrap().pos = [3.0, 0.0, 0.0];
+        assert!(!followed_place(&heard, &sim, &place(10.0)), "moved here since: a correction");
+        assert!(!followed_place(&heard, &sim, &Change { reference: rf, value: Value::Open(true) }), "only places");
+    }
 
     /// The snapshot lag over a host started again: its clock counts from zero, so without
     /// the reset every round reads the old run's lead (124204 ms).

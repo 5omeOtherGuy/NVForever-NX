@@ -14,6 +14,7 @@
 pub mod after_combat;
 pub mod game_files;
 pub mod activate;
+pub mod visual_root_cache;
 pub mod aid;
 pub mod aim_zoom;
 pub mod touch_action_presentation;
@@ -31,6 +32,7 @@ pub mod creator;
 pub mod combat;
 pub mod compass;
 pub mod compass_strip;
+pub mod clipboard;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
@@ -299,7 +301,7 @@ pub struct PlayerCamera;
 /// Immutable: giving an entity another reference means inserting a new `RefVisual`, so
 /// its hooks see every change and keep [`hitvol::ActorBoundsCandidate`] right.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(immutable, on_insert = hitvol::ref_visual_inserted, on_remove = hitvol::ref_visual_removed)]
+#[component(immutable, on_insert = visual_root_cache::ref_visual_inserted, on_remove = hitvol::ref_visual_removed)]
 pub struct RefVisual(pub u32);
 
 /// Beside [`RefVisual`] on every entity nvforever's full-detail scenery ring draws (its

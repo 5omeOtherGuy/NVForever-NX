@@ -363,7 +363,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `reports-delete`: Reports already sent
 
 - On the page: Delete them now asks the server to delete every report this PC sent (within 7
-  days) and drops unsent ones; later reports get a new ID.
+  days) and drops unsent ones; later reports get a new ID. A report not sent yet that could not
+  be deleted or read is counted, with the folder to remove it from by hand.
 - In full: Delete them now asks the server to delete every report this PC sent (done within
   7 days) and drops the ones not sent yet; later reports, this session's too, get a new ID
 - More: docs/design/player-reports.md
@@ -1450,6 +1451,16 @@ below cover them all.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.26
 
+### `ssgi`: Screen-space bounce light (experimental)
+
+- On the page: On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto
+  nearby walls, ceilings and ground seen on screen. Costs frame rate. Not in the original.
+- In full: One bounce of indirect light is gathered on the screen from the lit picture and
+  the depth, denoised, and added before bloom; weaker indoors. Only what is on the screen
+  bounces. Switches at once. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.27
+
 ### `tonemap-preset`: Tonemapping preset
 
 - On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
@@ -1749,6 +1760,19 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/spec-notes/world.md §3 "Smoothing"
 - Registered in `engine/nvforever/src/settings.rs` (state in `engine/nvf-play/src/smooth_terrain.rs`)
 
+### `decal-limit`: World decal limit
+
+- On the page: Maximum bullet holes, scorch marks and blood splatters kept on the world
+  before the oldest fade out over 10 seconds. Higher limits keep more marks at some GPU cost.
+- In full: [design, #3776] A list: `100` (default, matching `uMaxDecals` = 100 observed in
+  the original's `FalloutPrefs.ini`), `200`, `300`, `500`. World decals stay until more than
+  this limit are alive (or their cell unloads), at which point the oldest count down
+  `fDecalLifetime` (10 s) and fade out; a hard ceiling (`limit + max(limit / 4, 32)`) keeps
+  bursts bounded. Decals on actors' bodies always count down from placement. Lowering the
+  limit mid-game does not delete existing decals immediately.
+- More: docs/spec-notes/impact-decals.md §3
+- Registered in `engine/nvforever/src/decals.rs`
+
 ### `object-distance`: Object distance
 
 - On the page: How far from you objects of the loaded cells (buildings, rocks, furniture,
@@ -1915,7 +1939,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - On the page: On: in first person the arms and weapon lag behind turns and steps, bob, dip, breathe and recoil, heavier weapons more. Off: they stay still.
 - Command-line switches: `--weapon-sway`, `--no-weapon-sway` (a saved `weapon-sway` is read as this row)
-- Off by default (the owner, 2026-11-16: every Advanced Movement part off by default but Advanced Recoil).
+- On by default (the owner, 2026-11-30, #4682 and #4940: the first-person clips stay as they are and this row bobs the arms where they leave them still; off by default from 2026-11-16).
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `animation-smoothing`: Animation Smoothing

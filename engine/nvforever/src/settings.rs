@@ -1375,7 +1375,7 @@ fn register_graphics(app: &mut App) {
         Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
     );
-    let switches: [Switch; 27] = [
+    let switches: [Switch; 28] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1563,6 +1563,14 @@ fn register_graphics(app: &mut App) {
             |w, on| w.resource_mut::<Graphics>().subsurface_scattering = on,
         ),
         (
+            "ssgi",
+            "Screen-space bounce light (experimental)",
+            "On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto nearby walls, ceilings and ground seen on screen. Costs frame rate. Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().ssgi,
+            |w, on| w.resource_mut::<Graphics>().ssgi = on,
+        ),
+        (
             "distant-lights",
             "Distant lights (experimental)",
             "On: at night, lamps in the places beyond the loaded area show as small glows, so towns can be seen from afar. They light nothing. Not in the original.",
@@ -1612,6 +1620,8 @@ fn register_graphics(app: &mut App) {
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
+    // World decal limit (#3776; decals.rs).
+    crate::decals::add_row(app, GROUP_GRAPHICS);
     nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| parallax_status(nvf_assets::authored::enabled(), w.get_resource::<Graphics>().is_some_and(|g| g.authored_materials)));
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
@@ -3464,6 +3474,7 @@ dlss-model=Preset K
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
             ("physical-pbr", &["--graphics-only"]),
             ("subsurface-scattering", &["--graphics-only"]),
+            ("ssgi", &["--graphics-only"]),
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),

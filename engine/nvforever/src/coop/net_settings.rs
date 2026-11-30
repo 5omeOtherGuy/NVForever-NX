@@ -21,7 +21,55 @@ fn connection_pick(_: &mut World, name: &str) -> bool {
     }
 }
 
+/// The INI section of the self-hosting keys (docs/coop-self-hosting.md).
+const COOP_SECTION: &str = "Coop";
+
+/// `[Coop] SignalUrl=`: a matchmaking server of the player's own (`nvf-signal-server`).
+fn signal_url(text: &str) -> Option<String> {
+    coop_value(text, "SignalUrl")
+}
+
+/// `[Coop] Relay=host:port`: a relay (`nvf-relay`) offered as the last-resort path, resolved
+/// to its first IPv4 address; `Err` names a value this PC cannot resolve.
+fn relay(text: &str) -> Option<Result<std::net::SocketAddr, String>> {
+    use std::net::ToSocketAddrs;
+    let v = coop_value(text, "Relay")?;
+    Some(v.to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4())).ok_or(v))
+}
+
+fn coop_value(text: &str, key: &str) -> Option<String> {
+    fnv_install::ini_get(text, COOP_SECTION, key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Applies the self-hosting keys of the home's INI: the relay to `prefs`, the matchmaking
+/// server to `NVF_COOP_SIGNAL` unless that is set already (the environment wins). Both are
+/// read when a lobby opens or a join starts, so reading them at startup is in time.
+fn apply_self_hosting(text: &str) {
+    if let Some(url) = signal_url(text) {
+        if std::env::var_os(nvf_coop::signal_io::SERVICE_ENV).is_none() {
+            info!("co-op: matchmaking server {url} ([Coop] SignalUrl)");
+            std::env::set_var(nvf_coop::signal_io::SERVICE_ENV, &url);
+        }
+    }
+    match relay(text) {
+        Some(Ok(at)) => {
+            info!("co-op: hosted relay {at} ([Coop] Relay)");
+            prefs::set_hosted_relay(Some(at));
+        }
+        Some(Err(v)) => warn!("co-op: [Coop] Relay={v}: not a host:port this PC can resolve"),
+        None => {}
+    }
+}
+
+fn load_self_hosting(file: Option<Res<nvf_play::settings::SettingsFile>>) {
+    let Some(path) = file.and_then(|f| f.0.clone()) else { return };
+    if let Ok(text) = std::fs::read_to_string(path) {
+        apply_self_hosting(&text);
+    }
+}
+
 pub fn register(app: &mut App) {
+    app.add_systems(Startup, load_self_hosting);
     let group = nvf_play::pause::GROUP_MENUS;
     add_choice_list(
         app,
@@ -101,5 +149,31 @@ mod tests {
         let i = settings.index(CONNECTION_KEY).unwrap();
         let list = settings.choices(i).unwrap();
         assert_eq!((list.names)(app.world()), ["Automatic", "Direct only", "LAN only"]);
+    }
+
+    #[test]
+    fn the_coop_section_names_the_relay_and_server() {
+        let text = "[Settings]\nRelay=10.0.0.9:1\n\n[Coop]\nRelay = 203.0.113.7:47961\nSignalUrl=\n";
+        assert_eq!(signal_url(text), None, "an empty value is no server");
+        assert_eq!(relay(text), Some(Ok("203.0.113.7:47961".parse().unwrap())), "[Coop] Relay, not [Settings]");
+        assert!(matches!(relay("[Coop]\nRelay=not a host\n"), Some(Err(v)) if v == "not a host"));
+        assert_eq!(relay("[Settings]\nRelay=203.0.113.7:47961\n"), None);
+        assert_eq!(signal_url("[Coop]\nSignalUrl= http://127.0.0.1:8787 \n").as_deref(), Some("http://127.0.0.1:8787"));
+    }
+
+    // The one test that sets the process-wide relay (prefs is a static).
+    #[test]
+    fn startup_reads_the_relay_from_the_homes_ini() {
+        let dir = std::env::temp_dir().join(format!("nvf-coop-relay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("NVForever.ini");
+        std::fs::write(&ini, "[Coop]\r\nRelay=198.51.100.4:47961\r\n").unwrap();
+        let mut app = App::new();
+        app.insert_resource(nvf_play::settings::SettingsFile(Some(ini)));
+        app.add_systems(Startup, load_self_hosting);
+        app.update();
+        assert_eq!(prefs::hosted_relay(), Some("198.51.100.4:47961".parse().unwrap()));
+        prefs::set_hosted_relay(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

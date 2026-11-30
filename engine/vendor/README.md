@@ -144,6 +144,10 @@ Why: the window blit is the last pass that writes the swapchain, and the HUD is 
 into the picture before it, so the HUD's brightness in nits can only be set there.
 Upstream's blit copies the colour unchanged.
 
+[design] `src/upscaling/node.rs` clears the output attachment instead of loading
+it when a ready replace blit covers the whole target. A viewport, blending or
+an unavailable pipeline keeps the camera's original attachment load operation.
+
 Graphics pass (2026-11-23), for bevy#26239 (open upstream): GPU occlusion culling's depth
 pyramid is built from the main pass's region of the depth buffer only, and the downsampling
 shader reads that region (`src/mip_generation/experimental/depth.rs`,
@@ -207,6 +211,12 @@ A third auto-exposure change (#3917), marked `NVForever (#3917)`, in `src/auto_e
   and carried stale GPU exposure state into a later switch back up.
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
+previous mesh transforms only while an active 3D or shadow view uses
+`MotionVectorPrepass`. It backfills on activation and visits changed transforms
+on steady frames. `src/render/mesh.rs` inlines hot instance accessors and reuses the
+mesh asset ID in batch preparation.
 
 Skinning storage-buffer wrapping and normal hardening in `src/render/skinning.wesl`:
 storage `joint_matrices` and `prev_joint_matrices` are wrapped in
@@ -590,6 +600,17 @@ views`, in `src/render/light.rs` and `src/material.rs`:
   before). A face drawn on views not made again gets its `RootNonCameraView` back (a held
   face's was removed). Event `views kept`. With `NVF_SHADOW_VIEW_CACHE=0` they are made again
   as before.
+- **Point and spot lists missing** (2026-11-30, LootJunkieAzza/NVForever#5049), marked
+  `NVForever point and spot lists missing`, in `src/render/light.rs`:
+  `get_shadow_map_visible_entities` returns `None` for a point or spot light's view whose
+  light has no `RenderShadowMapVisibleEntities` (or none for that face) this frame, where
+  upstream panics ("Failed to get point light visible entities"); `specialize_shadows` and
+  `queue_shadows` then treat the view as a light with no visible meshes (its pending queues
+  prepared, nothing new queued), and one warning is logged. With the kept shadow phases on,
+  entering Vault 21 from its gift shop with ALC shadows gave `prepare_lights` views of a light
+  whose lists `extract_lights` had removed that frame: the render thread panicked every time
+  [observed: 6 of 6 before, 0 of 6 after; with `NVF_LIGHT_SHADOW_KEEP_PHASES=0` 0 of 3].
+  Directional lights keep upstream's `expect`.
 
 Without `HoldLightShadowMaps` the set stays empty and the sweep is upstream's. [hypothesis:
 part of the measured 1.4 ms a held light's switch-on cost goes; the view spawn and the drawn
@@ -903,9 +924,15 @@ Vendored 2026-11-27 from crates.io (`bevy_camera` 0.20.1; upstream `LICENSE-APAC
   full-world query also handles a missing or unready grid. Drop this patch if upstream
   Bevy adds a spatial visibility index.
 
+EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
+`LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
+view-dependent factor once per fragment and reuses it across its direct lights.
+Skin, hair and transmissive shading use their own parameters through the
+shared diffuse BRDF and compute their dielectric transmission locally.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
-Vendored 2026-11-18, unchanged but for three patches. The first (shadow caster candidates, for
+Vendored 2026-11-18. The first (shadow caster candidates, for
 the ALC shadows' (once Lamp shadows) performance pass: nvforever light_shadow_casters.rs, docs/design/graphics-enhanced.md
 §3.17 "Performance pass"), marked `NVForever shadow caster candidates`, in `src/lib.rs`:
 
@@ -1030,7 +1057,23 @@ diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of
 cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
 
+Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
+only for active `Camera3d` views on layers shared with the light. Missing
+`RenderLayers` uses the default layer. The minimap still renders world layer 0
+and opts out with `NoDirectionalLightCascades`. In bevy_pbr's
+`src/render/light.rs`, the per-view cascade count and shadow flags use the
+extracted cascades and frusta, so an opted-out view still receives direct
+lighting without allocating or sampling directional shadow views. For the shared
+directional/spot shadow texture, each camera contributes the sum of the configured
+cascade counts for its layer-matched shadowed directional lights, even if it opts out.
+The largest per-view sum, capped by the texture limits, sets the starting layer for
+spot shadows.
+
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+[design] `src/view/window/screenshot.rs` clears the destination before the
+screenshot blit. Its fullscreen triangle replaces every pixel with all color
+channels enabled.
 
 [design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
 test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead
@@ -1384,6 +1427,13 @@ MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
   covers allocation, re-extraction with dropped index/metadata buffers, generation mismatch,
   and deallocation. Drop this patch if upstream adopts in-place slab reuse and dense
   allocator lookups.
+
+GPU diagnostics ([design, #4934]): `src/diagnostic/{internal,mod}.rs` and
+`src/renderer/render_context.rs` close spans by `SpanId`, keep encoder spans
+top-level, and sum matching GPU measurements per frame. The recorder reserves
+1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
+only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
+maps and range reads so their staging buffers can be retired.
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

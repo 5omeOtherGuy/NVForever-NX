@@ -453,6 +453,25 @@ fn the_light_volume_shaders_are_valid_wgsl() {
     assert!(producer.contains(&format!("const LV_STEP: f32 = {:.1};", lv::LV_SWEEP_STEP)));
 }
 
+/// The producer stores at most the largest finite half (#5078), as the CPU mirror's [`lv::lv_store`]
+/// does: a long grazing path through dense cloud would otherwise write +Inf into the R16Float texel.
+#[test]
+fn the_producer_clamps_to_half_range() {
+    let producer = include_str!("volumetric_clouds_lightvol.wesl").replace("\r\n", "\n");
+    assert!(producer.contains(&format!("const LV_HALF_MOST: f32 = {:.1};", lv::LV_HALF_MOST)), "the shader's bound is the mirror's");
+    assert_eq!(lv::LV_HALF_MOST, half::f16::MAX.to_f32(), "the largest finite R16Float");
+    let body = &producer[producer.find("fn lv_produce(").expect("the producer")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    assert!(body.trim_end().ends_with("return clamp(tau + up, 0.0, LV_HALF_MOST);"), "the stored depth is clamped");
+    // The other store is the zero of a node whose ray never reaches the next layer.
+    assert_eq!(body.matches("return ").count(), 2, "two stores");
+    assert!(body.contains("        return 0.0;\n"), "the early store is zero");
+    // The mirror's store of the same values.
+    assert_eq!(lv::lv_store(f32::INFINITY), lv::LV_HALF_MOST);
+    assert_eq!(lv::lv_store(1e9), lv::LV_HALF_MOST);
+    assert_eq!(lv::lv_store(-3.0), 0.0);
+}
+
 /// The view variant of the march differs from what a run draws in two functions' bodies alone (with the
 /// light volume off and on): `vc_view_code`, 0 without a view, and `vc_count_turn`, empty without one; the
 /// refined march's stretches end at the sampling ceiling for a camera under it (volumetric_clouds_model2_tests.rs

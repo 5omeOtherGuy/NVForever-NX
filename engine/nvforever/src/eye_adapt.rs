@@ -138,7 +138,7 @@ impl Plugin for EyeAdaptPlugin {
             Core3d,
             // FSR restores the depth prepass to display resolution before this
             // mask meters the complete screen.
-            mask_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass),
+            mask_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass).after(crate::upscaler::sgsr2::sgsr2_pass),
         );
     }
 }
@@ -382,17 +382,23 @@ fn mask_pass(
     let Some((_, buffer)) = pipelines.params.as_ref() else { return };
     let layout = cache.get_bind_group_layout(&pipelines.layouts[multi as usize]);
     let bg = device.create_bind_group("eye_mask", &layout, &BindGroupEntries::sequential((depth, buffer.as_entire_binding())));
-    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("eye_mask_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: &mask.texture_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bg, &[]);
-    pass.draw(0..3, 0..1);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = bevy::render::diagnostic::RecordDiagnostics::time_span(&diagnostics, ctx.command_encoder(), "nvf_eye_mask");
+    {
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("eye_mask_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: &mask.texture_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    span.end(ctx.command_encoder());
 }
 
 #[cfg(test)]

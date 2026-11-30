@@ -90,6 +90,29 @@ pub struct DestructionChange {
     pub debris: Vec<(FormId, i32)>,
 }
 
+/// Whether a hit on an actor that is in a conversation with a player does no damage
+/// (co-op [design: players only, and a setting]): a hit that is not a
+/// player's never lands (another NPC's, a creature's, a trap's, an explosion nobody
+/// owns); a player's lands unless the host's setting says nobody may kill it meanwhile.
+pub fn talk_guard(by_player: bool, players_may_kill: bool) -> bool {
+    !(by_player && players_may_kill)
+}
+
+#[cfg(test)]
+mod talk_guard_tests {
+    use super::talk_guard;
+
+    #[test]
+    fn only_players_hurt_an_actor_in_a_conversation_and_only_when_the_setting_allows() {
+        // The setting on (the default): a player's hit lands, nobody else's.
+        assert!(!talk_guard(true, true));
+        assert!(talk_guard(false, true));
+        // The setting off: nobody's.
+        assert!(talk_guard(true, false));
+        assert!(talk_guard(false, false));
+    }
+}
+
 pub(crate) fn destruction_damage_threshold(health: f64, percent: u8) -> f64 {
     health * (100.0 - f64::from(percent)) / 100.0
 }
@@ -680,6 +703,20 @@ impl Game<'_> {
             let corpse = self.is_dead(target);
             return HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, ..HitResult::default() };
         }
+        // In a conversation with a player (co-op): only the players' hits land, or
+        // nobody's when the host's setting is off ([`talk_guard`]). Empty outside a session.
+        if self.coop_talking.contains(&target) {
+            let by_player = info.attacker.is_some_and(|a| a == FormId::PLAYER_REF || self.is_coop_actor(a));
+            if talk_guard(by_player, self.coop_talk_kill) {
+                let health = actor::actor_value(self, target, HEALTH).unwrap_or(max_health);
+                tracing::info!(
+                    "co-op: {target} is in a conversation with a player: the hit by {} does no damage ({})",
+                    info.attacker.map_or_else(|| "nobody".to_string(), |a| a.to_string()),
+                    if by_player { "the host's setting: players cannot kill it meanwhile" } else { "not a player's" }
+                );
+                return HitResult { health, max_health, immune: true, ..HitResult::default() };
+            }
+        }
         // Every hit the difficulty changes, so a run shows what each level does to real hits
         // (weapons, blows, blasts, falls), not only to the test aid's. Debug, under its own
         // target: a run asks for it with RUST_LOG=info,fnv_game::difficulty=debug.
@@ -1175,9 +1212,15 @@ impl Game<'_> {
     ///
     /// `None` when the reference has no destruction data or nothing changed hands.
     pub fn damage_object(&mut self, r: FormId, amount: f64) -> Option<DestructionChange> {
+        self.damage_object_inner(r, amount, false)
+    }
+
+    fn damage_object_inner(&mut self, r: FormId, amount: f64, self_damage: bool) -> Option<DestructionChange> {
         let def = base_of(self, r).and_then(|b| self.destruction(b)).cloned()?;
         let e = self.extra.get(&r);
-        if e.is_some_and(|e| e.destroyed) && e.and_then(|e| e.burning).is_none() {
+        // [hypothesis, #4798] Once destroyed, a burning object advances only
+        // through its stage's timed self-damage.
+        if e.is_some_and(|e| e.destroyed) && (!self_damage || e.and_then(|e| e.burning).is_none()) {
             return None;
         }
         let before = crate::functions::objects_destruction_stage(self, r);
@@ -1248,12 +1291,23 @@ impl Game<'_> {
     /// indicator [design: docs/design/tweaks.md].
     pub fn burning_explosives(&self) -> Vec<(FormId, FormId)> {
         let mut out = Vec::new();
-        for (r, _) in self.extra.iter().filter(|(_, e)| e.burning.is_some()) {
-            let Some(def) = base_of(self, *r).and_then(|b| self.destruction(b)) else { continue };
-            let stage = crate::functions::objects_destruction_stage(self, *r);
+        let mut check = |r: FormId| {
+            let Some(def) = base_of(self, r).and_then(|b| self.destruction(b)) else { return };
+            let stage = crate::functions::objects_destruction_stage(self, r);
             let next = def.stages.iter().filter(|s| i32::from(s.index) > stage).filter_map(|s| s.explosion.map(|x| (s.index, x))).min_by_key(|(i, _)| *i);
             if let Some((_, x)) = next {
-                out.push((*r, x));
+                out.push((r, x));
+            }
+        };
+        if self.extra.index.initialized {
+            for &r in self.extra.index.burning.union(self.extra.dirty_refs()) {
+                if self.extra.get(&r).is_some_and(|e| e.burning.is_some()) {
+                    check(r);
+                }
+            }
+        } else {
+            for (&r, _) in self.extra.iter().filter(|(_, e)| e.burning.is_some()) {
+                check(r);
             }
         }
         out
@@ -1262,10 +1316,19 @@ impl Game<'_> {
     /// Advance burning objects (a stage's self-damage per second) by `dt` seconds; the
     /// changes that reached new stages, with their references.
     pub fn destruction_tick(&mut self, dt: f64) -> Vec<(FormId, DestructionChange)> {
-        let burning: Vec<(FormId, f64)> = self.extra.iter().filter_map(|(r, e)| e.burning.map(|d| (*r, d))).collect();
+        self.extra.refresh_index();
+        if self.extra.index.burning.is_empty() {
+            return Vec::new();
+        }
+        let burning: Vec<(FormId, f64)> = self
+            .extra.index
+            .burning
+            .iter()
+            .filter_map(|&r| self.extra.get(&r).and_then(|e| e.burning).map(|d| (r, d)))
+            .collect();
         let mut out = Vec::new();
         for (r, dps) in burning {
-            if let Some(c) = self.damage_object(r, dps * dt) {
+            if let Some(c) = self.damage_object_inner(r, dps * dt, true) {
                 if c.after != c.before {
                     out.push((r, c));
                 }

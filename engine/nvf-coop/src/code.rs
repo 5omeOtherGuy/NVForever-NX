@@ -30,7 +30,8 @@ pub const HOME_NETWORKS: [u32; 6] = [24, 23, 22, 21, 20, 16];
 /// Who the host is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
-    /// Where the host can be reached: its internet address, or its local network's.
+    /// The host's internet or LAN address. The all-ones address means LAN discovery
+    /// when a network host has no usable IPv4 address [design].
     Ip(Ipv4Addr),
 }
 
@@ -68,16 +69,24 @@ impl Lobby {
     /// broadcast address of each common size ([`HOME_NETWORKS`]): the network's own
     /// reaches the host, the others reach nobody. These go before the all-ones one, which
     /// Windows sends out of a single adapter only.
-    pub fn candidates(&self, local: Option<Ipv4Addr>) -> Vec<SocketAddr> {
-        let mut out: Vec<SocketAddr> = Vec::new();
+    /// A loopback code stays on this PC and never asks for the network address. The
+    /// LAN-discovery address goes last, after this PC and any subnet broadcasts.
+    pub fn candidates(&self, local: impl FnOnce() -> Option<Ipv4Addr>) -> Vec<SocketAddr> {
         let Host::Ip(a) = self.host;
-        let mut ips = vec![a, Ipv4Addr::LOCALHOST];
-        if let Some(l) = local.filter(|l| l.is_private()) {
-            for prefix in HOME_NETWORKS {
-                ips.push(Ipv4Addr::from(u32::from(l) | (u32::MAX >> prefix)));
-            }
+        let mut ips = Vec::new();
+        if !a.is_broadcast() {
+            ips.push(a);
         }
-        ips.push(Ipv4Addr::BROADCAST);
+        ips.push(Ipv4Addr::LOCALHOST);
+        if !a.is_loopback() {
+            if let Some(l) = local().filter(|l| l.is_private()) {
+                for prefix in HOME_NETWORKS {
+                    ips.push(Ipv4Addr::from(u32::from(l) | (u32::MAX >> prefix)));
+                }
+            }
+            ips.push(Ipv4Addr::BROADCAST);
+        }
+        let mut out = Vec::new();
         for ip in ips {
             let a = SocketAddr::V4(SocketAddrV4::new(ip, self.port));
             if !out.contains(&a) {
@@ -215,7 +224,7 @@ mod tests {
 
     #[test]
     fn candidates_try_the_code_then_this_pc_then_the_network() {
-        let c = lobby().candidates(Some(Ipv4Addr::new(192, 168, 1, 20)));
+        let c = lobby().candidates(|| Some(Ipv4Addr::new(192, 168, 1, 20)));
         let ips: Vec<String> = c.iter().map(|a| a.ip().to_string()).collect();
         assert_eq!(ips, ["203.0.113.7", "127.0.0.1", "192.168.1.255", "192.168.1.255", "192.168.3.255", "192.168.7.255", "192.168.15.255", "192.168.255.255", "255.255.255.255"][..].iter().fold(Vec::<&str>::new(), |mut v, ip| {
             if !v.contains(ip) {
@@ -224,10 +233,26 @@ mod tests {
             v
         }));
         // A mesh router's /22: a guest at 192.168.5.40 reaches a host at 192.168.4.26.
-        let mesh = lobby().candidates(Some(Ipv4Addr::new(192, 168, 5, 40)));
+        let mesh = lobby().candidates(|| Some(Ipv4Addr::new(192, 168, 5, 40)));
         assert!(mesh.iter().any(|a| a.ip().to_string() == "192.168.7.255"));
         assert!(c.iter().all(|a| a.port() == DEFAULT_PORT));
-        assert_eq!(lobby().candidates(None).len(), 3);
+        assert_eq!(lobby().candidates(|| None).len(), 3);
+    }
+
+    #[test]
+    fn loopback_code_skips_network_discovery_and_broadcast() {
+        use crate::sockets::{Scope, Sockets};
+
+        let host = Sockets::host(0, Scope::Loopback).unwrap();
+        let at = host.local_addr().unwrap();
+        let lobby = Lobby::ip(Ipv4Addr::LOCALHOST, at.port());
+        let decoded = Lobby::decode(&lobby.encode()).unwrap();
+        let candidates = decoded.candidates(|| panic!("loopback needs no LAN address"));
+        assert_eq!(candidates, [at]);
+        assert!(host.local_only());
+        let guest = Sockets::guest(&candidates).unwrap();
+        assert!(guest.local_addr().unwrap().ip().is_loopback());
+        assert!(guest.local_only());
     }
 
     #[test]

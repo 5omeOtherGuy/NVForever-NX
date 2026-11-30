@@ -4,6 +4,7 @@
 //! - `NVF_COOP_SIGNAL=local`: the matchmaking service runs inside this game
 //!   (`nvf_signal_server`, the stand-in with the Worker's rules) on a loopback port, and the
 //!   game uses it as if `NVF_COOP_SIGNAL=http://127.0.0.1:<port>` had been given.
+//!   Its lobbies live only as long as this process.
 //! - `NVF_COOP_TEST_GUEST=<name>`: once the host's lobby has its online code, a guest with no
 //!   window joins it from this process (with the host's password, if any) through the
 //!   service, its checks and its encrypted session, as a second game would, with a key of
@@ -13,6 +14,9 @@
 //! <url>`, `co-op test guest: <name> welcomed as player <n>`, `co-op test guest: <name>
 //! failed to join: <why>`.
 
+use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
@@ -25,32 +29,42 @@ use nvf_coop::stack::{self, Stack};
 const GUEST_ENV: &str = "NVF_COOP_TEST_GUEST";
 /// How long the test guest tries to get in; once in, it stays for the rest of the run.
 const GUEST_TRIES_FOR: Duration = Duration::from_secs(60);
+static LOCAL: OnceLock<Option<nvf_signal_server::Server>> = OnceLock::new();
+#[cfg(test)]
+static LOCAL_BIND_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
 
-/// `NVF_COOP_SIGNAL=local`: start the service here and point the game at it. Called before
-/// anything reads the service.
-pub(super) fn start_local_service() {
-    let local = std::env::var(nvf_coop::signal_io::SERVICE_ENV).is_ok_and(|v| v.trim().eq_ignore_ascii_case("local"));
-    if !local {
-        return;
+/// Resolve the service on demand [design]. The loopback listener for the smoke test
+/// starts on the first request from an explicit online Co-op action.
+pub(super) fn service() -> Option<String> {
+    let service = nvf_coop::signal_io::service()?;
+    if !service.eq_ignore_ascii_case("local") {
+        return Some(service);
     }
+    LOCAL.get_or_init(start_local_service).as_ref().map(|server| format!("http://{}", server.addr))
+}
+
+fn start_local_service() -> Option<nvf_signal_server::Server> {
     // No STUN servers: loopback needs none, and a smoke run does not reach the internet.
     let cfg = nvf_signal_server::deployment_config(nvf_coop::net::VERSION as u32, Vec::new());
+    #[cfg(test)]
+    LOCAL_BIND_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
     match nvf_signal_server::Server::start(std::net::SocketAddr::from(([127, 0, 0, 1], 0)), cfg) {
         Ok(server) => {
             let url = format!("http://{}", server.addr);
             info!("co-op: test aid {}=local: the matchmaking service runs in this game at {url}", nvf_coop::signal_io::SERVICE_ENV);
-            std::env::set_var(nvf_coop::signal_io::SERVICE_ENV, &url);
-            // It serves for the rest of the run (dropping it stops it).
-            std::mem::forget(server);
+            Some(server)
         }
-        Err(e) => warn!("co-op: test aid {}=local: cannot listen on loopback: {e}", nvf_coop::signal_io::SERVICE_ENV),
+        Err(e) => {
+            warn!("co-op: test aid {}=local: cannot listen on loopback: {e}", nvf_coop::signal_io::SERVICE_ENV);
+            None
+        }
     }
 }
 
 /// `NVF_COOP_TEST_GUEST`: the host's lobby has `code`; a guest joins it on a thread.
 pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
     let Some(name) = std::env::var(GUEST_ENV).ok().filter(|n| !n.trim().is_empty()) else { return };
-    let Some(service) = nvf_coop::signal_io::service() else {
+    let Some(service) = service() else {
         warn!("co-op test guest: no matchmaking service");
         return;
     };
@@ -100,5 +114,74 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
     });
     if let Err(e) = spawned {
         warn!("co-op test guest: cannot start its thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coop::{browse, connect, leave, Config, Coop, CoopPlugin};
+    use nvf_coop::code::{Lobby, DEFAULT_PORT};
+    use std::net::Ipv4Addr;
+
+    // Give each test its own service selector and OnceLock, even when the suite runs in parallel.
+    fn in_local_service_process(test: &str, run: impl FnOnce()) {
+        const CHILD: &str = "NVF_COOP_LOCAL_SERVICE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(nvf_coop::signal_io::service().as_deref(), Some("local"));
+            run();
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--include-ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .env(nvf_coop::signal_io::SERVICE_ENV, "local")
+            .env(connect::KEY_ENV, Identity::generate().to_text())
+            .env("NO_PROXY", "127.0.0.1")
+            .env_remove(connect::HOST_ENV)
+            .env_remove(leave::NO_LOBBY_ENV)
+            .output()
+            .expect("run the local service test in isolation");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    fn check_solo_and_direct_joins() {
+        let start = |join| {
+            let mut app = App::new();
+            app.add_plugins(CoopPlugin(Config { host: None, join, name: "Local service test".into() }));
+            app
+        };
+        let solo = start(None);
+        assert!(solo.world().resource::<Coop>().link.is_none());
+        assert_eq!(LOCAL_BIND_ATTEMPTS.load(Ordering::Relaxed), 0, "solo startup must never try to bind the matchmaking listener");
+
+        let loopback_code = Lobby::ip(Ipv4Addr::LOCALHOST, DEFAULT_PORT).encode();
+        for join in [format!("127.0.0.1:{DEFAULT_PORT}"), loopback_code] {
+            let app = start(Some(join));
+            let coop = app.world().resource::<Coop>();
+            assert!(coop.is_guest(), "direct startup opened a guest connection");
+            assert!(coop.link.as_ref().unwrap().local_addr().unwrap().ip().is_loopback());
+            assert_eq!(LOCAL_BIND_ATTEMPTS.load(Ordering::Relaxed), 0, "direct loopback must never try to bind the matchmaking listener");
+        }
+    }
+
+    #[test]
+    fn local_signal_selection_leaves_solo_and_direct_loopback_listener_free() {
+        in_local_service_process("coop::test_service::tests::local_signal_selection_leaves_solo_and_direct_loopback_listener_free", check_solo_and_direct_joins);
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "explicitly starts a live TCP matchmaking listener")]
+    fn explicit_online_browse_starts_the_local_signal_listener() {
+        in_local_service_process("coop::test_service::tests::explicit_online_browse_starts_the_local_signal_listener", || {
+            check_solo_and_direct_joins();
+            let job = browse::start(&Default::default()).expect("Browse uses the selected local service");
+            let server = LOCAL.get().and_then(Option::as_ref).expect("Browse started the matchmaking listener");
+            assert_eq!(LOCAL_BIND_ATTEMPTS.load(Ordering::Relaxed), 1);
+            assert!(server.addr.ip().is_loopback());
+            let answer = job.into_inner().unwrap().recv_timeout(Duration::from_secs(5)).expect("local Browse response").expect("successful HTTP response");
+            assert!(answer.lobbies.is_empty());
+        });
     }
 }

@@ -1163,6 +1163,13 @@ module notes).
   - the stages' explosions go off 40 units above the object [design] and can damage
     other objects.
 
+  [hypothesis, #4798] A destroyed object in a burning stage continues advancing
+  through the stage's timed self-damage. Additional hits from outside do not
+  advance it. A destruction-stage blast can damage other destructibles and
+  does not damage its emitter. Observer check
+  [4798-burning-vehicle-stage-damage](../handoff/observer-checks/4798-burning-vehicle-stage-damage.md)
+  covers the original-game timing and stage progression.
+
   [design] Numerical policy (`crates/fnv-game/src/combat.rs`,
   `destruction_damage_threshold` / `destruction_threshold_reached`;
   `crates/fnv-game/src/functions/objects.rs`, `destruction_stage`): compute the required
@@ -2154,3 +2161,46 @@ with `AsciiToChar 59`; exact title text, counts and references remain unchanged.
 The production getter and compiler/array/receiver policies are unchanged. These
 further corrected fixtures are unexecuted at correction authoring. The historical
 three passes are scoped to `5a61bc59`, not transferred to its successor or baseline.
+
+### `CrippleLimb` valid limb index range `0..=6` [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_40_cripple_limb_all_indices` (`tools/capture/nvse/catalogs/wave6d6_cripple_limb_brain.json`)]: `CrippleLimb` maps indices `0..=6` to AVs `25..=31` (`PerceptionCondition` through `BrainCondition`, bitmask `1..64`), while `-1` and `7` are no-ops (`0`):
+
+```text
+PROBE|w6d6p2_40_cripple_limb_all_indices|masks(-1..7)=0,1,2,4,8,16,32,64,0
+```
+
+### `GetCalculatedWeaponDamage` GMSTs, `TempCloneForm`, and EP 0 perks [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6_06_calc_weapon_damage_dps_guns_melee_unarmed` (`tools/capture/nvse/catalogs/wave6d6_calc_weapon_damage.json`)]: `GetCalculatedWeaponDamage` resolves `TempCloneForm` weapon skills (`cl=22.00`), applies `Calculate Weapon Damage` perks (`BloodyMess` `22.00 -> 23.10`), caps skill at `100` (`g150=22.00`), and reads `fDamageWeaponMult` (`gmst2=44.00`):
+
+```text
+PROBE|w6d6_06_calc_weapon_damage_dps_guns_melee_unarmed|10mm=22.00/60.50|smg=19.00/171.00|cl=22.00|kn=13.00/24.00|bk(100,0)=24.25,19.25|pf(100,0)=46.25,41.25|g150=22.00|bm=23.10|fsFinDps=63.52|gmst2=44.00
+```
+
+- [documented: GECK wiki Weapon Damage Formula; hypothesis: `GetCalculatedWeaponDamage` reads `fDamageSkillBase` and `fDamageSkillMult`]: `w6d6_06` did not vary `fDamageSkillBase` or `fDamageSkillMult`; `weapon_damage` reads both GMSTs with defaults `0.5` / `0.5` to match the documented weapon damage skill formula (`fDamageSkillBase + fDamageSkillMult * skill / 100`).
+- `GetCalculatedWeaponDPS` leaves `scaled` unperked: in `w6d6_06`, `fsFinDps=63.52` (`60.50 * 1.05 = 63.525`) was taken with both `BloodyMess` (`+5%` EP 0) and `Finesse` (`+5%` CritChance) active simultaneously, so EP 0 application inside `GetCalculatedWeaponDPS` is not isolated by this probe.
+
+### `GetCalculatedWeaponDPS` automatic fire-rate crit division [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_06b_calc_dmg_dps_perks_ammo_gmst` (`tools/capture/nvse/catalogs/wave6d6_calc_weapon_dps_auto.json`)]: For automatic `Weap10mmSMG` (`base=19, crit_damage=19, crit_mult=1.0, fire_rate=9.0`) at `CritChance=50%`, `GetCalculatedWeaponDPS` divides `crit_percent_mult` by `fire_rate` (`(19 + 0.5*(1/9)*19)*9 = 180.50`, not `256.50`), while `FastShot`, `TriggerDiscipline`, `BetterCriticals`, and `Slayer` leave `GetCalculatedWeaponDPS` unchanged:
+
+```text
+PROBE|w6d6p2_06b_calc_dmg_dps_perks_ammo_gmst|smg(fr=9.00,as=9.00,c50=180.50)|std=0.00/0.00|hp=0.00/0.00|fs=60.50|td=60.50|c50=90.75|bc=90.75|kn(0=13.00/24.00,hh=15.60,sl=24.00)|gmst(g0=12.65,sb25=7.15,sm1=33.00)
+```
+
+### Wave 6D-6 combat, critical, ammo-effect, explosion, and limb observations [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted; `tools/capture/nvse/catalogs/wave6d6_promote_observed.json`), `w6d6_08_crit_chance_damage_and_sneak_order`, `w6d6_09_ammo_effects_order_and_spread`, `w6d6p2_09_ammo_effects_equipped`, `w6d6p2_11_explosion_perks_radius_and_defenses`, `w6d6_43_limb_damage_formula_and_small_frame`]:
+  - Critical hit adds `+22` (`33.00` on Hard `0.75x`), `BetterCriticals` scales crit damage by `1.5x` (`41.25`), and `crit_mult=0` suppresses crits (`16.50`, `f1=0`).
+  - `AddAmmoEffect`/`RemoveAmmoEffect` maintain form lists, reject duplicate adds (`dup=0`), and equipped 10mm `GetCalculatedActorSpread` stays `0.0750` across std/HP/JHP ammo.
+  - `MineFragExplosion` deals `75.00` on a placed restrained NPC, and torso hits record both health (`16.50`) and limb condition drop (`0.37`, `ec=99.6`).
+  - Note: calling `Player.GetCalculatedWeaponDamage` with an omitted weapon arg returned `0.00` under `JIP LN NVSE 57.30 (5730)` (`w6d6_09`, `w6d6p2_09`); existing NVForever callers use equipped-weapon fallback pending maintainer sign-off.
+
+```text
+PROBE|w6d6_08_crit_chance_damage_and_sneak_order|cc(L5,L10)=5.0,5.0|crit=33.00(f1=1)|bc=41.25|bcHh=41.25|cm0=16.50(f1=0)
+PROBE|w6d6_09_ammo_effects_order_and_spread|n=0->2->1|add=1,1,dup=0,rm=1|e0=00160C4C,e1=00160C45|tr=0,1,1.65|dmg(std,hp,jhp)=0.00,0.00,0.00|spr=1.000
+PROBE|w6d6p2_09_ammo_effects_equipped|dmg(std,hp,jhp)=0.00,0.00,0.00|spr(std,hp,jhp)=0.0750,0.0750,0.0750
+PROBE|w6d6p2_11_explosion_perks_radius_and_defenses|n=6|b0=0.00|d0=0.00|tgh=75.00|htd=75.00|d100=75.00
+PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=99.6)|sf(h=16.50,l=0.37,ec=99.6)|head(loc=0,h=16.50,l=0.37,pc=100.0)
+```

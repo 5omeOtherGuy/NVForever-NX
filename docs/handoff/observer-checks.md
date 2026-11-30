@@ -3965,7 +3965,8 @@ capture setup, so every part of a check that needs an interior is still open.
      multiplies: the two bottles' glass differs in colour (4.0-4.6× under moonlight), so
      they cannot show it; a pair with the same texture and different scales is needed.
 272. **Does a shape with Environment_Mapping and a cube but no slot-5 mask reflect?** (P3;
-     #2841, nif.md §6.) Ours: at full strength over the whole shape [hypothesis]. Place
+     #2841, nif.md §6.) Ours: masked by the normal map's alpha, window shapes at full
+     strength (#4783) [hypothesis]. Place
      an empty whiskey bottle (WhiskeyBottle01Empty01, `whiskeybottle01empty.nif`,
      `shinydull_e.dds`, no mask) and a cafeteria drinking glass (DrinkingGlass01,
      `clutter\cafeteria\drinkingglass01.nif`, no mask) in front of the player and take a
@@ -3974,7 +3975,11 @@ capture setup, so every part of a check that needs an interior is still open.
      `NVF_PLAY_DEBUG_ENV_NO_MASK=none` or `=normal-alpha`.
      *Status: open.* The whiskey bottle is patterned with one glossy patch, not evenly
      washed; the cafeteria glass is evenly milky [observed]; their own textures cannot be
-     told from an unmasked term.
+     told from an unmasked term. 2026-11-27 (#4783, capture job spear_4783, Goodsprings at
+     noon): the Throwing Spear's grip wrap (`chrome_e.dds`, no mask) shows its own warm
+     colour with highlights on the ridges, no grey chrome [observed], which rules out full
+     strength on that shape; at that view the normal-map alpha (dark on the wrap) and no
+     reflection look alike, so which of the two holds is still open.
 273. **Which way is the cube turned on a shape without the window flag, and on a window?**
      (P3; #2841, nif.md §6.) The GECK wiki says the window flag "simply flips the cubemap
      orientation" without saying which axis. Ours until #4392: both read the game-space reflection
@@ -4284,3 +4289,57 @@ capture setup, so every part of a check that needs an interior is still open.
      and note the lowest value at which it still reads 1. Then `SetDisposition` towards
      another actor at 100 with the player's at 0: does it read 1 (not towards the player
      only)?
+
+## Added 2026-11-28 (the Melee Damage actor value and a placed explosion, #2130, #2131)
+
+293. **What does the Melee Damage actor value read at other Strengths?** (P3; #2130,
+     `crates/fnv-game/src/actor_values.rs` `MELEE_DAMAGE`.) The extender lab read 2.0 at
+     Strength 5 (gaps7 `crit.av.meleedamage`), where FalloutNV.esm's
+     `fAVDMeleeDamageStrengthMult` 0.5 and `fAVDMeleeDamageStrengthOffset` 0 give 2.5, as
+     ours does. In the console on the player: `player.GetAV Strength`,
+     `player.GetAV MeleeDamage`; then `player.SetAV Strength` 1, 3, 7 and 10 and read
+     MeleeDamage after each (and once with `player.ModAV Strength 1` in place of SetAV).
+     Note also the base Strength (`player.GetBaseAV Strength`) and any perk or worn item
+     that changes Strength.
+
+294. **Does a placed frag mine explosion hurt the player next to it?** (P3; #2131.) The
+     lab's `L5.ext.jip.hits` placed `MineFragExplosion` (0x0007078B) on the player with
+     PlaceAtMe and saw no hit on 2026-11-08, but two hits and 100 health on 2026-10-26
+     (jip-hit-info.md section 2). At Goodsprings, god mode off, full health: note
+     `player.GetAV Health`, run `player.PlaceAtMe 7078B 1`, wait 3 s and read Health
+     again; repeat five times, standing and crouched, and once 300 units away
+     (`player.PlaceAtMe 7078B 1 300 0`). Does the blast always hurt, never, or only
+     sometimes, and how much?
+## Added 2026-11-28 (ySI mode-1 direct targets and weapon sound level, #4803)
+
+295. **How does yUI classify direct mode-1 targets, missing IDs and missing weapon sound levels?**
+     (P2; #4803, ysi-filename.md, "Source mapping".) In a separate staging copy of
+     Fallout: New Vegas 1.4.0.525 with xNVSE 6.4.9 and yUI 1.4d (140), enable sorting
+     icons and use a small Sorting Icons JSON fixture with a distinctive fallback tag.
+     Read `ySIGetTrait "tag"` on inventory items with these high-priority rules:
+     (a) `formlist: 1` pointing at an armor record directly, with that armor and a
+     different armor as controls; (b) `formlist: 1` pointing at an unused local ID in
+     the same loaded plugin, with a real `FLST` as a control; (c) `weaponSoundLevel: 0`
+     and then `weaponSoundLevel: 2` on a test weapon without `VNAM`, with authored
+     `VNAM` 0 and 2 weapons as controls. Record the winning tag or refusal in each
+     case. Ours [hypothesis]: direct matching for (a), fallback for (b), and the 0
+     rule wins while the 2 rule falls through for (c).
+
+## Added 2026-11-25 (Red Glare and add-on scope appearance, #3225)
+
+296. **What do the Red Glare's and Old World Blues' scopes look like when aimed in the
+     original?** (P2; #3225, `docs/spec-notes/weapon-scopes.md` §3.) Ours [design]:
+     `nvdlc04redglarescope.nif`'s `SuperRedFilter:0` (flags 4163 `ZERO`/`SRC_COLOR`,
+     vertex colour R 0.73–1.00, G 0.33–0.63, B 0.24–0.41) multiplies the zoomed world
+     inside the rectangular `Scope:0` window, `Additive:5` and `TintRing:0` add on top,
+     and `Plane01:0` (`Laserscope_o.dds`) blends over it; `nvdlc03circletechscopegreen.nif`
+     (K9000) and `nvdlc03circletechscopered.nif` (FIDO) apply their `BlueEdge:0` /
+     `RedEdge:0` multiply vignette and `GreenFilter:0` / `RedFilter:0` additive tint the
+     same way. Capture a frame aimed down the Red Glare (`NVDLC04WeapRedGlare`) in daylight
+     or a lit interior (and optionally the K9000/FIDO and Gauss Rifle) and confirm the
+     window shape, red tint strength, reticle colour/opacity, and edge framing.
+     In NVForever, stand beside reflective water with clouds visible in its mirror.
+     Note the water and reflected clouds before aiming, then aim the Red Glare with
+     the water and sky in view. Verify the tint is confined to the scope overlay:
+     the water reflection itself receives zero `SuperRedFilter:0` tint and no
+     mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.

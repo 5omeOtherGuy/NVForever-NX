@@ -220,14 +220,33 @@ pub struct KeepsSpeed;
 #[derive(Resource, Clone)]
 pub struct SoundVolumes(Arc<Levels>);
 
-struct Levels {
-    master: AtomicU32,
-    categories: [AtomicU32; 5],
+/// Cache-line-isolated meter counters so audio-thread `fetch_add` bursts never dirty
+/// the read-mostly volume sliders cache line [design].
+#[repr(align(64))]
+#[derive(Default)]
+struct MeterCounters {
     /// Stereo frames in which each category's mixer had sound.
     heard: [AtomicU64; 5],
     /// The same, after the category's volume and the master's.
     audible: [AtomicU64; 5],
 }
+
+#[repr(align(64))]
+struct Levels {
+    master: AtomicU32,
+    /// A share of every category's sound on top of the master's: split screen lowers the
+    /// other half's game during a conversation (nvforever `split/sound.rs`); 1 otherwise.
+    duck: AtomicU32,
+    categories: [AtomicU32; 5],
+    /// Bumped whenever master, duck or a category changes so [`Gain`] skips redundant
+    /// slider loads and easing math in the steady state [design].
+    gen: AtomicU64,
+    meters: MeterCounters,
+}
+
+/// Stereo frames accumulated locally in [`Gain`] before flushing `heard`/`audible`
+/// with a single relaxed `fetch_add` (cuts audio-thread atomic RMWs 128x) [design].
+const GAIN_METER_BATCH: u64 = 128;
 
 /// The volumes a new player starts with, in [`SoundCategory::ALL`]'s order: the
 /// original's (`fDefaultMusicVolume` 0.6, `fDefaultFootVolume` 0.5, `fDefaultVoiceVolume`
@@ -241,9 +260,10 @@ impl Default for SoundVolumes {
         let level = |v: f32| AtomicU32::new(v.to_bits());
         SoundVolumes(Arc::new(Levels {
             master: level(1.0),
+            duck: level(1.0),
             categories: DEFAULT_VOLUMES.map(level),
-            heard: Default::default(),
-            audible: Default::default(),
+            gen: AtomicU64::new(1),
+            meters: MeterCounters::default(),
         }))
     }
 }
@@ -255,6 +275,7 @@ impl SoundVolumes {
 
     pub fn set_master(&self, v: f32) {
         self.0.master.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.gen.fetch_add(1, Ordering::Release);
     }
 
     pub fn get(&self, c: SoundCategory) -> f32 {
@@ -263,11 +284,23 @@ impl SoundVolumes {
 
     pub fn set(&self, c: SoundCategory, v: f32) {
         self.0.categories[c.index()].store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.gen.fetch_add(1, Ordering::Release);
     }
 
-    /// What a category's sound is played at: its volume times the master's.
+    /// The duck in force (split screen, nvforever `split/sound.rs`): 1 for none.
+    pub fn duck(&self) -> f32 {
+        f32::from_bits(self.0.duck.load(Ordering::Relaxed))
+    }
+
+    pub fn set_duck(&self, v: f32) {
+        self.0.duck.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// What a category's sound is played at: its volume times the master's (and the
+    /// duck's, [`SoundVolumes::duck`]); a change is eased to.
     pub fn gain(&self, c: SoundCategory) -> f32 {
-        self.master() * self.get(c)
+        self.master() * self.get(c) * self.duck()
     }
 }
 
@@ -278,21 +311,63 @@ struct Gain {
     volumes: SoundVolumes,
     category: SoundCategory,
     now: f32,
+    target: f32,
+    seen_gen: u64,
     /// Samples of the stereo frame being counted for the summary, and whether one had
     /// sound before and after the gain.
     counted: u16,
     heard: bool,
     audible: bool,
+    /// Local stereo-frame batch flushed every [`GAIN_METER_BATCH`] frames (and on drop)
+    /// to avoid per-frame atomic RMWs on the mixer thread [design].
+    batch_frames: u64,
+    heard_pending: u64,
+    audible_pending: u64,
 }
 
 impl Gain {
     fn new(inner: MixerSource, volumes: SoundVolumes, category: SoundCategory) -> Gain {
+        let seen_gen = volumes.0.gen.load(Ordering::Acquire);
         let now = volumes.gain(category);
-        Gain { inner, volumes, category, now, counted: 0, heard: false, audible: false }
+        Gain {
+            inner,
+            volumes,
+            category,
+            now,
+            target: now,
+            seen_gen,
+            counted: 0,
+            heard: false,
+            audible: false,
+            batch_frames: 0,
+            heard_pending: 0,
+            audible_pending: 0,
+        }
+    }
+
+    #[inline]
+    fn flush_meters(&mut self) {
+        let idx = self.category.index();
+        if self.heard_pending > 0 {
+            self.volumes.0.meters.heard[idx].fetch_add(self.heard_pending, Ordering::Relaxed);
+            self.heard_pending = 0;
+        }
+        if self.audible_pending > 0 {
+            self.volumes.0.meters.audible[idx].fetch_add(self.audible_pending, Ordering::Relaxed);
+            self.audible_pending = 0;
+        }
+        self.batch_frames = 0;
+    }
+}
+
+impl Drop for Gain {
+    fn drop(&mut self) {
+        self.flush_meters();
     }
 }
 
 /// The most a gain moves per sample ([`VOLUME_EASE`] for the whole way).
+#[inline]
 fn ease_step() -> f32 {
     1.0 / (VOLUME_EASE.as_secs_f32() * RATE as f32 * CHANNELS as f32)
 }
@@ -300,26 +375,35 @@ fn ease_step() -> f32 {
 impl Iterator for Gain {
     type Item = rodio::Sample;
 
+    #[inline]
     fn next(&mut self) -> Option<rodio::Sample> {
-        let target = self.volumes.gain(self.category);
-        let step = ease_step();
-        self.now += (target - self.now).clamp(-step, step);
+        let g = self.volumes.0.gen.load(Ordering::Acquire);
+        if g != self.seen_gen {
+            self.seen_gen = g;
+            self.target = self.volumes.gain(self.category);
+        }
+        let diff = self.target - self.now;
+        if diff != 0.0 {
+            let step = ease_step();
+            self.now += diff.clamp(-step, step);
+        }
         let s = self.inner.next().unwrap_or(0.0);
+        let out = s * self.now;
         self.heard |= s.abs() > HEARD;
-        self.audible |= (s * self.now).abs() > HEARD;
+        self.audible |= out.abs() > HEARD;
         self.counted += 1;
         if self.counted == CHANNELS {
-            if self.heard {
-                self.volumes.0.heard[self.category.index()].fetch_add(1, Ordering::Relaxed);
-            }
-            if self.audible {
-                self.volumes.0.audible[self.category.index()].fetch_add(1, Ordering::Relaxed);
-            }
+            self.heard_pending += u64::from(self.heard);
+            self.audible_pending += u64::from(self.audible);
             self.counted = 0;
             self.heard = false;
             self.audible = false;
+            self.batch_frames += 1;
+            if self.batch_frames >= GAIN_METER_BATCH {
+                self.flush_meters();
+            }
         }
-        Some(s * self.now)
+        Some(out)
     }
 }
 
@@ -338,33 +422,108 @@ impl Source for Gain {
     }
 }
 
+/// Samples pulled per `guarded` panic-boundary call inside [`GuardedSource`]: amortises
+/// `catch_unwind` + thread-local guard overhead 256x without crossing rodio span
+/// boundaries [design].
+const GUARD_CHUNK: usize = 256;
+
 /// A playing sound that ends, instead of taking the audio output thread down with it, when
 /// its decoder panics on a broken part of its file (nvf_assets::guard); every sound
 /// played goes through one. A sample that is not a number (a garbled float file, a gain
 /// from a broken place) is silence, so it cannot spread through the mix and the reverb.
 struct GuardedSource<S> {
     inner: S,
+    buf: [rodio::Sample; GUARD_CHUNK],
+    pos: usize,
+    len: usize,
+    /// Format of the span currently held in `buf[pos..len]`, preserved until the buffer
+    /// drains so mid-stream format changes on `inner` do not leak into the previous span.
+    buf_channels: rodio::ChannelCount,
+    buf_sample_rate: rodio::SampleRate,
+    /// True when the chunk in `buf` reached the end of `inner`'s current span (or EOF),
+    /// so `current_span_len` must report `Some(len - pos)` instead of adding the next span.
+    span_ended: bool,
     dead: bool,
 }
 
 impl<S: Source> GuardedSource<S> {
     fn new(inner: S) -> Self {
-        GuardedSource { inner, dead: false }
+        let buf_channels = inner.channels();
+        let buf_sample_rate = inner.sample_rate();
+        GuardedSource {
+            inner,
+            buf: [0.0; GUARD_CHUNK],
+            pos: 0,
+            len: 0,
+            buf_channels,
+            buf_sample_rate,
+            span_ended: false,
+            dead: false,
+        }
     }
 }
 
 impl<S: Source> Iterator for GuardedSource<S> {
     type Item = rodio::Sample;
 
+    #[inline]
     fn next(&mut self) -> Option<rodio::Sample> {
+        if self.pos < self.len {
+            let s = self.buf[self.pos];
+            self.pos += 1;
+            return Some(s);
+        }
         if self.dead {
             return None;
         }
-        match nvf_assets::guard::guarded(|| Ok(self.inner.next())) {
-            Ok(s) => s.map(|x| if x.is_finite() { x } else { 0.0 }),
+        let inner = &mut self.inner;
+        let buf = &mut self.buf;
+        match nvf_assets::guard::guarded(|| {
+            let span_before = inner.current_span_len();
+            let channels = inner.channels();
+            let sample_rate = inner.sample_rate();
+            let limit = match span_before {
+                Some(0) => 1,
+                Some(n) => n.min(GUARD_CHUNK),
+                None => GUARD_CHUNK,
+            };
+            let mut n = 0;
+            let mut eof = false;
+            while n < limit {
+                match inner.next() {
+                    Some(x) => {
+                        buf[n] = if x.is_finite() { x } else { 0.0 };
+                        n += 1;
+                    }
+                    None => {
+                        eof = true;
+                        break;
+                    }
+                }
+            }
+            let span_ended = eof || span_before.is_some_and(|s| s > 0 && n >= s);
+            Ok((n, channels, sample_rate, span_ended))
+        }) {
+            Ok((0, _, _, _)) => {
+                self.pos = 0;
+                self.len = 0;
+                self.span_ended = false;
+                None
+            }
+            Ok((n, channels, sample_rate, span_ended)) => {
+                self.pos = 1;
+                self.len = n;
+                self.buf_channels = channels;
+                self.buf_sample_rate = sample_rate;
+                self.span_ended = span_ended;
+                Some(self.buf[0])
+            }
             Err(e) => {
                 warn!("audio output: a sound's file broke while playing ({e}); it stops");
                 self.dead = true;
+                self.pos = 0;
+                self.len = 0;
+                self.span_ended = false;
                 None
             }
         }
@@ -376,19 +535,35 @@ impl<S: Source> Source for GuardedSource<S> {
         if self.dead {
             Some(0)
         } else {
-            self.inner.current_span_len()
+            let buffered = self.len - self.pos;
+            if buffered > 0 && self.span_ended {
+                Some(buffered)
+            } else {
+                self.inner.current_span_len().map(|rem| buffered.saturating_add(rem))
+            }
         }
     }
     fn channels(&self) -> rodio::ChannelCount {
-        self.inner.channels()
+        if self.pos < self.len {
+            self.buf_channels
+        } else {
+            self.inner.channels()
+        }
     }
     fn sample_rate(&self) -> rodio::SampleRate {
-        self.inner.sample_rate()
+        if self.pos < self.len {
+            self.buf_sample_rate
+        } else {
+            self.inner.sample_rate()
+        }
     }
     fn total_duration(&self) -> Option<Duration> {
         self.inner.total_duration()
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.pos = 0;
+        self.len = 0;
+        self.span_ended = false;
         self.inner.try_seek(pos)
     }
 }
@@ -907,6 +1082,7 @@ pub(crate) struct DeclickSource<S> {
     /// The gain of the frame being played and the samples of it still to come.
     gain: f32,
     left: u16,
+    channels: u16,
     /// Fading (a stop was seen at a frame's start); ended (it never plays again).
     fading: bool,
     done: bool,
@@ -914,7 +1090,8 @@ pub(crate) struct DeclickSource<S> {
 
 impl<S: Source> DeclickSource<S> {
     fn new(inner: S, control: &StopControl) -> DeclickSource<S> {
-        DeclickSource { inner, control: control.0.clone(), gain: 1.0, left: 0, fading: false, done: false }
+        let channels = inner.channels().get().max(1);
+        DeclickSource { inner, control: control.0.clone(), gain: 1.0, left: 0, channels, fading: false, done: false }
     }
 
     /// How much the gain falls in a frame of the source: [`DECLICK_FADE`] of playing time
@@ -954,7 +1131,7 @@ impl<S: Source> Iterator for DeclickSource<S> {
                 self.fading = true;
                 self.gain = (self.gain - self.step()).max(0.0);
             }
-            self.left = self.inner.channels().get().max(1);
+            self.left = self.channels;
         }
         self.left -= 1;
         if self.fading && self.gain <= 0.0 {
@@ -1053,7 +1230,7 @@ impl Plugin for AudioOutPlugin {
             .init_resource::<SoundSpeed>()
             .init_resource::<SoundStops>()
             .add_systems(Update, test_reopen)
-            .add_systems(PostUpdate, follow_sound_speed.before(AudioOutSystems))
+            .add_systems(PostUpdate, (follow_sound_speed, follow_split_sound.run_if(resource_exists::<SplitSound>)).before(AudioOutSystems))
             .add_systems(Last, report)
             .add_audio_source::<AudioSource>()
             .init_asset_loader::<AudioLoader>();
@@ -1062,6 +1239,31 @@ impl Plugin for AudioOutPlugin {
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AudioOutSystems;
+
+/// Split screen's player 2 (nvforever `split.rs`, `split/sound.rs`): while the players
+/// are together (`own_world` false) this game plays only its interface's sounds
+/// ([`KeepsSpeed`]) and the voice of its own conversation ([`OwnConversation`]); player
+/// 1's game plays the world for both, so nothing is heard twice. While they are apart,
+/// this game plays its own world too [design: player 2
+/// gets sounds when they are not in the same area as the host].
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SplitSound {
+    pub own_world: bool,
+}
+
+impl SplitSound {
+    /// Whether a sound plays muted in this game (`split` its [`SplitSound`], if it is
+    /// player 2's).
+    pub fn mutes(split: Option<&SplitSound>, keeps: bool, own_conversation: bool) -> bool {
+        split.is_some_and(|s| !s.own_world) && !keeps && !own_conversation
+    }
+}
+
+/// The voice of this game's player's own conversation: split screen's player 2 always
+/// plays it ([`SplitSound`]); a conversation runs in that player's own game, so no other
+/// game plays it.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct OwnConversation;
 
 /// A `PlaybackMode::Despawn` sound: despawned when it ends (Bevy's marker is crate-private).
 #[derive(Component)]
@@ -1090,14 +1292,14 @@ impl AddAudioSource for App {
 fn play_queued<T: Decodable + Asset>(
     out: Option<Res<AudioOut>>,
     sources: Res<Assets<T>>,
-    global: Res<GlobalVolume>,
+    (global, split): (Res<GlobalVolume>, Option<Res<SplitSound>>),
     slow: Res<SoundSpeed>,
-    queued: Query<(Entity, &AudioPlayer<T>, &PlaybackSettings, Option<&SoundCategory>, Has<KeepsSpeed>), Without<AudioSink>>,
+    queued: Query<(Entity, &AudioPlayer<T>, &PlaybackSettings, Option<&SoundCategory>, Has<KeepsSpeed>, Has<OwnConversation>), Without<AudioSink>>,
     mut warned: Local<bool>,
     mut commands: Commands,
 ) {
     let Some(out) = out else { return };
-    for (entity, player, settings, category, keeps) in &queued {
+    for (entity, player, settings, category, keeps, own_conversation) in &queued {
         let Some(source) = sources.get(&player.0) else { continue };
         if settings.spatial && !*warned {
             *warned = true;
@@ -1130,7 +1332,7 @@ fn play_queued<T: Decodable + Asset>(
             (None, None, false) => append_declicked(&sink, decoder, &control),
         }
         let mut sink = AudioSink::new(sink);
-        if settings.muted {
+        if settings.muted || SplitSound::mutes(split.as_deref(), keeps, own_conversation) {
             sink.mute();
         }
         sink.set_speed(speed);
@@ -1145,6 +1347,22 @@ fn play_queued<T: Decodable + Asset>(
             PlaybackMode::Despawn => e.insert((sink, control, DespawnWhenDone)),
             PlaybackMode::Remove => e.insert((sink, control, RemoveWhenDone)),
         };
+    }
+}
+
+/// Split screen's player 2: when the players come together or go apart ([`SplitSound`]),
+/// the world's sounds already playing go silent or are heard (a loop's ambience, a song
+/// from a radio), as new ones start.
+#[allow(clippy::type_complexity)]
+fn follow_split_sound(split: Option<Res<SplitSound>>, mut sinks: Query<(&mut AudioSink, &PlaybackSettings, Has<KeepsSpeed>, Has<OwnConversation>)>) {
+    let Some(split) = split.filter(|s| s.is_changed()) else { return };
+    for (mut sink, settings, keeps, own_conversation) in &mut sinks {
+        let mute = settings.muted || SplitSound::mutes(Some(&split), keeps, own_conversation);
+        if mute && !sink.is_muted() {
+            sink.mute();
+        } else if !mute && sink.is_muted() {
+            sink.unmute();
+        }
     }
 }
 
@@ -1410,10 +1628,10 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
             frames as f64 / RATE as f64,
             frames.saturating_sub(s.frames_at_open.load(Ordering::Relaxed)) as f64 / RATE as f64,
         );
-        let heard = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.heard[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
+        let heard = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.meters.heard[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
         let levels = SoundCategory::ALL.map(|c| format!("{} {:.0}%", c.name(), volumes.get(c) * 100.0));
         info!("audio categories: {} heard; volumes master {:.0}%, {}", heard.join(", "), volumes.master() * 100.0, levels.join(", "));
-        let audible = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.audible[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
+        let audible = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.meters.audible[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
         info!("audio categories after volumes: {} audible", audible.join(", "));
         let m = s.mix();
         info!(
@@ -1445,6 +1663,36 @@ mod tests {
         }
     }
 
+    /// Outside split screen the duck stays at 1 and the gain is the master's times the
+    /// category's, to the bit: nothing of split screen reaches a single player's sound
+    /// (only split screen's `split/sound.rs` sets the duck).
+    #[test]
+    fn without_split_screen_the_duck_changes_no_gain() {
+        let volumes = SoundVolumes::default();
+        volumes.set_master(0.73);
+        volumes.set(SoundCategory::Voice, 0.41);
+        assert_eq!(volumes.duck(), 1.0);
+        for c in SoundCategory::ALL {
+            assert_eq!(volumes.gain(c).to_bits(), (volumes.master() * volumes.get(c)).to_bits(), "{c:?}");
+        }
+        assert!(!SplitSound::mutes(None, false, false), "no SplitSound: no sound is muted");
+    }
+
+    /// `follow_split_sound` runs only in split screen's player 2 (the one game with a
+    /// [`SplitSound`]): a single player's app never runs it.
+    #[test]
+    fn a_single_players_app_never_runs_follow_split_sound() {
+        #[derive(Resource, Default)]
+        struct Ran(u32);
+        let mut app = App::new();
+        app.init_resource::<Ran>().add_systems(Update, (|mut r: ResMut<Ran>| r.0 += 1).run_if(resource_exists::<SplitSound>));
+        app.update();
+        assert_eq!(app.world().resource::<Ran>().0, 0);
+        app.insert_resource(SplitSound::default());
+        app.update();
+        assert_eq!(app.world().resource::<Ran>().0, 1);
+    }
+
     #[test]
     fn the_volumes_start_at_the_originals_defaults() {
         let volumes = SoundVolumes::default();
@@ -1472,8 +1720,8 @@ mod tests {
         // With nothing playing: silence, not the end.
         let rest = gain.by_ref().take(RATE as usize * 2).last();
         assert_eq!(rest, Some(0.0));
-        assert!(volumes.0.heard[SoundCategory::Music.index()].load(Ordering::Relaxed) > 0);
-        assert_eq!(volumes.0.heard[SoundCategory::Voice.index()].load(Ordering::Relaxed), 0);
+        assert!(volumes.0.meters.heard[SoundCategory::Music.index()].load(Ordering::Relaxed) > 0);
+        assert_eq!(volumes.0.meters.heard[SoundCategory::Voice.index()].load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1485,8 +1733,8 @@ mod tests {
         radio.add(ones(RATE as usize));
         assert!(gain.by_ref().take(RATE as usize).all(|s| s == 0.0));
         let count = |c: &[AtomicU64; 5]| c[SoundCategory::Radio.index()].load(Ordering::Relaxed);
-        assert!(count(&volumes.0.heard) > 0);
-        assert_eq!(count(&volumes.0.audible), 0);
+        assert!(count(&volumes.0.meters.heard) > 0);
+        assert_eq!(count(&volumes.0.meters.audible), 0);
     }
 
     #[test]
@@ -1853,5 +2101,159 @@ mod tests {
         v.set(SoundCategory::Radio, 1.5);
         v.set_master(-1.0);
         assert_eq!((v.get(SoundCategory::Radio), v.master(), v.gain(SoundCategory::Radio)), (1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn guarded_source_chunks_samples_sanitizes_non_finite_and_stops_on_panic() {
+        struct SpanSource {
+            samples: Vec<f32>,
+            pos: usize,
+            panic_at: Option<usize>,
+        }
+        impl Iterator for SpanSource {
+            type Item = rodio::Sample;
+            fn next(&mut self) -> Option<Self::Item> {
+                if self.panic_at == Some(self.pos) {
+                    panic!("synthetic decoder panic");
+                }
+                let v = *self.samples.get(self.pos)?;
+                self.pos += 1;
+                Some(v)
+            }
+        }
+        impl Source for SpanSource {
+            fn current_span_len(&self) -> Option<usize> {
+                Some(self.samples.len().saturating_sub(self.pos))
+            }
+            fn channels(&self) -> rodio::ChannelCount {
+                std::num::NonZero::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> rodio::SampleRate {
+                std::num::NonZero::new(48_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
+        }
+
+        let mut samples = vec![0.5f32; GUARD_CHUNK + 10];
+        samples[3] = f32::NAN;
+        samples[GUARD_CHUNK + 1] = f32::INFINITY;
+        let mut g = GuardedSource::new(SpanSource { samples, pos: 0, panic_at: None });
+        assert_eq!(g.current_span_len(), Some(GUARD_CHUNK + 10));
+        assert_eq!(g.next(), Some(0.5));
+        assert_eq!(g.current_span_len(), Some(GUARD_CHUNK + 9));
+        let rest: Vec<f32> = g.collect();
+        assert_eq!(rest.len(), GUARD_CHUNK + 9);
+        assert_eq!(rest[2], 0.0, "NaN sanitized to 0.0");
+        assert_eq!(rest[GUARD_CHUNK], 0.0, "INFINITY sanitized to 0.0");
+
+        let mut panicking = GuardedSource::new(SpanSource { samples: vec![0.25; 10], pos: 0, panic_at: Some(0) });
+        assert_eq!(panicking.next(), None);
+        assert_eq!(panicking.current_span_len(), Some(0));
+        assert_eq!(panicking.next(), None);
+    }
+
+    #[test]
+    fn guarded_source_preserves_span_boundary_and_format_until_buffer_drains() {
+        // Multi-span decoder whose channels and sample_rate change immediately once the
+        // last sample of span 0 is pulled from `inner`.
+        struct MultiSpanSource {
+            spans: Vec<(u16, u32, Vec<f32>)>,
+            span_idx: usize,
+            sample_idx: usize,
+        }
+        impl MultiSpanSource {
+            fn current(&self) -> &(u16, u32, Vec<f32>) {
+                &self.spans[self.span_idx.min(self.spans.len() - 1)]
+            }
+        }
+        impl Iterator for MultiSpanSource {
+            type Item = rodio::Sample;
+            fn next(&mut self) -> Option<Self::Item> {
+                while self.span_idx < self.spans.len() {
+                    let samples = &self.spans[self.span_idx].2;
+                    if self.sample_idx < samples.len() {
+                        let v = samples[self.sample_idx];
+                        self.sample_idx += 1;
+                        if self.sample_idx == samples.len() && self.span_idx + 1 < self.spans.len() {
+                            self.span_idx += 1;
+                            self.sample_idx = 0;
+                        }
+                        return Some(v);
+                    }
+                    self.span_idx += 1;
+                    self.sample_idx = 0;
+                }
+                None
+            }
+        }
+        impl Source for MultiSpanSource {
+            fn current_span_len(&self) -> Option<usize> {
+                if self.span_idx >= self.spans.len() {
+                    Some(0)
+                } else {
+                    Some(self.spans[self.span_idx].2.len().saturating_sub(self.sample_idx))
+                }
+            }
+            fn channels(&self) -> rodio::ChannelCount {
+                std::num::NonZero::new(self.current().0).unwrap()
+            }
+            fn sample_rate(&self) -> rodio::SampleRate {
+                std::num::NonZero::new(self.current().1).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
+        }
+
+        // Case 1: short span (< GUARD_CHUNK) followed by a different-format span.
+        let mut g = GuardedSource::new(MultiSpanSource {
+            spans: vec![
+                (1, 22_050, vec![0.1, 0.2, 0.3, 0.4, 0.5]),
+                (2, 48_000, vec![0.6, 0.7, 0.8, 0.9]),
+            ],
+            span_idx: 0,
+            sample_idx: 0,
+        });
+        assert_eq!((g.current_span_len(), g.channels().get(), g.sample_rate().get()), (Some(5), 1, 22_050));
+        for rem_after in (1..=4).rev() {
+            assert!(g.next().is_some());
+            assert_eq!(
+                (g.current_span_len(), g.channels().get(), g.sample_rate().get()),
+                (Some(rem_after), 1, 22_050),
+                "span 0 must keep its own remaining length and format while buffered"
+            );
+        }
+        // Draining the last sample of span 0 exposes span 1's length and format.
+        assert_eq!(g.next(), Some(0.5));
+        assert_eq!((g.current_span_len(), g.channels().get(), g.sample_rate().get()), (Some(4), 2, 48_000));
+        for rem_after in (0..=3).rev() {
+            assert!(g.next().is_some());
+            assert_eq!((g.current_span_len(), g.channels().get(), g.sample_rate().get()), (Some(rem_after), 2, 48_000));
+        }
+        assert_eq!(g.next(), None);
+
+        // Case 2: span longer than GUARD_CHUNK (256 + 5) transitioning to a second span.
+        let span0_len = GUARD_CHUNK + 5;
+        let mut g2 = GuardedSource::new(MultiSpanSource {
+            spans: vec![
+                (1, 22_050, vec![0.25; span0_len]),
+                (2, 44_100, vec![0.75; 7]),
+            ],
+            span_idx: 0,
+            sample_idx: 0,
+        });
+        for i in 0..span0_len {
+            assert_eq!(g2.next(), Some(0.25));
+            let rem = span0_len - 1 - i;
+            if rem > 0 {
+                assert_eq!((g2.current_span_len(), g2.channels().get(), g2.sample_rate().get()), (Some(rem), 1, 22_050));
+            } else {
+                assert_eq!((g2.current_span_len(), g2.channels().get(), g2.sample_rate().get()), (Some(7), 2, 44_100));
+            }
+        }
+        let rest: Vec<f32> = g2.collect();
+        assert_eq!(rest, vec![0.75; 7]);
     }
 }

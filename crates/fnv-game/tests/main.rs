@@ -18,12 +18,14 @@ mod actor_base_flags;
 mod actor_values;
 mod aid;
 mod ammo_overrides;
+mod anim_script_line;
 mod appearance;
 mod area_effects;
 mod armo_overrides;
 mod ash_piles;
 mod build_identity;
 mod camera_paths;
+mod campfire;
 mod caravan_data;
 mod clone_calling_reference;
 mod cloned_sound_traits;
@@ -152,6 +154,7 @@ mod unconscious;
 mod unlisted;
 mod vendor_services;
 mod voice_gate;
+mod w6d_jip_lutana_parity;
 mod weapon_sound_overrides;
 mod zones;
 
@@ -202,6 +205,7 @@ mod preactivation_events;
 mod preactivation_mutation;
 mod stewie_945_960_970_qualification;
 mod worldspace_climate_imagespace;
+mod w6d_johnnyguitar_parity;
 
 // The co-op shared-progress test files.
 mod coop_guest_doctor_data;

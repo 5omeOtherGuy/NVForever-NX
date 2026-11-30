@@ -210,6 +210,10 @@ pub struct Stats {
     /// differ run to run).
     #[serde(skip)]
     pub solver_us: [u64; 6],
+    /// Where the rapier steps ran (`crate::step_cores`, #2082; all 0 without the
+    /// `solver-timers` feature on Windows). Not serialized.
+    #[serde(skip)]
+    pub step_cores: crate::step_cores::StepCores,
     /// Bodies and colliders rapier disabled so far for state that went NaN or infinite,
     /// each counted once (`crate::quarantine`).
     pub quarantined_bodies: usize,
@@ -502,11 +506,17 @@ pub struct PhysWorld {
     pub(crate) grip: Option<crate::grab::Grip>,
     /// New actors' hit volumes get colliders of no body (`crate::actors`; on by default).
     pub(crate) standalone_hit_volumes: bool,
-    /// Standalone hit-volume colliders written since the last refresh or step: (collider,
-    /// actor body, pose on the body), placed by `flush_hit_volumes`.
+    /// Hit-volume colliders inserted or removed since the last full broad-phase
+    /// registration (`detect`/`step`), requiring a full pass before fast `set_aabb`
+    /// updates may run [design].
+    pub(crate) hitvol_colliders_changed: bool,
+    /// Hit-volume colliders written since the last refresh or step: (collider, actor body,
+    /// pose on the body), placed by `flush_hit_volumes` / `flush_hit_volumes_fast`.
     pub(crate) hitvol_pending: Vec<(ColliderHandle, RigidBodyHandle, Pose)>,
     /// [`Stats::solver_us`], milliseconds.
     pub(crate) solver_ms: [f64; 6],
+    /// [`Stats::step_cores`].
+    pub(crate) step_cores: crate::step_cores::StepCores,
     /// The moving bodies' poses before the last step, for drawing between steps
     /// (`crate::drawn`).
     pub(crate) before: crate::drawn::Before,
@@ -573,8 +583,10 @@ impl PhysWorld {
             water: Default::default(),
             grip: None,
             standalone_hit_volumes: true,
+            hitvol_colliders_changed: false,
             hitvol_pending: Vec::new(),
             solver_ms: [0.0; 6],
+            step_cores: Default::default(),
             before: Default::default(),
             quarantined: Default::default(),
         }
@@ -1041,6 +1053,36 @@ impl PhysWorld {
         colliders.filter_map(|c| Some(self.w.colliders.get(c)?.compute_aabb().mins.z / k - self.shell_of(c))).reduce(f32::min)
     }
 
+    /// Put reference `form_id`'s first dynamic body at `translation` (game units) and
+    /// row-major `rotation`, still and asleep, its colliders with it: a pose another game
+    /// owns (a co-op guest's copy of an object the host's world moves), so the body is
+    /// moved where it is instead of being built again at every pose that comes in. The
+    /// next query sees it there; it stays until something wakes it. False when the
+    /// reference has no dynamic body or the pose is not a rotation.
+    pub fn place_ref_body(&mut self, form_id: u32, translation: [f32; 3], rotation: &[f32; 9]) -> bool {
+        let Ok(rot) = convert::rotation(rotation) else { return false };
+        let p = Pose::from_parts(vec3(translation) * self.k, rot);
+        if !p.translation.is_finite() {
+            return false;
+        }
+        let Some(b) = self.refs.get(&form_id).and_then(|bs| bs.iter().copied().find(|&b| self.w.bodies.get(b).is_some_and(|x| x.is_dynamic()))) else { return false };
+        let body = &mut self.w.bodies[b];
+        body.set_position(p, false);
+        body.set_linvel(Vector::ZERO, false);
+        body.set_angvel(Vector::ZERO, false);
+        body.sleep();
+        for c in body.colliders().to_vec() {
+            if let Some(co) = self.w.colliders.get_mut(c) {
+                if let Some(rel) = co.position_wrt_parent().copied() {
+                    co.set_position(p * rel);
+                }
+            }
+        }
+        self.before.forget(b);
+        self.mark_dirty(DirtyBy::Transform);
+        true
+    }
+
     /// Lift every body of a reference by `dz` game units, as a placement (a teleport: each
     /// body wakes, and the next query sees it there). How many bodies moved.
     pub fn lift_ref(&mut self, form_id: u32, dz: f32) -> usize {
@@ -1134,7 +1176,9 @@ impl PhysWorld {
         self.keep_poses_before();
         {
             let _span = tracing::info_span!("phys::rapier_step").entered();
+            let began = crate::step_cores::begin();
             self.step_world();
+            crate::step_cores::end(began, &mut self.step_cores);
             let c = &self.w.physics_pipeline.counters;
             for (a, t) in self.solver_ms.iter_mut().zip([c.solver.velocity_assembly_time, c.solver.velocity_resolution_time, c.stages.collision_detection_time, c.stages.island_construction_time, c.stages.ccd_time, c.step_time]) {
                 *a += t.time_ms();
@@ -1146,6 +1190,7 @@ impl PhysWorld {
         }
         self.dirty_by = 0;
         self.dirty = false;
+        self.hitvol_colliders_changed = false;
         self.new_bodies.clear();
         self.struck.clear();
         // The positive step consumed the old changes. Keep any marks/new bodies
@@ -1186,12 +1231,44 @@ impl PhysWorld {
         self.update_queries_for(QueryConsumer::Cast);
     }
 
+    /// Bring the broad phase up to date for queries whose [`Filter`] ignores `Owner::Actor`
+    /// hit volumes (`no_actors: true` or `exclude_layers` containing `layers::actor_volumes()`).
+    /// Skips a `HitVolume`-only dirty mark so `step()` can absorb it without an extra full
+    /// broad-/narrow-phase refresh [design].
+    pub fn update_queries_no_hitvol(&mut self) {
+        self.refresh_queries(QueryConsumer::Cast, false);
+    }
+
     /// [`PhysWorld::update_queries`], counted for `by` in [`RefreshStats`] (the same work
     /// whoever asks).
     pub fn update_queries_for(&mut self, by: QueryConsumer) {
+        self.refresh_queries(by, !matches!(by, QueryConsumer::Controller | QueryConsumer::Npc));
+    }
+
+    fn refresh_queries(&mut self, by: QueryConsumer, include_hit_volumes: bool) {
+        const HITVOL: u8 = 1 << DirtyBy::HitVolume as u8;
         if self.dirty {
+            // Controller and NPC movement ignore actor hit volumes (`combat.md §5.2`).
+            // Keep them dirty for the next cast or step that needs them.
+            if !include_hit_volumes && self.dirty_by == HITVOL {
+                return;
+            }
             // Only when there is work: this is called before every query.
             let _span = tracing::info_span!("phys::query_refresh").entered();
+            // Hit-volume-only dirty marks (`NO_CONTACTS` capsules, standalone or attached)
+            // can update their BVH leaves directly via `BroadPhaseBvh::set_aabb` without
+            // running a full zero-dt narrow-phase and island repair pass [design].
+            if self.dirty_by == HITVOL
+                && self.new_bodies.is_empty()
+                && self.pending_sleep.is_empty()
+                && self.struck.is_empty()
+                && self.flush_hit_volumes_fast()
+            {
+                self.count_refresh(by);
+                self.dirty = false;
+                self.dirty_by = 0;
+                return;
+            }
             self.count_refresh(by);
             // Standalone hit volumes written since the last refresh (`crate::actors`).
             self.flush_hit_volumes();
@@ -1281,6 +1358,7 @@ impl PhysWorld {
             self.new_bodies.clear();
             self.dirty = false;
             self.dirty_by = 0;
+            self.hitvol_colliders_changed = false;
             if !self.w.quarantine().is_empty() {
                 self.handle_quarantine();
             }
@@ -1295,7 +1373,34 @@ impl PhysWorld {
     /// Scene queries on the current state (updates the broad phase first if needed).
     pub fn queries(&mut self) -> Queries<'_> {
         self.update_queries();
-        Queries { world: self }
+        Queries { world: self, skip_hit_volumes: false }
+    }
+
+    /// Scene queries for callers that ignore `Owner::Actor` hit volumes (e.g. sight rays,
+    /// foot IK, ground probes, world-only clearance casts). Skips `HitVolume`-only refreshes
+    /// so actor pose writes do not trigger redundant full-world broad-phase rebuilds [design].
+    pub fn queries_no_hitvol(&mut self) -> Queries<'_> {
+        self.update_queries_no_hitvol();
+        Queries { world: self, skip_hit_volumes: true }
+    }
+
+    /// Scene queries for a ray that needs actor capsules only when they could be hit [design].
+    /// Ragdolls and character controllers remain visible in either case.
+    pub fn queries_for_ray(&mut self, origin: [f32; 3], direction: [f32; 3], reach: f32, filter: &Filter) -> Queries<'_> {
+        if filter.no_actors
+            || (filter.exclude_layers.contains(crate::layers::BIPED)
+                && filter.exclude_layers.contains(crate::layers::DEAD_BIP))
+        {
+            return self.queries_no_hitvol();
+        }
+        if self.dirty_by & (1 << DirtyBy::HitVolume as u8) == 0 {
+            return self.queries();
+        }
+        let k = self.k;
+        let may_hit = vec3(direction).try_normalize().is_some_and(|dir| {
+            self.ray_may_hit_volume(&Ray::new(vec3(origin) * k, dir), reach * k, filter)
+        });
+        if may_hit { self.queries() } else { self.queries_no_hitvol() }
     }
 
     pub(crate) fn mark_dirty(&mut self, by: DirtyBy) {
@@ -1386,6 +1491,7 @@ impl PhysWorld {
         s.joints = self.w.impulse_joints.len();
         (s.quarantined_bodies, s.quarantined_colliders) = self.quarantined.counts();
         s.solver_us = self.solver_ms.map(|v| (v * 1000.0) as u64);
+        s.step_cores = self.step_cores;
         s
     }
 
@@ -1436,8 +1542,10 @@ impl PhysWorld {
             water: self.water.clone(),
             grip: self.grip.clone(),
             standalone_hit_volumes: self.standalone_hit_volumes,
+            hitvol_colliders_changed: self.hitvol_colliders_changed,
             hitvol_pending: self.hitvol_pending.clone(),
             solver_ms: self.solver_ms,
+            step_cores: self.step_cores,
             before: self.before.clone(),
             quarantined: self.quarantined.clone(),
         }
@@ -1616,6 +1724,7 @@ pub struct SweepHit {
 /// Read-only scene queries on an up-to-date world (from [`PhysWorld::queries`]).
 pub struct Queries<'a> {
     world: &'a PhysWorld,
+    skip_hit_volumes: bool,
 }
 
 impl Queries<'_> {
@@ -1626,7 +1735,15 @@ impl Queries<'_> {
 
     fn with_filter<R>(&self, filter: &Filter, f: impl FnOnce(QueryFilter) -> R) -> R {
         let w = &self.world.w;
-        let pred = |_: ColliderHandle, c: &Collider| filter.accepts(c, &w.bodies);
+        let pred = |_: ColliderHandle, c: &Collider| {
+            if self.skip_hit_volumes
+                && c.collision_groups() == crate::actors::NO_CONTACTS
+                && matches!(Owner::decode(c.user_data), Some(Owner::Actor { .. }))
+            {
+                return false;
+            }
+            filter.accepts(c, &w.bodies)
+        };
         f(QueryFilter::default().exclude_sensors().predicate(&pred))
     }
 

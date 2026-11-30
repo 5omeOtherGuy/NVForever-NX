@@ -360,6 +360,28 @@ greyed when not in co-op):
 
 **Launcher:** the Windows Firewall button stays (it is also needed for direct UDP).
 
+### Local sockets and Windows Firewall
+
+- [design] A loopback address code offers loopback candidates only and skips LAN address
+  discovery. Network hosts without a default route can use an active LAN IPv4 address.
+  Network codes keep the LAN broadcast candidates. A host with no usable local IPv4
+  address skips router mapping and uses the limited broadcast address in the code if
+  no public address is available. The birthday punch's extra sockets use loopback when
+  the session's sockets are loopback-only.
+- [design] The in-process matchmaking test service (`NVF_COOP_SIGNAL=local`) starts on the
+  first explicit online Co-op action that needs it, including Browse. Split screen and direct
+  loopback joins do not start it.
+- [design] The `--host <port>` and `--join <code-or-address>` game flags reach the existing
+  play startup Co-op configuration as one-time requests. Host ports are 1–65535. The two
+  flags are mutually exclusive and each conflicts with both split-screen flags. A live
+  host passes lobby details through save-load handoff. An online code can be reclaimed
+  when the matchmaking service retains the lobby across game processes. The in-process
+  test service starts with an empty lobby store in the successor process.
+- [design] Default Windows tests use loopback UDP for local transport and keep wildcard
+  UDP and live TCP listeners opt-in. The launcher report deletion tests use scripted status
+  codes for local cleanup and refusal handling. To run a listener test, pass its fully
+  qualified name as the Cargo test filter and add `-- --ignored --exact`.
+
 ---
 
 ## 11. What gets removed
@@ -385,6 +407,7 @@ The CO-OP launcher page's Steam mentions go too.
 | Smoke | A `[[scenario]]`: a host and a guest on one PC through the stand-in service on loopback, expecting the guest in as player 2 and a `lan` or `direct` path. This is the duo run of 2026-11-24 made into data. Built 2026-11-25 as `coop-online-local-duo-browse` (tools/smoke/scenarios.toml): the service runs in the game (`NVF_COOP_SIGNAL=local`, `nvf-signal-server` in-process) and the guest is a session with no window in the same process (`NVF_COOP_TEST_GUEST`), since the smoke runner starts one game per scenario; the guest goes through the service, join approval, the checks and the Noise session as a second game would. |
 | Field | Phase 2 build: a `co-op connect:` log line per join with the pair kind chosen, NAT kinds, and time to connect. Gathered **only** through the player reports pipeline when a player opted in (charter: player reports), never from the service. |
 | Bandwidth | Repeat the section 1 measurement on the Strip, in a big fight, and in a 6-player lobby. |
+| Fuzz | Property tests (`proptest`, in `cargo test`; #4948) throw arbitrary and mutated bytes at every decoder a peer, a router or the network reaches, and check that none panics, that what decodes encodes back to bytes that decode the same, and that a valid message with a byte changed is refused or decodes as its bytes say. `crates/nvf-nat/tests/fuzz.rs`: STUN `decode` and `Gather`, `portmap::decode` and `Mapper`, the hosted relay's `decode`, `Server` (what it sends is bounded by what came in) and `Client`. `crates/nvf-signal/tests/fuzz.rs`: every `FromService` frame (valid, mutated, cut short, made up) through `HostClient`/`GuestClient::on_text`, `Code`, `JoinForm` and `BrowseQuery::parse`, `WireCandidate::parse`, and the stand-in's `create`, `open` and socket frames (every answer a valid `FromService`). `engine/nvf-coop/src/fuzz.rs`: `net.rs` `decode` under every kind byte and every body length, the reliable items (`repl` `unpack_*`, `ActorPose::read`, `progress::decode`, `Action::decode`, `Guard::admit_item`), the reliable stream over a link that drops, repeats and reorders frames with a peer's made-up frames mixed in, `noise::Secure::open` (random bytes never open, before or after a handshake; a sealed packet with any byte changed never opens) and `online::parse_probe`. nvf-play: `coop_social::wire::Msg::decode` and `world_marks::PingMsg::decode`. What they found and was fixed: a `Place` or `Exists` change carried a NaN or infinite position, rotation or scale through to the object (`repl` now reads them finite, as every other float); a name with control characters or invalid UTF-8 decoded as sent, while every encoder writes it cleaned (`net.rs` `Reader::name` cleans it); the lowest pitch byte and the lowest 24-bit position decoded one step past what the encoder writes (clamped). Cases found are kept in the `proptest-regressions` files. |
 
 ---
 
@@ -513,7 +536,15 @@ The follow-ups §16 listed, ported onto main's seam and Co-op screens [design]:
   service in the game (`nvf-signal-server`), and `NVF_COOP_TEST_GUEST=<name>` joins the
   host's online code from a thread with a key of its own, so one launch checks the online
   path offline (smoke `coop-online-local-duo-browse`).
-- **Not ported**: split screen's relay (split screen is not on main; #4845 brings it).
+- **Not ported**: split screen's relay. Split screen came to main with #4845 (merged with
+  main 2026-11-28) as a lobby for this PC only (`seam::loopback::Udp`, a `SharedSecret`,
+  docs/design/split-screen.md), beside the network lobbies: a `127.0.0.1:<port>#<secret>`
+  code joins it, any other goes to `connect::guest_link`. #3910's relay (a guest passing a
+  game behind it to its host, `Msg::Relayed`, and a split lobby that opens to online players
+  on Create Lobby) needs a new message kind and the session's guest side to carry games
+  behind it, so it is left for its own change; until then split screen is not offered in a
+  game that hosts a network lobby or is a guest of one. The wire format is unchanged
+  (protocol 140).
 
 What was run [observed, 2026-11-28, this PC only]: `cargo test -p nvf-coop` (153, the round
 trip's test with them), the nvforever co-op tests (79: the browser's rows and listing, the

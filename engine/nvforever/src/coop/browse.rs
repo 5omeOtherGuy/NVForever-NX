@@ -27,7 +27,7 @@ pub(super) type BrowseJob = Mutex<Receiver<Result<BrowseAnswer, String>>>;
 /// Ask the service for the public lobbies, on a thread. `None`: there is no service (LAN
 /// only, or turned off).
 pub(super) fn start(q: &BrowseQuery) -> Option<BrowseJob> {
-    let service = nvf_coop::signal_io::service()?;
+    let service = super::test_service::service()?;
     let query = wire::BrowseQuery {
         protocol: (!q.all_versions).then_some(nvf_coop::net::VERSION as u32),
         load_order: None,
@@ -67,7 +67,7 @@ pub(super) type ReportJob = Mutex<Receiver<Result<(), String>>>;
 /// Report lobby `code` to the service (docs/design/coop-lobby-browser.md §6: enough reports
 /// from enough addresses hide it from browse), on a thread. `None`: there is no service.
 pub(super) fn report(code: &str) -> Option<ReportJob> {
-    let service = nvf_coop::signal_io::service()?;
+    let service = super::test_service::service()?;
     let code = code.to_string();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -116,6 +116,7 @@ pub(super) fn rows(a: &BrowseAnswer, load_order: &str, favourites: &[String]) ->
                 host_fp: r.host_fp.clone(),
                 favourite: favourites.contains(&r.host_fp),
                 cannot,
+                unofficial: nvf_coop::unofficial(&r.origin).then(|| r.origin.clone()),
             }
         })
         .collect()
@@ -178,14 +179,16 @@ pub(super) fn set_favourite(list: &mut Vec<String>, host_fp: &str, on: bool) {
     }
 }
 
-/// The host's place in the game as the listing names it: the cell's or the worldspace's
-/// name, as a save names it (`nvf_play::console::place_name`).
+/// The host's place in the game as the listing names it: as the Pip-Boy's DATA tab names
+/// it (`nvf_play::pipboy::data::place_name`), an interior's name, outdoors the map
+/// region's. It was taken from the player reference's cell, which is none outdoors, so a
+/// host outside listed no Location (#5002, test 5, in Goodsprings).
 pub(super) fn place_now(world: &World) -> Option<String> {
     let d = &world.get_resource::<nvf_play::PlayWorld>()?.0;
-    let sim = world.get_resource::<nvf_play::sim::SimState>()?;
-    let loc = world.get_resource::<nvf_play::Location>().copied();
-    let cell = loc.and_then(|l| l.interior).or_else(|| sim.world.peek(fnv_sim::FormId::PLAYER_REF).and_then(|s| s.cell).map(|c| c.0))?;
-    Some(nvf_play::console::place_name(d, cell))
+    let loc = *world.get_resource::<nvf_play::Location>()?;
+    let sim = world.get_resource::<nvf_play::sim::SimState>();
+    let feet = world.get_resource::<nvf_play::player::Player>().map(|p| p.feet).or_else(|| sim.and_then(|s| s.world.peek(fnv_sim::FormId::PLAYER_REF)).map(|s| s.pos))?;
+    Some(nvf_play::pipboy::data::place_name(d, loc, feet)).filter(|n| !n.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -194,7 +197,7 @@ mod tests {
     use nvf_signal::wire::BrowseRow;
 
     fn row(code: &str, protocol: u32, hash: &str, km: Option<u32>) -> BrowseRow {
-        BrowseRow { code: code.into(), title: "t".into(), host_name: "h".into(), host_fp: "0123456789abcdef".into(), place: "Goodsprings".into(), players: 2, max_players: 6, locked: false, friendly_fire: false, plugins: 3, region: "OC/AU".into(), km, age: 5, protocol, build: "0.8.1".into(), load_order_hash: hash.into() }
+        BrowseRow { code: code.into(), title: "t".into(), host_name: "h".into(), host_fp: "0123456789abcdef".into(), place: "Goodsprings".into(), players: 2, max_players: 6, locked: false, friendly_fire: false, plugins: 3, region: "OC/AU".into(), km, age: 5, protocol, build: "0.8.1".into(), origin: "lootjunkieazza/nvforever".into(), load_order_hash: hash.into() }
     }
 
     #[test]
@@ -207,6 +210,11 @@ mod tests {
         assert!(r[0].cannot.is_none() && r[0].favourite);
         assert!(r[1].cannot.as_deref().is_some_and(|c| c.contains("another version")) && r[1].ping_ms.is_none());
         assert!(r[2].cannot.as_deref().is_some_and(|c| c.contains("load order")));
+        assert!(r.iter().all(|l| l.unofficial.is_none()));
+        let mut fork = row("FORKED", v, "aa", None);
+        fork.origin = "someone/nvforever".into();
+        let r = rows(&BrowseAnswer { lobbies: vec![fork], cursor: None, total: 1 }, "aa", &[]);
+        assert_eq!(r[0].unofficial.as_deref(), Some("someone/nvforever"));
     }
 
     #[test]

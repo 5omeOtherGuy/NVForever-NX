@@ -339,11 +339,37 @@ pub struct SaveDone {
     pub result: Result<(), String>,
 }
 
+/// Body payload for a queued save: serialized off the main thread in [`start_writer`] so
+/// travel autosaves do not stall the main thread with JSON serialization [design].
+enum UnwrittenBody {
+    Pending(Box<SaveBody>),
+    #[cfg(test)]
+    Bytes(Vec<u8>),
+}
+
+impl UnwrittenBody {
+    fn into_bytes(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Pending(body) => serde_json::to_vec(&body).map_err(|e| e.to_string()),
+            #[cfg(test)]
+            Self::Bytes(bytes) => Ok(bytes),
+        }
+    }
+
+    #[cfg(test)]
+    fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Pending(body) => serde_json::to_vec(body).unwrap(),
+            Self::Bytes(bytes) => bytes.clone(),
+        }
+    }
+}
+
 /// A save whose snapshot is taken, waiting for its picture.
 struct Unwritten {
     path: PathBuf,
     header: SaveHeader,
-    body: Vec<u8>,
+    body: UnwrittenBody,
     kind: SaveKind,
     refs: usize,
     t0: std::time::Instant,
@@ -732,9 +758,16 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
     };
     let refs = game.sim.refs.len();
     let body = SaveBody { format: BODY_FORMAT.into(), game, engine };
-    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     let snapshot_ms = t0.elapsed().as_secs_f64() * 1e3;
-    world.resource_mut::<SaveWrites>().waiting.push(Unwritten { path, header, body: bytes, kind: r.kind, refs, t0, snapshot_ms });
+    world.resource_mut::<SaveWrites>().waiting.push(Unwritten {
+        path,
+        header,
+        body: UnwrittenBody::Pending(Box::new(body)),
+        kind: r.kind,
+        refs,
+        t0,
+        snapshot_ms,
+    });
     Ok(())
 }
 
@@ -1065,11 +1098,21 @@ fn start_writer(w: &mut SaveWrites, batch: Vec<Unwritten>, shot: Option<Shot>) {
     }
     w.in_flight += batch.len();
     let tx = w.tx.clone();
-    w.threads.retain(|t| !t.is_finished());
+    // [design] Hand any still-running writer threads to the new writer thread so sequential
+    // saves (e.g. travel autosave followed closely by a quicksave or second autosave) never
+    // race on the same path or `.bak` file, without blocking the main thread.
+    let prior: Vec<_> = w.threads.drain(..).filter(|t| !t.is_finished()).collect();
     w.threads.push(std::thread::spawn(move || {
+        for prev in prior {
+            let _ = prev.join();
+        }
         let png = shot.and_then(|s| thumbnail_rgb(s.w, s.h, &s.px, s.bgra)).and_then(|rgb| encode_png(&rgb, THUMB_W, THUMB_H)).unwrap_or_default();
         for u in batch {
-            let result = fnv_save::write(&u.path, &u.header, &png, &u.body, u.kind != SaveKind::Manual).map(|()| (u.body.len(), png.len())).map_err(|e| e.to_string());
+            let result = u.body.into_bytes().and_then(|bytes| {
+                fnv_save::write(&u.path, &u.header, &png, &bytes, u.kind != SaveKind::Manual)
+                    .map(|()| (bytes.len(), png.len()))
+                    .map_err(|e| e.to_string())
+            });
             let _ = tx.send(Written { path: u.path, kind: u.kind, result, refs: u.refs, t0: u.t0, snapshot_ms: u.snapshot_ms });
         }
     }));
@@ -1579,7 +1622,7 @@ mod tests {
             assert_eq!(writes.waiting.len(), 1);
             assert!(writes.busy());
             assert_eq!(writes.waiting[0].path, path);
-            let body: SaveBody = serde_json::from_slice(&writes.waiting[0].body).unwrap();
+            let body: SaveBody = serde_json::from_slice(&writes.waiting[0].body.to_bytes()).unwrap();
             let saved_style = body.game.extra.get(&FormId::PLAYER_REF).and_then(|extra| extra.combat_style);
             assert_eq!(saved_style, assign.then_some(FormId(alias)), "save preserves the carrier without silently dropping/remapping it");
             let sim = fnv_sim::World::restore(game.world.forms, game.world.placed, &body.game.sim).unwrap();
@@ -1840,7 +1883,7 @@ mod tests {
         writes.waiting.push(Unwritten {
             path: path.clone(),
             header: SaveHeader::new(SaveKind::Quick),
-            body: b"{}".to_vec(),
+            body: UnwrittenBody::Bytes(b"{}".to_vec()),
             kind: SaveKind::Quick,
             refs: 0,
             t0: std::time::Instant::now(),
@@ -1890,7 +1933,7 @@ mod tests {
         world.resource_mut::<SaveWrites>().waiting.push(Unwritten {
             path: timeout_path.clone(),
             header: SaveHeader::new(SaveKind::Quick),
-            body: b"{}".to_vec(),
+            body: UnwrittenBody::Bytes(b"{}".to_vec()),
             kind: SaveKind::Quick,
             refs: 0,
             t0: std::time::Instant::now(),
@@ -1916,7 +1959,7 @@ mod tests {
         world.resource_mut::<SaveWrites>().waiting.push(Unwritten {
             path: later_path.clone(),
             header: SaveHeader::new(SaveKind::Quick),
-            body: b"{}".to_vec(),
+            body: UnwrittenBody::Bytes(b"{}".to_vec()),
             kind: SaveKind::Quick,
             refs: 0,
             t0: std::time::Instant::now(),

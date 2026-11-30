@@ -163,6 +163,21 @@ impl Msg {
 mod tests {
     use super::*;
 
+    proptest::proptest! {
+        /// Any blob a player's game sends (#4948): no panic, and what decodes encodes to
+        /// bytes that decode the same.
+        #[test]
+        fn any_blob_decodes_or_is_refused(b in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..300)) {
+            for k in 0..=255u8 {
+                let mut b = b.clone();
+                if let Some(x) = b.first_mut() { *x = k; }
+                if let Some(m) = Msg::decode(&b) {
+                    proptest::prop_assert_eq!(Msg::decode(&m.encode()), Some(m));
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_message_comes_back_whole() {
         let all = [

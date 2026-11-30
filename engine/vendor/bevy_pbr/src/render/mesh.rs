@@ -393,6 +393,8 @@ pub fn check_views_need_specialization(
             Has<NvfAmbientOcclusionBindings>,
             // NVForever RTGI volume.
             Has<NvfRtgiVolumeBindings>,
+            // NVForever skin colour.
+            Has<NvfSkinAlbedoBindings>,
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
@@ -420,6 +422,7 @@ pub fn check_views_need_specialization(
             nvf_sun_visibility,
             nvf_ambient_occlusion,
             nvf_rtgi_volume,
+            nvf_skin_albedo,
         ),
     ) in views.iter_mut()
     {
@@ -496,6 +499,10 @@ pub fn check_views_need_specialization(
         // NVForever RTGI volume: as the two above. No shader def follows from the bit.
         if nvf_rtgi_volume {
             view_key |= MeshPipelineKey::NVF_RTGI_VOLUME;
+        }
+        // NVForever skin colour: likewise.
+        if nvf_skin_albedo {
+            view_key |= MeshPipelineKey::NVF_SKIN_ALBEDO;
         }
 
         if view.invert_culling {
@@ -1275,6 +1282,7 @@ impl RenderMeshInstances {
     }
 
     /// Returns the ID of the mesh asset attached to the given entity, if any.
+    #[inline]
     pub fn mesh_asset_id(&self, entity: MainEntity) -> Option<AssetId<Mesh>> {
         match *self {
             RenderMeshInstances::CpuBuilding(ref instances) => instances.mesh_asset_id(entity),
@@ -1284,6 +1292,7 @@ impl RenderMeshInstances {
 
     /// Constructs [`RenderMeshQueueData`] for the given entity, if it has a
     /// mesh attached.
+    #[inline]
     pub fn render_mesh_queue_data(&self, entity: MainEntity) -> Option<RenderMeshQueueData<'_>> {
         match *self {
             RenderMeshInstances::CpuBuilding(ref instances) => {
@@ -1297,6 +1306,7 @@ impl RenderMeshInstances {
 
     /// Inserts the given flags into the CPU or GPU render mesh instance data
     /// for the given mesh as appropriate.
+    #[inline]
     fn insert_mesh_instance_flags(&mut self, entity: MainEntity, flags: RenderMeshInstanceFlags) {
         match *self {
             RenderMeshInstances::CpuBuilding(ref mut instances) => {
@@ -1310,11 +1320,13 @@ impl RenderMeshInstances {
 }
 
 impl RenderMeshInstancesCpu {
+    #[inline]
     fn mesh_asset_id(&self, entity: MainEntity) -> Option<AssetId<Mesh>> {
         self.get(&entity)
             .map(|render_mesh_instance| render_mesh_instance.mesh_asset_id())
     }
 
+    #[inline]
     fn render_mesh_queue_data(&self, entity: MainEntity) -> Option<RenderMeshQueueData<'_>> {
         self.get(&entity)
             .map(|render_mesh_instance| RenderMeshQueueData {
@@ -1326,6 +1338,7 @@ impl RenderMeshInstancesCpu {
 
     /// Inserts the given flags into the render mesh instance data for the given
     /// mesh.
+    #[inline]
     fn insert_mesh_instance_flags(&mut self, entity: MainEntity, flags: RenderMeshInstanceFlags) {
         if let Some(instance) = self.get_mut(&entity) {
             instance.set_flags(instance.flags() | flags);
@@ -1334,11 +1347,13 @@ impl RenderMeshInstancesCpu {
 }
 
 impl RenderMeshInstancesGpu {
+    #[inline]
     fn mesh_asset_id(&self, entity: MainEntity) -> Option<AssetId<Mesh>> {
         self.get(&entity)
             .map(|render_mesh_instance| render_mesh_instance.mesh_asset_id())
     }
 
+    #[inline]
     fn render_mesh_queue_data(&self, entity: MainEntity) -> Option<RenderMeshQueueData<'_>> {
         self.get(&entity)
             .map(|render_mesh_instance| RenderMeshQueueData {
@@ -2996,7 +3011,7 @@ impl GetBatchData for MeshPipeline {
                     mesh_slabs,
                     lightmap_slab: maybe_lightmap.map(|lightmap| lightmap.slab_index.0),
                 },
-                mesh_instance.mesh_asset_id(),
+                mesh_asset_id,
             )),
         ))
     }
@@ -3022,7 +3037,8 @@ impl GetFullBatchData for MeshPipeline {
         };
 
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let mesh_slabs = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id())?;
+        let mesh_asset_id = mesh_instance.mesh_asset_id();
+        let mesh_slabs = mesh_allocator.mesh_slabs(&mesh_asset_id)?;
         let maybe_lightmap = lightmaps.render_lightmaps.get(&main_entity);
         let material_bind_group_index = mesh_instance.material_bindings_index();
 
@@ -3034,7 +3050,7 @@ impl GetFullBatchData for MeshPipeline {
                     mesh_slabs,
                     lightmap_slab: maybe_lightmap.map(|lightmap| lightmap.slab_index.0),
                 },
-                mesh_instance.mesh_asset_id(),
+                mesh_asset_id,
             )),
         ))
     }
@@ -3183,7 +3199,10 @@ bitflags::bitflags! {
         // `NvfRtgiVolumeBindings` (bindings 47-49). Sets no shader def: a material that reads
         // them pushes its own.
         const NVF_RTGI_VOLUME                   = 1 << 30;
-        const LAST_FLAG                         = Self::NVF_RTGI_VOLUME.bits();
+        // NVForever skin colour (engine/vendor/README.md): the view has
+        // `NvfSkinAlbedoBindings` (binding 51).
+        const NVF_SKIN_ALBEDO                   = 1 << 31;
+        const LAST_FLAG                         = Self::NVF_SKIN_ALBEDO.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -3800,6 +3819,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
         // occlusion there); the layout keeps bindings 43-44 either way.
         if key.contains(MeshPipelineKey::NVF_AMBIENT_OCCLUSION) && depth_write_enabled {
             shader_defs.push("NVF_AMBIENT_OCCLUSION".into());
+        }
+
+        // NVForever skin colour (engine/vendor/README.md): bindings 51-52 are in the layout.
+        if key.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
+            shader_defs.push("NVF_SKIN_ALBEDO".into());
         }
 
         if self.binding_arrays_are_usable {

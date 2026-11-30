@@ -943,7 +943,7 @@ fn release_now(main: DlssMainState, dlss_view: bool) -> bool {
 pub(crate) fn configure(views: Query<(&ExtractedView, &PreparedUpscale)>, sizes: Res<OptimalSizes>, main: Res<DlssMainState>) {
     let dlss_view = views.iter().find_map(|(view, prepared)| match prepared.camera.settings {
         UpscaleSettings::Dlss(quality) => Some((view, quality)),
-        UpscaleSettings::Fsr(_) => None,
+        UpscaleSettings::Fsr(_) | UpscaleSettings::Sgsr2(_) => None,
     });
     if release_now(*main, dlss_view.is_some()) {
         release();
@@ -1062,11 +1062,14 @@ pub(crate) fn dlss_pass(
 ///
 /// Both carry the GPU allocator's block sizes for this machine's GPU budget
 /// (memory_budget.rs, #2754).
-pub fn render_plugin() -> bevy::render::RenderPlugin {
+pub fn render_plugin(benchmarking: bool) -> bevy::render::RenderPlugin {
     let adapter_name = adapter_pin();
     let memory_hints = crate::memory_budget::hints_at_start();
+    // Benchmark diagnostics need timestamps. Pipeline-statistics queries can be left
+    // open by the exterior prepass when its draw list is still being built.
+    let disabled_features = benchmarking.then_some(wgpu::Features::PIPELINE_STATISTICS_QUERY);
     bevy::render::RenderPlugin {
-        render_creation: bevy::render::settings::WgpuSettings { adapter_name, memory_hints, ..default() }.into(),
+        render_creation: bevy::render::settings::WgpuSettings { adapter_name, memory_hints, disabled_features, ..default() }.into(),
         ..default()
     }
 }
@@ -1310,9 +1313,17 @@ mod tests {
     fn without_a_pin_the_renderer_plugin_is_bevys_default() {
         // No loader ran in the tests: no pin.
         assert_eq!(adapter_pin(), None);
-        let plugin = render_plugin();
+        let plugin = render_plugin(false);
         let bevy::render::settings::RenderCreation::Automatic(settings) = plugin.render_creation else { panic!("automatic creation") };
         assert_eq!(settings.adapter_name, None);
+        assert_eq!(settings.disabled_features, None);
+    }
+
+    #[test]
+    fn benchmark_renderer_disables_only_pipeline_statistics() {
+        let plugin = render_plugin(true);
+        let bevy::render::settings::RenderCreation::Automatic(settings) = plugin.render_creation else { panic!("automatic creation") };
+        assert_eq!(settings.disabled_features, Some(wgpu::Features::PIPELINE_STATISTICS_QUERY));
     }
 
     #[test]

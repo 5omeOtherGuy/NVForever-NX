@@ -260,7 +260,7 @@ expect = [
   { re = 'load: restored .*death-recovery-living\.nvfsave: \d+ changed references', count = 1, label = "the new run restores the living save" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window is shown" },
   { text = "the new run took over and its world is in; ending it", label = "the restored world comes in" },
-  { re = 'load: the new run is up after [\d.]+ s; ending this one', label = "the old run ends after takeover" },
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends after takeover, before the new run opens its GPU device" },
   { text = "No living save could be loaded", count = 0, label = "the usable living save is not rejected" },
   { re = 'before the world was in|before it was ready|the previous run did not end normally', count = 0, label = "no handoff timeout or crash" },
 ]
@@ -1933,6 +1933,31 @@ expect = [
 ]
 
 [[scenario]]
+name = "first-person-pistol-step-rate"
+source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace; docs/spec-notes/animation.md §9.5): with the 9mm Pistol out, the first-person movement clips step at the original's rate, 1.94 a second walking forward and 2.81-2.91 running; the exit summary counts the arms rig's steps (the start is on the main street clear of the rough ground by the west houses, so the run is one steady stretch)"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_MOVE = "9:1:0:walk,15:1:0,34:0:0" }
+args = ["--pos=-74900,2048,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--hour", "12", "--no-movement-inertia"]
+run_seconds = 37
+expect = [
+  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [1.85, 2.03], label = "walking forward with the pistol steps as the original's 1.94 a second" },
+  { re = 'player first-person steps summary: walking .*, running (?P<n>[\d.]+) a second', range = [2.72, 2.97], label = "running forward with the pistol steps as the original's 2.81-2.91 a second" },
+]
+
+[[scenario]]
+name = "first-person-pistol-step-rate-limping"
+source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace): the pistol's pace leaves limping alone; with the left leg crippled the hurt clips keep the ground-speed match, about 2.2 a second walking (the original 2.01-2.12)"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--no-movement-inertia"]
+run_seconds = 18
+expect = [
+  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [2.05, 2.35], label = "limping with the pistol keeps the hurt clips' ground-speed pace" },
+]
+
+[[scenario]]
 name = "movement-inertia"
 source = "owner 2026-11-13 (engine/nvf-play/src/inertia.rs, engine/nvforever/src/player_body.rs, view_sway.rs; docs/design/player-body.md §1.4a.2): the player speeds up over a moment and glides to a stop, the first-person view eases into a crouch and out, the weapon dips on a jump and a landing"
 areas = ["player-body"]
@@ -2166,6 +2191,20 @@ expect = [
   { re = 'motion trace: writing', label = "the trace of the quick shots down the sights, Advanced Movement off is written" },
   { text = "true iron sights: the sights are on the eye", label = "a gun is down its sights for the quick shots, Advanced Movement off" },
   { re = 'player body summary:', label = "the quick shots down the sights, Advanced Movement off: the run reached its end" },
+]
+
+[[scenario]]
+name = "sights-fire-bbgun"
+source = "issue #4960 (the CG02 BB gun's fire clip down the sights, 2hrattackrightis.kf, works the lever by turning the gun up to 78 degrees off the sights hold; the true iron sights kept the gun on the eye and turned the whole arms rig the other way, so the right forearm and sleeve hung into the view): the BB gun 0x000C0327 drawn, down the sights and fired three times 1.5 s apart, the view level; stills 0.1/0.35/0.6/0.8/1.0 s after the second shot (the original throws the hand, the sleeve and the barrel through the camera there: docs/spec-notes/animation.md section 9.5)"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_MOTION_TRACE = "sights-fire-bbgun.csv", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "5:0:-5,6.4:0:-5,7.9:0:-5,9.4:0:-5", NVF_PLAY_TEST_CONTROL = "3:equip=000C0327,3.5:weapon,5.5:aim,6.5:fire,6.6:fire,8:fire,8.1:fire,9.5:fire,9.6:fire", NVF_PLAY_TEST_SHOTS = "8.1:sights_fire_bbgun_a.png,8.35:sights_fire_bbgun_b.png,8.6:sights_fire_bbgun_c.png,8.8:sights_fire_bbgun_d.png,9.0:sights_fire_bbgun_e.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1280x720"]
+run_seconds = 12
+expect = [
+  { text = "true iron sights: the sights are on the eye", label = "the BB gun is down its sights for the shots" },
+  { re = 'while a clip moved the gun down the sights it turned it up to (\d+\.\d) degrees off its hold', range = [30, 180], label = "the BB gun's fire clip turns the gun far off its hold (the lever stroke)" },
+  { re = 'and the sights turned the arms up to (\d+\.\d) degrees off the held gun', range = [0, 3], label = "the sights leave the arms where they line up the held gun while the shot's clip plays" },
 ]
 
 [[scenario]]
@@ -4293,6 +4332,23 @@ expect = [
   "dialogue: conversation with SunnyRef started (topic GREETING)",
   { re = 'ai summary.*\b1 talks started by dialogue packages' },
 ]
+
+[[scenario]]
+name = "force-greet-first-person-weapon"
+source = "#4975: hide the first-person arms and weapon for a conversation, then restore the rig with the weapon still drawn (engine/nvforever/src/player_body.rs)"
+note = "[documented: docs/spec-notes/packages.md section 2 and the force-greet scenario] Sunny opens dialogue with her Dialogue package. Draw the equipped 10mm pistol before entering the Prospector Saloon and let the unattended dialogue aid leave the conversation."
+areas = ["dialogue", "dialogue-packages", "player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/dialogue.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_CONTROL = "8:weapon", NVF_PLAY_TEST_SCRIPT = "14:activate:ProspectorSaloonDoor" }
+args = ["--cell", "Goodsprings", "--play", "--npc-packages", "SunnyRef", "--no-voice"]
+run_seconds = 45
+order = [[
+  { re = 'player body: .* weapon Drawn .* in hand true .* view first', label = "the pistol is drawn in first person before the greeting" },
+  { re = 'SunnyRef: starts a conversation with 0x00000014 from', label = "Sunny's Dialogue package starts the conversation" },
+  { text = "player body: dialogue hides first-person rig (weapon Drawn)", label = "the conversation hides the arms and weapon" },
+  { text = "dialogue: conversation with SunnyRef ended", label = "the conversation ends" },
+  { text = "player body: dialogue releases first-person rig (weapon Drawn)", label = "the rig returns with the pistol still drawn" },
+]]
 
 [[scenario]]
 name = "force-greet-door"
@@ -12528,9 +12584,9 @@ expect = [
 
 [[scenario]]
 name = "load-handoff"
-source = "owner 2026-10-16: loading a save while playing keeps the window: the old run's loading screen stays up while a new run starts behind it with its window hidden, then the new window takes over (engine/nvforever/src/handoff.rs); owner 2026-11-01 (#1357): the new window takes over as soon as its own loading screen is up, and the old run ends then instead of holding its game through the whole load"
+source = "[design] loading a save while playing keeps the window: the old run's loading screen stays up while a new run starts behind it with its window hidden, then the new window takes over (engine/nvforever/src/handoff.rs); (#1357) the new window takes over as soon as its own loading screen is up, and the old run ends then instead of holding its game through the whole load; [design]: the old run ends before the new run opens its GPU device, so the two never have one each"
 areas = ["save"]
-paths = ["engine/nvforever/src/handoff.rs", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/pause.rs"]
+paths = ["engine/nvforever/src/handoff.rs", "engine/nvforever/src/handoff/cover.rs", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/pause.rs", "engine/nvforever/src/readahead.rs"]
 # The save waits past the add-on packs' message boxes (each held 0.3 s), which run to about 13 s.
 env = { NVFOREVER_HOME = "handoff-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:save handoff-test;22:load handoff-test", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
@@ -12545,16 +12601,20 @@ expect = [
   { re = 'load: restored .*handoff-test\.nvfsave: \d+ changed references', label = "the new run restores the save" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window is shown once its loading screen is up (not past the time limit)" },
   { text = "the new run took over and its world is in; ending it", label = "the new run goes on loading alone and its world comes in" },
-  { re = 'load: the new run is up after [\d.]+ s; ending this one', label = "the old run ends when the new one is up" },
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', count = 1, label = "the old run ends when the new run is about to open its GPU device" },
+  { re = 'handoff: the old run \(process \d+\) ended [\d.]+ s after it was told; this run.s GPU device opens', count = 1, label = "the new run opens its GPU device only once the old run has ended" },
+  { text = "GPU device opens anyway", count = 0, label = "the old run does not hang past the wait" },
   { re = 'the previous run did not end normally', count = 0, label = "the new run does not take the old one for a crash" },
   { re = 'before the world was in|before it was ready', count = 0, label = "no time limit or failure" },
   { text = "menu pause: the picture runs again", count = 0, label = "the world behind the loading screen stands still while the new run loads (owner 2026-10-23: a load from the main menu played the opening behind it)" },
+  { text = "the world loads anyway", count = 0, label = "the world does not wait on an old run still going" },
 ]
 order = [[
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends" },
+  { re = 'handoff: the old run \(process \d+\) ended [\d.]+ s after it was told', label = "the new run sees it gone, then opens its GPU device" },
+  { re = 'render: adapter ', label = "the new run's adapter (its device) comes after (never two devices at once)" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window shows" },
-  { re = 'load: the new run is up after [\d.]+ s; ending this one', label = "the old run ends once the new window shows" },
-  { re = 'handoff: the old run has ended after [\d.]+ s; the save goes back now', label = "the new run sees the old one end (#1651)" },
-  { re = 'load: restored .*handoff-test\.nvfsave', label = "only then is the save put back (owner 2026-11-01: the old run does not stay through the load)" },
+  { re = 'load: restored .*handoff-test\.nvfsave', label = "the save is put back" },
   { text = "the new run took over and its world is in; ending it", label = "and the world comes in" },
 ]]
 
@@ -12572,7 +12632,7 @@ expect = [
   { re = 'pause menu: quit$', count = 0, label = "Exit Game is not picked" },
   { text = "load: handing over to a new run with --menu", count = 1, label = "a new run starts for the main menu" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window is shown (not past the time limit)" },
-  { re = 'load: the new run is up after [\d.]+ s; ending this one', label = "the old run ends once the new one is up" },
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends once the new run is about to open its GPU device" },
   { text = "the new run took over and its main menu is in; ending it", label = "the main menu is open" },
   { re = 'before it was ready', count = 0, label = "the new run does not stop at its start" },
 ]
@@ -12593,7 +12653,7 @@ expect = [
   { re = 'load: handing over to a new run with --load .*settings-menu\.json', count = 1, label = "a new run starts for the load" },
   { re = 'load: --load .*settings-menu\.json.*; opening the main menu', count = 1, label = "the new run cannot load the file and opens the main menu" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window is shown (not past the time limit)" },
-  { re = 'load: the new run is up after [\d.]+ s; ending this one', label = "the old run ends" },
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', count = 1, label = "the old run ends before the new run opens its GPU device" },
   { text = "the new run took over and its main menu is in; ending it", label = "the main menu is open" },
   { re = 'load: message box not shown \(unattended run\): the save could not be loaded: --load .*settings-menu\.json', count = 1, label = "the player is told why (the box itself is skipped in unattended runs)" },
 ]
@@ -12686,6 +12746,17 @@ expect = [
   { text = "main menu: Continue is greyed out", label = "the menu takes input (test aid picks Continue, no saves)" },
 ]
 forbid = [{ text = "explore: the free-camera explorer", label = "not the explorer" }]
+
+[[scenario]]
+name = "windows-console-redirection"
+source = "[design] #4982: the Windows GUI executable preserves the smoke runner's redirected output with --console"
+areas = ["main-menu", "release"]
+paths = ["engine/nvforever/src/bin/nvforever.rs", "engine/nvforever/src/launch_console.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "windows-console-home" }
+args = ["--console", "--no-voice"]
+run_seconds = 10
+expect = [{ re = 'main menu: open \(\d+ loading screens, \d+ saves\)', label = "the main menu opens and tracing reaches the redirected log" }]
 
 [[scenario]]
 name = "code-page-936"
@@ -13191,17 +13262,18 @@ expect = [
 
 [[scenario]]
 name = "impact-decals-cap"
-source = "owner 2026-10-20: scorch marks and bullet holes must not be persistent (\"i dont want to jam up the engine remembering all these\"): a small fixed cap, a limited life, gone with their cell (docs/spec-notes/impact-decals.md §3)"
-note = "the minigun (20 shots a second) held for 10 s by the Prospector Saloon while the view sweeps round in 7-degree steps every 0.1 s, pitch -20 and -35 in turn, so the bullets keep landing more than the placement radius (16) from the live holes: more holes are placed than the cap (64) allows alive, and the oldest go"
+source = "owner 2026-10-20 & #3776: world decals stay until more than the limit (default 100, uMaxDecals) are alive, then the oldest count down 10 s and fade out, with a hard ceiling (132 at default 100) bounding bursts (docs/spec-notes/impact-decals.md §3)"
+note = "the minigun (20 shots a second) held for 10 s by the Prospector Saloon while the view sweeps round in 7-degree steps every 0.1 s, pitch -20 and -35 in turn, so more than 100 holes are placed: bursts stay within the hard ceiling (132), excess oldest decals fade out over 10 s after firing ends (t=16 s), and the 100 newest world decals remain alive at t=29 s (13 s after firing)"
 areas = ["combat", "effects"]
 paths = ["engine/nvforever/src/decals.rs"]
 env = { NVF_PLAY_TEST_EQUIP = "0000433F", NVF_PLAY_TEST_GIVE = "0006B53D:600", NVF_PLAY_TEST_LOOK = "2:0:-20,6.0:0:-20,6.1:7:-35,6.2:14:-20,6.3:21:-35,6.4:28:-20,6.5:35:-35,6.6:42:-20,6.7:49:-35,6.8:56:-20,6.9:63:-35,7.0:70:-20,7.1:77:-35,7.2:84:-20,7.3:91:-35,7.4:98:-20,7.5:105:-35,7.6:112:-20,7.7:119:-35,7.8:126:-20,7.9:133:-35,8.0:140:-20,8.1:147:-35,8.2:154:-20,8.3:161:-35,8.4:168:-20,8.5:175:-35,8.6:182:-20,8.7:189:-35,8.8:196:-20,8.9:203:-35,9.0:210:-20,9.1:217:-35,9.2:224:-20,9.3:231:-35,9.4:238:-20,9.5:245:-35,9.6:252:-20,9.7:259:-35,9.8:266:-20,9.9:273:-35,10.0:280:-20,10.1:287:-35,10.2:294:-20,10.3:301:-35,10.4:308:-20,10.5:315:-35,10.6:322:-20,10.7:329:-35,10.8:336:-20,10.9:343:-35,11.0:350:-20,11.1:357:-35,11.2:4:-20,11.3:11:-35,11.4:18:-20,11.5:25:-35,11.6:32:-20,11.7:39:-35,11.8:46:-20,11.9:53:-35,12.0:60:-20,12.1:67:-35,12.2:74:-20,12.3:81:-35,12.4:88:-20,12.5:95:-35,12.6:102:-20,12.7:109:-35,12.8:116:-20,12.9:123:-35,13.0:130:-20,13.1:137:-35,13.2:144:-20,13.3:151:-35,13.4:158:-20,13.5:165:-35,13.6:172:-20,13.7:179:-35,13.8:186:-20,13.9:193:-35,14.0:200:-20,14.1:207:-35,14.2:214:-20,14.3:221:-35,14.4:228:-20,14.5:235:-35,14.6:242:-20,14.7:249:-35,14.8:256:-20,14.9:263:-35,15.0:270:-20,15.1:277:-35,15.2:284:-20,15.3:291:-35,15.4:298:-20,15.5:305:-35,15.6:312:-20,15.7:319:-35,15.8:326:-20,15.9:333:-35", NVF_PLAY_TEST_CONTROL = "3:weapon,5.9:fire,16:fire" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--pos=-67900,1400,8500", "--hour", "12"]
-run_seconds = 19
+run_seconds = 29
 expect = [
-  { re = 'decals summary: (?P<n>\d+) placed', range = [65, 100000], label = "more holes placed than the cap" },
-  { re = 'decals summary: .* at most (?P<n>\d+) alive \(cap 64\)', range = [1, 64], label = "never more than 64 alive" },
-  { re = 'decals summary: .* (?P<n>\d+) removed at the cap', range = [1, 100000], label = "the oldest go at the cap" },
+  { re = 'decals summary: (?P<n>\d+) placed', range = [101, 100000], label = "more holes placed than the 100 world limit" },
+  { re = 'decals summary: .* at most (?P<n>\d+) alive \(limit 100, ceiling 132\)', range = [1, 132], label = "never more than the hard ceiling (132) alive" },
+  { re = 'decals summary: .* (?P<n>\d+) still alive;', range = [100, 100], label = "the 100 newest world decals stay alive well past 10 s" },
+  { re = 'decals summary: .* (?P<n>\d+) faded out after 10 s', range = [1, 100000], label = "excess oldest world decals count down 10 s and fade out" },
 ]
 
 [[scenario]]
@@ -14570,7 +14642,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15212,8 +15284,51 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
+
+[[scenario]]
+name = "pad-bindings-write"
+source = "controller combos, double taps and holds on the Controls tab, the built-in holds split into their own controls (controller only), every overlap warned of and none refused (docs/design/controller.md §2a); the first half of a round trip (pad-bindings-read starts in the same home), run them together"
+note = "no controller is connected in a smoke run: the gestures' capture and the bindings' acting are covered by the unit tests (pad/capture.rs, pad/resolver.rs); this checks the rows, the aids, the overlap warnings and the INI"
+areas = ["main-menu", "save"]
+paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/pad.rs", "engine/nvf-play/src/pad/**", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/settings_view.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVFOREVER_HOME = "pad-bindings-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:19", NVF_PLAY_TEST_SETTINGS = "11:device:Controller,12:padbind:Toggle Light=LB + A,13:padbind:Holster Weapon=Double X,14:padbind:Rest=Hold Back,15:hold-time:0.5,16:double-tap:0.25,17:combo-window:0.15", NVF_PLAY_TEST_PAUSE_MENU = "11.5:defaults,12.6:shot:combo,13.6:shot:double,14.6:shot:hold,17.6:shot:timing" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 21
+expect = [
+  { text = "controls: input device Controller", label = "the Controls tab's first row picks the controller" },
+  { text = "controls: every control back to the game's controller buttons", label = "Defaults first, so a home kept from an earlier run starts from the game's buttons" },
+  { text = "controls: Toggle Light bound to controller LB + A (was With Menu Mode)", label = "a combo binds the light, split off Menu Mode's hold" },
+  { re = 'controls: warning: A does not act as Activate while LB is held', label = "the combo's overlap with Activate's A is warned of, not refused" },
+  { text = "controls: Holster Weapon bound to controller Double X (was With Ready Item)", label = "a double tap binds Holster Weapon, split off Ready Item's hold" },
+  { text = "controls: Rest bound to controller Hold Back (was Back)", label = "a hold binds Rest" },
+  { text = "controls: Hold Time 0.50 s", label = "the Hold time row is set" },
+  { text = "pause menu: screenshot pause_controls_combo.png", label = "a frame of the combo's row" },
+  { text = "pause menu: screenshot pause_controls_double.png", label = "a frame of the double tap's row" },
+  { text = "pause menu: screenshot pause_controls_hold.png", label = "a frame of the hold's row" },
+  { text = "pause menu: screenshot pause_controls_timing.png", label = "a frame of the timing rows" },
+  { text = "controls: Double Tap Window 0.25 s", label = "the Double-tap window row is set" },
+  { text = "controls: Combo Window 0.150 s", label = "the Combo window row is set (combos pressed nearly together, as seen in game)" },
+]
+order = [["controls: input device Controller", "controls: every control back to the game's controller buttons", "controls: Toggle Light bound to controller LB + A", "controls: Holster Weapon bound to controller Double X", "controls: Hold Time 0.50 s"]]
+
+[[scenario]]
+name = "pad-bindings-read"
+source = "the second half of the binding kinds' round trip: a new start in pad-bindings-write's home takes the combo, the double tap and the three timings it stored"
+areas = ["main-menu", "save"]
+paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/pad/binding.rs"]
+env = { NVFOREVER_HOME = "pad-bindings-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 12
+expect = [
+  { re = 'controls: (\d+) of \1 line\(s\) read from .*NVForever\.ini, .*\[Controller\] Toggle Light With Menu Mode -> LB \+ A', label = "the stored combo is taken at the start, every line there" },
+  { re = 'controls: \d+ of \d+ line\(s\) read .*\[Controller\] Holster Weapon With Ready Item -> Double X', label = "the stored double tap" },
+  { re = 'controls: \d+ of \d+ line\(s\) read .*\[Controller\] Rest Back -> Hold Back', label = "the stored hold" },
+  { re = 'controls: \d+ of \d+ line\(s\) read .*\[Controller\] Hold Time 0\.5, \[Controller\] Double Tap Window 0\.25, \[Controller\] Combo Window 0\.15', label = "the stored timings" },
+  { re = 'controls: warning: A does not act as Activate while LB is held', label = "the overlap read is warned of again" },
+]
+forbid = [{ re = 'controls: .* not read|\[Controller\] .*=.* \(', label = "no stored line is refused" }]
 
 [[scenario]]
 name = "look-sensitivity-write"
@@ -15243,7 +15358,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 137 of 137 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -20019,10 +20134,12 @@ areas = ["combat", "render"]
 paths = ["engine/nvforever/src/decals.rs", "engine/nvf-play/src/combat.rs", "engine/nvforever/src/shot_fx.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:20", NVF_PLAY_TEST_CONTROL = "10:weapon,14:aimnpc=0.6,14.1:fire,14.5:aimnpc=0.6,14.6:fire,15:aimnpc=0.6,15.1:fire,15.4:aimnpc=0.6,15.5:fire", NVF_PLAY_TEST_SHOTS = "15.8:decals_blood.png" }
 args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
-run_seconds = 20
+run_seconds = 30
 expect = [
   { re = 'decals: \w+ leaves \w+ \(\S+\) on actor [0-9A-F]{8}', label = "a shot leaves blood on Pete" },
   { re = 'decals summary: \d+ placed \((?P<n>\d+) on actors\)', range = [1, 3], label = "no more than three on him" },
+  { re = 'decals summary: .* (?P<n>\d+) still alive;', range = [1, 100], label = "world blood splatters stay alive well after 10 s while under the limit (#3776)" },
+  { re = 'decals summary: .* (?P<n>\d+) faded out after 10 s', range = [1, 100], label = "body decals on Chet still count down 10 s and fade out (#3776)" },
   { re = 'combat: blood on the world behind shot actors: chance \d', label = "the first shot on Chet rolls for blood on the world (the chance and fCombatEnvironmentBloodChance logged)" },
   { re = 'decals: \w+ splatters blood \(\w+\) on the world behind a shot actor at', label = "a shot on Chet splatters blood on the counter, wall or floor behind or below him" },
   { re = 'combat summary: blood on the world behind 00104C79: (?P<n>\d+) splatters from', range = [1, 4], label = "one splatter at most a shot on Chet (the player's four; his return fire on the player splatters on its own)" },
@@ -29245,7 +29362,7 @@ forbid = [{ text = "pipelines not ready after", label = "the pipelines' cap" }]
 [[scenario]]
 name = "start-conversation-walks-up"
 source = "issue #1544 (owner): a script's StartConversation from far off opened the conversation at once. With the AI running, the speaker now walks up first (fnv_game Game::walk_up_greet, fnv_ai Ai::walk_up_step). First checked with Nelson's explorer 01; since #4919 the explorers do not come (their script's evp drops the walk-up, as in the original; smoke nelson-explorers-stay), so the case is the original's own from #4919: Goodsprings settler GSSettlerAM 0x00104F0A, called by a script from 1,200 units, walked over and talked in 13 s"
-note = "the player about 1,200 units east of the settler at noon (he is at (-71492, 4001)); a test-aid script calls StartConversation player at 3 s"
+note = "the player about 1,200 units east of the settler at noon (he is at (-71492, 4001)); a test-aid script calls StartConversation player at 3 s. He walks (#4935: the original's at about 85 units/s); ours arrived after about 9 s on 2026-11-28"
 areas = ["ai", "dialogue", "scripts"]
 paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-game/src/dialogue.rs", "crates/fnv-game/src/functions/misc.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "3:call:0x00104F0A:StartConversation:player" }
@@ -29253,7 +29370,7 @@ args = ["--world", "WastelandNV", "--pos=-70300,4000,9000", "--play", "--hour", 
 run_seconds = 60
 order = [[
   { re = 'GoodspringsSettler03Ref: walks up to the player for a script.s StartConversation: (?P<n>\d+) units away', range = [800, 1500], label = "the settler sets off instead of talking from there" },
-  { re = 'GoodspringsSettler03Ref: has walked up to the player \((?P<n>\d+) units\) and starts the conversation, line', range = [0, 150], label = "it opens the conversation once near the player", known_failing = "#4935: the settler's walk-up gives up on its first step ('gets no nearer to the player') and the conversation opens from where he stands; the original's walked over in 13 s from 1,200 units" },
+  { re = 'GoodspringsSettler03Ref: has walked up to the player \((?P<n>\d+) units\) and starts the conversation, line', range = [0, 150], label = "it opens the conversation once near the player (#4935; the original's from 121 units after 13 s)" },
   { text = "conversation with GoodspringsSettler03Ref started (topic GREETING)", label = "then the conversation starts" },
 ]]
 
@@ -30645,6 +30762,28 @@ expect = [
 ]
 
 [[scenario]]
+name = "sgsr2-quality"
+source = "[design] docs/design/sgsr2-upscaling.md: dispatch both passes with a non-multiple-of-eight view"
+areas = ["graphics"]
+paths = ["engine/nvforever/src/upscaler*", "engine/nvforever/src/upscaler/**", "engine/vendor/sgsr2/**"]
+env = { WGPU_BACKEND = "vulkan" }
+args = ["--cell", "Goodsprings", "--size", "1281x721", "--upscaler", "sgsr2", "--upscaler-quality", "quality", "--no-voice", "--no-lodgen"]
+run_seconds = 18
+expect = ["SGSR 2 Quality active; native anti-aliasing off", "SGSR 2 dispatch active: Quality, 854x480 -> 1281x721"]
+forbid = ["sgsr2-unsupported", "Shader validation error", "Validation Error"]
+
+[[scenario]]
+name = "sgsr2-live-switch"
+source = "[design] docs/design/sgsr2-upscaling.md: change the quality and switch between native AA, SGSR 2 and FSR live"
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/upscaler*", "engine/nvforever/src/upscaler/**", "engine/vendor/sgsr2/**", "engine/nvforever/src/settings.rs", "engine/nvforever/src/graphics.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { WGPU_BACKEND = "vulkan", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:20", NVF_PLAY_TEST_SETTINGS = "11:upscaler=SGSR 2,12:anti-aliasing=Off,13:upscaler-quality=Ultra Performance,15:upscaler=FSR 3.1,17:upscaler=Off" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--upscaler", "off", "--msaa", "4", "--no-voice", "--no-lodgen"]
+run_seconds = 22
+expect = ["SGSR 2 dispatch active: Quality, 853x480 -> 1280x720", "SGSR 2 dispatch active: Ultra Performance, 426x240 -> 1280x720", "FSR dispatch active: 3.1.4, 426x240 -> 1280x720", "upscaler: Off asked for, Off draws", "graphics: multisampling 4x"]
+forbid = ["settings: anti-aliasing Off", "FSR dispatch failed", "sgsr2-unsupported", "Shader validation error", "Validation Error"]
+
+[[scenario]]
 name = "fsr-quality"
 source = "docs/design/fsr-upscaling.md: real FSR dispatch with skinned/alpha-tested inputs, full-resolution postprocessing and HUD"
 areas = ["graphics"]
@@ -31186,7 +31325,7 @@ expect = [
 ]
 order = [[
   { re = 'frame generation: [1-9]\d* real frames and [1-9]\d* generated in ', label = "generated frames in play" },
-  { re = 'load: the new run is up after [\d.]+ s; ending this one', label = "the old run ends once the new one is up" },
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends before the new run opens its GPU device" },
   { re = 'DLSS: exit: the run hands over to a new one: [1-9]\d* FSR frame generation presenter\(s\) stopped and joined', label = "the presenters stopped first" },
   { text = "DLSS: shutdown: slShutdown eOk", label = "slShutdown after the presenters stopped" },
   { text = "DLSS: exit: the run hands over to a new one: Streamline shut down before the process ends", label = "the old run's last DLSS line" },
@@ -31578,7 +31717,7 @@ expect = [
 ]
 order = [[
   { re = 'DLSS-G: options: mode On, ', label = "on in play before the save" },
-  { re = 'load: the new run is up after [\d.]+ s; ending this one', label = "the old run ends once the new one is up" },
+  { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends before the new run opens its GPU device" },
   { re = "DLSS-G: exit: the run hands over to a new one: DLSS-G's mode off now: eOk" },
   { re = 'DLSS-G: exit: the run hands over to a new one: GPU drained' },
   { re = 'DLSS-G: shutdown: null tags \(frame \d+\): eOk', label = "tags set null after the exit lines" },
@@ -33614,6 +33753,8 @@ exit = 3221225477
 ends = "test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now"
 expect = [
   { re = 'native crash, exception 0xC0000005; dump written to .*crash-\d{8}-\d{6}-\d+\.dmp', label = "the dump beside the run log" },
+  { re = '\.dmp; at 0x[0-9A-F]+ nvforever\.exe\+0x[0-9A-F]+', label = "where the code was: the game's own module and the offset (#4958)" },
+  { re = 'native crash inside an overlay', max = 0, label = "no overlay named for a crash in the game's own code" },
 ]
 
 [[scenario]]
@@ -35114,6 +35255,27 @@ expect = [
   { text = "script: player entered trigger VFSVegasAnnihilationVolumeREF", label = "the player is in the gate's kill zone" },
   { text = "OnStartCombat of FalloutNV.esm|SCPT 0x0017934D ran on Some(0x00119793)", label = "the Gatekeeper starts its fight" },
   { re = 'script: VFSSecuritronGreeterREF says 0x', min = 3, max = 60, label = "the Gatekeeper says its lines one after another, not one a frame (2,231 in 40 s before #2582)" },
+]
+
+[[scenario]]
+name = "strip-north-gate-tourist"
+source = "Issue #4990 and docs/spec-notes/actor-behaviour.md: the Strip North Gate's vanilla trigger sends the Securitrons after VFSVaporizedTouristREF."
+note = "Arrive outside the kill zone in FreesideWorld. Enable the initially disabled tourist at his editor location at 6 s. His vanilla package walks him into the kill zone at about 15 s. The gate's OnTrigger starts combat and the Securitrons must shoot and kill him before the run ends."
+areas = ["combat", "alert", "scripts"]
+paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/combat_group.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvf-play/src/script_trigger.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "6:enable:VFSVaporizedTouristREF" }
+args = ["--play", "--plugins", "FalloutNV.esm", "--world", "FreesideWorld", "--pos=-6850,-10120,1040", "--heading", "40", "--hour", "13", "--no-voice", "--no-messages", "--size", "1280x720"]
+run_seconds = 24
+order = [[
+  { text = "script: VFSVaporizedTouristREF entered trigger VFSVegasAnnihilationVolumeREF", label = "the tourist walks into the gate's kill zone" },
+  { re = 'npc combat: VFSSecuritron(?:Greeter|[1-4])REF .* opens fire on VFSVaporizedTouristREF', label = "a gate Securitron fires at the tourist" },
+  { re = 'battle: VFSVaporizedTouristREF 0x00169CC2 killed by VFSSecuritron(?:Greeter|[1-4])REF', label = "a Securitron kills the tourist before the run ends" },
+]]
+expect = [
+  { gap = ["script: VFSVaporizedTouristREF entered trigger VFSVegasAnnihilationVolumeREF", { re = 'battle: VFSVaporizedTouristREF 0x00169CC2 killed by VFSSecuritron(?:Greeter|[1-4])REF' }], range = [0, 7], label = "the tourist dies within seven seconds of entering" },
+]
+forbid = [
+  { text = "script: player entered trigger VFSVegasAnnihilationVolumeREF", label = "the observing player stays outside the kill zone" },
 ]
 
 [[scenario]]
@@ -36831,7 +36993,7 @@ run_seconds = 14
 manual = "env_saloon.png, env_saloon_b.png: the two bottles on the floor ahead and the pistol in hand show grey-white reflection streaks that move between the two angles; the whiskey bottle (no mask) reflects over its whole surface, the Sarsaparilla bottle and the pistol only where their masks allow"
 expect = [
   { re = '(?i)ssbottle02\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinybright_e\.dds, scale 1\.20, masked, ', label = "the Sarsaparilla bottle reflects, masked, at its scale" },
-  { re = '(?i)whiskeybottle01empty\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinydull_e\.dds, scale 1\.00, no mask, ', label = "the whiskey bottle reflects at full strength (no slot-5 mask)" },
+  { re = '(?i)whiskeybottle01empty\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinydull_e\.dds, scale 1\.00, normal-map alpha as mask, ', label = "the whiskey bottle reflects by its normal map's alpha (no slot-5 mask, #4783)" },
   { re = '(?i)10mmpistol\.nif: \d+ shape\(s\) with an environment map, no window flag: .*, masked, ', label = "the pistol's masked shapes reflect" },
   { re = 'test aid: screenshot .*env_saloon\.png', label = "the frame is saved" },
   { re = 'test aid: screenshot .*env_saloon_b\.png', label = "the second angle is saved" },
@@ -36889,6 +37051,52 @@ forbid = [
   { re = 'test aid: script (Call|MoveTo)\(.*\): \S', label = "no placement step failed (before)" },
   { re = 'shape\(s\) with an environment map, no window flag', label = "no shape without the window flag reflects" },
 ]
+
+[[scenario]]
+name = "pad-bindings-play"
+source = "controller holds, double taps and combos act in the game, not only on the Controls page (docs/design/controller.md §2a); and B backs out of Settings a step at a time"
+note = "the synthetic controller (NVF_PLAY_TEST_KEYS pad-…) through the bindings' resolver (pad/resolver.rs). While paused from 1 to 4.5 s (the pause aid's second number is when it resumes): Controller picked, Toggle Light on Hold Back (Wait keeps Back's tap), Holster Weapon on Double X (Ready / Reload keeps X's tap). A 10mm pistol equipped at 5 s; X tapped once at 6 s draws it, X twice at 8 s holsters it, Back held a second at 10 s lights the light. Start at 13 s, the D-pad and A open Settings, B three times: the rail, the column, the game. Frames in target/smoke (pad_play_*.png)"
+areas = ["main-menu", "controller"]
+paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/pad.rs", "engine/nvf-play/src/pad/**", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/flashlight.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/key_repeat.rs"]
+env = { NVFOREVER_HOME = "pad-bindings-play-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "1:4.5", NVF_PLAY_TEST_SETTINGS = "2:device:Controller,2.5:padbind:Toggle Light=Hold Back,3.5:padbind:Holster Weapon=Double X", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:Weap10mmPistol:1,5:call:player:EquipItem:Weap10mmPistol", NVF_PLAY_TEST_KEYS = "6:pad-X,8:pad-X,8.15:pad-X,10:pad-Back:1.0,13:pad-Start,14:pad-D-Pad Down,14.4:pad-D-Pad Down,14.8:pad-D-Pad Down,15.3:pad-A,16.5:pad-B,17.5:pad-B,18.5:pad-B", NVF_PLAY_TEST_SHOTS = "7:pad_play_drawn.png,9.2:pad_play_holstered.png,11.5:pad_play_light.png,16:pad_play_settings.png,17:pad_play_rail.png,18:pad_play_column.png,19.5:pad_play_resumed.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 22
+expect = [
+  { text = "controls: input device Controller", label = "the controller is the input device" },
+  { re = 'controls: Toggle Light bound to controller Hold Back', label = "a hold binds the light" },
+  { re = 'controls: Holster Weapon bound to controller Double X', label = "a double tap binds Holster Weapon" },
+  { text = "Ready Item pressed: the weapon drawn", count = 1, label = "one tap of X draws the weapon, the double tap does not" },
+  { text = "pad: Holster Weapon by Double X", label = "two taps of X are the double tap" },
+  { text = "Holster Weapon pressed: the weapon holstered", label = "the double tap holsters the weapon" },
+  { text = "pad: Toggle Light by Hold Back", label = "Back held is the hold" },
+  { text = "flashlight: on", label = "the hold lights the light" },
+  { text = "pause menu: settings open on Controls", label = "Start, the D-pad and A open Settings in play" },
+  { text = "pause menu: back to the rail (Controls)", label = "B on the rows goes back to the rail" },
+  { text = "pause menu: settings left, back to the column", label = "after the bindings were used, B on the rail leaves Settings" },
+  { text = "pause menu: resume", label = "and B on the column returns to play" },
+]
+order = [["Ready Item pressed: the weapon drawn", "Holster Weapon pressed: the weapon holstered", "flashlight: on", "pause menu: settings open on Controls", "pause menu: back to the rail (Controls)", "pause menu: settings left, back to the column", "pause menu: resume"]]
+
+[[scenario]]
+name = "pause-menu-pad-back"
+source = "the controller must work the whole pause menu; B backing out of a sub menu in Settings went too far. With a controller B now goes back a step at a time: the rows to the rail, the rail to the column, the column back to the game"
+note = "only the synthetic controller's buttons (NVF_PLAY_TEST_KEYS pad-…), through crate::pad::menu_keys: Start opens the menu, the D-pad and A pick, RT steps the settings tab, B goes back. Settings opens on its kept tab (Controls in a fresh home)"
+areas = ["main-menu"]
+paths = ["engine/nvf-play/src/pause.rs", "engine/nvf-play/src/pad.rs", "engine/nvf-play/src/pad/**", "engine/nvf-play/src/settings_view.rs"]
+env = { NVFOREVER_HOME = "pause-menu-pad-back-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "1:2.5", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_KEYS = "6:pad-Start,7:pad-D-Pad Down,7.4:pad-D-Pad Down,7.8:pad-D-Pad Down,8.3:pad-A,9.5:pad-B,10.5:pad-B,11.5:pad-B,13:pad-Start,14:pad-D-Pad Down,14.4:pad-D-Pad Down,14.9:pad-A,16:pad-B,17:pad-D-Pad Down,17.5:pad-A,18.5:pad-RT,19.5:pad-D-Pad Down,20:pad-A,21:pad-B,22:pad-B,23:pad-B" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 26
+expect = [
+  { text = "pause menu: settings open on Controls", label = "Start, the D-pad and A open Settings" },
+  { text = "pause menu: back to the rail (Controls)", label = "B on the tab's rows puts the keys on the rail, the page stays" },
+  { text = "pause menu: load page left, back to the column", label = "B leaves the load page" },
+  { text = "pause menu: tab Graphics", label = "RT steps to the next tab" },
+  { text = "pause menu: category Graphics > Shadows closed", label = "A on a heading closes its category" },
+  { text = "pause menu: back to the rail (Graphics)", label = "B from inside a tab's category goes back to the rail first" },
+  { text = "pause menu: settings left, back to the column", label = "B on the rail leaves Settings for the column" },
+  { text = "pause menu: resume", label = "B on the column goes back to the game" },
+]
+order = [["pause menu: back to the rail (Controls)", "pause menu: settings left, back to the column", "pause menu: load page left, back to the column", "pause menu: tab Graphics", "pause menu: back to the rail (Graphics)"]]
 
 [[scenario]]
 name = "terrain-parallax-no-pack"
@@ -37272,7 +37480,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-light-solid-cores"
-source = "[design, #3032 stage 3] docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none: volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
+source = "[design, #3032 stage 3] docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none but those of nearly whole textures (solid-shapes-tank): volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
 areas = ["renderer", "graphics", "models"]
 paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvforever/src/medium_air_compose*", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_material*", "engine/nvf-assets/src/nif_prepass.wesl"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_LOOK = "1:176:0" }
@@ -37297,7 +37505,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-light-solid-cores-tank"
-source = "[design, #3032 stage 3] volumetric-light-solid-cores with the aid that names the tank's own cores: docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none: volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
+source = "[design, #3032 stage 3] volumetric-light-solid-cores with the aid that names the tank's own cores: docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none but those of nearly whole textures (solid-shapes-tank): volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
 areas = ["renderer", "graphics", "models"]
 paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvforever/src/medium_air_compose*", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_material*", "engine/nvf-assets/src/nif_prepass.wesl"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_LOOK = "1:176:0", NVF_PLAY_DEBUG_SOLID_CORES = "ref:00106B5E" }
@@ -37463,12 +37671,32 @@ expect = [
   { text = "test aid NVF_PLAY_TEST_PIPELINE_LOG: each pipeline logged", label = "the pipeline log is on, so an asked pipeline of the light would show" },
 ]
 forbid = [
-  { text = "solid cores:", label = "off means off: no solid core is made, and no line of them (solid_cores.rs)" },
+  { text = "solid cores:", label = "off means off: no line of the light's solid cores (solid_cores.rs; those always drawn log 'solid shapes:', #4290; that none of the light's is drawn is unit-tested)" },
   { text = "light in the air", label = "off means off: no line of the light at all" },
   { re = 'pipeline \d+ asked: medium_air_', label = "off means off: no pipeline of the light is asked for" },
   { re = '(?i)validation error|wgpu error', label = "a wgpu validation error" },
   { text = "Caught rendering error", label = "a rendering (validation) error" },
   { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "solid-shapes-tank"
+source = "[observed for the look, design for the means; #4290] docs/spec-notes/nif.md (Solid shapes that blend), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/texture.rs (SolidTexels::Whole): with the light in the air off the Goodsprings water tank (reference 00106B5E, nv_watertank.nif, flags 4333) has its solid core, so its end hides the hatch (the count line does not name the tank: the frame tells), without a shader, pipeline or rendering error. Smoke cannot read which surface won a pixel: the frame is for the eye"
+areas = ["renderer", "models"]
+paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/texture.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_LOOK = "1:180:12", NVF_PLAY_TEST_SHOTS = "14:solid_shapes_tank.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-68245,1900,8230", "--hour", "12", "--weather", "NVWastelandClear", "--msaa", "4", "--graphics", "vanilla"]
+run_seconds = 18
+manual = "solid_shapes_tank.png: the tank's end from below; the hatch on top shows only above the tank's outline, not in front of it"
+expect = [
+  { re = 'solid shapes: [1-9]\d* \(draws of [1-9]\d* materials whose texture is nearly all solid\)', label = "the tank's kind has its core with the light off" },
+]
+forbid = [
+  { text = "solid cores:", label = "no line of the light's cores" },
+  { re = '(?i)validation error|wgpu error', label = "a wgpu validation error with the solid shapes" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the solid shapes" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good with the solid shapes" },
+  { text = "panicked", label = "a panic with the solid shapes" },
 ]
 
 [[scenario]]
@@ -37946,6 +38174,25 @@ forbid = [
   { text = "co-op: the lobby browser:", label = "the Browse request does not fail" },
 ]
 [[scenario]]
+name = "coop-browse-location-outdoors"
+source = "[design] docs/design/coop-lobby-browser.md (the Browse table's Location column): a host outdoors lists the place as the Pip-Boy names it, Goodsprings's map region (#5002 test 5: a host in Goodsprings listed none)"
+note = "Hosts a public lobby outdoors in Goodsprings with the matchmaking service in the game (NVF_COOP_SIGNAL=local); the listing's place is logged when it changes, and the Browse tab lists the lobby"
+areas = ["coop", "menus"]
+paths = ["engine/nvforever/src/coop/browse.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/data/read.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Outdoor lobby", NVF_PLAY_TEST_LOBBY = "30:browse,34:row=0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice"]
+run_seconds = 40
+expect = [
+  { re = 'co-op: hosting on UDP port 27993 \(encrypted', label = "the lobby opens" },
+  { text = "co-op: the lobby listing's place: Goodsprings", label = "a host outdoors lists Goodsprings" },
+  { re = 'lobby: Browse row 0: Outdoor lobby \(\w{3}-\w{3}\)', label = "the Browse tab lists the lobby" },
+]
+forbid = [
+  { text = "co-op: the lobby listing's place: (none)", label = "never no place" },
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
 name = "barter-owned-loose-items"
 source = "#3350 (observer check 256 and its follow-up, 2026-11-28; docs/spec-notes/barter-menu.md §5.1): a merchant's barter menu offers the items it owns lying loose in its cell, as well as its stock; Blake at the Crimson Caravan sells the two medical books Bitter Springs Infirmary Blues asks for, which lie owned by him on the ground and are in no container"
 note = "Fresh game beside Blake (NVBlakeREF 0x000F1866); ShowBarterMenu at 4 s. With the change: 23 owned loose items, the two books among them (2026-11-28); on main the line does not exist and the books are not offered."
@@ -38091,6 +38338,42 @@ run_seconds = 40
 expect = [
   { text = "dialogue: 0x0014F408 EvaluatePackage drops its pending StartConversation walk-up (#4919)", label = "explorer 01's evp drops his walk-up" },
   { re = 'actors in the player.s way: .*the nearest, 0014F408 .* is (?P<n>[\d.]+) units from touching the player', range = [900, 1400], label = "he is still about 1,200 units off at the end (the original: nobody came in 200 s)" },
+]
+
+[[scenario]]
+name = "automated-fps-benchmark"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "saloon-interior", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames for the requested scene" },
+]
+
+[[scenario]]
+name = "benchmark-ttw-missing"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "ttw", "--plugins", "FalloutNV.esm"]
+run_seconds = 10
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: ttw-.* skipped\.', count = 3, label = "each TTW scene skips on the stock load order" },
+]
+
+[[scenario]]
+name = "benchmark-procedural-physics"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "physics"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "torture-physics", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| torture-physics \| 0 \| 0 \| 0 \| 0 \| 0 \| 1152 \| [0-9.]', label = "report contains the procedural body population and a solver time" },
 ]
 
 [[scenario]]

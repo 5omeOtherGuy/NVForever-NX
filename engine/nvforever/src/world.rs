@@ -113,6 +113,7 @@ impl WorldData {
         world: &str,
         bos_sources: Vec<(String, String)>,
         merge_region_lists: bool,
+        bos_seed: Option<u64>,
     ) -> Result<WorldData, String> {
         let schema: &'static EsmSchema =
             Box::leak(Box::new(EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?));
@@ -125,7 +126,7 @@ impl WorldData {
             info!("hNVSE: bMergeRegionLists=1 enabled (merging exterior CELL XCLR region lists across overrides)");
         }
         if !bos_sources.is_empty() {
-            let bos = build_bos_table(lo, &bos_sources, bos_session_seed());
+            let bos = build_bos_table(lo, &bos_sources, bos_seed.unwrap_or_else(bos_session_seed));
             let rep = bos.report();
             if rep.files_loaded > 0 {
                 info!(
@@ -404,6 +405,10 @@ pub fn stream(
     loading: Option<Res<nvf_play::loading::Loading>>,
     children: Query<&Children>,
 ) {
+    // A handoff's new run loads nothing while the old run still holds its game.
+    if !crate::handoff::old_run_gone() {
+        return;
+    }
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     streamer.stats.frames += 1;
     let before = (streamer.stats.actors.equipment_spawns, streamer.stats.actors.record_spawns);

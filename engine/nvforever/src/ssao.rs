@@ -697,7 +697,7 @@ impl Plugin for SsaoPlugin {
             // it (Bevy's own SSAO takes the same place).
             .add_systems(Core3d, ao_lighting_pass.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass))
             .add_systems(Core3d, ao_pass.in_set(Core3dSystems::PostProcess).after(tonemapping).before(bevy::anti_alias::fxaa::fxaa).before(bevy::anti_alias::smaa::smaa).before(crate::imagespace::blur_pass))
-            .add_systems(Core3d, ao_before_fsr.in_set(Core3dSystems::EarlyPostProcess).before(crate::fsr::fsr_pass).before(crate::dlss::dlss_pass));
+            .add_systems(Core3d, ao_before_fsr.in_set(Core3dSystems::EarlyPostProcess).before(crate::fsr::fsr_pass).before(crate::dlss::dlss_pass).before(crate::upscaler::sgsr2::sgsr2_pass));
     }
 }
 
@@ -1507,6 +1507,33 @@ pub(crate) fn ao_pass(
 /// frame, no uniform), cleared to open, so the main pass never reads a stale or undefined
 /// texture. The settings' uniform offset and the prepass textures are optional here for that
 /// reason: the view is never left out of this system while its bindings point at the texture.
+#[derive(Default)]
+pub(crate) struct AoBindGroupCache {
+    resolve: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
+    occlusion: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>,
+    denoise: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
+    /// The wide stage's (#4287, under Physical lighting): the first stage's output in place of the occlusion.
+    denoise_wide: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
+}
+
+impl AoBindGroupCache {
+    fn get_or_insert<K: PartialEq>(
+        cache: &mut Vec<(K, bevy::render::render_resource::BindGroup)>,
+        key: K,
+        create: impl FnOnce() -> bevy::render::render_resource::BindGroup,
+    ) -> bevy::render::render_resource::BindGroup {
+        if let Some((_, bg)) = cache.iter().find(|(k, _)| *k == key) {
+            return bg.clone();
+        }
+        if cache.len() >= 8 {
+            cache.clear();
+        }
+        let bg = create();
+        cache.push((key, bg.clone()));
+        bg
+    }
+}
+
 #[allow(clippy::type_complexity)]
 pub(crate) fn ao_lighting_pass(
     view: ViewQuery<(&AoView, Option<&DynamicUniformIndex<AmbientOcclusion>>, Option<&ViewPrepassTextures>)>,
@@ -1515,6 +1542,7 @@ pub(crate) fn ao_lighting_pass(
     uniforms: Res<ComponentUniforms<AmbientOcclusion>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
+    mut bg_cache: Local<AoBindGroupCache>,
 ) {
     let (ao, index, prepass) = view.into_inner();
     let Some(lighting) = ao.lighting.as_ref() else { return };
@@ -1532,22 +1560,70 @@ pub(crate) fn ao_lighting_pass(
             cache.get_render_pipeline(lighting.denoise)?,
             if wide { Some(cache.get_render_pipeline(lighting.denoise_wide)?) } else { None },
             uniforms.uniforms().binding()?,
+            uniforms.uniforms().buffer()?.id(),
             index?.index(),
         ))
     });
-    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, binding, index)| {
-        let depth = resolve_depth(&mut ctx, &device, &pipelines, &cache, ao, p, binding.clone(), index)?;
-        Some((depth, occlusion, denoise, denoise_wide, binding, index))
+    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, binding, buf_id, index)| {
+        let depth = if let Some(resolve) = ao.resolve.as_ref() {
+            let source = p.depth.as_ref()?;
+            if source.texture.texture.sample_count() <= 1 || source.texture.texture.size() != resolve.texture.texture.size() {
+                return None;
+            }
+            let src_depth = p.depth_only_view()?;
+            let pipeline = cache.get_render_pipeline(resolve.pipeline)?;
+            let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
+            let bind_group = AoBindGroupCache::get_or_insert(&mut bg_cache.resolve, (src_depth.id(), buf_id), || {
+                device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((src_depth, binding.clone())))
+            });
+            let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
+            let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+                label: Some("ssao_resolve_depth_pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment { view: &resolve.texture.default_view, depth_ops: Some(ops), stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind_group, &[index]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            &resolve.texture.default_view
+        } else {
+            p.depth_only_view().filter(|_| depth_multisampled(p) == Some(ao.multi))?
+        };
+        Some((depth, occlusion, denoise, denoise_wide, binding, buf_id, index))
     });
-    let Some((depth, occlusion, denoise, denoise_wide, binding, index)) = ready else {
+    let Some((depth, occlusion, denoise, denoise_wide, binding, buf_id, index)) = ready else {
         clear_open(&mut ctx, &lighting.denoised);
         span.end(ctx.command_encoder());
         return;
     };
-    let layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[ao.reads_multi() as usize]);
-    occlusion_pass(&mut ctx, &device, &layout, occlusion, depth, binding.clone(), index, ao);
-    let layout = cache.get_bind_group_layout(&pipelines.denoise_layouts[ao.reads_multi() as usize]);
-    let bind_group = device.create_bind_group("ssao_denoise_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding.clone()), (4, &ao.texture.default_view))));
+    let reads_multi = ao.reads_multi();
+    let occ_layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[reads_multi as usize]);
+    let occ_bg = AoBindGroupCache::get_or_insert(&mut bg_cache.occlusion, (depth.id(), buf_id, reads_multi), || {
+        device.create_bind_group("ssao_occlusion_bind_group", &occ_layout, &BindGroupEntries::sequential((depth, binding.clone())))
+    });
+    {
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("ssao_occlusion_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: &ao.texture.default_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(occlusion);
+        pass.set_bind_group(0, &occ_bg, &[index]);
+        pass.draw(0..3, 0..1);
+    }
+    let layout = cache.get_bind_group_layout(&pipelines.denoise_layouts[reads_multi as usize]);
+    let bind_group = AoBindGroupCache::get_or_insert(
+        &mut bg_cache.denoise,
+        (depth.id(), buf_id, ao.texture.default_view.id(), reads_multi),
+        || device.create_bind_group("ssao_denoise_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding.clone()), (4, &ao.texture.default_view)))),
+    );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_pass"),
         color_attachments: &[Some(RenderPassColorAttachment { view: if wide { &lighting.mid.default_view } else { &lighting.denoised.default_view }, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -1565,7 +1641,11 @@ pub(crate) fn ao_lighting_pass(
         span.end(ctx.command_encoder());
         return;
     };
-    let wide_group = device.create_bind_group("ssao_denoise_wide_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &lighting.mid.default_view))));
+    let wide_group = AoBindGroupCache::get_or_insert(
+        &mut bg_cache.denoise_wide,
+        (depth.id(), buf_id, lighting.mid.default_view.id(), reads_multi),
+        || device.create_bind_group("ssao_denoise_wide_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &lighting.mid.default_view)))),
+    );
     let mut wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_wide_pass"),
         color_attachments: &[Some(RenderPassColorAttachment { view: &lighting.denoised.default_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],

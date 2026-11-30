@@ -333,6 +333,22 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
             (patched, false)
         }
     };
+    // Subsurface scattering (part 6 of #3828's split, sss.rs): skin, eyes, hair and outfits,
+    // after the bounce light's hook; it acts only under its shader defs.
+    let patched = if nvf_assets::authored::sss_enabled() {
+        match crate::sss::hook_patched(&patched, physical) {
+            Some(hooked) => {
+                info!("lights: subsurface scattering hook installed");
+                hooked
+            }
+            None => {
+                error!("{PBR_FUNCTIONS}: subsurface scattering hook's anchors not found (Bevy changed?); skin keeps the physical lighting alone");
+                patched
+            }
+        }
+    } else {
+        patched
+    };
     // The reflection gate last (lights/reflection_gate.rs): the view's environment map light
     // reaches only fragments that opt in. Made whether or not reflections are on in this run;
     // without the opt-in def its text compiles to what Bevy's did without a cube. Under
@@ -951,6 +967,10 @@ mod tests {
         assert!(!physical_functions.contains("nvf_point_display"));
         assert!(!physical_functions.contains("fn nvf_srgb_to_linear_hdr(") && !physical_functions.contains("fn nvf_display_to_linear("), "no copy of the decode");
         assert!(physical_functions.contains("lighting::nvf_srgb_to_linear_hdr("));
+        // The fog's `scattering` argument carries the desert haze's share (haze.rs, fog.rs
+        // `GAME_FOG`): physical lighting writes nothing into it, or a view toward the sun with
+        // the haze off is veiled in fog colour at every distance.
+        assert_eq!(physical_functions.matches("scattering = ").count(), functions_src.matches("scattering = ").count(), "apply_fog's scattering left alone");
         let sun_patched = crate::sun_visibility::hook_patched(&physical_functions).expect("sun_visibility hook applies after physical_patched");
         // The ambient occlusion's physical hook (#4287) after the sun's; not the display one.
         assert!(crate::ssao_lighting::hook_patched(&sun_patched).is_none(), "the display-value hook finds no display sum");

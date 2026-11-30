@@ -65,6 +65,13 @@ pub mod touch_map;
 pub(crate) mod model;
 pub(crate) mod outline;
 pub(crate) mod read;
+
+/// The name of the place at `loc` with the feet at `feet`, as the DATA tab names it
+/// ([`read::place_name`]: an interior's name, outdoors the map region's): for other
+/// parts that show where a player is (the co-op lobby browser's Location).
+pub fn place_name(d: &crate::PlayData, loc: Location, feet: [f32; 3]) -> String {
+    read::place_name(d.lo, d.schema, d.index, loc.world, loc.interior, feet)
+}
 pub mod travel;
 pub mod view;
 
@@ -1382,6 +1389,7 @@ impl DataState {
         if let Some(rt) = world.get_resource_mut::<ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
             // The quest is set without counting a ForceActiveQuest.
             rt.game.ui.active_quest = Some(FormId(q));
+            rt.game.refresh_current_objective();
         }
     }
 
@@ -2166,6 +2174,7 @@ fn use_row(st: &mut DataState, tab: usize, i: usize, l: &Lists, game: &mut Game)
                 // Scripts read the player's pick too (not counted as a ForceActiveQuest).
                 if let Some(rt) = game.script.as_mut().and_then(|s| s.rt.as_mut()) {
                     rt.game.ui.active_quest = Some(FormId(q.form));
+                    rt.game.refresh_current_objective();
                 }
             }
         }
@@ -6697,14 +6706,25 @@ mod tests {
             assert_eq!(local.marks[0].picture(), "Interface\\Icons\\Owned\\custom_alpha.dds");
         }
 
-        // Clearing custom icon with "" restores SetMapMarkerType's icon (Vault); clearing rep with 0
-        // hides the reputation line; SetMapMarkerVisible 0 + SetMapMarkerHidden 1 hides Marker B
+        run(
+            world.resource_mut::<crate::script::ScriptState>().as_mut(),
+            "OwnedMarkerA.SetMapMarkerRep 0",
+        );
+        {
+            let game = state.get_mut(&mut world).unwrap();
+            let shown = world_map(&mut st, &game, None, false);
+            assert_eq!(shown.detail.as_deref(), Some("Canyon Guild: Neutral"), "explicit zero preserves the reputation line");
+        }
+
+        // Clearing custom icon with "" restores SetMapMarkerType's icon (Vault).
+        // Omitting the reputation argument hides the line.
+        // SetMapMarkerVisible 0 + SetMapMarkerHidden 1 hides Marker B
         // even under ShowAllMapMarkers 1 1 1 (skipHidden = 1).
         run(
             world.resource_mut::<crate::script::ScriptState>().as_mut(),
             r#"
             SetCustomMapMarkerIcon OwnedMarkerA ""
-            OwnedMarkerA.SetMapMarkerRep 0
+            OwnedMarkerA.SetMapMarkerRep
             OwnedMarkerB.SetMapMarkerVisible 0
             OwnedMarkerB.SetMapMarkerHidden 1
             ShowAllMapMarkers 1 1 1
@@ -6718,7 +6738,7 @@ mod tests {
             let shown = world_map(&mut st, &game, None, false);
             assert_eq!(shown.marks.len(), 1, "Hidden Marker B is skipped by ShowAllMapMarkers(skipHidden=1)");
             assert_eq!(shown.marks[0].picture(), model::marker_icon(14, true));
-            assert_eq!(shown.detail, None, "SetMapMarkerRep 0 clears reputation line");
+            assert_eq!(shown.detail, None, "SetMapMarkerRep without an argument clears the reputation line");
             assert_eq!(shown.marks[0].detail, None);
         }
     }

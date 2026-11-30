@@ -533,7 +533,10 @@ impl DistantWater {
     /// use: [`DistantWater::surface`], and for a cell or worldspace flagged No LOD Water,
     /// which has no distant water but draws its near plane all the same, the same rule
     /// over [`near_water_surface`] (the plane, and some of the landscape under it) [design,
-    /// review 2026-11-30: no rain or wading ripples in Zion Canyon's cells or Big MT].
+    /// review 2026-11-30: no rain or wading ripples there]. In the masters that is seven
+    /// Zion Canyon cells, whose 5000 default stands over a dip of their land; no cell of a
+    /// world flagged No LOD Water has its water above its land [observed, 2026-11-30: a
+    /// read of the masters' CELL and LAND records].
     pub fn near_surface(&mut self, world: &WorldData, g: (i32, i32)) -> Option<(f32, u32)> {
         let c = world.grid_cell(g)?;
         let ws = world.index.worldspaces.get(&world.world)?;
@@ -608,7 +611,7 @@ fn lod_water(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Option<(f32, u3
 /// the cell's surface ([`fnv_world::Cell::water_surface`], XCLW else the worldspace's
 /// default), its XCWT else the worldspace's NAM2. Unlike [`lod_water`] it keeps the cells
 /// and worldspaces flagged No LOD Water, whose near planes are drawn all the same (Zion
-/// Canyon, Big MT). No landscape is read: for the camera's or the player's own cell,
+/// Canyon's cells). No landscape is read: for the camera's or the player's own cell,
 /// where whatever stands below the land is hidden by it [design]. The water type is
 /// before `WaterRemaps` ([`WaterRemaps::resolve`]).
 pub fn near_water_surface(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Option<(f32, u32)> {

@@ -40,7 +40,7 @@ pub struct WaterTypes(HashMap<u32, Option<Water>>);
 
 /// The water surface the camera is under, with its type: outdoors the higher of the
 /// camera cell's own water plane ([`near_water_surface`]: the plane the loaded cell draws,
-/// No LOD Water cells and worldspaces included, e.g. Zion Canyon's and Big MT's) and a
+/// No LOD Water cells and worldspaces included, e.g. Zion Canyon's) and a
 /// placed water volume holding the camera, when the camera is below it; indoors the
 /// physics' water the camera is in (placed water volumes), coloured by that volume's own
 /// PWAT water type ([`fog_water_type`]). The same with and without Water effects: the

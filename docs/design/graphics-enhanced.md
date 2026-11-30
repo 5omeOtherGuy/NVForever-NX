@@ -4633,7 +4633,12 @@ sun and came out grey against the sky [observed: Goodsprings at 17:30, 2026-11-2
 direct light takes the physical sun's own colour whole (`PHYSICAL_SUN_COLOUR_SHARE` 1, the
 `SUNCOLOUR` aid's value under this row), not the weather's cloud colours at its luminance,
 and their light from below is the dome's mean of overhead and horizon, not the weather's
-Ambient [design]. Volumetric light's air composite still reads the
+Ambient [design]. The haze distant clouds fade toward is that dome too, at the two elevations
+the dome mesh's rings are read at (sky.rs `physical_dome`, volumetric_clouds_air.rs), so they
+fade into the sky drawn behind them (LootJunkieAzza/NVForever#5080) [design]. Volumetric
+light's sunlit share is taken of the display lighting's sun and ambient terms, not the
+physical sun light's, since the air was fitted to them (sky.rs `DisplayLights`, #5080)
+[design]. Volumetric light's air composite still reads the
 picture as display values (medium_air_compose.wesl); how it meets linear light is open with
 its author.
 

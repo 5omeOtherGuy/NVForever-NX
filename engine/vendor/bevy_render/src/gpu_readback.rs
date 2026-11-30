@@ -414,9 +414,13 @@ fn map_buffers(mut readbacks: ResMut<GpuReadbacks>) {
         let tx = readback.tx.clone();
         slice.map_async(wgpu::MapMode::Read, move |res| {
             complete_mapping(res, &tx, || {
-                let data = buffer.slice(..).get_mapped_range().ok().map(|range| Vec::from(&*range));
+                // A failed range may already be unmapped or destroyed. Retire it
+                // without another wgpu operation in that case.
+                let data = buffer.slice(..).get_mapped_range().ok()?;
+                let result = Vec::from(&*data);
+                drop(data);
                 buffer.unmap();
-                data
+                Some(result)
             });
         });
         readbacks.mapped.push(readback);

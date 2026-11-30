@@ -137,7 +137,7 @@ fn worn_weapon_delta_keeps_base_clothes() {
 }
 
 #[test]
-fn zero_delta_worn_clothes_override_the_new_leveled_roll() {
+fn zero_delta_worn_clothes_displace_but_keep_the_new_leveled_roll() {
     with_actor(LIST, |game, forms| {
         assert_eq!(game.world.item_count(ACTOR, FormId(CLOTHES)).unwrap(), 1);
         assert_eq!(
@@ -153,6 +153,7 @@ fn zero_delta_worn_clothes_override_the_new_leveled_roll() {
             game.world.item_count(ACTOR, FormId(SAVED_CLOTHES)).unwrap(),
             1
         );
+        assert_eq!(game.world.item_count(ACTOR, FormId(CLOTHES)).unwrap(), 1);
     });
 }
 

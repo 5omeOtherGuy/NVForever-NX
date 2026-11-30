@@ -2808,6 +2808,8 @@ fn apply_actor_inventory(
                     let cond = normalize_item_condition(forms, id, entry.condition);
                     // [hypothesis] A zero-delta worn armour entry missing from the
                     // reconstructed inventory was rolled from a leveled list in the save.
+                    // [design] Keep any armour displaced from the slot in inventory.
+                    // The rebuilt stacks do not identify which base entry supplied a unit.
                     if it.count == 0
                         && forms.item(id).is_some_and(|item| item.kind == ItemKind::Armor)
                         && g.world.item_count(holder, id).is_ok_and(|count| count == 0)

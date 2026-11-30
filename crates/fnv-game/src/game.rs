@@ -1383,6 +1383,63 @@ pub enum LineKind {
 /// See [`Game::ui_dialogue_hook`].
 pub type DialogueHook = Box<dyn for<'g> FnMut(&mut Game<'g>) + Send + Sync>;
 
+/// Dialogue history, indexed both by speaker and by INFO [design]. The save format stores
+/// only the speaker/INFO pairs, so old saves rebuild the same index on load.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaidLines {
+    pairs: BTreeSet<(FormId, FormId)>,
+    said_infos: std::collections::HashMap<FormId, u32>,
+}
+
+impl SaidLines {
+    pub fn insert(&mut self, (speaker, info): (FormId, FormId)) -> bool {
+        if !self.pairs.insert((speaker, info)) {
+            return false;
+        }
+        *self.said_infos.entry(info).or_default() += 1;
+        true
+    }
+
+    pub fn contains(&self, pair: &(FormId, FormId)) -> bool {
+        self.pairs.contains(pair)
+    }
+
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(FormId, FormId)> {
+        self.pairs.iter()
+    }
+
+    pub fn clear(&mut self) {
+        self.pairs.clear();
+        self.said_infos.clear();
+    }
+
+    pub(crate) fn contains_info(&self, info: FormId) -> bool {
+        self.said_infos.contains_key(&info)
+    }
+
+    pub(crate) fn remove_info(&mut self, info: FormId) {
+        if self.said_infos.remove(&info).is_some() {
+            self.pairs.retain(|&(_, i)| i != info);
+        }
+    }
+
+    fn from_pairs(pairs: BTreeSet<(FormId, FormId)>) -> Self {
+        let mut said_infos = std::collections::HashMap::new();
+        for &(_, info) in &pairs {
+            *said_infos.entry(info).or_default() += 1;
+        }
+        Self { pairs, said_infos }
+    }
+}
+
 /// Lazy secondary indices over sparse flags in `Game::extra` so per-frame ticks
 /// (`end_timed_packages`, `tick_knockouts`, `tick_concussions`, `companions_sneak`,
 /// `destruction_tick`, `burning_explosives`, `marked_for_delete_refs`) stay `O(matching)`
@@ -2235,7 +2292,7 @@ pub struct Game<'a> {
     pub idle_said: BTreeMap<FormId, f64>,
     /// (speaker, line) pairs of the Say Once lines already said, and of every line said
     /// in a conversation with the player (the shading of choices).
-    pub said: BTreeSet<(FormId, FormId)>,
+    pub said: SaidLines,
     /// Say Once a Day lines: speaker → line → the game clock in hours when it was last
     /// said (`crate::dialogue`).
     pub said_day: BTreeMap<FormId, BTreeMap<FormId, f64>>,
@@ -3299,7 +3356,7 @@ impl<'a> Game<'a> {
             coop_talking: BTreeSet::new(),
             coop_talk_kill: true,
             idle_said: BTreeMap::new(),
-            said: BTreeSet::new(),
+            said: SaidLines::default(),
             said_day: BTreeMap::new(),
             dialogue: None,
             talking_through: None,
@@ -8189,7 +8246,7 @@ impl<'a> Game<'a> {
             queued: self.queued.clone(),
             speech: self.speech.clone(),
             planted: self.pickpocket.planted.clone(),
-            said: self.said.clone(),
+            said: self.said.pairs.clone(),
             said_day: self.said_day.clone(),
             said_day_days_clock: true,
             dialogue: self.dialogue.clone(),
@@ -8305,7 +8362,7 @@ impl<'a> Game<'a> {
         g.pickpocket.planted = s.planted.clone();
         // The live units in the restored inventories agree with the plants (#1640).
         g.reconcile_live_explosives();
-        g.said = s.said.clone();
+        g.said = SaidLines::from_pairs(s.said.clone());
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();

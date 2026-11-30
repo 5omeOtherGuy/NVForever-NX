@@ -860,9 +860,11 @@ impl Plugin for GraphicsPlugin {
                         .filter_map(|d| Some((d.path().as_str().trim_start_matches("render/").trim_end_matches("/elapsed_gpu").to_string(), d.average()?)))
                         .collect();
                     passes.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    let total: f64 = passes.iter().filter(|(n, _)| !n.contains('/')).map(|(_, t)| t).sum();
-                    let list: Vec<String> = passes.iter().filter(|(n, _)| !n.contains('/')).take(12).map(|(n, t)| format!("{n} {t:.2}")).collect();
-                    info!("gpu time: {total:.2} ms in all top-level passes; {}", list.join(", "));
+                    let is_real_top = |n: &str| !n.contains('/') && !n.starts_with("enc:") && !n.starts_with("zz:");
+                    let total: f64 = passes.iter().filter(|(n, _)| is_real_top(n)).map(|(_, t)| t).sum();
+                    let list: Vec<String> = passes.iter().filter(|(n, _)| is_real_top(n)).take(12).map(|(n, t)| format!("{n} {t:.2}")).collect();
+                    let wall = passes.iter().find(|(n, _)| n == "zz:frame_gpu_wall").map(|(_, t)| format!(" (wall {t:.2} ms)")).unwrap_or_default();
+                    info!("gpu time: {total:.2} ms{wall} in all top-level passes; {}", list.join(", "));
                     // FSR's parts (fsr.rs sub-spans): AMD's upscaler and NVForever's passes.
                     let fsr: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_fsr_3_1/").map(|part| format!("{part} {t:.3}"))).collect();
                     if !fsr.is_empty() {

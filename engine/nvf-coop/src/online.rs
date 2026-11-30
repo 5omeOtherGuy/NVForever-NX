@@ -1152,8 +1152,17 @@ fn is_hosted(c: &Candidate) -> bool {
 /// in as that session's address ([`crate::sockets::hosted_standin`]). Before both keys are
 /// known, relay candidates are dropped.
 fn hosted_pair(events: &mut Vec<OnlineEvent>, host_key: Option<[u8; 32]>, guest_key: Option<[u8; 32]>, side: hosted::Side, candidates: Vec<Candidate>) -> Vec<Candidate> {
+    hosted_pair_with(crate::prefs::hosted_relay(), events, host_key, guest_key, side, candidates)
+}
+
+/// [`hosted_pair`] with this player's own relay `mine`. The pair has one session, and a
+/// session is kept on the first relay opened for it ([`crate::sockets::Sockets::hosted_open`]),
+/// so the player's own address goes first and the other side's is then left out: theirs is
+/// the address as they reach it, which may be one only their network can [observed
+/// 2026-11-30, #5002 test 7: a host beside its relay gave its LAN address, the guest on
+/// mobile data opened that session first and its own public `Relay=` was never used].
+fn hosted_pair_with(mine: Option<SocketAddr>, events: &mut Vec<OnlineEvent>, host_key: Option<[u8; 32]>, guest_key: Option<[u8; 32]>, side: hosted::Side, candidates: Vec<Candidate>) -> Vec<Candidate> {
     let session = host_key.zip(guest_key).map(|(h, g)| hosted::session_id(&h, &g));
-    let mine = crate::prefs::hosted_relay();
     let mut out = Vec::new();
     let mut open = |relay: SocketAddr, out: &mut Vec<Candidate>| {
         if let Some(s) = session {
@@ -1164,15 +1173,15 @@ fn hosted_pair(events: &mut Vec<OnlineEvent>, host_key: Option<[u8; 32]>, guest_
             }
         }
     };
-    for c in candidates {
-        if c.kind == Kind::Relayed {
-            open(c.addr, &mut out);
-        } else {
-            out.push(c);
-        }
-    }
     if let Some(r) = mine {
         open(r, &mut out);
+    }
+    for c in candidates {
+        if c.kind != Kind::Relayed {
+            out.push(c);
+        } else if mine.is_none() {
+            open(c.addr, &mut out);
+        }
     }
     out
 }
@@ -1290,6 +1299,26 @@ mod tests {
 
     use super::*;
     use std::time::Duration;
+
+    /// A player's own `[Coop] Relay=` is the session's relay; the other side's relay
+    /// address is used only when this player has none (#5002 test 7).
+    #[test]
+    fn a_players_own_relay_is_the_sessions() {
+        let opened = |mine: Option<SocketAddr>| {
+            let theirs = Candidate::new(Kind::Relayed, "192.168.1.205:47961".parse().unwrap());
+            let lan = Candidate::new(Kind::Host, "192.168.1.205:47960".parse().unwrap());
+            let mut events = Vec::new();
+            let out = hosted_pair_with(mine, &mut events, Some([1; 32]), Some([2; 32]), hosted::Side::Guest, vec![lan, theirs]);
+            let relays: Vec<SocketAddr> = events.iter().filter_map(|e| match e {
+                OnlineEvent::HostedOpen { relay, .. } => Some(*relay),
+                _ => None,
+            }).collect();
+            (relays, out.iter().filter(|c| c.kind == Kind::Relayed).count(), out.contains(&lan))
+        };
+        let public: SocketAddr = "86.168.140.197:47961".parse().unwrap();
+        assert_eq!(opened(Some(public)), (vec![public], 1, true), "own relay only, one stand-in, direct candidates kept");
+        assert_eq!(opened(None), (vec!["192.168.1.205:47961".parse().unwrap()], 1, true), "no own relay: theirs");
+    }
 
     #[test]
     fn probes_round_trip_and_nothing_else_is_one() {

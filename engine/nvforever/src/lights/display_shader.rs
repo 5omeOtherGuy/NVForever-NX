@@ -91,9 +91,8 @@ fn nvf_eon_G(mu: f32) -> f32 {
     return x * (0.0571085289 + x * (0.491881867 + x * (-0.332181442 + x * 0.0714429953)));
 }
 
-/// Directional dielectric specular albedo E_spec(mu) including GGX multiscatter.
-fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f32> {
-    let fab = F_AB(perceptual_roughness, max(mu, 0.0001));
+/// Directional dielectric specular albedo E_spec from a precomputed F_AB(r, mu) pair.
+fn nvf_dielectric_E_from_fab(F0: vec3<f32>, fab: vec2<f32>) -> vec3<f32> {
     let Fss = F0 * fab.x + vec3(fab.y);
     let Ems = max(1.0 - (fab.x + fab.y), 0.0);
     let Favg = F0 + (vec3(1.0) - F0) * (1.0 / 21.0);
@@ -101,9 +100,30 @@ fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f
     return min(Fss + Fms, vec3(0.999));
 }
 
+/// Directional dielectric specular albedo E_spec(mu) including GGX multiscatter.
+fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f32> {
+    return nvf_dielectric_E_from_fab(F0, F_AB(perceptual_roughness, max(mu, 0.0001)));
+}
+
+/// 3-point Gauss-Legendre on mu in [0, 1] for 2*mu*E_spec(mu).
+fn nvf_eon_spec_avg(F0_dielectric: vec3<f32>, r: f32) -> vec3<f32> {
+    return (5.0 / 18.0) * (2.0 * 0.11270167) * nvf_dielectric_E(F0_dielectric, r, 0.11270167)
+        + (8.0 / 18.0) * (2.0 * 0.5) * nvf_dielectric_E(F0_dielectric, r, 0.5)
+        + (5.0 / 18.0) * (2.0 * 0.88729833) * nvf_dielectric_E(F0_dielectric, r, 0.88729833);
+}
+
+/// View-invariant EON dielectric transmission scale `(1 - E_spec_o) / max(1 - E_spec_avg, 1e-4)`
+/// computed once per fragment before the light loops, reusing the already-computed `F_ab` [design].
+fn nvf_eon_precompute(F0_dielectric: vec3<f32>, perceptual_roughness: f32, F_ab: vec2<f32>) -> vec3<f32> {
+    let r = saturate(perceptual_roughness);
+    let E_spec_o = nvf_dielectric_E_from_fab(F0_dielectric, F_ab);
+    let E_spec_avg = nvf_eon_spec_avg(F0_dielectric, r);
+    return (vec3(1.0) - E_spec_o) / max(vec3(1.0) - E_spec_avg, vec3(1e-4));
+}
+
 /// OpenPBR / Blender 4.3+ Energy-Conserving Oren-Nayar (EON) diffuse BRDF
 /// coupled with reciprocal multi-scatter dielectric Fresnel transmission.
-fn nvf_diffuse_brdf(
+fn nvf_diffuse_brdf_with_eon(
     diffuse_color: vec3<f32>,
     perceptual_roughness: f32,
     roughness: f32,
@@ -112,6 +132,7 @@ fn nvf_diffuse_brdf(
     NdotL_in: f32,
     NdotH: f32,
     LdotH: f32,
+    eon_o_over_avg: vec3<f32>,
 ) -> vec3<f32> {
     let r = saturate(perceptual_roughness);
     let NdotV = max(NdotV_in, 0.0001);
@@ -135,16 +156,32 @@ fn nvf_diffuse_brdf(
     let ms_factor = select(0.0, (1.0 - E_i) * (1.0 - E_o) / max(1.0 - E_avg, 1e-5), r > 1e-5);
     let f_eon = f_ss + rho_ms * (ms_factor * (1.0 / PI));
 
-    // Reciprocal Kulla-Conty / OpenPBR dielectric specular-diffuse energy coupling.
-    let F0_d = F0_dielectric;
-    let E_spec_o = nvf_dielectric_E(F0_d, r, NdotV);
-    let E_spec_i = nvf_dielectric_E(F0_d, r, NdotL);
-    // 3-point Gauss-Legendre on mu in [0, 1] for 2*mu*E_spec(mu).
-    let E_spec_avg = (5.0 / 18.0) * (2.0 * 0.11270167) * nvf_dielectric_E(F0_d, r, 0.11270167)
-        + (8.0 / 18.0) * (2.0 * 0.5) * nvf_dielectric_E(F0_d, r, 0.5)
-        + (5.0 / 18.0) * (2.0 * 0.88729833) * nvf_dielectric_E(F0_d, r, 0.88729833);
+    // Opaque base lighting has the per-fragment factor. Skin, hair and
+    // transmissive inputs use their own F0, roughness and view cosine.
+    let E_spec_i = nvf_dielectric_E(F0_dielectric, r, NdotL);
+    if eon_o_over_avg.x > 0.0 {
+        return f_eon * ((vec3(1.0) - E_spec_i) * eon_o_over_avg);
+    }
+    let E_spec_o = nvf_dielectric_E(F0_dielectric, r, NdotV);
+    let E_spec_avg = nvf_eon_spec_avg(F0_dielectric, r);
     let T_d = ((vec3(1.0) - E_spec_i) * (vec3(1.0) - E_spec_o)) / max(vec3(1.0) - E_spec_avg, vec3(1e-4));
     return f_eon * T_d;
+}
+
+fn nvf_diffuse_brdf(
+    diffuse_color: vec3<f32>,
+    perceptual_roughness: f32,
+    roughness: f32,
+    F0_dielectric: vec3<f32>,
+    NdotV_in: f32,
+    NdotL_in: f32,
+    NdotH: f32,
+    LdotH: f32,
+) -> vec3<f32> {
+    return nvf_diffuse_brdf_with_eon(
+        diffuse_color, perceptual_roughness, roughness, F0_dielectric,
+        NdotV_in, NdotL_in, NdotH, LdotH, vec3(0.0),
+    );
 }
 
 fn Fd_OrenNayar(
@@ -152,7 +189,7 @@ fn Fd_OrenNayar(
     derived_input: ptr<function, DerivedLightingInput>,
     diffuse_color: vec3<f32>,
 ) -> vec3<f32> {
-    return nvf_diffuse_brdf(
+    return nvf_diffuse_brdf_with_eon(
         diffuse_color,
         (*input).layers[LAYER_BASE].perceptual_roughness,
         (*input).layers[LAYER_BASE].roughness,
@@ -161,6 +198,7 @@ fn Fd_OrenNayar(
         (*derived_input).NdotL,
         (*derived_input).NdotH,
         (*derived_input).LdotH,
+        (*input).nvf_eon_o_over_avg,
     );
 }
 
@@ -457,6 +495,11 @@ const PHYSICAL_EDITS: [(&str, &str); 8] = [
     lighting_input.diffuse_color = diffuse_color;",
     ),
     (
+        "    lighting_input.F_ab = F_ab;",
+        "    lighting_input.F_ab = F_ab;
+    lighting_input.nvf_eon_o_over_avg = lighting::nvf_eon_precompute(lighting_input.F0_dielectric, perceptual_roughness, F_ab);",
+    ),
+    (
         "        direct_light += light_contrib * shadow;",
         "        direct_light += light_contrib * shadow; // nvf_physical_point",
     ),
@@ -508,21 +551,6 @@ const PHYSICAL_EDITS: [(&str, &str); 8] = [
     }
 
     // Total light\n",
-    ),
-    (
-        "    if fog_params.mode == mesh_view_types::FOG_MODE_LINEAR {",
-        "    if fog_params.bi.x > 0.5 && fog_params.bi.z <= 0.0 && fog_params.directional_light_color.a <= 0.0 && distance > 1e-4 {
-        let nvf_ray_dir = view_to_world / distance;
-        var nvf_sun_cos = 0.0;
-        var nvf_sun_elev = 0.25;
-        if view_bindings::lights.n_directional_lights > 0u {
-            let nvf_sun_dir = view_bindings::lights.directional_lights[0].direction_to_light.xyz;
-            nvf_sun_cos = dot(nvf_ray_dir, nvf_sun_dir);
-            nvf_sun_elev = nvf_sun_dir.y;
-        }
-        scattering = vec3<f32>(nvf_sun_cos, nvf_sun_elev, nvf_ray_dir.y);
-    }
-    if fog_params.mode == mesh_view_types::FOG_MODE_LINEAR {",
     ),
 ];
 

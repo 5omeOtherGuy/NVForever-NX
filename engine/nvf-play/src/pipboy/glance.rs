@@ -132,8 +132,35 @@ impl Check {
     }
 }
 
+/// How far the live Pip-Boy's arm is turned (radians, in the view's frame: yaw about the up axis, pitch about the
+/// right axis) so that its screen faces the eye, whatever the clip's pose: measured from the screen's posed
+/// triangles' normal against the ray to the eye by nvforever `pipboy_arm::follow_pointer`, applied by
+/// `player_body` [design: the owner, 2026-11-29: "the screen angles AWAY from you"]. Zero unless the live
+/// Pip-Boy is up.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct GlanceFace {
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Where the screen's middle lies, in the arm's frame about the eye (x right, y ahead, z up): the point the
+    /// turn is made about, so the device turns in place.
+    pub centre: [f32; 3],
+}
+
+/// One step of the correction: the heading and the elevation (radians, in the view's frame: x right, y up,
+/// z towards the eye) of the screen's normal `n` and of the direction `to_eye`, the turn so far, and the new turn
+/// and the angle between the two directions (degrees). The arm turns by `gain` of what is left each frame.
+pub fn face_step(face: GlanceFace, n: [f32; 3], to_eye: [f32; 3], gain: f32) -> (GlanceFace, f32) {
+    let heading = |v: [f32; 3]| v[0].atan2(v[2]);
+    let elevation = |v: [f32; 3]| v[1].atan2(v[0].hypot(v[2]));
+    let dot = (n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2]) / ((n[0].powi(2) + n[1].powi(2) + n[2].powi(2)).sqrt() * (to_eye[0].powi(2) + to_eye[1].powi(2) + to_eye[2].powi(2)).sqrt()).max(1e-9);
+    let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+    let yaw = (face.yaw + gain * (heading(to_eye) - heading(n))).clamp(-1.3, 1.3);
+    let pitch = (face.pitch + gain * (elevation(n) - elevation(to_eye))).clamp(-0.9, 0.9);
+    (GlanceFace { yaw, pitch, centre: face.centre }, angle)
+}
+
 pub(super) fn setup(app: &mut App) {
-    app.init_resource::<Glance>().init_resource::<ControlHold>().init_resource::<crate::pad::LiveKeys>().init_resource::<UseAnimations>();
+    app.init_resource::<GlanceFace>().init_resource::<Glance>().init_resource::<ControlHold>().init_resource::<crate::pad::LiveKeys>().init_resource::<UseAnimations>();
     crate::settings::add_setting(
         app,
         crate::settings::Setting {
@@ -505,6 +532,32 @@ mod tests {
     /// The mode scripts read (`GetPipBoyMode`) is the same from the live Pip-Boy as from the full
     /// one at every phase: a mod that branches on it at the moment an item is used (Hit - B42
     /// Inject's direct branch, and its animation only once the mode is 0) takes the same path.
+    /// The correction turns a screen that faces away to face the eye: iterating it on a model of the
+    /// arm (the screen's normal turned by the correction, the eye straight ahead) reaches under 10 degrees
+    /// from any start within a quarter turn, and does nothing for one already square-on.
+    #[test]
+    fn the_arm_turns_until_the_screen_faces_the_eye() {
+        use bevy::math::{Quat, Vec3};
+        // The screen's normal as the arm holds it with no correction, in the arm's frame (x right, y forward,
+        // z up): towards the eye is -y. A start yawed to the left and pitched up.
+        for (yaw0, pitch0) in [(-0.7f32, 0.2f32), (0.9, -0.3), (0.0, 0.0), (-1.1, 0.5)] {
+            let base = Quat::from_rotation_z(yaw0) * Quat::from_rotation_x(pitch0) * Vec3::NEG_Y;
+            let to_eye = Vec3::NEG_Y;
+            let mut face = GlanceFace::default();
+            let mut angle = 0.0;
+            for _ in 0..60 {
+                let n = Quat::from_rotation_z(face.yaw) * Quat::from_rotation_x(face.pitch) * base;
+                // The view frame: x right, y up, z to the eye = the arm's x, z, -y.
+                let view = |v: Vec3| [v.x, v.z, -v.y];
+                (face, angle) = face_step(face, view(n), view(to_eye), 0.35);
+            }
+            assert!(angle < 10.0, "start {yaw0}/{pitch0}: {angle} degrees off after the correction");
+        }
+        let (same, angle) = face_step(GlanceFace::default(), [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.35);
+        assert_eq!(same, GlanceFace::default());
+        assert!(angle < 0.01);
+    }
+
     #[test]
     fn the_live_pipboy_reports_the_same_modes_as_the_full_one() {
         for phase in [Phase::Down, Phase::Raising, Phase::Up, Phase::Lowering] {

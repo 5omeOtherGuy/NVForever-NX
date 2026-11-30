@@ -155,8 +155,8 @@ pub const GLANCE_SWAY: f32 = 0.35;
 /// centre moves to (rig units across the view: x right, y up), so it sits small in the lower left
 /// corner of the screen, about a quarter of it, the screen facing the viewer (the clip held near its `Hit` key, `GLANCE_HOLD`) and still readable [design: the owner,
 /// 2026-11-29: "make it smaller and lower like the sketch"].
-pub const GLANCE_SCALE: f32 = 0.4;
-pub const GLANCE_SHIFT: Vec2 = Vec2::new(-7.0, -3.7);
+pub const GLANCE_SCALE: f32 = 0.46;
+pub const GLANCE_SHIFT: Vec2 = Vec2::new(-7.2, -1.9);
 
 /// [`GLANCE_SCALE`] and [`GLANCE_SHIFT`].
 fn glance_frame() -> (f32, Vec2) {
@@ -3399,12 +3399,12 @@ fn keep_sights_facing(a: &mut Animator, spine: usize) -> f32 {
 /// second camera [design]. The rig's root keeps the place [`pose_rig`] gave it, under
 /// the lens nodes: the outer node stands at the eye looking along `forward`, the inner
 /// one scales across that look.
-fn place_lens(rig: &Rig, eye: Vec3, forward: Vec3, k: f32, shift: Vec2, transforms: &mut Query<&mut Transform>) {
+fn place_lens(rig: &Rig, eye: Vec3, forward: Vec3, k: f32, shift: Vec2, ahead: f32, turn: Quat, transforms: &mut Query<&mut Transform>) {
     let Some([outer, inner]) = rig.lens else { return };
     let Ok(root) = transforms.get(rig.root).copied() else { return };
     let at = Transform { translation: eye, rotation: Quat::from_rotation_arc(Vec3::Y, forward.normalize_or(Vec3::Y)), scale: Vec3::ONE };
     let local = Transform::from_matrix(at.to_matrix().inverse() * root.to_matrix());
-    for (e, t) in [(outer, at), (inner, Transform { translation: Vec3::new(shift.x, 0.0, shift.y), scale: Vec3::new(k, 1.0, k), ..default() }), (rig.root, local)] {
+    for (e, t) in [(outer, at), (inner, Transform { translation: Vec3::new(shift.x, ahead, shift.y), rotation: turn, scale: Vec3::new(k, 1.0, k) }), (rig.root, local)] {
         if let Ok(mut m) = transforms.get_mut(e) {
             *m = t;
         }
@@ -3861,11 +3861,11 @@ fn drive_body(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut anim: ResMut<WeaponAnim>,
-    (furniture, mut idles, mut seat, (pip, glance, mut check), cams, first_fov, limbs, (death, knock), (zoom, combat, mut true_sights, scope, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
+    (furniture, mut idles, mut seat, (pip, glance, mut check, glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, mut true_sights, scope, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
         Res<crate::furniture::BodyOverride>,
         ResMut<PlayerIdles>,
         ResMut<nvf_play::furniture::PlayerSeat>,
-        (Res<nvf_play::pipboy::PipBoy>, Res<nvf_play::pipboy::glance::Glance>, ResMut<crate::pipboy_check::PlayerCheck>),
+        (Res<nvf_play::pipboy::PipBoy>, Res<nvf_play::pipboy::glance::Glance>, ResMut<crate::pipboy_check::PlayerCheck>, Res<nvf_play::pipboy::glance::GlanceFace>),
         Query<&Projection, With<nvf_play::PlayerCamera>>,
         (Option<Res<nvf_play::free_cam::FirstPersonFov>>, Option<Res<crate::Args>>, Option<Res<nvf_play::pipboy::touch_presentation::PipBoySize>>, Option<Res<crate::split::view::HalfAspect>>),
         Option<Res<nvf_play::combat::PlayerLimbs>>,
@@ -4540,6 +4540,8 @@ fn drive_body(
         let pip_size = &first_fov.2;
         let first_fov = viewmodel_fov;
         let mut shift = Vec2::ZERO;
+        let mut turn = Quat::IDENTITY;
+        let mut ahead = 0.0;
         let k = match (pipboy, vfov) {
             (Some(t), Some(v)) => {
                 let normal = arms_magnification(v, first_fov);
@@ -4549,13 +4551,21 @@ fn drive_body(
                 // `GLANCE_SHIFT`), the full one as before.
                 let (scale, at) = if full { (1.0, Vec2::ZERO) } else { glance_frame() };
                 shift = at * ease;
+                if !full {
+                    turn = Quat::IDENTITY.slerp(Quat::from_rotation_z(glance_face.yaw) * Quat::from_rotation_x(glance_face.pitch), ease);
+                    // Turned about the screen's middle: the shift moves with it, the middle stays.
+                    let (c, base) = (Vec3::from(glance_face.centre), Vec3::new(shift.x, 0.0, shift.y));
+                    let moved = turn * (base - c) + c;
+                    shift = Vec2::new(moved.x, moved.z);
+                    ahead = moved.y;
+                }
                 normal + (arms_magnification(v, to) * scale - normal) * ease
             }
             (None, Some(v)) => arms_magnification(v, first_fov),
             _ => 1.0,
         };
         let forward = Vec3::from_array(nvf_play::space::look_dir(player.heading, player.pitch));
-        place_lens(f, eye, forward, k, shift, &mut transforms);
+        place_lens(f, eye, forward, k, shift, ahead, turn, &mut transforms);
         lens_k = k;
     }
     match first.and_then(|(_, v)| v) {

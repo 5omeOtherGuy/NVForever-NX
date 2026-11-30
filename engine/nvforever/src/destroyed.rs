@@ -46,8 +46,9 @@ pub struct DestroyedPlugin;
 
 impl Plugin for DestroyedPlugin {
     fn build(&self, app: &mut App) {
-        // Before the full-detail ring gives its cells' new meshes their range.
-        app.add_systems(Update, (staged_shapes, swap_models).after(crate::world::stream).before(crate::full_detail::fade_ring));
+        // After the full-detail ring streams its cells and before fade_ring gives its
+        // cells' new meshes their range (#5047).
+        app.add_systems(Update, (staged_shapes, swap_models).after(crate::world::stream).after(crate::full_detail::stream).before(crate::full_detail::fade_ring));
     }
 }
 

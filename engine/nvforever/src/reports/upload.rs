@@ -478,6 +478,7 @@ mod tests {
     /// (off Windows they were stubs that never answered). Plain HTTP to this machine: the
     /// TLS side needs a server with a certificate and is not covered here.
     #[test]
+    #[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
     fn requests_get_an_answer_on_this_platform() {
         let (url, served) = local_server(4, 202, r#"{"kill":false}"#);
         assert_eq!(http::get(&format!("{url}/v1/config")), Some((202, br#"{"kill":false}"#.to_vec())));

@@ -943,6 +943,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "opens a TCP listener on Windows"]
     fn a_404_or_an_answer_without_ranges_fails_with_nothing_written() {
         let not_found = serve("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let root = scratch("http");

@@ -1053,6 +1053,36 @@ impl PhysWorld {
         colliders.filter_map(|c| Some(self.w.colliders.get(c)?.compute_aabb().mins.z / k - self.shell_of(c))).reduce(f32::min)
     }
 
+    /// Put reference `form_id`'s first dynamic body at `translation` (game units) and
+    /// row-major `rotation`, still and asleep, its colliders with it: a pose another game
+    /// owns (a co-op guest's copy of an object the host's world moves), so the body is
+    /// moved where it is instead of being built again at every pose that comes in. The
+    /// next query sees it there; it stays until something wakes it. False when the
+    /// reference has no dynamic body or the pose is not a rotation.
+    pub fn place_ref_body(&mut self, form_id: u32, translation: [f32; 3], rotation: &[f32; 9]) -> bool {
+        let Ok(rot) = convert::rotation(rotation) else { return false };
+        let p = Pose::from_parts(vec3(translation) * self.k, rot);
+        if !p.translation.is_finite() {
+            return false;
+        }
+        let Some(b) = self.refs.get(&form_id).and_then(|bs| bs.iter().copied().find(|&b| self.w.bodies.get(b).is_some_and(|x| x.is_dynamic()))) else { return false };
+        let body = &mut self.w.bodies[b];
+        body.set_position(p, false);
+        body.set_linvel(Vector::ZERO, false);
+        body.set_angvel(Vector::ZERO, false);
+        body.sleep();
+        for c in body.colliders().to_vec() {
+            if let Some(co) = self.w.colliders.get_mut(c) {
+                if let Some(rel) = co.position_wrt_parent().copied() {
+                    co.set_position(p * rel);
+                }
+            }
+        }
+        self.before.forget(b);
+        self.mark_dirty(DirtyBy::Transform);
+        true
+    }
+
     /// Lift every body of a reference by `dz` game units, as a placement (a teleport: each
     /// body wakes, and the next query sees it there). How many bodies moved.
     pub fn lift_ref(&mut self, form_id: u32, dz: f32) -> usize {

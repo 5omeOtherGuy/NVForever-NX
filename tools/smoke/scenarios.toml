@@ -13262,17 +13262,18 @@ expect = [
 
 [[scenario]]
 name = "impact-decals-cap"
-source = "owner 2026-10-20: scorch marks and bullet holes must not be persistent (\"i dont want to jam up the engine remembering all these\"): a small fixed cap, a limited life, gone with their cell (docs/spec-notes/impact-decals.md §3)"
-note = "the minigun (20 shots a second) held for 10 s by the Prospector Saloon while the view sweeps round in 7-degree steps every 0.1 s, pitch -20 and -35 in turn, so the bullets keep landing more than the placement radius (16) from the live holes: more holes are placed than the cap (64) allows alive, and the oldest go"
+source = "owner 2026-10-20 & #3776: world decals stay until more than the limit (default 100, uMaxDecals) are alive, then the oldest count down 10 s and fade out, with a hard ceiling (132 at default 100) bounding bursts (docs/spec-notes/impact-decals.md §3)"
+note = "the minigun (20 shots a second) held for 10 s by the Prospector Saloon while the view sweeps round in 7-degree steps every 0.1 s, pitch -20 and -35 in turn, so more than 100 holes are placed: bursts stay within the hard ceiling (132), excess oldest decals fade out over 10 s after firing ends (t=16 s), and the 100 newest world decals remain alive at t=29 s (13 s after firing)"
 areas = ["combat", "effects"]
 paths = ["engine/nvforever/src/decals.rs"]
 env = { NVF_PLAY_TEST_EQUIP = "0000433F", NVF_PLAY_TEST_GIVE = "0006B53D:600", NVF_PLAY_TEST_LOOK = "2:0:-20,6.0:0:-20,6.1:7:-35,6.2:14:-20,6.3:21:-35,6.4:28:-20,6.5:35:-35,6.6:42:-20,6.7:49:-35,6.8:56:-20,6.9:63:-35,7.0:70:-20,7.1:77:-35,7.2:84:-20,7.3:91:-35,7.4:98:-20,7.5:105:-35,7.6:112:-20,7.7:119:-35,7.8:126:-20,7.9:133:-35,8.0:140:-20,8.1:147:-35,8.2:154:-20,8.3:161:-35,8.4:168:-20,8.5:175:-35,8.6:182:-20,8.7:189:-35,8.8:196:-20,8.9:203:-35,9.0:210:-20,9.1:217:-35,9.2:224:-20,9.3:231:-35,9.4:238:-20,9.5:245:-35,9.6:252:-20,9.7:259:-35,9.8:266:-20,9.9:273:-35,10.0:280:-20,10.1:287:-35,10.2:294:-20,10.3:301:-35,10.4:308:-20,10.5:315:-35,10.6:322:-20,10.7:329:-35,10.8:336:-20,10.9:343:-35,11.0:350:-20,11.1:357:-35,11.2:4:-20,11.3:11:-35,11.4:18:-20,11.5:25:-35,11.6:32:-20,11.7:39:-35,11.8:46:-20,11.9:53:-35,12.0:60:-20,12.1:67:-35,12.2:74:-20,12.3:81:-35,12.4:88:-20,12.5:95:-35,12.6:102:-20,12.7:109:-35,12.8:116:-20,12.9:123:-35,13.0:130:-20,13.1:137:-35,13.2:144:-20,13.3:151:-35,13.4:158:-20,13.5:165:-35,13.6:172:-20,13.7:179:-35,13.8:186:-20,13.9:193:-35,14.0:200:-20,14.1:207:-35,14.2:214:-20,14.3:221:-35,14.4:228:-20,14.5:235:-35,14.6:242:-20,14.7:249:-35,14.8:256:-20,14.9:263:-35,15.0:270:-20,15.1:277:-35,15.2:284:-20,15.3:291:-35,15.4:298:-20,15.5:305:-35,15.6:312:-20,15.7:319:-35,15.8:326:-20,15.9:333:-35", NVF_PLAY_TEST_CONTROL = "3:weapon,5.9:fire,16:fire" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--pos=-67900,1400,8500", "--hour", "12"]
-run_seconds = 19
+run_seconds = 29
 expect = [
-  { re = 'decals summary: (?P<n>\d+) placed', range = [65, 100000], label = "more holes placed than the cap" },
-  { re = 'decals summary: .* at most (?P<n>\d+) alive \(cap 64\)', range = [1, 64], label = "never more than 64 alive" },
-  { re = 'decals summary: .* (?P<n>\d+) removed at the cap', range = [1, 100000], label = "the oldest go at the cap" },
+  { re = 'decals summary: (?P<n>\d+) placed', range = [101, 100000], label = "more holes placed than the 100 world limit" },
+  { re = 'decals summary: .* at most (?P<n>\d+) alive \(limit 100, ceiling 132\)', range = [1, 132], label = "never more than the hard ceiling (132) alive" },
+  { re = 'decals summary: .* (?P<n>\d+) still alive;', range = [100, 100], label = "the 100 newest world decals stay alive well past 10 s" },
+  { re = 'decals summary: .* (?P<n>\d+) faded out after 10 s', range = [1, 100000], label = "excess oldest world decals count down 10 s and fade out" },
 ]
 
 [[scenario]]
@@ -20133,10 +20134,12 @@ areas = ["combat", "render"]
 paths = ["engine/nvforever/src/decals.rs", "engine/nvf-play/src/combat.rs", "engine/nvforever/src/shot_fx.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:20", NVF_PLAY_TEST_CONTROL = "10:weapon,14:aimnpc=0.6,14.1:fire,14.5:aimnpc=0.6,14.6:fire,15:aimnpc=0.6,15.1:fire,15.4:aimnpc=0.6,15.5:fire", NVF_PLAY_TEST_SHOTS = "15.8:decals_blood.png" }
 args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
-run_seconds = 20
+run_seconds = 30
 expect = [
   { re = 'decals: \w+ leaves \w+ \(\S+\) on actor [0-9A-F]{8}', label = "a shot leaves blood on Pete" },
   { re = 'decals summary: \d+ placed \((?P<n>\d+) on actors\)', range = [1, 3], label = "no more than three on him" },
+  { re = 'decals summary: .* (?P<n>\d+) still alive;', range = [1, 100], label = "world blood splatters stay alive well after 10 s while under the limit (#3776)" },
+  { re = 'decals summary: .* (?P<n>\d+) faded out after 10 s', range = [1, 100], label = "body decals on Chet still count down 10 s and fade out (#3776)" },
   { re = 'combat: blood on the world behind shot actors: chance \d', label = "the first shot on Chet rolls for blood on the world (the chance and fCombatEnvironmentBloodChance logged)" },
   { re = 'decals: \w+ splatters blood \(\w+\) on the world behind a shot actor at', label = "a shot on Chet splatters blood on the counter, wall or floor behind or below him" },
   { re = 'combat summary: blood on the world behind 00104C79: (?P<n>\d+) splatters from', range = [1, 4], label = "one splatter at most a shot on Chet (the player's four; his return fire on the player splatters on its own)" },
@@ -37477,7 +37480,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-light-solid-cores"
-source = "[design, #3032 stage 3] docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none: volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
+source = "[design, #3032 stage 3] docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none but those of nearly whole textures (solid-shapes-tank): volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
 areas = ["renderer", "graphics", "models"]
 paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvforever/src/medium_air_compose*", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_material*", "engine/nvf-assets/src/nif_prepass.wesl"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_LOOK = "1:176:0" }
@@ -37502,7 +37505,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-light-solid-cores-tank"
-source = "[design, #3032 stage 3] volumetric-light-solid-cores with the aid that names the tank's own cores: docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none: volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
+source = "[design, #3032 stage 3] volumetric-light-solid-cores with the aid that names the tank's own cores: docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none but those of nearly whole textures (solid-shapes-tank): volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
 areas = ["renderer", "graphics", "models"]
 paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvforever/src/medium_air_compose*", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_material*", "engine/nvf-assets/src/nif_prepass.wesl"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_LOOK = "1:176:0", NVF_PLAY_DEBUG_SOLID_CORES = "ref:00106B5E" }
@@ -37668,12 +37671,32 @@ expect = [
   { text = "test aid NVF_PLAY_TEST_PIPELINE_LOG: each pipeline logged", label = "the pipeline log is on, so an asked pipeline of the light would show" },
 ]
 forbid = [
-  { text = "solid cores:", label = "off means off: no solid core is made, and no line of them (solid_cores.rs)" },
+  { text = "solid cores:", label = "off means off: no line of the light's solid cores (solid_cores.rs; those always drawn log 'solid shapes:', #4290; that none of the light's is drawn is unit-tested)" },
   { text = "light in the air", label = "off means off: no line of the light at all" },
   { re = 'pipeline \d+ asked: medium_air_', label = "off means off: no pipeline of the light is asked for" },
   { re = '(?i)validation error|wgpu error', label = "a wgpu validation error" },
   { text = "Caught rendering error", label = "a rendering (validation) error" },
   { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "solid-shapes-tank"
+source = "[observed for the look, design for the means; #4290] docs/spec-notes/nif.md (Solid shapes that blend), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/texture.rs (SolidTexels::Whole): with the light in the air off the Goodsprings water tank (reference 00106B5E, nv_watertank.nif, flags 4333) has its solid core, so its end hides the hatch (the count line does not name the tank: the frame tells), without a shader, pipeline or rendering error. Smoke cannot read which surface won a pixel: the frame is for the eye"
+areas = ["renderer", "models"]
+paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/texture.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_LOOK = "1:180:12", NVF_PLAY_TEST_SHOTS = "14:solid_shapes_tank.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-68245,1900,8230", "--hour", "12", "--weather", "NVWastelandClear", "--msaa", "4", "--graphics", "vanilla"]
+run_seconds = 18
+manual = "solid_shapes_tank.png: the tank's end from below; the hatch on top shows only above the tank's outline, not in front of it"
+expect = [
+  { re = 'solid shapes: [1-9]\d* \(draws of [1-9]\d* materials whose texture is nearly all solid\)', label = "the tank's kind has its core with the light off" },
+]
+forbid = [
+  { text = "solid cores:", label = "no line of the light's cores" },
+  { re = '(?i)validation error|wgpu error', label = "a wgpu validation error with the solid shapes" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the solid shapes" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good with the solid shapes" },
+  { text = "panicked", label = "a panic with the solid shapes" },
 ]
 
 [[scenario]]
@@ -38150,6 +38173,25 @@ forbid = [
   { text = "co-op test guest: SmokeGuest failed to join", label = "the guest is not refused (the password matches)" },
   { text = "co-op: the lobby browser:", label = "the Browse request does not fail" },
 ]
+[[scenario]]
+name = "coop-browse-location-outdoors"
+source = "[design] docs/design/coop-lobby-browser.md (the Browse table's Location column): a host outdoors lists the place as the Pip-Boy names it, Goodsprings's map region (#5002 test 5: a host in Goodsprings listed none)"
+note = "Hosts a public lobby outdoors in Goodsprings with the matchmaking service in the game (NVF_COOP_SIGNAL=local); the listing's place is logged when it changes, and the Browse tab lists the lobby"
+areas = ["coop", "menus"]
+paths = ["engine/nvforever/src/coop/browse.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/data/read.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Outdoor lobby", NVF_PLAY_TEST_LOBBY = "30:browse,34:row=0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice"]
+run_seconds = 40
+expect = [
+  { re = 'co-op: hosting on UDP port 27993 \(encrypted', label = "the lobby opens" },
+  { text = "co-op: the lobby listing's place: Goodsprings", label = "a host outdoors lists Goodsprings" },
+  { re = 'lobby: Browse row 0: Outdoor lobby \(\w{3}-\w{3}\)', label = "the Browse tab lists the lobby" },
+]
+forbid = [
+  { text = "co-op: the lobby listing's place: (none)", label = "never no place" },
+  { text = "panicked", label = "no panic" },
+]
+
 [[scenario]]
 name = "barter-owned-loose-items"
 source = "#3350 (observer check 256 and its follow-up, 2026-11-28; docs/spec-notes/barter-menu.md §5.1): a merchant's barter menu offers the items it owns lying loose in its cell, as well as its stock; Blake at the Crimson Caravan sells the two medical books Bitter Springs Infirmary Blues asks for, which lie owned by him on the ground and are in no container"

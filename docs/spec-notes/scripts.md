@@ -625,11 +625,26 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
 - **ResetQuest from another script stops a non-start-enabled quest** [observed: o41,
   VMQ03aTimer called from a job script: GetQuestRunning 0 after it and no GameMode run
   until StartQuest, layer5-captures.md §5.7; mcm976, MCMList stopped, menu-xml.md §10.1];
-  `reset_quest` stops it (issue #1232). A **Start Game Enabled** quest stays running after
-  ResetQuest even when reset from another script [hypothesis, not observed: catalogue
-  summary says ResetQuest returns state to defaults, and MCM Extender's
+  `reset_quest` stops it (issue #1232).
+- **External ResetQuest on a running Start Game Enabled quest** [observed: 2026-11-30,
+  Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN NVSE 57.30, NVForeverCapture 12,
+  staged profile with all ten official masters]. Start a fresh character with
+  `coc GSProspectorSaloonInterior` and run
+  [`w6d_reset_quest_sge_external`](../../tools/capture/jobs/w6d_reset_quest_sge_external.steps.json).
+  Use the separate staged game copy because the job enables a console output file there.
+  The external job sampled `GetQuestRunning`, started the stopped control, sampled again,
+  called `ResetQuest`, and read back immediately and after two frames. `VDeadSea`
+  (`00125E7E`) and `VFreeformGoodsprings` (`00104C66`) stayed running.
+  The non-Start-Game-Enabled control `VMQ03aTimer` (`001446AF`) stopped.
+
+  ```text
+  PROBE|w6d_reset_quest_sge_external|vdeadsea=1,1,1,1|vffgs=1,1,1,1|ctrl_vmq03a=0,1,0,0
+  ```
+
+  Applying the observed result to other Start Game Enabled quests, including the
+  installed MCM quest in #3916, remains [hypothesis]. MCM Extender's
   `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`
-  §2.5) without a following `StartQuest`, issue #3916]. A reset from the quest's own script or stage
+  §2.5) without a following `StartQuest`. A reset from the quest's own script or stage
   result leaves it running [hypothesis, not observed: the Emergency Radio,
   VEFR01NCRGood2EmergencyRadio, resets itself in its MenuMode and goes on to set up the
   supply drop; observer check 66].

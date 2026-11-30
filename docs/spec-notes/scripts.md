@@ -624,8 +624,10 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   VMQ03aTimer, layer5-captures.md §5.7]; `reset_quest` keeps it (issue #1109).
 - **ResetQuest from another script stops a non-start-enabled quest** [observed: o41,
   VMQ03aTimer called from a job script: GetQuestRunning 0 after it and no GameMode run
-  until StartQuest, layer5-captures.md §5.7; mcm976, MCMList stopped, menu-xml.md §10.1];
-  `reset_quest` stops it (issue #1232).
+  until StartQuest, layer5-captures.md §5.7]; `reset_quest` stops it (issue #1232).
+  Separately, mcm976 [observed: menu-xml.md §10.1] recorded a running `MCMList` stopping
+  after external reset and already-stopped `MCMList` and `MCMModList` staying stopped.
+  Those observations do not establish the Start Game Enabled flags of either record.
 - **External ResetQuest on a running Start Game Enabled quest** [observed: 2026-11-30,
   Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN NVSE 57.30, NVForeverCapture 12,
   staged profile with all ten official masters]. Start a fresh character with
@@ -642,7 +644,10 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   ```
 
   Applying the observed result to other Start Game Enabled quests, including the
-  installed MCM quest in #3916, remains [hypothesis]. MCM Extender's
+  installed MCM quest in #3916, remains [hypothesis]. An initially stopped Start Game
+  Enabled quest starts in NVForever under this rule. That case is open in the
+  [external reset observer check](../handoff/observer-checks/3916-external-reset-quest.md).
+  MCM Extender's
   `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`
   §2.5) without a following `StartQuest`. A reset from the quest's own script or stage
   result leaves it running [hypothesis, not observed: the Emergency Radio,

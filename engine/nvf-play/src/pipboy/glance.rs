@@ -65,7 +65,7 @@ use fnv_sim::FormId;
 /// left in the view, the world seen over it; tuned against a reference screenshot,
 /// together with the arms' wider view while the glance is up (nvforever `player_body.rs`
 /// `GLANCE_FOV`)].
-pub const GLANCE_HOLD: f32 = 0.22;
+pub const GLANCE_HOLD: f32 = 0.31;
 
 /// The setting's key (`crate::settings`).
 pub const SETTING_KEY: &str = "PipBoyGlance";

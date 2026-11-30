@@ -363,7 +363,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `reports-delete`: Reports already sent
 
 - On the page: Delete them now asks the server to delete every report this PC sent (within 7
-  days) and drops unsent ones; later reports get a new ID.
+  days) and drops unsent ones; later reports get a new ID. A report not sent yet that could not
+  be deleted or read is counted, with the folder to remove it from by hand.
 - In full: Delete them now asks the server to delete every report this PC sent (done within
   7 days) and drops the ones not sent yet; later reports, this session's too, get a new ID
 - More: docs/design/player-reports.md
@@ -1748,6 +1749,19 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Command-line switches: `--smooth-terrain <off|2x2|4x4|4x4-near>`, `--no-smooth-terrain`
 - More: docs/spec-notes/world.md §3 "Smoothing"
 - Registered in `engine/nvforever/src/settings.rs` (state in `engine/nvf-play/src/smooth_terrain.rs`)
+
+### `decal-limit`: World decal limit
+
+- On the page: Maximum bullet holes, scorch marks and blood splatters kept on the world
+  before the oldest fade out over 10 seconds. Higher limits keep more marks at some GPU cost.
+- In full: [design, #3776] A list: `100` (default, matching `uMaxDecals` = 100 observed in
+  the original's `FalloutPrefs.ini`), `200`, `300`, `500`. World decals stay until more than
+  this limit are alive (or their cell unloads), at which point the oldest count down
+  `fDecalLifetime` (10 s) and fade out; a hard ceiling (`limit + max(limit / 4, 32)`) keeps
+  bursts bounded. Decals on actors' bodies always count down from placement. Lowering the
+  limit mid-game does not delete existing decals immediately.
+- More: docs/spec-notes/impact-decals.md §3
+- Registered in `engine/nvforever/src/decals.rs`
 
 ### `object-distance`: Object distance
 

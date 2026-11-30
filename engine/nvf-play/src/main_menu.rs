@@ -58,7 +58,7 @@
 //! **Split screen** (`crate::split_screen`): Split Screen, shown with Join Lobby, loads the
 //! newest save as Continue does, straight into split screen [design]. In player 2's game
 //! ([`crate::split_screen::PlayerTwo`]) the menu is only black: no pictures, logo, music or
-//! entries, under the Load Game page, which lists player 2's one save, the character it continues as
+//! entries, under the Load Game page, which lists the premade characters' saves
 //! (nvforever `split.rs`).
 
 use crate::interface::{bc_supported, face, plain_font, set_line, u, Face};

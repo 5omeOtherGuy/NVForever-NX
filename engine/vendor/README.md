@@ -208,6 +208,12 @@ A third auto-exposure change (#3917), marked `NVForever (#3917)`, in `src/auto_e
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
+previous mesh transforms only while an active 3D or shadow view uses
+`MotionVectorPrepass`. It backfills on activation and visits changed transforms
+on steady frames. `src/render/mesh.rs` inlines hot instance accessors and reuses the
+mesh asset ID in batch preparation.
+
 Skinning storage-buffer wrapping and normal hardening in `src/render/skinning.wesl`:
 storage `joint_matrices` and `prev_joint_matrices` are wrapped in
 `struct StorageJointMatrices`, an exactly singular skin matrix (`det == 0.0` in
@@ -1353,6 +1359,13 @@ MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
   covers allocation, re-extraction with dropped index/metadata buffers, generation mismatch,
   and deallocation. Drop this patch if upstream adopts in-place slab reuse and dense
   allocator lookups.
+
+GPU diagnostics ([design, #4934]): `src/diagnostic/{internal,mod}.rs` and
+`src/renderer/render_context.rs` close spans by `SpanId`, keep encoder spans
+top-level, and sum matching GPU measurements per frame. The recorder reserves
+1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
+only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
+maps and range reads so their staging buffers can be retired.
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

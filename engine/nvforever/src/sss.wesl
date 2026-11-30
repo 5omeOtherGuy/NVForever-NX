@@ -190,6 +190,27 @@ const NVF_SKIN_BODY_NORMAL_SMOOTH: vec3<f32> = vec3(0.32, 0.18, 0.06);
     return vec3(r, gr, blurred.b);
 }
 
+// The N·L given to the physical diffuse BRDF (display_shader.rs nvf_diffuse_brdf, Fujii's
+// Oren-Nayar with EON's multiple scattering) where the light is weighted by a cosine of its
+// own (`weight`: skin's pre-integrated, hair's wrapped) instead of N·L. Its retro-reflection
+// term s·t has t = 1 / max(N·L, N·V); the light loop multiplies by N·L, which keeps t·N·L at
+// most 1. Here the weight stays above 0 past the terminator while N·L was held at 1e-4, so
+// on a silhouette (N·V near 0) turned from the light t reached 1e4 and the edge lit up red
+// (the pre-integration's red reaches farthest). Taken at the weight, t times it is at most 1
+// again; on the lit side the weight is about N·L and nothing changes.
+fn nvf_sss_weighted_cos(ndotl: f32, weight: f32) -> f32 {
+    return max(max(ndotl, weight), 0.0001);
+}
+
+// The light weighted by `weight` that is not direct (N·L under it: past the terminator, the
+// light the wrap or the scattering under the skin brought) leaves diffusely, `lambert`, not
+// with the BRDF's retro-reflection, a surface term: with that alone a silhouette turned from
+// the light kept a thin red line. The direct share, saturate(N·L / weight), keeps `brdf`;
+// on the lit side it is about 1 and the BRDF is as before.
+fn nvf_sss_scattered(brdf: vec3<f32>, lambert: vec3<f32>, ndotl: f32, weight: f32) -> vec3<f32> {
+    return mix(lambert, brdf, saturate(ndotl / max(weight, 1e-4)));
+}
+
 fn nvf_sss_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f32> {
     let fab = F_AB(perceptual_roughness, max(mu, 0.0001));
     let Fss = F0 * fab.x + vec3(fab.y);
@@ -407,16 +428,20 @@ fn nvf_skin_eval(
     if physical {
         let r_skin = clamp(perceptual_roughness, 0.045, 1.0);
         let h_skin = nvf_sss_safe_normalize(L + V, N);
-        let skin_brdf_pi = nvf_diffuse_brdf(
+        // The BRDF at the cosine the light is weighted by here, the pre-integration's, and
+        // diffuse for the light that only reached here under the skin (nvf_sss_weighted_cos,
+        // nvf_sss_scattered).
+        let skin_weight = max(preint.r, max(preint.g, preint.b));
+        let skin_brdf_pi = nvf_sss_scattered(nvf_diffuse_brdf(
             diffuse_color,
             r_skin,
             r_skin * r_skin,
             F0_dielectric,
             max(dot(N, V), 0.0001),
-            max(dot(N, L), 0.0001),
+            nvf_sss_weighted_cos(dot(N, L), skin_weight),
             saturate(dot(N, h_skin)),
             saturate(dot(L, h_skin)),
-        ) * PI;
+        ) * PI, diffuse_color, dot(N, L), skin_weight);
         let t_oil = 1.0 - sebum.w;
         let diffuse = (skin_brdf_pi * (preint * shadow_rgb) + diffuse_color * back_scatter) * t_oil * light_rad;
         nvf_skin_last_diffuse = diffuse;
@@ -700,17 +725,21 @@ fn nvf_hair_eval(T_in: vec3<f32>, N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albe
     let tint = pow(max(albedo / luma, vec3(1e-4)), vec3(1.0 - s));
     let r = clamp(perceptual_roughness, 0.18, 1.0);
     let h_hair = nvf_sss_safe_normalize(L + V, N);
+    // The most the weight the diffuse below takes in place of N·L can be: the wrap mixed with
+    // a third of the half-Lambert, Kajiya-Kay at 1 (nvf_sss_weighted_cos, nvf_sss_scattered).
     @if(NVF_PHYSICAL_PBR)
-    let hair_diff_brdf = nvf_diffuse_brdf(
+    let hair_weight = mix(wrapped, 0.5 * (ndl + 1.0), 0.33);
+    @if(NVF_PHYSICAL_PBR)
+    let hair_diff_brdf = nvf_sss_scattered(nvf_diffuse_brdf(
         albedo,
         r,
         r * r,
         vec3(NVF_HAIR_F0),
         max(dot(N, V), 0.0001),
-        max(ndl, 0.0001),
+        nvf_sss_weighted_cos(ndl, hair_weight),
         saturate(dot(N, h_hair)),
         saturate(dot(L, h_hair)),
-    );
+    ), albedo * (1.0 / PI), ndl, hair_weight);
     @if(!NVF_PHYSICAL_PBR)
     let hair_diff_brdf = albedo * (1.0 / PI);
     if t_len2 < 1e-8 {

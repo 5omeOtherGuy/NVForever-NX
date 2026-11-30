@@ -674,11 +674,6 @@ impl CellState {
     fn full_tris(&self) -> u64 {
         self.full_of.values().sum()
     }
-
-    /// A full model of it was refused for the budget ([`Choice::Budget`]).
-    fn refused(&self) -> bool {
-        self.refused_min.is_some()
-    }
 }
 
 /// A distant cell whose references are being spawned (hidden until all are in).
@@ -964,9 +959,32 @@ fn drawn_set(list: &CellList, plan: &[(usize, Choice)]) -> BTreeMap<u32, Choice>
     plan.iter().filter(|(_, ch)| ch.drawn()).map(|&(i, ch)| (list.entries[i].p.form_id, ch)).collect()
 }
 
-/// [`drawn_set`] of what a drawn cell did draw.
-fn drawn_of(plan: &HashMap<u32, Choice>) -> BTreeMap<u32, Choice> {
-    plan.iter().filter(|(_, ch)| ch.drawn()).map(|(r, ch)| (*r, *ch)).collect()
+/// [`drawn_set`] of what a drawn cell was planned to draw: a model refused for the budget
+/// (`Choice::Budget`) counts as `Choice::Full` so a cell is not rebuilt just because a
+/// model was refused when there is still no room for it.
+fn planned_of(plan: &HashMap<u32, Choice>) -> BTreeMap<u32, Choice> {
+    plan.iter()
+        .filter_map(|(&r, &ch)| match ch {
+            Choice::Lod => Some((r, Choice::Lod)),
+            Choice::Full | Choice::Budget => Some((r, Choice::Full)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a queued rebuild of a drawn cell is unneeded: the new plan asks for the same
+/// models as the cell's previous plan (counting `Choice::Budget` as `Choice::Full`), and
+/// no model refused for the budget fits in `room` triangles now.
+pub fn rebuild_unneeded(planned_now: &BTreeMap<u32, Choice>, prev_plan: &HashMap<u32, Choice>, refused_min: Option<u64>, room: u64) -> bool {
+    *planned_now == planned_of(prev_plan) && !refused_min.is_some_and(|m| m <= room)
+}
+
+/// Whether a cell's rebuild waits for the predecessor credit held by another cell: only
+/// when the cell already carries full-model triangles (`prev_tris > 0`) and its new plan
+/// asks for at least one full model (`has_full`), so rebuilding without credit could
+/// refuse its own already-drawn full models near the budget cap.
+pub fn rebuild_waits_for_credit(c: Grid, credit: Option<Grid>, prev_tris: u64, has_full: bool) -> bool {
+    prev_tris > 0 && has_full && credit.is_some_and(|held| held != c)
 }
 
 /// The model (path, alternate textures) a planned reference draws.
@@ -1162,6 +1180,7 @@ pub fn stream(
         spawn_refs(&mut commands, &ctx, st, &mut sp, &mut budget, deadline, &mut models, &mut emittance);
         if sp.done() {
             finish(&mut commands, st, c, sp, fading, crossfade_ok(c, centre, reach));
+            st.release_credit();
             budget = st.budget();
         } else {
             st.spawning.insert(c, sp);
@@ -1198,14 +1217,25 @@ pub fn stream(
         let plan = plan_cell(&list, c, judged, &st.ratios, segment, before, &skip);
         if replaces {
             st.rebuild.remove(&c);
-            // The same drawn set, and no model refused for the budget that could go in now.
-            let same = st.cells.get(&c).is_some_and(|s| drawn_set(&list, &plan) == drawn_of(&s.plan) && !s.refused());
+            // The same planned set, and no model refused for the budget that fits in the
+            // remaining room now (read from the live budget, after earlier cells spawned).
+            let room = FULL_TRIANGLE_BUDGET.saturating_sub(budget.total());
+            let same = st.cells.get(&c).is_some_and(|s| rebuild_unneeded(&drawn_set(&list, &plan), &s.plan, s.refused_min, room));
             if same {
                 if let Some(s) = st.cells.get_mut(&c) {
                     s.stamp = now;
                     s.segment = segment;
                     s.dirty = false;
                 }
+                continue;
+            }
+            // Wait for the predecessor credit if another cell holds it: rebuilding a
+            // cell that carries full models without credit could drop its own models near
+            // the budget cap.
+            let prev_tris = st.cells.get(&c).map_or(0, CellState::full_tris);
+            let has_full = plan.iter().any(|&(_, ch)| ch == Choice::Full);
+            if rebuild_waits_for_credit(c, st.credit, prev_tris, has_full) {
+                st.rebuild.insert(c);
                 continue;
             }
         }
@@ -1225,6 +1255,7 @@ pub fn stream(
         spawn_refs(&mut commands, &ctx, st, &mut sp, &mut budget, deadline, &mut models, &mut emittance);
         if sp.done() {
             finish(&mut commands, st, c, sp, fading, crossfade_ok(c, centre, reach));
+            st.release_credit();
             budget = st.budget();
         } else {
             st.spawning.insert(c, sp);
@@ -1667,10 +1698,13 @@ struct SpawnCtx<'a> {
 #[allow(clippy::too_many_arguments)]
 fn spawn_refs(commands: &mut Commands, ctx: &SpawnCtx, st: &mut DistantState, sp: &mut CellSpawn, budget: &mut Budget, deadline: Instant, models: &mut ModelCtx, emittance: &mut EmittanceState) {
     // A rebuilt cell's predecessor goes once it rests ([`admits`]): one replacement at a
-    // time counts without its predecessor's share.
-    let predecessor = if sp.replaces && st.credit.is_none_or(|c| c == sp.grid) {
+    // time counts without its predecessor's share, claimed only when the cell both has
+    // predecessor full-model triangles and plans or carries at least one full model.
+    let prev_tris = if sp.replaces { st.cells.get(&sp.grid).map_or(0, CellState::full_tris) } else { 0 };
+    let needs_credit = prev_tris > 0 && (!sp.full_of.is_empty() || sp.plan[sp.next..].iter().chain(&sp.later).any(|&(_, ch)| ch == Choice::Full));
+    let predecessor = if needs_credit && st.credit.is_none_or(|c| c == sp.grid) {
         st.credit = Some(sp.grid);
-        st.cells.get(&sp.grid).map_or(0, CellState::full_tris)
+        prev_tris
     } else {
         0
     };
@@ -2262,6 +2296,44 @@ mod tests {
         st.credit = Some((9, 0));
         st.release_credit();
         assert_eq!(st.credit, Some((9, 0)), "its replacement spawns");
+    }
+
+    /// A model refused for the budget counts as the full model it was planned as, so a
+    /// cell is not rebuilt while the remaining room is still too small for it (even if
+    /// capacity was briefly open earlier in the frame); once room meets `refused_min` or
+    /// another reference's plan changes, the rebuild proceeds.
+    #[test]
+    fn rebuild_skips_when_plan_matches_and_refused_still_cannot_fit() {
+        let prev: HashMap<u32, Choice> = [(1, Choice::Lod), (2, Choice::Full), (3, Choice::Budget), (4, Choice::Small)].into();
+        let same: BTreeMap<u32, Choice> = [(1, Choice::Lod), (2, Choice::Full), (3, Choice::Full)].into();
+        assert!(rebuild_unneeded(&same, &prev, Some(50_000), 0), "no room: refused model does not force a rebuild");
+        assert!(rebuild_unneeded(&same, &prev, Some(50_000), 49_999), "room consumed earlier in frame: still unneeded");
+        assert!(!rebuild_unneeded(&same, &prev, Some(50_000), 50_000), "room meets smallest refused model: rebuild");
+        assert!(rebuild_unneeded(&same, &prev, None, 100_000), "nothing refused and same plan: unneeded");
+        // Plan actually changed (ref 3 dropped to Small, or ref 4 became Full): must rebuild.
+        let dropped: BTreeMap<u32, Choice> = [(1, Choice::Lod), (2, Choice::Full)].into();
+        assert!(!rebuild_unneeded(&dropped, &prev, Some(50_000), 0), "refused model no longer planned: rebuild to clear it");
+        let added: BTreeMap<u32, Choice> = [(1, Choice::Lod), (2, Choice::Full), (3, Choice::Full), (4, Choice::Full)].into();
+        assert!(!rebuild_unneeded(&added, &prev, Some(50_000), 0), "new full model planned: rebuild");
+    }
+
+    /// Only one rebuilding cell holds the predecessor credit at a time: another cell that
+    /// carries full-model triangles and plans full models waits for the credit instead of
+    /// rebuilding without it and dropping its own already-drawn models near the budget cap.
+    #[test]
+    fn second_rebuild_waits_for_predecessor_credit() {
+        let a = (8, 0);
+        let b = (9, 0);
+        assert!(rebuild_waits_for_credit(b, Some(a), 80_000, true), "another cell holds credit: defer rebuild");
+        assert!(!rebuild_waits_for_credit(b, None, 80_000, true), "credit free: rebuild proceeds");
+        assert!(!rebuild_waits_for_credit(b, Some(b), 80_000, true), "same cell holds credit: proceed");
+        assert!(!rebuild_waits_for_credit(b, Some(a), 0, true), "no predecessor full tris to protect: no need to wait");
+        assert!(!rebuild_waits_for_credit(b, Some(a), 80_000, false), "new plan has no full models: no need to wait");
+        // Near the cap, rebuilding `b` without its own predecessor credit would refuse its
+        // existing 80k-tri model, whereas waiting until it owns the credit admits it.
+        let near_cap = Budget { retained: FULL_TRIANGLE_BUDGET - 10_000, reserved: 0, fading: 0 };
+        assert!(!admits(near_cap, 0, 80_000, FULL_TRIANGLE_BUDGET), "without credit: existing model would be dropped");
+        assert!(admits(near_cap, 80_000, 80_000, FULL_TRIANGLE_BUDGET), "with credit: existing model is preserved");
     }
 
     /// The re-judge scan goes on where it stopped, in a stable order, so every cell is

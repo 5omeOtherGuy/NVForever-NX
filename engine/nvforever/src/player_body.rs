@@ -781,6 +781,9 @@ struct Rig {
     skeleton: String,
     animator: Animator,
     clips: HashMap<ClipKey, Option<Arc<ClipInfo>>>,
+    /// Resolved `ClipInfo` cached by normalized VFS path across kNVSE override swaps so
+    /// switching weapons A -> B -> A reuses parsed metadata without re-scanning text keys [design].
+    clip_info_by_path: HashMap<String, Option<Arc<ClipInfo>>>,
     /// The up and down forms of clips, by path (failures too).
     variants: HashMap<String, Option<Arc<ClipInfo>>>,
     /// kNVSE's replacement files for this view ([`apply_anim_overrides`]): a clip's file
@@ -866,6 +869,8 @@ struct Rig {
     /// during an attack's or a reload's clip, whose hand moves: a lever worked) and kept
     /// for the weapon model.
     sight_relief: Option<f32>,
+    /// The true iron sights' hold and this frame's measures (`line_up_sights`).
+    sights_line: SightsLine,
     /// Third person: the entities drawn for the body's parts.
     drawn: Vec<Drawn>,
     /// The forms of the appearance's parts with at least one shape spawned (a part
@@ -902,6 +907,24 @@ const MUZZLE_NODES: [&str; 2] = ["ProjectileNode", "##ProjectileNode"];
 
 fn affine(t: Transform) -> Affine3A {
     Affine3A::from_scale_rotation_translation(t.scale, t.rotation, t.translation)
+}
+
+/// The true iron sights from one frame to the next, and what they did this frame (the
+/// motion trace and the exit summary, #4960). Angles in degrees.
+#[derive(Clone, Copy, Default)]
+struct SightsLine {
+    /// The gun as last only held (no attack's, reload's or jam's clip in), in the frame of
+    /// `Bip01 Translate`'s parent: lined up in place of the gun while such a clip moves it
+    /// (`iron_sights::to_line_up`). Gone when the sights come down.
+    held: Option<crate::iron_sights::Aim>,
+    /// The turn the sights gave the arms then.
+    held_turn: Quat,
+    /// How far they turned the arms (`Bip01 Translate`) this frame.
+    turn: f32,
+    /// While such a clip is in: how far it has turned the gun off the held gun's axis, and
+    /// how far the sights' turn of the arms is off the one they gave the held gun.
+    gun_off_hold: f32,
+    arms_off_hold: f32,
 }
 
 /// What nodes a script put above skeleton node `c` (JIP's InsertNode, moved by
@@ -1082,10 +1105,31 @@ impl Rig {
         let above = script_offset(a, t, parents, transforms).unwrap_or(Affine3A::IDENTITY);
         let (eye, view) = (at_camera.transform_point3(eye), at_camera.transform_vector3(view));
         let (sight, barrel) = (above.transform_point3(sight), above.transform_vector3(barrel));
-        let g = crate::iron_sights::correction(eye + view.normalize_or_zero() * relief, view, sight, barrel, share);
         let parent = above * a.skel.parents[t].map_or(Affine3A::IDENTITY, |p| a.model_space(p));
-        let moved = parent.inverse() * g * parent * affine(self.animator.locals[t]);
+        // Taken in the frame of `t`'s parent (`Bip01 Looking`, which turns with the pitch),
+        // so a gun kept from before a clip stays lined up as the view turns. While an
+        // attack's, a reload's or a jam's clip moves the gun, the gun as it was held is lined
+        // up: the clip's motion of the gun, the arms and the camera node plays over the
+        // lined-up hold as the clip has it. Lined up on the moving gun, the sights undid that
+        // motion by turning the whole arms rig the other way about the eye: the CG02 BB gun's
+        // lever stroke put its right forearm across the view (#4960).
+        let into = parent.inverse();
+        let now = crate::iron_sights::Aim { eye: into.transform_point3(eye), sight: into.transform_point3(sight), barrel: into.transform_vector3(barrel) };
+        let line = &mut self.sights_line;
+        let held = line.held;
+        let aim = crate::iron_sights::to_line_up(&mut line.held, now, busy);
+        let view = into.transform_vector3(view);
+        let lined = crate::iron_sights::correction(aim.eye + view.normalize_or_zero() * relief, view, aim.sight, aim.barrel, share);
+        let moved = lined * affine(self.animator.locals[t]);
         self.animator.locals[t] = Transform::from_matrix(Mat4::from(moved));
+        let turn = lined.to_scale_rotation_translation().1;
+        line.turn = turn.angle_between(Quat::IDENTITY).to_degrees();
+        if !busy {
+            line.held_turn = turn;
+        } else if let Some(h) = held {
+            line.gun_off_hold = h.barrel.angle_between(now.barrel).to_degrees();
+            line.arms_off_hold = line.held_turn.angle_between(turn).to_degrees();
+        }
     }
 
     /// Where the weapon's `ShellCasingNode` is and the way a casing leaves it: the
@@ -1126,10 +1170,21 @@ impl Rig {
             path = ctx.models.data.vfs.paths(|x| x.starts_with(&stem) && x.ends_with(".kf") && !x[self.folder.len()..].contains('\\')).into_iter().min();
         }
         let found = path.and_then(|path| {
-            let clip = ctx.clip(&path)?;
-            // The check keeps to the upper body: the legs walk on.
-            let clip = if matches!(key, ClipKey::PipBoyCheck) { Arc::new(crate::pipboy_check::upper_clip(&clip)) } else { clip };
-            Some(Arc::new(ClipInfo::new(path, clip.clone(), clip.root_speed())))
+            // The check keeps to the upper body: the legs walk on. Cache that
+            // filtered clip by ClipKey below, since other keys can use the same file.
+            if matches!(key, ClipKey::PipBoyCheck) {
+                let clip = ctx.clip(&path)?;
+                let clip = Arc::new(crate::pipboy_check::upper_clip(&clip));
+                let speed = clip.root_speed();
+                return Some(Arc::new(ClipInfo::new(path, clip, speed)));
+            }
+            let norm = fnv_vfs::normalize(&path);
+            if let Some(cached) = self.clip_info_by_path.get(&norm) {
+                return cached.clone();
+            }
+            let info = ctx.clip(&path).map(|clip| Arc::new(ClipInfo::new(path, clip.clone(), clip.root_speed())));
+            self.clip_info_by_path.insert(norm, info.clone());
+            info
         });
         match &found {
             Some(c) if key.limping() => info!("player {:?} rig: limping {key:?} plays {}", self.view, c.path),
@@ -1300,6 +1355,10 @@ struct Motion {
     sights_eased: f32,
     /// The true iron sights could run last frame (the sway's raise follows their share).
     sights_ran: bool,
+    /// Down the sights while an attack's, reload's or jam's clip played: the most it turned
+    /// the gun off the held gun's axis, and the most the sights' turn of the arms was off
+    /// the held gun's (degrees; `SightsLine`, the exit summary, #4960).
+    sights_peak: [f32; 2],
     /// The first-person rig's steps a second, walking and running (the exit summary).
     steps: StepCount,
 }
@@ -1361,6 +1420,7 @@ impl Default for Motion {
             sights: nvf_play::ease::Settled::default(),
             sights_eased: 0.0,
             sights_ran: false,
+            sights_peak: [0.0; 2],
             steps: StepCount::default(),
         }
     }
@@ -1568,6 +1628,14 @@ impl PlayerBody {
         Some((r.root, rig))
     }
 
+    /// Both player rig animators `(first, third)` and whether the first-person rig is
+    /// currently shown, for KF `ScriptLine:` text-key dispatch (`anim_sounds.rs`) [design].
+    pub(crate) fn script_animators(&self) -> (Option<&Animator>, Option<&Animator>, bool) {
+        let Some(b) = self.body.as_ref() else { return (None, None, false) };
+        let first_shown = b.first.as_ref().is_some_and(|f| f.shown == Some(true));
+        (b.first.as_ref().map(|f| &f.animator), Some(&b.third.animator), first_shown)
+    }
+
     /// Authored CPU-only rigs for the real scene-mirror pipeline controls. This
     /// bypasses asset loading, not script_rig/root/name/publication or edit dispatch.
     #[cfg(test)]
@@ -1579,12 +1647,12 @@ impl PlayerBody {
             Rig {
                 view, root, lens: None, folder: String::new(), skeleton: actor.skeleton,
                 animator: Animator::new(actor.skel, actor.nodes, None),
-                clips: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
+                clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
                 eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None, script_used: None, translate: None,
                 weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
                 weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(),
                 idle_logged: false, sights_turned: None, muzzle: None, muzzle_entity: None,
-                casing: None, casing_entity: None, sighting: None, scope_eye: None, sight_relief: None,
+                casing: None, casing_entity: None, sighting: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
                 use_lens: false, drawn: Vec::new(), spawned_forms: Vec::new(), shown: Some(false), seen: None,
                 furniture: None, since_attack: f32::INFINITY, attack_loop: None,
                 wound_up: None, wound_hit: None, sighting2: None, attack_eject: None, ejected: false, carry: None,
@@ -1708,7 +1776,9 @@ fn equip_curve_inv(y: f32) -> f32 {
 /// heading and pitch, the eye (game space), the right hand from the camera node in the
 /// arms rig's model space and its turn from the camera node's (scaled axis; the clips'
 /// turn (yaw, pitch, roll), the true iron sights' share, aiming, falling, sneaking, the
-/// ground speed and a weapon out.
+/// ground speed and a weapon out; at the end the true iron sights' turn of the arms and,
+/// while a clip moves the gun, how far off the held gun's they are ([`SightsLine`]), and
+/// the right elbow from the camera node.
 #[derive(Default)]
 struct MotionTrace {
     file: Option<std::io::BufWriter<std::fs::File>>,
@@ -1728,7 +1798,7 @@ impl MotionTrace {
                 match std::fs::File::create(&path) {
                     Ok(f) => {
                         let mut w = std::io::BufWriter::new(f);
-                        let _ = std::io::Write::write_all(&mut w, b"t,dt,heading,pitch,eye_x,eye_y,eye_z,hand_x,hand_y,hand_z,hand_rx,hand_ry,hand_rz,sway_x,sway_y,sway_z,sway_yaw,sway_pitch,sway_roll,sights,aiming,falling,sneaking,speed,drawn,feet_z,airborne,lhand_x,lhand_y,lhand_z,lens,rgrip_x,rgrip_y,rgrip_z,rgrip_turn,lgrip_x,lgrip_y,lgrip_z\n");
+                        let _ = std::io::Write::write_all(&mut w, b"t,dt,heading,pitch,eye_x,eye_y,eye_z,hand_x,hand_y,hand_z,hand_rx,hand_ry,hand_rz,sway_x,sway_y,sway_z,sway_yaw,sway_pitch,sway_roll,sights,aiming,falling,sneaking,speed,drawn,feet_z,airborne,lhand_x,lhand_y,lhand_z,lens,rgrip_x,rgrip_y,rgrip_z,rgrip_turn,lgrip_x,lgrip_y,lgrip_z,sights_turn,gun_off_hold,arms_off_hold,relbow_x,relbow_y,relbow_z\n");
                         info!("motion trace: writing {path}");
                         self.file = Some(w);
                         self.layers = std::fs::File::create(format!("{path}.layers")).ok().map(std::io::BufWriter::new);
@@ -1741,18 +1811,19 @@ impl MotionTrace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write(&mut self, t: f64, dt: f32, player: &Player, eye: Option<Vec3>, hand: Option<(Vec3, Vec3)>, sway: SwayPose, flags: (f32, bool, bool, bool, f32, bool), airborne: f32, left: Option<Vec3>, lens: f32, grips: Option<(Vec3, f32, Vec3)>) {
+    fn write(&mut self, t: f64, dt: f32, player: &Player, eye: Option<Vec3>, hand: Option<(Vec3, Vec3)>, sway: SwayPose, flags: (f32, bool, bool, bool, f32, bool), airborne: f32, left: Option<Vec3>, lens: f32, grips: Option<(Vec3, f32, Vec3)>, line: SightsLine, elbow: Option<Vec3>) {
         let Some(w) = self.file.as_mut() else { return };
         let e = eye.unwrap_or(Vec3::NAN);
         let (h, r) = hand.unwrap_or((Vec3::NAN, Vec3::NAN));
         let l = left.unwrap_or(Vec3::NAN);
         let (rg, rt, lg) = grips.unwrap_or((Vec3::NAN, f32::NAN, Vec3::NAN));
+        let el = elbow.unwrap_or(Vec3::NAN);
         let (yaw, pitch, roll) = sway.rotation.to_euler(EulerRot::ZXY);
         let (sights, aiming, falling, sneaking, speed, drawn) = flags;
         let b = |v: bool| u8::from(v);
         let line = format!(
-            "{t:.5},{dt:.5},{:.5},{:.5},{:.3},{:.3},{:.3},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{:.4},{:.4},{:.4},{yaw:.5},{pitch:.5},{roll:.5},{sights:.4},{},{},{},{speed:.1},{},{:.3},{airborne:.3},{:.4},{:.4},{:.4},{lens:.5},{:.3},{:.3},{:.3},{rt:.2},{:.3},{:.3},{:.3}\n",
-            player.heading, player.pitch, e.x, e.y, e.z, h.x, h.y, h.z, r.x, r.y, r.z, sway.offset.x, sway.offset.y, sway.offset.z, b(aiming), b(falling), b(sneaking), b(drawn), player.feet[2], l.x, l.y, l.z, rg.x, rg.y, rg.z, lg.x, lg.y, lg.z
+            "{t:.5},{dt:.5},{:.5},{:.5},{:.3},{:.3},{:.3},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{:.4},{:.4},{:.4},{yaw:.5},{pitch:.5},{roll:.5},{sights:.4},{},{},{},{speed:.1},{},{:.3},{airborne:.3},{:.4},{:.4},{:.4},{lens:.5},{:.3},{:.3},{:.3},{rt:.2},{:.3},{:.3},{:.3},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3}\n",
+            player.heading, player.pitch, e.x, e.y, e.z, h.x, h.y, h.z, r.x, r.y, r.z, sway.offset.x, sway.offset.y, sway.offset.z, b(aiming), b(falling), b(sneaking), b(drawn), player.feet[2], l.x, l.y, l.z, rg.x, rg.y, rg.z, lg.x, lg.y, lg.z, line.turn, line.gun_off_hold, line.arms_off_hold, el.x, el.y, el.z
         );
         let _ = std::io::Write::write_all(w, line.as_bytes());
     }
@@ -2004,6 +2075,12 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
             m.moved_at[1].map_or("never".to_string(), |t| format!("at {t:.1} s"))
         );
         info!("player body summary: weapon lowering {}, lowered {} times, most {:.2}", if body.weapon_lower { "on" } else { "off" }, m.lower.times, m.lower.peak);
+        info!(
+            "player body summary: true iron sights {}; while a clip moved the gun down the sights it turned it up to {:.1} degrees off its hold, and the sights turned the arms up to {:.1} degrees off the held gun's line-up",
+            if body.true_iron_sights { "on" } else { "off" },
+            m.sights_peak[0],
+            m.sights_peak[1]
+        );
     }
 }
 
@@ -2173,6 +2250,7 @@ fn ensure_body(
         rig.sighting2 = None;
         rig.scope_eye = None;
         rig.sight_relief = None;
+        rig.sights_line = SightsLine::default();
         for p in rig.weapon_parts.drain(..).filter(|p| p.on_bone) {
             commands.entity(p.entity).despawn();
         }
@@ -2540,6 +2618,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         skeleton: a.skeleton.clone(),
         animator,
         clips: HashMap::new(),
+        clip_info_by_path: HashMap::new(),
         variants: HashMap::new(),
         overrides: Arc::default(),
         active_clip: None,
@@ -2571,6 +2650,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         scope_eye: None,
         use_lens: false,
         sight_relief: None,
+        sights_line: SightsLine::default(),
         drawn,
         spawned_forms,
         shown: None,
@@ -3388,8 +3468,11 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         let bind = a.skel.locals[l];
         a.locals[l].rotation = Quat::from_rotation_x(look_pitch) * bind.rotation;
     }
-    if let (Some((share, view)), Some(t)) = (sights.filter(|(s, _)| *s > 0.0), rig.translate) {
-        rig.line_up_sights(t, share, view, (parents, &*transforms));
+    // This frame's measures start at nothing; the hold lasts while the sights are up.
+    rig.sights_line = SightsLine { held: rig.sights_line.held, held_turn: rig.sights_line.held_turn, ..default() };
+    match (sights.filter(|(s, _)| *s > 0.0), rig.translate) {
+        (Some((share, view)), Some(t)) => rig.line_up_sights(t, share, view, (parents, &*transforms)),
+        _ => rig.sights_line.held = None,
     }
     let a = &mut rig.animator;
     if let Some(t) = rig.translate.filter(|_| sway != SwayPose::NONE) {
@@ -3769,7 +3852,14 @@ fn sync_dialogue_rig_visibility(body: Res<PlayerBody>, script: Option<Res<Script
 /// (docs/design/knvse-anim.md): each frame the game says which replacement files apply
 /// now, conditions run (`Game::anim_overrides_now`); when that changes, each rig takes
 /// the new files and forgets the clips it chose, so the next pick finds them.
-fn apply_anim_overrides(mut script: Option<ResMut<nvf_play::script::ScriptState>>, sim: Option<ResMut<nvf_play::sim::SimState>>, mut state: ResMut<PlayerBody>, mut current: Local<[(Vec<String>, Overrides); 2]>) {
+fn apply_anim_overrides(
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    sim: Option<ResMut<nvf_play::sim::SimState>>,
+    mut state: ResMut<PlayerBody>,
+    mut parts: Option<ResMut<ActorParts>>,
+    data: Option<Res<nvf_assets::GameData>>,
+    mut current: Local<[(Vec<String>, Overrides); 2]>,
+) {
     let (Some(rt), Some(mut sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     let forced = rt.game.take_player_anim_refresh() || std::mem::take(&mut state.force_anim_refresh);
     let empty = rt.game.anim_paths.actor.is_empty() && rt.game.anim_paths.weapon.is_empty() && rt.game.anim_folders.active.is_empty() && current.iter().all(|c| c.0.is_empty());
@@ -3788,6 +3878,10 @@ fn apply_anim_overrides(mut script: Option<ResMut<nvf_play::script::ScriptState>
             let mut map: HashMap<String, Vec<String>> = HashMap::new();
             for p in &paths {
                 map.entry(p.rsplit('\\').next().unwrap_or(p).to_ascii_lowercase()).or_default().push(p.clone());
+                // [design] Start reading replacement KF clips ahead of the next clip pick.
+                if let (Some(parts), Some(data)) = (parts.as_deref_mut(), data.as_deref()) {
+                    parts.prefetch_clip(data, &format!("meshes\\{p}"));
+                }
             }
             info!("player {} rig: {} kNVSE replacement file(s){}", if i == 1 { "First" } else { "Third" }, paths.len(), if paths.is_empty() { String::new() } else { format!(": {}", paths.join(", ")) });
             current[i] = (paths, Arc::new(map));
@@ -4582,6 +4676,9 @@ fn drive_body(
         f.animator.smooth_seams(smooth.then_some(SEAM_SECONDS));
     }
     let first = body.first.as_mut().and_then(|f| pose_rig(f, &frame, &events, first, &mut ctx, (&mut transforms, &parents)));
+    if let Some(l) = body.first.as_ref().map(|f| f.sights_line) {
+        m.sights_peak = [m.sights_peak[0].max(l.gun_off_hold), m.sights_peak[1].max(l.arms_off_hold)];
+    }
     let first_eye = first.map(|(e, _)| e);
     // The steps of the phase the rig's movement clips just advanced, for the exit summary.
     if let Some(phase) = body.first.as_ref().map(|f| f.animator.phase) {
@@ -4682,7 +4779,13 @@ fn drive_body(
             let (r, l) = (bone("Bip01 R Hand")?, bone("Bip01 L Hand")?);
             Some((Vec3::from(r.translation), r.to_scale_rotation_translation().1.to_scaled_axis().length().to_degrees(), Vec3::from(l.translation)))
         });
-        trace.write(time.elapsed_secs_f64(), dt, &player, eye, hand, sway, (m.sights_share, control.aiming, m.falling, stance == Stance::Sneak, m.speed, m.hands.phase == WeaponPhase::Drawn), m.airborne, left, lens_k, grips);
+        // The right elbow against the camera node: where the arms are in the view (#4960).
+        let elbow = body.first.as_ref().and_then(|f| {
+            let bone = |n: &str| f.animator.skel.by_name.get(n).copied();
+            Some(Vec3::from(f.animator.model_space(bone("Bip01 R Forearm")?).translation) - Vec3::from(f.animator.model_space(bone("Camera1st")?).translation))
+        });
+        let sights_line = body.first.as_ref().map(|f| f.sights_line).unwrap_or_default();
+        trace.write(time.elapsed_secs_f64(), dt, &player, eye, hand, sway, (m.sights_share, control.aiming, m.falling, stance == Stance::Sneak, m.speed, m.hands.phase == WeaponPhase::Drawn), m.airborne, left, lens_k, grips, sights_line, elbow);
         trace.write_layers(time.elapsed_secs_f64(), &m.hands, body.first.as_ref().map(|f| &f.animator));
     }
     state.head_eye = third_eye.filter(|_| third_view).map(|e| e.to_array());
@@ -5183,12 +5286,12 @@ mod tests {
         let third_rig = Rig {
             view: View::Third, root: third_root, lens: None, folder: String::new(), skeleton: String::new(),
             animator: Animator::new(skel, vec![third_root, bone], None),
-            clips: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
+            clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, drawn: Vec::new(),
+            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, attack_eject: None, ejected: false, carry: None,
@@ -5197,12 +5300,13 @@ mod tests {
             view: View::First, root, lens: Some([outer, inner]), folder: String::new(), skeleton: String::new(),
             animator,
             clips: [(ClipKey::PipBoy(false), Some(pip_clip))].into_iter().collect(),
+            clip_info_by_path: HashMap::new(),
             variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, drawn: Vec::new(),
+            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, attack_eject: None, ejected: false, carry: None,
@@ -5268,12 +5372,12 @@ mod tests {
         let make_rig = |root: Entity, view: View, shown: Option<bool>| Rig {
             view, root, lens: None, folder: String::new(), skeleton: String::new(),
             animator: Animator::new(skel.clone(), vec![root], None),
-            clips: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
+            clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, drawn: Vec::new(),
+            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
             sighting2: None, attack_eject: None, ejected: false, carry: None,

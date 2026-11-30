@@ -5277,6 +5277,7 @@ dependencies = [
  "rapier3d",
  "rayon",
  "rfd",
+ "serde",
  "serde_json",
  "sysinfo",
  "texpresso",

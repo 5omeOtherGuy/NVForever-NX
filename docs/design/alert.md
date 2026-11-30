@@ -74,6 +74,8 @@ Tags as in the spec notes: [documented: source], [observed], [hypothesis], and
   pair's target still holding the value StartCombat gave it counts), actors with their AI off, the player as a
   target under `tdetect`, and every fight where nothing is measured (headless runs). What
   the original does with a fighter whose cell unloads: observer check 281.
+- A measured StartCombat order survives out-of-range search and temporary knockout
+  while both actors are loaded [design, #4990; docs/spec-notes/actor-behaviour.md].
 - An event heard while searching puts its owner on the target list, undetected
   [documented].
 - Back in Normal the lists are cleared.

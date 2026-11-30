@@ -220,14 +220,33 @@ pub struct KeepsSpeed;
 #[derive(Resource, Clone)]
 pub struct SoundVolumes(Arc<Levels>);
 
-struct Levels {
-    master: AtomicU32,
-    categories: [AtomicU32; 5],
+/// Cache-line-isolated meter counters so audio-thread `fetch_add` bursts never dirty
+/// the read-mostly volume sliders cache line [design].
+#[repr(align(64))]
+#[derive(Default)]
+struct MeterCounters {
     /// Stereo frames in which each category's mixer had sound.
     heard: [AtomicU64; 5],
     /// The same, after the category's volume and the master's.
     audible: [AtomicU64; 5],
 }
+
+#[repr(align(64))]
+struct Levels {
+    master: AtomicU32,
+    /// A share of every category's sound on top of the master's: split screen lowers the
+    /// other half's game during a conversation (nvforever `split/sound.rs`); 1 otherwise.
+    duck: AtomicU32,
+    categories: [AtomicU32; 5],
+    /// Bumped whenever master, duck or a category changes so [`Gain`] skips redundant
+    /// slider loads and easing math in the steady state [design].
+    gen: AtomicU64,
+    meters: MeterCounters,
+}
+
+/// Stereo frames accumulated locally in [`Gain`] before flushing `heard`/`audible`
+/// with a single relaxed `fetch_add` (cuts audio-thread atomic RMWs 128x) [design].
+const GAIN_METER_BATCH: u64 = 128;
 
 /// The volumes a new player starts with, in [`SoundCategory::ALL`]'s order: the
 /// original's (`fDefaultMusicVolume` 0.6, `fDefaultFootVolume` 0.5, `fDefaultVoiceVolume`
@@ -241,9 +260,10 @@ impl Default for SoundVolumes {
         let level = |v: f32| AtomicU32::new(v.to_bits());
         SoundVolumes(Arc::new(Levels {
             master: level(1.0),
+            duck: level(1.0),
             categories: DEFAULT_VOLUMES.map(level),
-            heard: Default::default(),
-            audible: Default::default(),
+            gen: AtomicU64::new(1),
+            meters: MeterCounters::default(),
         }))
     }
 }
@@ -255,6 +275,7 @@ impl SoundVolumes {
 
     pub fn set_master(&self, v: f32) {
         self.0.master.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.gen.fetch_add(1, Ordering::Release);
     }
 
     pub fn get(&self, c: SoundCategory) -> f32 {
@@ -263,11 +284,23 @@ impl SoundVolumes {
 
     pub fn set(&self, c: SoundCategory, v: f32) {
         self.0.categories[c.index()].store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.gen.fetch_add(1, Ordering::Release);
     }
 
-    /// What a category's sound is played at: its volume times the master's.
+    /// The duck in force (split screen, nvforever `split/sound.rs`): 1 for none.
+    pub fn duck(&self) -> f32 {
+        f32::from_bits(self.0.duck.load(Ordering::Relaxed))
+    }
+
+    pub fn set_duck(&self, v: f32) {
+        self.0.duck.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// What a category's sound is played at: its volume times the master's (and the
+    /// duck's, [`SoundVolumes::duck`]); a change is eased to.
     pub fn gain(&self, c: SoundCategory) -> f32 {
-        self.master() * self.get(c)
+        self.master() * self.get(c) * self.duck()
     }
 }
 
@@ -278,21 +311,63 @@ struct Gain {
     volumes: SoundVolumes,
     category: SoundCategory,
     now: f32,
+    target: f32,
+    seen_gen: u64,
     /// Samples of the stereo frame being counted for the summary, and whether one had
     /// sound before and after the gain.
     counted: u16,
     heard: bool,
     audible: bool,
+    /// Local stereo-frame batch flushed every [`GAIN_METER_BATCH`] frames (and on drop)
+    /// to avoid per-frame atomic RMWs on the mixer thread [design].
+    batch_frames: u64,
+    heard_pending: u64,
+    audible_pending: u64,
 }
 
 impl Gain {
     fn new(inner: MixerSource, volumes: SoundVolumes, category: SoundCategory) -> Gain {
+        let seen_gen = volumes.0.gen.load(Ordering::Acquire);
         let now = volumes.gain(category);
-        Gain { inner, volumes, category, now, counted: 0, heard: false, audible: false }
+        Gain {
+            inner,
+            volumes,
+            category,
+            now,
+            target: now,
+            seen_gen,
+            counted: 0,
+            heard: false,
+            audible: false,
+            batch_frames: 0,
+            heard_pending: 0,
+            audible_pending: 0,
+        }
+    }
+
+    #[inline]
+    fn flush_meters(&mut self) {
+        let idx = self.category.index();
+        if self.heard_pending > 0 {
+            self.volumes.0.meters.heard[idx].fetch_add(self.heard_pending, Ordering::Relaxed);
+            self.heard_pending = 0;
+        }
+        if self.audible_pending > 0 {
+            self.volumes.0.meters.audible[idx].fetch_add(self.audible_pending, Ordering::Relaxed);
+            self.audible_pending = 0;
+        }
+        self.batch_frames = 0;
+    }
+}
+
+impl Drop for Gain {
+    fn drop(&mut self) {
+        self.flush_meters();
     }
 }
 
 /// The most a gain moves per sample ([`VOLUME_EASE`] for the whole way).
+#[inline]
 fn ease_step() -> f32 {
     1.0 / (VOLUME_EASE.as_secs_f32() * RATE as f32 * CHANNELS as f32)
 }
@@ -300,26 +375,35 @@ fn ease_step() -> f32 {
 impl Iterator for Gain {
     type Item = rodio::Sample;
 
+    #[inline]
     fn next(&mut self) -> Option<rodio::Sample> {
-        let target = self.volumes.gain(self.category);
-        let step = ease_step();
-        self.now += (target - self.now).clamp(-step, step);
+        let g = self.volumes.0.gen.load(Ordering::Acquire);
+        if g != self.seen_gen {
+            self.seen_gen = g;
+            self.target = self.volumes.gain(self.category);
+        }
+        let diff = self.target - self.now;
+        if diff != 0.0 {
+            let step = ease_step();
+            self.now += diff.clamp(-step, step);
+        }
         let s = self.inner.next().unwrap_or(0.0);
+        let out = s * self.now;
         self.heard |= s.abs() > HEARD;
-        self.audible |= (s * self.now).abs() > HEARD;
+        self.audible |= out.abs() > HEARD;
         self.counted += 1;
         if self.counted == CHANNELS {
-            if self.heard {
-                self.volumes.0.heard[self.category.index()].fetch_add(1, Ordering::Relaxed);
-            }
-            if self.audible {
-                self.volumes.0.audible[self.category.index()].fetch_add(1, Ordering::Relaxed);
-            }
+            self.heard_pending += u64::from(self.heard);
+            self.audible_pending += u64::from(self.audible);
             self.counted = 0;
             self.heard = false;
             self.audible = false;
+            self.batch_frames += 1;
+            if self.batch_frames >= GAIN_METER_BATCH {
+                self.flush_meters();
+            }
         }
-        Some(s * self.now)
+        Some(out)
     }
 }
 
@@ -998,6 +1082,7 @@ pub(crate) struct DeclickSource<S> {
     /// The gain of the frame being played and the samples of it still to come.
     gain: f32,
     left: u16,
+    channels: u16,
     /// Fading (a stop was seen at a frame's start); ended (it never plays again).
     fading: bool,
     done: bool,
@@ -1005,7 +1090,8 @@ pub(crate) struct DeclickSource<S> {
 
 impl<S: Source> DeclickSource<S> {
     fn new(inner: S, control: &StopControl) -> DeclickSource<S> {
-        DeclickSource { inner, control: control.0.clone(), gain: 1.0, left: 0, fading: false, done: false }
+        let channels = inner.channels().get().max(1);
+        DeclickSource { inner, control: control.0.clone(), gain: 1.0, left: 0, channels, fading: false, done: false }
     }
 
     /// How much the gain falls in a frame of the source: [`DECLICK_FADE`] of playing time
@@ -1045,7 +1131,7 @@ impl<S: Source> Iterator for DeclickSource<S> {
                 self.fading = true;
                 self.gain = (self.gain - self.step()).max(0.0);
             }
-            self.left = self.inner.channels().get().max(1);
+            self.left = self.channels;
         }
         self.left -= 1;
         if self.fading && self.gain <= 0.0 {
@@ -1144,7 +1230,7 @@ impl Plugin for AudioOutPlugin {
             .init_resource::<SoundSpeed>()
             .init_resource::<SoundStops>()
             .add_systems(Update, test_reopen)
-            .add_systems(PostUpdate, follow_sound_speed.before(AudioOutSystems))
+            .add_systems(PostUpdate, (follow_sound_speed, follow_split_sound.run_if(resource_exists::<SplitSound>)).before(AudioOutSystems))
             .add_systems(Last, report)
             .add_audio_source::<AudioSource>()
             .init_asset_loader::<AudioLoader>();
@@ -1153,6 +1239,31 @@ impl Plugin for AudioOutPlugin {
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AudioOutSystems;
+
+/// Split screen's player 2 (nvforever `split.rs`, `split/sound.rs`): while the players
+/// are together (`own_world` false) this game plays only its interface's sounds
+/// ([`KeepsSpeed`]) and the voice of its own conversation ([`OwnConversation`]); player
+/// 1's game plays the world for both, so nothing is heard twice. While they are apart,
+/// this game plays its own world too [design: player 2
+/// gets sounds when they are not in the same area as the host].
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SplitSound {
+    pub own_world: bool,
+}
+
+impl SplitSound {
+    /// Whether a sound plays muted in this game (`split` its [`SplitSound`], if it is
+    /// player 2's).
+    pub fn mutes(split: Option<&SplitSound>, keeps: bool, own_conversation: bool) -> bool {
+        split.is_some_and(|s| !s.own_world) && !keeps && !own_conversation
+    }
+}
+
+/// The voice of this game's player's own conversation: split screen's player 2 always
+/// plays it ([`SplitSound`]); a conversation runs in that player's own game, so no other
+/// game plays it.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct OwnConversation;
 
 /// A `PlaybackMode::Despawn` sound: despawned when it ends (Bevy's marker is crate-private).
 #[derive(Component)]
@@ -1181,14 +1292,14 @@ impl AddAudioSource for App {
 fn play_queued<T: Decodable + Asset>(
     out: Option<Res<AudioOut>>,
     sources: Res<Assets<T>>,
-    global: Res<GlobalVolume>,
+    (global, split): (Res<GlobalVolume>, Option<Res<SplitSound>>),
     slow: Res<SoundSpeed>,
-    queued: Query<(Entity, &AudioPlayer<T>, &PlaybackSettings, Option<&SoundCategory>, Has<KeepsSpeed>), Without<AudioSink>>,
+    queued: Query<(Entity, &AudioPlayer<T>, &PlaybackSettings, Option<&SoundCategory>, Has<KeepsSpeed>, Has<OwnConversation>), Without<AudioSink>>,
     mut warned: Local<bool>,
     mut commands: Commands,
 ) {
     let Some(out) = out else { return };
-    for (entity, player, settings, category, keeps) in &queued {
+    for (entity, player, settings, category, keeps, own_conversation) in &queued {
         let Some(source) = sources.get(&player.0) else { continue };
         if settings.spatial && !*warned {
             *warned = true;
@@ -1221,7 +1332,7 @@ fn play_queued<T: Decodable + Asset>(
             (None, None, false) => append_declicked(&sink, decoder, &control),
         }
         let mut sink = AudioSink::new(sink);
-        if settings.muted {
+        if settings.muted || SplitSound::mutes(split.as_deref(), keeps, own_conversation) {
             sink.mute();
         }
         sink.set_speed(speed);
@@ -1236,6 +1347,22 @@ fn play_queued<T: Decodable + Asset>(
             PlaybackMode::Despawn => e.insert((sink, control, DespawnWhenDone)),
             PlaybackMode::Remove => e.insert((sink, control, RemoveWhenDone)),
         };
+    }
+}
+
+/// Split screen's player 2: when the players come together or go apart ([`SplitSound`]),
+/// the world's sounds already playing go silent or are heard (a loop's ambience, a song
+/// from a radio), as new ones start.
+#[allow(clippy::type_complexity)]
+fn follow_split_sound(split: Option<Res<SplitSound>>, mut sinks: Query<(&mut AudioSink, &PlaybackSettings, Has<KeepsSpeed>, Has<OwnConversation>)>) {
+    let Some(split) = split.filter(|s| s.is_changed()) else { return };
+    for (mut sink, settings, keeps, own_conversation) in &mut sinks {
+        let mute = settings.muted || SplitSound::mutes(Some(&split), keeps, own_conversation);
+        if mute && !sink.is_muted() {
+            sink.mute();
+        } else if !mute && sink.is_muted() {
+            sink.unmute();
+        }
     }
 }
 
@@ -1501,10 +1628,10 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
             frames as f64 / RATE as f64,
             frames.saturating_sub(s.frames_at_open.load(Ordering::Relaxed)) as f64 / RATE as f64,
         );
-        let heard = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.heard[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
+        let heard = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.meters.heard[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
         let levels = SoundCategory::ALL.map(|c| format!("{} {:.0}%", c.name(), volumes.get(c) * 100.0));
         info!("audio categories: {} heard; volumes master {:.0}%, {}", heard.join(", "), volumes.master() * 100.0, levels.join(", "));
-        let audible = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.audible[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
+        let audible = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.meters.audible[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
         info!("audio categories after volumes: {} audible", audible.join(", "));
         let m = s.mix();
         info!(
@@ -1536,6 +1663,36 @@ mod tests {
         }
     }
 
+    /// Outside split screen the duck stays at 1 and the gain is the master's times the
+    /// category's, to the bit: nothing of split screen reaches a single player's sound
+    /// (only split screen's `split/sound.rs` sets the duck).
+    #[test]
+    fn without_split_screen_the_duck_changes_no_gain() {
+        let volumes = SoundVolumes::default();
+        volumes.set_master(0.73);
+        volumes.set(SoundCategory::Voice, 0.41);
+        assert_eq!(volumes.duck(), 1.0);
+        for c in SoundCategory::ALL {
+            assert_eq!(volumes.gain(c).to_bits(), (volumes.master() * volumes.get(c)).to_bits(), "{c:?}");
+        }
+        assert!(!SplitSound::mutes(None, false, false), "no SplitSound: no sound is muted");
+    }
+
+    /// `follow_split_sound` runs only in split screen's player 2 (the one game with a
+    /// [`SplitSound`]): a single player's app never runs it.
+    #[test]
+    fn a_single_players_app_never_runs_follow_split_sound() {
+        #[derive(Resource, Default)]
+        struct Ran(u32);
+        let mut app = App::new();
+        app.init_resource::<Ran>().add_systems(Update, (|mut r: ResMut<Ran>| r.0 += 1).run_if(resource_exists::<SplitSound>));
+        app.update();
+        assert_eq!(app.world().resource::<Ran>().0, 0);
+        app.insert_resource(SplitSound::default());
+        app.update();
+        assert_eq!(app.world().resource::<Ran>().0, 1);
+    }
+
     #[test]
     fn the_volumes_start_at_the_originals_defaults() {
         let volumes = SoundVolumes::default();
@@ -1563,8 +1720,8 @@ mod tests {
         // With nothing playing: silence, not the end.
         let rest = gain.by_ref().take(RATE as usize * 2).last();
         assert_eq!(rest, Some(0.0));
-        assert!(volumes.0.heard[SoundCategory::Music.index()].load(Ordering::Relaxed) > 0);
-        assert_eq!(volumes.0.heard[SoundCategory::Voice.index()].load(Ordering::Relaxed), 0);
+        assert!(volumes.0.meters.heard[SoundCategory::Music.index()].load(Ordering::Relaxed) > 0);
+        assert_eq!(volumes.0.meters.heard[SoundCategory::Voice.index()].load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1576,8 +1733,8 @@ mod tests {
         radio.add(ones(RATE as usize));
         assert!(gain.by_ref().take(RATE as usize).all(|s| s == 0.0));
         let count = |c: &[AtomicU64; 5]| c[SoundCategory::Radio.index()].load(Ordering::Relaxed);
-        assert!(count(&volumes.0.heard) > 0);
-        assert_eq!(count(&volumes.0.audible), 0);
+        assert!(count(&volumes.0.meters.heard) > 0);
+        assert_eq!(count(&volumes.0.meters.audible), 0);
     }
 
     #[test]

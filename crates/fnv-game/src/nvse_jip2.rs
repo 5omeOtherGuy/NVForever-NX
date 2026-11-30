@@ -46,6 +46,7 @@ pub struct PlayerTold {
     pub pad: Pad,
 }
 
+
 /// This batch's session state.
 #[derive(Debug, Default)]
 pub struct Jip2State {
@@ -76,6 +77,10 @@ fn form(args: &[XVal], k: usize) -> Option<FormId> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "w6d12_castimmediate_area_tests.rs"]
+mod w6d12_castimmediate_area_tests;
 
 fn num(args: &[XVal], k: usize, dflt: f64) -> f64 {
     match args.get(k) {
@@ -240,7 +245,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             zero
         }
         "isstickdisabled" => yes(pad.disabled_sticks[usize::from(num(args, 0, 0.0) != 0.0)]),
-        "getdeadzonels" | "getdeadzoners" => XVal::Num(f64::from(pad.dead_zones[usize::from(name.ends_with("rs"))].unwrap_or(0.0))),
+        // Default stick deadzones before SetDeadZoneLS/RS: LS 0.24, RS 0.27 [observed:
+        // w6d13_22_gamepad_controller_buttons_triggers_sticks_deadzones, dz(0.24->0.35,0.27->0.40)].
+        "getdeadzonels" | "getdeadzoners" => {
+            let rs = name.ends_with("rs");
+            let default = if rs { 0.27_f32 } else { 0.24_f32 };
+            XVal::Num(f64::from(pad.dead_zones[usize::from(rs)].unwrap_or(default)))
+        }
         "setdeadzonels" | "setdeadzoners" => {
             g.jip2.told.pad.dead_zones[usize::from(name.ends_with("rs"))] = Some(num(args, 0, 0.0) as f32);
             zero
@@ -299,10 +310,30 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getcurrentweather" => XVal::Ref(g.weather.request.map(|r| r.weather).or(g.weather.shown).map_or(0, |w| w.0)),
         // ---- N7: actors and the game ----
         // Keywords: any text, without regard to case, on the base form; a form list
-        // assigns to its members [observed: jip-n7].
+        // assigns to its members [documented: GECK wiki HasKeyword `HasKeyword form
+        // "keyword"`; observed: jip-n7; observed: Fallout: New Vegas 1.4.0.525 +
+        // xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`),
+        // 10 official base masters, `w4d_05_haskeyword_1arg_ref`
+        // (`tools/capture/nvse/catalogs/wave4d_extenders.json`, #3679):
+        // `op(kw=10555,kwc=10558)|kw1(cmp=0,ret=-9)|kw2(cmp=1,ret=0)|kwc1(cmp=0,ret=-9)|kwc2(cmp=0,ret=-9)`
+        // — JIP LN 57.30 compiles only 2-arg `HasKeyword form "keyword"`, refusing 1-arg
+        // `ref.HasKeyword "keyword"` and `HasKeywordCond`; no DLL or source consulted].
+        // [design: one-argument reference syntax `ref.HasKeyword "keyword"` is accepted
+        // strictly while evaluating kNVSE `AnimGroupOverride` JSON conditions
+        // (`g.anim_folders.evaluating_condition`) so JSON conditions written with
+        // `this.HasKeyword "..."` evaluate against `subject`, while regular scripts
+        // require the documented/observed 2-arg form `HasKeyword form "keyword"`.]
         "assignkeyword" | "haskeyword" | "removekeyword" => {
-            let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
-            let k = text(args, 1).to_ascii_lowercase();
+            let (f, k) = match (args.first(), args.get(1)) {
+                (Some(XVal::Str(k)), None) if name == "haskeyword" && g.anim_folders.evaluating_condition => {
+                    let Some(f) = subject else { return Some(Ok(zero)) };
+                    (f, k.to_ascii_lowercase())
+                }
+                _ => {
+                    let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
+                    (f, text(args, 1).to_ascii_lowercase())
+                }
+            };
             let targets: Vec<FormId> = if g.data.sig(f) == Some(*b"FLST") { crate::functions::list_members(g, f) } else { vec![base(g, f)] };
             match name {
                 "haskeyword" => return Some(Ok(yes(g.has_keyword(f, &k)))),
@@ -407,7 +438,17 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             match u8::try_from(point as i64) {
                 Ok(pt) => {
                     let tabs = [form(args, 2), form(args, 3)];
-                    XVal::Num(g.entry_point_with(a, pt, &tabs, v).0)
+                    let is_actor = |f: FormId| {
+                        f == FormId::PLAYER_REF
+                            || crate::functions::base_of(g, f).is_some_and(|b| {
+                                let raw = g.unclone(b);
+                                g.template_source(raw, f, |_| false).is_some()
+                                    || g.data.sig(raw).is_some_and(|s| s == *b"NPC_" || s == *b"CREA")
+                            })
+                    };
+                    // Prefer tabs[1] over tabs[0] when both are actor refs [design].
+                    let other = tabs[1].filter(|&f| is_actor(f)).or_else(|| tabs[0].filter(|&f| is_actor(f)));
+                    XVal::Num(g.entry_point_with_other(a, pt, &tabs, other, v).0)
                 }
                 Err(_) => XVal::Num(v),
             }
@@ -467,6 +508,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let (Some(r), Some(s)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
             let caster = form(args, 1).or(Some(r));
             g.apply_magic_item(r, s, caster, false);
+            g.spread_area(r, s, caster, false);
             zero
         }
         // Back to where the record placed it [observed: Chet back in his cell; the player
@@ -496,10 +538,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // 528 + JIP LN 57.30 with the 10 official base masters, clean-room script probe
         // `w4c_b3_06_toggle_pipboy_tab` (`tools/capture/nvse/catalogs/wave4c_extenders.json`,
         // #3678 / PR #3679): `init(pb=0)|open1003(mm=1003,pb=2)|close(mm=1003,pb=3)|reopenNoArg(mm=0,pb=0)`;
-        // no DLL or source consulted]. NVForever reports 3 whenever any Pip-Boy page is
-        // open (`Game::menu_open(menus::PIPBOY)`, including underneath a tutorial overlay)
-        // and 0 otherwise [not built: opening/closing animation transition modes 1/2/4/5].
-        "getpipboymode" => XVal::Num(if g.menu_open(crate::game::menus::PIPBOY) { 3.0 } else { 0.0 }),
+        // no DLL or source consulted]. When the engine drives a Pip-Boy transition
+        // (`Game::ui.pipboy_mode`), reports 2 while raising, 4 while lowering, or 0 while
+        // covered during startup warming; resting phases and headless runs leave it `None`
+        // so `GetPipBoyMode` evaluates live `Game::menu_open(menus::PIPBOY)` (3 when open,
+        // including under a tutorial overlay, else 0) [design].
+        "getpipboymode" => XVal::Num(f64::from(
+            g.ui.pipboy_mode.unwrap_or(if g.menu_open(crate::game::menus::PIPBOY) { 3 } else { 0 }),
+        )),
         // [observed: an unknown stat is -1, and ModExtraMiscStat did not create one]
         "getextramiscstat" => XVal::Num(g.jip2.misc_stats.get(&text(args, 0).to_ascii_lowercase()).copied().unwrap_or(-1.0)),
         // ModExtraMiscStat and InitExtraMiscStat: `crate::nvse_ttw`.

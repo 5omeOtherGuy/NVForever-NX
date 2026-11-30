@@ -31,7 +31,8 @@ The Controls tab's own rows (Input Device, Automatic Input Switching, Rumble, In
 sensitivities, the controls) stand under the Controls headings the page shows them in. The
 Tweaks tab's rows (#1892) are listed in docs/design/settings-tweaks-layout.md (including
 `tweak-keep-chosen-ammo` — Keep Chosen Ammo, under Tweaks › Combat › Weapons and Armour,
-off by default, saved in `NVForever.ini` `[Settings]` [design: #3305]).
+off by default, saved in `NVForever.ini` `[Settings]` [design: #3305]); the flashlight's
+own rows, on that tab too, are listed here (Tweaks › Flashlight).
 
 Android-specific rows and HUD compatibility are documented in [the Android settings supplement](settings-reference-android.md); they are not part of the desktop launcher's built-in table.
 
@@ -377,6 +378,69 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
+The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
+table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
+
+### `name-tags`: Player name tags
+
+- On the page: On: the other players' names are shown over their heads, through walls. Off:
+  not shown.
+- Registered in `engine/nvf-play/src/world_marks.rs`
+
+### `name-tag-near`: Name tags fade from
+
+- On the page: A player's name tag is in full up to this distance, then fades and shrinks.
+- Its choices: 500, 1000, 1500 (the default), 2000, 3000, 4000 and 6000 units. Shown as a
+  list; an older slider number in the INI still loads as the choice it stood for.
+- Greyed while Player name tags is off.
+- Registered in `engine/nvf-play/src/world_marks.rs`
+
+### `name-tag-far`: Name tags gone at
+
+- On the page: A player's name tag is gone at this distance (at least 500 units past where
+  it starts to fade).
+- Its choices: 2000, 3000, 4000 (the default), 6000, 8000, 12000 and 16000 units. Shown as a
+  list; an older slider number in the INI still loads as the choice it stood for.
+- Greyed while Player name tags is off.
+- Registered in `engine/nvf-play/src/world_marks.rs`
+
+### `kill-in-conversation`: Players can kill NPCs in conversation
+
+- On the page: On: a player can hurt and kill an NPC another player is talking to (nothing
+  else can meanwhile). Off: nobody can until the talk ends. The host's choice counts for
+  everyone.
+- Registered in `engine/nvf-play/src/coop_talk.rs`
+
+### `coop-connection`: Co-op connection
+
+- On the page: Automatic: online codes, and through another player when needed. Direct only:
+  never through another player. LAN only: players on this network only.
+- In full: Automatic: online codes through the matchmaking service, the router asked for a
+  port, and a relay through another player when no direct path is found. Direct only: the
+  same, never through another player. LAN only: no matchmaking service, router port or relay.
+- More: docs/design/coop-networking.md
+- Registered in `engine/nvforever/src/coop/net_settings.rs`
+
+### `coop-router-port`: Open router port automatically
+
+- On the page: On: your router is asked to let co-op players in (UPnP, NAT-PMP or PCP), and
+  the port closes when you leave. Applies to the next lobby or join.
+- Greyed with LAN only.
+- Registered in `engine/nvforever/src/coop/net_settings.rs`
+
+### `coop-relay`: Relay for other players
+
+- On the page: On: a player in your lobby who cannot reach the host may play through your
+  game (at most 2, about 15 KB/s each). Their traffic stays encrypted.
+- Greyed with LAN only.
+- Registered in `engine/nvforever/src/coop/net_settings.rs`
+
+### `coop-ask`: Ask before players join
+
+- On the page: On: when you host, a player joining by online code waits until you let them in
+  from the Co-op Lobby. Players on your network join at once.
+- Registered in `engine/nvforever/src/coop/net_settings.rs`
 
 ## Display › Screen
 
@@ -412,6 +476,14 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   chosen above for full screen. Off: a window of the resolution chosen for a window.
 - Command-line switches: `--window`
 - Registered in `engine/nvforever/src/settings.rs`
+
+### `split-layout`: Split screen layout
+
+- On the page: How the screen is shared with player 2. Top and bottom: player 1 above, player
+  2 below. Side by side: player 1 left, player 2 right. Changes at once.
+- A list of two, Top and bottom (the default) and Side by side; greyed while Co-op is off
+  [design].
+- Registered in `engine/nvf-play/src/split_screen.rs` (player 1's game: `engine/nvforever/src/split.rs`)
 
 ## Display › Frame Rate
 
@@ -460,18 +532,19 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `upscaler`: Upscaler
 
-- On the page: FSR 3.1 or NVIDIA DLSS rebuilds the world at display resolution, at the mode
-  below. DLSS needs an NVIDIA RTX card and its files in the dlss folder.
-- In full: Reconstruct the world at display resolution with FSR 3.1 or NVIDIA DLSS, at the
-  Upscaling mode below. Disables MSAA, FXAA, SMAA and TAA while active. Menus stay sharp.
-  Requires Vulkan; unsupported devices keep native rendering. DLSS needs an NVIDIA RTX
+- On the page: SGSR 2, FSR 3.1 and NVIDIA DLSS rebuild the world at display resolution.
+  DLSS needs an NVIDIA RTX card and its files in the dlss folder.
+- In full: Reconstruct the world at display resolution with SGSR 2, FSR 3.1 or NVIDIA DLSS.
+  Off is the default. Upscaling replaces MSAA, FXAA, SMAA and TAA. Menus draw at display
+  resolution. SGSR 2 uses built-in WGSL compute shaders. FSR and DLSS require Vulkan.
+  Unsupported devices keep native rendering. DLSS needs an NVIDIA RTX
   graphics card and NVIDIA's DLSS files in the dlss folder beside nvforever.exe (NVForever
   ships none). With the files there when the game starts, every choice takes effect at once;
   files put there later are found at the next start, so DLSS chosen until then reads DLSS
-  (restart) (loading a save starts the game again). Sharpening controls FSR sharpening.
-  Frame generation needs an upscaler.
+  (restart) (loading a save starts the game again). Sharpening controls FSR and SGSR 2 sharpening.
+  Frame generation works with FSR 3.1 and DLSS according to its own requirements.
 - Command-line switches: `--upscaler`, `--upscaler-quality`, `--fsr`
-- More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md
+- More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `upscaler-quality`: Upscaling mode
@@ -485,7 +558,7 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   very high resolutions only. Takes effect at once. With Upscaler Off there is nothing to
   set.
 - Command-line switches: `--upscaler-quality`, `--upscaler`, `--fsr`
-- More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md
+- More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `dlss-model`: DLSS model
@@ -524,8 +597,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   1920x1080 on an RTX 4070, 2x added about 0.8 ms a frame, 4x about 1.3 ms and 8x about 2.3
   ms (Goodsprings and Novac at noon); FXAA, SMAA and TAA cost less than 4x. Where the
   processor sets the pace (the Strip at night) the choice costs next to nothing. While an
-  upscaler (FSR 3.1 or DLSS) is on it does the anti-aliasing itself, so this row reads Off
-  (upscaling active); your choice comes back when Upscaler is Off.
+  upscaler is active it handles anti-aliasing. The row is hidden while an upscaler is
+  selected. Your saved choice comes back when Upscaler is Off.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--msaa`, `--graphics-only`
@@ -829,7 +902,7 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - On the page: The upscaler drawing now: its name and mode, and the sizes the world is drawn
   at and rebuilt to. Off and the window's size while nothing upscales.
 - In full: The upscaler that draws now: its name and mode, the size the world is drawn at
-  and the size it is rebuilt to (with FSR 3.1 from its mode, with DLSS the size DLSS chose),
+  and the size it is rebuilt to (with SGSR 2 or FSR 3.1 from its mode, with DLSS the size DLSS chose),
   and with DLSS the model asked for. Reads Off and the window's size while nothing upscales,
   also when the upscaler asked for cannot run on this computer. Follows a change within a
   frame or two, showing the upscaler without sizes until then.
@@ -948,6 +1021,43 @@ in `engine/nvf-play/src/pause.rs` (`row_note`, `AUTOMATIC_INPUT_NOTE`) and
   fall or an explosion goes off near you. Kept as "Rumble" in [Controller].
 - In full: harder for a heavier weapon. Kept in [Controller] of NVForever.ini.
 
+### Hold time
+
+- On the page: Left/Right or A: how long a button is held before a Hold binding acts. Kept
+  as "Hold Time" in [Controller].
+- In full: 0.25, 0.3, 0.4 (the default), 0.5, 0.6 or 0.8 seconds, for every Hold binding
+  the player makes ("Hold X"); the holds built into another control (holding Menu Mode for
+  the light) keep their own times. With a controller only. docs/design/controller.md §2a.
+
+### Double-tap window
+
+- On the page: Left/Right or A: how soon the second press of a Double-tap binding must come.
+  Kept as "Double Tap Window" in [Controller].
+- In full: 0.2, 0.25, 0.3 (the default), 0.35, 0.4 or 0.5 seconds from the first press to
+  the second. A press sharing its button with a double tap acts when the window ends. With
+  a controller only.
+
+### Combo window
+
+- On the page: Left/Right or A: how far apart a combo's two buttons may go down, in either
+  order; a button in a combo waits this long. Kept as "Combo Window" in [Controller].
+- In full: 50, 75, 100 (the default), 125, 150 or 200 milliseconds. Two buttons of a combo
+  that go down within it, in either order, act as the combo only; neither button's own
+  binding acts. Any button that is part of a combo waits this long before its own binding
+  acts (Sneak on LB with LB + RB bound), or acts late when let go sooner. With a controller
+  only. docs/design/controller.md §2a.
+
+### The controller's bindings and split holds
+
+- A controller row binds a press, a hold, a double tap or a combo by the gesture made (A on
+  the row, then the gesture; Start cancels), kept in [Controller] as `A`, `Hold X`,
+  `Double Y` or `LB + A`. Overlapping bindings are kept and warned of in the row's note.
+- With a controller, Toggle Light stands under Actions after Menu Mode, Holster Weapon
+  under Combat after Ready Item, Grab (Hold) after Activate and Orbit Camera after Toggle
+  POV (Actions), Weapon Wheel last under Hotkeys; each reads "Hold B (Menu Mode)" and the
+  like until bound elsewhere. With the keyboard Toggle Light and Holster Weapon stay with
+  the Tweaks keys and the other three have no row. docs/design/controller.md §2a.
+
 ## Controls › Look
 
 ### Invert Y
@@ -1034,9 +1144,8 @@ below cover them all.
 
 ### `quality`: Quality preset
 
-- On the page: Sets the rows the original's quality presets cover to the game folder's
-  low.ini to VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Custom: those rows
-  match none of them.
+- On the page: Sets the rows the quality presets cover to the game folder's low.ini to
+  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
@@ -1145,32 +1254,41 @@ below cover them all.
   shadows off too.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/terrain-shadows.md, docs/design/sun-visibility.md
-### `light-shadows`: ALC shadows
+### `light-shadows`: ALCS (experimental)
 
-- On the page: ALC (All Lights Cast): lamps, fires and spot lights cast shadows within the
-  shadow distance, so walls stop their light. Performance redraws less often. Costs frame
-  rate. Not in the original.
-- In full: ALC stands for All Lights Cast; the row was called Lamp shadows until 2026-11-19.
-  The INI key `light-shadows`, the switch `--light-shadows` and the log lines starting
-  `light shadows:` keep the old name, so saved settings, scripts and the smoke scenarios go
-  on working. Off (the default), Performance or Quality, as Sun shadows. Every drawn placed
-  light whose light reaches within the sun's shadow distance (the Shadow distance and
-  Longer sun shadows rows) casts, nearest first, up to 32 lights on Quality and 16 on
-  Performance; grass fires' lights and lights a script attached count among them. Muzzle
-  flashes and explosions cast too, apart from them: the nearest whose light reaches within
-  3,000 units (about 43 m) and into view, 2 at once on Quality and 1 on Performance, each
-  drawn in the frame it appears. A light's maps are drawn when it starts casting and then
-  kept; a part of them is drawn again only when something there moved more than about 6 cm,
-  appeared or vanished, all of them once the light itself moved about 11 cm. At most 3 lights redraw in a frame on Quality, 1 on Performance, nearer ones
-  every frame (every 2nd on Performance), farther ones every 2nd (every 4th), so a moving
-  thing's shadow from a lamp can lag a frame. The world and your body cast, the first-person arms
-  do not; what lies within 8 units of a light casts nothing from it, and lamp housings,
-  shades and bulbs cast none from their own light. Quality also gives the shadows soft edges (sharp
-  where a thing touches the surface, softer away from it) and, while TAA, FSR or DLSS is
-  on, small contact shadows where things touch. A point light's maps
-  are 512² with Shadow resolution 2048, 1024² with 4096. Under a loading screen every
-  casting light's maps are drawn before play, those in view first, within 3 seconds. The
-  flashlight casts as before.
+- On the page: ALCS (All Lights Cast Shadows): lamps, fires and spot lights cast shadows
+  in the shadow distance; Performance casts fewer. Costs frame rate. Not in the original.
+- In full: ALCS stands for All Lights Cast Shadows; the row was called ALC shadows until
+  2026-11-24 and Lamp shadows until 2026-11-19. The INI key `light-shadows`, the switch
+  `--light-shadows` and the log lines starting `light shadows:` keep the old name, so saved
+  settings, scripts and the smoke scenarios go on working. Off (the default), Performance
+  or Quality, as Sun shadows. Every drawn placed light whose light reaches within the sun's
+  shadow distance (the Shadow distance and Longer sun shadows rows) casts, nearest first,
+  up to 32 lights on Quality and 16 on Performance; grass fires' lights and lights a script
+  attached count among them. Muzzle flashes and explosions cast too, apart from them: the
+  nearest whose light reaches within 3,000 units (about 43 m) and into view, 2 at once on
+  Quality and 1 on Performance, each drawn in the frame it appears. A light's maps are
+  drawn when it starts casting and then kept; a part of them is drawn again in the frame
+  something there moved more than about 7 mm (a shape, or any joint of an actor), appeared
+  or vanished, all of them once the light itself moved that far. Up to 8 lights redraw in
+  a frame on Quality, 3 on Performance, those that waited longest first, so a moving
+  thing's shadow moves with it. The world and your body cast, the first-person arms do
+  not; what lies within 8 units of a light casts nothing from it, and lamp housings, shades
+  and bulbs cast none from their own light. Quality also gives the point lights' shadows
+  soft edges (sharp where a thing touches the surface, a little softer away from it, by the
+  lamp's size: a candle's or a bare bulb's crisper than a shade's or a chandelier's; never
+  so wide that a shadow loses its shape) and, while TAA,
+  FSR or DLSS is on, small contact shadows where things touch; Performance smooths the
+  edges by a fixed width. A point light's maps are in two sizes on Quality: the 8 lights
+  nearest the camera take 1024², the rest 512²; a light changes size as you move, drawn anew
+  in that frame. On Performance all are 512² (1024² with Shadow resolution 4096). The video
+  memory is logged at the start (`light shadows: … cast`): about 0.7 GB with 28 lights on
+  Quality. Under a loading screen every casting
+  light's maps are drawn before play, those in view first, within 3 seconds. The flashlight
+  casts as before.
+  A lamp's shadow weighs 1.1: where a lamp is blocked in full the place loses that lamp's
+  light and a tenth of it more, off the cell's ambient light and the other lamps there
+  (light_shadows.rs `SHADOW_STRENGTH`).
   The original's placed lights cast none [design].
 - A list kept in the INI by name (`Off`, `Performance`, `Quality`).
 - Command-line switches: `--light-shadows`
@@ -1199,8 +1317,8 @@ below cover them all.
 
 ### `volumetric-clouds`: Volumetric clouds (experimental)
 
-- On the page: The weather's clouds drawn with depth, lit by the sun: Off, or Performance,
-  Normal or High, each finer and dearer than the last. A prototype. Not in the original.
+- On the page: The weather's clouds drawn with depth and lit by the sun: Off, or
+  Performance, Normal or High. A prototype. Not in the original.
 - In full: The weather's own cloud layers, as Cloud shadows composes them, become a
   layer of cloud with thickness above the world, worked out per pixel: lit by the weather's
   sunlight (by night its night light, from the moon), bright toward the sun, darker
@@ -1286,11 +1404,11 @@ below cover them all.
 ### `volumetric-light`: Volumetric light (experimental)
 
 - On the page: On: sunlight and moonlight show in the air as rays and a glow toward a low
-  sun, shaded by hills and clouds. Best with Cloud shadows and Terrain shadows on. An
-  addition of NVForever's.
+  sun. An addition of NVForever's.
 - While it is on at a strength above 0, Sun shafts are greyed on the game's page (they give way to it where
   it draws). A prototype. Outdoors only, by the sun by day and by
-  the moon at night (nothing at night in a climate without one), in the main view only. Off in every preset; not in the original.
+  the moon at night (nothing at night in a climate without one), in the main view only. Best
+  with Cloud shadows and Terrain shadows on. Off in every preset; not in the original.
 - Command-line switches: `--graphics-only`
 - More: docs/design/volumetric-medium.md
 - Registered in `engine/nvforever/src/settings.rs`
@@ -1302,6 +1420,48 @@ below cover them all.
 - 0 % to 200 % in steps of 10 %, 100 % by default; greyed while Volumetric light is off.
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `physical-pbr`: Physical lighting (experimental)
+
+- On the page: On: light, sky, fog and exposure follow physical rules instead of the
+  original's display values. Takes effect at the next start. Not in the original.
+- In full: The world is lit with Oren-Nayar diffuse and Cook-Torrance GGX specular with
+  Schlick Fresnel, lamps fall off with the square of the distance, the sky lights everything
+  as image-based light, the game's fog fades into the physical sky's horizon, the picture
+  tonemaps with Tony McMapface, and exposure and bloom are tuned for linear light. Read at the
+  start: the row changes the next start's lighting. Off by default and in every preset;
+  the original's display-value lighting stays the default look. The volumetric clouds and
+  Volumetric light run with it, lit by the same sun and sky. With a material pack and
+  Reflections on authored materials, the pack's materials keep their reflections and other
+  surfaces take flat ambient light in place of the sky's.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.25
+
+### `subsurface-scattering`: Subsurface scattering (experimental)
+
+- On the page: On: light passes softly through skin; eyes get a wet cornea, hair a strand
+  sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at
+  the next start. Not in the original.
+- In full: Skin takes pre-integrated scattering with per-vertex curvature and a warm shadow
+  edge, and its diffuse light is blurred on the screen; eyes take a cornea clear coat, iris
+  depth and lid occlusion; hair takes a strand BSDF along the texture's painted strands;
+  outfits and armour are shaded as leather, cloth or metal by their texture's path and
+  their normal map's specular mask. Greyed while Physical lighting is off.
+  Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.26
+
+### `tonemap-preset`: Tonemapping preset
+
+- On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
+  the shipped look. Presets are files in NVForever's Tonemapping folder. Not in the
+  original.
+- In full: Default and the presets found in `<NVForever home>\Tonemapping\` at the start,
+  one TOML file each (docs/design/tonemapping-presets.md has the format). The pick takes
+  effect at once, in either lighting mode and with HDR output, and is kept by its name; a
+  name no longer on disk falls back to Default. The eye adaptation still applies on top.
+  HDR output's calibration stays the display's own.
+- Command-line switches: none
+- More: docs/design/tonemapping-presets.md (#4690)
 ### `bloom`: Bloom
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows
@@ -1367,11 +1527,13 @@ below cover them all.
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
-### `water-effects`: Water caustics and river flow
+### `water-effects`: Enhanced water effects
 
 Sunlight shifts across shallow beds. Deeper water looks murkier from shore and
 underwater, using each water type's own colours and fog distances. Selected river
-stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
+stretches drift downstream, and patches of foam lap at the shore. Shots and
+near-surface explosions send out waves from their points of contact. The default
+graphics preset leaves the switch off. Enhanced turns it on.
 
 - Command-line switches: `--graphics`, `--graphics-only water-effects`
 - More: docs/design/graphics-enhanced.md
@@ -1438,9 +1600,8 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
 
 ### `authored-materials`: Authored materials
 
-- On the page: On: surfaces whose textures a texture pack gives material maps for
-  (textures\pbr\) are shaded from them. Off: every surface uses the game's own values.
-  Takes effect at the next start.
+- On the page: On: a material pack's maps (textures\pbr\) shade its surfaces. Off: the
+  game's own values. Takes effect at the next start.
 - In full: [design, #2981] A texture pack may give a game texture a set of material maps
   under `textures\pbr\` (occlusion, roughness and metallic in `_orm`, a normal map in `_n`,
   scalars in a `.toml`); the shapes drawn with that texture then take their roughness,
@@ -1461,9 +1622,8 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
 
 ### `authored-reflections`: Reflections on authored materials
 
-- On the page: On: pack materials reflect the sky outdoors and an approximation of the
-  room and nearby lights indoors. Needs a material pack and Authored materials on.
-  Takes effect at the next start.
+- On the page: On: pack materials reflect the sky outside and nearby lights inside. Needs
+  Authored materials on. Takes effect at the next start.
 - In full: [design, #2981] Surfaces shaded from an authored set reflect a small cube of the
   world camera's surroundings, blurred by their roughness, and the `_orm`'s metallic channel
   takes effect. Outdoors it reflects the sky, ground and a broad glow toward the sun or
@@ -1548,8 +1708,7 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
 ### `occlusion-culling`: Occlusion culling
 
 - On the page: On: hidden objects are skipped before drawing. Helps when the GPU limits
-  the frame rate (high resolutions, dense towns); costs some CPU. Takes effect at the next
-  start.
+  the frame rate; costs some CPU. Takes effect at the next start.
 - In full: [design] Bevy's two-phase GPU occlusion culling on the main camera: meshes
   hidden behind nearer ones (by last frame's depth, then this frame's) are not drawn.
   First-person shapes are never culled. [observed 2026-11-24, 4K DLSS Quality, maxed
@@ -1562,9 +1721,8 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
 
 ### `smooth-terrain`: Smooth terrain
 
-- On the page: Smooths height steps while keeping bumps and ridges: 2 x 2 or 4 x 4 squares
-  per landscape square, or 4 x 4 near you and 2 x 2 further. Drawing and collision share it.
-  Applies at the next start.
+- On the page: Smooths height steps while keeping bumps and ridges: 2 x 2 or 4 x 4 per
+  landscape square, or 4 x 4 near and 2 x 2 further. Applies at the next start.
 - In full: [design, #2149, #2676] A list: Off, 2 x 2, 4 x 4 and 4 x 4 near; 4 x 4 by
   default (smoothing on by the maintainer's decision of 2026-11-13; 4 × 4 and the recipe,
   detail, bound 8 units and thresholds 2:6, are the contributor's pick from in-game
@@ -1732,6 +1890,25 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
 - Off by default.
 - Registered in `engine/nvf-play/src/player.rs`
 
+### `poker-tables`: Poker tables
+
+- On the page: On: a few of the Strip casinos' blackjack tables become poker tables. Off:
+  every table plays blackjack, as in the original.
+- Registered in `engine/nvf-play/src/poker_tables.rs`
+
+### `PipBoyGlance`: Pip-Boy glance
+
+- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as
+  you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down
+  rows, Enter uses.
+- In full: On: the Pip-Boy Glance key raises the arm while you keep moving: a live map and
+  a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
+  Additional Features). Left and Right change the tab, Up and Down the row (on the map,
+  the zoom), Enter uses the item and Backspace drops it (the D-pad, X and Y on a
+  controller). Off by default, as every NVF Features part; once on, its key is still unbound until you bind it.
+  Not in the original.
+- Registered in `engine/nvf-play/src/pipboy/glance.rs`
+
 ## NVF Features › Visual Only
 
 ### `weapon-inertia`: Weapon Inertia
@@ -1765,6 +1942,18 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
   a short way, burns anyone standing in it and goes out, and the grass grows back once you
   leave the area. Off: fire stays where it hits, as in the original.
 - Registered in `engine/nvf-play/src/grass_fire.rs`
+
+### `light-campfires`: Light campfires
+
+- On the page: On: at a campfire with no fire, Ready Item lights it; Activate still opens
+  crafting. Off: campfires are the original's. Not in the original.
+- In full: On: over a campfire with no fire burning at it, the prompt shows a second
+  action, Ready Item's "Light fire", beside Activate's "Craft"; Ready Item then places a
+  small fire and its light at the campfire instead of drawing or holstering the weapon.
+  The fire is saved with the game and stays lit. Campfires that already burn are left as
+  they are. Off: the prompt and Ready Item are the original's. Not in the original
+  (docs/design/campfires.md).
+- Registered in `engine/nvf-play/src/campfire.rs`
 
 ## NVF Features › Quick Loot
 
@@ -1808,6 +1997,108 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
 - On the page: Quick Loot lists each item's value divided by its weight.
 - Greyed while Quick Loot is off. Off by default.
 - Registered in `engine/nvf-play/src/quick_loot.rs`
+
+## Tweaks › Flashlight
+
+The rows of the player's flashlight (`engine/nvforever/src/flashlight.rs`), in the Tweaks
+tab's Quality of Life group. None is in the original, whose Pip-Boy light is no such light
+[design]: the flashlight itself is NVForever's, and these rows are those flashlight mods of
+other games commonly offer. They apply at once: the light is made again each time one of
+them changes. At their defaults it is the light the flashlight had before them: warm white,
+about 40 m of reach, a cone 60 degrees across that casts shadows.
+
+In co-op each player's rows are their own: the other players see that player's light as
+that player has set it (type, colour, with Pip-Boy their own Pip-Boy's colour, reach,
+brightness, beam and shadows), on their body, and see it change as they change the rows
+(#3279; `PlayerState::light`, engine/nvf-coop net.rs).
+
+### `flashlight-shadows`: Shadows
+
+- On the page: On: walls and objects stop the flashlight and cast shadows from it. Off: it
+  costs less, but lights through walls. Not in the original.
+- In full: A spot's shadows are one map of Shadow resolution's size; a point light's are a
+  cube of six, which costs more frame time. The player casts none either way. On by
+  default [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-type`: Type
+
+- On the page: Spot: a cone of light ahead of you, as a flashlight. Point: light all round
+  you, as a lantern. Not in the original.
+- In full: Which of Bevy's lights the flashlight is: `SpotLight` (Spot) or `PointLight`
+  (Point). Both sit in front of the face and both can cast shadows. A list: Spot, Point;
+  Spot by default [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-colour`: Colour
+
+- On the page: Warm white (the default), Pip-Boy (your Pip-Boy's colour, as the original's
+  light) or another; the sliders below set any colour. Not in the original.
+- In full: A list: Warm white (the default), Pip-Boy, Cool white, Amber, Red, Green and
+  Blue; Custom is listed too while the sliders make none of the named colours. Taking a
+  named colour sets the three sliders [design]. **Pip-Boy** makes the light the colour of
+  Display › Colours › Pip-Boy colour, and follows it when that changes: the original's
+  Pip-Boy light takes the Pip-Boy's colour [observed: buckallobill, in game, FNV 1.4.0.525,
+  2026-11-21 (#3279): changed the Pip-Boy colour in the original's display settings,
+  turned the Pip-Boy light on, and in third person saw the light's colour on the world
+  change to match]. It leaves the
+  sliders as they were and greys them ("Not while Colour is Pip-Boy."); taking Custom
+  or a named colour gives the sliders' colour back. The INI keeps it as
+  `flashlight-colour=Pip-Boy`.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-red`: Red
+
+- On the page: The red in the flashlight's colour, 0 to 255. Not in the original.
+- Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
+- A slider: 0 to 255 in ones; 255 by default.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-green`: Green
+
+- On the page: The green in the flashlight's colour, 0 to 255. Not in the original.
+- Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
+- A slider: 0 to 255 in ones; 242 by default.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-blue`: Blue
+
+- On the page: The blue in the flashlight's colour, 0 to 255. Not in the original.
+- Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
+- A slider: 0 to 255 in ones; 219 by default.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-range`: Range
+
+- On the page: How far the flashlight reaches, in metres (40 by default). Not in the
+  original.
+- A slider: 400 to 8000 game units in steps of 200 (about 6 to 114 m, 70 units a metre);
+  2800 (40 m) by default [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-brightness`: Brightness
+
+- On the page: How bright the flashlight is, as a part of its default brightness (100%).
+  Not in the original.
+- A slider: 25% to 400% of the default brightness in steps of 25%; 100% by default
+  [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-beam-width`: Beam width
+
+- On the page: How wide the spot's cone of light is, edge to edge, in degrees (60 by
+  default). Not in the original.
+- A slider: 10 to 160 degrees across in steps of 5; 60 by default. Greyed while the type
+  is Point, which has no cone [design].
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `flashlight-beam-softness`: Beam softness
+
+- On the page: How much of the spot's cone fades out to its edge: low draws a hard rim,
+  high a soft glow. Not in the original.
+- A slider: 0% to 100% of the cone in thirtieths; 53% by default (the default light's
+  bright middle, 28 of its 60 degrees). Greyed while the type is Point [design].
+- Registered in `engine/nvforever/src/settings.rs`
 
 ## Debug
 

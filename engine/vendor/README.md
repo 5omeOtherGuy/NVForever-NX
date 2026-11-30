@@ -596,6 +596,17 @@ views`, in `src/render/light.rs` and `src/material.rs`:
   before). A face drawn on views not made again gets its `RootNonCameraView` back (a held
   face's was removed). Event `views kept`. With `NVF_SHADOW_VIEW_CACHE=0` they are made again
   as before.
+- **Point and spot lists missing** (2026-11-30, LootJunkieAzza/NVForever#5049), marked
+  `NVForever point and spot lists missing`, in `src/render/light.rs`:
+  `get_shadow_map_visible_entities` returns `None` for a point or spot light's view whose
+  light has no `RenderShadowMapVisibleEntities` (or none for that face) this frame, where
+  upstream panics ("Failed to get point light visible entities"); `specialize_shadows` and
+  `queue_shadows` then treat the view as a light with no visible meshes (its pending queues
+  prepared, nothing new queued), and one warning is logged. With the kept shadow phases on,
+  entering Vault 21 from its gift shop with ALC shadows gave `prepare_lights` views of a light
+  whose lists `extract_lights` had removed that frame: the render thread panicked every time
+  [observed: 6 of 6 before, 0 of 6 after; with `NVF_LIGHT_SHADOW_KEEP_PHASES=0` 0 of 3].
+  Directional lights keep upstream's `expect`.
 
 Without `HoldLightShadowMaps` the set stays empty and the sweep is upstream's. [hypothesis:
 part of the measured 1.4 ms a held light's switch-on cost goes; the view spawn and the drawn

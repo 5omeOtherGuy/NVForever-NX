@@ -41,7 +41,7 @@ pub(crate) fn rule_holds(rule: &menu::Rule, kind: Option<&menu::Kind>, value: &s
         // A switch's choices are "On" and "Off", as the game's page reads them (nvf_play
         // settings.rs `disabled_status`); the INI keeps it as `1` or `0` (#5135: Terrain
         // parallax while anti-tiling is off).
-        let switch = matches!(kind, Some(menu::Kind::Switch)) || rule.choices.iter().all(|c| c == "On" || c == "Off");
+        let switch = matches!(kind, Some(menu::Kind::Switch)) || (kind.is_none() && rule.choices.iter().all(|c| c == "On" || c == "Off"));
         let name = if switch { if switch_on(value) { "On" } else { "Off" } } else { name };
         return rule.choices.iter().any(|c| c.eq_ignore_ascii_case(name));
     }

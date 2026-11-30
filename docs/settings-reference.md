@@ -1493,9 +1493,11 @@ below cover them all.
 
 - On the page: On: dark views brighten after a moment, as the eye gets used to the dark, by
   the place's image space. Needs the light glow or Physical lighting.
-- In full: as on the page. It runs with Light glow on, or with Physical lighting as the game
-  was started with (the view is HDR then); in the game the row is greyed only while
-  neither holds (#5135). The launcher greys it while Light glow is off, as saved.
+- In full: [design, #5135] As on the page. It runs with Light glow on, or with Physical
+  lighting as the game was started with (the view is HDR then); in the game the row is
+  greyed only while neither holds. Known limit of the launcher: it greys the row whenever
+  Light glow is off, Physical lighting or not (its shared rules cannot say "or"); the
+  game's page is right.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`

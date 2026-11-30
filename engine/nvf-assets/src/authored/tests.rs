@@ -38,9 +38,6 @@ pub(crate) struct Pack {
 
 impl Pack {
     pub(crate) fn new() -> Pack {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("nvf-authored-{}-{stamp}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let dxt1 = legacy(b"DXT1", 4, 4, &[0xFF, 0xFF, 0, 0, 0, 0, 0, 0]);
         let files: Vec<(&str, Vec<u8>)> = vec![
             // A full set: an 8x8 BC7 `_orm` whose header says sRGB, an 8x4 BC5 `_n`, scalars.
@@ -109,6 +106,14 @@ impl Pack {
             // No set at all.
             ("textures/walls/plain.dds", dxt1),
         ];
+        Pack::of(files)
+    }
+
+    /// A load order of these generated files alone.
+    pub(crate) fn of(files: Vec<(&str, Vec<u8>)>) -> Pack {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-authored-{}-{stamp}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         for (rel, bytes) in files {
             let p = root.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -191,7 +196,7 @@ fn the_synchronous_source_loads_a_set_by_its_exact_member_paths() {
     let resolved = source.texture(r"textures\pbr\walls\xbox\tile_orm.dds", false).unwrap();
     // Every member is in place and in its role.
     let (orm, xbox_orm) = (set.orm.clone(), xbox.orm.clone());
-    let warned = cache.workers.authored.warned.lock().unwrap().clone();
+    let warned: std::collections::HashSet<String> = cache.workers.authored.warned.lock().unwrap().iter().map(|(path, _)| path.clone()).collect();
     assert_eq!(images.get(&orm).unwrap().texture_descriptor.format, TextureFormat::Bc7RgbaUnorm, "linear, whatever the header says");
     assert_eq!(images.get(&orm).unwrap().size(), UVec2::new(8, 8));
     assert_eq!(images.get(&normal).unwrap().texture_descriptor.format, TextureFormat::Bc5RgUnorm);
@@ -255,6 +260,70 @@ fn a_texture_outside_the_shapes_takes_only_its_sets_height_map() {
     // No `_p`, a depth of 0, a refused `_p`, a `_p` that does not load, no set at all: none.
     for none in ["walls/brick.dds", "walls/flat.dds", "walls/signed.dds", "walls/brokenheight.dds", "walls/plain.dds"] {
         assert!(cache.authored_height_with(true, none, &pack.data, &mut images, None).is_none(), "{none}");
+    }
+}
+
+/// #5132: each kind of warning is logged once per file, so the sRGB note of a `_p` (a
+/// BC2_UNORM_SRGB file decoded as DXT3) does not hide its refusal for the same file.
+#[test]
+fn each_warning_kind_is_logged_once_per_file() {
+    let memo = Memo::default();
+    let p = r"textures\pbr\walls\a_p.dds";
+    srgb_warning(&memo, p, TextureUsage::Linear, true);
+    assert!(memo.warned.lock().unwrap().contains(&(p.to_string(), Warned::Srgb)), "the sRGB note is logged");
+    assert!(memo.warn_once(p, Warned::Refused, || "refused".into()), "the refusal is still named");
+    assert!(!memo.warn_once(p, Warned::Refused, || "again".into()), "once per file and kind");
+    assert!(!memo.warn_once(p, Warned::Srgb, || "again".into()));
+    assert!(memo.warn_once(r"textures\pbr\walls\b_p.dds", Warned::Refused, || "another file".into()));
+}
+
+/// #5132: the engine refuses the `_orm` and `_p` formats `fnvtool pbr check` refuses, a loose
+/// file by its header before it is loaded (the load is never asked for it), one warning
+/// naming the file; an allowed `_orm` (BC7) is loaded and used.
+#[test]
+fn members_in_formats_the_check_refuses_are_refused_before_they_load() {
+    let dxt1 = legacy(b"DXT1", 4, 4, &[0xFF, 0xFF, 0, 0, 0, 0, 0, 0]);
+    let pack = Pack::of(vec![
+        // A one-channel BC4 `_orm` (it would read as roughness 0) beside a usable `_p`.
+        ("textures/walls/mirror.dds", dxt1.clone()),
+        ("textures/pbr/walls/mirror_orm.dds", legacy(b"BC4U", 4, 4, &[0; 8])),
+        ("textures/pbr/walls/mirror_n.dds", legacy(b"ATI2", 4, 4, &[0; 16])),
+        ("textures/pbr/walls/mirror_p.dds", legacy(b"BC4U", 4, 4, &[0; 8])),
+        // A BC2_UNORM_SRGB (DXT3) `_p` of a height-only set, and a DXT1 one off the block grid.
+        ("textures/walls/srgbdxt3.dds", dxt1.clone()),
+        ("textures/pbr/walls/srgbdxt3_p.dds", dx10(75, 4, 4, &[0; 16])),
+        ("textures/walls/odd.dds", dxt1.clone()),
+        ("textures/pbr/walls/odd_p.dds", legacy(b"DXT1", 3, 3, &[0; 8])),
+        // An allowed BC7 `_orm`.
+        ("textures/walls/good.dds", dxt1),
+        ("textures/pbr/walls/good_orm.dds", dx10(98, 4, 4, &[0; 16])),
+    ]);
+    let memo = Memo::default();
+    let loaded = Mutex::new(Vec::<String>::new());
+    let load = |path: &str, _: TextureUsage| {
+        loaded.lock().unwrap().push(path.to_string());
+        Some((Handle::<Image>::default(), Some(TextureFormat::Bc7RgbaUnorm)))
+    };
+    let warned = |memo: &Memo, path: &str| memo.warned.lock().unwrap().contains(&(path.to_string(), Warned::Refused));
+    assert!(find(&pack.data, true, r"textures\walls\mirror.dds", &memo, load).is_none(), "a BC4 `_orm`: the shape keeps the game's material");
+    assert!(warned(&memo, r"textures\pbr\walls\mirror_orm.dds"));
+    assert!(loaded.lock().unwrap().is_empty(), "nothing of the set is loaded: {:?}", loaded.lock().unwrap());
+    for p in ["srgbdxt3", "odd"] {
+        assert!(find(&pack.data, true, &format!(r"textures\walls\{p}.dds"), &memo, load).is_none(), "{p}");
+        assert!(warned(&memo, &format!(r"textures\pbr\walls\{p}_p.dds")), "{p}");
+    }
+    assert!(loaded.lock().unwrap().is_empty(), "a refused `_p` is never loaded: {:?}", loaded.lock().unwrap());
+    assert!(matches!(find(&pack.data, true, r"textures\walls\good.dds", &memo, load), Some(PbrSet::Authored(_))));
+    assert_eq!(*loaded.lock().unwrap(), [r"textures\pbr\walls\good_orm.dds"]);
+    // The `_orm` refusal by the file's own format, wherever it was learnt.
+    let source = |format| Source { format, width: 4, height: 4 };
+    assert!(orm_refusal(source(fnv_dds::Format::Bc4U)).is_some_and(|w| w.contains("BC4_UNORM")));
+    // The check's list, and the uncompressed colour layouts the generated packs use.
+    for ok in [fnv_dds::Format::Bc7, fnv_dds::Format::Dxt1, fnv_dds::Format::Dxt5, fnv_dds::Format::A8B8G8R8, fnv_dds::Format::A8R8G8B8] {
+        assert_eq!(orm_refusal(source(ok)), None, "{ok:?}");
+    }
+    for refused in [fnv_dds::Format::Bc4U, fnv_dds::Format::Bc5U, fnv_dds::Format::Bc5S, fnv_dds::Format::L8, fnv_dds::Format::A8L8, fnv_dds::Format::Dxt3] {
+        assert!(orm_refusal(source(refused)).is_some(), "{refused:?}");
     }
 }
 

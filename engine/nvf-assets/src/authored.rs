@@ -404,12 +404,26 @@ impl Parallax {
     }
 }
 
-/// The files [`find`] and the decoders already warned about (one warning per file), and the
-/// own formats and sizes of the members decoded under `textures\pbr\` ([`note_source`]).
+/// The files [`find`] and the decoders already warned about (one warning per file and
+/// [`Warned`] kind), and the own formats and sizes of the members decoded under
+/// `textures\pbr\` ([`note_source`]) or read from their headers before a load
+/// ([`header_source`]).
 #[derive(Default)]
 pub struct Memo {
-    warned: Mutex<HashSet<String>>,
+    warned: Mutex<HashSet<(String, Warned)>>,
     sources: Mutex<HashMap<String, Source>>,
+}
+
+/// What a warning about a file says ([`Memo::warn_once`]): each kind is logged once per file,
+/// so the sRGB note of a `_p` does not hide its refusal (#5132).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Warned {
+    /// The file could not be loaded.
+    Read,
+    /// Its DX10 header names an sRGB format ([`srgb_warning`]).
+    Srgb,
+    /// It loads, or would, but is refused by its format or size.
+    Refused,
 }
 
 /// A decoded member file's own format and its top level's size, before any decode on the
@@ -446,11 +460,13 @@ pub(crate) fn scalars_cached(cache: &ScalarCache, path: &str, read: impl FnOnce(
 }
 
 impl Memo {
-    /// Log `message` the first time `path` is warned about.
-    pub(crate) fn warn_once(&self, path: &str, message: impl FnOnce() -> String) {
-        if self.warned.lock().expect("authored warnings").insert(path.to_string()) {
+    /// Log `message` the first time `path` is warned about for `kind`; whether it was logged.
+    pub(crate) fn warn_once(&self, path: &str, kind: Warned, message: impl FnOnce() -> String) -> bool {
+        let first = self.warned.lock().expect("authored warnings").insert((path.to_string(), kind));
+        if first {
             warn!("{}", message());
         }
+        first
     }
 }
 
@@ -484,26 +500,41 @@ pub(crate) fn find(data: &GameData, enabled: bool, key: &str, memo: &Memo, mut l
     match found.state() {
         SetState::Authored => {
             let orm_path = found.path(Member::Orm)?;
+            // An `_orm` in a format `fnvtool pbr check` refuses is not used (#5132): judged
+            // by its header before it is loaded where the file is loose, else by its own
+            // format once decoded ([`note_source`]).
+            let refused = |source: Option<Source>| {
+                let why = source.and_then(orm_refusal)?;
+                Stats::add(&stats().orm_failed);
+                memo.warn_once(&orm_path, Warned::Refused, || format!("authored materials: {orm_path} {why}, so surfaces drawn with {key} keep the game's material (`fnvtool pbr check` refuses it too)"));
+                Some(())
+            };
+            if refused(header_source(data, memo, &orm_path)).is_some() {
+                return None;
+            }
             let Some((orm, _)) = load(&orm_path, TextureUsage::Linear) else {
                 Stats::add(&stats().orm_failed);
-                memo.warn_once(&orm_path, || format!("authored materials: {orm_path} could not be loaded; surfaces drawn with {key} keep the game's material"));
+                memo.warn_once(&orm_path, Warned::Read, || format!("authored materials: {orm_path} could not be loaded; surfaces drawn with {key} keep the game's material"));
                 return None;
             };
+            if refused(memo.source(&orm_path)).is_some() {
+                return None;
+            }
             let normal = found.path(Member::Normal).and_then(|path| {
                 let h = load(&path, TextureUsage::NormalTwoChannel).map(|(h, _)| h);
                 if h.is_none() {
-                    memo.warn_once(&path, || format!("authored materials: {path} could not be loaded; the game's normal map is used"));
+                    memo.warn_once(&path, Warned::Read, || format!("authored materials: {path} could not be loaded; the game's normal map is used"));
                 }
                 h
             });
             let scalars = scalars(&found);
-            let height = height_map(&found, &scalars, memo, &mut load);
+            let height = height_map(data, &found, &scalars, memo, &mut load);
             let metal_gain = set_metal_gain(&scalars, metal_gain_override());
             Some(PbrSet::Authored(AuthoredSet { stem: found.stem, orm, normal, height, scalars, metal_gain }))
         }
         SetState::HeightOnly => {
             // Of the scalars only the depth applies to a height-only set.
-            let height = height_map(&found, &scalars(&found), memo, &mut load)?;
+            let height = height_map(data, &found, &scalars(&found), memo, &mut load)?;
             Some(PbrSet::HeightOnly(HeightSet { stem: found.stem, height }))
         }
         SetState::Incomplete => None,
@@ -526,37 +557,89 @@ pub(crate) fn find_height(data: &GameData, enabled: bool, key: &str, memo: &Memo
         return None;
     }
     let scalars = found.path(Member::Scalars).map(|path| data.pbr_scalars(&path)).unwrap_or_default();
-    height_map(&found, &scalars, memo, &mut load)
+    height_map(data, &found, &scalars, memo, &mut load)
 }
 
 /// The set's `_p` as a height map at the scalars' depth ([`Scalars::parallax_depth_or_default`]),
 /// or `None`: no `_p`, a depth of 0 (the file is then not loaded), a `_p` that does not
-/// load, or a signed one ([`signed_format`]; refused, as `fnvtool pbr check` refuses it), one
-/// warning per file either way.
-fn height_map(found: &Found, scalars: &Scalars, memo: &Memo, load: &mut impl FnMut(&str, TextureUsage) -> Option<Loaded>) -> Option<Parallax> {
+/// load, or one refused by its format or size, as `fnvtool pbr check` refuses it, one warning
+/// per file either way. A loose `_p` is judged by its header before it is loaded, so a refused
+/// one is never decoded or uploaded (#5132); one in an archive is judged once decoded.
+fn height_map(data: &GameData, found: &Found, scalars: &Scalars, memo: &Memo, load: &mut impl FnMut(&str, TextureUsage) -> Option<Loaded>) -> Option<Parallax> {
     let path = found.path(Member::Height)?;
     let depth = scalars.parallax_depth_or_default();
     if depth <= 0.0 {
         return None;
     }
+    let refuse = |why: String| -> Option<Parallax> {
+        Stats::add(&stats().height_refused);
+        memo.warn_once(&path, Warned::Refused, || format!("authored materials: {path} {why}"));
+        None
+    };
+    if let Some(why) = header_source(data, memo, &path).and_then(height_source_refusal) {
+        return refuse(why);
+    }
     let Some((image, format)) = load(&path, TextureUsage::Linear) else {
         Stats::add(&stats().height_failed);
-        memo.warn_once(&path, || format!("authored materials: {path} could not be loaded; no height map is drawn from it"));
+        memo.warn_once(&path, Warned::Read, || format!("authored materials: {path} could not be loaded; no height map is drawn from it"));
         return None;
     };
     let source = memo.source(&path);
     if !height_source_ok(source.map(|s| s.format), format) {
-        Stats::add(&stats().height_refused);
-        let why = height_refusal(source.map(|s| s.format), format);
-        memo.warn_once(&path, || format!("authored materials: {path} {why}, so it is not drawn (export it as BC4_UNORM)"));
-        return None;
+        return refuse(format!("{}, so it is not drawn (export it as BC4_UNORM)", height_refusal(source.map(|s| s.format), format)));
     }
-    if let Some(why) = source.and_then(|s| height_size_refusal(s.width, s.height)) {
-        Stats::add(&stats().height_refused);
-        memo.warn_once(&path, || format!("authored materials: {path} {why}, so it is not drawn (`fnvtool pbr check` refuses it too)"));
-        return None;
+    if let Some(why) = source.and_then(height_source_refusal) {
+        return refuse(why);
     }
     Some(Parallax::height(image, depth))
+}
+
+/// Why a `_p` is refused by its file's own format and top-level size (`source`), as the end
+/// of its warning, or `None`: a format `fnvtool pbr check` does not allow for `_p`
+/// ([`height_refusal`]) or a side not a multiple of 4 ([`height_size_refusal`]).
+fn height_source_refusal(source: Source) -> Option<String> {
+    if !fnv_pbr::allowed_formats(Member::Height).contains(&source.format) {
+        return Some(format!("{}, so it is not drawn (export it as BC4_UNORM)", height_refusal(Some(source.format), None)));
+    }
+    height_size_refusal(source.width, source.height).map(|why| format!("{why}, so it is not drawn (`fnvtool pbr check` refuses it too)"))
+}
+
+/// Why an `_orm` is refused by its file's own format (`source`), or `None`: the formats
+/// `fnvtool pbr check` allows for it ([`fnv_pbr::allowed_formats`]: BC7, BC1, BC3) are
+/// taken, and so are the uncompressed layouts with a red, green and blue of their own
+/// ([`uncompressed_colour`]), which the check refuses but which read right: the engine's own
+/// generated packs (pbr_field.rs, pbr_field/reflect.rs) write their ORMs so, for exact
+/// values. Anything else reads wrong: a one-channel BC4 file as roughness 0 (a mirror), BC5
+/// with no metallic or signed values, L8 one grey in every channel [design, #5132;
+/// docs/spec-notes/pbr-materials.md "Compression and sizes"].
+pub(crate) fn orm_refusal(source: Source) -> Option<String> {
+    let taken = fnv_pbr::allowed_formats(Member::Orm).contains(&source.format) || uncompressed_colour(source.format);
+    (!taken).then(|| format!("is in {}, not in an ORM map's format (BC7, BC1 or BC3)", source.format.name()))
+}
+
+/// An uncompressed layout holding red, green and blue apart (not the grey `L8`, `A8L8`).
+fn uncompressed_colour(f: fnv_dds::Format) -> bool {
+    use fnv_dds::Format::*;
+    matches!(f, A8R8G8B8 | R8G8B8 | A4R4G4B4 | X8R8G8B8 | A8B8G8R8 | X8B8G8R8 | R5G6B5 | A1R5G5B5 | X1R5G5B5)
+}
+
+/// The own format and top-level size of the member at `path`: as noted by an earlier decode
+/// or header read, else from the header of a loose file (its first bytes only; noted in
+/// `memo`, so each file's header is read once), else `None` (an archived file, which is
+/// judged once decoded; a file that is no readable DDS, which then fails to load).
+pub(crate) fn header_source(data: &GameData, memo: &Memo, path: &str) -> Option<Source> {
+    use std::io::Read;
+    if let Some(known) = memo.source(path) {
+        return Some(known);
+    }
+    let file = data.vfs.loose_path(path)?;
+    let most = (fnv_dds::HEADER_LEN + fnv_dds::DX10_HEADER_LEN) as u64;
+    let mut head = Vec::new();
+    std::fs::File::open(file).ok()?.take(most).read_to_end(&mut head).ok()?;
+    let header = fnv_dds::DdsHeader::parse(&head).ok()?;
+    let source = Source { format: header.format().ok()?, width: header.width, height: header.height };
+    memo.sources.lock().expect("authored sources").insert(fnv_vfs::normalize(path), source);
+    Some(source)
 }
 
 /// Why a `_p` whose top level is `width` x `height` is refused by its size, or `None`: each
@@ -579,10 +662,9 @@ pub fn height_size_refusal(width: u32, height: u32) -> Option<String> {
 /// format is not known here (not decoded through this memo) is taken only in a format that
 /// names its source (`Rgba8Unorm` comes from a block file off the grid or an uncompressed one).
 pub fn height_source_ok(source: Option<fnv_dds::Format>, format: Option<TextureFormat>) -> bool {
-    use fnv_dds::Format;
     height_format_ok(format)
         && match source {
-            Some(f) => matches!(f, Format::Bc4U | Format::Dxt1 | Format::Dxt5),
+            Some(f) => fnv_pbr::allowed_formats(Member::Height).contains(&f),
             None => format != Some(TextureFormat::Rgba8Unorm),
         }
 }
@@ -1252,8 +1334,9 @@ pub struct Stats {
     pub not_eligible: AtomicU64,
     /// Shapes whose diffuse is under `textures\pipboy3000\` or `textures\interface\`.
     pub excluded_texture: AtomicU64,
-    /// Sets whose `_orm` did not load, asked for by a material build or by a swap's
-    /// [`retexture`] alike ([`find`]; the shape stays the game's).
+    /// Sets whose `_orm` did not load or was refused by its format ([`orm_refusal`]), asked
+    /// for by a material build or by a swap's [`retexture`] alike ([`find`]; the shape stays
+    /// the game's).
     pub orm_failed: AtomicU64,
     /// Sets put on a material without their `_n`, the drawn mesh having no tangents.
     pub normal_without_tangents: AtomicU64,
@@ -1310,7 +1393,7 @@ impl Stats {
     /// The summary line (without its prefix).
     pub fn line(&self) -> String {
         format!(
-            "{} material builds applied an ORM set ({} distinct ORM set stems at build), {} a height-only set's height map; builds without one: {} not eligible, {} on excluded textures; {} ORM load failures at build or swap; {} applied without their _n (no tangents); {} role copies made legacy; {} retexture calls ({} to an ORM set, {} to a loaded height-only set ({} with its height map applied), {} to the legacy look); height maps: {} material builds applied one; not put on at build or swap: {} alpha-tested, {} blended, {} double-sided, {} decals, {} without tangents, {} unlit, refracting or holed; {} _p not loaded, {} _p refused (signed, in no height map's format or a side not a multiple of 4); {} later copies dropped one",
+            "{} material builds applied an ORM set ({} distinct ORM set stems at build), {} a height-only set's height map; builds without one: {} not eligible, {} on excluded textures; {} ORM load failures or refusals at build or swap; {} applied without their _n (no tangents); {} role copies made legacy; {} retexture calls ({} to an ORM set, {} to a loaded height-only set ({} with its height map applied), {} to the legacy look); height maps: {} material builds applied one; not put on at build or swap: {} alpha-tested, {} blended, {} double-sided, {} decals, {} without tangents, {} unlit, refracting or holed; {} _p not loaded, {} _p refused (signed, in no height map's format or a side not a multiple of 4); {} later copies dropped one",
             Self::get(&self.built),
             self.stems.lock().expect("authored stats").len(),
             Self::get(&self.height_only_built),
@@ -1428,7 +1511,7 @@ fn no_tangents_once(stem: &str) {
 /// the decode of a (path, role) happens once).
 pub(crate) fn srgb_warning(memo: &Memo, path: &str, usage: TextureUsage, srgb_code: bool) {
     if srgb_code && usage != TextureUsage::Color && path.starts_with(fnv_pbr::PBR_DIR) {
-        memo.warn_once(path, || format!("authored materials: {path} names an sRGB format in its DX10 header; it is read as linear data, as its role is"));
+        memo.warn_once(path, Warned::Srgb, || format!("authored materials: {path} names an sRGB format in its DX10 header; it is read as linear data, as its role is"));
     }
 }
 

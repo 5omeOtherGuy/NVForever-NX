@@ -4887,8 +4887,8 @@ mod tests {
     /// the full one as it was.
     #[test]
     fn the_live_pipboy_sits_small_in_the_lower_left() {
-        assert!(GLANCE_SCALE < 1.0 && GLANCE_SCALE > 0.3);
-        assert!(GLANCE_SHIFT.x < 0.0 && GLANCE_SHIFT.y < 0.0, "left and down");
+        const { assert!(GLANCE_SCALE < 1.0 && GLANCE_SCALE > 0.3) };
+        const { assert!(GLANCE_SHIFT.x < 0.0 && GLANCE_SHIFT.y < 0.0) };
         assert_eq!(glance_frame(), (GLANCE_SCALE, GLANCE_SHIFT));
     }
 

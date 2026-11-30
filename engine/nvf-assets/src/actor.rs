@@ -848,18 +848,13 @@ impl ActorCtx<'_, '_> {
         if let Some(task) = self.cache.clip_reads.get_mut(&key) {
             let Some(read) = check_ready(task) else { return false };
             self.cache.clip_reads.remove(&key);
-            self.take_clip(key, read);
+            self.cache.store_clip(key, read);
             return true;
         }
         let (data, job) = ((*self.models.data).clone(), key.clone());
         let task = crate::read_pool::read_pool().spawn(async move { read_clip(&data, &job) });
         self.cache.clip_reads.insert(key, task);
         false
-    }
-
-    /// Keep a clip read (or its failure) under `key`.
-    fn take_clip(&mut self, key: String, read: Result<Clip, String>) -> Option<Arc<Clip>> {
-        self.cache.store_clip(key, read)
     }
 
     /// The first controller sequence of the KF file at `path` (loaded on first use).
@@ -872,13 +867,13 @@ impl ActorCtx<'_, '_> {
         if let Some(task) = self.cache.clip_reads.get_mut(&key) {
             if let Some(read) = check_ready(task) {
                 self.cache.clip_reads.remove(&key);
-                return self.take_clip(key, read);
+                return self.cache.store_clip(key, read);
             }
         }
         // Still in flight on a worker thread: drop it and read synchronously now.
         self.cache.clip_reads.remove(&key);
         let read = read_clip(&self.models.data, &key);
-        self.take_clip(key, read)
+        self.cache.store_clip(key, read)
     }
 
     /// The material of shape `i` of the part at `path` with its base texture replaced by

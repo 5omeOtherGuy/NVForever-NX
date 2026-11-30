@@ -2708,7 +2708,8 @@ struct Frame {
     dirs: Option<[(Dir, f32); 2]>,
     fast: bool,
     female: bool,
-    /// A leg is crippled: standing, the body limps (`locomotion\hurt\` clips).
+    /// A leg is crippled and the weapon not drawn: standing, the body limps
+    /// (`locomotion\hurt\` clips).
     limping: bool,
     /// `SetPCToddler 1`: standing, the body plays the toddler walk animation set.
     toddler: bool,
@@ -4410,7 +4411,9 @@ fn drive_body(
         dirs: direction_weights(forward, right),
         fast,
         female: body.female,
-        limping: limbs.as_deref().is_some_and(|l| l.limping()),
+        // No limp with the weapon drawn: its own walk plays (`locomotion::Locomotion::
+        // posture_set`, owner 2026-11-30; most weapon limps hold no leg tracks).
+        limping: limbs.as_deref().is_some_and(|l| l.limping()) && m.hands.phase != WeaponPhase::Drawn,
         toddler: is_toddler,
         prefix,
         grip: m.grip,

@@ -29,6 +29,7 @@ fn create(si: &mut StandIn, max: u8, now: Instant) -> LobbyCreated {
         host_key: key(1),
         name: "Courier".into(),
         listing: None,
+        origin: None,
     };
     let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), now, 1_000);
     assert_eq!(status, 200, "{body}");
@@ -84,6 +85,111 @@ fn info_and_gates() {
 }
 
 #[test]
+fn origins_kept_shown_and_blocked() {
+    // #4939: a build's self-reported origin, the same rules as the Worker's core.test.ts.
+    let t0 = Instant::now();
+    let mut si = StandIn::new(Config { blocked_origins: vec!["bad/fork".into()], ..Config::default() });
+    let mut req = CreateLobby {
+        wire: WIRE_VERSION,
+        protocol: 138,
+        build: "0.8.1".into(),
+        load_order_hash: "abc123".into(),
+        max_players: 6,
+        host_key: key(1),
+        name: "Courier".into(),
+        listing: None,
+        origin: Some("Bad/Fork".into()),
+    };
+    let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 0);
+    assert_eq!(status, 403);
+    assert!(body.contains("origin_blocked"), "{body}");
+    req.origin = Some("Some/Fork".into());
+    let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 0);
+    assert_eq!(status, 200, "{body}");
+    let lobby: LobbyCreated = serde_json::from_str(&body).unwrap();
+    let info: LobbyInfo = serde_json::from_str(&si.info(&lobby.code).1).unwrap();
+    assert_eq!(info.origin, "some/fork");
+    // A body from before the field reads as unknown.
+    let old: LobbyInfo = serde_json::from_str(r#"{"protocol":1,"build":"b","load_order_hash":"","players":1,"max_players":2,"full":false}"#).unwrap();
+    assert_eq!(old.origin, "unknown");
+
+    let mut w = Wires::default();
+    let hc = si.open(&lobby.code).unwrap();
+    let mut h = HostClient::new(&lobby.host_secret);
+    w.send(&mut si, hc, h.take_outgoing(), t0);
+    host_events(&mut h, &mut w, hc);
+    let gc = si.open(&lobby.code).unwrap();
+    let mut g = GuestClient::joining("G", &key(5), &[], None, Some("LootJunkieAzza/NVForever"));
+    w.send(&mut si, gc, g.take_outgoing(), t0);
+    assert_eq!(guest_events(&mut g, &mut w, gc), vec![GuestEvent::Waiting { peer: 1 }]);
+    let ev = host_events(&mut h, &mut w, hc);
+    assert!(matches!(&ev[0], HostEvent::JoinRequest { origin, .. } if origin == "lootjunkieazza/nvforever"), "{ev:?}");
+    let bc = si.open(&lobby.code).unwrap();
+    let mut b = GuestClient::joining("B", &key(6), &[], None, Some("bad/fork"));
+    w.send(&mut si, bc, b.take_outgoing(), t0);
+    let ev = guest_events(&mut b, &mut w, bc);
+    assert!(matches!(&ev[0], GuestEvent::Error { error, .. } if error == "origin_blocked"), "{ev:?}");
+    assert!(w.closed.contains(&bc));
+    assert!(host_events(&mut h, &mut w, hc).is_empty(), "the host never hears of a blocked guest");
+}
+
+#[test]
+fn moderation_blocks_and_closes() {
+    // #5005: a moderator's block (the Worker blocks the host's IP and key; the stand-in its key)
+    // and close, as in NVForever-Coop's docs/wire-format.md, "Moderation".
+    let t0 = Instant::now();
+    let blocked = key(9);
+    let mut si = StandIn::new(Config { blocked_keys: vec![nvf_signal::wire::key_fingerprint(&blocked)], ..Config::default() });
+    let req = CreateLobby {
+        wire: WIRE_VERSION,
+        protocol: 138,
+        build: "0.8.1".into(),
+        load_order_hash: "abc123".into(),
+        max_players: 6,
+        host_key: blocked.clone(),
+        name: "Courier".into(),
+        listing: None,
+        origin: None,
+    };
+    let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 0);
+    assert_eq!(status, 403);
+    assert!(body.contains(r#""error":"blocked""#), "{body}");
+
+    let lobby = create(&mut si, 6, t0);
+    let mut w = Wires::default();
+    let hc = si.open(&lobby.code).unwrap();
+    let mut h = HostClient::new(&lobby.host_secret);
+    w.send(&mut si, hc, h.take_outgoing(), t0);
+    host_events(&mut h, &mut w, hc);
+    // A blocked player's join is refused and never reaches the host.
+    let bc = si.open(&lobby.code).unwrap();
+    let mut b = GuestClient::new("B", &blocked, &[]);
+    w.send(&mut si, bc, b.take_outgoing(), t0);
+    let ev = guest_events(&mut b, &mut w, bc);
+    assert!(matches!(&ev[0], GuestEvent::Error { error, .. } if error == "blocked"), "{ev:?}");
+    assert!(w.closed.contains(&bc));
+    assert!(host_events(&mut h, &mut w, hc).is_empty());
+
+    let gc = si.open(&lobby.code).unwrap();
+    let mut g = GuestClient::new("G", &key(5), &[]);
+    w.send(&mut si, gc, g.take_outgoing(), t0);
+    assert_eq!(guest_events(&mut g, &mut w, gc), vec![GuestEvent::Waiting { peer: 1 }]);
+    host_events(&mut h, &mut w, hc);
+    // A moderator closes the lobby: everyone hears why, and the code is free.
+    let dashed = format!("{}-{}", &lobby.code[..3], &lobby.code[3..]);
+    for o in si.moderate_close(&dashed.to_lowercase()) {
+        w.inbox.entry(o.conn).or_default().push(o.text);
+        assert!(o.close);
+    }
+    let closed = |r: &str| r == "moderated";
+    assert!(matches!(&host_events(&mut h, &mut w, hc)[..], [HostEvent::Closed { reason }] if closed(reason)));
+    assert!(matches!(&guest_events(&mut g, &mut w, gc)[..], [GuestEvent::Closed { reason }] if closed(reason)));
+    assert_eq!(si.info(&lobby.code).0, 404);
+    assert_eq!(si.lobbies(), 0);
+    assert!(si.moderate_close(&lobby.code).is_empty());
+}
+
+#[test]
 fn host_secret_checked() {
     let t0 = Instant::now();
     let mut si = StandIn::new(Config::default());
@@ -118,7 +224,7 @@ fn accept_decline_full_and_held_candidates() {
     w.send(&mut si, ac, a.take_outgoing(), t0);
     assert_eq!(guest_events(&mut a, &mut w, ac), vec![GuestEvent::Waiting { peer: 1 }]);
     let ev = host_events(&mut h, &mut w, hc);
-    assert_eq!(ev, vec![HostEvent::JoinRequest { peer: 1, name: "A".into(), key: key(10), candidates: vec![a_lan] }]);
+    assert_eq!(ev, vec![HostEvent::JoinRequest { peer: 1, name: "A".into(), key: key(10), candidates: vec![a_lan], origin: "unknown".into() }]);
     let a_srflx = Candidate::new(Kind::ServerReflexive, "203.0.113.2:40000".parse().unwrap());
     a.add_local(a_srflx);
     assert!(a.take_outgoing().is_empty(), "held until accepted");
@@ -487,6 +593,7 @@ fn browser_listings_passwords_and_reports() {
             host_key: key(1),
             name: name.into(),
             listing,
+            origin: None,
         };
         let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 1_000);
         assert_eq!(status, 200, "{body}");
@@ -523,7 +630,7 @@ fn browser_listings_passwords_and_reports() {
     // Locked, no password yet: every join is declined.
     let try_join = |si: &mut StandIn, w: &mut Wires, code: &str, pw: Option<&str>| -> Vec<GuestEvent> {
         let c = si.open(code).unwrap();
-        let mut g = GuestClient::joining("Guest", &key(9), &[], pw);
+        let mut g = GuestClient::joining("Guest", &key(9), &[], pw, None);
         w.send(si, c, g.take_outgoing(), t0);
         guest_events(&mut g, w, c)
     };

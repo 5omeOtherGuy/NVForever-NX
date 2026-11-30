@@ -31,7 +31,7 @@
 //! The output's picture and its effects (2026-10-19) [documented: `RM_ItemIcon` at the
 //! list box's left plus 22, 472 down, 256 square; the item stats display's EffectsInfo
 //! card in `RM_ItemData`; hypothesis: the effects text as the Pip-Boy's ITEMS page writes
-//! it, under the WG and VAL cards]: the first output's ICON, and an aid item's own effects
+//! it, under the weight and value cards]: the first output's ICON, and an aid item's own effects
 //! or an apparel's or a weapon's enchantment's ("HP +40, RAD -10").
 //!
 //! The look [documented: the original's `menus\recipe_menu.xml`, layout in its units:
@@ -328,7 +328,7 @@ fn lacks(rt: &mut crate::script::Runtime, r: &RecipeDef) -> Vec<fnv_game::crafti
     missing(r, 1, |_| skill, |i| counts.iter().find(|c| c.0 == i).map_or(0, |c| c.1))
 }
 
-/// An output's weight as the WG card says it.
+/// An output's weight as the weight card says it.
 pub(crate) fn weight_text(w: f32) -> String {
     format!("{w:.1}").trim_end_matches(".0").to_string()
 }
@@ -947,7 +947,7 @@ fn spawn(commands: &mut Commands, look: &RecipeLook, presentation:(&View,crate::
                     m.spawn((at(ICON_AT.x, ICON_AT.y, ICON_SIZE, ICON_SIZE), ImageNode { color: amber(255.0), ..ImageNode::new(img) }));
                 }
             }
-            // Its effects, under the WG and VAL cards.
+            // Its effects, under the weight and value cards.
             if let Some(e) = v.effects.as_deref() {
                 m.spawn(at(340.0, 690.0, 290.0, 100.0)).with_children(|t| {
                     text(t, &look.row, "EFFECTS", 6.0, 0.0, bright);
@@ -957,7 +957,11 @@ fn spawn(commands: &mut Commands, look: &RecipeLook, presentation:(&View,crate::
             // The output's weight and value.
             let wg = v.weight.map_or("--".to_string(), weight_text);
             let val = v.value.map_or("--".to_string(), |x| x.to_string());
-            for (k, (name, s)) in [("WG", wg), ("VAL", val)].into_iter().enumerate() {
+            // The cards' words: the item stats display's settings, as the Pip-Boy's cards
+            // read them [design, #4495: in place of the abbreviations read from the
+            // original's screen].
+            let words = ["sInventoryWeightUpper", "sInventoryValue"].map(crate::pipboy::labels::built_in_label);
+            for (k, (name, s)) in [(words[0], wg), (words[1], val)].into_iter().enumerate() {
                 let x = 340.0 + k as f32 * 150.0;
                 rule(m, x, 640.0, 140.0, LINE);
                 rule(m, x + 140.0 - LINE, 640.0, LINE, 30.0);
@@ -1042,7 +1046,7 @@ fn forget_closed(menu: Res<RecipeMenu>, script: Option<ResMut<ScriptState>>, mut
 #[allow(clippy::too_many_arguments)]
 fn spawn_prompt(root: &mut ChildSpawnerCommands, (amount, most): (i32, i32), words: &[String; 2], kit: &mut crate::menu::look::Kit, data: Option<&GameData>, images: &mut Assets<Image>, bc: bool, glyphs: &crate::pad::PadGlyphs) {
     let screen = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
-    let q = crate::menu::model::Quantity { cmd: crate::menu::model::Command::One, side: crate::menu::model::Side::Player, row: 0, max: most, amount };
+    let q = crate::menu::model::Quantity { cmd: crate::menu::model::Command::One, side: crate::menu::model::Side::Player, row: 0, max: most, amount, label: None };
     root.spawn(screen).with_children(|s| crate::menu::look::spawn_quantity(s, &q, words, kit, data, images, bc, glyphs, None));
 }
 

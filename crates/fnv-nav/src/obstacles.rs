@@ -218,17 +218,21 @@ impl NavGraph {
     /// changed; the walkable areas are worked out again when any did.
     pub fn sync_obstacles(&mut self, states: impl IntoIterator<Item = (u32, bool)>) -> Vec<u32> {
         let mut changed = Vec::new();
+        let mut may_recut = false;
         for (r, on) in states {
             if let Some(o) = self.obstacles.get_mut(&r) {
                 if o.enabled != on {
                     o.enabled = on;
                     changed.push(r);
+                    may_recut |= !o.placed_enabled;
                 }
             }
         }
         if !changed.is_empty() {
             self.obstacles_stamp = next_obstacles_stamp();
-            self.recut();
+            if may_recut {
+                self.recut();
+            }
         }
         changed
     }
@@ -239,7 +243,7 @@ impl NavGraph {
     }
 
     /// Count the cutting obstacles over each triangle ([`ObstacleCut::cuts_now`]) and,
-    /// when that changed, work out the areas again.
+    /// when that changed, work out the areas again for the affected spaces [design].
     fn recut(&mut self) {
         let before = std::mem::take(&mut self.cut);
         if self.obstacles.values().any(ObstacleCut::cuts_now) {
@@ -252,8 +256,25 @@ impl NavGraph {
                 }
             }
         }
-        if self.cut != before {
-            self.compute_areas();
+        let mut dirty_spaces = Vec::new();
+        for i in 0..self.cut.len().max(before.len()) {
+            let was_cut = before.get(i).is_some_and(|&n| n != 0);
+            let is_cut = self.cut.get(i).is_some_and(|&n| n != 0);
+            if was_cut == is_cut {
+                continue;
+            }
+            let tri = &self.tris[i];
+            if tri.has(crate::record::tri_flags::DELETED) || !self.meshes[tri.mesh as usize].enabled {
+                continue;
+            }
+            let Some(space) = self.space_of_tri(i as u32) else {
+                self.compute_areas();
+                return;
+            };
+            dirty_spaces.push(space);
         }
+        dirty_spaces.sort_unstable();
+        dirty_spaces.dedup();
+        self.recompute_areas_for_spaces(&dirty_spaces);
     }
 }

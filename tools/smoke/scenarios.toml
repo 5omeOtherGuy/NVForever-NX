@@ -2431,7 +2431,7 @@ expect = [
 
 [[scenario]]
 name = "advanced-movement-defaults"
-source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle and Advanced Recoil are on and Movement Inertia, Weapon Handling, Animation Smoothing, Weapon Inertia and Camera Motion are off: no glide, no eased crouch, the original's draw pace, no sway, no head bob"
+source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"), and 2026-11-30 (Weapon Inertia on by default, #4682 and #4940; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle, Advanced Recoil and Weapon Inertia are on and Movement Inertia, Weapon Handling, Animation Smoothing and Camera Motion are off: no glide, no eased crouch, the original's draw pace, the arms' sway, no head bob"
 areas = ["player-body", "settings"]
 paths = ["engine/nvforever/src/main.rs", "engine/nvf-play/src/inertia.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_MOVE = "5:1:0,8:0:0", NVF_PLAY_TEST_CONTROL = "10:sneak,12:sneak" }
@@ -2442,7 +2442,7 @@ expect = [
   { re = 'weapon handling: draws at x1\.00 before perks.*Weapon Handling off', label = "the original's draw pace at Agility 5" },
   { re = 'movement inertia: (up to|glided)', count = 0, label = "by default no start or glide under inertia" },
   { re = 'eased crouch', count = 0, label = "by default the crouch follows the clips" },
-  { re = 'player body summary: weapon sway off', label = "Weapon Inertia off" },
+  { re = 'player body summary: weapon sway on', label = "Weapon Inertia on (the owner, 2026-11-30)" },
   { re = 'player body summary: head bob off', label = "Camera Motion off" },
 ]
 
@@ -14205,6 +14205,36 @@ expect = [
   { re = 'limping: GSChetRef 0x00104C79 moves at 85% of its speed', label = "Chet slows on a crippled leg (fMoveOneCrippledLegSpeedMult, crippled-limbs.md §4)" },
   { re = 'limping: GSChetRef 0x00104C79 moves at 100% of its speed', label = "... and is quick again once healed" },
   { re = "movement: the player's legs allow 85% of the speed", label = "the player slows on a crippled leg" },
+]
+
+[[scenario]]
+name = "first-person-limp-bob"
+source = "issue #4940: a crippled leg stopped the first-person weapon's bob; the original keeps bobbing it. The owner's decision of 2026-11-30 (#4954, #4682): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
+note = "the issue's repro with no switch given, so Weapon Inertia is on by default: the pistol 000E3778 equipped from the start and drawn at 4 s, the console crippling the player's left leg at 3 s, then the player walking at 9 s, running at 16 s and stopping at 20 s. The first-person hurt clips (locomotion/hurt/1hp*_hurt.kf) move the root only (animation.md §9.5), so the arms' bob is Weapon Inertia's. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body", "combat"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:1:0,20:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 23
+expect = [
+  "combat: player's left leg crippled",
+  { re = "movement: the player's legs allow 85% of the speed", label = "the player slows on a crippled leg before the walk" },
+  { re = 'player First rig: limping Move\(Stand, \w+, false, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpforward_hurt\.kf', label = "the arms rig limps walking on the pistol's hurt clip (root-only)" },
+  { re = 'player First rig: limping Move\(Stand, \w+, true, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpfastforward_hurt\.kf', label = "... and running on the hurt fast clip" },
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the limping arms, within the 0.9 unit dip" },
+]
+
+[[scenario]]
+name = "first-person-rifle-bob"
+source = "issue #4682: with no tweak the Varmint Rifle's first-person arms stood still walking and running (the first-person folder has no 2hr movement clips, only mt ones that move the root). The owner's decision of 2026-11-30 (#4954): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
+note = "no switch given, so Weapon Inertia is on by default: the Varmint Rifle 0007EA24 equipped and drawn at 4 s, then the player walking at 9 s, running at 14 s and stopping at 18 s. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_MOVE = "9:1:0:walk,14:1:0,18:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 21
+expect = [
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the rifle's arms, within the 0.9 unit dip" },
 ]
 
 [[scenario]]

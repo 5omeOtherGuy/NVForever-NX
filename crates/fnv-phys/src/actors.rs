@@ -280,6 +280,36 @@ impl PhysWorld {
         self.mark_dirty(crate::world::DirtyBy::HitVolume);
     }
 
+    /// Whether this ray (in Rapier world units) can intersect any current query-only actor
+    /// hit volume, evaluated directly from the latest submitted actor bounds even before
+    /// pending hit-volume poses are flushed into the Rapier query tree [design].
+    pub(crate) fn ray_may_hit_volume(&self, ray: &Ray, reach: f32, filter: &crate::Filter) -> bool {
+        let k = self.k;
+        self.actors.iter().any(|(&id, a)| {
+            if filter.exclude_layers.contains(a.volume.layer())
+                || filter.exclude.contains(&Owner::Actor { form_id: id, layer: a.volume.layer(), part: WHOLE }.key())
+            {
+                return false;
+            }
+            let f = a.volume.feet;
+            let r = a.volume.radius.max(1.0);
+            let h = a.volume.height.max(2.0 * r);
+            let mut mins = Vector::new(f[0] - r, f[1] - r, f[2]) * k;
+            let mut maxs = Vector::new(f[0] + r, f[1] + r, f[2] + h) * k;
+            for p in &a.parts {
+                let pr = p.radius.max(1.0);
+                let pa = Vector::new(p.a[0], p.a[1], p.a[2]);
+                let pb = Vector::new(p.b[0], p.b[1], p.b[2]);
+                let lo = (pa.min(pb) - Vector::splat(pr)) * k;
+                let hi = (pa.max(pb) + Vector::splat(pr)) * k;
+                mins = mins.min(lo);
+                maxs = maxs.max(hi);
+            }
+            let margin = mins.abs().max(maxs.abs()) * (8.0 * f32::EPSILON) + Vector::splat(0.001);
+            Aabb::new(mins - margin, maxs + margin).intersects_local_ray(ray, reach)
+        })
+    }
+
     /// Remove an actor's hit volume (it left the loaded area or was disabled).
     pub fn remove_actor_volume(&mut self, form_id: u32) -> bool {
         let Some(a) = self.actors.remove(&form_id) else { return false };

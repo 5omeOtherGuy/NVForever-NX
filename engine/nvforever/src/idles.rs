@@ -978,7 +978,8 @@ pub fn drive(
     let st = &mut *st;
     let pi = &mut *player_idles;
     // A script has the movement controls off (`DisablePlayerControls`): a script's idle then holds the player.
-    let locked_now = script.as_deref().is_some_and(|s| s.locks().movement);
+    // Without a script runtime nothing says the controls are on: as before, the idle holds.
+    let locked_now = script.as_deref().is_none_or(|s| s.locks().movement);
     let standing: HashMap<u32, Option<FormId>> = residents.as_deref().map(|r| r.standing().map(|s| (s.actor, s.marker)).collect()).unwrap_or_default();
     // The game state: the game being played, else the residents' own.
     let (game, played) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {

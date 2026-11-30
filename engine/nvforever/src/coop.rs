@@ -1068,6 +1068,7 @@ fn host_progress_rules(mut coop: ResMut<Coop>) {
 }
 
 /// The lobby screens' asks, and what they show.
+#[allow(clippy::too_many_arguments)]
 fn lobby(
     time: Res<Time<Real>>,
     mut coop: ResMut<Coop>,

@@ -716,7 +716,7 @@ class TestCampaignsSchemaAndHygiene(unittest.TestCase):
 
 
     def test_power_armor_aba_extractor_and_verifier_synthetic(self) -> None:
-        def make_save(pa_byte: int) -> bytes:
+        def make_save(pa_byte: int, absolute_byte: int = 0) -> bytes:
             b = SyntheticFosBuilder()
             # Minimal ACHR 0x14 tail containing AD DE AD DE | + leading | + 16 prefix fields
             # (f32| + 6*(u8|) + 7*(u32|) + u8| + u32|, 60 bytes total with 17 '|' bars)
@@ -738,6 +738,7 @@ class TestCampaignsSchemaAndHygiene(unittest.TestCase):
             self.assertEqual(prefix.count(BAR), 17)
             slots = b"".join(b.bar_ref3(0x00000014 if j == 0 else None) for j in range(11))
             tail = b"\x00\x00\xad\xde\xad\xde\x7c" + prefix + slots + b"\x00\x7c"
+            tail = tail.ljust(0x227, b"\x00") + bytes([absolute_byte])
             b.add_changed(1, 0x14, 0x00000002, tail)
             return b.build()
 
@@ -747,8 +748,14 @@ class TestCampaignsSchemaAndHygiene(unittest.TestCase):
             (tdp / "fosprobe_pa_on.fos").write_bytes(make_save(1))
             (tdp / "fosprobe_pa_off_b.fos").write_bytes(make_save(0))
             checks = fos_verify.verify_power_armor_aba(tdp)
-            self.assertEqual(len(checks), 3)
+            self.assertEqual(len(checks), 4)
             self.assertTrue(all(c.status == "PASS" for c in checks), checks)
+
+            (tdp / "fosprobe_pa_on.fos").write_bytes(make_save(1, absolute_byte=1))
+            failures = [
+                c.tag for c in fos_verify.verify_power_armor_aba(tdp) if c.status == "FAIL"
+            ]
+            self.assertEqual(failures, ["pa_aba.absolute_0x227_stays_zero"])
 
             # Fail closed on non-boolean byte (> 1)
             (tdp / "fosprobe_pa_bad.fos").write_bytes(make_save(2))

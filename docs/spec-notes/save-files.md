@@ -657,8 +657,9 @@ T108_PA|off_b|can_use=0
 [PASS] pa_aba.anchor_present_all_three: extracted=[{'value': 0, 'trained': False, 'array_offset': 3070, 'flag_offset': 3024, 'relative_offset': -46, 'dead_offset': 2674}, {'value': 1, 'trained': True, 'array_offset': 3144, 'flag_offset': 3098, 'relative_offset': -46, 'dead_offset': 2748}, {'value': 0, 'trained': False, 'array_offset': 3144, 'flag_offset': 3098, 'relative_offset': -46, 'dead_offset': 2748}]
 [PASS] pa_aba.offset_neg46_transition_0_1_0: values=[0, 1, 0] relative_offsets=[-46, -46, -46] flag_offsets=[3024, 3098, 3098]
 [PASS] pa_aba.only_neg46_changes_in_prefix: changed prefix offsets relative to 11-slot array: [-46]
+[PASS] pa_aba.absolute_0x227_stays_zero: absolute ACHR 0x14 payload offset 0x227: [0, 0, 0]
 
-SUMMARY: 3/3 assertions PASSED.
+SUMMARY: 4/4 assertions PASSED.
 ```
 
 Absolute payload offset `0x227` was `0, 0, 0` across the three saves. The anchored

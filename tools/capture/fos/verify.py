@@ -752,6 +752,17 @@ def verify_power_armor_aba(saves_dir: str | os.PathLike[str]) -> list[CheckResul
             changed_in_prefix == [-46],
             f"changed prefix offsets relative to 11-slot array: {changed_in_prefix}",
         )
+    absolute_offset = 0x227
+    absolute_bytes = []
+    for save in saves:
+        player = save.get_rec(1, 0x14)
+        data = player["data"] if player is not None else b""
+        absolute_bytes.append(data[absolute_offset] if len(data) > absolute_offset else None)
+    ok(
+        "pa_aba.absolute_0x227_stays_zero",
+        absolute_bytes == [0, 0, 0],
+        f"absolute ACHR 0x14 payload offset 0x227: {absolute_bytes}",
+    )
     return checks
 
 

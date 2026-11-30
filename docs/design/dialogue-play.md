@@ -562,7 +562,9 @@ original's values, unless a line carries another tag. What is known of the origi
 
 ### 8.4 Switches, test aid, log
 
-- `nvforever --no-dialogue-look`: nobody turns (actor and view).
+- `nvforever --no-dialogue-look`: the actor does not turn; nor does the view, unless the
+  close-up (`dialogue-zoom`, on by default) takes the conversation: then the view turns
+  onto the speaker's face and follows it as with the turning on (§8.8; since 2026-11-30).
 - `nvforever --dialogue-recentre`: the view comes back onto the actor each time the
   choices appear (off by default; `--no-dialogue-recentre` is still accepted and does
   nothing).
@@ -796,8 +798,11 @@ and turned away by `NVF_PLAY_TEST_LOOK`.
 
 `engine/nvf-play/src/dialogue_zoom.rs`; the original's side is §8.5. Setting
 `dialogue-zoom` (Gameplay, on by default), `--no-dialogue-zoom`; it does not need
-`dialogue-look`, whose turning it only aims (with that off the renderer still says where
-the face is, and the view narrows where it looks).
+`dialogue-look`. With that off nobody turns to the player, but the view still turns onto
+the speaker's face and follows it, exactly as with it on (the renderer still says where
+the face is, `nvforever` `dialogue_look.rs`) [design: the fork owner, 2026-11-30]. Until
+then the view narrowed wherever the player happened to look and the zoom's lock kept it
+there, which could leave the speaker out of the picture.
 
 - **Field of view.** The vertical angle in which a head of `HEAD_HEIGHT`, 15.5 units, at
   the distance to the face fills 0.30 of the view's height: `2 atan(15.5 / (0.6 d))`, so the
@@ -823,7 +828,7 @@ the face is, and the view narrows where it looks).
   across heading wrap [design, #2254]. The zoom locks the view: mouse and stick cannot
   turn it and the cursor stays free; there is no timed hold expiry and no free look
   while zoomed [owner decision 2026-11-13, #2254, §8.2]. With `dialogue-look` off the
-  zoom still locks: nobody turns and the view stays where it was, narrowed.
+  zoom still locks, on the face: the actor does not turn, the view does.
 - **Looking around as the zoom eases out** (after the conversation) is scaled by the zoom
   (`tan(v/2)` against the unzoomed view's), mouse and stick, so the picture moves as far
   as it does unzoomed, and is back to the usual rate as the zoom goes [design].

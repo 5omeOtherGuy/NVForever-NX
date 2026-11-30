@@ -35,3 +35,25 @@ the BB gun, and in first person hold Block (down the sights) and fire three time
 - whether an arm, a hand or a sleeve comes in front of the view at any point.
 
 Compare with NVForever's `sights-fire-bbgun` smoke scenario's stills, shot for shot.
+
+**Partial answer, 2026-11-29: the control gun** [observed: the owner's recording of the
+original, unmodded, about 100 s near Goodsprings, 800×452; frames read at 1, 4, 10 and 20
+a second]. The recording is of the lootable BB gun, `WeapBBGun`, not `CG02WeapBBGun`. The
+record wasn't named, so that is [hypothesis] from the timing: down the sights the ammo
+count drops every 0.53–0.55 s (100 to 83 in 9.3 s). That is about `WeapBBGun`'s 1.54
+shots a second (`Attack5`), far faster than `CG02WeapBBGun`'s 0.75. The gun also never
+tips off the sights, which `2hrattackrightis.kf` would make it do.
+
+- Down the sights the gun stays on the sights from shot to shot. The lever is worked
+  with almost no motion of the gun: the view looks over the stock's butt, the left
+  glove behind it and the right hand's fingers on top. Ours plays `2hrattack5is.kf` for
+  this gun, which turns it 3.5° off its hold, and it too stays on the sights.
+- The reload (`ReloadE`, both records) stands the gun muzzle up on the right. The left
+  hand brings up a small red BB carton (about 1.5–2.0 s in) and pours at the top of the
+  barrel (about 2.75 s), then the gun comes back down. Ours plays the same sequence at
+  about the same times.
+- Down the sights the original's hold puts the gun's butt nearer the eye than ours
+  does. Ours is the true iron sights' line-up (`iron_sights.rs`), not this check's
+  question.
+
+Still open: everything asked above about `CG02WeapBBGun` 0x000C0327.

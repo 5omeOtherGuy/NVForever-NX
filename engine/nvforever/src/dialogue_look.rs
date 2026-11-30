@@ -42,6 +42,16 @@
 //!   actor under the walk test,
 //!   and one marked [`BodyHeld`] (in furniture or lying down: `furniture.rs` marks the
 //!   actors it seats).
+//! - **Posture** ([`posture`], read from the chest as posed, each frame) [design: the fork
+//!   owner, 2026-11-30]. Standing: as above. Seated (marked [`BodyHeld`], the chest
+//!   upright: a chair, a stool, a counter): the body stays, and the head turns in the
+//!   chest's own frame at most [`SEATED_YAW_LIMIT`] to a side and [`SEATED_PITCH_LIMIT`]
+//!   up or down from the level ([`limited_seated`]). Lying down (the chest past
+//!   [`LYING_TILT`] from upright: a bed, a bedroll, the ground): neither head nor body
+//!   turns, the head stays where it rests and only lip sync moves the face; the view
+//!   still aims at the face. The head used to be turned in the actor's upright space
+//!   whatever the posture, which twisted a sleeping actor's neck off its collar
+//!   [observed: the fork owner's report, 2026-11-30, Chet in bed].
 //! - **Nobody turns** when the actor is dead or a ragdoll (never touched), is not a
 //!   human-style NPC (a creature, a robot, a talking activator), has no such bone, or its
 //!   body part data does not allow head tracking. The view still turns to it.
@@ -53,8 +63,9 @@
 //! The angles and timings are NVForever's design choices unless tagged otherwise.
 //!
 //! Log, one line each, starting `dialogue look:`: an actor starts facing the player
-//! (head and body, head only and why, or nobody and why; the angles, and how far its
-//! chest as posed is off the player), and stops.
+//! (head and body, head only and why, lying down, or nobody and why; the angles, and how
+//! far its chest as posed is off the player), its posture changing during the
+//! conversation, and stops.
 //!
 //! Test aid `NVF_PLAY_TEST_TALK_HEAD_ONLY=1`: no body turns (as if every actor were
 //! [`BodyHeld`]), to see the head at its limit. Not a game behaviour.
@@ -66,6 +77,7 @@ use crate::nav::NavState;
 use crate::ragdoll::Corpse;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
+use fnv_actor::head_look::{NECK_DOWN_MAX, NECK_UP_MAX};
 use fnv_actor::locomotion::Move;
 use fnv_sim::FormId;
 use nvf_play::combat::{is_dead, Combat};
@@ -88,6 +100,19 @@ pub const HEAD_YAW_LIMIT: f32 = 60.0 * PI / 180.0;
 pub const HEAD_YAW_LIMIT_MAX: f32 = 80.0 * PI / 180.0;
 /// The largest tilt of the head up or down, radians [design].
 pub const HEAD_PITCH_LIMIT: f32 = 30.0 * PI / 180.0;
+/// A seated actor's head ([`Posture::Seated`]) turns at most this far to either side of
+/// its chest, and [`SEATED_PITCH_LIMIT`] up or down from the level, both measured in the
+/// chest's own frame ([`limited_seated`]) [design: the fork owner, 2026-11-30: the body
+/// stays seated, a gentle turn of the head only].
+pub const SEATED_YAW_LIMIT: f32 = 45.0 * PI / 180.0;
+pub const SEATED_PITCH_LIMIT: f32 = 20.0 * PI / 180.0;
+/// A chest that leans further than this from upright lies down ([`Posture::Lying`]): in
+/// bed, on a bedroll, on the ground. Its head is not turned at all [design: the fork
+/// owner, 2026-11-30: "the head stays on the pillow"; a head turned in the actor's upright
+/// space twisted a sleeping Chet's neck off his collar, observed 2026-11-30]. A seated
+/// actor hunched over a table or one standing bent over its work leans less [hypothesis:
+/// no idle of the data was measured for it].
+pub const LYING_TILT: f32 = 60.0 * PI / 180.0;
 /// The share of the turn the neck bone next to the head is turned by; the neck bones
 /// take evenly growing shares up to it ([`shares`]) [design].
 pub const NECK_SHARE: f32 = 0.4;
@@ -202,6 +227,78 @@ pub fn limited_from(want: (f32, f32), torso: f32, yaw_limit: f32) -> (f32, f32) 
 /// either side and [`HEAD_PITCH_LIMIT`] up and down.
 pub fn limited(want: (f32, f32), yaw_limit: f32) -> (f32, f32) {
     (want.0.clamp(-yaw_limit, yaw_limit), want.1.clamp(-HEAD_PITCH_LIMIT, HEAD_PITCH_LIMIT))
+}
+
+/// How an actor's upper body is posed: which rule turns its head ([`posture`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Posture {
+    /// The yaw measured from the chest, the pitch from the level, the body part data's
+    /// limit ([`limited_from`]).
+    Standing,
+    /// Marked [`BodyHeld`] (a chair, a stool, a counter) with the chest upright: the turn
+    /// measured in the chest's frame, within [`SEATED_YAW_LIMIT`] and
+    /// [`SEATED_PITCH_LIMIT`] ([`limited_seated`]).
+    Seated,
+    /// The chest leans past [`LYING_TILT`]: no turn at all.
+    Lying,
+}
+
+impl Posture {
+    /// For the log.
+    pub fn word(self) -> &'static str {
+        match self {
+            Posture::Standing => "standing",
+            Posture::Seated => "seated",
+            Posture::Lying => "lying down",
+        }
+    }
+}
+
+/// How far a chest leans from upright, radians: `frame` is how the bone above the neck is
+/// turned from its bind pose (in which it stands upright).
+pub fn chest_tilt(frame: Quat) -> f32 {
+    (frame * Vec3::Z).z.clamp(-1.0, 1.0).acos()
+}
+
+/// The posture of an actor whose bone above the neck is turned `frame` from its bind pose,
+/// `held` when it is marked [`BodyHeld`]. Read from the pose itself, so an actor lying
+/// down is found whatever put it there (a bed, a bedroll, a script's idle), and one sitting
+/// up in a bed is seated.
+pub fn posture(frame: Quat, held: bool) -> Posture {
+    if chest_tilt(frame) > LYING_TILT {
+        Posture::Lying
+    } else if held {
+        Posture::Seated
+    } else {
+        Posture::Standing
+    }
+}
+
+/// The yaw and pitch a seated head may take towards `want`, both given in the chest's own
+/// frame: within `yaw_limit` to either side, and [`SEATED_PITCH_LIMIT`] up and down from
+/// the level. Against a chest whose forward leans `lean` radians (its elevation, negative
+/// hunched forward) the pitch limits in the frame move by the lean, as head tracking's
+/// `fnv_actor::head_look::leaning_limits` do: never narrower than [`SEATED_PITCH_LIMIT`]
+/// against the chest, never past what a neck bends (`NECK_UP_MAX`, `NECK_DOWN_MAX`). So a
+/// hunched actor at a table still lifts its head to a standing player.
+pub fn limited_seated(want: (f32, f32), yaw_limit: f32, lean: f32) -> (f32, f32) {
+    let lean = if lean.is_finite() { lean } else { 0.0 };
+    let down = (SEATED_PITCH_LIMIT + lean).clamp(SEATED_PITCH_LIMIT, NECK_DOWN_MAX);
+    let up = (SEATED_PITCH_LIMIT - lean).clamp(SEATED_PITCH_LIMIT, NECK_UP_MAX);
+    (want.0.clamp(-yaw_limit, yaw_limit), want.1.clamp(-down, up))
+}
+
+/// The head's weight (0: the animation's pose, 1: on the player) after `dt` seconds,
+/// `turning` towards the player (the conversation is open and the actor does not lie
+/// down) or easing back. `instant` (a frozen picture) completes either at once.
+pub fn next_weight(weight: f32, turning: bool, dt: f32, instant: bool) -> f32 {
+    let step = match (instant, turning) {
+        (true, true) => 1.0,
+        (true, false) => -1.0,
+        (false, true) => dt / HEAD_IN_SECONDS,
+        (false, false) => -dt / HEAD_OUT_SECONDS,
+    };
+    (weight + step).clamp(0.0, 1.0)
 }
 
 /// The animation's head direction averaged over [`KEEP_SECONDS`]: `rest` (last frame's
@@ -326,6 +423,9 @@ struct HeadRig {
 enum Turns {
     HeadAndBody,
     HeadOnly(&'static str),
+    /// It lies down ([`Posture::Lying`]; its chest's tilt, radians): nothing turns, but
+    /// its head is kept (its rig), so it turns if the actor sits or stands up.
+    Lying(f32),
     Nobody(String),
 }
 
@@ -346,6 +446,9 @@ struct Look {
     shown: (f32, f32),
     /// The chest's yaw last frame (the actor's space, [`torso_yaw`]), for the log.
     torso: f32,
+    /// The posture the head was turned for last frame ([`posture`]): `wanted_yaw` and
+    /// `rest` are measured in its space, and start again when it changes.
+    posture: Option<Posture>,
     /// Frames in which the turned head was drawn upside down (its up axis pointing down
     /// against the look's level up), for the log (#2471).
     upside_down: u32,
@@ -362,7 +465,7 @@ struct Look {
 impl Look {
     fn new(entity: Entity, name: String, head: Option<HeadRig>, human: bool, weight: f32, body: Option<BodyTurn>) -> Look {
         let written = vec![None; head.as_ref().map_or(0, |h| h.chain.len())];
-        Look { entity, name, head, human, active: true, weight, wanted_yaw: None, shown: (0.0, 0.0), torso: 0.0, upside_down: 0, rest: None, written, body }
+        Look { entity, name, head, human, active: true, weight, wanted_yaw: None, shown: (0.0, 0.0), torso: 0.0, posture: None, upside_down: 0, rest: None, written, body }
     }
 }
 
@@ -496,9 +599,15 @@ fn head_rig(rig: &ActorRig, combat: Option<&Combat>) -> Result<HeadRig, String> 
 /// radians off the actor's front: where the bone above the turned neck faces
 /// ([`torso_yaw`]), against the player.
 fn chest_off(rig: &ActorRig, h: &HeadRig, off: f32, transforms: &Query<&mut Transform>) -> Option<f32> {
+    Some(wrap(torso_yaw(chest_frame(rig, h, transforms)?) - off).to_degrees())
+}
+
+/// How the bone above the turned neck is turned from its bind pose as posed this frame
+/// (the actor's space): what [`torso_yaw`] and [`posture`] read.
+fn chest_frame(rig: &ActorRig, h: &HeadRig, transforms: &Query<&mut Transform>) -> Option<Quat> {
     let top = rig.skel.parents.get(h.chain[0].0).copied().flatten().unwrap_or(0);
     let m = in_actor_space(rig, top, transforms)?;
-    Some(wrap(torso_yaw(rotation(&m) * h.frame_bind.inverse()) - off).to_degrees())
+    Some((rotation(&m) * h.frame_bind.inverse()).normalize())
 }
 
 /// The compass heading (degrees) a root's rotation faces.
@@ -563,8 +672,12 @@ pub(crate) fn turn_speaker(
                 let traveller = nav.as_ref().is_some_and(|n| n.travellers.iter().any(|t| t.reference == r));
                 // Without locomotion (the bind pose, `--actor-pose bind`) nothing moves it.
                 let standing = lo.is_none_or(|lo| lo.blend.cur.mv == Move::Idle && lo.velocity == [0.0; 2]);
+                // How its chest is posed now: lying down, nothing turns; seated, the head
+                // turns less (the module notes).
+                let pose = head.as_ref().ok().and_then(|h| chest_frame(rig, h, &transforms)).map(|f| (posture(f, held), chest_tilt(f)));
                 let turns = match &head {
                     Err(why) => Turns::Nobody(why.clone()),
+                    Ok(_) if pose.is_some_and(|p| p.0 == Posture::Lying) => Turns::Lying(pose.map_or(0.0, |p| p.1)),
                     Ok(_) if held => Turns::HeadOnly("it is in furniture"),
                     Ok(_) if looks.head_only => Turns::HeadOnly("test aid NVF_PLAY_TEST_TALK_HEAD_ONLY"),
                     Ok(_) if traveller => Turns::HeadOnly("its heading is its route's (--npc-travel)"),
@@ -587,14 +700,20 @@ pub(crate) fn turn_speaker(
                 // The head's reach and bones, for the log.
                 let reach = head.as_ref().map_or_else(
                     |_| String::new(),
-                    |h| {
-                        format!(
+                    |h| match pose.map(|p| p.0) {
+                        Some(Posture::Seated) => format!(
+                            "seated: the head turns up to {:.0}° to a side of its chest and {:.0}° up or down from the level, in its chest's frame, on {}",
+                            SEATED_YAW_LIMIT.min(h.yaw_limit).to_degrees(),
+                            SEATED_PITCH_LIMIT.to_degrees(),
+                            h.bones
+                        ),
+                        _ => format!(
                             "the head turns up to {:.0}° to a side ({}) and {:.0}° up or down, on {}",
                             h.yaw_limit.to_degrees(),
                             if h.limit_from_data { "the Tracking Max Angle of its body part data" } else { "NVForever's own limit: no body part data" },
                             HEAD_PITCH_LIMIT.to_degrees(),
                             h.bones
-                        )
+                        ),
                     },
                 );
                 // Where the chest faces, against the player: a pose that turns the body
@@ -607,6 +726,10 @@ pub(crate) fn turn_speaker(
                 let off_deg = off.map_or(f32::NAN, f32::to_degrees);
                 match (&turns, &body) {
                     (Turns::Nobody(why), _) => info!("dialogue look: {name} does not turn to the player: {why}"),
+                    (Turns::Lying(tilt), _) => info!(
+                        "dialogue look: {name} lies down (its chest {:.0}° from upright): it does not turn to the player, its head stays where it rests and only its lips and eyes move; the player is {off_deg:+.0}° off its front",
+                        tilt.to_degrees()
+                    ),
                     (Turns::HeadOnly(why), _) => {
                         info!("dialogue look: {name} faces the player with its head only ({why}): the player is {off_deg:+.0}° off its front; {reach}")
                     }
@@ -644,7 +767,7 @@ pub(crate) fn turn_speaker(
     let mut said = None;
     let mut over = Vec::new();
     for (&r, look) in looks.by_ref.iter_mut() {
-        let Ok((_, rig, child_of, dying, corpse, _, _)) = actors.get(look.entity) else {
+        let Ok((_, rig, child_of, dying, corpse, _, held)) = actors.get(look.entity) else {
             // No longer drawn (its cell went).
             over.push(r);
             continue;
@@ -715,19 +838,23 @@ pub(crate) fn turn_speaker(
             }
             continue;
         };
-        let step = if instant {
-            1.0
-        } else if look.active {
-            dt / HEAD_IN_SECONDS
-        } else {
-            -dt / HEAD_OUT_SECONDS
-        };
-        look.weight = (look.weight + step).clamp(0.0, 1.0);
         // The chain as the animation has it this frame: above it the bones are untouched;
         // along it, a bone this system wrote last frame and nothing posed since still has
         // its remembered animation rotation.
         let top = rig.skel.parents.get(head.chain[0].0).copied().flatten().unwrap_or(0);
         let Some(above_m) = in_actor_space(rig, top, &transforms) else { continue };
+        // The chest as posed this frame, and so the posture: an actor lying down is not
+        // turned (its head eases back to its animation, if it was turned), whether it lay
+        // down before the conversation or during it.
+        let frame = (rotation(&above_m) * head.frame_bind.inverse()).normalize();
+        let posture = posture(frame, held);
+        if look.posture != Some(posture) {
+            if look.posture.is_some() {
+                info!("dialogue look: {} is {} now: its head turns by that rule", look.name, posture.word());
+            }
+            (look.posture, look.wanted_yaw, look.rest) = (Some(posture), None, None);
+        }
+        look.weight = next_weight(look.weight, look.active && posture != Posture::Lying, dt, instant);
         // (A bone head tracking wrote last frame and nothing posed since has the animation
         // rotation head tracking remembers.)
         let tracked = heads.get(look.entity).ok();
@@ -750,24 +877,43 @@ pub(crate) fn turn_speaker(
             head_m *= l.compute_affine();
         }
         let head_rot = rotation(&head_m);
-        let cur = head_yaw_pitch(head_rot * head.forward, head_rot * head.up);
         let eye = root.inverse().transform_point3(space::to_bevy(player.eye()));
-        let want = yaw_pitch(eye - Vec3::from(head_m.translation));
-        // The limit is the neck's: measured from where the chest faces, whatever the
-        // animation does with the body below it.
-        let torso = torso_yaw(rotation(&above_m) * head.frame_bind.inverse());
+        let to_eye = eye - Vec3::from(head_m.translation);
+        let torso = torso_yaw(frame);
         look.torso = torso;
-        let yaw = sided(wrap(want.0 - torso), look.wanted_yaw);
-        look.wanted_yaw = Some(yaw);
-        let target = limited_from((yaw, want.1), torso, head.yaw_limit);
+        let share = smooth(look.weight);
+        let shares: Vec<f32> = head.chain.iter().map(|c| c.1).collect();
+        // The turn is worked out in a space (the actor's when standing, the chest's frame
+        // otherwise) and given back in the actor's: `space` takes the one to the other.
+        let space = if posture == Posture::Standing { Quat::IDENTITY } else { frame };
+        let unspace = space.inverse();
+        let axes = unspace * head_rot;
+        let cur = head_yaw_pitch(axes * head.forward, axes * head.up);
+        let want = yaw_pitch(unspace * to_eye);
+        let target = match posture {
+            // The limit is the neck's: measured from where the chest faces, whatever the
+            // animation does with the body below it; up and down from the level.
+            Posture::Standing => {
+                let yaw = sided(wrap(want.0 - torso), look.wanted_yaw);
+                look.wanted_yaw = Some(yaw);
+                limited_from((yaw, want.1), torso, head.yaw_limit)
+            }
+            // Measured in the chest's frame, with the seated limits. Lying down, the
+            // same, only the weight eases to none: a head that was turned (head
+            // tracking's, handed over) comes back to its rest along a natural path.
+            Posture::Seated | Posture::Lying => {
+                let yaw = sided(want.0, look.wanted_yaw);
+                look.wanted_yaw = Some(yaw);
+                let lean = yaw_pitch(frame * Vec3::Y).1;
+                limited_seated((yaw, want.1), SEATED_YAW_LIMIT.min(head.yaw_limit), lean)
+            }
+        };
         // The animation's own nods and glances stay under the turn (a frozen picture has
         // none to keep).
         let rest = if instant { cur } else { follow_rest(look.rest, cur, dt) };
         look.rest = Some(rest);
         let target = keep_motion(target, cur, rest);
-        let share = smooth(look.weight);
-        let shares: Vec<f32> = head.chain.iter().map(|c| c.1).collect();
-        let turns = chain_turns(cur, target, share, &shares);
+        let turns: Vec<Quat> = chain_turns(cur, target, share, &shares).into_iter().map(|t| space * t * unspace).collect();
         let mut above = Quat::IDENTITY;
         for (k, &(i, _)) in head.chain.iter().enumerate() {
             if let Some(Ok(mut t)) = rig.nodes.get(i).map(|e| transforms.get_mut(*e)) {
@@ -984,6 +1130,106 @@ mod tests {
         // Still what was written: the turn is not applied on top of itself.
         assert_eq!(animated_rotation(wrote, Some((anim, wrote))), anim);
         assert_eq!(animated_rotation(posed, None), posed);
+    }
+
+    #[test]
+    fn a_lying_actor_turns_nothing() {
+        // On its back: the chest's forward points at the ceiling, its up along the bed.
+        let back = Quat::from_rotation_x(FRAC_PI_2);
+        // On its side, a little curled.
+        let side = Quat::from_rotation_y(FRAC_PI_2) * Quat::from_rotation_x(-0.3);
+        for frame in [back, side] {
+            assert!(chest_tilt(frame) > LYING_TILT, "{}", chest_tilt(frame).to_degrees());
+            // In furniture (a bed) or not (on the ground): lying down either way.
+            assert_eq!(posture(frame, true), Posture::Lying);
+            assert_eq!(posture(frame, false), Posture::Lying);
+        }
+        // The conversation is open but the head is not turning: from none it stays none,
+        // and a head head tracking had on the player (weight 1) eases back to its rest.
+        let mut w = 0.0;
+        for _ in 0..60 {
+            w = next_weight(w, false, 1.0 / 60.0, false);
+            assert_eq!(w, 0.0);
+        }
+        let mut w = 1.0;
+        let mut frames = 0;
+        while w > 0.0 {
+            w = next_weight(w, false, 1.0 / 60.0, false);
+            frames += 1;
+        }
+        assert!((frames as f32 / 60.0 - HEAD_OUT_SECONDS).abs() < 0.05, "{frames}");
+        // With the picture frozen: at rest at once.
+        assert_eq!(next_weight(1.0, false, 0.0, true), 0.0);
+        // At no weight the chain is left as the animation has it, whatever the target.
+        for q in chain_turns((0.3, -0.4), (1.2, 0.5), smooth(w), &shares(2)) {
+            assert!(q.angle_between(Quat::IDENTITY) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_seated_head_turns_within_its_chest() {
+        let limit = SEATED_YAW_LIMIT.min(HEAD_YAW_LIMIT);
+        assert!(limit < HEAD_YAW_LIMIT, "seated turns less than standing");
+        // Upright on a chair: seated, not lying.
+        assert_eq!(posture(Quat::IDENTITY, true), Posture::Seated);
+        // Leaning back in it, or hunched over a table: still seated.
+        for lean in [-40f32, 25.0] {
+            assert_eq!(posture(Quat::from_rotation_x(lean.to_radians()), true), Posture::Seated, "{lean}");
+        }
+        // The chest turned 30° to the right of the seat, the player 80° right of the seat at
+        // the head's height: 50° right of the chest, so the head stops 45° right of the
+        // chest (75° of the seat), not at the standing 60°.
+        let frame = Quat::from_rotation_z(-30f32.to_radians());
+        let to_eye = look_quat(80f32.to_radians(), 0.0) * Vec3::Y;
+        let want = yaw_pitch(frame.inverse() * to_eye);
+        let target = limited_seated(want, limit, yaw_pitch(frame * Vec3::Y).1);
+        assert!((target.0 - limit).abs() < 1e-5 && target.1.abs() < 1e-5, "{target:?}");
+        // Turned in the chest's frame and given back in the actor's, the head ends there.
+        let cur = (0.0, 0.0);
+        let turns: Vec<Quat> = chain_turns(cur, target, 1.0, &shares(2)).into_iter().map(|t| frame * t * frame.inverse()).collect();
+        let head = *turns.last().unwrap() * frame * look_quat(cur.0, cur.1);
+        let (yaw, pitch) = yaw_pitch(head * Vec3::Y);
+        assert!((yaw.to_degrees() - 75.0).abs() < 1e-3 && pitch.abs() < 1e-4, "{} {}", yaw.to_degrees(), pitch.to_degrees());
+        assert!(wrap(yaw - torso_yaw(frame)) <= limit + 1e-5);
+        assert!(!upside_down(head * Vec3::Z));
+        // Hunched 20° forward over a table, a standing player's eyes 35° above the level in
+        // front: 55° up against the chest. The head lifts to 20° above the level (40°
+        // against the chest), not merely 20° against the chest (the level: the table).
+        let lean = -20f32.to_radians();
+        let frame = Quat::from_rotation_x(lean);
+        let want = yaw_pitch(frame.inverse() * (look_quat(0.0, 35f32.to_radians()) * Vec3::Y));
+        assert!((want.1.to_degrees() - 55.0).abs() < 1e-3, "{want:?}");
+        let target = limited_seated(want, limit, yaw_pitch(frame * Vec3::Y).1);
+        let (_, level) = yaw_pitch(frame * look_quat(target.0, target.1) * Vec3::Y);
+        assert!((level - SEATED_PITCH_LIMIT).abs() < 1e-4, "{}", level.to_degrees());
+        // And no further down than 20° under the level either; never past a neck's bend.
+        let below = limited_seated((0.0, -1.5), limit, 0.0);
+        assert_eq!(below.1, -SEATED_PITCH_LIMIT);
+        assert!(limited_seated((0.0, 1.5), limit, -1.4).1 <= NECK_UP_MAX);
+    }
+
+    #[test]
+    fn a_standing_head_keeps_the_data_limits() {
+        // The fork owner kept the game's data for standing actors: 60° to a side
+        // (`DefaultBodyPartData`), at most 80° if the data asks more, 30° up and down.
+        let deg = |a: f32| (a.to_degrees() * 1000.0).round() / 1000.0;
+        assert_eq!((deg(HEAD_YAW_LIMIT), deg(HEAD_YAW_LIMIT_MAX), deg(HEAD_PITCH_LIMIT)), (60.0, 80.0, 30.0));
+        // Upright, or bent over its work, not in furniture: standing.
+        assert_eq!(posture(Quat::IDENTITY, false), Posture::Standing);
+        assert_eq!(posture(Quat::from_rotation_x(-50f32.to_radians()), false), Posture::Standing);
+        // Measured from the chest, the pitch from the level, as before.
+        let torso = 20f32.to_radians();
+        let (yaw, pitch) = limited_from((2.0, 1.0), torso, HEAD_YAW_LIMIT);
+        assert!((yaw - (torso + HEAD_YAW_LIMIT)).abs() < 1e-6 && pitch == HEAD_PITCH_LIMIT);
+        // Turning in and out takes its times.
+        let mut w = 0.0;
+        let mut frames = 0;
+        while w < 1.0 {
+            w = next_weight(w, true, 1.0 / 60.0, false);
+            frames += 1;
+        }
+        assert!((frames as f32 / 60.0 - HEAD_IN_SECONDS).abs() < 0.05, "{frames}");
+        assert_eq!(next_weight(0.0, true, 0.0, true), 1.0);
     }
 
     #[test]

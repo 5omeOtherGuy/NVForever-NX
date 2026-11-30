@@ -473,14 +473,30 @@ original's values, unless a line carries another tag. What is known of the origi
     conversation holds the world, turns its head, and walks on afterwards);
   - an actor under the walk test (`--actor-walk-test`);
   - an actor that is not standing in its idle;
-  - an actor marked `dialogue_look::BodyHeld`: in furniture or lying down.
-    **Nothing marks actors so yet: the engine seats nobody** (furniture use is AI,
-    Layer 6; `GetSitting` is a stub). What the engine can tell today is whether an actor
-    is dead or a ragdoll, whether the navmesh walker or the walk test moves it, and
-    whether it plays its standing idle. Every living actor is drawn standing, also
-    where the original would have it on a chair (Doc Mitchell during the psych test),
-    so a body that turns is a standing body. Whoever seats actors later has to insert
-    `BodyHeld`.
+  - an actor marked `dialogue_look::BodyHeld`: in furniture or lying down
+    (`furniture.rs` marks the actors it seats or lays down). (Until furniture use was
+    built every living actor was drawn standing, and nothing marked actors so.)
+- **Posture** (2026-11-30) [design: the fork owner, 2026-11-30], read each frame from
+  the chest as posed (the bone above the turned neck, against its bind pose;
+  `dialogue_look::posture`):
+  - **standing**: as above (the body part data's 60°, at most 80°, from the chest; 30°
+    up or down from the level), unchanged;
+  - **seated**: marked `BodyHeld` with the chest within 60° of upright (a chair, a stool,
+    a counter). The body stays; the head turns in the chest's own frame, at most 45° to
+    a side of the chest and 20° up or down from the level (the limits in the chest's
+    frame moved by its lean, never narrower than 20° against it, as head tracking's
+    `leaning_limits`: a hunched actor still lifts its head to a standing player;
+    `limited_seated`);
+  - **lying down**: the chest more than 60° from upright, in furniture or not (a bed, a
+    bedroll, the ground). Neither head nor body turns: the head stays where it rests and
+    only lip sync moves the face (a head that head tracking had on the player eases back
+    over 0.6 s); the view still aims at the face (§8.2). Before, the head was turned in
+    the actor's upright space whatever the posture, which twisted a sleeping Chet's neck
+    sideways off his collar [observed: the fork owner's report, 2026-11-30].
+  The 60° is a [hypothesis] that no idle of a standing or seated actor leans its chest
+  that far; no idle was measured. A posture that changes during the conversation (an
+  actor getting up) changes the rule from that frame on, logged as "dialogue look:
+  <actor> is <posture> now".
 - **Nobody turns** (the view still turns to the actor, §8.2) when the actor
   - is dead or a ragdoll: never touched, and dropped at once if it dies while facing;
   - is not a human-style NPC: a creature, a robot, a talking activator [design: their
@@ -570,6 +586,9 @@ original's values, unless a line carries another tag. What is known of the origi
 dialogue look: <actor> faces the player with head and body (standing in its idle): the player is <a>° off its front, the body turns <a>° in <s> s from heading <h>°; the head turns up to <l>° to a side (<where the limit is from>) and 30° up or down, on <bones>
 dialogue look: <actor> faces the player with its head (standing in its idle; the body stays: the player is <a>° off its front, within 30°); …
 dialogue look: <actor> faces the player with its head only (<why>): the player is <a>° off its front; …
+dialogue look: <actor> faces the player with its head only (it is in furniture): …; seated: the head turns up to 45° to a side of its chest and 20° up or down from the level, in its chest's frame, on <bones>
+dialogue look: <actor> lies down (its chest <t>° from upright): it does not turn to the player, its head stays where it rests and only its lips and eyes move; the player is <a>° off its front
+dialogue look: <actor> is <standing | seated | lying down> now: its head turns by that rule
 dialogue look: <actor> does not turn to the player: <why>
 dialogue look: <actor> is not drawn as an actor: nobody turns to the player
 dialogue look: <actor> stops facing the player: the head (yaw <y>°, pitch <p>°) eases back over 0.60 s, the body keeps its heading <h>°

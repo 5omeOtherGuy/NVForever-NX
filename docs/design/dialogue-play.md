@@ -519,8 +519,14 @@ original's values, unless a line carries another tag. What is known of the origi
 - **View angles** [design: `dialogue_look.rs`, `dialogue_zoom.rs`]: this turn changes
   heading and pitch, with no roll. Zoom controls the field of view and the third-person
   camera's travel separately (§8.8).
-- **The player's body** (third person, the first-person arms) follows the view's
-  heading as it always does; the player's own head is not turned separately.
+- **The player's body** (third person) follows the view's heading as it always does;
+  the player's own head is not turned separately. **The first-person arms and held
+  weapon are hidden for the whole conversation**, whoever started it (activation,
+  ForceGreet, a Dialogue package), and come back as they were (drawn or holstered)
+  when it ends (`player_body::sync_dialogue_rig_visibility`, issue #4975) [hypothesis:
+  the original is reported not to show the raised weapon in the conversation view;
+  not captured]. Before #4975 they followed the view, and a drawn weapon pointed into
+  the speaker's face after a ForceGreet.
 
 ### 8.3 Pausing
 

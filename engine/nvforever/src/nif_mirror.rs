@@ -394,8 +394,9 @@ fn mutate_shape_material(
         None => nvf_play::fade::persistent_material(handle, drawing, fading, holed, projected).clone(),
     };
     // Beneath a holed or projected copy an edit in place would not be seen (their owners copy
-    // the material again when the mark's source changes): a fresh copy then (#5134).
-    let marked = !made_now.contains_key(&e) && (holed.is_some() || projected.is_some());
+    // the material again when the mark's source changes): a fresh copy then (#5134). Only a
+    // mark naming the copy worn counts (the material resolved through it differs).
+    let marked = !made_now.contains_key(&e) && *nvf_play::fade::persistent_material(handle, drawing, fading, None, None) != source;
     let h = match owned.get(&e).filter(|h| **h == source && !marked).cloned() {
         Some(h) => {
             if let Some(mut m) = assets.get_mut(&h) {

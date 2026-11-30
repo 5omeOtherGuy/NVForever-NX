@@ -273,8 +273,10 @@ fn wear(commands: &mut Commands, e: Entity, material: Handle<NifMaterial>, worn:
 }
 
 fn restore_target_material(entity: Entity, owner: TargetMaterialOwner, commands: &mut Commands, drawn: &DrawnMaterials) {
-    if let Ok((Some(current), _, drawing, holed, projected)) = drawn.get(entity) {
-        let worn = nvf_assets::nif_material::plain_material(&current.0, drawing);
+    if let Ok((handle, blend, drawing, holed, projected)) = drawn.get(entity) {
+        // Blend-aware as the bind is: a mesh-terrain blend shape's own material.
+        let Some(current) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
+        let worn = nvf_assets::nif_material::plain_material(current, drawing);
         let mark = projected.filter(|p| p.copy == owner.projected_material);
         if nvf_assets::nif_material::unholed(worn, holed).id() == owner.projected_material.id() {
             // A swap or an edit since the last bind left its material as the mark's source.

@@ -359,6 +359,7 @@ type DrawnMaterials<'w, 's> = Query<
         Option<&'static nvf_assets::nif_material::MaterialOverride>,
         Option<&'static nvf_play::fade::Fading>,
         Option<&'static nvf_assets::nif_material::HoledCopy>,
+        Option<&'static nvf_assets::nif_material::ProjectedCopy>,
     ),
 >;
 
@@ -370,8 +371,8 @@ type EmitterSummary = (String, Option<String>, [f32; 21]);
 /// While a fade or `SetActorAlpha` owns a see-through copy (`nvf_play::fade::Fading`),
 /// edits target the mesh's own persistent material and refresh the see-through copy in
 /// place so the edit survives when the fade ends [design, #3105]. While an effect shader's
-/// holes play (`HoledCopy`), edits target the material beneath the holed copy, which the
-/// play then copies again [design, #5134].
+/// holes play (`HoledCopy`) or an extra camera projects onto the shape (`ProjectedCopy`),
+/// edits target the material beneath, which they then copy again [design, #5134].
 #[allow(clippy::too_many_arguments)]
 fn mutate_shape_material(
     e: Entity,
@@ -383,16 +384,19 @@ fn mutate_shape_material(
     mutate: impl FnOnce(&mut NifMaterial),
 ) {
     let Some(assets) = assets else { return };
-    let Ok((handle, blend, drawing, fading, holed)) = drawn.get(e) else { return };
+    let Ok((handle, blend, drawing, fading, holed, projected)) = drawn.get(e) else { return };
     let Some(handle) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
     // A private copy made earlier in this drain is not drawn yet (deferred
     // insert): a later edit of the same shape goes to that copy, or a second
     // copy of the old material would win with the first edit lost (#2981).
     let source = match made_now.get(&e) {
         Some(h) => h.clone(),
-        None => nvf_play::fade::persistent_material(handle, drawing, fading, holed).clone(),
+        None => nvf_play::fade::persistent_material(handle, drawing, fading, holed, projected).clone(),
     };
-    let h = match owned.get(&e).filter(|h| **h == source).cloned() {
+    // Beneath a holed or projected copy an edit in place would not be seen (their owners copy
+    // the material again when the mark's source changes): a fresh copy then (#5134).
+    let marked = !made_now.contains_key(&e) && (holed.is_some() || projected.is_some());
+    let h = match owned.get(&e).filter(|h| **h == source && !marked).cloned() {
         Some(h) => {
             if let Some(mut m) = assets.get_mut(&h) {
                 mutate(&mut m);
@@ -408,11 +412,7 @@ fn mutate_shape_material(
             h
         }
     };
-    if fading.is_some() {
-        nvf_play::fade::queue_retarget(commands, e, h);
-    } else {
-        commands.entity(e).insert(MeshMaterial3d(h));
-    }
+    nvf_play::fade::put_own_material(commands, e, h, handle, drawing, fading, holed, projected);
 }
 
 /// Drop the private material copies (`Memory::owned`) that `keep` no longer wants: their
@@ -424,8 +424,8 @@ fn prune_owned(owned: &mut HashMap<Entity, Handle<NifMaterial>>, keep: impl Fn(E
 /// Whether shape `e` lives and wears `h` as its own material (seen through a mesh-terrain
 /// blend, a fade's see-through copy and an effect shader's holed copy).
 fn wears(drawn: &DrawnMaterials, e: Entity, h: &Handle<NifMaterial>) -> bool {
-    drawn.get(e).is_ok_and(|(m, blend, drawing, fading, holed)| {
-        nvf_assets::nif_surface_blend::source_material(m, blend).is_some_and(|m| nvf_play::fade::persistent_material(m, drawing, fading, holed) == h)
+    drawn.get(e).is_ok_and(|(m, blend, drawing, fading, holed, projected)| {
+        nvf_assets::nif_surface_blend::source_material(m, blend).is_some_and(|m| nvf_play::fade::persistent_material(m, drawing, fading, holed, projected) == h)
     })
 }
 
@@ -1732,9 +1732,10 @@ mod tests {
     }
 
     /// #5134 (d): a script's material edit while an effect shader's holes play goes to the
-    /// material beneath the holed copy; the play copies the edited material (the old holed
-    /// copy goes), a second edit changes the same private copy, and the play's end gives the
-    /// edited material back, unholed.
+    /// material beneath the holed copy, as the mark's source, the holed copy staying worn (no
+    /// frame without holes); the play copies the edited material (the old holed copy goes), a
+    /// second edit makes a fresh private copy the play copies again, and the play's end gives
+    /// the last edited material back, unholed.
     #[test]
     fn a_script_material_edit_during_holes_is_kept_when_the_play_ends() {
         fn edit(app: &mut App, e: Entity, owned: HashMap<Entity, Handle<NifMaterial>>, vals: [f32; 9], changed: usize) -> HashMap<Entity, Handle<NifMaterial>> {
@@ -1760,6 +1761,8 @@ mod tests {
         let private = owned[&mesh].clone();
         assert_ne!(private, own);
         assert_ne!(private, first_holed, "the edit copies the material beneath the holed copy");
+        assert_eq!(worn(&app, mesh), first_holed, "the holed copy stays worn until the play copies the edit");
+        assert_eq!(mark(&app, mesh), Some((private.clone(), first_holed.clone())));
         app.update();
         let (source, holed) = mark(&app, mesh).expect("still holed");
         assert_eq!(source, private);
@@ -1769,13 +1772,18 @@ mod tests {
         assert_eq!(m.base.emissive, LinearRgba::rgb(0.9, 0.1, 0.2));
         assert!(m.extension.holes_texture.is_some());
 
-        // A second edit changes the same private copy, and the play copies it again.
+        // A second edit makes a fresh private copy (one changed in place would not be seen
+        // beneath the holed copy), and the play copies it again.
         let owned = edit(&mut app, mesh, owned, [0.2, 0.3, 0.4, 0.1, 0.8, 0.1, 20.0, 1.0, 1.0], 4);
-        assert_eq!(owned[&mesh], private);
+        let second = owned[&mesh].clone();
+        assert_ne!(second, private);
+        assert_eq!(worn(&app, mesh), holed);
         app.update();
         let (source, holed) = mark(&app, mesh).expect("still holed");
-        assert_eq!(source, private);
+        assert_eq!(source, second);
+        assert_eq!(worn(&app, mesh), holed);
         assert_eq!(mat(&app, &holed).unwrap().base.emissive, LinearRgba::rgb(0.1, 0.8, 0.1));
+        let private = second;
 
         app.world_mut().resource_mut::<crate::effect_shaders::PlaybackTestGame>().0.script_looks.shaders.clear();
         app.update();

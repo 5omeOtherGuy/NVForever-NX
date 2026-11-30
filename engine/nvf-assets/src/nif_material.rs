@@ -1202,6 +1202,21 @@ pub fn unholed<'a>(resolved: &'a Handle<NifMaterial>, holed: Option<&'a HoledCop
     holed.filter(|h| h.copy == *resolved).map_or(resolved, |h| &h.source)
 }
 
+/// On a screen an extra camera projects onto (nvforever `extra_camera.rs`): the material the
+/// unlit projected copy was made from, and the copy. A swap or a script's material edit
+/// meanwhile replaces `source` ([`unprojected`]), and the camera projects the new one; the
+/// screen gets `source` back when the camera lets go [design, #5134].
+#[derive(Component, Debug, Clone)]
+pub struct ProjectedCopy {
+    pub source: Handle<NifMaterial>,
+    pub copy: Handle<NifMaterial>,
+}
+
+/// [design, #5134] The material beneath an extra camera's projected copy, as [`unholed`].
+pub fn unprojected<'a>(resolved: &'a Handle<NifMaterial>, projected: Option<&'a ProjectedCopy>) -> &'a Handle<NifMaterial> {
+    projected.filter(|p| p.copy == *resolved).map_or(resolved, |p| &p.source)
+}
+
 /// A NIF material from its StandardMaterial part.
 pub fn nif_material(base: StandardMaterial) -> NifMaterial {
     NifMaterial { base, extension: NifSurface::default() }

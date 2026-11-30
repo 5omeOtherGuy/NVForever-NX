@@ -4875,6 +4875,43 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 
 - **Cost**: not measured yet (to be measured as in §5: a face filling the screen in the
   Prospector Saloon, and Goodsprings by day, each part alone).
+
+### 3.27 Screen-space bounce light (`ssgi`; experimental, off in every preset, #3827)
+
+**Carried over** from #3828's branch (its split, part 4, #4264, after §3.25's part 5).
+
+[design, #3827] An addition of NVForever's own, as §3.25: not a fact about the original,
+never a parity item. **Screen-space bounce light** (`ssgi`, Graphics > Lighting and
+Effects, after Subsurface scattering; a live switch; in a build with the developer aids
+`NVF_SSGI=1` / `0` / `debug` overrides the row) adds one bounce of diffuse light from the
+lit picture onto nearby surfaces (`ssgi.rs`, `ssgi.wesl`), on the world camera after any
+temporal upscaler and before bloom and tonemapping:
+
+1. a multisampled depth is resolved once (its first sample);
+2. a half-resolution horizon march gathers the light of nearby lit surfaces [documented:
+   the horizon-based form of Jimenez et al. 2016, "Practical Real-Time Strategies for
+   Accurate Indirect Occlusion", as in §3.1.1], leaving out the sky, first-person shapes
+   and the Pip-Boy's screen;
+3. a half-resolution plane-aware bilateral denoise, as the ambient occlusion's;
+4. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
+   linear picture.
+
+The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
+Whether it should need Physical lighting (it was tuned under it) is open, and it is not to
+run together with the interior bounce light of #3009 (whichever lands second adds the
+exclusion).
+
+| Constant | Value | Tag and basis |
+|---|---|---|
+| `SSGI_RADIUS`, `SSGI_MAX_SCREEN_RADIUS` (ssgi.rs) | 900 units, 260 px | [design] |
+| `SSGI_FADE_START`, `SSGI_FADE_END` | 3,500, 6,500 units | [design] |
+| `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design] |
+| ssgi.wesl: slices, steps, horizon bias, denoise tolerances, plane weights, sparse limits, soft pull | 4, 8, 0.04, 0.03 / 0.05, 1.0 / 2.0, 3 / 8, 0.4 / 0.65 | [design] |
+
+- **Cost** [observed, 2026-11-27, #4264]: within the run-to-run noise at 1920 x 1080 on an
+  AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
+  without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
+  GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
 - **Screenshots**: before and after, for the owner, still to be taken.
 
 ## 4. Tried and dropped

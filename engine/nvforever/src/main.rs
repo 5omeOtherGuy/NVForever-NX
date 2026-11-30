@@ -256,6 +256,7 @@ mod swimming;
 mod ssao;
 mod ssao_lighting;
 mod sss;
+mod ssgi;
 mod taa;
 mod fg_presenter;
 mod ffx_api;

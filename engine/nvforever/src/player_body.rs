@@ -2821,7 +2821,7 @@ const FIRST_PERSON_PISTOL_RUN_PACE: f32 = 1.144;
 /// slower or faster player (armour, a sprint) steps in proportion. `full` has to stay the
 /// player's own full speed: once `nvf_play` moves at the original's slower speeds with a
 /// weapon out, it follows them, or the bob slows with the speed. `None` elsewhere: third
-/// person, limping (whose rate already matches the original's), the toddler, sneaking,
+/// person, limping (no weapon is drawn then since #5116, so not with a pistol), the toddler, sneaking,
 /// swimming, other weapons [design: unobserved there, #4941].
 fn first_person_pace(first_person: bool, drawn: Option<&str>, stance: Stance, unhurt_adult: bool, fast: bool, speed: f32, back_share: f32) -> Option<f32> {
     if !first_person || drawn != Some("1hp") || stance != Stance::Stand || !unhurt_adult {

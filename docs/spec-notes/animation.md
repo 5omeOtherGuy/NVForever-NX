@@ -1182,7 +1182,9 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
 
   With the leg crippled, no long-short limp rhythm shows on screen. Ours with Weapon
   Inertia off: a rifle, fists and a limping pistol don't bob (#4682, #4940); the pistol
-  bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941).
+  bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941). Since #5116
+  [design: owner 2026-11-30] no limping clips play with a weapon drawn, so the crippled
+  row is not ours any more: the pistol's own walk plays at 0.85 of its pace, about 1.65.
 - Readings [hypothesis]: fists and a limping pistol bob although their clips move
   nothing, so the original bobs the first-person arms by code, whatever the clips hold.
   Whether the `1hp`/`1hm` clips' own bob adds to it isn't known. The weapons differ only

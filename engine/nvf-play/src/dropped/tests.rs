@@ -172,6 +172,20 @@ fn the_body_pose_gives_back_the_reference_pose() {
     assert!(max_diff(&ref_rotation(ref_angles(&rot)), &pose.rotation) < 1e-5);
 }
 
+#[test]
+fn the_reference_pose_gives_back_the_body_pose() {
+    let mut w = PhysWorld::new(PhysParams::default());
+    let pose = RefPose { form_id: DROPPED, position: [10.0, 20.0, 30.0], rotation: ref_rotation([0.3, -0.2, 1.0]), scale: 1.5 };
+    let local = Iso { translation: [1.0, 2.0, 3.0], rotation: axis(2, 0.5) };
+    w.add_ref(&pose, &[object(Motion::Static, 2.0, local)]);
+    let b = w.ref_bodies(DROPPED)[0];
+    let (t, r) = body_pose_from_ref(pose.position, &pose.rotation, &local, pose.scale);
+    for i in 0..3 {
+        assert!((t[i] - b.translation[i]).abs() < 1e-3, "{t:?} {b:?}");
+    }
+    assert!(max_diff(&r, &b.rotation) < 1e-5);
+}
+
 /// A world holding one created reference (as a snapshot would restore it).
 fn world_with(s: RefState) -> World<'static> {
     let forms: &'static FormStore = Box::leak(Box::default());

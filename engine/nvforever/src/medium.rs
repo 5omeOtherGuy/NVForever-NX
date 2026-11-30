@@ -3550,18 +3550,51 @@ mod tests {
     }
 
     #[test]
-    fn the_cast_pattern_is_the_same_text_in_both_shaders() {
+    fn both_shaders_use_the_same_array_free_cast_pattern() {
+        use wgpu::naga;
+
         let take = |src: &str| {
             let src = src.replace("\r\n", "\n");
             let start = src.find("fn medium_corner(").expect("medium_corner");
-            let end = start + src[start..].find("\n}\n").expect("end");
+            let end = start + src[start..].find("\n}\n").expect("end") + 2;
             src[start..end].to_string()
         };
-        assert_eq!(take(include_str!("medium_trace.wesl")), take(include_str!("medium_resolve.wesl")));
-        // And the CPU mirror's order and checkerboard.
-        let src = include_str!("medium_trace.wesl").replace("\r\n", "\n");
-        assert!(src.contains("let k = (phase + ((tile.x + tile.y) & 1u)) & 3u;"));
-        assert!(src.contains("var order = array<vec2<u32>, 4>(vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));"));
+        let source = take(include_str!("medium_trace.wesl"));
+        assert_eq!(source, take(include_str!("medium_resolve.wesl")));
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module).unwrap();
+        let (_, function) = module.functions.iter().next().expect("medium_corner");
+        assert!(
+            !function.local_variables.iter().any(|(_, local)| matches!(module.types[local.ty].inner, naga::TypeInner::Array { .. })),
+            "tile corner selection needs no addressable scratch arrays",
+        );
+    }
+
+    #[test]
+    fn array_free_corner_matches_the_phase_order_at_every_boundary() {
+        for side in [1, 2] {
+            for width in 1..=5 {
+                for height in 1..=5 {
+                    let size = UVec2::new(width, height);
+                    let tiles = trace_size(size, side);
+                    for y in 0..tiles.y {
+                        for x in 0..tiles.x {
+                            let tile = UVec2::new(x, y);
+                            let extents = (size - side * tile).min(UVec2::splat(side));
+                            for phase in (0u32..=7).chain([u32::MAX - 2, u32::MAX]) {
+                                let k = phase.wrapping_add((x + y) & 1) & 3;
+                                let odd = k & 1;
+                                let row = k >> 1;
+                                let column = if extents.x == 2 { if extents.y == 2 { odd ^ row } else { odd } } else { 0 };
+                                let row = if extents.y == 2 { if extents.x == 2 { row } else { odd } } else { 0 };
+                                assert_eq!(UVec2::new(column, row), corner(tile, size, phase, side), "{tile} of {size} at phase {phase}, side {side}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

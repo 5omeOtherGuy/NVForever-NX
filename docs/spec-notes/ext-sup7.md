@@ -19,7 +19,7 @@ below.
 
 | Function | NVForever |
 |---|---|
-| NifBlockInterpolateTranslation `block x0 y0 z0 x1 y1 z1 timer mode world pc calcStart` | the block's translation from start to end in `timer` seconds by mode [documented]; 1 when it runs, 0 without a reference or a block name [hypothesis] |
+| NifBlockInterpolateTranslation `block x0 y0 z0 x1 y1 z1 timer mode world pc calcStart` | the block's translation from start to end in `timer` seconds by mode [documented]; returns `1` on a valid node (`"Bip01 Head"`) and `0` on a missing node (`"NoSuchNodeXYZ"`) [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + SUP NVSE 855, 2026-11-23, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only `PrintToConsole` probe `b3_sup7_02_nif_interp_ret` (`tools/capture/nvse/catalogs/wave4b_extenders.json`, #3679, calling `rDoc.NifBlockInterpolateTranslation` on missing and valid nodes): `PROBE\|b3_sup7_02_nif_interp_ret\|miss=0,ok=1`; no DLL or source consulted]; `0` without a calling reference remains [hypothesis] |
 | NifBlockInterpolateRotation `block x0 y0 z0 x1 y1 z1 timer mode pc calcStart` | the rotation (degrees, as GetNifBlockRotation) the same way [documented] |
 | NifBlockInterpolateScale `block s0 s1 timer mode pc calcStart` | the scale the same way [documented] |
 | NifBlockInterpolateStop `[block] [type] [pc]` | stops the matching ones; 0 without arguments (nothing stopped) OR when the reference has zero active interpolations, 1 when one matched, and -1 when the reference has active interpolations but none match [observed: sup7; `sup_23_nif_interp_stop_and_type` (`0,1,1,-1`); Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + SUP NVSE 855, 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `w4d_36_sup_random_keymap_and_dialog` (`tools/capture/nvse/catalogs/wave4d_extenders.json`, #3679): `nifStop(0arg=0,miss=0)`; no DLL or source consulted]; the block keeps the value it had [hypothesis] |
@@ -62,6 +62,16 @@ below.
   set a new interpolation for this block in the event iself"].
 - **Not saved** [hypothesis: SUP's pages say a hot reload loses the bars' variables; the
   interpolations likewise run in the session only].
+
+### 1.1 Wave 6D-4 clean-room `[observed]` confirmation
+
+Confirmed `NifBlockInterpolateScale` / `Rotation` / `Translation` return `1`,
+`IsNifBlockInterpolated` returns `0` with no block and `1` for types `0`/`1`/`2`,
+`NifBlockInterpolateSetTrait` returns `0`, and `NifBlockInterpolateStop` returns `1` on
+matching active interpolations in Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only `PrintToConsole` probes; zero writes to game install or Saves); zero DLL, PDB, or third-party source consulted, SUP NVSE 855 + JIP LN 57.30 [observed: probe
+`w6d4_33_sup7_nif_interp_scale_rot_trans_modes`
+(`tools/capture/nvse/catalogs/wave6d4_promote_observed.json`):
+`PROBE|w6d4_33_sup7_nif_interp_scale_rot_trans_modes|start(1,1,1)|is(b=0,any=0,t=1/1/1,miss=0)|trt=0|stop(t0=1,after0=0,all=1,end=0)`].
 
 ## 2. The vertices
 

@@ -503,6 +503,11 @@ const REFRESH_FRAMES: u32 = 60;
 /// thousand around Primm) then switches over some frames instead of in one 50-120 ms
 /// frame [observed 2026-11-19, stress tour Goodsprings-Primm, `profile hitch` lines].
 const CLONE_WORK_PER_FRAME: usize = 64;
+/// [design] At most this many entity material-component swaps (`remove::<NifMaterial>` +
+/// `insert::<NifBlendMaterial>`) per frame, so a ready publication with thousands of
+/// eligible shapes amortizes ECS archetype table moves across frames instead of stalling
+/// the main thread in one frame.
+const SWAP_WORK_PER_FRAME: usize = 128;
 /// [design] At most this many `census-shape` lines per run; each line is a distinct base
 /// form, shape index and reason mask (the first reference seen of it).
 const SHAPE_LINES: usize = 2048;
@@ -514,6 +519,11 @@ struct Variants {
     publications: HashMap<AssetId<NifBlendMaterial>, crate::terrain_surface::PublishedSurface>,
     ordinary_seen: HashMap<Entity, u32>,
     materials: HashMap<AssetId<NifMaterial>, (Handle<NifBlendMaterial>, SourceStamp)>,
+    /// Monotonic revision bumped when `materials` or `publications` keys change or when
+    /// `follow_coverage` / `restrict_clone` edits an existing clone in place, so
+    /// `extract_readiness` and `acknowledge_materials` re-check readiness while changed
+    /// clones are prepared or bound again [design].
+    id_rev: u64,
     reported: Option<u64>,
     reported_census: Option<Census>,
     frames_since_report: u32,
@@ -608,9 +618,9 @@ const PASS_REASONS: [&str; 6] = ["first", "config", "publication", "pending", "s
 /// on a convertible shape or (another handle) on a census-only one, a temporary marker
 /// added, then each removal kind (the ordinary and marker removals on a shape still
 /// tracked). Several can fire in one frame.
-const SHAPE_SIGNALS: [&str; 11] = [
+const SHAPE_SIGNALS: [&str; 10] = [
     "blend-shape", "census", "ordinary-convertible", "ordinary-census-only", "marker-added",
-    "removed-blend-shape", "removed-census", "removed-ordinary", "removed-fading", "removed-faded", "removed-override",
+    "removed-blend-shape", "removed-census", "removed-ordinary", "removed-fading", "removed-override",
 ];
 /// At most this many `verify shape-trigger` lines per signal per run of the blend (only
 /// the five signals with a shape to name log one: at most 10 lines).
@@ -663,7 +673,13 @@ impl BlendReadiness {
     pub(crate) fn hold(&self, step: u64) { self.hold.store(step, Ordering::Release); }
 }
 #[derive(Resource, Default)]
-struct ReadinessInput { ids: HashSet<AssetId<NifBlendMaterial>>, ages: HashMap<AssetId<NifBlendMaterial>, u32>, steps: HashMap<AssetId<NifBlendMaterial>, u64>, delay: u32 }
+struct ReadinessInput {
+    ids: HashSet<AssetId<NifBlendMaterial>>,
+    ages: HashMap<AssetId<NifBlendMaterial>, u32>,
+    steps: HashMap<AssetId<NifBlendMaterial>, u64>,
+    delay: u32,
+    ids_rev: u64,
+}
 
 /// [design] Round 10a review (P3): whether a prepared, bound material may be acknowledged:
 /// older than the readiness delay aid's frames and not held by the crossing aid. The
@@ -689,21 +705,55 @@ fn install_readiness(app: &mut App, gate: MaterialGate) {
             .add_systems(Render, acknowledge_materials.run_if(move || gate.is_open()).in_set(RenderSystems::Cleanup));
     }
 }
-fn extract_readiness(mut input: ResMut<ReadinessInput>, variants: bevy::render::Extract<Res<Variants>>) {
-    input.ids = variants.materials.values().map(|(h, _)| h.id()).chain(variants.publications.keys().copied()).collect();
+fn sync_readiness_input(
+    input: &mut ReadinessInput,
+    variants: &Variants,
+    any_modified: bool,
+    last_rev: &mut Option<u64>,
+) {
+    let rev_changed = *last_rev != Some(variants.id_rev);
+    if !rev_changed && !any_modified {
+        return;
+    }
+    if rev_changed {
+        *last_rev = Some(variants.id_rev);
+        input.ids.clear();
+        input.ids.extend(variants.materials.values().map(|(h, _)| h.id()).chain(variants.publications.keys().copied()));
+    }
+    input.ids_rev = input.ids_rev.wrapping_add(1);
+}
+
+fn extract_readiness(
+    mut input: ResMut<ReadinessInput>,
+    variants: bevy::render::Extract<Res<Variants>>,
+    blend_events: bevy::render::Extract<Option<Res<Messages<AssetEvent<NifBlendMaterial>>>>>,
+    mut cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<NifBlendMaterial>>>,
+    mut last_rev: Local<Option<u64>>,
+) {
+    let any_modified = blend_events.as_ref().is_some_and(|events| {
+        cursor.read(events).any(|e| matches!(e, AssetEvent::Modified { .. }))
+    });
+    sync_readiness_input(&mut input, &variants, any_modified, &mut last_rev);
 }
 fn acknowledge_materials(
     mut input: ResMut<ReadinessInput>, shared: Res<BlendReadiness>,
     materials: Res<bevy::render::erased_render_asset::ErasedRenderAssets<bevy::pbr::PreparedMaterial>>,
     allocators: Res<bevy::render::material_bind_groups::MaterialBindGroupAllocators>,
+    mut settled_state: Local<Option<(u64, u64)>>,
 ) {
+    let hold = shared.hold.load(Ordering::Acquire);
+    // Steady-state fast path: once every current material ID is acknowledged (ready.len() == ids.len())
+    // and neither the ID set nor the hold step changed, avoid cloning/rebuilding the ready set [design].
+    if *settled_state == Some((input.ids_rev, hold)) {
+        return;
+    }
     let ids = input.ids.clone();
     input.ages.retain(|id, _| ids.contains(id));
     input.steps.retain(|id, _| ids.contains(id));
-    let hold = shared.hold.load(Ordering::Acquire);
     // Built outside the lock and swapped in: the main world's conversion asks `usable`
     // once per shape while this runs beside it (pipelined rendering).
     let mut ready = HashSet::with_capacity(ids.len());
+    let all_count = ids.len();
     for id in ids {
         let age = input.ages.entry(id).or_default();
         *age = age.saturating_add(1);
@@ -714,7 +764,9 @@ fn acknowledge_materials(
         let bound = allocators.get(&std::any::TypeId::of::<NifBlendMaterial>()).and_then(|a| a.get(material.binding.group)).is_some_and(|b| b.bind_group().is_some());
         if bound { ready.insert(id); }
     }
+    let all_ready = ready.len() == all_count;
     *shared.ready.lock().unwrap() = ready;
+    *settled_state = all_ready.then_some((input.ids_rev, hold));
 }
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -786,7 +838,8 @@ fn follow_setting(
     // the first cell, at PostStartup; this runs in Update).
     let layout = nvf_assets::nif_surface_blend::HeightLayout::new(nvf_play::smooth_terrain::spec().subdiv());
     cache.start(c.resolution, device.map(|d| d.limits().max_texture_dimension_2d), detail.layers(), layout);
-    *variants = Variants { readiness: variants.readiness.take(), ..default() };
+    let next_rev = variants.id_rev.wrapping_add(1);
+    *variants = Variants { readiness: variants.readiness.take(), id_rev: next_rev, ..default() };
     state.active = Some(c);
     state.shapes_pending = true;
     state.draining = None;
@@ -826,7 +879,8 @@ fn stop(mut commands: Commands, mut state: ResMut<BlendState>, mut cache: ResMut
         let passes = variants.passes;
         info!("{}", variants.verify.line(passes));
     }
-    *variants = Variants { readiness: variants.readiness.take(), ..default() };
+    let next_rev = variants.id_rev.wrapping_add(1);
+    *variants = Variants { readiness: variants.readiness.take(), id_rev: next_rev, ..default() };
     *state = BlendState { draining: Some(0), ..default() };
     info!("mesh terrain blend: stop restored-shapes={restored} tracked-shapes={} released-cells={released} kept-producer-materials={kept}", shapes.iter().count());
 }
@@ -885,8 +939,8 @@ fn enabled_material(source: &NifMaterial, c: BlendConfig, surface: &crate::terra
     }
 }
 
-/// Temporary material owners (fades, actor alpha, overrides), whose copies never blend.
-type Temporary = (Has<nvf_play::fade::Fading>, Has<crate::effect_shaders::Faded>, Has<MaterialOverride>);
+/// Temporary material owners (fades/actor alpha under `Fading`, overrides), whose copies never blend.
+type Temporary = (Has<nvf_play::fade::Fading>, Has<MaterialOverride>);
 /// The see-through shadow markers (nif_material.rs `see_through_casts_no_shadow`).
 type ShadowMarks = (Has<NotShadowCaster>, Has<SeeThroughNoShadow>);
 /// Every shape the blend tracks: convertible ones ([`BlendShape`]) and census-only ones.
@@ -903,7 +957,7 @@ type Tracked<'w, 's> = Query<'w, 's, (Entity, Option<&'static mut BlendShape>, O
 /// (see [`pass_needed`]).
 type ShapeChanges<'w, 's> = Query<'w, 's, (), (Or<(With<BlendShape>, With<BlendCensus>)>, Or<(
     Changed<BlendShape>, Changed<BlendCensus>, (Changed<MeshMaterial3d<NifMaterial>>, With<BlendShape>),
-    Added<nvf_play::fade::Fading>, Added<crate::effect_shaders::Faded>, Added<MaterialOverride>,
+    Added<nvf_play::fade::Fading>, Added<MaterialOverride>,
 )>)>;
 
 /// [design] Census-only shapes (no `BlendShape`) whose ordinary material component was put
@@ -917,7 +971,7 @@ type CensusDrawn<'w, 's> = Query<'w, 's, (Entity, &'static MeshMaterial3d<NifMat
 /// The verify aid only: each tracked shape's signals ([`count_shape_signals`]).
 type Signals<'w, 's> = Query<'w, 's, (
     Entity, Option<Ref<'static, BlendShape>>, Option<Ref<'static, BlendCensus>>, Option<Ref<'static, MeshMaterial3d<NifMaterial>>>,
-    Option<Ref<'static, nvf_play::fade::Fading>>, Option<Ref<'static, crate::effect_shaders::Faded>>, Option<Ref<'static, MaterialOverride>>,
+    Option<Ref<'static, nvf_play::fade::Fading>>, Option<Ref<'static, MaterialOverride>>,
 ), Or<(With<BlendShape>, With<BlendCensus>)>>;
 
 /// The conversion's shape queries; one at a time.
@@ -931,7 +985,6 @@ struct Removals<'w, 's> {
     census: RemovedComponents<'w, 's, BlendCensus>,
     ordinary: RemovedComponents<'w, 's, MeshMaterial3d<NifMaterial>>,
     fading: RemovedComponents<'w, 's, nvf_play::fade::Fading>,
-    faded: RemovedComponents<'w, 's, crate::effect_shaders::Faded>,
     overridden: RemovedComponents<'w, 's, MaterialOverride>,
 }
 
@@ -966,16 +1019,15 @@ fn shape_mask(recorded: u32, temporary: bool, source: Option<&NifMaterial>) -> u
 /// [design] Whether any tracked shape's inputs changed since the conversion last ran
 /// ([`ShapeChanges`], [`CensusDrawn`], [`Removals`]), and which removal kinds fired (for
 /// the verify aid's counts). Every removal reader is drained each run.
-fn shapes_changed(shapes: &mut ShapeQueries, removals: &mut Removals, variants: &Variants) -> (bool, [bool; 6]) {
-    let mut removed = [!removals.shape.is_empty(), !removals.census.is_empty(), false, false, false, false];
+fn shapes_changed(shapes: &mut ShapeQueries, removals: &mut Removals, variants: &Variants) -> (bool, [bool; 5]) {
+    let mut removed = [!removals.shape.is_empty(), !removals.census.is_empty(), false, false, false];
     removals.shape.clear();
     removals.census.clear();
     {
         let tracked = shapes.p0();
         removed[2] = removals.ordinary.read().fold(false, |hit, e| hit | tracked.contains(e));
         removed[3] = removals.fading.read().fold(false, |hit, e| hit | tracked.contains(e));
-        removed[4] = removals.faded.read().fold(false, |hit, e| hit | tracked.contains(e));
-        removed[5] = removals.overridden.read().fold(false, |hit, e| hit | tracked.contains(e));
+        removed[4] = removals.overridden.read().fold(false, |hit, e| hit | tracked.contains(e));
     }
     let changed = removed.contains(&true) || !shapes.p1().is_empty()
         || shapes.p2().iter().any(|(e, drawn)| variants.census_drawn.get(&e) != Some(&drawn.0.id()));
@@ -985,17 +1037,17 @@ fn shapes_changed(shapes: &mut ShapeQueries, removals: &mut Removals, variants: 
 /// The verify aid only, in a frame whose pass ran for `shapes`: which shape signals fired
 /// ([`SHAPE_SIGNALS`]), counted once each, and up to [`TRIGGER_LINES`] lines per signal naming a
 /// shape that fired one (its model, shape index and recorded reasons).
-fn count_shape_signals(shapes: &mut ShapeQueries, variants: &mut Variants, removed: [bool; 6]) {
+fn count_shape_signals(shapes: &mut ShapeQueries, variants: &mut Variants, removed: [bool; 5]) {
     let mut fired = [false; SHAPE_SIGNALS.len()];
     fired[5..].copy_from_slice(&removed);
-    for (e, shape, census, ordinary, fading, faded, overridden) in shapes.p3().iter() {
+    for (e, shape, census, ordinary, fading, overridden) in shapes.p3().iter() {
         let ordinary_changed = ordinary.as_ref().is_some_and(|o| o.is_changed());
         let hits = [
             shape.as_ref().is_some_and(|s| s.is_changed()),
             census.as_ref().is_some_and(|c| c.is_changed()),
             ordinary_changed && shape.is_some(),
             ordinary_changed && shape.is_none() && ordinary.as_ref().is_some_and(|o| variants.census_drawn.get(&e) != Some(&o.0.id())),
-            fading.is_some_and(|m| m.is_added()) || faded.is_some_and(|m| m.is_added()) || overridden.is_some_and(|m| m.is_added()),
+            fading.is_some_and(|m| m.is_added()) || overridden.is_some_and(|m| m.is_added()),
         ];
         for (i, hit) in hits.iter().enumerate() {
             if !hit { continue; }
@@ -1056,6 +1108,12 @@ fn follow_coverage(cache: &SurfaceCache, variants: &mut Variants, blends: &mut A
         }
         if done { *applied = Some(coverage); }
     }
+    if changed > 0 {
+        // In-place `get_mut` edits trigger re-prepare/re-bind on the renderer; bump
+        // `id_rev` so `extract_readiness` and `acknowledge_materials` invalidate
+        // `settled_state` and re-check readiness for the updated clones [design].
+        variants.id_rev = variants.id_rev.wrapping_add(1);
+    }
     changed
 }
 
@@ -1084,6 +1142,7 @@ fn apply_configured_variants(p: &mut Conversion, c: BlendConfig) {
     let published = cache.published.as_ref().map(publication_key);
     let revision = published.map_or(0, |k| k.0);
     let clone_work = pace.as_deref().map_or(CLONE_WORK_PER_FRAME, |p| p.count(CLONE_WORK_PER_FRAME));
+    let swap_budget = pace.as_deref().map_or(SWAP_WORK_PER_FRAME, |p| p.count(SWAP_WORK_PER_FRAME));
     let _spending = pace.as_deref().map(|p| p.spending());
     let restricted = follow_coverage(cache, variants, blends, clone_work);
     let create_budget = clone_work.saturating_sub(restricted);
@@ -1092,7 +1151,10 @@ fn apply_configured_variants(p: &mut Conversion, c: BlendConfig) {
     if variants.verify.on && restricted < clone_work {
         // The verify aid: the per-clone check of every recorded publication, as before.
         let restricted: usize = variants.publications.iter().map(|(id, publication)| restrict_clone(cache, blends, *id, publication)).sum();
-        if restricted > 0 { variants.verify.diverged(&format!("coverage-clones={restricted}")); }
+        if restricted > 0 {
+            variants.id_rev = variants.id_rev.wrapping_add(1);
+            variants.verify.diverged(&format!("coverage-clones={restricted}"));
+        }
     }
     let (changed, removed) = shapes_changed(shapes, removals, variants);
     let needed = pass_needed(variants, c, published, changed, materials);
@@ -1105,7 +1167,7 @@ fn apply_configured_variants(p: &mut Conversion, c: BlendConfig) {
     let skipped = needed.is_none();
     let settled_before = variants.readiness.as_ref().map(|r| r.settled.load(Ordering::Acquire));
     let lines_before = variants.shape_lines;
-    let outcome = full_pass(commands, cache, variants, materials, blends, &mut shapes.p0(), c, revision, create_budget);
+    let outcome = full_pass(commands, cache, variants, materials, blends, &mut shapes.p0(), c, revision, create_budget, swap_budget);
     variants.passes += u64::from(!skipped);
     if let Some(readiness) = variants.readiness.as_ref().filter(|_| !outcome.pending) { readiness.settled.store(revision, Ordering::Release); }
     if skipped {
@@ -1178,12 +1240,17 @@ fn full_pass(
     c: BlendConfig,
     revision: u64,
     create_budget: usize,
+    swap_budget: usize,
 ) -> Outcome {
     let mut o = Outcome::default();
+    let mut swapped = 0usize;
     if variants.generation != revision {
         variants.generation = revision;
         o.evicted += variants.materials.len();
-        variants.materials.clear();
+        if !variants.materials.is_empty() {
+            variants.materials.clear();
+            variants.id_rev = variants.id_rev.wrapping_add(1);
+        }
     }
     variants.watched.clear();
     variants.census_drawn.clear();
@@ -1194,14 +1261,17 @@ fn full_pass(
         if shape.is_none() { continue; }
         if let Some(drawn) = drawn {
             ordinary_live.insert(entity);
-            if variants.ordinary_seen.insert(entity, drawn.last_changed().get()) != Some(drawn.last_changed().get()) {
-                o.evicted += usize::from(variants.materials.remove(&drawn.0.id()).is_some());
+            if variants.ordinary_seen.insert(entity, drawn.last_changed().get()) != Some(drawn.last_changed().get())
+                && variants.materials.remove(&drawn.0.id()).is_some()
+            {
+                o.evicted += 1;
+                variants.id_rev = variants.id_rev.wrapping_add(1);
             }
         }
     }
     variants.ordinary_seen.retain(|e, _| ordinary_live.contains(e));
-    for (entity, shape, tracked, drawn, (fading, faded, overridden), (no_shadow, see_through_mark)) in shapes.iter_mut() {
-        let temporary = fading || faded || overridden;
+    for (entity, shape, tracked, drawn, (fading, overridden), (no_shadow, see_through_mark)) in shapes.iter_mut() {
+        let temporary = fading || overridden;
         let recorded = tracked.map_or(0, |t| t.reasons);
         let Some(mut shape) = shape else {
             // Census only: never converted.
@@ -1257,6 +1327,7 @@ fn full_pass(
                 // A new clone of this publication: its coverage is checked next frame.
                 variants.surfaces.entry(publication_key(surface)).or_insert_with(|| (surface.clone(), None)).1 = None;
                 variants.materials.insert(id, (handle.clone(), stamp));
+                variants.id_rev = variants.id_rev.wrapping_add(1);
                 o.created += 1;
                 Some(handle)
             }
@@ -1277,6 +1348,11 @@ fn full_pass(
             continue;
         };
         if shape.enabled.as_ref() != Some(&handle) || drawn.is_some() {
+            if swapped >= swap_budget {
+                o.pending = true;
+                continue;
+            }
+            swapped += 1;
             commands.entity(entity).remove::<MeshMaterial3d<NifMaterial>>().insert(MeshMaterial3d(handle.clone()));
             o.commands += 1;
             // [design] The shared bookkeeping runs on ordinary material changes only; a
@@ -1295,11 +1371,19 @@ fn full_pass(
     let sources: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.map(|s| s.original.id())).collect();
     let before = variants.materials.len();
     variants.materials.retain(|id, _| sources.contains(id));
-    o.evicted += before - variants.materials.len();
+    let evicted = before - variants.materials.len();
+    if evicted > 0 {
+        variants.id_rev = variants.id_rev.wrapping_add(1);
+    }
+    o.evicted += evicted;
     let live: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.and_then(|s| s.enabled.as_ref().map(Handle::id))).chain(variants.materials.values().map(|(h, _)| h.id())).collect();
     let before = variants.publications.len();
     variants.publications.retain(|id, _| live.contains(id));
-    o.dropped += before - variants.publications.len();
+    let dropped = before - variants.publications.len();
+    if dropped > 0 {
+        variants.id_rev = variants.id_rev.wrapping_add(1);
+    }
+    o.dropped += dropped;
     let kept: HashSet<PublicationKey> = variants.publications.values().map(publication_key).collect();
     variants.surfaces.retain(|key, _| kept.contains(key));
     o
@@ -1336,6 +1420,10 @@ fn ready_line(surface: &crate::terrain_surface::PublishedSurface, generation: u6
     let detail = if surface.detail.is_empty() { " detail=colour".to_string() } else { format!(" detail=layers detail-quadrants={}", surface.detail.len()) };
     format!("mesh terrain blend: ready eligible-shapes={} resident-cells={} generation={generation} variant={} shape={} resolution={} shading={}{}{}{detail}", census.eligible, surface.cells, c.variant.name(), c.shape.name(), surface.resolution, c.shading.name(), weight_fields(c), census.fields())
 }
+
+#[cfg(test)]
+#[path = "mesh_terrain_blend_readiness_tests.rs"]
+mod readiness_skip_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2731,5 +2819,24 @@ mod tests {
         let verify = &app.world().resource::<Variants>().verify;
         assert_eq!((verify.skipped, verify.diverged), (6, 1), "the unseen edit is a divergence");
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0, source, "and the verify pass acts on it");
+    }
+
+    #[test]
+    fn swaps_above_per_frame_budget_stay_pending_and_finish_on_next_frame() {
+        let mut app = conversion_app();
+        publish(&mut app);
+        let source = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial::default());
+        let total = SWAP_WORK_PER_FRAME + 20;
+        let entities: Vec<Entity> = (0..total)
+            .map(|i| app.world_mut().spawn((tracked(i, 0), BlendShape::new(source.clone()), MeshMaterial3d(source.clone()))).id())
+            .collect();
+        app.update();
+        let after_first = entities.iter().filter(|&&e| blends_on(&app, e)).count();
+        assert_eq!(after_first, SWAP_WORK_PER_FRAME, "first frame swaps exactly SWAP_WORK_PER_FRAME shapes");
+        assert!(app.world().resource::<Variants>().last.as_ref().unwrap().pending, "remaining swaps keep the pass pending");
+        app.update();
+        let after_second = entities.iter().filter(|&&e| blends_on(&app, e)).count();
+        assert_eq!(after_second, total, "second frame finishes the remaining swaps");
+        assert!(!app.world().resource::<Variants>().last.as_ref().unwrap().pending, "pass settles once every shape is swapped");
     }
 }

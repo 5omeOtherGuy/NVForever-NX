@@ -23,8 +23,8 @@
 //!   FSR and DLSS treat it as they treat the sky. Only the main world camera draws it
 //!   ([`VOLUME_LAYER`]); while it is drawn the flat layers move to [`FLAT_CLOUD_LAYER`]
 //!   ([`hide_flat_layers`], in the same frame as the volume shows or goes), out of the main
-//!   camera's view, so the water's mirrored reflection and the scope's lens keep the
-//!   weather's flat clouds. The volume shows only once the medium has written its buffer at the
+//!   camera's view. The scope and extra cameras see those layers. The water camera sees them
+//!   until its own reflected volume is ready. The volume shows only once the medium has written its buffer at the
 //!   right size (medium.rs, the handover). The march (volumetric_clouds_march.wesl) is a
 //!   module of plain functions the medium's trace imports.
 //! - **Amount and placement** (#3032 stage 2a) [design]: the weather
@@ -1230,14 +1230,15 @@ pub fn place_width(rel: Vec3, dir: Vec3, width: f32, r: f32) -> f32 {
     width / dir.dot(n).abs().max(1e-3)
 }
 
-/// Isotropic footprint for filtering the placement (march `vc_place_width`). Fair banks use the area of
-/// the projected footprint.
+/// Isotropic footprint for filtering placement (march `vc_place_width`). Fair banks use the
+/// projected area. An isolated mixed bank resolves the reconstructed texel across that area.
 /// As coverage becomes a continuous deck the horizontal base dominates again.
 fn cloud_place_width(rel: Vec3, dir: Vec3, width: f32, u: &CloudVolumeUniform) -> f32 {
     let projected = place_width(rel, dir, width, u.reach.y);
     if u.scale.w < 0.72 {
         let deck = smoothstep(0.55, 0.72, u.scale.w);
-        let fair = (width * projected).sqrt();
+        let texel = 1.0 + (u.dshape.w - 1.0) * crate::volumetric_clouds_model2::mixed_sheet(u);
+        let fair = (width * projected).sqrt() * texel;
         fair + (projected - fair) * deck
     } else {
         projected
@@ -2029,10 +2030,14 @@ pub struct CloudComposeUniform {
     pub flags: Vec4,
 }
 
-/// The composition of this frame's display mode, held or not.
-pub fn compose_uniform(display_clip: bool, hold: bool) -> CloudComposeUniform {
+/// The composition of this frame's display mode, held or not. `linear`: the buffer holds
+/// linear light already (Physical lighting, sky.rs `physical_cloud_light`), which goes to the
+/// tonemapper as it is, as the physical dome's does; otherwise display values, mapped for the
+/// view's `curve` (tone_input.wesl).
+pub fn compose_uniform(curve: crate::lights::ToneCurve, linear: bool, hold: bool) -> CloudComposeUniform {
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
-    CloudComposeUniform { flags: Vec4::new(flag(display_clip), flag(hold), 0.0, 0.0) }
+    let code = if linear { crate::lights::ToneCurve::Clipped.code() } else { curve.code() };
+    CloudComposeUniform { flags: Vec4::new(code, flag(hold), 0.0, 0.0) }
 }
 
 /// The volume's material (volumetric_clouds.wesl): the composition's uniform and the medium's
@@ -2349,11 +2354,8 @@ struct Follow {
     told_level: Option<CloudLevel>,
 }
 
-/// The render layer the flat cloud layers move to while the volume draws: the water's mirror,
-/// the scope's lens and the extra cameras see it (reflection.rs, scope_view.rs, extra_camera.rs),
-/// the main world camera does not, so every other view of the sky keeps the weather's clouds
-/// (#3032 decision 9; the minimap's camera looks straight down, under the clouds' dome). Nothing
-/// is on it otherwise.
+/// The weather's flat layers while the main volume draws. The scope and extra cameras see them
+/// (#3032 decision 9), as does the water camera while its own reflected volume is warming.
 pub const FLAT_CLOUD_LAYER: usize = 20;
 
 /// Whether the flat cloud layers are on [`FLAT_CLOUD_LAYER`] ([`hide_flat_layers`] puts them
@@ -2366,8 +2368,8 @@ fn flat_layers_follow(shown: Res<CloudVolumeShown>, moved: Res<FlatLayersMoved>)
 }
 
 /// After [`show_volume`] has decided whether the volume draws this frame: while it draws, the
-/// flat cloud layers move to [`FLAT_CLOUD_LAYER`], out of the main camera's view but still in
-/// the mirror's and the lens's, and back to the world's layer (implicit layer 0) in the frame
+/// flat cloud layers move to [`FLAT_CLOUD_LAYER`] for the auxiliary views,
+/// and back to the world's layer (implicit layer 0) in the frame
 /// the volume goes, so the main view never has a frame with both or with neither. Their
 /// visibility stays the weather's (sky.rs `update_clouds`, both sets of a fade), and their
 /// entities stay (cloud_shadows.rs composes from them).
@@ -2612,7 +2614,7 @@ fn follow_volume(
     let (Some(sky), Some(c), Some(blended)) = (sky.as_deref(), cover.0.as_ref(), blended) else { return };
     // The live tuning's effective aids on top of the start values (#3032 stage 2e).
     let input = inputs(sky, c, &blended, temporal);
-    let input = aids.apply(input);
+    let input = physical_sun_hue(aids.apply(input), nvf_assets::authored::physical_pbr());
     // The level's probe spacing (the far buffer's scale is the medium's, by the request's level).
     let input = drawn_inputs(VolumeInputs { probe: Some(level.probe_factor()), ..input });
     // A weather the medium cannot use is shown flat, not repaired.
@@ -2709,7 +2711,7 @@ fn trace_above_water(submerged: Option<Res<crate::underwater::CameraSubmerged>>,
 /// The flat layers are hidden ([`CloudVolumeShown`],
 /// [`hide_flat_layers`]) in the frame the hold is released, never before. A new image is never
 /// drawn the frame it is swapped in (the medium's epoch moved with it).
-fn show_volume(
+pub(super) fn show_volume(
     request: Res<MediumRequest>,
     medium: Res<MediumOutput>,
     mut shown: ResMut<CloudVolumeShown>,
@@ -2725,7 +2727,7 @@ fn show_volume(
     let far_changed = materials.get(&material.0).is_some_and(|m| m.far != medium.image);
     let bound = request.trace.is_some() && medium.image.is_some() && !far_changed;
     let drawing = bound && medium.ready;
-    let compose = compose_uniform(crate::lights::display_clip(), !drawing);
+    let compose = compose_uniform(crate::lights::tone_curve(), nvf_assets::authored::physical_pbr(), !drawing);
     let compose_changed = materials.get(&material.0).is_some_and(|m| m.params.flags.x != compose.flags.x || m.params.flags.y != compose.flags.y);
     if far_changed || compose_changed {
         if let Some(mut m) = materials.get_mut(&material.0) {
@@ -2819,10 +2821,32 @@ fn count_sky_jumps(
     }
 }
 
+/// The sunlight's share of the direct light's colour under Physical lighting (the `SUNCOLOUR`
+/// aid's value there): the physical sun's colour carries the hour, warm low and white high, as
+/// the ground it lights shows, so the clouds take it whole instead of the weather's cloud
+/// colours at its luminance; otherwise they stay grey over a warm evening land [design;
+/// observed: Goodsprings at 17:30, 2026-11-26].
+pub const PHYSICAL_SUN_COLOUR_SHARE: f32 = 1.0;
+
+/// The inputs with [`PHYSICAL_SUN_COLOUR_SHARE`] under Physical lighting, after the aids (which
+/// would set the share back); unchanged otherwise.
+fn physical_sun_hue(input: VolumeInputs, physical: bool) -> VolumeInputs {
+    if !physical {
+        return input;
+    }
+    let light_aids = crate::volumetric_clouds_light::LightAids { sun_colour: PHYSICAL_SUN_COLOUR_SHARE, ..input.light_aids };
+    VolumeInputs { light_aids, ..input }
+}
+
 /// The uniform's inputs from the live sky, the cover and this frame's blend of the weathers'
 /// own covers (the amount and the tint shares, [`blend_covers`]).
 fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal: bool) -> VolumeInputs {
     let (light_dir, light_strength) = direct_light(sky.sun_dir(), sky.sun_elevation(), sky.climate.has_moon());
+    // Under Physical lighting the clouds are lit as the dome they lie on is drawn: the
+    // surfaces' sun colour and the physical sky's, in linear light (sky.rs
+    // `physical_cloud_light`; graphics-enhanced.md §3.25), and composed without the
+    // tonemapper's inverse ([`compose_uniform`]).
+    let daylight = nvf_assets::authored::physical_pbr().then(|| sky.physical_cloud_light());
     START.inputs(VolumeInputs {
         plane_height: c.plane_height,
         above_ground: crate::cloud_shadows::plane_above_ground(),
@@ -2832,15 +2856,15 @@ fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal
         bias: sky_bias(sky.weather.classification, sky.prev.as_ref().filter(|_| sky.fade < 1.0).map(|w| w.classification), sky.fade),
         light_dir,
         light_strength,
-        sunlight: sky.color(ColorType::Sunlight),
+        sunlight: daylight.map_or_else(|| sky.color(ColorType::Sunlight), |d| d.sun),
         ambient: ambient_colour(&cloud_parts(sky, &blended.layer_cover, &blended.layer_weathers)),
         sky_scale: sky.sky_scale(),
         display_clip: crate::lights::display_clip(),
         temporal,
         sky: crate::volumetric_clouds_light::SkyLight {
-            upper: sky.color(ColorType::SkyUpper),
-            horizon: sky.color(ColorType::Horizon),
-            ambient: sky.color(ColorType::Ambient),
+            upper: daylight.map_or_else(|| sky.color(ColorType::SkyUpper), |d| d.upper),
+            horizon: daylight.map_or_else(|| sky.color(ColorType::Horizon), |d| d.horizon),
+            ambient: daylight.map_or_else(|| sky.color(ColorType::Ambient), |d| d.ground),
             elevation: sky.sun_elevation(),
         },
         moon_extra: sky.moon_brightness_multiplier() - 1.0,
@@ -4557,7 +4581,7 @@ pub(crate) mod tests {
             "                width = spread * t;",
             "emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);",
             "return ambient + direct;",
-            "return VcShading(vc_view_code(v), v.lmode, v.lupper.rgb, v.llower.rgb, v.loct, v.lfloor, v.light_dir.y);",
+            "return VcShading(vc_view_code(v), v.lmode, v.lupper.rgb, v.llower.rgb, v.loct, v.lfloor, v.light_dir.y, vec2<f32>(0.0));",
             "let kept = exp(-d.x * d.y * dt);",
             "m.hidden_t += taken * t;",
             "let fade = vc_horizon_fade(t0, v.slab.w);",
@@ -4577,7 +4601,8 @@ pub(crate) mod tests {
     }
 
     /// volumetric_clouds.wesl with its imports replaced by stand-ins (the fields it reads of
-    /// Bevy's types) and the medium's upsample module pasted in, as plain WGSL. Only a run of
+    /// Bevy's types) and the medium's upsample and nvf_assets' tone input modules pasted in, as
+    /// plain WGSL. Only a run of
     /// the game proves the composed shader (the WESL imports, the material bind group).
     #[test]
     fn the_material_shader_is_valid_wgsl() {
@@ -4596,7 +4621,11 @@ pub(crate) mod tests {
         }
         let body = body.replace("constants::MATERIAL_BIND_GROUP", "2");
         let stand_ins = "struct VertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) world_position: vec4<f32>,\n};\nstruct View { unjittered_clip_from_world: mat4x4<f32>, world_position: vec3<f32>, };\n@group(0) @binding(0) var<uniform> view: View;\n";
-        let source = format!("{stand_ins}{}\n{body}", include_str!("medium_upsample.wesl").replace("\r\n", "\n"));
+        let source = format!(
+            "{stand_ins}{}\n{}\n{body}",
+            include_str!("medium_upsample.wesl").replace("\r\n", "\n"),
+            include_str!("../../nvf-assets/src/tone_input.wesl").replace("\r\n", "\n")
+        );
         let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
         assert!(module.entry_points.iter().any(|e| e.name == "fragment"));
@@ -4609,23 +4638,25 @@ pub(crate) mod tests {
         }
         assert!(shader.contains("view.unjittered_clip_from_world"), "the buffer is read where the unjittered projection puts the fragment");
         assert_eq!(CloudComposeUniform::min_size().get(), 16);
-        assert_eq!(compose_uniform(true, false).flags.x, 1.0);
-        assert_eq!(compose_uniform(false, true).flags.y, 1.0);
-        assert_eq!(compose_uniform(false, false), CloudComposeUniform::default());
+        use crate::lights::ToneCurve;
+        assert_eq!(compose_uniform(ToneCurve::Clipped, false, false).flags.x, 1.0);
+        assert_eq!(compose_uniform(ToneCurve::TonyMcMapface, false, true).flags.y, 1.0);
+        assert_eq!(compose_uniform(ToneCurve::TonyMcMapface, false, false), CloudComposeUniform::default());
+        assert_eq!(compose_uniform(ToneCurve::TonyMcMapface, true, false).flags.x, 1.0, "linear light (Physical lighting) skips the inverse");
+        let i = VolumeInputs::default();
+        assert_eq!(physical_sun_hue(i, false), i);
+        assert_eq!(physical_sun_hue(i, true).light_aids.sun_colour_share(), 1.0, "the physical sun's own hue");
         assert!(shader.contains("if compose.flags.y > 0.5 {\n        return vec4<f32>(0.0);"), "held: nothing added (premultiplied zero)");
     }
 
-    /// The Tony McMapface tables are sky.wesl's, so the volume maps its colour as the sky does.
+    /// The volume maps its colour through the sky's own tonemapper input (one table, in
+    /// nvf_assets tone_input.wesl), so it lands as the sky does.
     #[test]
     fn the_tonemapper_inverse_is_the_skys() {
-        let table = |src: &str, name: &str| -> String {
-            let start = src.find(&format!("var<private> {name}")).unwrap_or_else(|| panic!("{name}"));
-            src[start..start + src[start..].find(';').unwrap()].to_string()
-        };
         let (sky, ours) = (include_str!("sky.wesl"), include_str!("volumetric_clouds.wesl"));
-        for name in ["TONY_IN", "TONY_OUT"] {
-            assert_eq!(table(sky, name), table(ours, name), "{name}");
-        }
+        assert!(sky.contains("import nvf_assets::tone_input::to_tonemap_input;"));
+        assert!(ours.contains("import nvf_assets::tone_input::to_tonemap_input_each;"));
+        assert!(!sky.contains("var<private> TONY_IN") && !ours.contains("var<private> TONY_IN"), "no copy of the table");
     }
 
     /// The uniform's field order is the shader's struct's.
@@ -5158,13 +5189,21 @@ pub(crate) mod tests {
             "t = c0 + offset * dt;",
             "let interior = d.x > max(2.0 * v.march.w, 0.12) && sigma > 0.0;",
             "stable = interior && previous_sigma > 0.0 && abs(sigma - previous_sigma) <= 0.22 * max(sigma, previous_sigma);",
-            "allow_reuse && vc_reuse_incident(cache, d, t, v.march.w);",
+            "let fold_weather = deck * mix(0.70, 0.85, deck) * vc_front_weather(v.scale.w, v.mix.z);",
+            "allow_reuse && vc_reuse_incident(cache, d, t, v.march.w, fold_weather, column.col, yb - v.slab.x);",
             "cache = VcIncidentCache(emitted, t, d.x * d.y, d.w, sampled && d.x > 2.0 * v.march.w);",
             "if c_to < n { cache.valid = false; }",
             "let taken = m.trans * (1.0 - kept);",
             "if m.trans * ahead < v.reach.z {",
         ] {
             assert!(flat.contains(line), "the flat refined march no longer has `{line}`: its mirror must follow");
+        }
+        let reuse = body("\nfn vc_reuse_incident(");
+        for line in [
+            "let weight = fold_weather * vc_front_underside(col, above / max(col.local, 1.0));",
+            "return weight * abs(vc_front_fold(d.w) - vc_front_fold(cache.height)) <= 0.25;",
+        ] {
+            assert!(reuse.contains(line), "the incident-light reuse check no longer has `{line}`: its mirror must follow");
         }
         for line in [
             "const VC_BLOCK_MOST: u32 = 16u;",
@@ -5212,6 +5251,7 @@ pub(crate) mod tests {
     struct FlatField<'a> {
         ray: RayField<'a>,
         height: &'a dyn Fn(f32) -> f32,
+        front_underside: &'a dyn Fn(f32) -> f32,
         first: &'a dyn Fn(f32) -> f32,
         tap: &'a dyn Fn(f32, f32) -> f32,
         near: u32,
@@ -5280,12 +5320,37 @@ pub(crate) mod tests {
         valid: bool,
     }
 
-    /// march `vc_reuse_incident`: the sample at `t` of the optical density `sigma`, the shape `shape` and
-    /// the height share `height`.
-    fn m_reuse(cache: FlatCache, (sigma, shape): (f32, f32), height: f32, t: f32, threshold: f32) -> bool {
+    fn m_fold_weather(amount: f32, towers: f32) -> f32 {
+        let deck = smoothstep(0.55, 0.73, amount);
+        deck * (0.70 + 0.15 * deck) * crate::volumetric_clouds_light::front_weather(amount, towers)
+    }
+
+    /// march `vc_reuse_incident`: the sample at `t` of the optical density `sigma`, the shape `shape`,
+    /// its optical height and the weight of fold-dependent lighting at the sampled column.
+    fn m_reuse(cache: FlatCache, (sigma, shape): (f32, f32), height: f32, t: f32, threshold: f32, fold_weight: f32) -> bool {
+        use crate::volumetric_clouds_light::front_fold;
         let distance = t - cache.t;
         let larger = cache.extinction.max(sigma);
-        cache.valid && shape > 2.0 * threshold && distance <= 2_500.0 && (height - cache.height).abs() <= 0.10 && (sigma - cache.extinction).abs() <= 0.30 * larger && distance * larger <= 0.45
+        let similar = cache.valid && shape > 2.0 * threshold && distance <= 2_500.0 && (height - cache.height).abs() <= 0.10
+            && (sigma - cache.extinction).abs() <= 0.30 * larger && distance * larger <= 0.45;
+        similar && (fold_weight <= 0.0 || fold_weight * (front_fold(height) - front_fold(cache.height)).abs() <= 0.25)
+    }
+
+    #[test]
+    fn light_reuse_measures_fresh_depth_across_an_active_storm_fold() {
+        let accepts = |previous, height, fold_weight| {
+            let cached = FlatCache { t: 1000.0, extinction: 0.001, height: previous, valid: true };
+            m_reuse(cached, (0.001, 0.65), height, 1200.0, 0.03, fold_weight)
+        };
+        let wet = m_fold_weather(0.83, 0.45);
+        assert!(!accepts(0.015, 0.105, wet) && !accepts(0.105, 0.015, wet));
+        assert!(accepts(0.060, 0.065, wet) && accepts(0.12, 0.20, wet));
+        assert!(accepts(0.015, 0.105, 0.1 * wet), "faint contribution at a thinning rim");
+        for (amount, towers) in [(0.07, 0.0), (0.29, 0.0), (0.48, 0.15), (0.73, 0.21), (0.83, 1.0)] {
+            let weight = m_fold_weather(amount, towers);
+            assert_eq!(weight, 0.0);
+            assert!(accepts(0.015, 0.105, weight));
+        }
     }
 
     /// One stretch of the flat refined march (march `vc_march_refined`), statement for
@@ -5303,6 +5368,7 @@ pub(crate) mod tests {
         let node = |b: f32, fs: f32, i: u32, n: u32, e: f32| if i >= n { e } else { b + i as f32 * fs };
         let (mut mt, mut mh, mut mht) = (1.0f32, 0.0f32, 0.0f32);
         let allow_reuse = u.families.w > 0.5 && u.light_dir.w > 0.0;
+        let fold_weather = m_fold_weather(u.scale.w, u.mix.z);
         let stride_limit = u.families.x as u32;
         let taps = (u.march.y as u32).clamp(1, 16);
         let near = f.near(taps);
@@ -5380,7 +5446,7 @@ pub(crate) mod tests {
                         cache.valid = false;
                         next_cell = true;
                     } else {
-                        reuse = allow_reuse && m_reuse(cache, d, (f.height)(t), t, u.march.w);
+                        reuse = allow_reuse && m_reuse(cache, d, (f.height)(t), t, u.march.w, fold_weather * (f.front_underside)(t));
                         if !reuse && shape > u.march.w && u.light_dir.w > 0.0 {
                             (j, s, ds) = (0, 0.0, (f.first)(t));
                             (optical, keep) = (0.0, 1.0);
@@ -5512,6 +5578,7 @@ pub(crate) mod tests {
         let mut log = Vec::new();
         let mut cells = run.cells.iter();
         let mut before: Option<(f32, bool, FlatCache)> = None;
+        let fold_weather = m_fold_weather(u.scale.w, u.mix.z);
         for (t, dt) in order.into_inner() {
             let Some(dt) = dt else {
                 log.push(Turn::Probe(t));
@@ -5527,7 +5594,8 @@ pub(crate) mod tests {
             let stretch = second.1 > second.0 && lo >= second.0;
             let cache = before.filter(|&(end, s, _)| s == stretch && (end - lo).abs() < 0.25).map_or(FlatCache::default(), |(_, _, c)| c);
             let height = (f.height)(t);
-            let reuse = u.families.w > 0.5 && u.light_dir.w > 0.0 && m_reuse(cache, (sigma, shape), height, t, u.march.w);
+            let reuse = u.families.w > 0.5 && u.light_dir.w > 0.0
+                && m_reuse(cache, (sigma, shape), height, t, u.march.w, fold_weather * (f.front_underside)(t));
             let depth = (!reuse && shape > u.march.w && u.light_dir.w > 0.0).then(|| f.light(t, taps, &mut log));
             log.push(Turn::Shade(t, reuse, depth));
             before = (!reuse).then_some((hi, stretch, FlatCache { t, extinction: sigma, height, valid: depth.is_some() && shape > 2.0 * u.march.w }));
@@ -5596,6 +5664,7 @@ pub(crate) mod tests {
             let field = FlatField {
                 ray: RayField { support: &support, density: &density, stepped: Some(&stepped) },
                 height: &height,
+                front_underside: &|t| 1.0 - smoothstep(0.38, 0.78, height(t)),
                 first: &first,
                 tap: &tap,
                 near,

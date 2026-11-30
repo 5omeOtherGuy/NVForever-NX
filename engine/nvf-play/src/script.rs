@@ -107,6 +107,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// Frames a new game's or a load's Script Runner files wait at most for the player's
+/// models [engineering choice: about 5 s at 60 FPS; the models are usually in place within
+/// a few frames] (#4491).
+const NEW_GAME_FILES_WAIT: u32 = 300;
+
 /// MenuMode code while a message box is open (`fnv_game::game::menus::MESSAGE`): shipped
 /// scripts read the chosen button in `Begin MenuMode 1001` blocks [observed: FalloutNV
 /// SCPT 0x00105236, the Goodsprings chemistry set] as well as in GameMode (SCPT
@@ -307,6 +312,10 @@ pub struct Runtime {
     /// another run that never runs them (#1548) [hypothesis: the original runs them when
     /// a new game starts, docs/spec-notes/ext-script-runner.md §2].
     new_game_files: bool,
+    /// Frames the new game's files have waited for the player's models.
+    new_game_files_waited: u32,
+    /// A save's Script Runner files (`Moment::Load`) wait for the player's models too.
+    load_files: bool,
     /// An actor the player woke by talking to it, and when (`Game::time`): the
     /// conversation starts once it is off its bed ([`Runtime::talk_when_awake`]).
     wake_talk: Option<(FormId, f64)>,
@@ -564,6 +573,8 @@ fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
                 }
                 // The game INI text the extender's INI functions read (`--mo2`'s profile).
                 data.ini_texts = ini_texts();
+                // The co-op perks (fnv_game::coop_perks): NVForever's own records.
+                fnv_game::coop_perks::add(&mut data);
                 data
             }));
             info!("script build: the whole thread: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
@@ -632,9 +643,12 @@ fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f:
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let mut w = world.borrow_mut();
         let hit = match kind {
-            fnv_game::ray::CastKind::Scene => w.queries().ray(a, d, len, &filter),
-            fnv_game::ray::CastKind::World => w.queries().ray(a, d, len, &fnv_phys::world::Filter { no_terrain: false, ..filter.clone() }),
-            fnv_game::ray::CastKind::CameraClearance => w.queries().ray(a, d, len, &fnv_phys::world::Filter {
+            fnv_game::ray::CastKind::Scene => w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter),
+            fnv_game::ray::CastKind::World => {
+                let filter = fnv_phys::world::Filter { no_terrain: false, ..filter.clone() };
+                w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter)
+            }
+            fnv_game::ray::CastKind::CameraClearance => w.queries_no_hitvol().ray(a, d, len, &fnv_phys::world::Filter {
                 exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
                 no_dynamic: true,
                 no_actors: true,
@@ -723,6 +737,8 @@ impl Runtime {
             session_epoch: 0,
             opening_pending: new_game,
             new_game_files: false,
+            new_game_files_waited: 0,
+            load_files: false,
             wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
@@ -777,6 +793,10 @@ impl Runtime {
         let mut restored = Game::restore(data, world, cfg, &s)?;
         let session = self.game.take_session();
         restored.put_session(session);
+        // Preserve the live window surface size across save loads so load-time scripts
+        // calling `GetCursorPos` / `SetCursorPos` (`nvse_jip9::window`) see the current
+        // window bounds immediately before the next frame's refresh [design].
+        restored.other.jip9.window = self.game.other.jip9.window;
         self.game = restored;
         // The engine's seats are not saved, so a load stands the player and every NPC up
         // (docs/design/save-load.md §3.4): `Game::restore` clears each saved furniture use,
@@ -792,6 +812,7 @@ impl Runtime {
         sim.world.set_inventory_sources(inventory_sources(data, sim, &self.game));
         self.opening_pending = false;
         self.new_game_files = false;
+        self.load_files = false;
         self.player_cell = None;
         self.restored_from_save = true;
         self.session_epoch = self.session_epoch.saturating_add(1);
@@ -928,6 +949,7 @@ impl Runtime {
         if cell.is_some() && cell != self.player_cell {
             self.player_cell = cell;
             self.game.player_entered(cell);
+            self.triggers.prune_unloaded_projectile_zones(&self.game);
             debug!("script: player in cell {:?}; {} cells loaded for scripts", cell, self.game.loaded_cells.len());
             self.log_level_news();
         }
@@ -966,7 +988,7 @@ impl Runtime {
 
     /// References newly marked for delete (no trace event for it).
     fn newly_marked(&mut self) -> Vec<FormId> {
-        let now: Vec<FormId> = self.game.extra.iter().filter(|(_, e)| e.marked_for_delete).map(|(r, _)| *r).collect();
+        let now = self.game.marked_for_delete_refs();
         now.into_iter().filter(|r| self.marked.insert(*r)).collect()
     }
 
@@ -1106,6 +1128,10 @@ impl Runtime {
         };
         // An actor whose default action ran (no OnActivate block, or its block called
         // `Activate`) is talked to, if it has a greeting.
+        // The target's own OnActivate passing the activation on (`Activate`) is still the
+        // player's hand: held by the co-op story gate like any talk.
+        let talker = self.game.talker(target).0;
+        self.game.script_talks.retain(|t| *t != target && *t != talker);
         let r = match r {
             Ok(done) => Ok(self.talk_after(from).unwrap_or(done)),
             r => r,
@@ -1168,6 +1194,16 @@ impl Runtime {
         let mut done = None;
         for (i, actor) in wanted {
             let g = &mut self.game;
+            // Still saying its Goodbye greeting at the player: the line plays to its end and
+            // the activation does nothing, neither cutting it nor saying another
+            // [player report #4683: "New phrase should trigger only after previous phrase
+            // has ended"; dialogue.md §5].
+            if g.greets_player(actor) {
+                self.skip.insert(i);
+                info!("dialogue: the player talks to {}, still saying its greeting: it says it to the end", g.data.name(actor));
+                done = done.or(Some(ByHand::Greeted));
+                continue;
+            }
             // A teammate: the companion wheel opens instead (`crate::companion_wheel`).
             if g.has_companion_wheel(actor) {
                 if g.open_companion_wheel(actor) {
@@ -1188,7 +1224,11 @@ impl Runtime {
                 done = Some(ByHand::Woken);
                 continue;
             }
-            match g.start_dialogue(actor, None) {
+            // A script's `Activate Player` on it: the script's scene, not held by the
+            // co-op story gate (`Game::script_talks`).
+            let scripted = g.script_talks.iter().position(|t| *t == actor).map(|k| g.script_talks.remove(k)).is_some();
+            let started = if scripted { g.start_script_dialogue(actor, None) } else { g.start_dialogue(actor, None) };
+            match started {
                 Ok(info) => {
                     // The activation's own effect (the "nothing to say" line) is void.
                     self.skip.insert(i);
@@ -1206,10 +1246,17 @@ impl Runtime {
                     if g.is_out_cold(actor) {
                         self.skip.insert(i);
                     }
+                    // A co-op host's story NPC waiting for the other players
+                    // (`Game::story_gate`): the host's corner says so instead (`coop_progress::story_wait_notice`).
+                    if g.coop_story_wait.as_ref().is_some_and(|w| w.actor == g.talker(actor).0) {
+                        self.skip.insert(i);
+                    }
                     info!("dialogue: no conversation: {e}");
                 }
             }
         }
+        // None carried to a later activation by hand.
+        self.game.script_talks.clear();
         done
     }
 
@@ -2208,6 +2255,8 @@ type UsesAndLoads<'w> = (
     Option<ResMut<'w, crate::doors::Doors>>,
     MessageWriter<'w, crate::save::LoadRefused>,
     Option<Res<'w, crate::save::PendingEngine>>,
+    // A co-op guest's join in progress: its triggers are not fired (`crate::save::KeepSolo`).
+    Option<Res<'w, crate::save::KeepSolo>>,
     Option<Res<'w, crate::tweaks::TweakSettings>>,
 );
 
@@ -2272,7 +2321,7 @@ pub(crate) fn run_scripts(
     mut travel: MessageWriter<TravelRequest>,
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
-    (mut sit, mut terminals, mut doors, mut refused, pending_engine, tweak_settings): UsesAndLoads,
+    (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
     paused: Res<crate::pause::Paused>,
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open): ScreenAndMenus,
 ) {
@@ -2380,6 +2429,9 @@ pub(crate) fn run_scripts(
                     script_runner(&mut rt, &mut sim, Moment::Restart);
                     // The new game's files wait for its first frame (`new_game_files`).
                     rt.new_game_files = true;
+                    // The player's trees are told from the start, so a new-game file's
+                    // first question about the player's model finds them.
+                    rt.game.scene.watch(FormId::PLAYER_REF);
                 }
                 let from_source = data.issues.count("script_compiled_from_source");
                 let failed = data.issues.count("script_source_does_not_compile");
@@ -2448,9 +2500,10 @@ pub(crate) fn run_scripts(
     }
     if mods_ticks.frames > 0 {
         info!("scripts: the Mods page closed after {} MenuMode frames", mods_ticks.frames);
-        mods_ticks.frames = 0;
         if let Some(rt) = st.rt.as_mut() {
-            with_world(rt, &mut sim, |rt| rt.game.page_menu_event(fnv_game::game::menus::START, false));
+            with_world(rt, &mut sim, |rt| crate::tiles::mods::close(&mut rt.game, &mut mods_ticks));
+        } else {
+            *mods_ticks = Default::default();
         }
     }
     if paused.0 || screen.active() {
@@ -2559,7 +2612,9 @@ pub(crate) fn run_scripts(
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let n = rt.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None) + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
                 info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
-                log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
+                // Its Script Runner files wait for the player's models, as a new game's do.
+                rt.load_files = true;
+                rt.game.scene.watch(FormId::PLAYER_REF);
             }
         }
         rt.observe_inventory();
@@ -2579,8 +2634,29 @@ pub(crate) fn run_scripts(
             info!("script: the player used {item}: {} effect(s) started", r.effects.len());
         }
         rt.follow_player();
-        if std::mem::take(&mut rt.new_game_files) {
-            log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
+        // The new game's files run once the player's models are in place, as in the
+        // original, where a new game's scripts start with the player loaded [observed: B42
+        // Inertia's `ln_B42Inertia.txt` asks `Player.GetNifScale "NeckController" 2` one
+        // frame after it runs; on NVForever's first frame the first-person tree was not yet
+        // told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
+        // log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
+        // log nvforever-20261125-153358-7876.log]. At most NEW_GAME_FILES_WAIT frames.
+        if rt.new_game_files || rt.load_files {
+            let ready = !rt.game.scene.uses_separate_player_models()
+                || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
+            rt.new_game_files_waited += 1;
+            if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
+                if !ready {
+                    info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
+                }
+                rt.new_game_files_waited = 0;
+                if std::mem::take(&mut rt.load_files) {
+                    log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
+                }
+                if std::mem::take(&mut rt.new_game_files) {
+                    log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
+                }
+            }
         }
         if std::mem::take(&mut rt.opening_pending) {
             // The extender's NewGame event as the new game begins; a `--cell` start is
@@ -2636,7 +2712,7 @@ pub(crate) fn run_scripts(
         // `script_trigger::update`, #2571).
         rt.game.loading = loading;
         if !rt.game.paused() {
-            crate::script_trigger::update(rt, &play, &phys, player_capsule);
+            crate::script_trigger::update(rt, &play, &phys, player_capsule, joining.is_some());
         }
         rt.game.cfg.frame_seconds = dt;
         // Scripts' GetFallTimeElapsed (`fnv_game::nvse_gaps`).
@@ -2765,6 +2841,9 @@ pub(crate) fn run_scripts(
         }
     }
     let feet = phys.player.as_ref().map(|c| c.feet);
+    // A co-op guest's quests are the host's: the guest's game shows those messages
+    // (nvforever `coop`), not its own.
+    let guest = rt.game.coop_guest;
     for e in effects {
         // The player's own trip through a door, not a script's MoveTo (`Loading::arriving`).
         let door = matches!(e, ScriptEffect::DoorTravel(_));
@@ -2821,6 +2900,9 @@ pub(crate) fn run_scripts(
                 }
                 info!("on screen: {}", note.text.trim().replace('\n', " / "));
                 corner.push(note);
+            }
+            ScriptEffect::Quest(n) if guest && !matches!(n, crate::script_events::QuestNotice::Discovered(_)) => {
+                debug!("quest message (this game's own, not shown to a co-op guest): {}", crate::quest_messages::describe(&n));
             }
             // ShowOff's ToggleQuestMessages 0: no quest line is shown (`UiRequests::quest_messages_off`).
             ScriptEffect::Quest(n) if rt.game.ui.quest_messages_off => info!("quest message dropped (ToggleQuestMessages 0): {}", crate::quest_messages::describe(&n)),
@@ -3119,6 +3201,8 @@ impl ScriptState {
             session_epoch: 0,
             opening_pending: false,
             new_game_files: false,
+            new_game_files_waited: 0,
+            load_files: false,
             wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
@@ -3450,3 +3534,6 @@ mod stewie_profile_tests;
 
 #[cfg(test)]
 mod clearance_tests;
+
+#[cfg(test)]
+mod window_size_restore_tests;

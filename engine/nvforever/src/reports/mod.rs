@@ -5,7 +5,7 @@
 //!   `NVForever.ini` (`fnv_install::reports`). A player's start that has no answer for the
 //!   current [`CONSENT_VERSION`] shows the popup once; the answer is stored at once. Off,
 //!   whatever the INI says, in a developer or smoke run (`--data` / `NVFOREVER_DATA`), a
-//!   run a test aid drives, and with `NVF_REPORTS=0`. A run a load was handed over to
+//!   run a test aid drives, player 2's game of split screen, and with `NVF_REPORTS=0`. A run a load was handed over to
 //!   (handoff.rs: loading a save starts a new process) follows the stored answer and never
 //!   asks; it is where the player plays after a load, so it collects and sends like any. `NVF_REPORTS=1` turns it on without asking (tests; such a run sends
 //!   only to `NVF_REPORTS_ENDPOINT`, never to the project's server).
@@ -207,6 +207,10 @@ fn forced_off(developer_data: bool) -> Option<&'static str> {
     }
     if std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run)) {
         return Some("a test aid drives this run");
+    }
+    // Player 2's game of split screen: player 1's game reports the session (player 2's game does no more than it must).
+    if std::env::var_os(crate::split::P2_ENV).is_some() {
+        return Some("player 2 of split screen (player 1's game reports)");
     }
     developer_data.then_some("a developer or smoke run (--data)")
 }
@@ -462,6 +466,12 @@ struct Collector {
     here: anomaly::Here,
     /// When the last loading screen went down (real seconds).
     load_ended: f64,
+    /// Whether the start load already attached [`crate::start_times::PreWindowTimes`].
+    pre_window_reported: bool,
+    /// Until when (real seconds) the frames are not play: the window lost or got back its
+    /// focus, was covered, shown again or minimised, or the app was suspended or resumed
+    /// (`track_away`).
+    away_until: f64,
     detectors: anomaly::Detectors,
 }
 
@@ -524,10 +534,12 @@ impl Plugin for ReportsPlugin {
                 load: None,
                 here: Default::default(),
                 load_ended: 0.0,
+                pre_window_reported: false,
+                away_until: 0.0,
                 detectors: Default::default(),
             })
             .add_systems(Startup, (read_gpu, read_window))
-            .add_systems(Update, (collect, track_loads, list_model_sources, detect.after(nvf_play::control::enforce_locks)).chain())
+            .add_systems(Update, (track_away, collect, track_loads, list_model_sources, detect.after(nvf_play::control::enforce_locks)).chain())
             // After Bevy's window-closed exit (AppExit in Last): else a window closed by the
             // player missed the clean end and the run was sent as a native crash (#2203).
             .add_systems(Last, (controls::detect, write_summary.after(bevy::window::ExitSystems)).chain());
@@ -647,6 +659,7 @@ fn read_window(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut c
 /// Every frame: its time in the camera's place, cells visited, time in each worldspace.
 fn collect(
     time: Res<Time>,
+    real: Res<Time<Real>>,
     player: Option<Res<nvf_play::player::Player>>,
     cam: Query<&GlobalTransform, With<crate::fly::FlyCam>>,
     streamer: Option<Res<crate::world::Streamer>>,
@@ -680,9 +693,10 @@ fn collect(
         c.summary.places.push(Place { name: place.clone(), interior, ..Default::default() });
         c.summary.places.len() - 1
     });
-    // The first frames after a load are the load, not play.
+    // The first frames after a load are the load, not play; nor are frames with the game
+    // away (`track_away`).
     let ms = time.delta_secs() * 1000.0;
-    if ms > 0.0 && t_s > 2 {
+    if ms > 0.0 && t_s > 2 && !c.away(real.elapsed_secs_f64(), real.delta_secs_f64()) {
         c.summary.places[i].add_frame(ms, t_s, &cell_name);
     }
     if !interior {
@@ -700,10 +714,33 @@ fn collect(
 /// new run, which starts with it), `fast_travel` (FastTravelLanding), `door` (a load door's
 /// arrival) or `other` (a script or the console moving the player). A run's own cover before
 /// it hands a load over is never timed: the run ends under it.
+/// Payload and threshold check for `slow_load` (#2407, #3127): the start load
+/// (`new_game` / `save_load`) includes the pre-window startup durations (`before_window`)
+/// and counts them toward [`anomaly::SLOW_LOAD_MS`] so a slow pre-window wait with a short
+/// loading screen is still reported [design, #3127].
+fn slow_load_payload(
+    kind: &str,
+    load_ms: f32,
+    phases: Option<serde_json::Value>,
+    before_window: Option<&crate::start_times::PreWindowTimes>,
+) -> Option<serde_json::Value> {
+    let pre_ms = before_window.map_or(0.0, |p| p.total_ms() as f32);
+    if load_ms + pre_ms <= anomaly::SLOW_LOAD_MS {
+        return None;
+    }
+    let mut obj = serde_json::json!({ "load": kind, "ms": load_ms.round(), "phases": phases });
+    if let Some(pre) = before_window {
+        obj["before_window"] = pre.to_json();
+        obj["total_ms"] = serde_json::json!((load_ms + pre_ms).round());
+    }
+    Some(obj)
+}
+
 fn track_loads(
     real: Res<Time<Real>>,
     loading: Option<Res<nvf_play::loading::Loading>>,
     fast: Option<Res<nvf_play::save::FastTravelLanding>>,
+    pre_window: Option<Res<crate::start_times::PreWindowTimes>>,
     mut c: ResMut<Collector>,
 ) {
     let Some(loading) = loading else { return };
@@ -734,15 +771,23 @@ fn track_loads(
             c.load = None;
             c.load_ended = now;
             let ms = ((now - t) * 1000.0) as f32;
-            if ms > anomaly::SLOW_LOAD_MS {
+            let before_window = (!c.pre_window_reported && matches!(kind, "new_game" | "save_load")).then_some(pre_window.as_deref()).flatten();
+            if before_window.is_some() {
+                c.pre_window_reported = true;
+            }
+            // Where the time went (issue #2407, #3127): each wait's end, the longest frame,
+            // pipeline compile timings, and for the start load the pre-window durations.
+            let phases = loading.last_phases.as_ref().map(|p| {
+                let until: serde_json::Map<String, serde_json::Value> = p.until.iter().map(|(n, t)| (n.to_string(), serde_json::json!((t * 1000.0).round()))).collect();
+                let pl = &p.pipelines;
+                // Where the pipelines' time went (#2407), ms summed over the compile threads.
+                let pipelines = serde_json::json!({ "compiled": pl.pipelines, "queued_ms": pl.queued_ms.round(), "lock_ms": pl.lock_ms.round(), "compose_ms": pl.compose_ms.round(), "modules_ms": pl.naga_ms.round(), "create_ms": pl.create_ms.round() });
+                serde_json::json!({ "until_ms": until, "longest_frame_ms": (p.longest_frame * 1000.0).round(), "frames": p.frames, "read_files": p.reads.files, "read_mb": (p.reads.bytes as f64 / 1e5).round() / 10.0, "read_ms": (p.reads.read_ns as f64 / 1e6).round(), "queued_ms": (p.reads.queued_ns as f64 / 1e6).round(), "pipelines": pipelines })
+            });
+            if let Some(payload) = slow_load_payload(kind, ms, phases, before_window) {
                 let c = &mut *c;
                 let t_s = c.started.elapsed().as_secs();
-                // Where the time went (issue #2407): each wait's end and the longest frame.
-                let phases = loading.last_phases.as_ref().map(|p| {
-                    let until: serde_json::Map<String, serde_json::Value> = p.until.iter().map(|(n, t)| (n.to_string(), serde_json::json!((t * 1000.0).round()))).collect();
-                    serde_json::json!({ "until_ms": until, "longest_frame_ms": (p.longest_frame * 1000.0).round(), "frames": p.frames, "read_files": p.reads.files, "read_mb": (p.reads.bytes as f64 / 1e5).round() / 10.0, "read_ms": (p.reads.read_ns as f64 / 1e6).round(), "queued_ms": (p.reads.queued_ns as f64 / 1e6).round() })
-                });
-                c.detectors.fire(&mut c.summary, &c.here, t_s, "slow_load", serde_json::json!({ "load": kind, "ms": ms.round(), "phases": phases }));
+                c.detectors.fire(&mut c.summary, &c.here, t_s, "slow_load", payload);
             }
             match c.summary.loads.iter_mut().find(|(k, _)| k == kind) {
                 Some((_, l)) => l.times_ms.push(ms),
@@ -791,11 +836,19 @@ fn asks_to_move(state: &str, intent: Option<&nvf_play::player::MoveIntent>, held
 
 #[cfg(test)]
 mod stuck_tests {
-    use super::asks_to_move;
+    use super::{asks_to_move, away_frame};
     use nvf_play::player::MoveIntent;
 
     /// #3046: keys held while a script locks movement (Doc Mitchell's opening) or furniture
     /// holds the player are not a player stuck; the same keys free are.
+    #[test]
+    fn frames_after_the_game_was_away_are_not_play() {
+        assert!(away_frame(10.5, 0.4, 11.0), "within a second of a focus change");
+        assert!(!away_frame(11.5, 0.4, 11.0), "after it");
+        assert!(away_frame(500.0, 45.0, 0.0), "the machine slept");
+        assert!(!away_frame(500.0, 2.0, 0.0), "a long frame in play is a hitch");
+    }
+
     #[test]
     fn held_keys_count_only_when_the_player_could_move() {
         let forward = MoveIntent { forward: 1.0, ..MoveIntent::default() };
@@ -804,6 +857,48 @@ mod stuck_tests {
         assert!(!asks_to_move("menu", Some(&forward), false));
         assert!(!asks_to_move("playing", Some(&MoveIntent::default()), false));
         assert!(!asks_to_move("playing", None, false));
+    }
+}
+
+impl Collector {
+    /// Whether a frame that ends `now` (real seconds) after `dt` seconds is the game away
+    /// rather than play ([`away_frame`]).
+    fn away(&self, now: f64, dt: f64) -> bool {
+        away_frame(now, dt, self.away_until)
+    }
+}
+
+/// Seconds after the window or the app comes back during which frames are not counted as
+/// play [design, #3043: the first frames after a focus change or a resume carry the time
+/// away, and pipelines or textures the driver dropped while hidden are made again].
+pub const AWAY_SETTLE_SECS: f64 = 1.0;
+/// A frame this long or longer is taken as the machine having slept (no window message
+/// comes for a sleep) [design, #3043: no hitch a report has shown runs this long; a real
+/// stall that long is a hang, which the crash handler's watchdog reports].
+pub const AWAY_FRAME_SECS: f64 = 30.0;
+
+/// Whether a frame that ends at `now` (real seconds) and lasted `dt` is the game away, not
+/// play: it ends before `away_until` (a focus change, a cover or a suspend in the
+/// [`AWAY_SETTLE_SECS`] before), or it lasted [`AWAY_FRAME_SECS`] or more. Such frames
+/// count neither as hitches nor in the places' frame times [design, #3043: "decide whether
+/// a frame after a suspend counts as a hitch": it does not].
+pub fn away_frame(now: f64, dt: f64, away_until: f64) -> bool {
+    now <= away_until || dt >= AWAY_FRAME_SECS
+}
+
+/// Frames are not play for [`AWAY_SETTLE_SECS`] after the primary window loses or gets
+/// back its focus, is covered or shown again (minimised included), or the app is
+/// suspended or resumed, and while the window does not have the focus at all.
+fn track_away(
+    real: Res<Time<Real>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    (mut focus, mut occluded, mut life): (MessageReader<bevy::window::WindowFocused>, MessageReader<bevy::window::WindowOccluded>, MessageReader<bevy::window::AppLifecycle>),
+    mut c: ResMut<Collector>,
+) {
+    let changed = focus.read().count() + occluded.read().count() + life.read().count() > 0;
+    let unfocused = windows.single().is_ok_and(|w| !w.focused);
+    if changed || unfocused {
+        c.away_until = real.elapsed_secs_f64() + AWAY_SETTLE_SECS;
     }
 }
 
@@ -843,7 +938,8 @@ fn detect(
     // A hitch: a frame over the limit while the world runs (not behind a loading screen).
     let ms = real.delta_secs() * 1000.0;
     let settled = real.elapsed_secs_f64() - c.load_ended > anomaly::HITCH_SETTLE_SECS && t_s > 20;
-    if ms > anomaly::HITCH_MS && !loading_now && settled && matches!(c.here.state, "playing" | "viewer") {
+    let away = c.away(real.elapsed_secs_f64(), real.delta_secs_f64());
+    if ms > anomaly::HITCH_MS && !loading_now && settled && !away && matches!(c.here.state, "playing" | "viewer") {
         c.detectors.fire(&mut c.summary, &c.here, t_s, "hitch", serde_json::json!({ "ms": ms.round() }));
     }
     // Movement keys held count only when the player could move: not while scripts lock
@@ -1163,5 +1259,40 @@ Path=x
         assert_eq!(upload::end_of(&std::fs::read(&s2).unwrap()).as_deref(), Some("native"));
         assert!(p2.panic.is_none() && p2.log.is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slow_load_includes_pre_window_startup_times_and_threshold() {
+        let pre = crate::start_times::PreWindowTimes {
+            total: 48.0,
+            plugins: 9.0,
+            save: Some(0.5),
+            archives: 7.5,
+            index: 21.0,
+            lod: 0.2,
+            actors: Some(4.8),
+            residents: Some(3.0),
+            furniture: Some(1.0),
+            nav: Some(1.0),
+        };
+        // A 5 s loading screen after a 48 s pre-window wait exceeds SLOW_LOAD_MS (20 s).
+        let fired = slow_load_payload("save_load", 5_170.0, None, Some(&pre)).expect("fires slow_load");
+        assert_eq!(fired["load"], "save_load");
+        assert_eq!(fired["ms"], 5170.0);
+        assert_eq!(fired["total_ms"], 53170.0);
+        assert_eq!(fired["before_window"]["total_ms"], 48000.0);
+        assert_eq!(fired["before_window"]["index_ms"], 21000.0);
+        assert_eq!(fired["before_window"]["save_ms"], 500.0);
+
+        // A fast start stays below SLOW_LOAD_MS.
+        let fast = crate::start_times::PreWindowTimes { total: 2.0, ..Default::default() };
+        assert!(slow_load_payload("new_game", 5_000.0, None, Some(&fast)).is_none());
+
+        // Later in-game loads omit before_window and keep the existing payload shape.
+        let door = slow_load_payload("door", 25_000.0, None, None).expect("fires for slow door");
+        assert_eq!(door["load"], "door");
+        assert_eq!(door["ms"], 25000.0);
+        assert!(door.get("before_window").is_none());
+        assert!(door.get("total_ms").is_none());
     }
 }

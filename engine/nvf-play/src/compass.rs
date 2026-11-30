@@ -21,7 +21,7 @@
 //!   list 5 item 12 asked for a range by Perception (Perception × 2048 until #2348); the
 //!   fixed range follows the original instead (docs/owner-review.md).
 //! - **Discovery**: the Pip-Boy's DATA page notes the markers the player comes within the
-//!   radius of (`crate::pipboy::data`); each new one shows "You have discovered" over its
+//!   radius of (`crate::pipboy::data`); each new one shows "Place found" over its
 //!   name where quests are announced (`crate::quest_messages`), and gives the player
 //!   `iXPRewardDiscoverMapMarker` experience [observed: 10 in FalloutNV.esm, and "+10 XP"
 //!   on the owner's screenshot]. A save keeps the markers found.
@@ -375,6 +375,11 @@ pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResM
     if found.is_empty() {
         return;
     }
+    // A co-op guest sharing quest progress keeps what it found for its own save
+    // (coop-shared-progress.md §2).
+    if rt.game.coop_guest && rt.game.coop_joint_on {
+        rt.game.player.claims.markers.extend(found.iter().map(|(f, _)| FormId(*f)));
+    }
     let mut messages = messages;
     let xp = sim.forms.setting_f32("iXPRewardDiscoverMapMarker").map_or(DISCOVER_XP, |v| v as f64);
     for (form, name) in found {
@@ -472,7 +477,7 @@ fn gather(
     mut graph: Local<Option<DoorGraph>>,
     mut logged_quest: Local<Option<(usize, usize)>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
-    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>),
+    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range, mut quest_door_cache): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>, Local<QuestDoorCache>),
 ) {
     // The player's tweak leaves hostile actors off the compass [design: docs/design/tweaks.md].
     let hide_foes = tweaks.as_ref().is_some_and(|t| t.hide_enemy_markers);
@@ -539,7 +544,8 @@ fn gather(
                     continue;
                 }
                 let fighting = g.awareness.get(r).and_then(|a| a.combat_target()).is_some_and(|(t, _)| t == FormId::PLAYER_REF);
-                let hostile = fighting || g.would_attack(r, FormId::PLAYER_REF);
+                // On a co-op guest, the host's word too (`Game::coop_hostile`, empty outside co-op).
+                let hostile = fighting || g.coop_hostile.contains(&r) || g.would_attack(r, FormId::PLAYER_REF);
                 if hostile {
                     let x = offset(heading, here, [at[0], at[1]]);
                     let unseen = ["Invisibility", "Chameleon"].iter().filter_map(|n| fnv_game::functions::av_by_name(n)).any(|c| fnv_game::functions::actor_value_capped(g, r, c) > 0.0);
@@ -647,9 +653,10 @@ fn gather(
     // many of those are in the compass's window now.
     let (mut placed, mut shown) = (0, 0);
     if let (Some(loc), Some(st)) = (location.as_deref(), markers.as_deref()) {
+        quest_door_cache.sync_serial((sim.world.lock_serial(), sim.world.presence_serial()));
         for c in st.marked_targets() {
             let graph = graph.get_or_insert_with(|| DoorGraph::build(sim.refs));
-            let Some((pos, door)) = quest_mark_at(&sim, loc, graph, c.target, c.ignores_locks) else { continue };
+            let Some((pos, door)) = quest_mark_at(&sim, loc, graph, &mut quest_door_cache.routes, c.target, c.ignores_locks) else { continue };
             let itself = door.is_none();
             // The player's tweak: quest targets past this far are left off [design: docs/design/tweaks.md].
             if quest_reach > 0.0 && (pos[0] - feet[0]).hypot(pos[1] - feet[1]) > quest_reach {
@@ -768,12 +775,37 @@ fn place_moved(logged: &mut PlacesLogged, key: (u32, i32, usize), door: Option<F
     moved
 }
 
+/// Cached `DoorGraph::first_door` routes invalidated strictly by `World::lock_serial` and
+/// `World::presence_serial` so 10 Hz `compass::gather` polls in interiors do not re-run
+/// whole-world door BFS every 100 ms when no door lock or presence changed [design].
+#[derive(Default)]
+struct QuestDoorCache {
+    serial: (u64, u64),
+    routes: std::collections::HashMap<(QuestPlace, QuestPlace, bool), Option<FormId>>,
+}
+
+impl QuestDoorCache {
+    fn sync_serial(&mut self, serial: (u64, u64)) {
+        if self.serial != serial {
+            self.serial = serial;
+            self.routes.clear();
+        }
+    }
+}
+
 /// Where the compass marks quest target `target` for a player at `loc` (see the module
 /// notes): the target itself in the player's cell or worldspace, else the door of the
 /// player's place that starts the way to it (`fnv_game::quest_targets::DoorGraph`);
 /// `None` when no way through doors is known. With the door, or `None` for the target
 /// itself.
-fn quest_mark_at(sim: &SimState, loc: &Location, graph: &DoorGraph, target: FormId, ignores_locks: bool) -> Option<([f32; 3], Option<FormId>)> {
+fn quest_mark_at(
+    sim: &SimState,
+    loc: &Location,
+    graph: &DoorGraph,
+    routes: &mut std::collections::HashMap<(QuestPlace, QuestPlace, bool), Option<FormId>>,
+    target: FormId,
+    ignores_locks: bool,
+) -> Option<([f32; 3], Option<FormId>)> {
     let refs = sim.refs;
     let (cell, pos) = match sim.world.peek(target) {
         Some(s) => (s.cell?, s.pos),
@@ -790,7 +822,9 @@ fn quest_mark_at(sim: &SimState, loc: &Location, graph: &DoorGraph, target: Form
     if here == there {
         return Some((pos, None));
     }
-    let door = graph.first_door(&sim.world, here, there, ignores_locks)?;
+    let door = (*routes
+        .entry((here, there, ignores_locks))
+        .or_insert_with(|| graph.first_door(&sim.world, here, there, ignores_locks)))?;
     sim.world.peek(door).map(|s| s.pos).or_else(|| refs.get(door).map(|d| d.pos)).map(|p| (p, Some(door)))
 }
 
@@ -870,8 +904,14 @@ fn draw(
     mut spawned: Local<Spawned>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     (alpha, rise): (Option<Res<CompassAlpha>>, Option<Res<CompassRise>>),
+    mut rebuild: crate::interface::HudRebuild,
     mut ticks_logged: Local<[bool; 3]>,
 ) {
+    // The HUD made again (`crate::hud`): its new layer gets the marks from the next frame.
+    if rebuild.stale() {
+        spawned.0.clear();
+        return;
+    }
     let rise_of_mark = |k: usize| rise.as_ref().and_then(|r| r.0.get(k)).copied().unwrap_or(0);
     let companion = crate::tweaks::companion_colour(tweaks.as_deref());
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
@@ -1159,5 +1199,22 @@ mod tests {
             assert!(on_compass(x));
             assert!(!on_compass(x.signum() * 140.0));
         }
+    }
+
+    #[test]
+    fn quest_door_cache_preserves_routes_within_serial_and_clears_on_lock_or_presence_change() {
+        let mut cache = QuestDoorCache::default();
+        let key = (QuestPlace::Interior(FormId(0x10)), QuestPlace::World(FormId(0x20)), false);
+        cache.sync_serial((1, 1));
+        cache.routes.insert(key, Some(FormId(0x30)));
+        cache.sync_serial((1, 1));
+        assert_eq!(cache.routes.get(&key), Some(&Some(FormId(0x30))));
+        // Lock serial bump clears cached routes.
+        cache.sync_serial((2, 1));
+        assert!(cache.routes.is_empty());
+        cache.routes.insert(key, None);
+        // Presence serial bump clears cached routes too.
+        cache.sync_serial((2, 2));
+        assert!(cache.routes.is_empty());
     }
 }

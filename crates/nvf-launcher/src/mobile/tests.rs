@@ -85,7 +85,7 @@ fn settings_read_and_save_use_player_catalogue_without_overwriting_the_export_or
         version: env!("CARGO_PKG_VERSION").into(), layout: nvf_settings_layout::mobile_layout_stamp(),
         tabs: vec![
             menu::Tab { name: "Mobile".into(), label: "Mobile".into(), categories: vec![menu::Category { group: None, heading: Some("Movement".into()), rows: vec![row("touch-gyro-v1"), row("touch-layout-editor-v1")] }] },
-            menu::Tab { name: "Display".into(), label: "Display".into(), categories: vec![menu::Category { group: None, heading: None, rows: vec![row("borderless"), row("resolution"), row("dlss-model")] }] },
+            menu::Tab { name: "Display".into(), label: "Display".into(), categories: vec![menu::Category { group: None, heading: None, rows: vec![row("borderless"), row("resolution"), row("split-layout"), row("dlss-model")] }] },
         ],
     }.to_text();
     let export = fixture.home().join(menu::MENU_FILE);
@@ -107,6 +107,8 @@ fn settings_read_and_save_use_player_catalogue_without_overwriting_the_export_or
     assert_eq!(ini_get(&ini, "Settings", "touch-gyro-v1").as_deref(), Some("1"));
     assert_eq!(fs::read_to_string(&export).unwrap(), menu);
     assert!(fixture.call(json!({"action":"save_settings", "edits":{"borderless":"1"}}))["error"].is_string());
+    // Split screen's layout is desktop only, like the other screen rows.
+    assert!(fixture.call(json!({"action":"save_settings", "edits":{"split-layout":"Side by side"}}))["error"].is_string());
     assert_eq!(fs::read_to_string(&config).unwrap(), ini);
     let desktop_export = menu.replace(&nvf_settings_layout::mobile_layout_stamp(), &nvf_settings_layout::layout_stamp());
     fs::write(&export, desktop_export).unwrap();
@@ -154,10 +156,10 @@ fn android_lists_omit_dlss_and_news_off_never_requests_a_url() {
     fixture.ini("[Launcher]\nNews=0\n");
     let model = fixture.call(json!({"action":"settings", "edits":{}}));
     let rows = model["data"]["rows"].as_array().unwrap();
-    for key in ["upscaler", "frame-generation"] {
+    for (key, expected_len) in [("upscaler", 3), ("frame-generation", 2)] {
         let row = rows.iter().find(|r| r["key"] == key).unwrap();
         let choices = row["control"]["choices"].as_array().unwrap();
-        assert_eq!(choices.len(), 2);
+        assert_eq!(choices.len(), expected_len);
         assert!(choices.iter().all(|choice| !choice["name"].as_str().unwrap().to_ascii_lowercase().contains("dlss")));
         assert!(fixture.call(json!({"action":"save_settings", "edits": {(key): "DLSS"}}))["error"].is_string());
     }

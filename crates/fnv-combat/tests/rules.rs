@@ -1521,6 +1521,14 @@ fn thrown_grenades_roll_launcher_rounds_do_not() {
     let fall = (2.0 * 110.0 / (1.5 * G)).sqrt();
     assert!((at - fall).abs() < 0.02 && (point[0] - 1750.0 * fall).abs() < 20.0, "{point:?} {at}");
     assert!(matches!(&ev[..], [ProjEvent::Hit { .. }, ProjEvent::Explode { point: p, .. }] if (p[0] - point[0]).abs() < 1e-3), "{ev:?}");
+    // A slow roll comes to rest before the fuse, as the original's taps did (o32_throw):
+    // 300 units/s keeps 180, which 140 a second stops in about 1.3 s, some 115 units on.
+    let tap = ProjectileStats { alt_trigger_timer: 2.5, ..proj("Lobber", &["Explosion", "Alt. Trigger"], 300.0, 1.0) };
+    let mut slow = Projectile::spawn(&tap, Some(BOOM), [0.0, 0.0, 20.0], [1.0, 0.0, 0.0], Some(1), G, &t);
+    fly(&mut slow, &floor, 2.2);
+    let (landed_at, _) = slow.first_contact.expect("it landed");
+    let rolled = slow.pos[0] - landed_at[0];
+    assert!(slow.landed && (80.0..160.0).contains(&rolled), "{rolled} {:?}", slow.pos);
     // A frag mine is no thrown grenade: it settles where it lands.
     let mine = ProjectileStats { alt_trigger_timer: 1.0, alt_trigger_proximity: 100.0, ..proj("Lobber", &["Explosion", "Alt. Trigger"], 0.0, 1.0) };
     assert!(!Projectile::spawn(&mine, Some(BOOM), [0.0; 3], [1.0, 0.0, 0.0], Some(1), G, &t).rolls);
@@ -1847,6 +1855,25 @@ fn the_radius_buff_keeps_the_inner_part_whole() {
 /// #3023: a weapon whose Ammo Use is 0 (the Laser Detonator: automatic, a clip of one, Fire
 /// Rate 10) spends no round a shot: held, it fires at its rate with no reload between
 /// shots, from an empty magazine and with nothing carried.
+#[test]
+fn armour_penetrated_tracks_the_20_percent_floor_for_both_dt_and_pure_dr() {
+    let mut w = WeaponStats { base_damage: 22, projectile_count: 1, ..Default::default() };
+    w.skill = Some("Guns".into());
+    let a = Attacker { skill: 100.0, ..Default::default() };
+    // DT=17: 22-17=5 > 4.4 (penetrated); DT=18: 22-18=4 < 4.4 (clamped to floor).
+    let d17 = hit(&w, 1, &a, &Target { dt: 17.0, ..Default::default() }, &[], HitPart::default(), 0.99);
+    let d18 = hit(&w, 1, &a, &Target { dt: 18.0, ..Default::default() }, &[], HitPart::default(), 0.99);
+    assert!(d17.armour_penetrated && (d17.dealt - 5.0).abs() < 1e-4);
+    assert!(!d18.armour_penetrated && (d18.dealt - 4.4).abs() < 1e-4);
+    // Pure DR=79%: 22*0.21=4.62 > 4.4 (penetrated); DR=81% & DR=85%: clamped to floor 4.4.
+    let dr79 = hit(&w, 1, &a, &Target { dr: 79.0, ..Default::default() }, &[], HitPart::default(), 0.99);
+    let dr81 = hit(&w, 1, &a, &Target { dr: 81.0, ..Default::default() }, &[], HitPart::default(), 0.99);
+    let dr85 = hit(&w, 1, &a, &Target { dr: 85.0, ..Default::default() }, &[], HitPart::default(), 0.99);
+    assert!(dr79.armour_penetrated && (dr79.dealt - 4.62).abs() < 1e-3);
+    assert!(!dr81.armour_penetrated && (dr81.dealt - 4.4).abs() < 1e-4);
+    assert!(!dr85.armour_penetrated && (dr85.dealt - 4.4).abs() < 1e-4);
+}
+
 #[test]
 fn ammo_use_zero_spends_no_round_and_never_reloads() {
     let t = CombatTuning::default();

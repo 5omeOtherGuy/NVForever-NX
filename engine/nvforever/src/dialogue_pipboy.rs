@@ -19,7 +19,7 @@ use nvf_play::dialogue_device::{DeviceKind, DeviceView, Request};
 use std::sync::Arc;
 
 // Dedicated layer separate from `creator_view::STUDIO_LAYER` (17) and `terminal_view` (16).
-const LAYER: usize = 22;
+pub(crate) const LAYER: usize = 22;
 const PLACE: Vec3 = Vec3::new(16384.0, 16384.0, 16384.0);
 const FOV: f32 = 0.5;
 const UV_ATTEMPTS: i32 = 16;

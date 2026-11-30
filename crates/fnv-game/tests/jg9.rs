@@ -125,9 +125,14 @@ fn sounds_from_files_and_holotapes() {
     assert_eq!(n(&mut g, r#"PlaySoundFile "Data\Sound\fx\nosuch.wav""#), 1.0);
     assert_eq!(n(&mut g, r#"PlaySoundFile "..\escape.wav""#), 1.0);
     assert_eq!(g.other.jg9.path_sounds.len(), before_paths);
-    // PlaySoundFade: a SOUN at the player, faded in.
+    // StopSoundFile returns 1 even when idle; bare PlaySound3DFromPath returns 1 (playing
+    // nothing [hypothesis]); PlaySoundFade rejects non-SOUN forms returning 0 [observed: w6d3_39].
+    assert_eq!(n(&mut g, "StopSoundFile"), 1.0);
+    assert_eq!(n(&mut g, "StopSoundFile"), 1.0);
+    assert_eq!(n(&mut g, r#"PlaySound3DFromPath "Data\Sound\fx\test.wav""#), 1.0);
     assert_eq!(n(&mut g, "player.PlaySoundFade TestSound 2"), 1.0);
     assert_eq!(g.sound_requests.last().map(|r| (r.sound, r.at)), Some((FormId(SOUN), Some(FormId::PLAYER_REF))));
+    assert_eq!(n(&mut g, "player.PlaySoundFade TestTerminal 2"), 0.0);
     // Holotapes: a form that is no note plays nothing; StopHolotape plays its sound.
     assert_eq!(n(&mut g, "PlayHolotape TestSound"), 0.0);
     assert_eq!(n(&mut g, "StopHolotape"), 1.0);
@@ -174,15 +179,22 @@ fn markers_moves_and_told_values() {
     assert_eq!(n(&mut g, "AudioMarkerGetCurrent"), f64::from(FormId::PLAYER_REF.0));
     assert_eq!(n(&mut g, "player.AudioMarkerGetProperty 0"), 1500.0);
     assert!((n(&mut g, "player.AMKGetProp 2") - 0.67).abs() < 1e-6);
-    assert_eq!(n(&mut g, "player.AudioMarkerSetProperty 0 900"), 1.0);
+    // AudioMarkerSetProperty (probed on prop 0 and OOB 3; props 1/2 [hypothesis]) and
+    // AudioMarkerSetController return 0 on success while applying the edit [observed: w6d3p2_38].
+    assert_eq!(n(&mut g, "player.AudioMarkerSetProperty 0 900"), 0.0);
     assert_eq!(n(&mut g, "player.AudioMarkerGetProperty 0"), 900.0);
+    assert_eq!(n(&mut g, "player.AudioMarkerSetController TestSound"), 0.0);
+    assert_eq!(n(&mut g, "player.AudioMarkerGetController"), f64::from(SOUN));
     assert!(g.other.jg9.markers_changed);
     assert_eq!(n(&mut g, "player.AudioMarkerSetProperty 3 1"), 0.0, "no property 3");
     // The moves, for the engine.
     let _ = q(&mut g, "player.Jump");
-    let _ = q(&mut g, "SetAutoMove 1");
-    let _ = q(&mut g, "SetPlayerMovementFlags 513");
-    let _ = q(&mut g, "player.SetVelEx 10 20 300");
+    assert_eq!(n(&mut g, "SetAutoMove 1"), 1.0);
+    // [observed: w6d3_40: SetPlayerMovementFlags 0 -> 1 and rDoc.SetVelEx 0 0 0 -> 1;
+    // hypothesis: non-zero args also return 1, negative/missing SetPlayerMovementFlags and
+    // bare SetVelEx return 0].
+    assert_eq!(n(&mut g, "SetPlayerMovementFlags 513"), 1.0);
+    assert_eq!(n(&mut g, "player.SetVelEx 10 20 300"), 1.0);
     let st = &g.other.jg9;
     assert_eq!(st.jumps, vec![FormId::PLAYER_REF]);
     assert_eq!(st.auto_move, Some(true));
@@ -194,20 +206,36 @@ fn markers_moves_and_told_values() {
     g.other.jg9.grenade_hold = 0.75;
     g.other.jg9.compass_hostile = [Some(2), None];
     let mut sky = [[0.0; 3]; 10];
-    sky[4] = [255.0, 227.0, 170.0];
+    sky[4] = [255.0, 204.0, 51.0];
     g.other.jg9.sky_colors = Some(sky);
     assert_eq!(n(&mut g, "player.GetRunSpeed"), 344.0);
     assert_eq!(n(&mut g, "player.GetCalculatedSpread"), 1.25);
     assert_eq!(n(&mut g, "GetGrenadeHoldTime"), 0.75);
     assert_eq!(n(&mut g, "GetNearestCompassHostileDirection"), 2.0);
     assert_eq!(n(&mut g, "GetNearestCompassHostileDirection 1"), -1.0, "none that is not invisible");
-    assert_eq!(q(&mut g, "int r\nint gr\nint b\nGetCurrentSkyColor 4 r gr b\nSetFunctionValue (r * 1000000 + gr * 1000 + b)"), XVal::Num(255_227_170.0));
+    // Normalized 0..1 float channels; out-of-range type returns 0 and leaves variables
+    // unchanged [observed: w6_t1_09_jg_sky_color_interior].
+    assert_eq!(
+        q(&mut g, "float r = 111\nfloat gr = 222\nfloat b = 333\nint ok = GetCurrentSkyColor 4 r gr b\nSetFunctionValue (sv_Construct \"%g %.1f %.1f %.1f\" ok r gr b)"),
+        XVal::Str("1 1.0 0.8 0.2".into())
+    );
+    assert_eq!(
+        q(&mut g, "float r = 111\nfloat gr = 222\nfloat b = 333\nint ok = GetCurrentSkyColor 10 r gr b\nSetFunctionValue (sv_Construct \"%g %.0f %.0f %.0f\" ok r gr b)"),
+        XVal::Str("0 111 222 333".into())
+    );
     g.other.jg9.sky_colors = None;
-    assert_eq!(n(&mut g, "GetCurrentSkyColor 4 0 0 0"), 0.0, "no sky indoors");
+    assert_eq!(
+        q(&mut g, "float r = 111\nfloat gr = 222\nfloat b = 333\nint ok = GetCurrentSkyColor 4 r gr b\nSetFunctionValue (sv_Construct \"%g %.0f %.0f %.0f\" ok r gr b)"),
+        XVal::Str("0 111 222 333".into()),
+        "headless with no sky preserves variables"
+    );
     // FOV: the INI's defaults without a SetCameraFOV (75 and 55; see docs/spec-notes/ext-jg9.md).
     assert_eq!(n(&mut g, "player.GetPlayerCamFOV 0"), 75.0);
     assert_eq!(n(&mut g, "player.GetPlayerCamFOV 1"), 55.0);
     assert_eq!(n(&mut g, "player.GetPlayerCamFOV 2"), 55.0, "first person until the engine tells");
+    // 1P Player.GetPlayerCamFOV 3 returns 55.0 [observed: w6d3_40]; generalizing to active
+    // camera FOV in 3P and for all other OOB, negative, or omitted args is [hypothesis].
+    assert_eq!(n(&mut g, "player.GetPlayerCamFOV 3"), 55.0);
     g.other.jg9.third_person = true;
     assert_eq!(n(&mut g, "player.GetPlayerCamFOV 2"), 75.0);
     // The settings page's values once the engine tells them (at start, then after a

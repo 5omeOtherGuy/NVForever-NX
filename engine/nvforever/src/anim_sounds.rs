@@ -508,7 +508,9 @@ fn run_script_lines(mut s: ResMut<AnimSounds>, script: Option<ResMut<nvf_play::s
     let Some(rt) = script.bypass_change_detection().rt.as_mut() else { return };
     let sim = sim.bypass_change_detection();
     for (actor, line) in lines {
-        let src = format!("Begin Function {{}}\n{line}\nEnd");
+        // `%r` in a key is a line break (the keys of the B42 Interact animations hold two lines:
+        // `DispatchEventAlt "B42Rx"%rprint "..."`) [observed: the keys' bytes in the `.kf` files].
+        let src = format!("Begin Function {{}}\n{}\nEnd", line.replace("%r", "\n"));
         let ctx = fnv_game::game::RunCtx { self_ref: Some(FormId(actor)), ..Default::default() };
         if let Err(e) = nvf_play::script::with_world(rt, sim, |rt| rt.game.run_query(&src, ctx)) {
             if said.insert(line.clone()) {
@@ -969,6 +971,8 @@ mod tests {
         sounds.lines.push((FormId::PLAYER_REF.0, "Player.AuxVarSetStr \"*_InjMP\" \"B42Inject\\Stimpak01.nif\"".into()));
         sounds.lines.push((FormId::PLAYER_REF.0, "Player.AuxVarSetFlt \"*_InjM\" 19".into()));
         sounds.lines.push((FormId::PLAYER_REF.0, "ThisLineIsNotAScript((".into()));
+        // Two lines in one key, joined by `%r`.
+        sounds.lines.push((FormId::PLAYER_REF.0, "Player.AuxVarSetFlt \"*_A\" 5%rPlayer.AuxVarSetFlt \"*_B\" 6".into()));
         world.insert_resource(sounds);
         world.run_system_once(run_script_lines).unwrap();
         assert!(world.resource::<AnimSounds>().lines.is_empty(), "taken");
@@ -978,6 +982,10 @@ mod tests {
         assert_eq!(got, XVal::Num(19.0), "the second key's line ran, after the first, and the bad line did not stop it");
         let path = game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetStr \"*_InjMP\")\nEnd", RunCtx::default()).unwrap();
         assert_eq!(path, XVal::Str("B42Inject\\Stimpak01.nif".into()));
+        for (var, want) in [("*_A", 5.0), ("*_B", 6.0)] {
+            let got = game.run_query(&format!("Begin Function {{}}\nSetFunctionValue (Player.AuxVarGetFlt \"{var}\")\nEnd"), RunCtx::default()).unwrap();
+            assert_eq!(got, XVal::Num(want), "a `%r` in the key is a line break: {var}");
+        }
     }
 
     use super::*;

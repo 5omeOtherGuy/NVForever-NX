@@ -583,6 +583,15 @@ What holds for a texture swap and overlapping fades (#3105):
   shapes alike, including two ends in one update and either command-flush ordering) restore
   the mesh's own or swapped material opaque [documented: tests in `fade.rs`,
   `texture_swap.rs`, `effect_shaders.rs`, `nif_mirror.rs`].
+- **Effect shader holes with swaps, edits, projected screens and fades (#5134).** A holes
+  play's temporary copy is marked (`nvf_assets::nif_material::HoledCopy`, source and copy),
+  and `persistent_material` and the extra camera's own-material lookup see through it, so a
+  swap, a script's material edit or a projected screen changes the material beneath it and
+  the play copies the new one (dropping its old copy); the play's end gives back that
+  material, unholed and with its height map. Under a fade or `SetActorAlpha` the holed copy
+  is the fade's original (`queue_retarget`), the play never puts it on over the fade's
+  see-through copy, and that copy's holes open with the play; either may end first
+  [documented: tests in `effect_shaders.rs` and `nif_mirror.rs`, not run on a game yet].
 
 ## Reflections on authored materials
 

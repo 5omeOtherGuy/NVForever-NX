@@ -140,6 +140,7 @@ type DrawnMaterials<'w, 's> = Query<
         Option<&'static MeshMaterial3d<NifMaterial>>,
         Option<&'static crate::mesh_terrain_blend::BlendShape>,
         Option<&'static nvf_assets::nif_material::MaterialOverride>,
+        Option<&'static nvf_assets::nif_material::HoledCopy>,
     ),
 >;
 
@@ -260,9 +261,20 @@ fn resolve_node(
     None
 }
 
+/// The screen's own material as worn now: beneath a cloak and an effect shader's holed copy
+/// (#5134), so a holes play over the screen neither hides the projected copy from the
+/// restore nor is adopted as the screen's original.
+fn own_material<'a>(
+    handle: &'a Handle<NifMaterial>,
+    drawing: Option<&'a nvf_assets::nif_material::MaterialOverride>,
+    holed: Option<&'a nvf_assets::nif_material::HoledCopy>,
+) -> &'a Handle<NifMaterial> {
+    nvf_assets::nif_material::unholed(nvf_assets::nif_material::plain_material(handle, drawing), holed)
+}
+
 fn restore_target_material(entity: Entity, owner: TargetMaterialOwner, commands: &mut Commands, drawn: &DrawnMaterials) {
-    if let Ok((Some(current), _, _)) = drawn.get(entity) {
-        if current.0.id() == owner.projected_material.id() {
+    if let Ok((Some(current), _, drawing, holed)) = drawn.get(entity) {
+        if own_material(&current.0, drawing, holed).id() == owner.projected_material.id() {
             commands.entity(entity).try_insert(MeshMaterial3d(owner.original_material));
         }
     }
@@ -303,9 +315,9 @@ fn bind_target_material(
     drawn: &DrawnMaterials,
     materials: &mut Assets<NifMaterial>,
 ) {
-    let Ok((handle, blend, drawing)) = drawn.get(target_entity) else { return };
+    let Ok((handle, blend, drawing, holed)) = drawn.get(target_entity) else { return };
     let Some(handle) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
-    let current_plain = nvf_assets::nif_material::plain_material(handle, drawing).clone();
+    let current_plain = own_material(handle, drawing, holed).clone();
 
     if let Some(entry) = bound_targets.get_mut(&target_entity) {
         if current_plain.id() == entry.projected_material.id() {

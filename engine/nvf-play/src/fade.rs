@@ -175,14 +175,17 @@ impl Fading {
     }
 }
 
-/// Resolve a mesh's own persistent material beneath both a temporary cloak override
-/// (`MaterialOverride`) and any active see-through copy (`Fading`) [design, #3105].
+/// Resolve a mesh's own persistent material beneath a temporary cloak override
+/// (`MaterialOverride`), any active see-through copy (`Fading`) [design, #3105] and an effect
+/// shader's holed copy (`HoledCopy`, worn or the see-through copy's original) [design, #5134].
 pub fn persistent_material<'a>(
     drawn: &'a Handle<NifMaterial>,
     drawing: Option<&'a nvf_assets::nif_material::MaterialOverride>,
     fading: Option<&'a Fading>,
+    holed: Option<&'a nvf_assets::nif_material::HoledCopy>,
 ) -> &'a Handle<NifMaterial> {
-    fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original)
+    let resolved = fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original);
+    nvf_assets::nif_material::unholed(resolved, holed)
 }
 
 /// Derive the see-through copy of `source` at `factor`, preserving the cut-out rule,

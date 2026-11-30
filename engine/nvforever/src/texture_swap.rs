@@ -17,7 +17,9 @@
 //! the fade does not bring the old texture back (the psych test's card fades in as Doc
 //! Mitchell's line swaps its texture, smoke test `rorschach-cards`): `queue_retarget`
 //! updates `Fading::original` and rebuilds its single see-through copy in place at the
-//! current combined opacity.
+//! current combined opacity. A mesh an effect shader's holes play on wears a holed copy
+//! (`nvf_assets::nif_material::HoledCopy`): the swap goes to the material beneath it, and the
+//! play copies the swapped one (#5134).
 
 use bevy::prelude::*;
 use nvf_assets::actor::ShapeName;
@@ -100,7 +102,7 @@ pub(crate) struct Swapping<'w, 's> {
     models: ModelCtx<'w>,
     swapped: ResMut<'w, Swapped>,
     #[allow(clippy::type_complexity)]
-    drawn: Query<'w, 's, (Entity, &'static RefVisual, Option<&'static MeshMaterial3d<NifMaterial>>, Option<&'static crate::mesh_terrain_blend::BlendShape>, Option<&'static ShapeName>, Option<&'static Fading>, Option<&'static nvf_assets::nif_material::MaterialOverride>)>,
+    drawn: Query<'w, 's, (Entity, &'static RefVisual, Option<&'static MeshMaterial3d<NifMaterial>>, Option<&'static crate::mesh_terrain_blend::BlendShape>, Option<&'static ShapeName>, Option<&'static Fading>, Option<&'static nvf_assets::nif_material::MaterialOverride>, Option<&'static nvf_assets::nif_material::HoledCopy>)>,
     added: Query<'w, 's, Option<&'static RefVisual>, NewSwapTargets>,
 }
 
@@ -139,15 +141,16 @@ impl Swapping<'_, '_> {
                     .filter(|s| s.name.as_deref().is_some_and(|n| same_shape(n, shape)))
                     .map(|s| s.material.id())
                     .collect();
-                for (e, rv, mat, blend, name, fading, drawing) in &*drawn {
+                for (e, rv, mat, blend, name, fading, drawing, holed) in &*drawn {
                     let Some(mat) = nvf_assets::nif_surface_blend::source_material(mat, blend) else { continue };
                     if rv.0 != r.0 {
                         continue;
                     }
                     // A mesh drawn see-through wears `Fading`'s single copy: the swap goes
-                    // to its own persistent material beneath both `Fading` and any cloak
-                    // override (#2981, #3105).
-                    let own = nvf_play::fade::persistent_material(mat, drawing, fading).id();
+                    // to its own persistent material beneath `Fading`, any cloak override
+                    // and an effect shader's holed copy, which the play then makes again
+                    // from the swapped material (#2981, #3105, #5134).
+                    let own = nvf_play::fade::persistent_material(mat, drawing, fading, holed).id();
                     let original = swapped.original.get(&own).copied().unwrap_or(own);
                     if !targets.contains(&original) && name.is_none_or(|n| !same_shape(&n.0, shape)) {
                         continue;
@@ -173,15 +176,16 @@ impl Swapping<'_, '_> {
                             h
                         }
                     };
+                    // Already its own (worn, or beneath a fade's, a cloak's or a holed
+                    // copy): nothing to put on.
+                    if own == copy.id() {
+                        continue;
+                    }
                     match fading {
-                        Some(f) if f.original().id() != copy.id() => {
-                            nvf_play::fade::queue_retarget(commands, e, copy);
-                        }
-                        Some(_) => {}
-                        None if copy.id() != mat.id() => {
+                        Some(_) => nvf_play::fade::queue_retarget(commands, e, copy),
+                        None => {
                             commands.entity(e).insert(MeshMaterial3d(copy));
                         }
-                        None => {}
                     }
                 }
             }

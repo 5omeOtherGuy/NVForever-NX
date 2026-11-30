@@ -1183,6 +1183,25 @@ pub fn plain_material<'a>(current: &'a Handle<NifMaterial>, drawing: Option<&'a 
     drawing.filter(|d| d.copy == *current).map_or(current, |d| &d.source)
 }
 
+/// On a mesh wearing an effect shader's holed copy of its material (nvforever
+/// `effect_shaders.rs`, "Holes"): the material the copy was made from, and the copy. The copy
+/// lives only while the play does (its holes animate, its height map is off) and `source` is
+/// given back at the end; a swap, a script's material edit or a projected screen that changes
+/// the mesh's own material meanwhile reads and replaces `source` ([`unholed`]), never the
+/// copy, and the play then copies the new material [design, #5134]. Not a
+/// [`MaterialOverride`]: a holed mesh is not cloaked.
+#[derive(Component, Debug, Clone)]
+pub struct HoledCopy {
+    pub source: Handle<NifMaterial>,
+    pub copy: Handle<NifMaterial>,
+}
+
+/// [design, #5134] The material beneath an effect shader's holed copy: `resolved` (a mesh's
+/// plain or persistent material), or, when it is `holed`'s copy, the material it was made from.
+pub fn unholed<'a>(resolved: &'a Handle<NifMaterial>, holed: Option<&'a HoledCopy>) -> &'a Handle<NifMaterial> {
+    holed.filter(|h| h.copy == *resolved).map_or(resolved, |h| &h.source)
+}
+
 /// A NIF material from its StandardMaterial part.
 pub fn nif_material(base: StandardMaterial) -> NifMaterial {
     NifMaterial { base, extension: NifSurface::default() }

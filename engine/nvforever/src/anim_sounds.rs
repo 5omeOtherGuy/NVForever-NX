@@ -179,8 +179,6 @@ pub struct AnimSounds {
     script_last: HashMap<Playing, f32>,
     /// Bounded set of failed `ScriptLine:` commands already logged this session.
     script_failed: HashSet<String>,
-    /// Total KF `ScriptLine:` text-key commands executed this session.
-    script_lines_run: u32,
     /// Landscape: per exterior cell, its texture coverage; per LTEX its material.
     land: HashMap<(u32, i32, i32), Option<Arc<Coverage>>>,
     ltex: HashMap<u32, Option<u32>>,
@@ -211,7 +209,6 @@ impl Default for AnimSounds {
             told: Vec::new(),
             script_last: HashMap::new(),
             script_failed: HashSet::new(),
-            script_lines_run: 0,
             land: HashMap::new(),
             ltex: HashMap::new(),
             unknown: HashSet::new(),
@@ -604,23 +601,19 @@ fn run_script_lines(
     if queued.is_empty() {
         return;
     }
-    let run_all = |game: &mut fnv_game::Game<'_>| {
-        for (actor, cmd) in queued {
-            match game.run_anim_script_line(actor, &cmd) {
-                Ok(_) => {
-                    s.script_lines_run += 1;
-                }
-                Err(err) => {
-                    if remember_script_failure(&mut s.script_failed, &cmd) {
-                        debug!("anim scriptline failed on {:08X}: {cmd:?}: {err}", actor.0);
-                    }
-                }
-            }
-        }
-    };
+    let run_all = |game: &mut fnv_game::Game<'_>| execute_script_lines(game, queued, &mut s.script_failed);
     match sim.as_deref_mut() {
         Some(sim) => nvf_play::script::with_world(rt, sim, |rt| run_all(&mut rt.game)),
         None => run_all(&mut rt.game),
+    }
+}
+
+fn execute_script_lines(game: &mut fnv_game::Game<'_>, queued: Vec<(FormId, String)>, failed: &mut HashSet<String>) {
+    for (actor, cmd) in queued {
+        let Err(err) = game.run_anim_script_line(actor, &cmd) else { continue };
+        if remember_script_failure(failed, &cmd) {
+            debug!("anim scriptline failed on {:08X}: {cmd:?}: {err}", actor.0);
+        }
     }
 }
 
@@ -1285,7 +1278,19 @@ mod tests {
     fn special_script_line_dispatches_once_with_both_player_rigs_playing() {
         use nvf_assets::anim_blend::Animator;
 
-        let clip = Arc::new(clip(&[(0.04, "ScriptLine: AddItem TestItem 1")]));
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let functions = schemas.join("script/functions.json");
+        let catalogue = serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&order, &schema);
+        let refs = fnv_sim::RefTable::build(&order, &schema);
+        let data = fnv_game::GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
+        let world = fnv_sim::World::new(&forms, &refs, Default::default());
+        let mut game = fnv_game::Game::new(&data, world, Default::default());
+        let mut failed = HashSet::new();
+
+        let clip = Arc::new(clip(&[(0.04, r#"ScriptLine: PrintC "special ScriptLine fired""#)]));
         let animator = || {
             let mut animator = Animator::new(Arc::default(), Vec::new(), None);
             let layer = animator.want(&clip, 1001, 1.0, Mode::Once, 0.0);
@@ -1296,12 +1301,16 @@ mod tests {
         let mut seen = Vec::new();
         let mut queued = Vec::new();
         player_script_lines(Some(&first), Some(&third), true, &HashMap::new(), &mut seen, &mut queued);
-        assert_eq!(queued, [(FormId::PLAYER_REF, "AddItem TestItem 1".into())]);
+        execute_script_lines(&mut game, queued, &mut failed);
+        assert!(failed.is_empty());
+        assert_eq!(game.console_out, ["special ScriptLine fired"]);
 
         let last = seen.drain(..).collect();
-        queued.clear();
+        let mut queued = Vec::new();
         player_script_lines(Some(&first), Some(&third), false, &last, &mut seen, &mut queued);
-        assert!(queued.is_empty(), "a POV change must not replay the command");
+        execute_script_lines(&mut game, queued, &mut failed);
+        assert!(failed.is_empty());
+        assert_eq!(game.console_out, ["special ScriptLine fired"], "a POV change must not replay the command");
     }
 
     #[test]

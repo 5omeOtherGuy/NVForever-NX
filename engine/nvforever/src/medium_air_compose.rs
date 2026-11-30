@@ -111,7 +111,7 @@ use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedPipelineState, CachedRenderPipelineId, ColorTargetState,
     ColorWrites, Extent3d, FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
     SamplerBindingType, SamplerDescriptor, ShaderStages, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewId,
+    TextureId, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::ViewTarget;
@@ -333,8 +333,12 @@ pub(crate) fn forget_composed(mut composed: ResMut<AirComposedViews>) {
 pub(crate) const KEPT_GROUPS: usize = 2;
 
 /// What a composite bind group was made from: the picture's view, and the part the pair's two
-/// groups share (the depth's view, the volume's view, the uniform's buffer, multisampled depth).
-type GroupKey = (TextureViewId, (TextureViewId, TextureViewId, BufferId, bool));
+/// groups share (the depth's texture, the volume's view, the uniform's buffer, multisampled depth).
+/// The depth by its texture, not its view: bevy_core_pipeline's `prepare_prepass_textures` makes
+/// the prepass's depth views again every frame over the same cached texture, so a view's id
+/// would never match the frame before [verified against the code]. A kept group's view is of
+/// that same texture.
+type GroupKey = (TextureViewId, (TextureId, TextureViewId, BufferId, bool));
 
 /// The scratch target the composite of FSR's opaque copy is drawn into, of the render size.
 struct OpaqueScratch {
@@ -406,7 +410,7 @@ pub(crate) fn air_compose_pass(
         state.tell("the view has no depth prepass");
         return;
     };
-    let Some(depth) = prepass.depth_only_view() else {
+    let (Some(depth), Some(depth_texture)) = (prepass.depth_only_view(), prepass.depth.as_ref().map(|d| d.texture.texture.id())) else {
         state.tell("the view has no depth prepass");
         return;
     };
@@ -434,7 +438,7 @@ pub(crate) fn air_compose_pass(
     // taken from): the render size, origin 0 (module doc).
     let rect = resolution.map(|_| gpu.uniform.get().viewport);
     let post = target.post_process_write();
-    let key = (post.source.id(), (depth.id(), gpu.volume_view.id(), uniform_buf.id(), compose.multisampled));
+    let key = (post.source.id(), (depth_texture, gpu.volume_view.id(), uniform_buf.id(), compose.multisampled));
     let group = match find_or_make_room(&mut kept.groups, &key) {
         Some(i) => kept.groups[i].1.clone(),
         None => {

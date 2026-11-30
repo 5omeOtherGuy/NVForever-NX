@@ -1933,6 +1933,31 @@ expect = [
 ]
 
 [[scenario]]
+name = "first-person-pistol-step-rate"
+source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace; docs/spec-notes/animation.md §9.5): with the 9mm Pistol out, the first-person movement clips step at the original's rate, 1.94 a second walking forward and 2.81-2.91 running; the exit summary counts the arms rig's steps (the start is on the main street clear of the rough ground by the west houses, so the run is one steady stretch)"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_MOVE = "9:1:0:walk,15:1:0,34:0:0" }
+args = ["--pos=-74900,2048,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--hour", "12", "--no-movement-inertia"]
+run_seconds = 37
+expect = [
+  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [1.85, 2.03], label = "walking forward with the pistol steps as the original's 1.94 a second" },
+  { re = 'player first-person steps summary: walking .*, running (?P<n>[\d.]+) a second', range = [2.72, 2.97], label = "running forward with the pistol steps as the original's 2.81-2.91 a second" },
+]
+
+[[scenario]]
+name = "first-person-pistol-step-rate-limping"
+source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace): the pistol's pace leaves limping alone; with the left leg crippled the hurt clips keep the ground-speed match, about 2.2 a second walking (the original 2.01-2.12)"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--no-movement-inertia"]
+run_seconds = 18
+expect = [
+  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [2.05, 2.35], label = "limping with the pistol keeps the hurt clips' ground-speed pace" },
+]
+
+[[scenario]]
 name = "movement-inertia"
 source = "owner 2026-11-13 (engine/nvf-play/src/inertia.rs, engine/nvforever/src/player_body.rs, view_sway.rs; docs/design/player-body.md §1.4a.2): the player speeds up over a moment and glides to a stop, the first-person view eases into a crouch and out, the weapon dips on a jump and a landing"
 areas = ["player-body"]

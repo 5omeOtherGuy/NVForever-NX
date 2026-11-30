@@ -2195,7 +2195,7 @@ expect = [
 
 [[scenario]]
 name = "sights-fire-bbgun"
-source = "issue #4960 (the CG02 BB gun's fire clip down the sights, 2hrattackrightis.kf, works the lever by turning the gun up to 78 degrees off the sights hold; the true iron sights kept the gun on the eye and turned the whole arms rig the other way, so the right forearm and sleeve hung into the view): the BB gun 0x000C0327 drawn, down the sights and fired three times 1.5 s apart, the view level; stills 0.1/0.35/0.6/0.8/1.0 s after the second shot, to compare with the original's (observer check 4960-bb-gun-sights-fire)"
+source = "issue #4960 (the CG02 BB gun's fire clip down the sights, 2hrattackrightis.kf, works the lever by turning the gun up to 78 degrees off the sights hold; the true iron sights kept the gun on the eye and turned the whole arms rig the other way, so the right forearm and sleeve hung into the view): the BB gun 0x000C0327 drawn, down the sights and fired three times 1.5 s apart, the view level; stills 0.1/0.35/0.6/0.8/1.0 s after the second shot (the original throws the hand, the sleeve and the barrel through the camera there: docs/spec-notes/animation.md section 9.5)"
 areas = ["player-body"]
 paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/iron_sights.rs"]
 env = { NVF_PLAY_TEST_MOTION_TRACE = "sights-fire-bbgun.csv", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "5:0:-5,6.4:0:-5,7.9:0:-5,9.4:0:-5", NVF_PLAY_TEST_CONTROL = "3:equip=000C0327,3.5:weapon,5.5:aim,6.5:fire,6.6:fire,8:fire,8.1:fire,9.5:fire,9.6:fire", NVF_PLAY_TEST_SHOTS = "8.1:sights_fire_bbgun_a.png,8.35:sights_fire_bbgun_b.png,8.6:sights_fire_bbgun_c.png,8.8:sights_fire_bbgun_d.png,9.0:sights_fire_bbgun_e.png" }

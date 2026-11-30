@@ -1130,8 +1130,27 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   (`Attack5`: the Cowboy Repeater's and the lootable BB gun's, which keys `##BBLever` too)
   keeps the barrel within 3° of the hold (3.5° blended) and `Camera1st` within 0.3 units.
   Both clips' arm tracks are linear quaternion keys; `Bip01 Translate`, `Bip01 Rotate` and
-  the BB gun's parts have Euler keys, the first two all zero. How the original shows the
-  BB gun's stroke is not recorded (observer check 4960-bb-gun-sights-fire).
+  the BB gun's parts have Euler keys, the first two all zero.
+- The BB guns down the sights in the original (#4960) [observed: two recordings of the
+  original by the owner, 2026-11-29, unmodded, near Goodsprings, 800×452; frames read at
+  up to 20 a second against the ammo count]:
+  - The lootable BB gun (`WeapBBGun`, `Attack5`) fires a round every 0.53–0.55 s. It
+    racks the lever with almost no motion of the gun, which stays on the sights, and the
+    view looks over the stock's butt. Its reload (`ReloadE`, both records) stands the gun
+    muzzle up on the right while the left hand brings up a small red BB carton (about
+    1.5–2.0 s in) and pours it in at the top of the barrel (about 2.75 s). Ours matches
+    both.
+  - The CG02 BB gun (`AttackRight`, a shot about every 1.8 s) is broken in the original.
+    From about 0.3 s after each shot, for about half a second, the hand and sleeve fill
+    the view right in front of the camera and the barrel slashes across it, then the
+    view settles back over the stock's butt. Ours with true iron sights since #4960
+    tips the gun muzzle up in front of the eye with the arms clear of the view. That is
+    [design], not parity. Why the original breaks is not known [hypothesis: its hold
+    puts the gun's butt at the eye, so the stroke, which tips the gun up about the
+    hand, swings the gun and the hand through it].
+  - The recordings name no record: the Pip-Boy lists three "BB Gun" entries. Which record
+    each run used is taken from the timing [hypothesis]: `WeapBBGun` fires 1.54 shots a
+    second and `CG02WeapBBGun` 0.75.
 - The walk's bob in the files (#4682; translation ranges in units, the root left out).
   Every `locomotion\1hp*` and `1hm*` movement clip moves `Bip01 Translate` and `Camera1st`
   and no other node (priority 30): forward and back 0.88–0.90 side to side and 0.19 up

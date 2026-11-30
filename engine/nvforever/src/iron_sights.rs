@@ -50,8 +50,9 @@
 //!   whole arms rig the other way about the eye. The CG02 BB gun's `2hrattackrightis.kf`
 //!   turns the gun muzzle up, about 80° off its hold, to work the lever, so the rig turned
 //!   as far and the right forearm and sleeve swung across the view [observed: smoke
-//!   `sights-fire-bbgun`; animation.md §9.5]. Whether the original's view follows a fire
-//!   clip's camera node is not known (observer check 4960-bb-gun-sights-fire).
+//!   `sights-fire-bbgun`; animation.md §9.5]. The original is broken there in its own
+//!   way: the hand, the sleeve and the barrel pass through the camera during the stroke
+//!   [observed: the owner's recording, animation.md §9.5]. So this is not parity.
 //! - While the sights are on the eye (any share of the way) the crosshair is not drawn
 //!   (`nvf_play::aim_zoom::TrueSights`) [design: the owner, 2026-10-20].
 //! - A switch of the settings page's Gameplay tab, on by default

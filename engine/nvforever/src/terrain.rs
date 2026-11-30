@@ -173,6 +173,8 @@ pub struct TerrainSettings {
     pub tile: f32,
 }
 
+/// The landscape's texture paths and materials, made once and shared by the cells; the
+/// materials no drawn cell holds are let go of ([`release_terrain_materials`]).
 #[derive(Resource, Default)]
 pub struct TerrainCache {
     /// LTEX FormID → diffuse texture path.
@@ -209,14 +211,45 @@ pub struct TerrainCache {
 }
 
 impl TerrainCache {
-    /// The landscape materials held, for the stress census.
-    pub fn share(&self, materials: &Assets<NifMaterial>) -> nvf_assets::release::CacheShare {
+    /// The landscape materials held, for the stress census: the separate ones and the folded
+    /// ones, with the images each samples.
+    pub fn share(&self, materials: &Assets<NifMaterial>, folded: &Assets<TerrainMaterial>) -> nvf_assets::release::CacheShare {
         let mut s = nvf_assets::release::CacheShare::default();
         for h in self.base.values().chain(self.layer.values()) {
             s.material(materials, h, 1);
         }
+        for h in self.folded.values() {
+            s.entries += 1;
+            s.idle += usize::from(!nvf_assets::release::held_beyond(h, 1));
+            if let Some(m) = folded.get(h) {
+                s.images.extend(m.base.base_color_texture.iter().chain(&m.base.normal_map_texture).chain(m.extension.images()).map(Handle::id));
+            }
+        }
         s
     }
+
+    /// Let go of the landscape materials only this cache holds (no drawn cell, no pending
+    /// height sync, no capture of the mesh terrain blend); the number let go. A cell drawn
+    /// later makes its own again; their images then go with the texture cache's usual grace.
+    fn release_unheld(&mut self) -> usize {
+        use nvf_assets::release::retain_held;
+        retain_held(&mut self.base, 1) + retain_held(&mut self.layer, 1) + retain_held(&mut self.folded, 1)
+    }
+}
+
+/// Every [`SWEEP_SECS`](nvf_assets::release::SWEEP_SECS) of real time, the landscape
+/// materials no drawn cell holds any longer let go of ([`TerrainCache::release_unheld`]), as
+/// the other material caches do (texture_swap.rs `release_swapped`, emittance.rs
+/// `release_copies`). Without it every visited worldspace's landscape textures, and a ground
+/// pack's height maps, stayed for the session [design, #5135].
+fn release_terrain_materials(time: Option<Res<Time<Real>>>, cache: Option<ResMut<TerrainCache>>, mut since: Local<f32>) {
+    let (Some(time), Some(mut cache)) = (time, cache) else { return };
+    *since += time.delta_secs();
+    if *since < nvf_assets::release::SWEEP_SECS {
+        return;
+    }
+    *since = 0.0;
+    cache.release_unheld();
 }
 
 /// The layers of a quadrant folded into its base's draw (module notes, "One draw for the
@@ -359,6 +392,19 @@ impl TerrainLayers {
     /// Whether layer `k` (the base for [`BASE_HEIGHT`]) has a height map, drawn or not.
     fn has_height(&self, k: usize) -> bool {
         if k == BASE_HEIGHT { self.height_base.is_some() } else { self.heights()[k].is_some() }
+    }
+
+    /// Every image the folded material samples besides its base's: the layers' diffuses,
+    /// normal maps and height maps, the base's height map and the burn texture.
+    pub fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
+        [
+            &self.diffuse0, &self.normal0, &self.diffuse1, &self.normal1, &self.diffuse2, &self.normal2,
+            &self.diffuse3, &self.normal3, &self.diffuse4, &self.normal4, &self.diffuse5, &self.normal5,
+            &self.burn, &self.height_base,
+        ]
+        .into_iter()
+        .chain(self.heights())
+        .flatten()
     }
 
     /// The layers' height maps in the layers' order.
@@ -663,7 +709,7 @@ fn add_switch_systems(app: &mut App) {
     app.init_resource::<ParallaxEdits>()
         .init_resource::<AlphaHeightSync>()
         .add_systems(PostUpdate, (sync_height_blend, sync_anti_tiling, (sync_parallax, alpha_heights_system()).chain()).before(bevy::asset::AssetEventSystems))
-        .add_systems(Last, |mut edits: ResMut<ParallaxEdits>| edits.0.clear());
+        .add_systems(Last, (|mut edits: ResMut<ParallaxEdits>| edits.0.clear(), release_terrain_materials));
 }
 
 /// The folded materials [`sync_parallax`] edited this frame, one count per edit. The mesh
@@ -3334,6 +3380,42 @@ mod tests {
         }
         assert_eq!(state(&app, &alone), (0, 0, false), "the repeat valid again: anti-tiling applies, the height goes");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #5135: the cache lets go of the landscape materials only it holds (no drawn cell, no
+    /// pending height sync), the folded ones too, and its census counts the folded ones with
+    /// their images.
+    #[test]
+    fn the_terrain_cache_lets_go_of_materials_no_cell_holds() {
+        let (mut folded, mut separate, mut images) = (Assets::<TerrainMaterial>::default(), Assets::<NifMaterial>::default(), Assets::<Image>::default());
+        let (diffuse, height) = (images.add(Image::default()), images.add(Image::default()));
+        let mut folded_with = |height: Option<Handle<Image>>| folded.add(TerrainMaterial { base: default(), extension: TerrainLayers { count: 1, diffuse0: Some(diffuse.clone()), height0: height, ..default() } });
+        let (alone, drawn, pending) = (folded_with(None), folded_with(None), folded_with(Some(height.clone())));
+        let (base_alone, base_drawn, layer_alone) = (separate.add(NifMaterial::default()), separate.add(NifMaterial::default()), separate.add(NifMaterial::default()));
+        let mut cache = TerrainCache::default();
+        let key = |k: &str| (None, vec![k.to_string()], true);
+        cache.folded.insert(key("alone"), alone);
+        cache.folded.insert(key("drawn"), drawn.clone());
+        cache.folded.insert(key("pending"), pending.clone());
+        cache.base.insert(Some("alone".into()), base_alone);
+        cache.base.insert(Some("drawn".into()), base_drawn.clone());
+        cache.layer.insert(("alone".into(), 0), layer_alone);
+        // A drawn cell's mesh wears its materials; the height sync holds the ones it has still to ask about.
+        let worn = (MeshMaterial3d(drawn), MeshMaterial3d(base_drawn));
+        let mut sync = AlphaHeightSync::default();
+        sync.pending.push((None, vec!["pending".into()], pending));
+        let census = |cache: &TerrainCache| {
+            let s = cache.share(&separate, &folded);
+            (s.entries, s.idle, s.images.len())
+        };
+        assert_eq!(census(&cache), (6, 3, 2), "the folded ones counted, with their diffuse and height map");
+        assert_eq!(cache.release_unheld(), 3);
+        assert_eq!(census(&cache), (3, 0, 2));
+        assert!(cache.folded.contains_key(&key("drawn")) && cache.folded.contains_key(&key("pending")) && !cache.folded.contains_key(&key("alone")));
+        assert_eq!((cache.base.len(), cache.layer.len()), (1, 0));
+        drop((worn, sync));
+        assert_eq!(cache.release_unheld(), 3, "the cell gone and the sync done: let go too");
+        assert_eq!(census(&cache), (0, 0, 0));
     }
 
     /// #5135: the alpha heights are wanted with parallax on, unless anti-tiling applies (asked

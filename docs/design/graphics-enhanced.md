@@ -4234,6 +4234,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     5 % in one frame, the camera more than the guard band from the front's, or a sweep not drawn drop
     the front: the next level out, or the taps, take its place until a sweep finishes. A `DENSITY`,
     `SHAPE` or `EROSION` edit of any size restarts the sweeps.
+    A frame whose sweep cannot be drawn for a reason known before it is planned (the noise not on the GPU,
+    the producer compiling) is held: no work, nothing dropped (#5078). The sweep does not wait for the
+    view's own buffer, so a resize, an upscaler's quality or a cloud level switch keeps the sets.
   - *The reader* (`vc_light_handoff`, shader def `LIGHT_VOLUME`): the first two (`LIGHT_TAPS`; at least one) of
     eight intervals growing by half from the sample outward are marched through the light's field, so the
     folds right above still shadow sharply; then the near level is read at the handoff point, mixed over

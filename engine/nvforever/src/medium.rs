@@ -2229,8 +2229,15 @@ fn prepare_medium(
         buffer.write_buffer(&device, &queue);
         // The march's uniform: written when it changed (the sun's creep within a thousandth is
         // not, as the prototype's material was not rewritten for it).
-        // With the light volume (#3032 stage 2g) its block for this camera (else as it came).
-        let mut lv_clouds = crate::volumetric_clouds_lightvol::gpu::lv_prepare(&mut lv, &trace.clouds, &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate() });
+        // With the light volume (#3032 stage 2g) its block for this camera (else as it came). The
+        // noise views are the trace pass's (`MediumPass::noise`): without them it cannot sweep, so
+        // the light volume holds this frame instead of planning (#5078).
+        let noise = noise_views(trace.noise, |id| images.get(id).map(|g| g.texture_view.clone()));
+        let mut lv_clouds = crate::volumetric_clouds_lightvol::gpu::lv_prepare(
+            &mut lv,
+            &trace.clouds,
+            &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate(), noise: noise.is_some() },
+        );
         // A cast covers the tile this frame, but the history reconstructs its individual texels.
         // The view filters cloud placement and material at that width. Reference mode casts every texel.
         lv_clouds.dshape.w = uniform.tiles.z.max(1.0).recip();
@@ -2281,7 +2288,7 @@ fn prepare_medium(
             views,
             image: image_id,
             far: image.texture_view.clone(),
-            noise: noise_views(trace.noise, |id| images.get(id).map(|g| g.texture_view.clone())),
+            noise,
             size,
             wanted,
             render,
@@ -2463,11 +2470,14 @@ pub(crate) fn medium_trace_pass(
     let history = &mut *history;
     let buffers = (gpu.trace.as_ref(), gpu.clouds.as_ref());
     // The source reads no texture (the cover image is gone), so nothing but the
-    // two uniforms and the extent waits here.
-    let inputs = match (buffers, p.noise.as_ref(), gpu.noise_sampler.as_ref()) {
-        ((Some(t), Some(c)), Some(noise), Some(ns)) if p.size == p.wanted => Some((t, c, noise, ns)),
+    // two uniforms and the extent waits here. The light volume's sweep takes the same inputs
+    // without the extent (#5078): it is world-space, so a frame `prepare_medium` planned is
+    // encoded while the view's buffer is remade (a resize, an upscaler's quality, a cloud level).
+    let sweep_inputs = match (buffers, p.noise.as_ref(), gpu.noise_sampler.as_ref()) {
+        ((Some(t), Some(c)), Some(noise), Some(ns)) => Some((t, c, noise, ns)),
         _ => None,
     };
+    let inputs = sweep_inputs.filter(|_| p.size == p.wanted);
     // The trace's bind group, kept while its buffers, the noise textures' views and their sampler
     // stay the same (the sampler lives as long as the activation).
     let trace_group = inputs.and_then(|(t, c, [nb, ne], ns)| {
@@ -2481,10 +2491,8 @@ pub(crate) fn medium_trace_pass(
     });
     // The light volume's producer on this encoder before the trace (#3032 stage 2g): its trace
     // variant and group when it drew, else the legacy ones (a pipeline compiling, the volume off).
-    let lv_draw = match (inputs, trace_group.is_some()) {
-        (Some((t, c, [nb, ne], ns)), true) => crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics),
-        _ => None,
-    };
+    // It sweeps whether or not the trace draws this frame.
+    let lv_draw = sweep_inputs.and_then(|(t, c, [nb, ne], ns)| crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics));
     let drawn = match (p.mode, trace_group) {
         (MediumMode::Reference, Some(group)) => match trace_draw(lv_draw.as_ref(), pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group) {
             Some(draw) => {

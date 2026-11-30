@@ -810,6 +810,52 @@ fn the_light_volume_restarts_on_a_jump() {
     }
 }
 
+/// A frame whose sweep cannot be encoded for a reason known before planning (the noise not on the
+/// GPU, the producer compiling: `gpu::lv_prepare`) is held, not planned (#5078): no work, no drop,
+/// the fronts read, and the state exactly as it was, so the next plan is the one it would have been
+/// without the held frames. A plan made and never encoded still resets everything at the next plan,
+/// held frames between them or not.
+#[test]
+fn the_light_volume_holds_a_frame_it_cannot_encode() {
+    let cfg = lv::LvConfig { levels: lv::LvLevels::Both, cells: [lv::LV_ACROSS, lv::LV_FAR_ACROSS], taps: 0, spread: lv::LV_SPREAD };
+    let cam = Vec3::new(3_000.0, 900.0, -8_000.0);
+    let u = lv_frame_uniform(0.5, 45.0, [2.0, -1.0]);
+    let mut s = lv::LvSchedule::new(cfg);
+    for _ in 0..45 {
+        s.plan(&u, cam);
+        s.encoded();
+    }
+    let fronts = s.fronts();
+    assert!(fronts.iter().all(Option::is_some), "warm");
+    let reader = format!("{:?}", s.reader_bakes());
+    let twin = s.clone();
+    // Held frames (a resize's frames once gave this: the trace pass skipped the sweep): the fronts
+    // read, nothing swept, nothing dropped.
+    for frame in 0..6 {
+        let h = s.hold(&u, cam + Vec3::X * 10.0 * frame as f32);
+        assert_eq!(h.levels, [None, None], "frame {frame}: no work");
+        assert_eq!((h.fronts, h.event), (fronts, None), "frame {frame}");
+        assert_eq!((h.trace.lv.y, h.trace.lv.z), (1.0, 1.0), "frame {frame}: both levels read");
+        assert_eq!(format!("{:?}", s.reader_bakes()), reader, "frame {frame}: the shared reader's sets stay");
+    }
+    // The next plan is the one the schedule gives without the held frames.
+    let mut twin = twin;
+    let (p, q) = (s.plan(&u, cam), twin.plan(&u, cam));
+    // Compared as printed: a value that is not a number in a uniform prints the same.
+    assert_eq!(format!("{p:?}"), format!("{q:?}"), "a held frame changes nothing");
+    assert_eq!(format!("{:?}", s.levels), format!("{:?}", twin.levels));
+    assert!(p.event.is_none() && p.fronts.iter().all(Option::is_some), "{p:?}");
+    s.encoded();
+    // A plan made and not encoded (a genuine failure) still drops everything, held frames or not.
+    s.plan(&u, cam);
+    for _ in 0..3 {
+        assert_eq!(s.hold(&u, cam).event, None);
+    }
+    let p = s.plan(&u, cam);
+    assert_eq!(p.fronts, [None, None], "nothing claimed that was not written");
+    assert_eq!(p.event, Some("a frame's sweep was not drawn"));
+}
+
 /// Small `DENSITY`, `SHAPE` and `EROSION` edits (the inputs the light's field reads), below the weather's
 /// jump share, restart the sweeps from the edit and keep the fronts; nothing edited restarts nothing.
 #[test]

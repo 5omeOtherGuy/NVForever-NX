@@ -77,9 +77,16 @@ struct WindStats {
     driven: HashMap<u32, f32>,
 }
 
-fn blow(time: Res<Time>, sky: Option<Res<crate::sky::SkyState>>, phys: Option<ResMut<PhysState>>, paused: Option<Res<nvf_play::pause::Paused>>, mut stats: ResMut<WindStats>) {
+fn blow(time: Res<Time>, sky: Option<Res<crate::sky::SkyState>>, phys: Option<ResMut<PhysState>>, paused: Option<Res<nvf_play::pause::Paused>>, mut stats: ResMut<WindStats>, coop: Option<Res<crate::coop::Coop>>) {
     let (Some(sky), Some(mut phys)) = (sky, phys) else { return };
     if paused.is_some_and(|p| p.0) {
+        return;
+    }
+    // A co-op guest's world is the host's: the host's wind rolls the bodies and the stream
+    // brings their places (`coop::replication`). Blown here too, a guest's copy rolled away
+    // from where the host put it between updates and its collision was built again at
+    // every one (#5002).
+    if coop.is_some_and(|c| c.is_guest()) {
         return;
     }
     let t = std::time::Instant::now();

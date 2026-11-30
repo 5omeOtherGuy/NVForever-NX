@@ -1492,7 +1492,10 @@ below cover them all.
 ### `eye-adaptation`: Eye adaptation
 
 - On the page: On: dark views brighten after a moment, as the eye gets used to the dark, by
-  the place's image space. Needs the light glow.
+  the place's image space. Needs the light glow or Physical lighting.
+- In full: as on the page. It runs with Light glow on, or with Physical lighting as the game
+  was started with (the view is HDR then); in the game the row is greyed only while
+  neither holds (#5135). The launcher greys it while Light glow is off, as saved.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`

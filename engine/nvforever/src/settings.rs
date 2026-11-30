@@ -1416,10 +1416,12 @@ fn register_graphics(app: &mut App) {
             |w| w.resource::<Graphics>().glow,
             |w, on| w.resource_mut::<Graphics>().glow = on,
         ),
+        // Runs with the light glow or under the run's Physical lighting (graphics.rs `apply`,
+        // graphics-enhanced.md); greyed in the game by `eye_status` (#5135).
         (
             "eye-adaptation",
             "Eye adaptation",
-            "On: dark views brighten after a moment, as the eye gets used to the dark, by the place's image space. Needs the light glow.",
+            "On: dark views brighten after a moment, as the eye gets used to the dark, by the place's image space. Needs the light glow or Physical lighting.",
             "--graphics-only",
             |w| w.resource::<Graphics>().eye_adaptation,
             |w, on| w.resource_mut::<Graphics>().eye_adaptation = on,
@@ -1615,6 +1617,11 @@ fn register_graphics(app: &mut App) {
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
     // World decal limit (#3776; decals.rs).
     crate::decals::add_row(app, GROUP_GRAPHICS);
+    // #5135: eye adaptation runs under the run's Physical lighting even with the light glow
+    // off (graphics.rs `apply`), so the game's page greys the row by both. The launcher keeps
+    // the shared NEEDS rule on the glow alone: its rules cannot say "or", and Physical
+    // lighting takes effect only at the next start, which is what the launcher shows.
+    nvf_play::settings::set_needs_in_game(app, "eye-adaptation", |w| eye_status(w.get_resource::<Graphics>().is_some_and(|g| g.glow), nvf_assets::authored::physical_pbr()));
     nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| {
         let g = w.get_resource::<Graphics>();
         parallax_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_anti_tiling))
@@ -1690,6 +1697,17 @@ pub(crate) fn parallax_status(session: bool, row: bool, anti_tiling: bool) -> Op
         (false, false) => Some(PARALLAX_NEEDS),
     }
 }
+
+/// The Eye adaptation row's availability in the game: free with the light glow on (`glow`)
+/// or under this run's Physical lighting (`physical`, nvf_assets `authored::physical_pbr`,
+/// fixed at the start, as the camera's HDR and auto exposure follow it), else the shared
+/// NEEDS words [design, #5135].
+pub(crate) fn eye_status(glow: bool, physical: bool) -> Option<&'static str> {
+    (!glow && !physical).then_some(EYE_NEEDS)
+}
+
+/// The NEEDS words of the Eye adaptation row (nvf_settings_layout `NEEDS`).
+pub(crate) const EYE_NEEDS: &str = "Needs Light Glow (HDR).";
 
 /// The NEEDS words of the Terrain parallax row (nvf_settings_layout `NEEDS`).
 pub(crate) const PARALLAX_NEEDS: &str = "Needs Authored Materials.";
@@ -3592,6 +3610,26 @@ dlss-model=Preset K
         let note = app.world().resource::<nvf_play::settings::Settings>().list()[i].note;
         assert!(!note.contains("original"), "the page note says what the row adds, not what the original lacks (observer check 268: it draws none)");
         assert!(note.contains("anti-tiling") && note.contains("diffuse alpha"), "{note}");
+    }
+
+    /// #5135: the Eye adaptation row is greyed in the game only while neither the light glow
+    /// nor this run's Physical lighting is on (it runs under either, graphics.rs `apply`),
+    /// with the shared NEEDS words; its note says so in two lines' worth.
+    #[test]
+    fn the_eye_adaptation_row_follows_the_glow_or_this_runs_physical_lighting() {
+        assert_eq!(eye_status(true, false), None);
+        assert_eq!(eye_status(true, true), None);
+        assert_eq!(eye_status(false, true), None, "Physical lighting makes the view HDR: it runs");
+        assert_eq!(eye_status(false, false), Some(EYE_NEEDS));
+        assert_eq!(nvf_play::settings_layout::needs("eye-adaptation").first().map(|r| (r.parent, r.why)), Some(("glow", EYE_NEEDS)), "the same words as the shared NEEDS rule");
+        let mut app = rows_app();
+        let i = row(&app, "eye-adaptation");
+        let status = |app: &App| app.world().resource::<nvf_play::settings::Settings>().disabled_status(app.world(), i);
+        assert_eq!(status(&app), None, "the glow on");
+        app.world_mut().resource_mut::<Graphics>().glow = false;
+        assert_eq!(status(&app), eye_status(false, nvf_assets::authored::physical_pbr()), "by this run's Physical lighting");
+        let note = app.world().resource::<nvf_play::settings::Settings>().list()[i].note;
+        assert!(note.contains("Physical lighting") && note.len() < 158, "{note}");
     }
 
     /// #2661: the mesh terrain blend's row stands among the Graphics switches, off in a

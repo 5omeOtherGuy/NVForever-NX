@@ -1159,8 +1159,15 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   original 2.18. The pistol's clips at their own pace times one number per gait give all four of
   its figures: ×1.23 walking (forward 1.94, sideways 2.05, back 2.17) and ×1.14 running (2.86);
   the rifle's and the fists' would be about ×1.0–1.1 and ×1.3. The original's footsteps keep
-  time with its dips [observed: the reporter, by ear, 2026-11-29]. Whether the original moves
-  faster with a weapon out is observer check 4941-walk-run-speed-by-weapon.
+  time with its dips [observed: the reporter, by ear, 2026-11-29].
+- The original doesn't move faster with the pistol out: slower. It walks forward at 76.8, back
+  at 83.1, sideways at 62.3 and runs at 309.1 units/s [observed: physics.md §6.3,
+  `mv_weapon_speeds`]. So its pistol bob doesn't follow its ground speed. Between directions
+  the step rates go as the clips' cycles, not as the speeds: back over forward 2.18 / 1.94 =
+  1.12 (cycles 1.267 / 1.133 = 1.12, speeds 1.08), sideways 2.05 / 1.94 = 1.06 (cycles 1.06,
+  speeds 0.81). Reading [hypothesis]: at full speed the first-person pistol clips play at a
+  fixed pace of their own clock, ×1.23 walking and ×1.14 running, in every direction. How the
+  pace changes below full speed isn't measured.
 - The 9mm Pistol's bob in a second video of the original (#4941, 2026-11-29) [observed:
   vanilla GOTY through Steam, no mods, 800×452 at 240 fps, every sound off but the footsteps;
   the gun's dark pixels tracked frame by frame, the footsteps from the sound's

@@ -2725,7 +2725,10 @@ fn ease_pipboy_layer(a:&mut Animator,time:f32) {
 /// `1hpforward.kf`'s 1.267 s (2 / 1.267 × 1.23), 2.18 back over `1hpbackward.kf`'s 1.133 s
 /// (2.17), 1.88–2.06 sideways over `1hpleft.kf`'s 1.200 s (2.05); 2.81–2.91 running over
 /// `1hpfastforward.kf`'s 0.800 s (2 / 0.8 × 1.144 = 2.86)]. Matched to the ground speed (as
-/// the third person and every other clip are) they stepped 1.68 and 2.38.
+/// the third person and every other clip are) they stepped 1.68 and 2.38. The original's
+/// own speeds with the pistol out (76.8 forward, 83.1 back, 62.3 sideways, 309.1 running
+/// [observed: physics.md §6.3]) don't give its rates; the clips' cycles do, in every
+/// direction (animation.md §9.5).
 const FIRST_PERSON_PISTOL_WALK_PACE: f32 = 1.23;
 const FIRST_PERSON_PISTOL_RUN_PACE: f32 = 1.144;
 
@@ -2734,7 +2737,9 @@ const FIRST_PERSON_PISTOL_RUN_PACE: f32 = 1.144;
 /// holstered pistol plays the unarmed `mt` clips), standing, the adult's unhurt clips. It
 /// scales with `speed` over the gait's full speed that way (`MoveSpeeds::OBSERVED`, backwards
 /// `BACK_SPEED_FRACTION` of it by `back_share` as `nvf_play::player::velocity` does), so a
-/// slower or faster player (armour, a sprint) steps in proportion. `None` elsewhere: third
+/// slower or faster player (armour, a sprint) steps in proportion. `full` has to stay the
+/// player's own full speed: once `nvf_play` moves at the original's slower speeds with a
+/// weapon out, it follows them, or the bob slows with the speed. `None` elsewhere: third
 /// person, limping (whose rate already matches the original's), the toddler, sneaking,
 /// swimming, other weapons [design: unobserved there, #4941].
 fn first_person_pace(first_person: bool, drawn: Option<&str>, stance: Stance, unhurt_adult: bool, fast: bool, speed: f32, back_share: f32) -> Option<f32> {

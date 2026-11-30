@@ -243,10 +243,10 @@ READY, BLOCK = 7, 6     # control codes [documented: GECK wiki TapControl]
 
 
 def weapon_speeds():
-    """The player's ground speed with a weapon out (#4941, observer check
-    4941-walk-run-speed-by-weapon): holstered, the 9mm Pistol out, the Varmint Rifle out,
-    fists raised, fists blocking, the pistol out with the left leg crippled; walking forward,
-    back and right (the Run key held, so walking), running forward. A tap of Ready Item
+    """The player's ground speed with a weapon out (#4941, physics.md 6.3): holstered, the
+    9mm Pistol out, the Varmint Rifle out, fists raised, fists blocking, the pistol out with
+    the left leg crippled; walking forward, back and right (the Run key held, so walking),
+    running forward. A tap of Ready Item
     draws; with a weapon out a tap reloads and holding the key holsters [observed:
     hud.md 14.1, hud_states; the 1 s hold is longer than the 0.5 s of controls.md 3,
     hypothesis]. Block is bound to a mouse button only, so its key is GetControl 6 1

@@ -95,7 +95,12 @@ step; the pace is `FIRST_PERSON_PISTOL_WALK_PACE` 1.23 walking and
 the original's 1.94, 2.18, 1.88–2.06 and 2.81–2.91 [observed: animation.md §9.5; the
 reporter's video of 2026-11-29, 1.88 walking and 2.73–2.93 running]; the ground-speed match
 gave 1.68 and 2.38. A slower or faster player (armour, a sprint) steps in proportion. The
-constants are a fit [design], pending observer check `4941-walk-run-speed-by-weapon`.
+constants are a fit [design]. The original's own ground speed with the pistol out is lower
+than ours and differs by direction (76.8 forward, 83.1 back, 62.3 sideways, 309.1 running,
+physics.md §6.3), but its step rates go as the clips' cycles in every direction. So at full
+speed the pace is the rate, whatever the speed there (animation.md §9.5). When
+`nvf_play`'s speeds come to follow the original's, the full speed `first_person_pace`
+divides by has to follow them too, or the bob slows with the speed.
 Left on the ground-speed match: the third-person rig, other weapons, fists and a holstered
 pistol (the `mt` clips), sneaking, swimming, limping (`locomotion\hurt\`, whose rate
 already matches the original's) and the toddler. What keeps time with the first-person

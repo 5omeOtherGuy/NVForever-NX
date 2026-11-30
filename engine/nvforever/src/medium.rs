@@ -899,6 +899,11 @@ pub struct ViewKey {
     pub prepasses: [bool; 3],
     pub occlusion: bool,
     pub sun: [bool; 3],
+    /// The far buffer's scale in force ([`scale_in_force`] of the row's cloud level), as its `f64`
+    /// bits (the key is `Eq`). A level switch changes the size the render world wants; with the
+    /// scale here the epoch moves on the switch's own frame, so that frame hands back instead of
+    /// keeping the last buffer while the trace waits for the new size (#5078).
+    pub buffer_scale: u64,
 }
 
 /// What [`plan`] keeps between frames.
@@ -977,7 +982,9 @@ pub fn plan(prev: Ledger, now: Inputs) -> (Ledger, Plan) {
         return (l, p);
     }
     if key_changed {
-        p.why = Some(HandBack::ViewChanged);
+        // The clouds' level alone (the buffer's scale, #5078): a new far buffer is being made.
+        let scale_only = matches!((prev.key, now.key), (Some(a), Some(b)) if ViewKey { buffer_scale: b.buffer_scale, ..a } == b);
+        p.why = Some(if scale_only { HandBack::NewImage } else { HandBack::ViewChanged });
     }
     if let Some(w) = now.wanted.filter(|w| w.epoch == l.epoch && w.size.x > 0 && w.size.y > 0) {
         if l.image != Some(w.size) {
@@ -1423,6 +1430,7 @@ pub(crate) fn follow_medium(
         prepasses: [depth, normal, motion],
         occlusion: occlusion.is_some_and(|ao| crate::ssao::in_lighting(ao, crate::ssao_lighting::hook_state())),
         sun: sun.as_ref().map_or([false; 3], |v| [v.active(), v.cloud_on(), v.terrain_on()]),
+        buffer_scale: scale_in_force(request.level).to_bits(),
     });
     if request.wanted && !state.aids_told {
         state.aids_told = true;
@@ -2661,7 +2669,25 @@ mod tests {
     use super::*;
 
     fn key(w: u32, h: u32) -> Option<ViewKey> {
-        Some(ViewKey { viewport: Some(UVec2::new(w, h)), samples: 4, hdr: true, fsr: None, dlss: None, sgsr2: None, jitter: false, shadow_filter: None, prepasses: [false; 3], occlusion: false, sun: [false; 3] })
+        level_key(w, h, CloudLevel::Normal)
+    }
+
+    /// [`key`] for the row's cloud level `level` (its buffer scale, [`scale_in_force`]).
+    fn level_key(w: u32, h: u32, level: CloudLevel) -> Option<ViewKey> {
+        Some(ViewKey {
+            viewport: Some(UVec2::new(w, h)),
+            samples: 4,
+            hdr: true,
+            fsr: None,
+            dlss: None,
+            sgsr2: None,
+            jitter: false,
+            shadow_filter: None,
+            prepasses: [false; 3],
+            occlusion: false,
+            sun: [false; 3],
+            buffer_scale: scale_in_force(level).to_bits(),
+        })
     }
 
     /// Runs `plan` with a stand-in render world: it wants `size` for the epoch it last saw and
@@ -3286,29 +3312,61 @@ mod tests {
         }
     }
 
-    /// A live change of the row's level is a change of the size the render world wants for the same
-    /// epoch, as a render size change the view's key does not show: one hand-back, one new image, drawn
-    /// from its first whole write; a quick change and back settles on the last.
+    /// A live change of the row's level is a change of the view's key (its buffer scale) and of the size
+    /// the render world wants: the switch's own frame hands back (#5078: it once kept the last buffer
+    /// frozen while the trace waited for the new size), then one new image, drawn from its first whole
+    /// write; a quick change and back settles on the last.
     #[test]
     fn a_level_change_makes_the_image_again_once() {
         let render = UVec2::new(1280, 720);
-        let size = |l: CloudLevel| buffer_size(render, MediumMode::Default, l.buffer_scale());
+        let size = |l: CloudLevel| buffer_size(render, MediumMode::Default, scale_in_force(l));
         let mut sim = Sim::new();
         for _ in 0..4 {
             sim.frame(true, true, key(1280, 720), size(CloudLevel::Normal), true);
         }
         assert!(sim.frame(true, true, key(1280, 720), size(CloudLevel::Normal), true).ready);
         for level in [CloudLevel::High, CloudLevel::Performance, CloudLevel::Normal] {
-            let plans: Vec<Plan> = (0..8).map(|_| sim.frame(true, true, key(1280, 720), size(level), true)).collect();
+            let plans: Vec<Plan> = (0..8).map(|_| sim.frame(true, true, level_key(1280, 720, level), size(level), true)).collect();
             assert_eq!(plans.iter().filter_map(|p| p.alloc).collect::<Vec<_>>(), [size(level)], "{level:?}: one new image");
             assert!(plans.iter().all(|p| !p.release));
             assert!(plans.iter().skip(2).all(|p| p.ready), "{level:?}: drawn again in the third frame, and from then on");
-            assert_eq!(plans.iter().find_map(|p| p.why), Some(HandBack::NewImage), "{level:?}");
+            assert_eq!((plans[0].ready, plans[0].why), (false, Some(HandBack::NewImage)), "{level:?}: the switch's own frame hands back, a new buffer to come");
+            assert_eq!(plans[1].why, Some(HandBack::NewImage), "{level:?}");
         }
-        sim.frame(true, true, key(1280, 720), size(CloudLevel::High), true);
+        sim.frame(true, true, level_key(1280, 720, CloudLevel::High), size(CloudLevel::High), true);
         let plans: Vec<Plan> = (0..8).map(|_| sim.frame(true, true, key(1280, 720), size(CloudLevel::Normal), true)).collect();
         assert!(plans.last().is_some_and(|p| p.ready));
         assert_eq!(sim.ledger.image, Some(size(CloudLevel::Normal)));
+    }
+
+    /// A switch of the clouds' level changes the view's key and moves the epoch on the switch's own
+    /// frame (#5078), which hands back with the new buffer's reason: the trace waits for the new size
+    /// that frame, and the flat layers show rather than the last buffer, frozen.
+    #[test]
+    fn a_level_switch_moves_the_epoch_on_its_own_frame() {
+        use CloudLevel::{High, Normal, Performance};
+        let render = UVec2::new(1280, 720);
+        let size = |l: CloudLevel| buffer_size(render, MediumMode::Default, scale_in_force(l));
+        for (from, to) in [(Normal, High), (High, Performance), (Performance, Normal)] {
+            assert_ne!(level_key(1280, 720, from), level_key(1280, 720, to), "{from:?} -> {to:?}: the key shows the level");
+            let mut sim = Sim::new();
+            for _ in 0..6 {
+                sim.frame(true, true, level_key(1280, 720, from), size(from), true);
+            }
+            assert!(sim.ledger.ready, "{from:?}: drawn");
+            let epoch = sim.ledger.epoch;
+            let p = sim.frame(true, true, level_key(1280, 720, to), size(to), true);
+            assert_ne!(sim.ledger.epoch, epoch, "{from:?} -> {to:?}: the epoch moves on the switch's frame");
+            assert_eq!((p.ready, p.why, p.alloc), (false, Some(HandBack::NewImage), None), "{from:?} -> {to:?}: a new buffer to come");
+        }
+        // The same level again changes nothing; the level with anything else is a changed view.
+        assert_eq!(level_key(1280, 720, Normal), key(1280, 720));
+        let mut sim = Sim::new();
+        for _ in 0..6 {
+            sim.frame(true, true, key(1280, 720), size(Normal), true);
+        }
+        let p = sim.frame(true, true, level_key(1280, 800, High), size(High), true);
+        assert_eq!((p.ready, p.why), (false, Some(HandBack::ViewChanged)));
     }
 
     /// #3032 stage 2a, step 0: the buffer is the render size over the scale, rounded up, at least

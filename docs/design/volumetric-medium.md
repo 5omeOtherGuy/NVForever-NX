@@ -83,9 +83,11 @@ mass chords at amount 0.05, 1.66 % at 0.3; the baseline, High's spacing, 0.41 % 
 [hypothesis: counted on a numerical mirror of the placement before the banks, not committed, and not
 repeated on the bank field]).
 
-A live change of the level is a change of the size the render world wants for the same epoch: one
-hand-back (`a new far buffer is being made`), a new image and a new history, as for a render size
-change; the old image goes when the material takes the new one. Log: `volumetric clouds: level <name>
+A live change of the level is a change of the view's key (the far buffer's scale in force is part of
+it, #5078) and of the size the render world wants: the epoch moves on the switch's own frame, which
+hands back rather than show the last buffer while the trace waits for the new size, then a new image
+and a new history, as for a render size change; the old image goes when the material takes the new
+one. Log: `volumetric clouds: level <name>
 (far buffer scale <s>, probe spacing x<f>)`.
 
 Cost of the trace on an RTX 4080 SUPER at 1080p, fair at 60:20 / Zion at 150:18, its worst view [observed,
@@ -293,7 +295,7 @@ FXAA and SMAA: after the composition, as for the sky.
 **The handover.** The flat cloud layers give way only to a buffer of the right size written
 whole by ready pipelines, the proxy's own draw pipeline among them: an epoch moves on every
 change that could make the buffer wrong (the trace asked for or not, the view's size,
-multisampling, HDR, upscaler or jitter, a new image), the render world echoes the epoch it
+multisampling, HDR, upscaler or jitter, the clouds' level, a new image), the render world echoes the epoch it
 traced for, stamped with the render frame and the view, and the proxy is drawn held (adding
 nothing) until a report of this epoch, this view and at most two frames old says the write was
 whole and the proxy's own main-pass pipeline in that view (the id bevy_pbr specialised for

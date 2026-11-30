@@ -28,6 +28,35 @@ and its model. Code: `crates/fnv-combat/src/data.rs` (`WeaponStats::modded`, the
 item_mod.rs` (the menu), `engine/nvf-play/src/combat.rs` (the player's modded figures),
 `engine/nvforever/src/player_body.rs` (the modded model in hand).
 
+### JohnnyGuitar calculated damage with Split Beam [observed]
+
+The 2026-11-25 capture started in `GSDocMitchellHouse` (`0x00103DF9`) on Hard
+with Fallout: New Vegas `1.4.0.525 (040020D0)`, xNVSE `6.4.9`, JIP LN NVSE `57.30 (5730)`,
+JohnnyGuitarNVSE `528`, and ten official masters. The [Split Beam capture probe](../../tools/capture/nvse/catalogs/wave6d6_split_beam.json)
+contains `w6d6p4_23b_split_beam_slot1`, which produced the line below.
+With no mods, Split Beam, Focus Optics, and both mods, `GetCalculatedWeaponDamage` returned 22.00,
+28.60, 25.00, and 32.50, respectively. Split Beam applied a 1.30 multiplier
+after Focus Optics' additive bonus. `GetCalculatedWeaponDPS` was 67.80 in both
+of the tested configurations.
+
+```text
+PROBE|w6d6p4_23b_split_beam_slot1|v1=(2.00,0.00)|calc(0=22.00/67.80,1=28.60/67.80,4=25.00,5=32.50)|m0(h=16.50,n=1,d=16.50)|m1(h=7.15,n=3,d=21.45)|m5(h=8.12,n=3,d=24.38)
+```
+
+The capture uses this exact console command.
+
+```text
+PrintToConsole "PROBE|w6d6p4_23b_split_beam_slot1|%z|m0(h=%.2f,n=%g,d=%.2f)|m1(h=%.2f,n=%g,d=%.2f)|m5(h=%.2f,n=%g,d=%.2f)" svC fH0 iN0 fD0 fH1 iN1 fD1 fH5 iN5 fD5
+```
+
+The focused [calculated damage and DPS probe](../../tools/capture/nvse/catalogs/wave6d6_split_beam_calculated.json)
+repeats the command queries under a separate probe ID. Its output contains just
+the calculation fields.
+
+```text
+PrintToConsole "PROBE|w6d6_split_beam_calculated|%z" svC
+```
+
 ## 1. Sources
 
 - **The game's interface file** in `Fallout - Misc.bsa`: `menus\item_mod_menu.xml`

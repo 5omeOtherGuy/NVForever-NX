@@ -2708,7 +2708,8 @@ struct Frame {
     dirs: Option<[(Dir, f32); 2]>,
     fast: bool,
     female: bool,
-    /// A leg is crippled: standing, the body limps (`locomotion\hurt\` clips).
+    /// A leg is crippled and the weapon not drawn: standing, the body limps
+    /// (`locomotion\hurt\` clips).
     limping: bool,
     /// `SetPCToddler 1`: standing, the body plays the toddler walk animation set.
     toddler: bool,
@@ -2820,7 +2821,7 @@ const FIRST_PERSON_PISTOL_RUN_PACE: f32 = 1.144;
 /// slower or faster player (armour, a sprint) steps in proportion. `full` has to stay the
 /// player's own full speed: once `nvf_play` moves at the original's slower speeds with a
 /// weapon out, it follows them, or the bob slows with the speed. `None` elsewhere: third
-/// person, limping (whose rate already matches the original's), the toddler, sneaking,
+/// person, limping (no weapon is drawn then since #5116, so not with a pistol), the toddler, sneaking,
 /// swimming, other weapons [design: unobserved there, #4941].
 fn first_person_pace(first_person: bool, drawn: Option<&str>, stance: Stance, unhurt_adult: bool, fast: bool, speed: f32, back_share: f32) -> Option<f32> {
     if !first_person || drawn != Some("1hp") || stance != Stance::Stand || !unhurt_adult {
@@ -4410,7 +4411,9 @@ fn drive_body(
         dirs: direction_weights(forward, right),
         fast,
         female: body.female,
-        limping: limbs.as_deref().is_some_and(|l| l.limping()),
+        // No limp with the weapon drawn: its own walk plays (`locomotion::Locomotion::
+        // posture_set`, owner 2026-11-30; most weapon limps hold no leg tracks).
+        limping: limbs.as_deref().is_some_and(|l| l.limping()) && m.hands.phase != WeaponPhase::Drawn,
         toddler: is_toddler,
         prefix,
         grip: m.grip,

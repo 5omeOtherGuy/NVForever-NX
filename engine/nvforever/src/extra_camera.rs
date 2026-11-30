@@ -282,6 +282,19 @@ fn teardown_all(
     }
 }
 
+/// The projected screen's material: a copy of the shape's own showing the camera's picture,
+/// unlit and out of the fog, with every authored map cleared as other unlit copies are
+/// (`authored::clear_for_unlit_copy`): Bevy runs the depth-map parallax before its unlit
+/// test, so a height-mapped screen would otherwise shift the feed.
+fn projected_copy(source: &NifMaterial, image: &Handle<Image>) -> NifMaterial {
+    let mut copy = source.clone();
+    copy.base.base_color_texture = Some(image.clone());
+    copy.base.unlit = true;
+    copy.base.fog_enabled = false;
+    nvf_assets::authored::clear_for_unlit_copy(&mut copy);
+    copy
+}
+
 fn bind_target_material(
     target_entity: Entity,
     image: &Handle<Image>,
@@ -305,22 +318,16 @@ fn bind_target_material(
         }
         // An external system replaced the entity's material while projected: adopt the
         // new external handle as the true original and rebuild the projected clone.
-        let Some(mut cloned) = materials.get(&current_plain).cloned() else { return };
-        cloned.base.base_color_texture = Some(image.clone());
-        cloned.base.unlit = true;
-        cloned.base.fog_enabled = false;
-        let projected_material = materials.add(cloned);
+        let Some(copy) = materials.get(&current_plain).map(|source| projected_copy(source, image)) else { return };
+        let projected_material = materials.add(copy);
         commands.entity(target_entity).try_insert(MeshMaterial3d(projected_material.clone()));
         entry.original_material = current_plain;
         entry.projected_material = projected_material;
         return;
     }
 
-    let Some(mut cloned) = materials.get(&current_plain).cloned() else { return };
-    cloned.base.base_color_texture = Some(image.clone());
-    cloned.base.unlit = true;
-    cloned.base.fog_enabled = false;
-    let projected_material = materials.add(cloned);
+    let Some(copy) = materials.get(&current_plain).map(|source| projected_copy(source, image)) else { return };
+    let projected_material = materials.add(copy);
     commands.entity(target_entity).try_insert(MeshMaterial3d(projected_material.clone()));
     bound_targets.insert(
         target_entity,
@@ -840,6 +847,43 @@ mod tests {
         run_sync(&mut app, &game);
         assert!(app.world().get_entity(cam_e).is_err());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), orig_mat.id());
+    }
+
+    #[test]
+    fn projected_copy_clears_every_authored_map() {
+        use nvf_assets::authored::{is_authored, LegacyLook, Parallax, AUTHORED_MARK};
+        let mut images = Assets::<Image>::default();
+        let feed = images.add(Image::default());
+        let orm = images.add(Image::default());
+        let height = images.add(Image::default());
+        let mut source = NifMaterial::default();
+        source.base.depth_map = Some(height.clone());
+        source.base.metallic_roughness_texture = Some(orm.clone());
+        source.base.occlusion_texture = Some(orm);
+        source.extension.emissive_rule.w = AUTHORED_MARK;
+        source.extension.metal_gain = 12.0;
+        source.extension.height_overlay = true;
+        source.extension.legacy = Some(LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: Parallax::default(),
+            scripted_tint: None,
+        });
+        let copy = projected_copy(&source, &feed);
+        assert_eq!(copy.base.base_color_texture.as_ref().map(Handle::id), Some(feed.id()));
+        assert!(copy.base.unlit && !copy.base.fog_enabled);
+        assert!(copy.base.depth_map.is_none(), "no parallax shift of the feed");
+        assert!(copy.base.metallic_roughness_texture.is_none() && copy.base.occlusion_texture.is_none());
+        assert!(!is_authored(&copy));
+        assert_eq!(copy.extension.metal_gain, 0.0);
+        assert!(copy.extension.legacy.is_none(), "no later swap puts a set on the screen");
+        // The source (put back on detach) keeps its own maps.
+        assert_eq!(source.base.depth_map.as_ref().map(Handle::id), Some(height.id()));
     }
 
     #[test]

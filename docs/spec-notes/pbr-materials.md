@@ -376,7 +376,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   original draws them this way (`authored::GAME_PARALLAX_DEPTH`, switch
   `NVF_GAME_PARALLAX_DEPTH=<0..0.08>`, 0 draws none and loads none). It takes the same
   shapes as a set's height map (the gate above: by default **opaque only**; alpha-tested
-  shapes only under `NVF_PBR_PARALLAX_MASK=1`), with tangents on the **drawn** mesh: a copy
+  shapes only under `NVF_PBR_PARALLAX_MASK=1`), but never skin, eyes or hair, whose shading
+  reads its maps at the unshifted coordinates (#5134), with tangents on the **drawn** mesh: a copy
   made from an actor part's kept mesh for a texture swap or a record's texture set
   (`Tangents::Keep`) takes a height map, the game's or a set's, only when that mesh already
   has tangents, since the actor draws the original mesh and tangents made on the copy never
@@ -402,8 +403,10 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   drawn; taking a set off (a swap's `retexture`, `restore`, `make_legacy`) puts it back.
   Later copies that stop qualifying (fades, cloaks, and any copy with an effect shader's
   holes set-up for its whole life, 255 included, since the holes then open by animation
-  alone) drop it as they drop an overlay (`recheck_height` acts on any depth map;
-  `height_gate`); unlit copies clear it. The format is not judged: the maps are read as they
+  alone; a script's live alpha or stencil edit and the caravan table's two-sided coins,
+  #5134) drop it as they drop an overlay (`recheck_height` acts on any depth map;
+  `height_gate`); unlit copies clear it (`clear_for_unlit_copy`: the Pip-Boy's and
+  terminal's copies, projected extra-camera screens and the Vigor Tester's glows, #5134). The format is not judged: the maps are read as they
   load, red channel [hypothesis: the shipped maps are grey DXT1]. `NVF_PBR_VIEW=height`
   shows them like a set's. The exit line `game height maps summary: ...` (printed whatever
   the setting) gives the depth or "off", then the builds that still draw the game's map,

@@ -650,8 +650,10 @@ fn update_physical_ibl(
         (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
     >,
 ) {
-    // With authored reflections this run, their cube keeps the view's environment map
-    // (lights.rs `gating`): the sky's light is not made or attached.
+    // When this run's world camera gets the reflection cube (under Physical lighting only where
+    // the mount has authored sets, main.rs, reflection_sky.rs `run_switch`), the cube keeps the
+    // view's environment map (lights.rs `gating`): the sky's light is not made or attached.
+    // Otherwise (no pack, reflections or Authored materials off) it is, on every world camera.
     if nvf_assets::reflection_cube::enabled() {
         return;
     }
@@ -674,6 +676,7 @@ fn update_physical_ibl(
                 state.spec_bytes.clone(),
                 "nvf_physical_ibl_specular",
             )));
+            info!("physical PBR: the sky's image-based light is made and attached to the world cameras");
         } else {
             state.sent += 1;
         }

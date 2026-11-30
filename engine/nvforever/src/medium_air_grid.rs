@@ -206,6 +206,7 @@ pub fn view_name(view: AirView) -> &'static str {
         4 => "delta",
         5 => "off",
         6 => "lit",
+        7 => "rays",
         _ => "other",
     }
 }
@@ -3525,6 +3526,14 @@ pub(crate) mod tests {
         let now = *app.world().get::<AirCamera>(cam).expect("marked");
         assert_ne!(now.fog, light.fog);
         assert_eq!((now.tune, now.grid, now.share, now.draws), (light.tune, light.grid, light.share, light.draws));
+    }
+
+    /// The log's view names are the views' own, every one of them.
+    #[test]
+    fn every_view_has_its_name_in_the_log() {
+        for view in [AirView::None, AirView::Visibility, AirView::Slice, AirView::Share, AirView::Delta, AirView::Off, AirView::Lit, AirView::Rays] {
+            assert_eq!(view_name(view), view.name(), "{view:?}");
+        }
     }
 
     /// The camera selector takes only a perspective `FlyCam`: an orthographic one loses the

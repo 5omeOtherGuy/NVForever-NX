@@ -4319,3 +4319,22 @@ capture setup, so every part of a check that needs an interior is still open.
      `VNAM` 0 and 2 weapons as controls. Record the winning tag or refusal in each
      case. Ours [hypothesis]: direct matching for (a), fallback for (b), and the 0
      rule wins while the 2 rule falls through for (c).
+
+## Added 2026-11-25 (Red Glare and add-on scope appearance, #3225)
+
+296. **What do the Red Glare's and Old World Blues' scopes look like when aimed in the
+     original?** (P2; #3225, `docs/spec-notes/weapon-scopes.md` §3.) Ours [design]:
+     `nvdlc04redglarescope.nif`'s `SuperRedFilter:0` (flags 4163 `ZERO`/`SRC_COLOR`,
+     vertex colour R 0.73–1.00, G 0.33–0.63, B 0.24–0.41) multiplies the zoomed world
+     inside the rectangular `Scope:0` window, `Additive:5` and `TintRing:0` add on top,
+     and `Plane01:0` (`Laserscope_o.dds`) blends over it; `nvdlc03circletechscopegreen.nif`
+     (K9000) and `nvdlc03circletechscopered.nif` (FIDO) apply their `BlueEdge:0` /
+     `RedEdge:0` multiply vignette and `GreenFilter:0` / `RedFilter:0` additive tint the
+     same way. Capture a frame aimed down the Red Glare (`NVDLC04WeapRedGlare`) in daylight
+     or a lit interior (and optionally the K9000/FIDO and Gauss Rifle) and confirm the
+     window shape, red tint strength, reticle colour/opacity, and edge framing.
+     In NVForever, stand beside reflective water with clouds visible in its mirror.
+     Note the water and reflected clouds before aiming, then aim the Red Glare with
+     the water and sky in view. Verify the tint is confined to the scope overlay:
+     the water reflection itself receives zero `SuperRedFilter:0` tint and no
+     mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.

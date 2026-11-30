@@ -73,6 +73,7 @@ use nvf_play::RefVisual;
 use bevy::camera::primitives::Aabb;
 
 mod clouds;
+pub(crate) use clouds::MIRROR_CLOUD_LAYER;
 pub(crate) use clouds::ReflectedClouds;
 
 /// Render layer of water surfaces: seen by the main camera, not by the reflection camera
@@ -170,7 +171,7 @@ fn setup_reflection(mut commands: Commands, mut images: ResMut<Assets<Image>>, w
         // The world without the water; the player's first-person arms and seen body as
         // before they had layers of their own. Keep the flat sky until the mirror's
         // own volume has rendered and the mirror can draw its dome.
-        RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER, clouds::MIRROR_CLOUD_LAYER]),
+        RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER, MIRROR_CLOUD_LAYER]),
     ));
     commands.insert_resource(Reflection { image });
 }

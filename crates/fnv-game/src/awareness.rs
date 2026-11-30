@@ -615,6 +615,13 @@ pub struct Awarenesses {
     pub forced: std::collections::BTreeSet<(FormId, FormId)>,
     /// Combat groups' state: strengths, posts, flights, searches (`crate::combat_group`).
     pub tactics: crate::combat_group::Tactics,
+    /// `(actor, target) -> Game::time` until which an unreachable `Cause::Noticed` alarm
+    /// is suppressed after `actor` found no navmesh path to any point of its search
+    /// ([`Game::abandon_unreachable_alert`], #3031) [design: prevents an unseen hostile
+    /// behind a locked door or on another floor from holding an actor in `State::Alert`
+    /// indefinitely; `Band::Detected` clears the entry immediately so real sight enters
+    /// `State::Combat` with no delay].
+    pub unreachable_noticed: BTreeMap<(FormId, FormId), f64>,
     rng: u64,
 }
 
@@ -919,9 +926,10 @@ impl Game<'_> {
     }
 
     /// The rule of [`Game::hostile_to`], read-only: `aggression` gives an actor's
-    /// Aggression; `None` when it gives none for an actor the rule asks about.
+    /// Aggression; `None` when it gives none for an actor the rule asks about. Another
+    /// player's actor (co-op) is never hostile by this rule.
     fn hostility(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<Hostile> {
-        if actor == other || actor == FormId::PLAYER_REF || !self.world.is_enabled(actor).unwrap_or(false) {
+        if actor == other || actor == FormId::PLAYER_REF || self.is_coop_actor(actor) || !self.world.is_enabled(actor).unwrap_or(false) {
             return Some(Hostile::No);
         }
         // A fixture or combat-disabled actor never fights (issue #2431; SetCombatDisabled).
@@ -939,6 +947,11 @@ impl Game<'_> {
         }
         if self.provocations.holds(actor, other) {
             return Some(Hostile::Grudge);
+        }
+        // Another player of a co-op game is attacked whenever the player would be
+        // (`crate::coop`) [design].
+        if self.is_coop_actor(other) {
+            return self.hostility(actor, FormId::PLAYER_REF, aggression);
         }
         // The player's teammates "act and react as if in the player faction for the
         // purposes of combat. Other actors will treat the actor as if he were in the
@@ -1044,6 +1057,7 @@ impl Game<'_> {
     /// What others do is no threat; a target it no longer would attack is forgotten.
     pub fn observe_threat(&mut self, detector: FormId, target: FormId, det: &Detection, at: [f32; 3]) {
         if !self.would_attack(detector, target) {
+            self.awareness.unreachable_noticed.remove(&(detector, target));
             if let Some(a) = self.awareness.actors.get_mut(&detector) {
                 a.forget(target);
             }
@@ -1054,6 +1068,20 @@ impl Game<'_> {
         }
         let t = self.awareness_timers();
         let now = self.time;
+        match det.band {
+            Band::Detected => {
+                self.awareness.unreachable_noticed.remove(&(detector, target));
+            }
+            Band::Noticed => {
+                if let Some(&until) = self.awareness.unreachable_noticed.get(&(detector, target)) {
+                    if now < until {
+                        return;
+                    }
+                    self.awareness.unreachable_noticed.remove(&(detector, target));
+                }
+            }
+            Band::Hidden => {}
+        }
         // Nothing to keep for a hidden hostile the actor knows nothing of.
         if det.band == Band::Hidden && !self.awareness.actors.contains_key(&detector) {
             return;
@@ -1062,6 +1090,49 @@ impl Game<'_> {
         let a = self.awareness.actors.entry(detector).or_default();
         a.at = me.or(a.at);
         a.observe(target, det, at, now, &t);
+    }
+
+    /// `actor` finished a search for `about` without finding a navmesh path to any search
+    /// point (#3031) [design]: drop its unreachable alarm and suppress re-raising
+    /// `Cause::Noticed` for `about` for [`Timers::alarm`] seconds so it can return to
+    /// `Normal` and carry out its package. Real detection (`Band::Detected`) clears the
+    /// suppression immediately and enters `Combat`.
+    pub fn abandon_unreachable_alert(&mut self, actor: FormId, about: FormId) {
+        let t = self.awareness_timers();
+        let now = self.time;
+        self.awareness.unreachable_noticed.insert((actor, about), now + t.alarm);
+        let Some(a) = self.awareness.actors.get_mut(&actor) else { return };
+        match a.state {
+            State::Alert => {
+                a.alarms.retain(|x| x.owner != about);
+                self.awareness.tactics.searched.remove(&(actor, about));
+            }
+            State::Lost => {
+                a.alarms.retain(|x| !(x.owner == about && x.cause == Cause::Noticed));
+                if let Some(target) = a.targets.get_mut(&about).filter(|x| x.band == Band::Noticed) {
+                    target.band = Band::Hidden;
+                    target.hidden_since.get_or_insert(now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `actor` was moved to another space (`MoveTo` / `Ai::relocate`, #3031) [design]:
+    /// alarms carry coordinates without a space, so drop alarms from the previous space
+    /// and any unreachable-noticed cooldowns from it.
+    pub fn clear_stale_space_alarms(&mut self, actor: FormId) {
+        let now = self.time;
+        self.awareness.unreachable_noticed.retain(|&(a, _), _| a != actor);
+        if let Some(a) = self.awareness.actors.get_mut(&actor) {
+            a.alarms.clear();
+            for target in a.targets.values_mut() {
+                if target.band == Band::Noticed {
+                    target.band = Band::Hidden;
+                    target.hidden_since.get_or_insert(now);
+                }
+            }
+        }
     }
 
     /// `detector` would attack `target` only as a Very Aggressive actor attacks a
@@ -1172,11 +1243,13 @@ impl Game<'_> {
     pub fn settle_awareness(&mut self) {
         let t = self.awareness_timers();
         let now = self.time;
+        self.awareness.unreachable_noticed.retain(|_, until| *until > now);
         self.share_sightings();
         let ids: Vec<FormId> = self.awareness.actors.keys().copied().collect();
         for id in ids {
             if !self.present(id) || self.is_dead(id) || self.extra.get(&id).is_some_and(|e| e.dead) {
                 self.awareness.actors.remove(&id);
+                self.awareness.unreachable_noticed.retain(|&(a, _), _| a != id);
                 self.provocations.calm(id);
                 self.awareness.tactics.calm(id);
                 continue;
@@ -1307,7 +1380,7 @@ impl Game<'_> {
     /// NCRFactionNV and FiendsFactionNV, name 23 and 6 others, but not each other:
     /// observed].
     pub fn kin(&self, a: FormId, b: FormId) -> bool {
-        if a == b || a == FormId::PLAYER_REF || b == FormId::PLAYER_REF {
+        if a == b || self.as_player(a) == FormId::PLAYER_REF || self.as_player(b) == FormId::PLAYER_REF {
             return false;
         }
         self.kin_with(a, b, &self.kin_facts(a), &self.kin_facts(b))
@@ -1452,9 +1525,18 @@ impl Game<'_> {
     /// other (`Awareness::settle`) [engineering choice]. The target's combat group (the
     /// catalogue's second case) is not built: there are no combat groups yet.
     pub fn start_combat(&mut self, actor: FormId, target: FormId) {
-        // A fixture or combat-disabled actor takes no combat target (`Game::is_fixture`,
-        // `Game::combat_disabled`, issue #2431).
-        if actor == FormId::PLAYER_REF || actor == target || self.is_dead(actor) || self.is_dead(target) || self.is_fixture(actor) || self.combat_disabled(actor) {
+        // A fixture, combat-disabled, or restrained actor takes no combat target
+        // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431; SetRestrained 1
+        // blocked StartCombat Player with IsInCombat=0, GetLifeState=5 [observed:
+        // 2026-11-25, FNV 1.4.0.525, w6d8_09_set_restrained_lifestate_and_combat]).
+        if actor == FormId::PLAYER_REF
+            || actor == target
+            || self.is_dead(actor)
+            || self.is_dead(target)
+            || self.is_fixture(actor)
+            || self.combat_disabled(actor)
+            || self.extra.get(&actor).is_some_and(|e| e.restrained)
+        {
             return;
         }
         self.awareness.forced.insert((actor, target));
@@ -1499,6 +1581,7 @@ impl Game<'_> {
     /// StartCombat forced on it is undone. It may start again on what it perceives next.
     pub fn stop_combat(&mut self, actor: FormId) {
         self.awareness.forced.retain(|(a, _)| *a != actor);
+        self.awareness.unreachable_noticed.retain(|&(a, _), _| a != actor);
         self.provocations.calm(actor);
         self.awareness.tactics.calm(actor);
         self.forgive_crimes(actor);
@@ -1549,9 +1632,17 @@ impl Game<'_> {
 }
 
 /// `actor.StartCombat target` ([`Game::start_combat`]).
+/// A co-op random encounter's `StartCombat player` is with the player nearest the
+/// attacker (`crate::coop`, the encounter notes).
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    g.start_combat(r, a.form(0)?);
+    let mut target = a.form(0)?;
+    if target == FormId::PLAYER_REF && ctx.self_ref.is_some_and(|s| g.coop_encounter(s)) {
+        if let Some((p, _)) = g.nearest_player(r) {
+            target = p;
+        }
+    }
+    g.start_combat(r, target);
     none()
 }
 
@@ -1995,3 +2086,7 @@ mod tests {
         assert!(State::Lost.in_combat() && !State::Normal.in_combat() && !State::Combat.searching());
     }
 }
+
+#[cfg(test)]
+#[path = "w6d8_restrained_combat_tests.rs"]
+mod w6d8_restrained_combat_tests;

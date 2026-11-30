@@ -31,7 +31,7 @@ stops it with nothing written); the game uses DLSS from its next start.
 [design: `settings.rs`, `nvf-dlss-files` `download/files.rs`] While any of the eight upscaling and frame
 generation files is missing, the Upscaler row (pause menu, **Settings > Display**, Upscaling
 and Anti-Aliasing) offers
-**Download DLSS…** beside Off, FSR 3.1 and DLSS (Windows only, with the Vulkan renderer).
+**Download DLSS…** beside Off, FSR 3.1, DLSS and SGSR 2 (Windows only, with the Vulkan renderer).
 Choosing it changes nothing in the row; it opens a dialog:
 
 1. **NVIDIA's licence.** The dialog says what is fetched and shows NVIDIA's licence for

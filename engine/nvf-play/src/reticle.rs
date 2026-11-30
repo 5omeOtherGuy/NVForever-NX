@@ -5,7 +5,7 @@
 //!   something under it the player can use, `glow_crosshair_filled.dds`, the same arrows
 //!   in a box [documented: the HUD's template names the two; observed: the owner's
 //!   screenshots, §2, §3].
-//! - Under it, the key and the action ("E) Take"), the target's name, and for an item a
+//! - Under it, the key and the action ("[E] Take"), the target's name, and for an item a
 //!   line across with its weight and value either side of a stem (§3). [`layout`] sets
 //!   them out (pure, tested) from the measurements of §3, in the HUD's font 7.
 //! - **Spread**: while a weapon with a firing cycle is drawn the plain crosshair's two
@@ -95,25 +95,40 @@ const ACTION_BASE: f32 = 326.5;
 const LINE_PITCH: f32 = 40.0;
 /// From the key's end to the action's start.
 const KEY_GAP: f32 = 11.0;
+/// Between the first action's word and the second action's key [design].
+const SECOND_GAP: f32 = 24.0;
 /// The divider picture's top under the name's line; its stem's middle, across.
 const DIVIDER_BELOW: f32 = 8.5;
 const STEM_X: f32 = -4.0;
 /// The item's figures: their line under the divider picture's top; from the stem, where
-/// "WG" starts and the weight ends (left of it) and where "VAL" starts and the value ends
-/// (right of it).
+/// the weight's word starts and the weight ends (left of it) and where the value's word
+/// starts and the value ends (right of it).
 const FIGURES_BELOW: f32 = 50.5;
 const WG_X: f32 = -145.0;
 const WEIGHT_END: f32 = -21.0;
 const VAL_X: f32 = 9.5;
 const VALUE_END: f32 = 135.0;
 
-/// The key that activates when no binding says [hypothesis: the key's name and ")", as
-/// the screenshots show for E, the Activate control's default (bindings.rs)]. The prompt
-/// names the Activate control's own key, or its controller button while a controller
-/// works the controls (`crate::bindings::Bindings::prompt`: "A)").
-const KEY: &str = "E)";
-const WG: &str = "WG";
-const VAL: &str = "VAL";
+/// The key that activates when no binding says: E, the Activate control's default
+/// (bindings.rs), in brackets as every hint is [design, #4495]. The prompt names the
+/// Activate control's own key, or its controller button while a controller works the
+/// controls (`crate::bindings::Bindings::prompt`: "[A]").
+const KEY: &str = "[E]";
+/// The least room between a figure's word and the figure, when a long word or figure
+/// would otherwise meet it [design].
+const FIGURE_GAP: f32 = 8.0;
+
+/// The figures' words: the settings the item stats display's weight and value cards show
+/// (`sInventoryWeightUpper`, `sInventoryValue`), as the Pip-Boy's cards read them: the load
+/// order's text, else NVForever's own label (`fnv_ui::strings::BUILT_IN`) [design, #4495:
+/// in place of the abbreviations read from the original's screen].
+fn weight_word() -> &'static str {
+    crate::pipboy::labels::built_in_label("sInventoryWeightUpper")
+}
+
+fn value_word() -> &'static str {
+    crate::pipboy::labels::built_in_label("sInventoryValue")
+}
 
 /// What is written under the crosshair.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -124,14 +139,23 @@ pub struct Prompt {
     pub figures: Option<[String; 2]>,
     /// Drawn in the crime colour: someone else owns the target (`crate::crime`).
     pub crime: bool,
-    /// The Activate control's key or button and ")"; empty: [`KEY`].
+    /// The Activate control's key or button in brackets; empty: [`KEY`].
     pub key: String,
     /// A line under the name: [`EMPTY`] for a container or body with nothing in it.
     pub note: Option<String>,
+    /// Drawn greyed: E would do nothing (a co-op revive with nothing to revive with).
+    pub grey: bool,
+    /// A second action on the action line, its key ("[R]") and word: a cold campfire's
+    /// "Light fire" (`crate::campfire`).
+    pub second: Option<(String, String)>,
 }
 
 /// Under the name of an empty container or body [owner 2026-10-27].
 const EMPTY: &str = "[Empty]";
+/// Under the name of a downed co-op player one has nothing to revive with [design].
+const NOTHING_TO_REVIVE_WITH: &str = "[No Stimpak]";
+/// A greyed prompt's strength [design].
+const GREY: f32 = 0.45;
 
 /// The player's tweak: a stack's weight and value are the whole stack's [design: docs/design/tweaks.md].
 static STACK_FIGURES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -143,6 +167,10 @@ pub fn set_stack_figures(on: bool) {
 
 /// The XATO Activation Prompt of reference `form_id`, else of its base (an ACTI).
 pub fn activation_prompt(sim: &SimState, form_id: u32) -> Option<String> {
+    // NVForever's poker tables are blackjack tables in the plugins (`crate::poker_tables`).
+    if crate::poker_tables::is_poker_table(sim, fnv_sim::FormId(form_id)) {
+        return Some(crate::poker_tables::prompt().into());
+    }
     let own = sim.refs.get(fnv_sim::FormId(form_id)).and_then(|r| r.prompt.clone());
     own.or_else(|| sim.base_of(form_id).and_then(|b| sim.forms.get(b)).and_then(|b| b.prompt.clone()))
 }
@@ -159,8 +187,21 @@ impl Prompt {
         Prompt { key, ..Prompt::of(t, sim) }
     }
 
+    /// With the second action of a cold campfire (`crate::campfire`): Activate's word is
+    /// "Craft" and Ready Item's "Light fire". Anything else is left as it is.
+    pub(crate) fn with_second(mut self, t: &Targeted, campfires: Option<&crate::campfire::Campfires>, bindings: Option<&crate::bindings::Bindings>) -> Prompt {
+        if let Some((action, second)) = crate::campfire::prompt_actions(campfires, t.form_id, bindings) {
+            self.action = action.into();
+            self.second = Some(second);
+        }
+        self
+    }
+
     pub fn of(t: &Targeted, sim: &SimState) -> Prompt {
-        let (mut action, name) = outcome::prompt(&t.name, &t.action);
+        let (mut action, mut name) = outcome::prompt(&t.name, &t.action);
+        if crate::poker_tables::is_poker_table(sim, fnv_sim::FormId(t.form_id)) {
+            name = crate::poker_tables::name().into();
+        }
         // Session changes share the script reader's authority; XATO below still wins
         // (docs/spec-notes/string-settings.md).
         if matches!(t.action, Action::Talk) {
@@ -176,7 +217,7 @@ impl Prompt {
         // An Activation Prompt (XATO) of the reference, else of its activator base, in
         // place of the action word; not over a lock or an inaccessible door
         // (docs/spec-notes/cells-refs.md §3) [hypothesis: which states it replaces].
-        if !matches!(t.action, Action::Locked { .. } | Action::UsePassword | Action::Unlock | Action::Name | Action::Hostile | Action::Inaccessible) {
+        if !matches!(t.action, Action::Locked { .. } | Action::UsePassword | Action::Unlock | Action::Name | Action::Hostile | Action::Inaccessible | Action::Revive { .. } | Action::Player) {
             if let Some(p) = activation_prompt(sim, t.form_id) {
                 action = p;
             }
@@ -193,8 +234,14 @@ impl Prompt {
             BaseData::Item(i) => Some([weight_text(i.weight.map(|w| w * n as f32)), value_text(i.worth().map(|v| v.saturating_mul(n)))]),
             _ => None,
         });
-        let note = t.empty.then(|| EMPTY.to_string());
-        Prompt { action, name, figures, crime: t.crime, key: String::new(), note }
+        let mut note = t.empty.then(|| EMPTY.to_string());
+        // A co-op revive with nothing to revive with says so, greyed [design: as the game
+        // shows a missing key].
+        let grey = matches!(t.action, Action::Revive { with: None });
+        if grey {
+            note = Some(NOTHING_TO_REVIVE_WITH.into());
+        }
+        Prompt { action, name, figures, crime: t.crime, key: String::new(), note, grey, second: None }
     }
 }
 
@@ -224,32 +271,56 @@ pub fn value_text(v: Option<i32>) -> String {
 pub struct Layout {
     pub texts: Vec<Set>,
     pub divider: Option<Vec2>,
-    /// A PlayStation face button's glyph in the key's place ("Cross)" drawn as the cross
-    /// and ")"): the glyph, its top left corner and its side [design, #1452].
+    /// A PlayStation face button's glyph in the key's place ("[Cross]" drawn as "[", the
+    /// cross and "]"): the glyph, its top left corner and its side [design, #1452]. The
+    /// "[" follows the other [`Layout::texts`] (the second key's "[" after it).
     pub glyph: Option<(crate::pad::Glyph, Vec2, f32)>,
+    /// The same for the second action's key, when it has one.
+    pub glyph2: Option<(crate::pad::Glyph, Vec2, f32)>,
 }
 
 pub fn layout(p: &Prompt, font: &Font) -> Layout {
     let line = |s: &str| font.lines(s, None).into_iter().next().unwrap_or_default();
     let set = |line: Line, x: f32, base: f32| Set { line, x, base };
     let action = line(&p.action);
-    // A face button under the PlayStation names: its glyph, then ")" [design, #1452]. The
+    // A face button under the PlayStation names: "[", its glyph, "]" [design, #1452]. The
     // labelled buttons (L1, Select…) are drawn by the menu hints, not the crosshair.
-    let glyph = p.key_text().strip_suffix(')').and_then(crate::pad::Glyph::named).filter(|g| g.is_face()).filter(|_| !p.action.is_empty());
-    let key = line(if glyph.is_some() { ")" } else { p.key_text() });
+    let glyph = p.key_text().strip_prefix('[').and_then(|k| k.strip_suffix(']')).and_then(crate::pad::Glyph::named).filter(|g| g.is_face()).filter(|_| !p.action.is_empty());
+    let key = line(if glyph.is_some() { "]" } else { p.key_text() });
     let name = line(&p.name);
-    let action_x = ACTION_X - action.width / 2.0;
     let name_base = ACTION_BASE + LINE_PITCH;
+    // The second action's key and word, when there is one (a cold campfire).
+    // Its key gets a glyph the same way as the first [design, #1452].
+    let face = |k: &str| k.strip_prefix('[').and_then(|k| k.strip_suffix(']')).and_then(crate::pad::Glyph::named).filter(|g| g.is_face());
+    let glyph2 = p.second.as_ref().and_then(|(k, a)| face(k).filter(|_| !a.is_empty()));
+    let second = p.second.as_ref().map(|(k, a)| (line(if glyph2.is_some() { "]" } else { k }), line(a)));
+    // A glyph and its "[" before the second key need room beside the gap: the first
+    // action's word must not run under them.
+    let gap2 = SECOND_GAP + if glyph2.is_some() { font.size * GLYPH_SHARE + 2.0 * GLYPH_GAP + line("[").width } else { 0.0 };
+    // One action: its word centred, the key before it. Two: "[E] Craft   [R] Light fire",
+    // the pair centred where the one action is [design].
+    let action_x = match &second {
+        None => ACTION_X - action.width / 2.0,
+        Some((key2, action2)) => {
+            let width = key.width + KEY_GAP + action.width + gap2 + key2.width + KEY_GAP + action2.width;
+            ACTION_X - width / 2.0 + key.width + KEY_GAP
+        }
+    };
+    let key_x = action_x - KEY_GAP - key.width;
     // No action (an actor shown by name only, `Action::Name`): the name alone, on its
     // own line [hypothesis: the line stays where it is with an action].
     let mut texts = if p.action.is_empty() {
         vec![set(name.clone(), NAME_X - name.width / 2.0, name_base)]
     } else {
-        vec![
-            set(key.clone(), action_x - KEY_GAP - key.width, ACTION_BASE),
-            set(action, action_x, ACTION_BASE),
-            set(name.clone(), NAME_X - name.width / 2.0, name_base),
-        ]
+        let mut texts = vec![set(key.clone(), key_x, ACTION_BASE), set(action.clone(), action_x, ACTION_BASE)];
+        if let Some((key2, action2)) = second {
+            let key2_x = action_x + action.width + gap2;
+            let action2_x = key2_x + key2.width + KEY_GAP;
+            texts.push(set(key2, key2_x, ACTION_BASE));
+            texts.push(set(action2, action2_x, ACTION_BASE));
+        }
+        texts.push(set(name.clone(), NAME_X - name.width / 2.0, name_base));
+        texts
     };
     // The note on its own line under the name, centred as the name is [design].
     if let Some(note) = p.note.as_deref().map(line) {
@@ -258,23 +329,39 @@ pub fn layout(p: &Prompt, font: &Font) -> Layout {
     let divider = p.figures.as_ref().map(|[weight, value]| {
         let top = name_base + DIVIDER_BELOW;
         let base = top + FIGURES_BELOW;
-        let (weight, value) = (line(weight), line(value));
-        texts.push(set(line(WG), STEM_X + WG_X, base));
-        texts.push(set(weight.clone(), STEM_X + WEIGHT_END - weight.width, base));
-        texts.push(set(line(VAL), STEM_X + VAL_X, base));
-        texts.push(set(value.clone(), STEM_X + VALUE_END - value.width, base));
+        let (weight, value, wg, val) = (line(weight), line(value), line(weight_word()), line(value_word()));
+        // The weight ends against the stem; its word starts at its place, or further left
+        // when the two would meet. The value's word starts by the stem; the value ends at
+        // its place, or further right after its word.
+        let weight_x = STEM_X + WEIGHT_END - weight.width;
+        let wg_x = (STEM_X + WG_X).min(weight_x - FIGURE_GAP - wg.width);
+        let value_x = (STEM_X + VALUE_END - value.width).max(STEM_X + VAL_X + val.width + FIGURE_GAP);
+        texts.push(set(wg, wg_x, base));
+        texts.push(set(weight.clone(), weight_x, base));
+        texts.push(set(val, STEM_X + VAL_X, base));
+        texts.push(set(value.clone(), value_x, base));
         Vec2::new(STEM_X - STEM_IN_PICTURE, top)
     });
     let glyph = glyph.map(|g| {
         let side = font.size * GLYPH_SHARE;
-        let x = action_x - KEY_GAP - key.width - GLYPH_GAP - side;
+        let x = key_x - GLYPH_GAP - side;
+        let open = line("[");
+        texts.push(set(open.clone(), x - GLYPH_GAP - open.width, ACTION_BASE));
         (g, Vec2::new(x, ACTION_BASE - side * GLYPH_RISE), side)
     });
-    Layout { texts, divider, glyph }
+    let glyph2 = glyph2.and_then(|g| {
+        let key2_x = texts.get(2).filter(|_| !p.action.is_empty())?.x;
+        let side = font.size * GLYPH_SHARE;
+        let x = key2_x - GLYPH_GAP - side;
+        let open = line("[");
+        texts.push(set(open.clone(), x - GLYPH_GAP - open.width, ACTION_BASE));
+        Some((g, Vec2::new(x, ACTION_BASE - side * GLYPH_RISE), side))
+    });
+    Layout { texts, divider, glyph, glyph2 }
 }
 
 /// A glyph's side as a share of the font's size, how much of it stands above the line
-/// and the room between it and its ")" [design, #1452].
+/// and the room between it and its brackets [design, #1452].
 const GLYPH_SHARE: f32 = 0.7;
 const GLYPH_RISE: f32 = 0.92;
 const GLYPH_GAP: f32 = 0.5;
@@ -345,6 +432,14 @@ fn style_pick(w: &mut World, name: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// Whether the glance keeps the crosshair off the screen, anywhere from coming up to gone
+/// down. The full Pip-Boy pauses, leaves `PlayState::Playing` and takes the crosshair
+/// with it as on main; the glance never pauses, so it is asked here [observed: buckallobill,
+/// in game: the crosshair drew over the glance].
+pub fn pipboy_hides_crosshair(glance: Option<&crate::pipboy::glance::Glance>) -> bool {
+    glance.is_some_and(|g| g.shown())
 }
 
 pub struct ReticlePlugin;
@@ -517,6 +612,7 @@ fn spawn(commands: &mut Commands, kit: &Kit) {
 
 fn spawn_texts(p: &mut ChildSpawnerCommands, kit: &Kit, prompt: &Prompt) {
     let color = if prompt.crime { crime_colour() } else { amber(255.0) };
+    let color = if prompt.grey { color.with_alpha(GREY) } else { color };
     let l = layout(prompt, &kit.face.font);
     if let (Some(corner), Some(picture)) = (l.divider, kit.divider.clone()) {
         p.spawn((at(corner.x, corner.y, DIVIDER_SIZE.x, DIVIDER_SIZE.y), picture_node(picture, color)));
@@ -524,7 +620,7 @@ fn spawn_texts(p: &mut ChildSpawnerCommands, kit: &Kit, prompt: &Prompt) {
     for set in &l.texts {
         set_text(p, &kit.face, set, Vec2::ZERO, color, ());
     }
-    if let Some((g, corner, side)) = l.glyph {
+    for (g, corner, side) in [l.glyph, l.glyph2].into_iter().flatten() {
         let i = crate::pad::Glyph::FACES.iter().position(|x| *x == g).unwrap_or(0);
         if let Some(image) = kit.glyphs.get(i) {
             p.spawn((at(corner.x, corner.y, side, side), ImageNode { color, ..ImageNode::new(image.clone()) }));
@@ -540,8 +636,8 @@ fn draw(
     sim: Res<SimState>,
     (combat, hostile, bar, camera, time, dynamic, control): (Option<Res<crate::combat::Combat>>, Option<Res<crate::hud_target::AimHostile>>, Option<Res<crate::hud_target::HudTarget>>, Query<&Projection, With<crate::PlayerCamera>>, Res<Time>, Option<Res<DynamicCrosshair>>, Option<Res<crate::control::PlayerControl>>),
     mut spread: Local<f32>,
-    mut logged: Local<(bool, i32, bool, Option<String>, Option<bool>, Option<bool>, Option<CrosshairStyle>)>,
-    (locks, bindings, creator, sights, scope, driven, kill_cam, tweaks, anim, vats): (
+    mut logged: Local<(bool, i32, bool, Option<String>, Option<bool>, Option<bool>, Option<CrosshairStyle>, Option<bool>)>,
+    (locks, bindings, creator, sights, scope, driven, kill_cam, tweaks, vats): (
         Option<Res<ControlLocks>>,
         Option<Res<crate::bindings::Bindings>>,
         Option<Res<crate::creator::CreatorMenu>>,
@@ -550,20 +646,19 @@ fn draw(
         Option<Res<crate::player::ViewDriven>>,
         Option<Res<crate::kill_cam::KillCam>>,
         Option<Res<crate::tweaks::TweakSettings>>,
-        Option<Res<crate::combat::WeaponAnim>>,
         Option<Res<crate::vats_mode::VatsMode>>,
     ),
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut kit: Local<Option<Kit>>,
-    (mut shown, mut sweep): (Local<Option<Prompt>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>),
+    (mut shown, mut sweep, campfires): (Local<Option<Prompt>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>),
     mut root: Query<&mut Visibility, With<Root>>,
     (mut crosses, mut bars): (
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), Without<Root>>,
         Query<(&Bar, &mut Visibility, &mut Node, &mut ImageNode), (Without<Root>, Without<Cross>)>,
     ),
-    texts: Query<Entity, With<Texts>>,
+    (texts, (roots, mut rebuild), glance): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild), Option<Res<crate::pipboy::glance::Glance>>),
 ) {
     // Record only what this drawing pass shows, including early hidden returns
     // [design: #2528, test_aid/activation_sweep.rs].
@@ -572,6 +667,16 @@ fn draw(
     }
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
+    // The HUD's scale changed (split screen): the crosshair and the prompt are made again
+    // at it.
+    if rebuild.stale() {
+        for e in &roots {
+            commands.entity(e).try_despawn();
+        }
+        *kit = None;
+        *shown = None;
+        return;
+    }
     // Not over the character creator, whatever state the opening leaves the game in
     // [owner 2026-10-17: "E) Talk" stayed under it]. Nor while an idle holds the camera
     // (the opening's wake-up, `crate::player::ViewDriven`): only subtitles then [owner
@@ -607,13 +712,16 @@ fn draw(
     // (docs/spec-notes/weapon-scopes.md §2): no crosshair.
     let scoped = scope.is_some_and(|s| s.on);
     // The player's tweak hides it while reloading too [design: docs/design/tweaks.md].
-    let reloading = tweaks.as_ref().is_some_and(|t| t.hide_crosshair_reloading) && anim.as_ref().is_some_and(|a| a.reload.is_some());
+    // Reloading now (a reload or a jam's clearing), not `WeaponAnim::reload`, which names the
+    // weapon's reload clip and is set for every weapon held: read as "reloading" it hid the
+    // crosshair and every prompt for good with this tweak on (#4611).
+    let reloading = tweaks.as_ref().is_some_and(|t| t.hide_crosshair_reloading) && combat.as_deref().is_some_and(crate::combat::Combat::player_reloading);
     // The player's tweak keeps it down the iron sights (a scope still hides it) [design: docs/design/tweaks.md].
     let keep = tweaks.as_ref().is_some_and(|t| t.crosshair_when_aiming);
     let sights = (sights.is_some_and(|s| s.0) && !keep) || scoped || reloading;
     if sights != logged.2 {
         logged.2 = sights;
-        info!("crosshair: {}", if !sights { "shown again" } else if scoped { "hidden by the scope" } else { "hidden down the true iron sights" });
+        info!("crosshair: {}", if !sights { "shown again" } else if scoped { "hidden by the scope" } else if reloading { "hidden while reloading" } else { "hidden down the true iron sights" });
     }
     for mut v in &mut root {
         // The Tweaks tab's crosshair key hides it [design: docs/design/tweaks.md].
@@ -622,7 +730,17 @@ fn draw(
     if !playing || sights {
         return;
     }
-    let locks = locks.as_deref().copied().unwrap_or_default();
+    // The glance up while still playing: no crosshair; the prompt stays (the player
+    // still walks and acts).
+    let pip_up = pipboy_hides_crosshair(glance.as_deref());
+    if logged.7 != Some(pip_up) {
+        if pip_up || logged.7.is_some() {
+            info!("crosshair: {}", if pip_up { "hidden under the Pip-Boy" } else { "back from under the Pip-Boy" });
+        }
+        logged.7 = Some(pip_up);
+    }
+    let mut locks = locks.as_deref().copied().unwrap_or_default();
+    locks.movement |= pip_up;
     let aimed = target.0.as_ref().is_some_and(Targeted::prompted);
     let foe = hostile.is_some_and(|h| h.0);
     let colour = if foe || target.0.as_ref().is_some_and(|t| t.crime) { crime_colour() } else { amber(255.0) };
@@ -694,7 +812,7 @@ fn draw(
     }
     let barred = |t: &Targeted| bar.as_ref().and_then(|b| b.0.as_ref()).is_some_and(|b| under_bar(t, b.form_id));
     // Quick Loot's list stands for the prompt while it shows (`crate::quick_loot`).
-    let want = target.0.as_ref().filter(|t| !locks.rollover && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()));
+    let want = target.0.as_ref().filter(|t| !locks.rollover && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, campfires.as_deref(), bindings.as_deref()));
     if *shown != want {
         let Ok(e) = texts.single() else { return };
         commands.entity(e).despawn_related::<Children>().with_children(|p| {
@@ -704,7 +822,10 @@ fn draw(
         });
         // What the prompt says, once per change (docs/spec-notes/cells-refs.md §3).
         if let Some(p) = &want {
-            info!("reticle: prompt \"{}\" on \"{}\"", p.action, p.name);
+            match &p.second {
+                Some((key, second)) => info!("reticle: prompt \"{}\" and \"{key} {second}\" on \"{}\"", p.action, p.name),
+                None => info!("reticle: prompt \"{}\" on \"{}\"", p.action, p.name),
+            }
         }
         *shown = want;
     }
@@ -722,8 +843,61 @@ mod tests {
         plain_font(36.0, 17.0)
     }
 
+    #[test]
+    fn the_glance_up_without_a_pause_hides_the_crosshair() {
+        use crate::pipboy::{glance::Glance, Phase};
+        assert!(!pipboy_hides_crosshair(None));
+        let mut glance = Glance::default();
+        assert!(!pipboy_hides_crosshair(Some(&glance)), "down");
+        for phase in [Phase::Raising, Phase::Up, Phase::Lowering] {
+            glance.phase = phase;
+            assert!(pipboy_hides_crosshair(Some(&glance)), "the glance {phase:?}");
+        }
+    }
+
     fn prompt(action: &str, name: &str, figures: Option<[&str; 2]>) -> Prompt {
-        Prompt { action: action.into(), name: name.into(), figures: figures.map(|f| f.map(String::from)), crime: false, key: String::new(), note: None }
+        Prompt { action: action.into(), name: name.into(), figures: figures.map(|f| f.map(String::from)), crime: false, key: String::new(), note: None, grey: false, second: None }
+    }
+
+    #[test]
+    fn two_actions_stand_side_by_side_centred_where_one_stands() {
+        let one = layout(&prompt("Craft", "Campfire", None), &font());
+        let two = Prompt { second: Some(("[R]".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
+        let l = layout(&two, &font());
+        let [key, action, key2, action2, name] = &l.texts[..] else { panic!("{:?}", l.texts) };
+        assert_eq!(key2.line.text(), "[R]");
+        assert_eq!(action2.line.text().replace(" ", ""), "Lightfire", "the words of the second action");
+        // All four on the action line, left to right, with the gaps of the one action.
+        assert!([key, action, key2, action2].iter().all(|t| t.base == ACTION_BASE));
+        assert_eq!(key.x + key.line.width, action.x - KEY_GAP);
+        assert_eq!(action.x + action.line.width + SECOND_GAP, key2.x);
+        assert_eq!(key2.x + key2.line.width, action2.x - KEY_GAP);
+        // The pair centred where the one action is; the name where it was.
+        assert!(((key.x + action2.x + action2.line.width) / 2.0 - ACTION_X).abs() < 0.01);
+        assert_eq!(name, &one.texts[2]);
+        // The first key moves left with the pair: a PlayStation glyph stays before it.
+        let ps = Prompt { key: "[Cross]".into(), ..two };
+        let l = layout(&ps, &font());
+        let (_, corner, side) = l.glyph.expect("a glyph");
+        assert!(corner.x + side <= l.texts[0].x && l.texts[0].x < l.texts[1].x);
+        let open = l.texts.last().unwrap();
+        assert_eq!(open.line.text(), "[", "the \"[\" before the glyph");
+        assert!(open.x + open.line.width < corner.x);
+        assert_eq!(l.glyph2, None, "a keyboard letter for the second key has no glyph");
+        // The second key too: "[", a glyph, "]", the pair still centred.
+        let both = Prompt { key: "[Cross]".into(), second: Some(("[Triangle]".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
+        let l = layout(&both, &font());
+        let [_, action, key2, action2, _, open, open2] = &l.texts[..] else { panic!("{:?}", l.texts) };
+        assert_eq!(key2.line.text(), "]");
+        assert_eq!(open.line.text(), "[");
+        assert_eq!(open2.line.text(), "[");
+        let (g, corner, side) = l.glyph2.expect("a glyph for the second key");
+        assert_eq!(g, crate::pad::Glyph::Triangle);
+        assert!(corner.x + side <= key2.x && action.x + action.line.width < open2.x && open2.x + open2.line.width < corner.x && side > 0.0);
+        assert_eq!(l.glyph.map(|g| g.0), Some(crate::pad::Glyph::Cross));
+        assert!(((l.texts[0].x + action2.x + action2.line.width) / 2.0 - ACTION_X).abs() < 0.01);
+        // Without a second action the line is as before.
+        assert_eq!(one.texts.len(), 3);
     }
 
     #[test]
@@ -744,15 +918,18 @@ mod tests {
         assert_eq!((note.x + note.line.width / 2.0, note.base), (NAME_X, name.base + LINE_PITCH));
         assert_eq!(layout(&prompt("Open", "Footlocker", None), &font()).texts.len(), 3);
         assert_eq!(layout(&prompt("Open", "Footlocker", None), &font()).glyph, None);
-        // A PlayStation face button: its glyph left of a lone ")" (#1452).
-        let ps = Prompt { key: "Cross)".into(), ..prompt("Open", "Footlocker", None) };
+        // A PlayStation face button: its glyph between a "[" and a "]" (#1452).
+        let ps = Prompt { key: "[Cross]".into(), ..prompt("Open", "Footlocker", None) };
         let l = layout(&ps, &font());
         let (g, corner, side) = l.glyph.expect("a glyph");
         assert_eq!(g, crate::pad::Glyph::Cross);
-        assert_eq!(l.texts[0].line.text(), ")");
+        assert_eq!(l.texts[0].line.text(), "]");
         assert!(corner.x + side <= l.texts[0].x && side > 0.0);
-        // "L2)" has no glyph: written as it is.
-        let l2 = Prompt { key: "L2)".into(), ..prompt("Open", "Footlocker", None) };
+        let open = l.texts.last().unwrap();
+        assert_eq!(open.line.text(), "[");
+        assert!(open.x + open.line.width <= corner.x);
+        // "[L2]" has no glyph: written as it is.
+        let l2 = Prompt { key: "[L2]".into(), ..prompt("Open", "Footlocker", None) };
         assert_eq!(layout(&l2, &font()).glyph, None);
     }
 
@@ -779,10 +956,23 @@ mod tests {
         assert_eq!(figures.len(), 4);
         assert!(figures.iter().all(|s| s.base == corner.y + FIGURES_BELOW));
         let [wg, weight, val, value] = figures else { unreachable!() };
-        assert_eq!(wg.x, STEM_X + WG_X);
+        // The weight's word starts at its place, or further left when it would meet the weight.
+        assert!(wg.x <= STEM_X + WG_X && wg.x + wg.line.width + FIGURE_GAP <= weight.x + 1e-3, "{wg:?} before {weight:?}");
         assert_eq!(weight.x + weight.line.width, STEM_X + WEIGHT_END);
         assert_eq!(val.x, STEM_X + VAL_X);
         assert_eq!(value.x + value.line.width, STEM_X + VALUE_END);
+        // The words are the item stats display's settings: NVForever's labels with no plugin's.
+        let width = |s: &str| font().lines(s, None)[0].width;
+        assert_eq!((wg.line.width, val.line.width), (width("WEIGHT"), width("Value")));
+    }
+
+    #[test]
+    fn a_long_figure_and_its_word_never_meet() {
+        let l = layout(&prompt("Take", "Anvil", Some(["123456789.5", "123456789012"])), &font());
+        let [wg, weight, val, value] = &l.texts[3..] else { panic!("{:?}", l.texts) };
+        assert_eq!(weight.x + weight.line.width, STEM_X + WEIGHT_END, "the weight stays against the stem");
+        assert!(weight.x >= wg.x + wg.line.width + FIGURE_GAP - 1e-3, "{weight:?} after {wg:?}");
+        assert!(value.x >= val.x + val.line.width + FIGURE_GAP, "{value:?} after {val:?}");
     }
 
     #[test]

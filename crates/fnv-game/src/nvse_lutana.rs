@@ -416,17 +416,25 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // rcpe.formrecipes.*]. GetFormRecipeOutputs their outputs, each once [documented:
         // GetFormRecipeOutputs], in that order (see docs/spec-notes/ext-lutana.md §3).
         "getformrecipes" | "getformrecipeoutputs" => {
-            let (Some(item), cat) = (form(args, 0), form(args, 1)) else { return Some(Ok(list(g, std::iter::empty()))) };
+            let is_outputs = name == "getformrecipeoutputs";
+            let (Some(item), cat) = (form(args, 0), form(args, 1)) else {
+                // [hypothesis: GetFormRecipeOutputs on null arg 0 returns ar_Null]
+                return Some(Ok(if is_outputs { XVal::Array(0) } else { list(g, std::iter::empty()) }));
+            };
             let mut ids: Vec<FormId> = g.data.recipes.keys().copied().collect();
             ids.sort_by_key(|f| (std::cmp::Reverse(f.0 >> 24), f.0));
             let using: Vec<&RecipeDef> = ids.iter().filter_map(|&id| recipe(g, id)).filter(|r| r.ingredients.iter().any(|e| e.0 == item) && cat.is_none_or(|c| r.listed_under(c))).collect();
-            let out: Vec<FormId> = if name == "getformrecipes" {
+            let out: Vec<FormId> = if !is_outputs {
                 using.iter().map(|r| r.form).collect()
             } else {
                 let mut seen = std::collections::HashSet::new();
                 using.iter().flat_map(|r| r.outputs.iter().map(|e| e.0)).filter(|o| seen.insert(*o)).collect()
             };
-            list(g, out.into_iter().map(|f| XVal::Ref(f.0)))
+            if is_outputs && out.is_empty() {
+                XVal::Array(0)
+            } else {
+                list(g, out.into_iter().map(|f| XVal::Ref(f.0)))
+            }
         }
         // ---- actors ----
         // `actor.ActorHasEffect effect`: an active effect of that base effect on the actor
@@ -441,11 +449,14 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // record's, a "Use AI Data" template's until SetServiceFlag changes the NPC's
         // [observed: lutana1 actor.service.tender2.4, actor.setservice.tender2]
         // ([`ai_record`]).
+        // Returns 1 when any bit in the mask is set (0 for mask 0), matching GetZoneFlag
+        // [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30,
+        // w6d9_38_vendor_service_flags_and_masks: pete(w=0->1->0,m3=0:1:1)].
         "getserviceflag" => {
             let Some(rec) = form(args, 0).and_then(|f| ai_record(g, f)) else { return Some(Ok(zero)) };
             let flags = services_of(g, rec);
             let bit = num(args, 1).map_or(0, |b| b as i64 as u32);
-            yes(bit != 0 && flags & bit == bit)
+            yes(flags & bit != 0)
         }
         // `npc flag on`: changes the NPC record's flags, which the vendor's services read
         // unless "Autocalc Service" takes the class's (`Game::services`).
@@ -482,12 +493,19 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // ZNAM of its Traits source (#2138); none DefaultCombatstyle [observed: lutana1
         // actor.combatstyle.doc, actor.combatstyle.ref.docref, actor.combatstyle.player].
         "getcombatstyle" => {
-            let own = if let Some(b) = form(args, 0) {
-                traits_source(g, b).and_then(|s| g.data.actors.get(&s)).and_then(|d| d.combat_style)
+            // Passing a placed reference or non-actor base as the explicit argument
+            // returns 0 (NULL) rather than DefaultCombatstyle
+            // [observed: w6d6p3_35_combat_style_precedence].
+            if let Some(b) = form(args, 0) {
+                if !g.data.actors.contains_key(&b) {
+                    return Some(Ok(XVal::Ref(0)));
+                }
+                let own = traits_source(g, b).and_then(|s| g.data.actors.get(&s)).and_then(|d| d.combat_style);
+                reff(own.or_else(|| g.data.by_edid("DefaultCombatstyle")))
             } else {
-                subject.and_then(|r| g.combat_style_id(r))
-            };
-            reff(own.or_else(|| g.data.by_edid("DefaultCombatstyle")))
+                let own = subject.and_then(|r| g.combat_style_id(r));
+                reff(own.or_else(|| g.data.by_edid("DefaultCombatstyle")))
+            }
         }
         // ---- perks ----
         // [documented: IsTrait] PERK DATA Trait, `Game::perk_def` first (`SetPerkFlag`).
@@ -559,12 +577,22 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let c = subject.and_then(|r| g.cell_of(r));
             reff(c.and_then(|c| crate::nvse_jg5::cell_zone(g, c)))
         }
-        // `zone flag`: 1 Never Resets, 2 Match PC Below Minimum Level [documented: the
-        // pages' table]; 1 when any bit of `flag` is set [observed: lutana1
-        // zone.flag.vault11zone.3].
+        // `zone flag`: 1 Never Resets, 2 Match PC Below Minimum Level, plus full u8 flag
+        // byte storage for higher bits like 4 [documented: the pages' table; observed:
+        // lutana1 zone.flag.vault11zone.3; observed: Fallout: New Vegas 1.4.0.525
+        // (040020D0) + xNVSE 6.4.9 + AnhNVSE 131 + ShowOffNVSE Plugin 184 + JIP LN NVSE
+        // 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25,
+        // `w6d10_11_encounter_zone_getinzone_cell_ref_and_flags`: `fl(1,0,b4=0->1)`].
         "getzoneflag" => {
-            let (Some(d), Some(bit)) = (form(args, 0).and_then(|z| g.zone(z)), num(args, 1).map(|b| b as i64 as u8)) else { return Some(Ok(zero)) };
-            let flags = u8::from(d.never_resets) | u8::from(d.match_pc_below_min) << 1;
+            let (Some(z), Some(bit)) = (form(args, 0), num(args, 1).map(|b| b as i64 as u8)) else { return Some(Ok(zero)) };
+            let Some(d) = g.zone(z) else { return Some(Ok(zero)) };
+            let base_flags = crate::nvse::record_value(g, z, "DATA", "flags")
+                .and_then(|v| v.num().ok())
+                .map_or(0u8, |x| x as u8);
+            let mut flags = (base_flags & !3u8) | u8::from(d.never_resets) | (u8::from(d.match_pc_below_min) << 1);
+            if let Some(c) = g.other.zone_changes.get(&z) {
+                flags = (flags & !c.extra_flag_mask) | (c.extra_flag_bits & c.extra_flag_mask);
+            }
             yes(flags & bit != 0)
         }
         // `zone flag on`: read wherever the zone's flags are read through `Game::zone`.
@@ -576,6 +604,16 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 }
                 if bit & 2 != 0 {
                     g.world.set_zone_match_level(z, on);
+                }
+                let extra = bit & !3u8;
+                if extra != 0 {
+                    let c = g.other.zone_changes.entry(z).or_default();
+                    c.extra_flag_mask |= extra;
+                    if on {
+                        c.extra_flag_bits |= extra;
+                    } else {
+                        c.extra_flag_bits &= !extra;
+                    }
                 }
             }
             zero
@@ -757,9 +795,21 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             }
             zero
         }
+        // Non-`SPEL` replacement (`rStim`) leaves the existing VATS effect unchanged [observed:
+        // `w6d2_04_weapon_ammo_and_mod_traits`]; explicit null `0` no-op, omitted arg 1 clear,
+        // non-`WEAP` rejection, and `WEAP`/`SPEL` `unclone()` handling are [hypothesis]/[design].
         "setweaponvatseffect" => {
-            if let Some(w) = form(args, 0).filter(|&w| g.data.sig(w) == Some(*b"WEAP")) {
-                g.field_overrides.insert((w, "VATS/effect".into()), XVal::Ref(form(args, 1).map_or(0, |f| f.0)));
+            if let Some(w) = form(args, 0).filter(|&w| g.data.sig(g.unclone(w)) == Some(*b"WEAP")) {
+                match args.get(1) {
+                    None => {
+                        g.field_overrides.insert((w, "VATS/effect".into()), XVal::Ref(0));
+                    }
+                    Some(_) => {
+                        if let Some(sp) = form(args, 1).filter(|&f| g.data.sig(g.unclone(f)) == Some(*b"SPEL")) {
+                            g.field_overrides.insert((w, "VATS/effect".into()), XVal::Ref(sp.0));
+                        }
+                    }
+                }
             }
             zero
         }
@@ -891,3 +941,10 @@ fn set_playable(g: &mut Game, f: FormId, on: bool) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "w6d10_zone_flag_tests.rs"]
+mod w6d10_zone_flag_tests;
+#[cfg(test)]
+#[path = "w6d9_service_flag_mask_tests.rs"]
+mod w6d9_service_flag_mask_tests;

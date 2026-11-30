@@ -40,8 +40,8 @@ order (and the targets of the `"first"`/`"second"` filters, §3).
 | Event | First | Second | Notes |
 |---|---|---|---|
 | OnActivate | the activated reference | the activating reference | **Does not block activation**, unlike an OnActivate block; runs **before** the object's OnActivate block, and even when activation will be refused (a locked or inaccessible door); runs with `GetSelfAlt == 0` and after `ShowOff:OnPreScriptedActivate` on scripted `Activate` (suppressed when pre-scripted vetoes) [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, ShowOffNVSE 184, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `tools/capture/nvse/catalogs/wave6d1_pre_scripted_activate_order.json` probes `w6d1p2_11_on_activate_and_pre_scripted_order` (`ord=S:PRE,\|caps=0->0`) and `w6d1p3_11_on_activate_noveto` (`ord0=S:PRE,ACT,\|ord1=S:PRE,ACT,\|act(s0=1,sR=0,a1=1,a2=1)`); no DLL, PDB, or third-party source consulted] |
-| OnActorEquip (alias OnEquip) | the actor | the item (base form) | runs before the item counts as equipped, just after whatever held the same slots is unequipped |
-| OnActorUnequip (alias OnUnequip) | the actor | the item (base form) | not when equipped ammo is dropped |
+| OnActorEquip (alias OnEquip) | the actor | the item (base form) | just after whatever held the same slots is unequipped [documented: NVSE Event Handling]; shares one canonical handler list (`onactorequip`) with `OnEquip`, runs with `GetSelfAlt == 0` and `GetEquipped == 1` (`in=1`, contra wiki's "before the item counts as equipped") [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `tools/capture/nvse/catalogs/wave6d1_on_actor_equip_unequip_alias.json` probe `w6d1_08_on_actor_equip_unequip_aliases`: `alias(g=1/1,rem=1/1)\|eq(n=1,in=1,same=0,tick=1,s0=1,sP=0,nm=onactorequip)`; no DLL, PDB, or third-party source consulted] |
+| OnActorUnequip (alias OnUnequip) | the actor | the item (base form) | shares one canonical handler list (`onactorunequip`) with `OnUnequip`; fires PRE-unequip (`GetEquipped == 1` inside callback) with `GetSelfAlt == 0` [observed: `w6d1_08_on_actor_equip_unequip_aliases`: `alias(g=1/1,rem=1/1)` and `un(n=1,in=1,s0=1,sP=0,nm=onactorunequip)`]; not when equipped ammo is dropped |
 | OnAdd | the item (world reference) | the container | only when picking up from the world (silent on scripted `AddItem`) [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, ShowOffNVSE 184, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `tools/capture/nvse/catalogs/wave6d1_showoff_xnvse_events_observed.json` probe `w6d1_09_on_drop_and_xnvse_on_add`: `ai(add=0,so=1,soS0=1)\|pick(add=1,a1W=1,a2P=1,so=2,soSW=1,soS0=0)`; no DLL, PDB, or third-party source consulted] |
 | OnClose, OnOpen | the reference | the same reference | |
 | OnCombatEnd | target (actor) | ender (actor) | |
@@ -156,22 +156,34 @@ type-check filters on them [documented: User-Defined Event].
 ["priority"::n]`: removes matching handlers; returns 1 when at least one was removed.
 With no filters, every handler of that function for that event goes; with one, those
 matching it. The default priority is 0, meaning any priority [documented:
-RemoveEventHandler]. It also takes SetEventHandlerAlt's numeric indexes [documented:
-SetEventHandlerAlt].
+RemoveEventHandler]; a non-zero `"priority"::n` removes only registrations at that
+priority while leaving other priorities intact, and `"priority"::0` removes all
+priorities [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN
+57.30, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters,
+`tools/capture/nvse/catalogs/wave6d1_remove_event_handler_priority.json` probe
+`w6d1_02_remove_event_handler_priority`:
+`PROBE|w6d1_02_remove_event_handler_priority|r5=1,0|keys=1,0,1|n=2|r0=1,sz0=0|rf=1,n100=0,n200=1|end=1,0`;
+no binary, DLL, PDB, or third-party source consulted]. It also takes
+SetEventHandlerAlt's numeric indexes [documented: SetEventHandlerAlt].
 
 **DispatchEvent** `DispatchEvent "Name" [infoMap] [senderName]`: sends a user-defined
 event to every handler registered for that name. A handler receives one string map: by
 default `"eventName"` (the name) and `"eventSender"` (the dispatching mod's file name);
 `infoMap` replaces the whole map, and `senderName` replaces the sender string
-[documented: DispatchEvent]. A custom `infoMap` still receives `"eventName"` and
-`"eventSender"` alongside its custom keys, and handlers run synchronously inside
-`DispatchEvent` before the dispatching script continues [observed: Fallout: New Vegas
-1.4.0.525 + xNVSE 6.4.9, 2026-11-23, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base
-masters, read-only `PrintToConsole` probe `core_09_dispatch_event_custom_map_sync`
+[documented: DispatchEvent]. Returns `1`, runs handlers synchronously inside the
+dispatching line before the dispatching script continues (so in-place mutations to
+`infoMap` are visible immediately after the call), and unconditionally adds/overwrites
+`"eventName"` and `"eventSender"` alongside custom keys even when the caller-supplied
+`infoMap` already defines those keys [observed: Fallout: New Vegas 1.4.0.525 + xNVSE
+6.4.9 + JIP LN 57.30, 2026-11-23/24, `GSDocMitchellHouse` (`0x00103DF9`), 10 official
+base masters, read-only `PrintToConsole` probes `core_09_dispatch_event_custom_map_sync`
 (`tools/capture/nvse/catalogs/wave4a_extenders.json`, #3679, dispatching `"W4CustomEvent"`
 with custom stringmap `{"k": 42}` and sender `"W4Sender"` and reading the handler's side
-effects immediately afterward): `PROBE|core_09_dispatch_event_custom_map_sync|1,1,1,42`;
-no DLL or source consulted].
+effects immediately afterward: `PROBE|core_09_dispatch_event_custom_map_sync|1,1,1,42`)
+and `w6d1_04_dispatch_event_map_and_sync`
+(`tools/capture/nvse/catalogs/wave6d1_dispatch_event_return_overwrite.json`:
+`PROBE|w6d1_04_dispatch_event_map_and_sync|def(r=1,n=1,en=W6D1_DEv,es=)|c1(r=1,mut=1/1,en=W6D1_DEv)|c2(r=1,en=W6D1_DEv,es=NewSnd)`);
+no binary, DLL, PDB, or third-party source consulted].
 
 **DispatchEventAlt** `[ref.]DispatchEventAlt "Name" [arg1 … arg15]` (xNVSE 6.2.8):
 calls every handler registered for that user-defined event whose filters match the
@@ -268,7 +280,7 @@ One row per function E1–E3 cover, then one row per built-in event, from §2–
 | SetEventHandler | — | event name string; handler udf/lambda; `"first"::x`?; `"second"::y`?; `"priority"::n`? (pairs in any order) | bool | registers the handler for the event | filters: forms or form lists (any member); an array filter is ignored; priority default 1, range -9999..9999, 0 refused, higher runs first, ties by registration order (6.2.9); duplicate registrations rejected (return 0) [observed: `w6d1_03_set_event_handler_dups_and_bounds`]; lasts for the session, never saved |
 | SetEventHandlerAlt | — | event name; handler; up to 16 `index::filter`?; `"priority"::n`? | bool | registers with indexed filters (6.2.8): 0 the calling reference, 1-15 the arguments | filter matching per §4; array value = any of; duplicate registrations rejected (return 0) [observed: `w6d1_03_set_event_handler_dups_and_bounds`]; flushed on every load; not for plugin (LN) events |
 | RemoveEventHandler | — | event name; handler; filter1?; filter2?; `"priority"::n`? (default 0 = any) | bool | removes matching handlers; 1 if any was removed | no filters: all of that handler for that event; takes Alt's numeric indexes |
-| DispatchEvent | — | event name; infoMap stringmap?; senderName string? | none | calls handlers of a user-defined event with one string map | default map: eventName, eventSender (the mod file); infoMap replaces the map, senderName the sender; inline or deferred: open |
+| DispatchEvent | — | event name; infoMap stringmap?; senderName string? | bool (1) | calls handlers of a user-defined event synchronously with one string map | default map: eventName, eventSender (the mod file); infoMap replaces the map, and eventName/eventSender are overwritten even if already present [observed: `w6d1_04_dispatch_event_map_and_sync`] |
 | DispatchEventAlt | — | [ref.] event name; up to 15 values any | bool | calls handlers whose filters match the arguments (6.2.8) | optional calling reference passed on; handlers may take fewer parameters than sent |
 | GetCurrentEventName | — | — | string | the event being handled | inside a SetEventHandler-style handler; outside: open |
 | IsEventHandlerFirst | — | event name; handler; startPriority int; scriptsToIgnore?; pluginsToIgnore array?; pluginHandlersToIgnore array? | bool | 1 for unique highest priority, 0 for middle/lowest/absent [observed: `w6d1p2_01_priority_first_last_higher_lower`: `10->1/0`, `5a->0/0`, `1->0/1`, `99->0/0`, `k5=hi(1,1),lo(1,1)`] | 0 when not at startPriority [observed]; 0 when tied at the top [hypothesis] (6.2.9) |
@@ -282,8 +294,8 @@ One row per function E1–E3 cover, then one row per built-in event, from §2–
 | Event | Fires when | First (filter `"first"`, `1::`) | Second (filter `"second"`, `2::`) |
 |---|---|---|---|
 | OnActivate | a reference is activated; **before** its OnActivate block, even when activation is refused; does not block it | activated ref | activating ref |
-| OnActorEquip (OnEquip) | an actor equips an item, after the slot is cleared, before it counts as equipped | actor | item (base form) |
-| OnActorUnequip (OnUnequip) | an actor unequips an item; not for dropped equipped ammo | actor | item (base form) |
+| OnActorEquip (OnEquip) | an actor equips an item, just after whatever held the same slots is unequipped [documented: NVSE Event Handling]; shares canonical list with `OnEquip`, runs with `GetSelfAlt == 0` and `GetEquipped == 1` (`in=1`) inside callback [observed: `w6d1_08_on_actor_equip_unequip_aliases`] | actor | item (base form) |
+| OnActorUnequip (OnUnequip) | an actor unequips an item; shares canonical list with `OnUnequip`, fires PRE-unequip (`GetEquipped == 1` inside callback) with `GetSelfAlt == 0` [observed: `w6d1_08_on_actor_equip_unequip_aliases`]; not for dropped equipped ammo | actor | item (base form) |
 | OnAdd | an item is picked up from the world | item (world ref) | container |
 | OnClose | a reference closes | ref | same ref |
 | OnCombatEnd | an actor leaves combat | target (actor) | ender (actor) |

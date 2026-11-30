@@ -283,9 +283,10 @@ pub fn producer_wanted(s: Option<Res<CloudShadows>>, v: Option<Res<CloudCoverWan
 }
 
 /// Run condition of [`publish_cloud_cover`]: the volume wants the cover, or one (or the word
-/// that there is none to come) is still published.
-fn cover_in_use(wanted: Res<CloudCoverWanted>, cover: Res<CloudCoverPublished>, empty: Res<CloudCoverEmpty>) -> bool {
-    wanted.0 || cover.0.is_some() || empty.0
+/// that there is none to come, or a refusal) is still published, so the frame after the volume's
+/// switch-off clears it (#5077: a refusal left standing was read again when the row came back).
+fn cover_in_use(wanted: Res<CloudCoverWanted>, cover: Res<CloudCoverPublished>, (empty, refused): (Res<CloudCoverEmpty>, Option<Res<CloudCoverRefused>>)) -> bool {
+    wanted.0 || cover.0.is_some() || empty.0 || refused.is_some_and(|r| r.0.is_some())
 }
 
 /// Run condition of the release: either consumer's switch changed.
@@ -3053,6 +3054,43 @@ mod tests {
         app.update();
         assert!(app.world().resource::<CloudCoverPublished>().0.is_some());
         assert_eq!(app.world().resource::<CloudCoverRefused>().0, None);
+    }
+
+    /// #5077: a refusal, then the volume's row off: under the plugin's run condition the publisher
+    /// runs one more frame and clears it, so the row on again later (another weather, nothing
+    /// refused) reads no stale refusal.
+    #[test]
+    fn a_refusal_goes_with_the_volume() {
+        let mut app = App::new();
+        app.insert_resource(CloudCoverWanted(true))
+            .init_resource::<CloudCoverPublished>()
+            .init_resource::<CloudCoverRefused>()
+            .init_resource::<CloudCoverEmpty>()
+            .init_resource::<CloudShadowWork>()
+            .add_systems(Update, publish_cloud_cover.run_if(cover_in_use));
+        {
+            let mut work = app.world_mut().resource_mut::<CloudShadowWork>();
+            work.absolute_shown = true;
+            work.cover_at = Some((Vec2::splat(1.0 / REPEAT_UNITS), PLANE_ABOVE_GROUND));
+            work.cover_refused = Some("sky/rgb.dds".into());
+        }
+        app.update();
+        let refused = |app: &App| app.world().resource::<CloudCoverRefused>().0.clone();
+        assert_eq!(refused(&app).as_deref(), Some("sky/rgb.dds"));
+        assert!(app.world().resource::<CloudCoverPublished>().0.is_none() && !app.world().resource::<CloudCoverEmpty>().0);
+        // Off, the work's refusal left as it was: one cleanup frame.
+        app.world_mut().resource_mut::<CloudCoverWanted>().0 = false;
+        app.update();
+        assert_eq!(refused(&app), None, "cleared in the frame after the switch-off");
+        app.update();
+        assert_eq!(refused(&app), None);
+        // On again in a weather it can read: nothing stale, the cover published.
+        app.world_mut().resource_mut::<CloudShadowWork>().cover_refused = None;
+        app.world_mut().resource_mut::<CloudCoverWanted>().0 = true;
+        assert_eq!(refused(&app), None, "no stale refusal when the row comes back");
+        app.update();
+        assert_eq!(refused(&app), None);
+        assert!(app.world().resource::<CloudCoverPublished>().0.is_some());
     }
 
     /// #2991: a cover composed for weathers the sky no longer shows (a short fade

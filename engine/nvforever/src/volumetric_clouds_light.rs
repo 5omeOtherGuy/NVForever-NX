@@ -1722,10 +1722,30 @@ mod tests {
             let src = crate::volumetric_clouds_lightvol::lv_resolve_variant(&src, false, views);
             assert_eq!(src.matches("let ray_light = vc_ray_light_of(ray.dir, v);").count(), 1, "once per stretch");
             assert_eq!(src.matches("let shading = vc_shading(v);").count(), 1);
-            assert_eq!(src.matches("emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);").count(), 1, "the emission site");
+            assert_eq!(src.matches("emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v);").count(), 1, "the emission site");
             // What stays in the march: the step's transmittance, the weighting, the distance.
             assert_eq!(src.matches("m.colour += taken * emitted;").count(), 1);
             assert_eq!(src.matches("let kept = exp(-d.x * d.y * dt);").count(), 1);
+        }
+    }
+
+    /// The emission takes the view sample's placement footprint from the march (#5078), the one the
+    /// sample's column was prepared with along the ray's unit direction; nothing normalizes the
+    /// camera-relative point, which is zero at `t == 0` inside the slab (`normalize` of a zero vector
+    /// is NaN).
+    #[test]
+    fn the_emission_takes_the_marchs_place_width() {
+        let src = march();
+        assert!(!src.contains("normalize(rel)"), "no normalize of the camera-relative point");
+        let incident = &src[src.find("fn vc_incident(").expect("the emission")..];
+        let incident = &incident[..incident.find("\n}\n").expect("its end")];
+        assert!(incident.contains("cam: vec3<f32>, pw: f32, column: VcPreparedColumn") && !incident.contains("vc_place_width("), "the footprint is a parameter");
+        let flat = &src[src.find("fn vc_march_refined(").expect("the march")..];
+        let flat = &flat[..flat.find("\n}\n").expect("its end")];
+        // The value it replaces: `rel = ray.dir * t` with a unit `ray.dir` (medium_trace.wesl
+        // `medium_ray_dir` normalizes), so `normalize(rel) == ray.dir` wherever `t > 0`.
+        for line in ["rel = ray.dir * t;", "pwidth = vc_place_width(rel, ray.dir, width, v);", "vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v)"] {
+            assert!(flat.contains(line), "the march no longer has `{line}`");
         }
     }
 

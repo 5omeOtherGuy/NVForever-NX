@@ -4579,7 +4579,7 @@ pub(crate) mod tests {
             "t = c0 + offset * dt;",
             "                rel = ray.dir * t;",
             "                width = spread * t;",
-            "emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);",
+            "emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v);",
             "return ambient + direct;",
             "return VcShading(vc_view_code(v), v.lmode, v.lupper.rgb, v.llower.rgb, v.loct, v.lfloor, v.light_dir.y, vec2<f32>(0.0));",
             "let kept = exp(-d.x * d.y * dt);",

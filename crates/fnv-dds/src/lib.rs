@@ -488,6 +488,13 @@ impl<'a> Dds<'a> {
         if let Some(why) = header.dx10_refusal() {
             return Err(DdsError::Unsupported(why));
         }
+        // A legacy volume (the capability bit, no DX10 header) is refused like a DX10 one:
+        // its layout is not sized here, so its slices would be cut as the levels of a 2D
+        // chain, the top level right and the rest another slice's bytes (dds.md §3, #5132).
+        // Only the bit counts: some writers fill the depth field of a flat 2D file.
+        if header.dx10.is_none() && header.is_volume() {
+            return Err(DdsError::Unsupported("legacy volume texture (only 2D textures are read)".into()));
+        }
         // A side of 0 laid out as 1 wide while the header kept 0; one past the cap gave
         // callers that size the image from the header a 2-billion-wide texture [#1995].
         if !(1..=MAX_SIDE).contains(&header.width) || !(1..=MAX_SIDE).contains(&header.height) {
@@ -897,6 +904,19 @@ mod tests {
         assert_eq!(t.levels[0].iter().map(|l| l.len()).collect::<Vec<_>>(), [16, 8, 8, 8]);
         let short = build(8, 4, 4, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 39);
         assert_eq!(Dds::parse(&short).unwrap_err(), DdsError::SizeMismatch { expected: 40, actual: 39 });
+    }
+
+    /// A legacy volume (`DDSCAPS2_VOLUME`, no DX10 header) is refused, with the data of
+    /// four slices behind it; the same file without the bit is read as a flat texture, and
+    /// a depth field alone does not make a volume (#5132).
+    #[test]
+    fn legacy_volumes_are_refused() {
+        let mut volume = build(4, 4, 1, PF_FOURCC, b"DXT1", 0, [0; 4], CAPS2_VOLUME, 4 * 8);
+        volume[24..28].copy_from_slice(&4u32.to_le_bytes());
+        assert!(matches!(Dds::parse(&volume), Err(DdsError::Unsupported(w)) if w.contains("volume")));
+        let mut flat = volume.clone();
+        flat[112..116].copy_from_slice(&0u32.to_le_bytes());
+        assert!(Dds::parse(&flat).is_ok(), "a depth field without the volume bit is a 2D file");
     }
 
     /// Bytes after the last level the header counts are left alone: a mod's DXT1 with

@@ -144,6 +144,10 @@ Why: the window blit is the last pass that writes the swapchain, and the HUD is 
 into the picture before it, so the HUD's brightness in nits can only be set there.
 Upstream's blit copies the colour unchanged.
 
+[design] `src/upscaling/node.rs` clears the output attachment instead of loading
+it when a ready replace blit covers the whole target. A viewport, blending or
+an unavailable pipeline keeps the camera's original attachment load operation.
+
 Graphics pass (2026-11-23), for bevy#26239 (open upstream): GPU occlusion culling's depth
 pyramid is built from the main pass's region of the depth buffer only, and the downsampling
 shader reads that region (`src/mip_generation/experimental/depth.rs`,
@@ -1023,6 +1027,10 @@ The largest per-view sum, capped by the texture limits, sets the starting layer 
 spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+[design] `src/view/window/screenshot.rs` clears the destination before the
+screenshot blit. Its fullscreen triangle replaces every pixel with all color
+channels enabled.
 
 [design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
 test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead

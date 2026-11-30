@@ -102,6 +102,9 @@ pub enum OnlineEvent {
     HostAt(SocketAddr),
     /// What went wrong, for the player.
     Failed(String),
+    /// A guest that was in the host's game lost its only path there (the player relaying
+    /// for it left, and no one else can): what to tell the player. Not a failed join.
+    Dropped(String),
     /// A line for the log.
     Note(String),
     /// The guest's path to the host goes through another guest (the peer relay): its
@@ -152,6 +155,10 @@ struct Relays {
     /// C's direct checks failed with no helper known yet: since when it waits for the
     /// service's `helpers` ([`HELPERS_WAIT`]) before the planner starts.
     waiting: Option<Instant>,
+    /// C: a relay carried this game to the host once; the planner giving up after that is
+    /// the session lost, not a join failed (#5002 test 6: the drop read "not joined",
+    /// logged a second `co-op connect` line and gave join advice).
+    relayed_once: bool,
 }
 
 /// How long a guest with no direct path waits for the service's `helpers` before it asks
@@ -947,6 +954,7 @@ impl Online {
                                 c.connected("relay");
                             }
                             *connected = true;
+                            r.relayed_once = true;
                             self.events.push(OnlineEvent::Note(format!("path to the host: through guest {helper} at {at} (relayed)")));
                             log::info!("{}", Connect { host: false, path: report::Path::PeerRelay, nat: self.nat, peer_nat, elapsed: self.go_at.map_or(std::time::Duration::ZERO, |t| now.saturating_duration_since(t)) });
                             self.events.push(OnlineEvent::HostVia(at));
@@ -962,15 +970,13 @@ impl Online {
                         log::info!("{}", Connect { host: false, path: report::Path::None, nat: self.nat, peer_nat, elapsed: self.go_at.map_or(std::time::Duration::ZERO, |t| now.saturating_duration_since(t)) });
                         self.events.push(OnlineEvent::Failed(UDP_BLOCKED.into()));
                     }
+                    relay::Action::GiveUp(_) if r.relayed_once => {
+                        self.events.push(OnlineEvent::Note("the relay to the host is gone and no other player can relay: the session ends".into()));
+                        self.events.push(OnlineEvent::Dropped(RELAY_LOST.into()));
+                    }
                     relay::Action::GiveUp(why) => {
                         log::info!("{}", Connect { host: false, path: report::Path::None, nat: self.nat, peer_nat, elapsed: self.go_at.map_or(std::time::Duration::ZERO, |t| now.saturating_duration_since(t)) });
-                        let text = match why {
-                            GiveUp::NoHelpers => "Couldn't reach the host from your network, and no other player can relay for you. Ask the host to turn on UPnP on their router or forward UDP port 47960, or join over Tailscale by address.",
-                            GiveUp::AllRefused => "Couldn't reach the host from your network, and the other players can't relay for you (their setting is off, or they relay for others).",
-                            GiveUp::NoneReachable => "Couldn't reach the host from your network, nor any player who offered to relay.",
-                            GiveUp::RelaysFailed => "The players relaying for you stopped answering.",
-                        };
-                        self.events.push(OnlineEvent::Failed(text.into()));
+                        self.events.push(OnlineEvent::Failed(give_up_text(why, host_port_open(remotes)).into()));
                     }
                 }
             }
@@ -1155,6 +1161,29 @@ impl Online {
     }
 }
 
+/// What a guest is told when the player relaying for it left mid-session and no one else
+/// can relay [design: our own words; #5002 test 6].
+pub const RELAY_LOST: &str = "Lost the connection to the host: the player relaying for you left, and no other player can relay for you.";
+
+/// Whether the host's router opened its port (it offered a mapped candidate): then asking
+/// it to turn on UPnP or forward the port is no help.
+fn host_port_open(remotes: &[Candidate]) -> bool {
+    remotes.iter().any(|c| c.kind == Kind::Mapped)
+}
+
+/// What a guest whose join found no path is told ([`relay::GiveUp`]); the advice about
+/// the host's router only when the host did not have its port opened [design: our own
+/// words; #5002 test 6 told a guest to ask for UPnP the host had working].
+fn give_up_text(why: GiveUp, port_open: bool) -> &'static str {
+    match why {
+        GiveUp::NoHelpers if port_open => "Couldn't reach the host from your network, though the host's port is open, and no other player can relay for you. Try a relay of your own ([Coop] Relay in NVForever.ini) or join over Tailscale by address.",
+        GiveUp::NoHelpers => "Couldn't reach the host from your network, and no other player can relay for you. Ask the host to turn on UPnP on their router or forward UDP port 47960, or join over Tailscale by address.",
+        GiveUp::AllRefused => "Couldn't reach the host from your network, and the other players can't relay for you (their setting is off, or they relay for others).",
+        GiveUp::NoneReachable => "Couldn't reach the host from your network, nor any player who offered to relay.",
+        GiveUp::RelaysFailed => "The players relaying for you stopped answering.",
+    }
+}
+
 /// Where the others reach this player's relay `lan`, an address only this network reaches,
 /// once candidate `c` names this network's public IPv4 address (STUN's, or the router's
 /// mapping): that address with the relay's port, as the router forwards it
@@ -1312,6 +1341,20 @@ fn route_addrs(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
 
 #[cfg(test)]
 mod tests {
+    /// A join with no path and no relay asks the host for UPnP only when the host's port
+    /// was not opened (#5002 test 6).
+    #[test]
+    fn the_advice_follows_the_hosts_port() {
+        use super::{give_up_text, host_port_open, Candidate, GiveUp, Kind};
+        let srflx = Candidate::new(Kind::ServerReflexive, "203.0.113.7:47960".parse().unwrap());
+        let mapped = Candidate::new(Kind::Mapped, "203.0.113.7:47960".parse().unwrap());
+        assert!(!host_port_open(&[srflx]) && host_port_open(&[srflx, mapped]));
+        assert!(give_up_text(GiveUp::NoHelpers, false).contains("UPnP"));
+        let open = give_up_text(GiveUp::NoHelpers, true);
+        assert!(!open.contains("UPnP") && open.contains("port is open") && open.contains("Relay"), "{open}");
+        assert_eq!(give_up_text(GiveUp::RelaysFailed, true), give_up_text(GiveUp::RelaysFailed, false));
+    }
+
     /// A relay on this network is offered at the public address STUN or the router names,
     /// with its own port; a public relay is offered as it is set (#5002 test 7).
     #[test]
@@ -1501,6 +1544,20 @@ mod tests {
         a.on_text(r#"{"type":"relay_ask","from":4,"candidates":[]}"#, now);
         std::env::remove_var(RELAY_ENV);
         assert!(!a.take_events().contains(&OnlineEvent::RelayFor(4)));
+        // A leaves (nothing of its answers any more) and no one else can relay: C's
+        // session ends; it is not told its join failed (#5002 test 6).
+        c.on_text(r#"{"type":"helpers","peers":[3]}"#, now);
+        let mut c_ev = Vec::new();
+        for _ in 0..1200 {
+            now += Duration::from_millis(100);
+            c.tick(now, &[3; 32]);
+            c_ev.extend(c.take_events());
+            if c_ev.iter().any(|e| matches!(e, OnlineEvent::Dropped(_) | OnlineEvent::Failed(_))) {
+                break;
+            }
+        }
+        assert!(c_ev.contains(&OnlineEvent::Dropped(RELAY_LOST.into())), "{c_ev:?}");
+        assert!(!c_ev.iter().any(|e| matches!(e, OnlineEvent::Failed(_))), "{c_ev:?}");
     }
 
     #[test]

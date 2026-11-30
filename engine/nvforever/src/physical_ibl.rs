@@ -69,6 +69,8 @@ struct PhysicalIblState {
     spec_bytes: Vec<u8>,
     /// Incremented on every in-place rebuild after initial `Image` asset creation.
     sent: u64,
+    /// The first camera given the sky's light was logged (once a run).
+    attached_logged: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -676,7 +678,6 @@ fn update_physical_ibl(
                 state.spec_bytes.clone(),
                 "nvf_physical_ibl_specular",
             )));
-            info!("physical PBR: the sky's image-based light is made and attached to the world cameras");
         } else {
             state.sent += 1;
         }
@@ -688,6 +689,7 @@ fn update_physical_ibl(
     };
     let intensity = light_unit();
 
+    let mut attached = false;
     for (entity, existing) in &mut cameras {
         if let Some(mut env) = existing {
             if env.diffuse_map != *diffuse_map {
@@ -707,7 +709,12 @@ fn update_physical_ibl(
                 rotation: Quat::IDENTITY,
                 affects_lightmapped_mesh_diffuse: true,
             });
+            attached = true;
         }
+    }
+    if attached && !state.attached_logged {
+        state.attached_logged = true;
+        info!("physical PBR: the sky's image-based light is attached to a world camera");
     }
 }
 
@@ -864,6 +871,7 @@ mod tests {
             diff_bytes: vec![0; diff_len],
             spec_bytes: vec![0; spec_len],
             sent: 0,
+            attached_logged: false,
         };
         let mut upload = PhysicalIblUpload::default();
 

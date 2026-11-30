@@ -606,11 +606,12 @@ it acts only with Authored materials on, and changes no picture without a pack.
   and reads no cube (`nif_material.wesl`). If the patch cannot be made, no cube is ever
   attached (a log line says so).
 - **Which view.** [design] Only the world camera has a cube, and only when the setting and Authored
-  materials are on, the mount has at least one authored set (`authored::mount_has_sets`)
-  and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
+  materials are on, the mount has at least one authored set with an `_orm`, the only kind
+  that puts the authored mark on a material (`authored::mount_has_reflecting_sets`; a
+  height-only set makes no reader) and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
   component goes on once the first fill is on the GPU. The water mirror, the scope, the
   minigame views and the terminal have none. Under Physical lighting the run's state itself
-  is on only where the mount has an authored set (`engine/nvforever/src/reflection_sky.rs`
+  is on only where the mount has such a set (`engine/nvforever/src/reflection_sky.rs`
   `run_switch`), since there the cube takes the world camera's environment map from the
   sky's image-based light: every surface, authored or not, then takes the flat ambient and
   authored materials alone the cube's reflection; without a pack the sky's light reaches

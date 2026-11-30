@@ -473,14 +473,30 @@ original's values, unless a line carries another tag. What is known of the origi
     conversation holds the world, turns its head, and walks on afterwards);
   - an actor under the walk test (`--actor-walk-test`);
   - an actor that is not standing in its idle;
-  - an actor marked `dialogue_look::BodyHeld`: in furniture or lying down.
-    **Nothing marks actors so yet: the engine seats nobody** (furniture use is AI,
-    Layer 6; `GetSitting` is a stub). What the engine can tell today is whether an actor
-    is dead or a ragdoll, whether the navmesh walker or the walk test moves it, and
-    whether it plays its standing idle. Every living actor is drawn standing, also
-    where the original would have it on a chair (Doc Mitchell during the psych test),
-    so a body that turns is a standing body. Whoever seats actors later has to insert
-    `BodyHeld`.
+  - an actor marked `dialogue_look::BodyHeld`: in furniture or lying down
+    (`furniture.rs` marks the actors it seats or lays down). (Until furniture use was
+    built every living actor was drawn standing, and nothing marked actors so.)
+- **Posture** (2026-11-30) [design: the fork owner, 2026-11-30], read each frame from
+  the chest as posed (the bone above the turned neck, against its bind pose;
+  `dialogue_look::posture`):
+  - **standing**: as above (the body part data's 60°, at most 80°, from the chest; 30°
+    up or down from the level), unchanged;
+  - **seated**: marked `BodyHeld` with the chest within 60° of upright (a chair, a stool,
+    a counter). The body stays; the head turns in the chest's own frame, at most 45° to
+    a side of the chest and 20° up or down from the level (the limits in the chest's
+    frame moved by its lean, never narrower than 20° against it, as head tracking's
+    `leaning_limits`: a hunched actor still lifts its head to a standing player;
+    `limited_seated`);
+  - **lying down**: the chest more than 60° from upright, in furniture or not (a bed, a
+    bedroll, the ground). Neither head nor body turns: the head stays where it rests and
+    only lip sync moves the face (a head that head tracking had on the player eases back
+    over 0.6 s); the view still aims at the face (§8.2). Before, the head was turned in
+    the actor's upright space whatever the posture, which twisted a sleeping Chet's neck
+    sideways off his collar [observed: the fork owner's report, 2026-11-30].
+  The 60° is a [hypothesis] that no idle of a standing or seated actor leans its chest
+  that far; no idle was measured. A posture that changes during the conversation (an
+  actor getting up) changes the rule from that frame on, logged as "dialogue look:
+  <actor> is <posture> now".
 - **Nobody turns** (the view still turns to the actor, §8.2) when the actor
   - is dead or a ragdoll: never touched, and dropped at once if it dies while facing;
   - is not a human-style NPC: a creature, a robot, a talking activator [design: their
@@ -492,9 +508,13 @@ original's values, unless a line carries another tag. What is known of the origi
 
 - **Opening.** When the conversation starts the view eases onto the actor's face over
   0.4 s (smoothstep). The face is a point 5 units in front of and 6 above the drawn
-  head bone [design; the eyes are about 9 and 7, `player_body.rs`]; for an actor
-  without a drawn head, a point at 90 % of its hit volume's height, else 112 units
-  above its reference.
+  head bone [design; the eyes are about 9 and 7, `player_body.rs`], for a human-style
+  NPC whether its head turns or not and with `dialogue-look` off (one rule,
+  `nvforever` `dialogue_look::face_point`, since 2026-11-30; before, an NPC whose head
+  did not turn and every speaker with the turning off were aimed at the bare bone); a
+  creature or a robot is aimed at its head bone itself (§8.8). For an actor without a
+  drawn head, a point at 90 % of its hit volume's height, else 112 units above its
+  reference.
 - **The zoom locks the view; free look does not zoom.** **Owner decision 2026-11-13**
   (issue #2254): "want it split so free look camera does not zoom and when zoom lock
   the camera". While the conversation is zoomed (§8.8) the view follows the speaker's
@@ -544,7 +564,9 @@ original's values, unless a line carries another tag. What is known of the origi
 
 ### 8.4 Switches, test aid, log
 
-- `nvforever --no-dialogue-look`: nobody turns (actor and view).
+- `nvforever --no-dialogue-look`: the actor does not turn; nor does the view, unless the
+  close-up (`dialogue-zoom`, on by default) takes the conversation: then the view turns
+  onto the speaker's face and follows it as with the turning on (§8.8; since 2026-11-30).
 - `nvforever --dialogue-recentre`: the view comes back onto the actor each time the
   choices appear (off by default; `--no-dialogue-recentre` is still accepted and does
   nothing).
@@ -568,6 +590,9 @@ original's values, unless a line carries another tag. What is known of the origi
 dialogue look: <actor> faces the player with head and body (standing in its idle): the player is <a>° off its front, the body turns <a>° in <s> s from heading <h>°; the head turns up to <l>° to a side (<where the limit is from>) and 30° up or down, on <bones>
 dialogue look: <actor> faces the player with its head (standing in its idle; the body stays: the player is <a>° off its front, within 30°); …
 dialogue look: <actor> faces the player with its head only (<why>): the player is <a>° off its front; …
+dialogue look: <actor> faces the player with its head only (it is in furniture): …; seated: the head turns up to 45° to a side of its chest and 20° up or down from the level, in its chest's frame, on <bones>
+dialogue look: <actor> lies down (its chest <t>° from upright): it does not turn to the player, its head stays where it rests and only its lips and eyes move; the player is <a>° off its front
+dialogue look: <actor> is <standing | seated | lying down> now: its head turns by that rule
 dialogue look: <actor> does not turn to the player: <why>
 dialogue look: <actor> is not drawn as an actor: nobody turns to the player
 dialogue look: <actor> stops facing the player: the head (yaw <y>°, pitch <p>°) eases back over 0.60 s, the body keeps its heading <h>°
@@ -775,8 +800,11 @@ and turned away by `NVF_PLAY_TEST_LOOK`.
 
 `engine/nvf-play/src/dialogue_zoom.rs`; the original's side is §8.5. Setting
 `dialogue-zoom` (Gameplay, on by default), `--no-dialogue-zoom`; it does not need
-`dialogue-look`, whose turning it only aims (with that off the renderer still says where
-the face is, and the view narrows where it looks).
+`dialogue-look`. With that off nobody turns to the player, but the view still turns onto
+the speaker's face and follows it, exactly as with it on (the renderer still says where
+the face is, `nvforever` `dialogue_look.rs`) [design: the fork owner, 2026-11-30]. Until
+then the view narrowed wherever the player happened to look and the zoom's lock kept it
+there, which could leave the speaker out of the picture.
 
 - **Field of view.** The vertical angle in which a head of `HEAD_HEIGHT`, 15.5 units, at
   the distance to the face fills 0.30 of the view's height: `2 atan(15.5 / (0.6 d))`, so the
@@ -784,18 +812,25 @@ the face is, and the view narrows where it looks).
   drawn in our run, about 185 of 720 px from 394 units at 8.7°]. About 32° from 90 units,
   10° from 300. Never wider than the view the player has (nearer than about 45 units at the
   default, the view stays), never narrower than 6° [design]. It follows a speaker walking
-  up over 0.5 s, not the mouse.
+  up over 0.5 s, not the mouse. On a conversation's first frame the renderer has not
+  drawn the head yet and the distance comes from the hit volume's point; when the drawn
+  head comes (the next frame) its distance is taken at once instead of being followed
+  over 0.5 s from the volume's, which a seated or hatted speaker has far off its face
+  [design, 2026-11-30].
 - **Times.** In 0.8 s, out 0.3 s [observed: fitted, rough]; smoothstep.
 - **Framing.** The opening turn (and `--dialogue-recentre`'s) aims under the face so that
   the head bone sits 0.38 of the height from the top, which puts the face's centre at
-  about 0.32: `atan(0.24 tan(v/2))` below it [design: `dialogue_zoom::face_drop`]. After
+  about 0.32: `atan(0.24 tan(v/2))` below it [design: `dialogue_zoom::face_drop`], `v`
+  being the field of view the camera shows that frame. Until 2026-11-30 `v` was the
+  field of view the zoom eases to, so while the view still narrowed (0.8 s, longer than
+  the aim's 0.4 s) the face sat lower than its place and slid up into it. After
   the 0.4 s opening ease, follow continues throughout the conversation, including while
   choices wait. Moving-face follow uses an exponential time constant of 0.08 s
   (`FACE_FOLLOW_SECONDS`) to soften frame-to-frame movement, taking the short way
   across heading wrap [design, #2254]. The zoom locks the view: mouse and stick cannot
   turn it and the cursor stays free; there is no timed hold expiry and no free look
   while zoomed [owner decision 2026-11-13, #2254, §8.2]. With `dialogue-look` off the
-  zoom still locks: nobody turns and the view stays where it was, narrowed.
+  zoom still locks, on the face: the actor does not turn, the view does.
 - **Looking around as the zoom eases out** (after the conversation) is scaled by the zoom
   (`tan(v/2)` against the unzoomed view's), mouse and stick, so the picture moves as far
   as it does unzoomed, and is back to the usual rate as the zoom goes [design].

@@ -512,7 +512,10 @@ impl Game<'_> {
             .awareness
             .actors
             .iter()
-            .filter(|(_, a)| a.state.in_combat())
+            // A disabled actor's fight is over for its allies: the Silver Rush customer,
+            // disabled by the trigger he flees to, lost his StartCombat order with it and
+            // his allies then took up a fight the player never started (#2520's smoke).
+            .filter(|(id, a)| a.state.in_combat() && self.present(**id))
             .map(|(id, a)| {
                 let mut foes: Vec<(FormId, [f32; 3])> = a.targets.iter().map(|(t, x)| (*t, x.at)).collect();
                 for al in a.alarms.iter().filter(|x| x.cause == Cause::Hurt) {

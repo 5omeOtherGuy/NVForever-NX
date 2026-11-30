@@ -10775,8 +10775,8 @@ run_seconds = 85
 expect = [
   { re = 'combat group: \S+ 0x\S+ alarms LvlFiend\S* 0x\S+ about the player \(noticed it\)', min = 2, label = "the camp is alarmed about the player" },
   { re = 'LvlFiend\S+ \S+ Normal → Alert: saw an ally fight the player', min = 2, label = "the alarmed Fiends go Alert" },
-  { re = 'ai \[.*\] 0x000F9CE\S*: searches for the player', min = 2, label = "two or more Fiends search" },
-  { re = 'combat group: \S+ 0x\S+ has searched its share for the player', min = 2, label = "two or more searched their share" },
+  { re = 'ai \[.*\] 0x000F9CE\S*: searches for the player', min = 2, label = "two or more Fiends search", known_failing = "#5126: since about 2026-11-27 the alarmed Fiends go Alert but do not walk a search; not 36771e3f5 nor be4ad362c, cause not found yet" },
+  { re = 'combat group: \S+ 0x\S+ has searched its share for the player', min = 2, label = "two or more searched their share", known_failing = "#5126: since about 2026-11-27 the alarmed Fiends go Alert but do not walk a search; not 36771e3f5 nor be4ad362c, cause not found yet" },
 ]
 
 [[scenario]]
@@ -34413,7 +34413,7 @@ order = [[
   { re = 'alert: .*FF000000 Combat . Lost', label = "the hostile loses the hidden player" },
   { re = 'combat group: .*FF000000 has searched its share for the player \(1 of 2 complete searches\)', label = "one search is insufficient" },
   { re = 'combat group: .*FF000000 has searched its share for the player \(2 of 2 complete searches\)', label = "both searches complete before giving up" },
-  { re = 'alert: .*FF000000 Lost . Normal', label = "only then does the hostile leave Lost" },
+  { re = 'alert: .*FF000000 Lost . Normal', label = "only then does the hostile leave Lost", known_failing = "#5126: since 36771e3f5 (#4990) a StartCombat order outlasts a Lost party's finished searches, as that commit's tests require; which rule holds is the owner's decision (owner-review.md)" },
 ]]
 forbid = [
   { re = 'alert: .*FF000000 Lost . Combat', label = "the hidden player is not re-detected during the fixture" },

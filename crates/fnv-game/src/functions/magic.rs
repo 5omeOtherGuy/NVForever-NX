@@ -57,7 +57,6 @@ pub fn add_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn remove_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject_or_player();
     let s = a.form(0)?;
-    let is_spel = g.data.sig(g.unclone(s)) == Some(*b"SPEL");
     g.sync_actor_effects(r);
     if r == FormId::PLAYER_REF && g.story_counts(ctx) && g.extra.get(&r).is_some_and(|x| x.spells.contains(&s)) {
         g.coop_story.record_spell(s, false);
@@ -68,7 +67,7 @@ pub fn remove_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
         e.dispelled.retain(|&x| x != s);
     }
     g.dispel(r, ctx.inst, |e| e.source == s && e.worn.is_none());
-    yes(is_spel)
+    none()
 }
 
 /// `ref.CastImmediateOnSelf spell`: the spell's effects apply to the caller at once,

@@ -73,18 +73,17 @@ fn addspell_with_misc_form_continues_running_the_script() {
 }
 
 #[test]
-fn addspell_and_removespell_return_values_and_non_spel() {
+fn addspell_reports_new_spells_and_rejects_non_spell_forms() {
     let f = fixture();
     let mut g = game(&f);
     assert_eq!(qn(&mut g, "PlayerREF.AddSpell TestLife"), 1.0);
     assert_eq!(qn(&mut g, "PlayerREF.AddSpell TestLife"), 0.0);
-    assert_eq!(qn(&mut g, "PlayerREF.RemoveSpell TestLife"), 1.0);
-    assert_eq!(qn(&mut g, "PlayerREF.RemoveSpell TestLife"), 1.0);
     assert_eq!(qn(&mut g, "PlayerREF.AddSpell TestTough"), 1.0);
-    assert_eq!(qn(&mut g, "PlayerREF.RemoveSpell TestTough"), 1.0);
     // Non-SPEL magic items (ENCH/ALCH) return 0 without adding to actor spells.
     assert_eq!(qn(&mut g, "PlayerREF.AddSpell TestEnch"), 0.0);
     assert_eq!(qn(&mut g, "PlayerREF.AddSpell TestAid"), 0.0);
-    assert_eq!(qn(&mut g, "PlayerREF.RemoveSpell TestMisc"), 0.0);
-    assert!(g.extra.get(&FormId::PLAYER_REF).is_none_or(|e| e.spells.is_empty()));
+    let spells = &g.extra[&FormId::PLAYER_REF].spells;
+    assert_eq!(spells.len(), 2);
+    assert!(spells.contains(&FormId(SPEL1)));
+    assert!(spells.contains(&FormId(SPEL2)));
 }

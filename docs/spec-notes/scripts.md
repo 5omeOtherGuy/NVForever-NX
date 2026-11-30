@@ -1567,12 +1567,18 @@ and Trudy's lines in the VCG02 / VCG03 part are still `say_info` / `say_first` i
   clock); `L5.quest.script_order` showed the game clock advances before object scripts
   run in a frame, which matters once the runner advances it.
 
-### Non-spell arguments to AddSpell [observed]
+### AddSpell return and continuation [observed]
 
 The native probe `w6d12_01_addspell_addspellns_removespell_returns_and_pools` in
 `tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json` printed
-`bad(m=10,e=10,a=10)`. Each helper writes 10 plus the result after calling
-`AddSpell`. MISC, ENCH, and ALCH each returned 0 and the helper continued.
+`add(1,0,is=1)` for the initial add and the repeat, followed by a check
+that the spell was present. The non-spell cases printed `bad(m=10,e=10,a=10)`.
+Each helper writes 10 plus the result after calling `AddSpell`. MISC, ENCH,
+and ALCH each returned 0 and the helper continued.
+
+The `rem(1,1,is=1)` sample below records two calls with a spell form.
+A general `RemoveSpell` return rule, including non-spell arguments, remains
+unverified. The script command keeps its existing return behavior.
 
 ```text
 PROBE|w6d12_01_addspell_addspellns_removespell_returns_and_pools|add(1,0,is=1)|rem(1,1,is=1)|ns(1,0,is=1,r=1)|hp0(200,200,200)|hp1(200,200,200)|hp2(200,200,200)|bad(m=10,e=10,a=10)

@@ -75,6 +75,7 @@ mod medium;
 mod medium_air;
 mod medium_air_compose;
 mod medium_air_grid;
+mod mesh_asset_sync;
 mod medium_air_light;
 mod volumetric_clouds;
 mod volumetric_clouds_light;
@@ -102,6 +103,7 @@ mod knockouts;
 mod coop;
 mod emote_play;
 mod mate_heads;
+mod split;
 mod player_knockdown;
 mod detection;
 mod dialogue_look;
@@ -178,6 +180,8 @@ mod combat_face;
 mod combat_stance;
 mod combat_tactics;
 mod console_toggles;
+#[cfg(windows)]
+mod launch_console;
 mod npc_combat;
 mod destroyed;
 mod npc_grenades;
@@ -193,6 +197,7 @@ mod outfits;
 mod own_sounds;
 mod pipboy_arm;
 mod dialogue_pipboy;
+mod pipboy_check;
 mod pipboy_controls;
 mod pipboy_ready;
 mod player_body;
@@ -249,6 +254,7 @@ mod sneaking;
 mod swimming;
 mod ssao;
 mod ssao_lighting;
+mod sss;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
@@ -327,6 +333,10 @@ const MASTERS: [&str; 10] = [
 #[derive(Parser, Clone, Resource)]
 #[command(name = "nvforever", version)]
 struct Args {
+    /// On Windows, use the parent terminal or open a console for this game run.
+    #[cfg(windows)]
+    #[arg(long)]
+    console: bool,
     /// Carries the Android launcher's renderer defaults across an in-app restart.
     #[cfg(any(target_os = "android", test))]
     #[arg(id = "android_player_start", long = "android-player-start", hide = true)]
@@ -647,7 +657,7 @@ struct Args {
     /// --upscaler, both must say the same. Off when neither is given.
     #[arg(long, value_enum)]
     fsr: Option<graphics::FsrMode>,
-    /// The temporal upscaler: off, fsr (FSR 3.1) or dlss (NVIDIA DLSS through Streamline, with
+    /// The temporal upscaler: off, fsr (FSR 3.1), sgsr2 (SGSR 2) or dlss (NVIDIA DLSS through Streamline, with
     /// NVIDIA's files in the dlss folder beside the program; upscaler.rs, dlss/), at
     /// --upscaler-quality. Saved Graphics settings take precedence in normal play, as for other
     /// switches. Streamline is loaded when the start chooses DLSS or the files are in the dlss
@@ -890,6 +900,15 @@ struct Args {
     /// pixels (a new run taking over a load keeps the old window's place, handoff.rs).
     #[arg(long, value_parser = |s: &str| handoff::parse_at(s).ok_or("expected X,Y"))]
     window_at: Option<IVec2>,
+    /// Split screen (split.rs): once in the world, host a lobby for this PC only, take the
+    /// top half of the screen and start player 2's game on the bottom half. A load restarts
+    /// it with the same (handoff). Needs the Co-op switch, which this turns on for the run.
+    #[arg(long, requires = "play", conflicts_with = "split_p2")]
+    split: bool,
+    /// Split screen: this game is player 2's, started by player 1's (`--split`); the
+    /// session folder in player 1's home.
+    #[arg(long, requires = "play")]
+    split_p2: Option<std::path::PathBuf>,
     /// Maximise the window once it is shown.
     #[arg(long)]
     window_maximized: bool,
@@ -1185,7 +1204,10 @@ static COMMAND_LINE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new
 
 /// This run's arguments after the program name, as acted on (`COMMAND_LINE`).
 fn command_line() -> Vec<String> {
-    COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec())
+    let mut line = COMMAND_LINE.get().map_or_else(|| std::env::args().skip(1).collect(), |a| a[1..].to_vec());
+    // Split screen turned on or off since the start goes with a load's new run (split.rs).
+    split::with_split_arg(&mut line);
+    line
 }
 
 /// Bevy's task pools. Test aid `NVF_PLAY_TEST_ASYNC_THREADS=<n>` sets the async compute
@@ -1261,7 +1283,18 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             std::env::set_var("NVF_PLAY_SCRIPT_FUNCTIONS", &functions);
         }
     }
-    let mut args = Args::parse_from(&line);
+    let parsed = Args::try_parse_from(&line);
+    // Even help, version and parse errors need their standard streams before printing.
+    #[cfg(windows)]
+    launch_console::init(parsed.as_ref().is_ok_and(|args| args.console));
+    let mut args = parsed.unwrap_or_else(|error| error.exit());
+    if std::env::var_os("NVF_GAMECONTROLLERDB_FILE").is_none() {
+        if let Some(db) = setup::user_controller_db() {
+            // Before any thread starts; read by vendored gilrs (`MappingDb::add_env_mappings`).
+            std::env::set_var("NVF_GAMECONTROLLERDB_FILE", &db);
+            eprintln!("setup: controller mappings from {}", db.display());
+        }
+    }
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1397,6 +1430,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     // The run log and crash reports in NVForever's home (crash.rs).
     crash::install(args.data(), args.handoff.is_some());
+    let pre_window_start = std::time::Instant::now();
+    let mut pre_window = start_times::PreWindowTimes::default();
     reports::decide(developer_data, args.handoff.is_some());
     let fail = |e: String| {
         eprintln!("error: {e}");
@@ -1439,6 +1474,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // none, every mod folder is a layer in name order. Plugins come from the same layers,
     // highest first, then one left loose at the top of the mods folder, then Data, so a
     // turned-off folder's plugin is not opened and the list order picks between two copies.
+    let t0 = std::time::Instant::now();
     let mods_dir = mods.first().cloned().unwrap_or_default();
     let launcher_layers: Vec<PathBuf> = if mo2.is_some() {
         Vec::new()
@@ -1456,6 +1492,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         let link_into = mods_dir.is_dir().then_some(mods_dir.as_path());
         world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_layered(args.data(), &layered, link_into, n))
     };
+    pre_window.plugins = t0.elapsed().as_secs_f64();
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
     // Co-op's lobbies compare load orders by their hash (coop/connect.rs).
     coop::set_load_order(&args.plugins);
@@ -1482,16 +1519,21 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         eprintln!("load: {why}; opening the main menu");
     }
     let pending = match args.load.clone() {
-        Some(name) => match start_from_save(&name, &opened, &mut args, saves_dir.as_deref()) {
-            Ok(p) => Some(p),
-            Err(why) => {
-                eprintln!("load: {why}; opening the main menu");
-                load_failed = Some(why);
-                args.load = None;
-                args.menu = true;
-                None
+        Some(name) => {
+            let t0 = std::time::Instant::now();
+            let res = start_from_save(&name, &opened, &mut args, saves_dir.as_deref());
+            pre_window.save = Some(t0.elapsed().as_secs_f64());
+            match res {
+                Ok(p) => Some(p),
+                Err(why) => {
+                    eprintln!("load: {why}; opening the main menu");
+                    load_failed = Some(why);
+                    args.load = None;
+                    args.menu = true;
+                    None
+                }
             }
-        },
+        }
         None => None,
     };
     // NVForever.ini's `[Archive] SArchiveList`, in place of the shipped base list (#1142).
@@ -1571,6 +1613,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // mod folders are layers over Data. Loose files and archives in Data are still read.
     // The test aids' folders (the reflection mount pack, the ground pack), when asked for,
     // are the highest loose layers.
+    let t0 = std::time::Instant::now();
     let game = match &mo2 {
         Some(l) => {
             // The test aids' folders as the highest layers, for this run only.
@@ -1584,6 +1627,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             GameData::open_launcher_mods(args.data(), &mods_dir, &layers, &args.plugins, &args.nif_schema)
         }
     };
+    pre_window.archives = t0.elapsed().as_secs_f64();
     let game = match game {
         Ok(g) => g,
         Err(e) => return fail(e),
@@ -1623,7 +1667,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         Ok(w) => w,
         Err(e) => return fail(e),
     };
-    info!("world index built in {:.2}s", t0.elapsed().as_secs_f64());
+    pre_window.index = t0.elapsed().as_secs_f64();
     if let Some(s) = fos_start {
         if world.index.worldspaces.contains_key(&s.at) {
             world.set_world(s.at);
@@ -1799,6 +1843,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Also for an interior start: LOD stays off inside and is switched on at the door out
     // (world::travel), with generated terrain for the start worldspace. Also with
     // --no-lod: the settings page can switch distant LOD on.
+    let t0 = std::time::Instant::now();
     let lodgen = if args.no_lodgen {
         None
     } else {
@@ -1808,8 +1853,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
     };
     let lod_origin = lod::grid_origin(&game, &world);
+    pre_window.lod = t0.elapsed().as_secs_f64();
+    let actors_t0 = (!args.no_actors).then(std::time::Instant::now);
     let actor_world = (!args.no_actors).then(|| {
-        let t0 = std::time::Instant::now();
         let mut a = actors::ActorWorld::build(world.lo, world.schema);
         a.facegen_enabled = !args.no_facegen;
         a.race_facegen = !args.no_race_facegen;
@@ -1822,7 +1868,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if a.walk_test.is_some() && a.pose == actors::ActorPose::Bind {
             warn!("--actor-walk-test needs --actor-pose idle; actors stay in the bind pose");
         }
-        info!("actor records loaded in {:.2}s", t0.elapsed().as_secs_f64());
         a
     });
     // The character creator's choices and sliders (nvf_play::creator), in play; it says
@@ -1831,6 +1876,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .as_ref()
         .filter(|_| play.is_some())
         .map(|a| nvf_play::creator::CreatorData(std::sync::Arc::new(fnv_actor::creator::Creator::build(&a.actors, |p| game.read(p)))));
+    if let Some(t0) = actors_t0 {
+        pre_window.actors = Some(t0.elapsed().as_secs_f64());
+    }
     let open_doors = args.open_doors;
     // What the overlay system and the settings page go by.
     args.no_overlay |= args.frame_json.is_some() || (args.play && !args.overlay);
@@ -1861,21 +1909,25 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let mut residents = if npc_packages.is_empty() {
         None
     } else {
+        let t0 = std::time::Instant::now();
         // Game hours per second: the sky's rate when it runs, else the NPCs' own.
         let rate = if sky_state.time_scale > 0.0 { sky_state.time_scale as f64 } else { args.npc_timescale.max(0.0) as f64 / 3600.0 };
         let clock = residents::Clock { hour: sky_state.hour, days_passed: start_day, rate };
-        match residents::Residents::build(&world, &npc_packages, clock, args.npc_speed, args.play) {
+        let built = match residents::Residents::build(&world, &npc_packages, clock, args.npc_speed, args.play) {
             Ok(mut r) => {
                 r.set_keep_apart(!args.actors_pass_through);
                 Some(r)
             }
             Err(e) => return fail(e),
-        }
+        };
+        pre_window.residents = Some(t0.elapsed().as_secs_f64());
+        built
     };
     // Furniture: used by the player in play mode and by --npc-sit travellers.
     let mut trips = args.npc_travel.clone();
     let furnishings = if args.play || !args.npc_sit.is_empty() || residents.is_some() {
-        match furniture::Furnishings::build(&world, &game, &args.npc_sit, trips.len()) {
+        let t0 = std::time::Instant::now();
+        let built = match furniture::Furnishings::build(&world, &game, &args.npc_sit, trips.len()) {
             Ok((mut f, sit_trips)) => {
                 trips.extend(sit_trips);
                 if let Some(r) = residents.as_mut() {
@@ -1884,17 +1936,25 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 Some(f)
             }
             Err(e) => return fail(e),
-        }
+        };
+        pre_window.furniture = Some(t0.elapsed().as_secs_f64());
+        built
     } else {
         None
     };
     let nav_state = if trips.is_empty() && !args.show_navmesh && residents.is_none() {
         None
+    } else if args.split_p2.is_some() && trips.is_empty() && !args.show_navmesh {
+        // Split screen's player 2: a co-op guest whose actors the host walks (nav.rs).
+        Some(nav::NavState::without_graph())
     } else {
-        match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
+        let t0 = std::time::Instant::now();
+        let built = match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
             Ok(n) => Some(n),
             Err(e) => return fail(e),
-        }
+        };
+        pre_window.nav = Some(t0.elapsed().as_secs_f64());
+        built
     };
     let mut graphics = match &args.graphics_only {
         Some(keys) => match graphics::Graphics::only(keys) {
@@ -1927,6 +1987,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Some(graphics::FrameTimes { every, cycle })
         }
     };
+    // A handoff's new run: the old run ends before this one's GPU device opens
+    // (handoff.rs).
+    if let Some(file) = args.handoff.as_deref() {
+        handoff::before_gpu(file);
+    }
     let mut app = App::new();
     // A command for an entity that is gone is logged, not fatal (stray_commands.rs).
     app.set_error_handler(stray_commands::handler);
@@ -1967,6 +2032,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // fixed before the first shader hook and material; the page's row changes the next start's.
     let physical_pbr = settings::physical_pbr_after_ini(graphics.physical_pbr, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
     nvf_assets::authored::set_physical_pbr(physical_pbr);
+    let sss = settings::sss_after_ini(graphics.subsurface_scattering, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    nvf_assets::authored::set_sss_enabled(sss);
+    // The screen-space skin pass's developer aid (`NVF_SSSS=0`, only in a build with the aids).
+    nvf_assets::authored::set_screen_sss_off(nvf_assets::authored::screen_sss_env_off(dev_aids::var(nvf_assets::authored::SCREEN_SSS_ENV).as_deref()));
+    app.add_systems(Startup, move || info!("subsurface scattering: {}", if !sss { "off" } else if nvf_assets::authored::sss_enabled() { "on" } else { "off (needs Physical lighting)" }));
     app.add_systems(Startup, move || info!("physical PBR: {}", if physical_pbr { "on" } else { "off" }));
     app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
@@ -2050,6 +2120,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .disable::<bevy::ui_widgets::ScrollbarPlugin>()
         .disable::<bevy::ui_widgets::SliderPlugin>()
         .disable::<bevy::ui_widgets::TabPlugin>()
+        .disable::<bevy::mesh::MeshPlugin>()
+        .add_before::<bevy::pbr::PbrPlugin>(mesh_asset_sync::MeshAssetSyncPlugin)
         .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
         // The console's lines go to the run log too (crash.rs).
         .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
@@ -2064,6 +2136,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0)
                 },
                 position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
+                // Player 2's window in split screen never takes the focus (split.rs) ...
+                focused: args.split_p2.is_none(),
+                // ... and is borderless from the start: a frame taken off later shows the
+                // window again, which on Windows activates it [documented: winit 0.30
+                // `WindowFlags::apply_diff`, `SW_SHOW` after the first `SW_SHOWNOACTIVATE`].
+                decorations: args.split_p2.is_none(),
+                // ... and has no taskbar button of its own: the two halves are one game on
+                // the taskbar, player 1's [design].
+                skip_taskbar: args.split_p2.is_some(),
                 // Taking over a load: shown once its loading screen is up (handoff.rs).
                 visible: args.handoff.is_none(),
                 // Measuring frame times: not held to the display's refresh.
@@ -2078,7 +2159,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Android handles controllers natively via ControllerDevices.java; gilrs does not support Android.
     #[cfg(target_os = "android")]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
+    pre_window.total = pre_window_start.elapsed().as_secs_f64();
+    eprintln!("{}", pre_window.line());
     app.add_plugins(default_plugins)
+    .insert_resource(pre_window)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin, photo_lights::PhotoLightsPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
@@ -2096,6 +2180,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(sun_visibility::SunVisibilityPlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
+    // Subsurface scattering (the row, part 6 of #3828's split): skin, eyes, hair, outfits.
+    .add_plugins(sss::SssPlugin)
     // The bounce light volume: its shader for the lighting (imported only under its def), its bindings (only on request).
     .add_plugins(rtgi_volume::RtgiVolumePlugin)
     // Shadows of placed lights, the ALC shadows row (off by default).
@@ -2401,7 +2487,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creator_view::CreatorViewPlugin { light_scale: args.light_scale });
             // The Vigor Tester's machine: its camera and lights, the room behind it.
             app.add_plugins(vigor_view::VigorViewPlugin);
-            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: args.weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin));
+            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: args.weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
             // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
@@ -2416,11 +2502,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(decals::DecalsPlugin);
             app.add_plugins(knockouts::KnockoutsPlugin);
             // Co-op: idle until a lobby is opened or joined.
-            app.add_plugins(coop::CoopPlugin(coop::Config { host: None, join: None, name: "Courier".to_string() }));
+            // Split screen's player 2 joins the lobby player 1's game opened for this PC.
+            let p2_join = args.split_p2.as_deref().and_then(split::p2_join).map(|(at, secret)| split::join_text(at.port(), secret));
+            let coop_name = if args.split_p2.is_some() { split::P2_NAME.to_string() } else { "Courier".to_string() };
+            app.add_plugins(coop::CoopPlugin(coop::Config { host: None, join: p2_join, name: coop_name }));
             // Emotes on the player's body and the other players' puppets (emote_play.rs).
             app.add_plugins(emote_play::EmotePlayPlugin);
             // The other players' name tags over their drawn heads, seated or not (mate_heads.rs).
             app.add_plugins(mate_heads::MateHeadsPlugin);
+            app.add_plugins(split::SplitPlugin(split::SplitArgs { start: args.split, p2: args.split_p2.clone() }));
             // The stress tests' samples (NVF_PLAY_TEST_SAMPLE; nothing without it).
             app.add_plugins(stress_sample::StressSamplePlugin);
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).
@@ -2690,15 +2780,20 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         console_toggles::register(&mut app);
         app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
         handoff::add_end_now(&mut app);
+        // A load's new run lowers the old window's cover (handoff/cover.rs).
+        app.add_systems(Last, handoff::lower_cover);
         if let Some(why) = load_failed {
             app.insert_resource(handoff::LoadFailed(why)).add_systems(Update, handoff::tell_load_failed);
         }
         if let Some(file) = args.handoff.clone() {
+            if let Some(old) = handoff::OldRun::open(&file) {
+                app.insert_resource(old);
+            }
             match &handoff_marked {
                 Some(Err(e)) => warn!("handoff: started as the new run, but cannot tell the old run so ({}: {e}); it ends after {} s", handoff::started_marker(&file).display(), handoff::JOIN_WAIT_SECS),
                 _ => info!("handoff: started as the new run (ready file {})", file.display()),
             }
-            app.insert_resource(handoff::Hidden::new(file, args.window_maximized));
+            app.insert_resource(handoff::Hidden::new(file, args.window_maximized)).add_systems(First, handoff::watch_old_run).add_systems(Startup, handoff::log_before_gpu);
             // The save waits from the first frame, not only once `hold_restore` has run:
             // the first frame's Update takes seconds (7.2 s observed), long enough for the
             // script data to come in during it, and `run_scripts` took it, putting the
@@ -2736,6 +2831,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         });
     }
     let exit = app.run();
+    // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
+    // on Linux a thread still polling while `main` returns faults inside the GPU driver's
+    // destructors, and Streamline's shutdown below wants no Vulkan call in parallel.
+    gpu_poll::stop();
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
     dlss::shutdown();
@@ -3254,6 +3353,18 @@ mod tests {
             let args = parse(a);
             assert!(args.play && args.menu && !args.explore, "{a:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_is_opt_in_and_survives_a_handoff() {
+        assert!(!parse(&[]).console);
+        let args = parse(&["--console"]);
+        assert!(args.console && args.play && args.menu);
+        assert!(!parse(&["--cell", "--console"]).console);
+
+        let restart = restart_args(&["--console".into(), "--play".into(), "--menu".into()]);
+        assert_eq!(restart, ["--console", "--play"]);
     }
 
     /// `--ambient-occlusion` alone means Quality, `=performance` the cheaper level; the value

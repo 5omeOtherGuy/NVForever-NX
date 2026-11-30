@@ -59,7 +59,8 @@ use fnv_util::words::{tr, trf};
 use nvf_assets::GameData;
 
 /// The screen's width and top, interface units.
-const WIDTH: f32 = 820.0;
+/// 1040: 81% of a 4:3 screen, 68% of 16:10, 61% of 16:9 (the browser's table needs the room).
+const WIDTH: f32 = 1040.0;
 const TOP: f32 = 150.0;
 const PAD: f32 = 24.0;
 /// Small print's line step.
@@ -84,7 +85,7 @@ const MAX_TEXT: usize = 40;
 /// The Browse table's columns: the favourite mark, Name, Location, Players, Ping, Region and
 /// the lock, and each one's left edge across the panel's inner width (interface units).
 const COLUMNS: [&str; 7] = ["", "Name", "Location", "Players", "Ping", "Region", ""];
-const COLUMN_AT: [f32; 7] = [0.0, 28.0, 268.0, 470.0, 560.0, 650.0, 712.0];
+const COLUMN_AT: [f32; 7] = [0.0, 24.0, 280.0, 530.0, 650.0, 780.0, 900.0];
 
 /// The host's choices for its lobby (docs/design/coop-lobby-browser.md §4, §7): listed or
 /// not, its title in the browser (empty: "<name>'s game"), and its password (empty: none).
@@ -125,6 +126,8 @@ pub struct PublicLobby {
     pub favourite: bool,
     /// Why this game cannot join it (another version, another load order), if it cannot.
     pub cannot: Option<String>,
+    /// The host's build origin when it is not the main repository's (#4939; self-reported).
+    pub unofficial: Option<String>,
 }
 
 /// The Browse tab's list.
@@ -301,6 +304,8 @@ pub struct LobbyState {
     pub browse: Browse,
     /// The last report: the lobby's code, and what the service said.
     pub report_note: Option<(String, String)>,
+    /// Split screen is on in this game (`crate::split_screen::SplitScreen::on`).
+    pub split: bool,
 }
 
 /// The Co-op switch (see the module notes): off by default; its row of the settings page
@@ -379,6 +384,11 @@ pub struct LobbyScreen {
     coop: bool,
     /// The Co-op switch's button was taken: turned over by [`input`].
     coop_ask: bool,
+    /// Split screen's entry while the Co-op switch is on (`crate::split_screen::SplitScreen::entry`):
+    /// whether it is on (End Split Screen) or off (Add Player 2); `None`: no entry.
+    split: Option<bool>,
+    /// Split screen asked for by its button: started or ended by [`input`].
+    split_ask: Option<bool>,
     /// A guest's quest sync as of this frame ([`QuestSyncView`]), the Questlines menu up,
     /// and the confirm box up.
     sync: QuestSyncView,
@@ -475,6 +485,8 @@ enum Act {
     Back,
     /// The Co-op switch.
     Coop,
+    /// Split screen: Add Player 2, or End Split Screen while it is on (`crate::split_screen`).
+    Split,
     Kick(u8),
     Ban(u8),
     LetIn(u32),
@@ -535,9 +547,10 @@ fn acts(screen: &LobbyScreen, state: &LobbyState) -> Vec<Act> {
         Some(Mode::Host) if !screen.coop && coop_held(state).is_none() => vec![Act::Coop, Act::Back],
         Some(Mode::Host) => {
             let switch = coop_held(state).is_none().then_some(Act::Coop);
+            let split = screen.split.map(|_| Act::Split);
             match state.hosting {
-                Hosting::Off => switch.into_iter().chain([Act::Public, Act::TitleBox, Act::PasswordBox, Act::ShowPassword, Act::Create, Act::Back]).collect(),
-                Hosting::Open { .. } => host_acts(state).into_iter().chain([Act::Close, Act::Back]).collect(),
+                Hosting::Off => switch.into_iter().chain([Act::Public, Act::TitleBox, Act::PasswordBox, Act::ShowPassword, Act::Create]).chain(split).chain([Act::Back]).collect(),
+                Hosting::Open { .. } => host_acts(state).into_iter().chain([Act::Close]).chain(split).chain([Act::Back]).collect(),
             }
         }
         Some(Mode::Join) => match &state.joining {
@@ -631,6 +644,8 @@ fn host_acts(state: &LobbyState) -> Vec<Act> {
 fn coop_held(state: &LobbyState) -> Option<&'static str> {
     if state.guest {
         Some(tr("leave the lobby to turn it off"))
+    } else if state.split {
+        Some(tr("end split screen to turn it off"))
     } else if state.hosting != Hosting::Off {
         Some(tr("close the lobby to turn it off"))
     } else {
@@ -707,6 +722,7 @@ fn input(
     mut asks: MessageWriter<LobbyRequest>,
     mut switch: ResMut<CoopSwitch>,
     sync: Option<Res<QuestSyncView>>,
+    mut split: Option<ResMut<crate::split_screen::SplitScreen>>,
 ) {
     screen.frame = frames.map_or(screen.frame.wrapping_add(1), |f| f.0);
     let sync = sync.as_deref().cloned().unwrap_or_default();
@@ -724,6 +740,21 @@ fn input(
     }
     if screen.coop != switch.on {
         screen.coop = switch.on;
+    }
+    // Split screen's button, asked for last frame: it starts or ends with the game going on
+    // (nvforever `split.rs`), and the screen closes for the game.
+    if let Some(start) = screen.split_ask.take() {
+        if let Some(s) = split.as_mut() {
+            info!("lobby: {}", if start { crate::split_screen::ADD_LABEL } else { crate::split_screen::END_LABEL });
+            s.ask = Some(start);
+            screen.close();
+            commands.queue(crate::pause::resume_game);
+        }
+    }
+    // Split screen is offered while the switch is on, and shown as it stands.
+    let entry = if switch.on { crate::split_screen::SplitScreen::entry(split.as_deref()) } else { None };
+    if screen.split != entry {
+        screen.split = entry;
     }
     let typed: Vec<KeyboardInput> = typed.read().cloned().collect();
     let now = real.elapsed_secs();
@@ -816,6 +847,8 @@ fn input(
                 "report-yes" => Some(Act::ReportYes),
                 "report-no" => Some(Act::ReportNo),
                 "close" => Some(Act::Close),
+                // Split screen's button (Add Player 2, or End Split Screen while it is on).
+                "split" => Some(Act::Split),
                 "leave" => Some(Act::Leave),
                 "back" => Some(Act::Back),
                 "quest-sync" => Some(Act::QuestSync),
@@ -874,10 +907,10 @@ fn input(
     } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) {
         chosen = list.get(screen.selected).copied();
     }
-    if keys.just_pressed(KeyCode::ArrowUp) {
+    if keys.any_just_pressed([KeyCode::ArrowUp, KeyCode::ArrowLeft]) {
         screen.selected = (screen.selected + list.len() - 1) % list.len();
     }
-    if keys.just_pressed(KeyCode::ArrowDown) {
+    if keys.any_just_pressed([KeyCode::ArrowDown, KeyCode::ArrowRight]) {
         screen.selected = (screen.selected + 1) % list.len();
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -991,6 +1024,10 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
         Act::Coop => match coop_held(state) {
             Some(why) => info!("lobby: co-op stays on: {why}"),
             None => screen.coop_ask = true,
+        },
+        Act::Split => match screen.split {
+            Some(on) => screen.split_ask = Some(!on),
+            None => info!("lobby: split screen cannot start here"),
         },
         Act::Join => {
             let code = screen.typed.trim().to_string();
@@ -1150,7 +1187,7 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
             v.push(Title(tr(TITLE).into()));
             let held = coop_held(state);
             match held {
-                Some(why) => v.push(Line(format!("{} ({why})", coop_label(true)), Shade::Dim)),
+                Some(why) => v.push(Line(format!("{} ({})", coop_label(true), why), Shade::Dim)),
                 None => v.push(Button(Act::Coop, coop_label(screen.coop))),
             }
             match &state.hosting {
@@ -1162,6 +1199,7 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
                     v.push(Line(tr("Open a lobby on this game: friends join with its code, from their main menu's Join Lobby.").into(), Shade::Bright));
                     host_options(&mut v, screen);
                     v.push(Button(Act::Create, tr("Create Lobby").into()));
+                    split_piece(&mut v, screen);
                 }
                 Hosting::Open { code, note } => {
                     v.push(Line(tr("Lobby code:").into(), Shade::Dim));
@@ -1187,6 +1225,7 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
                         v.push(Button(Act::Ban(*id), trf("Ban {name}", &[("name", name)])));
                     }
                     v.push(Button(Act::Close, tr("Close Lobby").into()));
+                    split_piece(&mut v, screen);
                 }
             }
         }
@@ -1217,6 +1256,22 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
         v.push(Button(Act::Back, tr("Back").into()));
     }
     v
+}
+
+/// Split screen's button: Add Player 2, or End Split Screen while it is on.
+fn split_label(on: bool) -> &'static str {
+    if on {
+        crate::split_screen::END_LABEL
+    } else {
+        crate::split_screen::ADD_LABEL
+    }
+}
+
+/// Split screen's button where the screen has one.
+fn split_piece(v: &mut Vec<Piece>, screen: &LobbyScreen) {
+    if let Some(on) = screen.split {
+        v.push(Piece::Button(Act::Split, fnv_util::words::tr(split_label(on)).into()));
+    }
 }
 
 /// The host's choices before Create Lobby (docs/design/coop-lobby-browser.md §7):
@@ -1278,6 +1333,9 @@ fn browse_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) -
         let region = if r.region.is_empty() { tr("unknown").to_string() } else { r.region.clone() };
         let about = trf("Region: {region}. Ping: {ping}. Friendly fire: {state}.", &[("region", &region), ("ping", &ping), ("state", &on_off(r.friendly_fire))]);
         v.push(Line(if r.locked { format!("{about}{}", tr(" It has a password.")) } else { about }, Shade::Dim));
+        if let Some(origin) = &r.unofficial {
+            v.push(Line(trf("The host runs a build from {origin}, not the main NVForever project's. Join only if you trust the host.", &[("origin", origin)]), Shade::Dim));
+        }
         if let Some(why) = &r.cannot {
             v.push(Line(why.clone(), Shade::Bright));
         }
@@ -1431,8 +1489,64 @@ fn players(v: &mut Vec<Piece>, state: &LobbyState) {
     }
 }
 
-/// The panel's backing: dark, mostly opaque [design].
-const BACKING: f32 = 0.92;
+/// The panel's outline, as bright as the report form's (`reports/form.rs`) [design].
+const PANEL_LINE: f32 = 170.0;
+/// Buttons side by side at most, across the panel [design].
+const BUTTONS_ACROSS: usize = 3;
+/// The room between buttons side by side, and round a button's words (interface units).
+const BUTTON_GAP: f32 = 10.0;
+const BUTTON_PAD: f32 = 16.0;
+/// An unchosen button's outline, as bright as the toolbar's boxes when off [design].
+const BUTTON_LINE: f32 = 90.0;
+
+/// Where a piece goes in the panel's inner box: its left, top, width and height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// Every piece's slot and the pieces' height in all. A run of buttons (taken or greyed) is
+/// laid out in a grid across the inner width, up to [`BUTTONS_ACROSS`] a row (fewer when a
+/// button's words need more room), the rows evened out (four: two and two); a button alone
+/// takes half the width. Every other piece is a row of its own. `height` measures a piece,
+/// `width` a button's words.
+fn place(pieces: &[Piece], inner: f32, height: impl Fn(&Piece) -> f32, width: impl Fn(&str) -> f32) -> (Vec<Slot>, f32) {
+    let mut out = Vec::with_capacity(pieces.len());
+    let mut y = 0.0;
+    let mut i = 0;
+    while i < pieces.len() {
+        let run = pieces[i..].iter().take_while(|p| matches!(p, Piece::Button(..) | Piece::Off(_))).count();
+        if run == 0 {
+            let h = height(&pieces[i]);
+            out.push(Slot { x: 0.0, y, w: inner, h });
+            y += h;
+            i += 1;
+            continue;
+        }
+        let need = pieces[i..i + run]
+            .iter()
+            .map(|p| match p {
+                Piece::Button(_, t) | Piece::Off(t) => width(t) + 2.0 * BUTTON_PAD,
+                _ => 0.0,
+            })
+            .fold(0.0, f32::max);
+        let column = |k: usize| (inner - (k - 1) as f32 * BUTTON_GAP) / k as f32;
+        let most = (1..=BUTTONS_ACROSS).rev().find(|&k| column(k) >= need).unwrap_or(1);
+        let rows = run.div_ceil(most);
+        let across = run.div_ceil(rows).max(most.min(2));
+        let w = column(across);
+        let h = height(&pieces[i]);
+        for j in 0..run {
+            out.push(Slot { x: (j % across) as f32 * (w + BUTTON_GAP), y: y + (j / across) as f32 * h, w, h });
+        }
+        y += rows as f32 * h;
+        i += run;
+    }
+    (out, y)
+}
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -1468,7 +1582,8 @@ fn draw(
     };
     let f = &look.0;
     let inner = WIDTH - 2.0 * PAD;
-    let total: f32 = now.iter().map(|p| height(p, |t| f.small.font.lines(t, Some(inner)).len())).sum::<f32>() + 2.0 * PAD;
+    let (slots, used) = place(&now, inner, |p| height(p, |t| f.small.font.lines(t, Some(inner)).len()), |t| f.entry.font.width(t));
+    let total = used + 2.0 * PAD;
     commands.spawn((LobbyRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(120))).with_children(|root| {
         // The menus under it keep still (and take no pointer).
         root.spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK.with_alpha(0.55)), Button));
@@ -1478,14 +1593,19 @@ fn draw(
             margin: UiRect::left(u(-WIDTH / 2.0)),
             top: u(TOP),
             width: u(WIDTH),
-            height: u(total),
+            height: u(total + 2.0 * LINE),
+            border: UiRect::all(u(LINE)),
             ..default()
         };
-        root.spawn((panel, BackgroundColor(Color::BLACK.with_alpha(BACKING)))).with_children(|p| {
-            let mut y = PAD;
-            for piece in &now {
-                let h = height(piece, |t| f.small.font.lines(t, Some(inner)).len());
+        root.spawn((panel, // Opaque, the report form's fill: black of 0.92 blended in linear light let a
+        // third of the menu's logo through.
+        crate::pause::form_panel(), BorderColor::all(amber(PANEL_LINE)))).with_children(|p| {
+            for (piece, slot) in now.iter().zip(&slots) {
+                let (y, h) = (PAD + slot.y, slot.h);
                 let at = |w: f32, h: f32| Node { position_type: PositionType::Absolute, left: u(PAD), top: u(y), width: u(w), height: u(h), ..default() };
+                // A button in its grid cell, outlined; its words in the middle.
+                let cell = Node { position_type: PositionType::Absolute, left: u(PAD + slot.x), top: u(y), width: u(slot.w), height: u(ITEM), border: UiRect::all(u(LINE)), ..default() };
+                let middle = |t: &str| ((slot.w - f.entry.font.width(t)) / 2.0 - LINE).max(BUTTON_PAD / 2.0);
                 match piece {
                     Piece::Title(t) => {
                         p.spawn(at(inner, ITEM)).with_children(|n| text(n, &f.entry, t, 0.0, ITEM * 0.72, color(Shade::Bright)));
@@ -1498,13 +1618,12 @@ fn draw(
                         p.spawn(at(inner, ITEM + 8.0)).with_children(|n| text(n, &f.entry, t, ((inner - w) / 2.0).max(0.0), ITEM * 0.8, color(Shade::Bright)));
                     }
                     Piece::Off(t) => {
-                        p.spawn(at(320.0, ITEM)).with_children(|n| text(n, &f.entry, t, 12.0, ITEM * 0.72, color(Shade::Dim)));
+                        p.spawn((cell, BorderColor::all(amber(BUTTON_LINE * 0.5)))).with_children(|n| text(n, &f.entry, t, middle(t), ITEM * 0.72, color(Shade::Dim)));
                     }
                     Piece::Button(act, t) => {
-                        let node = at(320.0, ITEM);
-                        let mut e = if Some(*act) == chosen { p.spawn(highlight(node)) } else { p.spawn(node) };
+                        let mut e = if Some(*act) == chosen { p.spawn(highlight(cell)) } else { p.spawn((cell, BorderColor::all(amber(BUTTON_LINE)))) };
                         e.insert((Button, *act));
-                        e.with_children(|n| text(n, &f.entry, t, 12.0, ITEM * 0.72, color(Shade::Bright)));
+                        e.with_children(|n| text(n, &f.entry, t, middle(t), ITEM * 0.72, color(Shade::Bright)));
                     }
                     Piece::Row(act, t) => {
                         let node = at(inner, h);
@@ -1526,13 +1645,19 @@ fn draw(
                     }
                     Piece::Bar(items) => {
                         let mut x = PAD;
-                        for (act, t, on) in items {
-                            let w = f.small.font.width(t) + 28.0;
+                        let natural: Vec<f32> = items.iter().map(|(_, t, _)| f.small.font.width(t) + 2.0 * BUTTON_PAD).collect();
+                        let room = inner - (items.len() as f32 - 1.0) * BUTTON_GAP;
+                        // The tabs keep their size; a toolbar fills the width (and never runs past it).
+                        let sum: f32 = natural.iter().sum();
+                        let scale = if items.len() > 2 || sum > room { room / sum } else { 1.0 };
+                        for ((act, t, on), w) in items.iter().zip(natural) {
+                            let w = w * scale;
+                            let inset = ((w - f.small.font.width(t)) / 2.0 - LINE).max(2.0);
                             let node = Node { position_type: PositionType::Absolute, left: u(x), top: u(y), width: u(w), height: u(ITEM), border: UiRect::all(u(LINE)), ..default() };
                             let mut e = if Some(*act) == chosen { p.spawn(highlight(node)) } else { p.spawn((node, BorderColor::all(amber(if *on { 255.0 } else { 90.0 })))) };
                             e.insert((Button, *act));
-                            e.with_children(|n| text(n, &f.small, t, 14.0, ITEM * 0.62, color(if *on { Shade::Bright } else { Shade::Dim })));
-                            x += w + 10.0;
+                            e.with_children(|n| text(n, &f.small, t, inset, ITEM * 0.62, color(if *on { Shade::Bright } else { Shade::Dim })));
+                            x += w + BUTTON_GAP;
                         }
                     }
                     Piece::Heads(items) => {
@@ -1552,7 +1677,7 @@ fn draw(
                         e.with_children(|n| {
                             for (i, c) in cells.iter().enumerate() {
                                 // Cut to its column, so a long title does not run into the next.
-                                let room = COLUMN_AT.get(i + 1).map_or(inner - COLUMN_AT[i], |next| next - COLUMN_AT[i]) - 10.0;
+                                let room = COLUMN_AT.get(i + 1).map_or(inner - COLUMN_AT[i], |next| next - COLUMN_AT[i]) - 18.0;
                                 let mut c = c.clone();
                                 while !c.is_empty() && f.small.font.width(&c) > room {
                                     c.pop();
@@ -1562,7 +1687,6 @@ fn draw(
                         });
                     }
                 }
-                y += h;
             }
         });
     });
@@ -1611,6 +1735,44 @@ mod tests {
         let p = pieces(&screen, &state);
         assert!(p.contains(&Piece::Button(Act::Coop, "Co-op: On".into())));
         assert!(!p.iter().any(|x| matches!(x, Piece::Off(_))));
+    }
+
+    /// Split screen's button is on the Co-op screen once the switch is on: Add Player 2, or
+    /// End Split Screen while it is on, and while it is on the switch cannot be turned off.
+    /// With the switch off the screen has nothing of split screen.
+    #[test]
+    fn the_co_op_screen_offers_add_player_2_and_end_split_screen() {
+        let mut screen = opened(Mode::Host);
+        let state = LobbyState::default();
+        // Off: the switch and Back only, whatever split screen's own state is.
+        screen.coop = false;
+        screen.split = None;
+        assert_eq!(acts(&screen, &state), vec![Act::Coop, Act::Back]);
+        assert!(!pieces(&screen, &state).iter().any(|x| matches!(x, Piece::Button(Act::Split, _))));
+        // On: Add Player 2 after the lobby's choices and its button.
+        screen.coop = true;
+        screen.split = Some(false);
+        assert_eq!(acts(&screen, &state), vec![Act::Coop, Act::Public, Act::TitleBox, Act::PasswordBox, Act::ShowPassword, Act::Create, Act::Split, Act::Back]);
+        assert!(pieces(&screen, &state).contains(&Piece::Button(Act::Split, "Add Player 2".into())));
+        // Split screen on: End Split Screen, and the switch is held.
+        screen.split = Some(true);
+        let on = LobbyState { split: true, ..default() };
+        assert!(pieces(&screen, &on).contains(&Piece::Button(Act::Split, "End Split Screen".into())));
+        assert!(!acts(&screen, &on).contains(&Act::Coop), "the switch cannot be turned off while split screen is on");
+        assert_eq!(coop_held(&on), Some("end split screen to turn it off"));
+        // The button asks for the other state.
+        let mut app = App::new();
+        app.add_message::<LobbyRequest>();
+        let mut s = LobbyScreen::default();
+        s.open(Mode::Host);
+        s.split = Some(false);
+        let mut writer_state = bevy::ecs::system::SystemState::<MessageWriter<LobbyRequest>>::new(app.world_mut());
+        let mut w = writer_state.get_mut(app.world_mut()).expect("a writer");
+        take(&mut s, &LobbyState::default(), Act::Split, &mut w);
+        assert_eq!(s.split_ask, Some(true), "Add Player 2 asks for split screen on");
+        s.split = Some(true);
+        take(&mut s, &LobbyState::default(), Act::Split, &mut w);
+        assert_eq!(s.split_ask, Some(false), "End Split Screen asks for it off");
     }
 
     /// The switch cannot go off while a lobby is open or this game is a guest: its row
@@ -1684,7 +1846,7 @@ mod tests {
         assert!(p.contains(&Piece::Line("Players (6 of 6):".into(), Shade::Dim)));
         // The panel's height as `draw` measures it, a long line taken as three lines of
         // small print (the font is not loaded here): it stays inside the 960-unit screen.
-        let total: f32 = p.iter().map(|x| height(x, |t| if t.len() > 50 { 3 } else { 1 })).sum::<f32>() + 2.0 * PAD;
+        let total = measured(&p);
         assert!(TOP + total <= 960.0, "the six-player lobby reaches {}", TOP + total);
     }
 
@@ -1795,6 +1957,42 @@ mod tests {
 
     /// The Browse tab asks the service as it opens and on Refresh, with the search; its
     /// list and many rows fit the screen, scrolling past [`BROWSE_ROWS`].
+    /// The panel's height as `draw` lays it out: a long line taken as three lines of small
+    /// print, a button's words as 14 units a character (wider than font 7's).
+    fn measured(p: &[Piece]) -> f32 {
+        place(p, WIDTH - 2.0 * PAD, |x| height(x, |t| if t.len() > 50 { 3 } else { 1 }), |t| t.chars().count() as f32 * 14.0).1 + 2.0 * PAD + 2.0 * LINE
+    }
+
+    #[test]
+    fn buttons_spread_across_the_panel_in_even_rows() {
+        let inner = WIDTH - 2.0 * PAD;
+        let b = |t: &str| Piece::Button(Act::Back, t.into());
+        let h = |p: &Piece| height(p, |_| 1);
+        let w = |t: &str| t.chars().count() as f32 * 14.0;
+        // Four short buttons: two rows of two, each half the width, the second row under the first.
+        let four = [b("Kick"), b("Ban"), b("Close Lobby"), b("Back")];
+        let (s, total) = place(&four, inner, h, w);
+        let half = (inner - BUTTON_GAP) / 2.0;
+        assert_eq!((s[0].x, s[1].x, s[2].x), (0.0, half + BUTTON_GAP, 0.0));
+        assert_eq!((s[0].w, s[0].y, s[2].y), (half, 0.0, ITEM + 6.0));
+        assert_eq!(total, 2.0 * (ITEM + 6.0));
+        // Five: three and two, a third of the width each; the last reaches the right edge.
+        let five = [b("A"), b("B"), b("C"), b("D"), b("E")];
+        let (s, _) = place(&five, inner, h, w);
+        assert!((s[2].x + s[2].w - inner).abs() < 0.01 && s[3].y > s[2].y && s[3].x == 0.0);
+        // A button alone: half the width, not the whole.
+        let (s, _) = place(&[b("Back")], inner, h, w);
+        assert_eq!(s[0].w, half);
+        // Words too long for three across: two.
+        let long = [b("Remove from Favourites"), b("Report"), b("Back")];
+        let (s, _) = place(&long, inner, h, w);
+        assert!(s[2].y > s[0].y && s.iter().all(|x| x.w >= w("Remove from Favourites") + 2.0 * BUTTON_PAD));
+        // Other pieces keep a row of their own, the full width, between the runs.
+        let mixed = [b("Join"), Piece::Line("x".into(), Shade::Dim), b("Back")];
+        let (s, _) = place(&mixed, inner, h, w);
+        assert_eq!((s[1].x, s[1].w, s[1].y), (0.0, inner, ITEM + 6.0));
+    }
+
     #[test]
     fn the_browse_tab_asks_the_service_and_fits_the_screen() {
         let mut screen = opened(Mode::Join);
@@ -1807,7 +2005,7 @@ mod tests {
         let p = pieces(&screen, &many);
         assert_eq!(p.iter().filter(|x| matches!(x, Piece::Cells(..))).count(), BROWSE_ROWS);
         assert!(p.iter().any(|x| matches!(x, Piece::Line(t, _) if t.contains("more below"))));
-        let total: f32 = p.iter().map(|x| height(x, |t| if t.len() > 50 { 3 } else { 1 })).sum::<f32>() + 2.0 * PAD;
+        let total = measured(&p);
         assert!(TOP + total <= 960.0, "the Browse tab reaches {}", TOP + total);
         // Failed: why.
         let failed = LobbyState { browse: Browse::Failed("No service.".into()), ..default() };
@@ -1882,7 +2080,7 @@ mod tests {
         assert!(p.contains(&Piece::Row(Act::Line(house), "  Mr. House   Synced".into())), "{p:?}");
         assert!(p.iter().any(|x| matches!(x, Piece::Line(t, Shade::Dim) if t.contains("more below"))), "the list scrolls: {p:?}");
         // The menu fits the screen (a long line taken as three lines of small print).
-        let total: f32 = p.iter().map(|x| height(x, |t| if t.len() > 50 { 3 } else { 1 })).sum::<f32>() + 2.0 * PAD;
+        let total = measured(&p);
         assert!(TOP + total <= 960.0, "the Questlines menu reaches {}", TOP + total);
         assert_eq!(sync_press(&mut screen, &state, Act::Line(house)), Some(Some(LobbyRequest::SitOut { line: house, out: true })));
         // Sat out (as the view says next frame): shown, and a click takes it again.

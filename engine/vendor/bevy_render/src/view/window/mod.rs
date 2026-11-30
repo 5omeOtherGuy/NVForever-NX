@@ -626,21 +626,11 @@ pub fn need_surface_configuration(windows: Query<(&ExtractedWindow, Option<&Surf
     false
 }
 
-// 2 is wgpu's default for VSync/Fifo. With VSync off (Immediate/Mailbox), 3 allows an
-// extra in-flight swapchain image so `prepare_windows` does not stall the render thread on
-// `acquire_texture` while the GPU finishes the prior frame (unless overridden by
-// `window.desired_maximum_frame_latency` / `NVF_SWAPCHAIN_LATENCY`).
+// 2 is wgpu's default/what we've been using so far.
+// 1 is the minimum, but may cause lower framerates due to the cpu waiting for the gpu to finish
+// all work for the previous frame before starting work on the next frame, which then means the gpu
+// has to wait for the cpu to finish to start on the next frame.
 const DEFAULT_DESIRED_MAXIMUM_FRAME_LATENCY: u32 = 2;
-const DEFAULT_NOVSYNC_DESIRED_MAXIMUM_FRAME_LATENCY: u32 = 3;
-
-fn default_frame_latency(present_mode: wgpu::PresentMode) -> u32 {
-    match present_mode {
-        wgpu::PresentMode::Immediate | wgpu::PresentMode::Mailbox | wgpu::PresentMode::AutoNoVsync => {
-            DEFAULT_NOVSYNC_DESIRED_MAXIMUM_FRAME_LATENCY
-        }
-        _ => DEFAULT_DESIRED_MAXIMUM_FRAME_LATENCY,
-    }
-}
 
 /// Creates window surfaces.
 pub fn create_surfaces(
@@ -727,7 +717,7 @@ pub fn create_surfaces(
                 desired_maximum_frame_latency: window
                     .desired_maximum_frame_latency
                     .map(NonZero::<u32>::get)
-                    .unwrap_or_else(|| default_frame_latency(present_mode)),
+                    .unwrap_or(DEFAULT_DESIRED_MAXIMUM_FRAME_LATENCY),
                 alpha_mode: match window.alpha_mode {
                     CompositeAlphaMode::Auto => wgpu::CompositeAlphaMode::Auto,
                     CompositeAlphaMode::Opaque => wgpu::CompositeAlphaMode::Opaque,
@@ -784,10 +774,6 @@ pub fn create_surfaces(
             data.configuration.height = window.physical_height;
             let caps = data.surface.get_capabilities(&render_adapter);
             data.configuration.present_mode = present_mode(&window, &caps);
-            data.configuration.desired_maximum_frame_latency = window
-                .desired_maximum_frame_latency
-                .map(NonZero::<u32>::get)
-                .unwrap_or_else(|| default_frame_latency(data.configuration.present_mode));
             // NVForever HDR output: the HDR row changed: the surface takes fp16 scRGB or its SDR
             // format again, with no restart (nvforever hdr.rs).
             if nvf_hdr_changed {

@@ -1590,6 +1590,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // the Authored materials setting; the same shapes as a set's height map
     // (`crate::authored::height_gate`), and none at a game depth of 0 (the development
     // switch, `crate::authored::game_parallax_depth`). Loaded only for a shape that may draw it.
+    // Never on skin, eyes or hair (#5134): their shading reads its maps at the unshifted
+    // coordinates (the skin's curvature and tint, the eye's own iris shift), and a set's
+    // height map never reaches skin or hair either (`crate::authored::shape_eligible`).
     let game_slot = game_height_slot(props).filter(|_| crate::authored::game_parallax_depth() > 0.0);
     let game_height_wanted = game_slot.is_some()
         && has_uv
@@ -1597,7 +1600,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         && props.refraction.is_none()
         && crate::authored::height_alpha(alpha_mode, crate::authored::parallax_mask()).is_ok()
         && !props.double_sided
-        && !props.decal;
+        && !props.decal
+        && !props.skin
+        && !props.eye
+        && !props.hair;
     // The final normal is chosen before the tangents are settled: a set's `_n` or `_p`, or the
     // game's height map, on a shape without a normal map needs tangents on the drawn mesh,
     // given here from `tangents` (kept, stored or generated, as for the game's normal map).
@@ -3620,6 +3626,31 @@ mod tests {
         assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none(), "no tangents could be made");
         assert!(m.base.depth_map.is_none());
         assert!(!source.asked.iter().any(|(p, _)| p.ends_with("floor_p.dds")), "slot 3 not asked for: {:?}", source.asked);
+    }
+
+    /// #5134: skin, eye and hair shapes take no game height map, flag and slot 3 or not; the
+    /// file is not even asked for.
+    #[test]
+    fn skin_eyes_and_hair_take_no_game_height_map() {
+        if crate::authored::game_parallax_depth() <= 0.0 {
+            return;
+        }
+        let textures = vec![r"textures\test\body.dds".into(), r"textures\test\body_n.dds".into(), String::new(), r"textures\test\body_p.dds".into()];
+        let base = Props { textures, parallax: true, ..Default::default() };
+        for (what, props) in [
+            ("skin", Props { skin: true, ..base.clone() }),
+            ("eye", Props { eye: true, ..base.clone() }),
+            ("hair", Props { hair: true, ..base.clone() }),
+        ] {
+            let mut source = RecordTextures::default();
+            let (m, _) = shape_material_with(&props, &mut crate::texture::bc5_tests::triangle(), &mut source, Tangents::Generate);
+            assert!(m.base.depth_map.is_none(), "{what}");
+            assert!(!source.asked.iter().any(|(p, _)| p.ends_with("body_p.dds")), "{what}: slot 3 not asked for: {:?}", source.asked);
+        }
+        // The same set on an ordinary shape draws it.
+        let mut source = RecordTextures::default();
+        let (m, _) = shape_material_with(&base, &mut crate::texture::bc5_tests::triangle(), &mut source, Tangents::Generate);
+        assert!(m.base.depth_map.is_some());
     }
 
     #[test]

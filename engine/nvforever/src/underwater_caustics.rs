@@ -561,7 +561,7 @@ mod tests {
             // The error the shift removes: the offset's share of a pixel, on the receiver.
             let miss = unproject(Vec2::ZERO) - point;
             let expected = offset.abs() * 2.0 / render_size * distance / scales;
-            assert!((miss.truncate().truncate().abs() - expected).abs().max_element() < 1e-3, "{offset}: {miss}");
+            assert!((miss.truncate().abs() - expected).abs().max_element() < 1e-3, "{offset}: {miss}");
         }
         assert_eq!(jitter_ndc(&TemporalJitter::default(), clip_from_view, render_size), Vec2::ZERO);
     }

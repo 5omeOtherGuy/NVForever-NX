@@ -330,18 +330,23 @@ fn set_material(m: &mut NifMaterial, v: &[f32; 9], changed: usize) {
 }
 
 /// Apply live `NiAlphaProperty` values (`[flags, threshold]`) to a shape's private
-/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design].
+/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design]. A
+/// height map the new mode no longer allows comes off (`authored::recheck_height`); going
+/// back to opaque does not put it on again [design].
 fn set_alpha_property(m: &mut NifMaterial, v: &[f32; 2]) {
     m.base.alpha_mode = nvf_assets::nif_spawn::alpha_mode(v[0].round() as i64, v[1].round() as i64);
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Apply live `NiStencilProperty` draw-mode bits (`flags` bits 10-11) to a shape's
 /// private `NifMaterial` [documented: nif.xml StencilDrawMode; design: Bevy's
-/// `StandardMaterial` does not expose per-material hardware stencil ref/mask].
+/// `StandardMaterial` does not expose per-material hardware stencil ref/mask]. A double-sided
+/// shape takes no height map (`authored::recheck_height`).
 fn set_stencil_property(m: &mut NifMaterial, v: &[f32; 3]) {
     let (double_sided, cull_mode) = nvf_assets::nif_spawn::stencil_cull(v[0].round() as i64);
     m.base.double_sided = double_sided;
     m.base.cull_mode = cull_mode;
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Shape material components queried by [`mirror`] and [`mutate_shape_material`].
@@ -1658,6 +1663,56 @@ mod visual_index_tests;
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// An opaque, single-sided material wearing a height map, as a set's `_p` puts it on.
+    fn height_mapped(images: &mut Assets<Image>) -> NifMaterial {
+        let mut m = NifMaterial::default();
+        let legacy = nvf_assets::authored::LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: nvf_assets::authored::Parallax::default(),
+            scripted_tint: None,
+        };
+        nvf_assets::authored::Parallax::height(images.add(Image::default()), 0.03).put(&mut m.base);
+        m.extension.height_overlay = true;
+        m.extension.legacy = Some(legacy);
+        m
+    }
+
+    /// A live alpha or stencil edit that makes the shape blended or double-sided takes its
+    /// height map off (#5134); back to opaque, it stays off.
+    #[test]
+    fn alpha_and_stencil_edits_recheck_the_height_map() {
+        let mut images = Assets::<Image>::default();
+        let baseline = nvf_assets::authored::Parallax::default();
+        // Blend on (flags bit 0, source 6 / destination 7): blended.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[(1 | (6 << 1) | (7 << 5)) as f32, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Blend));
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        assert_eq!(nvf_assets::authored::Parallax::of(&m.base), baseline, "the legacy look's parallax fields");
+        // Back to opaque: one way, the height map is not put on again.
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Opaque));
+        assert!(m.base.depth_map.is_none());
+        // Stencil draw mode 3 (both sides, flags bits 10-11).
+        let mut m = height_mapped(&mut images);
+        set_stencil_property(&mut m, &[(3 << 10) as f32, 0.0, 0.0]);
+        assert!(m.base.double_sided);
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        // An edit that keeps it opaque and single-sided leaves it on.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        set_stencil_property(&mut m, &[0.0, 0.0, 0.0]);
+        assert!(m.base.depth_map.is_some());
+    }
 
     /// The light in the air draws solid cores of some shapes (solid_cores.rs, #3032), loose
     /// entities of their own: switching it on and off leaves the shapes' components (their

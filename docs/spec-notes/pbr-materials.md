@@ -588,7 +588,10 @@ What holds for a texture swap and overlapping fades (#3105):
   and `persistent_material` and the extra camera's own-material lookup see through it, so a
   swap, a script's material edit or a projected screen changes the material beneath it and
   the play copies the new one (dropping its old copy); the play's end gives back that
-  material, unholed and with its height map. Under a fade or `SetActorAlpha` the holed copy
+  material, unholed and with its height map. A projected extra-camera screen is marked the
+  same way (`ProjectedCopy`): a swap or an edit on it is projected at the next bind and the
+  detach gives it back lit. Beneath a marked copy a swap or an edit only changes the mark's
+  source (`nvf_play::fade::put_own_material`), so no frame shows it bare. Under a fade or `SetActorAlpha` the holed copy
   is the fade's original (`queue_retarget`), the play never puts it on over the fade's
   see-through copy, and that copy's holes open with the play; either may end first
   [documented: tests in `effect_shaders.rs` and `nif_mirror.rs`, not run on a game yet].

@@ -1141,12 +1141,23 @@ pub struct Surroundings<'a> {
 
 /// The directional light as display colour x strength (as sky.rs sets its illuminance) and
 /// the direction toward it.
-fn directional(sun: Option<(&DirectionalLight, &Transform)>) -> (Vec3, Vec3) {
+///
+/// `physical_gain` is Physical lighting's gain on the light (`sky::physical_directional_gain`),
+/// `None` under display lighting. Under Physical lighting sky.rs gives the light a linear
+/// colour and that gain on its illuminance; the cube's texels (`texel`, the ground's and the
+/// room's `lit_texel`) take display values beside display ambient and lamps, so the colour is
+/// encoded back to display values and the gain divided out (#5133).
+fn directional(sun: Option<(&DirectionalLight, &Transform)>, physical_gain: Option<f32>) -> (Vec3, Vec3) {
     match sun {
         Some((light, t)) => {
-            let colour = light.color.to_linear();
-            let strength = light.illuminance / (PI * crate::sky::light_unit());
-            (Vec3::new(colour.red, colour.green, colour.blue) * strength, *t.back())
+            let c = light.color.to_linear();
+            let mut colour = Vec3::new(c.red, c.green, c.blue);
+            let mut strength = light.illuminance / (PI * crate::sky::light_unit());
+            if let Some(gain) = physical_gain {
+                colour = colour.map(crate::lights::linear_to_display);
+                strength /= gain.max(1e-6);
+            }
+            (colour * strength, *t.back())
         }
         None => (Vec3::ZERO, Vec3::Y),
     }
@@ -1155,7 +1166,8 @@ fn directional(sun: Option<(&DirectionalLight, &Transform)>) -> (Vec3, Vec3) {
 /// The inputs now (module notes, "What"), from the sky's state, the directional light, the
 /// interior cell, the room and the lamps.
 fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: Surroundings) -> Inputs {
-    let (sun, sun_dir) = directional(sun);
+    let physical_gain = nvf_assets::authored::physical_pbr().then(|| sky.physical_directional_gain());
+    let (sun, sun_dir) = directional(sun, physical_gain);
     match sky.interior {
         Some(l) => {
             let shown = |v: [u8; 3]| Vec3::from_array(v.map(|b| b as f32 / 255.0));

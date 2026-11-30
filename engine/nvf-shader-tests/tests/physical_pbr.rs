@@ -195,3 +195,86 @@ fn the_gated_physical_light_loop_compiles_with_and_without_the_opt_in() {
         }
     }
 }
+
+/// Whether a function whose name contains `name_part` holds an `f32` literal equal to
+/// `target` (within `1e-6`); false when no such function is in the module.
+fn function_has_f32_literal(compiled: &Compiled, name_part: &str, target: f32) -> bool {
+    compiled.module.functions.iter().any(|(_, f)| {
+        f.name.as_deref().is_some_and(|n| n.contains(name_part))
+            && f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::Literal(naga::Literal::F32(v)) if (*v - target).abs() < 1e-6))
+    })
+}
+
+/// #5133: under Physical lighting the player's flashlight on first-person shapes
+/// (`FIRST_PERSON_DEPTH`) takes the display sum's share, in the point and the spot light
+/// loop alike: the diffuse part `nvf_first_person_diffuse` (the display helper's own text),
+/// the specular part evaluated again alone and scaled as `DISPLAY_EDITS` scale it; the
+/// subsurface terms (skin, foliage, hair, cloth) take the diffuse scale. Other shapes keep
+/// the plain line.
+#[test]
+fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
+    use support::production_display_shader as shader;
+    let diffuse = shader::FIRST_PERSON_FLASHLIGHT_DIFFUSE;
+    let specular = shader::FIRST_PERSON_FLASHLIGHT_SPECULAR;
+    let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let source = std::fs::read_to_string(engine.join("vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl");
+    let patched = shader::physical_patched(&shader::unix_lines(&source)).expect("physical_patched applies");
+
+    assert!(!patched.contains("NVF_FIRST_PERSON_HELPERS"), "the helpers' mark is replaced");
+    assert_eq!(patched.matches("fn nvf_is_flashlight(").count(), 1, "the flashlight's mark, once");
+    assert_eq!(patched.matches("fn nvf_first_person_diffuse(").count(), 1, "the diffuse scale's helper, once");
+    assert_eq!(
+        patched.matches(&format!("let nvf_fp_scale = select(1.0, {diffuse:.2}, nvf_is_flashlight(light_id));")).count(),
+        1,
+        "the diffuse scale is the Rust constant"
+    );
+    assert_eq!(
+        patched.matches(&format!("let nvf_fp_specular = select(1.0, {specular:.2}, nvf_is_flashlight(light_id));")).count(),
+        1,
+        "the specular scale is the Rust constant"
+    );
+    for (kind, call) in [
+        ("point", "lighting::point_light(light_id, &lighting_input, false, true)"),
+        ("spot", "lighting::spot_light(light_id, &lighting_input, false)"),
+    ] {
+        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the plain line");
+        let scaled = format!("nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, {call});");
+        assert_eq!(patched.matches(&scaled).count(), 1, "{kind}: the flashlight's share on first-person shapes");
+        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * shadow; // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is what is added");
+    }
+
+    let sss = support::production_sss_hook::hook_patched(&patched, true).expect("the subsurface hook applies");
+    for term in [
+        "nvf_skin_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_skin_sp_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_foliage_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_foliage_sp_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_hair_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_hair_sp_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_outfit_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_outfit_sp_ao * nvf_first_person_diffuse(light_id);",
+    ] {
+        // The skin's term and its diffuse share (NVF_SKIN_SPLIT) both.
+        let want = if term.starts_with("nvf_skin") { 2 } else { 1 };
+        assert_eq!(sss.matches(term).count(), want, "{term}");
+    }
+
+    // Composed and validated: the scales are in the first-person shaders and not elsewhere.
+    let mut compiler = Compiler::with_physical_pbr();
+    let mut sss_compiler = Compiler::with_sss(true);
+    for first_person in [false, true] {
+        let mut defs = vec!["NVF_PHYSICAL_PBR", "DISTANCE_FOG"];
+        if first_person {
+            defs.extend(["FIRST_PERSON_DEPTH", "SHADE_LIGHT"]);
+        }
+        let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
+        assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_diffuse", diffuse), first_person, "{defs:?}: diffuse scale");
+        assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_physical", specular), first_person, "{defs:?}: specular scale");
+        defs.push("NVF_SKIN_SSS");
+        let skin = sss_compiler.compile("nvf_assets/nif_material.wesl", &defs);
+        assert_eq!(function_has_f32_literal(&skin, "nvf_first_person_diffuse", diffuse), first_person, "{defs:?}: skin's diffuse scale");
+        assert!(skin.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment), "{defs:?}: a fragment entry point");
+    }
+}

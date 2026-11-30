@@ -324,6 +324,19 @@ const PHYSICAL_SUN_GAIN: f32 = 6.8;
 const PHYSICAL_MOON_GAIN: f32 = 1.2;
 const PHYSICAL_INTERIOR_DIR_GAIN: f32 = 0.85;
 
+/// The gain Physical lighting puts on the directional light's illuminance over the
+/// display-value sum's (which has none): indoors `PHYSICAL_INTERIOR_DIR_GAIN`, outdoors
+/// `PHYSICAL_SUN_GAIN` by day and `PHYSICAL_MOON_GAIN` by night, as [`aim_sun`] and the
+/// interior light (`update_sky`) apply them. reflection_sky.rs divides it out again, since
+/// its cube takes the light in display values (#5133).
+pub(crate) fn physical_directional_gain(interior: bool, sun_up: bool) -> f32 {
+    match (interior, sun_up) {
+        (true, _) => PHYSICAL_INTERIOR_DIR_GAIN,
+        (false, true) => PHYSICAL_SUN_GAIN,
+        (false, false) => PHYSICAL_MOON_GAIN,
+    }
+}
+
 /// Earth atmosphere constants (Hillaire EGSR 2020 / Nishita, km) tuned for Mojave elevation (~1.1 km).
 const ATMO_RE: f32 = 6360.0;
 const ATMO_RA: f32 = 6460.0;
@@ -1287,6 +1300,15 @@ impl SkyState {
     /// sky's half-minute steps, otherwise the sky's.
     pub fn sun_light_hour(&self) -> f32 {
         self.sun_hour.unwrap_or(self.hour)
+    }
+
+    /// Physical lighting's gain on the directional light as `update_sky` sets it now
+    /// ([`physical_directional_gain`]): the interior's, else the sun's or the moon's by
+    /// whether the sun light's direction (from [`Self::sun_light_hour`], as `update_sky`
+    /// hands it to [`aim_sun`]) is above the horizon.
+    pub(crate) fn physical_directional_gain(&self) -> f32 {
+        let dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH));
+        physical_directional_gain(self.interior.is_some(), dir.y >= 0.0)
     }
 
     /// Advance a weather fade by `hours` of game time.

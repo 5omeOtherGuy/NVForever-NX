@@ -2631,7 +2631,8 @@ fn follow_volume(
     let mut params = START.frame_uniform(&input);
     if input.view == CloudView::None && START.air > 0.0 {
         if let (Some(probe), Some(mesh)) = (&state.air_dome, meshes.get(&dome_mesh.0)) {
-            probe.write(mesh, &input, &mut params, START.air);
+            // Under Physical lighting the haze is the physical dome's, as the clouds' light is (`inputs`).
+            probe.write(mesh, &input, &mut params, START.air, nvf_assets::authored::physical_pbr().then_some(sky));
         }
     }
     request.trace = Some(SourceFrame {

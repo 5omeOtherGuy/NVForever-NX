@@ -935,11 +935,14 @@ and how the fog was: in display values, with the fog colour C' as the budget nea
 bounded by the share the fog gave [design].
 
 **The sunlit share** s: the share of the fog's light taken to come from the sun, `d / (d + a)`
-from consistently scaled lights as sky.rs sets them this frame: d the Rec. 709 luma of the sun
-light's displayed colour times `illuminance / (pi U)` (so the image space's sunlight dimmer, the
-screen modifiers and the horizon fade are in it), a the luma of the ambient's colour times
-`brightness / U`; the denominator taken as at least 0.001, so s falls with the direct light near
-black (medium_air.rs `scaled_share`, its module doc names sky.rs's fields) [design].
+from consistently scaled lights in display values as sky.rs gives them this frame: d the Rec. 709
+luma of the sun light's displayed colour times `illuminance / (pi U)` (so the image space's sunlight
+dimmer, the screen modifiers and the horizon fade are in it), a the luma of the ambient's colour
+times `brightness / U`; the denominator taken as at least 0.001, so s falls with the direct light
+near black (medium_air.rs `scaled_share`, its module doc names sky.rs's fields) [design]. The terms
+are the display lighting's under both lighting modes (sky.rs `DisplayLights`): under Physical
+lighting the sun light's linear colour and physical gain are left out, since the air's constants
+were fitted to the display terms (LootJunkieAzza/NVForever#5080) [design].
 `SHARE` overrides it; `a = clamp(s, 0, 1)` is the share alone. The strength k multiplies the
 whole correction: the uniform's scalar is `k x a` (medium_air.rs `applied_scale`, `phase2.z`), applied
 before the floor, so k 0 changes no pixel and the floor holds at any k.

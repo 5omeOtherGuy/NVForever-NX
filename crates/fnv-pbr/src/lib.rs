@@ -29,6 +29,23 @@ const TEXTURES_DIR: &str = "textures\\";
 /// `is_first_person_texture`).
 const FIRST_PERSON: &str = "1stperson";
 
+/// [design] The formats each member may use (docs/spec-notes/pbr-materials.md,
+/// "Compression and sizes" and "Channels and colour spaces"): `_orm` BC7, BC1 or BC3;
+/// `_n` BC5 (unsigned or signed), BC7, BC1 or BC3 (the last three as three-channel
+/// normals); `_p` BC4 unsigned, BC1 or BC3. The DX10 sRGB variants count as their format
+/// (the colour space follows the role). Signed BC4 is refused for `_p`: a height map holds
+/// 0 (low) to 1 (high). One list for `fnvtool pbr check` and the engine (nvf-assets
+/// `authored.rs`), so a file the check refuses is not drawn either (#5132).
+pub fn allowed_formats(m: Member) -> &'static [fnv_dds::Format] {
+    use fnv_dds::Format;
+    match m {
+        Member::Orm => &[Format::Bc7, Format::Dxt1, Format::Dxt5],
+        Member::Normal => &[Format::Bc5U, Format::Bc5S, Format::Bc7, Format::Dxt1, Format::Dxt5],
+        Member::Height => &[Format::Bc4U, Format::Dxt1, Format::Dxt5],
+        Member::Scalars | Member::Albedo => &[],
+    }
+}
+
 /// One file of a set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Member {

@@ -35361,6 +35361,24 @@ expect = [
 order = [["dialogue: conversation with VHDIntakeTowerCenturionREF started", "dialogue look: VHDIntakeTowerCenturionREF faces the player"]]
 
 [[scenario]]
+name = "ghost-courier-once"
+kind = "tool"
+source = "issue #5120: Ranger Ghost said \"You a Courier?\" twice in her first greeting. Her GREETING line 0x0015E605 says it as response 2, and its follow-up 0x0015E608 (her choices and end script) has that one response again; a follow-up's first responses that repeat its leader's word for word are passed over (Game::speak_from, repeated_responses)"
+note = "a headless new game talks to vMORangerGhostREF at once: the map marker of Nipton is not seen yet, so 0x0015E605 greets"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/dialogue.rs"]
+commands = [
+  ["dialogue", "talk", "--schema", "schemas/fnv", "--actions", "tools/smoke/actions/ghost-first-greeting.actions.json", "{data}", "FalloutNV.esm"],
+]
+expect = [
+  { json = "events.?kind=line_started.info", equals = "0x0015E605", count = 1, label = "she greets with 0x0015E605" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E605", count = 2, label = "both its responses are said (footsteps, then You a Courier?)" },
+  { json = "events.?kind=line_started.info", equals = "0x0015E608", count = 1, label = "its follow-up 0x0015E608 starts" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E608", count = 0, label = "the follow-up does not say You a Courier? again" },
+  { json = "events.?kind=choices_offered.choices.*.topic_edid", equals = "vMojaveGhostvMORangerGhostTopic005", min = 1, label = "her choices follow (Depends on the work.)" },
+]
+
+[[scenario]]
 name = "anders-free-after-diane"
 kind = "tool"
 source = "issue #2472: Anders on the cross at Cottonwood Cove offered no choice to free him. In the data the freeing choice AndersFree is reached only through the topic AndersJackandDiane, which is not top-level and is added only by Diane's lines 0x00146698 (VMS46) and 0x00144651 (VMS45): before her errand he has none (docs/spec-notes/anders-cross.md)"

@@ -38,6 +38,16 @@ use nvf_signal::wire::{key_hex, CreateLobby, PeerNo, WIRE_VERSION};
 use crate::portmap::{MapEvent, PortMap};
 use crate::signal_io::{self, FromIo, SignalIo};
 
+/// What the player is told when the service ends the lobby: a moderator's close in words of
+/// its own [documented: docs/design/coop-signal-wire.md, Moderation], anything else as
+/// `lead` with the service's reason.
+pub fn closed_why(reason: &str, lead: &str) -> String {
+    match reason {
+        "moderated" => "A moderator closed this lobby.".into(),
+        _ => format!("{lead} ({reason})."),
+    }
+}
+
 pub const KIND_PROBE: u8 = 0xE5;
 pub const KIND_ANSWER: u8 = 0xE6;
 /// The peer relay's checks, between a player that cannot reach the host and a guest that
@@ -491,7 +501,8 @@ impl Online {
                 }
             }
             FromIo::Failed(why) => {
-                if matches!(self.side, Side::Host { code: Some(_), .. }) {
+                // A host coming back to its lobby tries again, unless a moderator blocked it.
+                if matches!(self.side, Side::Host { code: Some(_), .. }) && why != crate::signal_io::BLOCKED {
                     // The lobby is still there for 120 s: try again soon.
                     self.reopen_at = Some(now + std::time::Duration::from_secs(3));
                     self.events.push(OnlineEvent::Note(format!("the service: {why}; trying again")));
@@ -602,7 +613,7 @@ impl Online {
                                 self.events.push(OnlineEvent::JoinAskOver(peer));
                             }
                         }
-                        HostEvent::Closed { reason } => self.events.push(OnlineEvent::Failed(format!("The matchmaking service closed the lobby ({reason})."))),
+                        HostEvent::Closed { reason } => self.events.push(OnlineEvent::Failed(closed_why(&reason, "The matchmaking service closed the lobby"))),
                         HostEvent::Error { error, message } if error == "too_many_public" => {
                             self.events.push(OnlineEvent::Note(format!("not listed: too many public lobbies from this network ({message}); the lobby stays private")));
                         }
@@ -663,13 +674,14 @@ impl Online {
                             self.events.push(OnlineEvent::Failed(why));
                         }
                         GuestEvent::Closed { reason } => {
-                            self.events.push(OnlineEvent::Failed(format!("The lobby closed ({reason}).")));
+                            self.events.push(OnlineEvent::Failed(closed_why(&reason, "The lobby closed")));
                         }
                         GuestEvent::Error { error, message } => {
                             let why = match error.as_str() {
                                 "full" => "The host's lobby is full.".to_string(),
                                 "host_away" => "The host's game is reconnecting: try again in a moment.".to_string(),
                                 "rate_limited" => "Too many wrong passwords: wait a minute, then try again.".to_string(),
+                                "blocked" => crate::signal_io::BLOCKED.to_string(),
                                 _ => format!("The matchmaking service refused ({error}: {message})."),
                             };
                             self.events.push(OnlineEvent::Failed(why));
@@ -1140,8 +1152,17 @@ fn is_hosted(c: &Candidate) -> bool {
 /// in as that session's address ([`crate::sockets::hosted_standin`]). Before both keys are
 /// known, relay candidates are dropped.
 fn hosted_pair(events: &mut Vec<OnlineEvent>, host_key: Option<[u8; 32]>, guest_key: Option<[u8; 32]>, side: hosted::Side, candidates: Vec<Candidate>) -> Vec<Candidate> {
+    hosted_pair_with(crate::prefs::hosted_relay(), events, host_key, guest_key, side, candidates)
+}
+
+/// [`hosted_pair`] with this player's own relay `mine`. The pair has one session, and a
+/// session is kept on the first relay opened for it ([`crate::sockets::Sockets::hosted_open`]),
+/// so the player's own address goes first and the other side's is then left out: theirs is
+/// the address as they reach it, which may be one only their network can [observed
+/// 2026-11-30, #5002 test 7: a host beside its relay gave its LAN address, the guest on
+/// mobile data opened that session first and its own public `Relay=` was never used].
+fn hosted_pair_with(mine: Option<SocketAddr>, events: &mut Vec<OnlineEvent>, host_key: Option<[u8; 32]>, guest_key: Option<[u8; 32]>, side: hosted::Side, candidates: Vec<Candidate>) -> Vec<Candidate> {
     let session = host_key.zip(guest_key).map(|(h, g)| hosted::session_id(&h, &g));
-    let mine = crate::prefs::hosted_relay();
     let mut out = Vec::new();
     let mut open = |relay: SocketAddr, out: &mut Vec<Candidate>| {
         if let Some(s) = session {
@@ -1152,15 +1173,15 @@ fn hosted_pair(events: &mut Vec<OnlineEvent>, host_key: Option<[u8; 32]>, guest_
             }
         }
     };
-    for c in candidates {
-        if c.kind == Kind::Relayed {
-            open(c.addr, &mut out);
-        } else {
-            out.push(c);
-        }
-    }
     if let Some(r) = mine {
         open(r, &mut out);
+    }
+    for c in candidates {
+        if c.kind != Kind::Relayed {
+            out.push(c);
+        } else if mine.is_none() {
+            open(c.addr, &mut out);
+        }
     }
     out
 }
@@ -1279,6 +1300,26 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// A player's own `[Coop] Relay=` is the session's relay; the other side's relay
+    /// address is used only when this player has none (#5002 test 7).
+    #[test]
+    fn a_players_own_relay_is_the_sessions() {
+        let opened = |mine: Option<SocketAddr>| {
+            let theirs = Candidate::new(Kind::Relayed, "192.168.1.205:47961".parse().unwrap());
+            let lan = Candidate::new(Kind::Host, "192.168.1.205:47960".parse().unwrap());
+            let mut events = Vec::new();
+            let out = hosted_pair_with(mine, &mut events, Some([1; 32]), Some([2; 32]), hosted::Side::Guest, vec![lan, theirs]);
+            let relays: Vec<SocketAddr> = events.iter().filter_map(|e| match e {
+                OnlineEvent::HostedOpen { relay, .. } => Some(*relay),
+                _ => None,
+            }).collect();
+            (relays, out.iter().filter(|c| c.kind == Kind::Relayed).count(), out.contains(&lan))
+        };
+        let public: SocketAddr = "86.168.140.197:47961".parse().unwrap();
+        assert_eq!(opened(Some(public)), (vec![public], 1, true), "own relay only, one stand-in, direct candidates kept");
+        assert_eq!(opened(None), (vec!["192.168.1.205:47961".parse().unwrap()], 1, true), "no own relay: theirs");
+    }
+
     #[test]
     fn probes_round_trip_and_nothing_else_is_one() {
         let p = probe(KIND_PROBE, 7, 0xDEAD_BEEF);
@@ -1310,6 +1351,32 @@ mod tests {
         let ev = o.take_events();
         assert_eq!(ev.iter().filter(|e| matches!(e, OnlineEvent::Failed(_))).count(), 1, "{ev:?}");
         assert!(ev.contains(&OnlineEvent::Failed("Wrong password for this lobby.".into())));
+    }
+
+    /// A moderator's close and block are told in words of their own (#5005).
+    #[test]
+    fn a_moderators_close_and_block_are_explained() {
+        let mut o = guest_at(3, "10.0.0.3:50003", false);
+        o.take_io(FromIo::Text(r#"{"type":"closed","reason":"moderated"}"#.into()), Instant::now(), &[3; 32]);
+        o.take_io(FromIo::Closed, Instant::now(), &[3; 32]);
+        assert_eq!(o.take_events(), vec![OnlineEvent::Failed("A moderator closed this lobby.".into())]);
+
+        let mut o = guest_at(3, "10.0.0.3:50003", false);
+        o.take_io(FromIo::Text(r#"{"type":"error","error":"blocked","message":"m"}"#.into()), Instant::now(), &[3; 32]);
+        assert!(o.take_events().contains(&OnlineEvent::Failed(crate::signal_io::BLOCKED.into())));
+
+        assert_eq!(closed_why("expired", "The lobby closed"), "The lobby closed (expired).");
+    }
+
+    /// A host blocked while coming back to its lobby stops trying.
+    #[test]
+    fn a_blocked_host_does_not_try_again() {
+        let side = Side::Host { client: None, peers: HashMap::new(), asking: HashMap::new(), secret: Some("s".into()), code: Some("K7QM2X".into()) };
+        let mut o = Online::new("http://127.0.0.1:1", None, side, vec!["192.168.1.2:47960".parse().unwrap()]);
+        o.take_io(FromIo::Failed(crate::signal_io::BLOCKED.into()), Instant::now(), &[3; 32]);
+        assert!(o.reopen_at.is_none());
+        assert_eq!(o.take_events(), vec![OnlineEvent::Failed(crate::signal_io::BLOCKED.into())]);
+        assert!(o.failed, "the connection is dropped: nothing more comes");
     }
 
     /// No STUN server answers and the join fails: the player is told UDP looks blocked.

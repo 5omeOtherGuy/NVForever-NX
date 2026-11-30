@@ -132,6 +132,14 @@ WeaponHasModType's list], with what the values do [documented: GECK wiki Weapon 
   the menu offers no way; the wiki names no function but NVSE's
   SetEquippedWeaponModFlags]; NVForever's mod menu takes one off and gives one unit of
   the mod item back, nothing run either [design: the owner's rule, 2026-10-27].
+- `SetEquippedWeaponModFlags` rejects values outside `0..=7` (`15`, `-1`), preserving the
+  previous mask `5` instead of masking with `& 7`, while `7` still applies even on a
+  weapon without mods (`kn7=7`) [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) +
+  `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse`
+  (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly
+  read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted),
+  `w6d6p2_29_set_mod_flags_edges` (`tools/capture/nvse/catalogs/wave6d6_set_mod_flags_bounds.json`):
+  `PROBE|w6d6p2_29_set_mod_flags_edges|10mm(0,5,15,-1)=0,5,5,5|kn7=7`].
 - A modded weapon's row in the inventory lists reads its name with " +" [hypothesis: the
   GECK wiki's SetItemModFlags calls the flag "the inventory '+'"]; units with other mods
   are their own rows.
@@ -432,13 +440,20 @@ for each effect, and how it fits a long description.
 - **The setters**: SetWeaponModel `weapon mask path` sets `MODL` (0) or `MWD1`–`MWD7`
   (1–7) [documented: SetWeaponModel's table]; SetModelPath sets `MODL` [documented];
   SetWeapon1stPersonModel `weapon trait [model]` sets `WNAM` (0) or `WNM1`–`WNM7` (1–7)
-  [documented: SetWeapon1stPersonModel]. With no model it clears that form, so first
-  person draws the third-person model the weapon has for the combination (§2)
+  [documented: SetWeapon1stPersonModel]. With no model it clears that form (`omit=1`), so
+  first person draws the third-person model the weapon has for the combination (§2)
   [hypothesis: WAP Year One's script files set every `MODL`/`MWD` model of a weapon with
   SetWeaponModel and then call SetWeapon1stPersonModel with no model for each of 0–7,
-  which only means something as a clear; observed: its `gr_10mmP.txt`]. A model argument
-  that is no form (an empty reference, a missing master's form) changes nothing
-  [hypothesis: the original's no-op for a form it cannot resolve].
+  which only means something as a clear; observed: its `gr_10mmP.txt`]. Explicit null
+  (`0`, `null=1`) and non-`STAT` replacement forms (`bad=1`) change nothing, out-of-range
+  traits return `0` (`oob=1/1`), and `TempCloneForm` `WEAP` edits stay isolated from the
+  original (`cl=1,orig=1`) [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN
+  57.30 + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10
+  official base masters, isolated clean-room staging copy (read-only probe; zero writes to
+  game install or Saves), `w6d2_01_weapon_1st_person_model_edges`
+  (`tools/capture/nvse/catalogs/wave6d2_set_weapon_1st_person_stat_check.json`):
+  `PROBE|w6d2_01_weapon_1st_person_model_edges|m0z=0,m1z=0,oob=1/1|set=1,null=1,bad=1,omit=1|cl=1,orig=1`;
+  zero DLL, PDB, or third-party source consulted].
 - **Drawn**: the changes hold for the session (`fnv_game::Game::weapon_model_changes`);
   the renderer copies them into its record view (`engine/nvforever/src/weapon_models.rs`),
   so the player's weapon in both views and an NPC's weapon taken up afterwards are drawn
@@ -488,3 +503,16 @@ for each effect, and how it fits a long description.
   `Game::weapon_model_changes` / `Game::weapon_model_stamp` (§8) [design]. Engine playback
   consumption over `WeaponFx` and inventory pickup/putdown audio is documented in
   `docs/spec-notes/weapon-sound-bridge.md`.
+
+### Wave 6D-6 multi-stack inv-refs, mod weight/value/DPS, and silencer observations [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted; `tools/capture/nvse/catalogs/wave6d6_promote_observed.json`), `w6d6_07_calc_weapon_damage_multi_stack_invref`, `w6d6p3_24_mod_rof_dps_invref`, `w6d6p3_25_mod_weight_max_cond_value`, `w6d6p2_26_suppressor_vs_silencer_sound`]:
+  - `GetInvRefsForItem` produces per-stack references tracking independent condition and mod flags (`u0: hp=0.25, dmg=14.63, m=0` vs `u1: hp=1.00, dmg=22.00, m=7`); per-stack `Extra` in NVForever `Game::temp_refs` remains a tracked follow-up.
+  - `Decrease Weight` reduces Sniper Rifle weight (`8.00 -> 3.00`), `GetCalculatedItemValue` adds attached mod values (`748 -> 2898`, 50% `2415`), and `IsEquippedWeaponSilenced` distinguishes innate (`1`) vs mod (`2`) silencers:
+
+```text
+PROBE|w6d6_07_calc_weapon_damage_multi_stack_invref|sz=2|u0(hp=0.25,dmg=14.63,m=0)|u1(hp=1.00,dmg=22.00,m=7)
+PROBE|w6d6p3_24_mod_rof_dps_invref|mg(0=240.00,7=240.00)|hr(0=49.26,7=49.26)|cr(0=54.15,7=54.15)
+PROBE|w6d6p3_25_mod_weight_max_cond_value|snW(0,7)=8.00,3.00|crHp(0,7)=119.9(1.00),119.9(1.00)|10val(0,7,7h)=748.0,2898.0,2415.0
+PROBE|w6d6p2_26_suppressor_vs_silencer_sound|snEff=11,4,0|snSil(0,7)=0,2|snEq(16:0->0,11:1)|10Sil(0,7)=0,2|10Eq(11=1,3=1)|22Sil=1
+```

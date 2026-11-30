@@ -9,6 +9,7 @@ use fnv_sim::FormId;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+
 /// Number of JIP LN weapon sound slots (`0..=13`: `SNAM` 0/1, `XNAM`, `NAM7`, `TNAM`,
 /// `NAM6`, `UNAM`, `NAM9`, `NAM8`, `WMS1` 0/1, `WMS2`, `YNAM`, `ZNAM`)
 /// [documented: GECK wiki GetWeaponSound / SetWeaponSound].
@@ -131,6 +132,7 @@ pub struct GapsState {
     /// Transient one-shot `ReloadEquippedModels` slot masks by actor (not saved) [design].
     pub equipped_model_reloads: BTreeMap<FormId, u32>,
 }
+
 
 impl GapsState {
     pub(crate) fn queue_equipped_model_reload(&mut self, actor: FormId, mask: u32) {
@@ -1205,9 +1207,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 _ => XVal::Num(f64::from(f32::MAX)),
             }
         }
-        // The player's teammates; none is no array [observed: gaps2, ar_Null].
+        // The player's living teammates (excluding dead and Player); none is no array
+        // [observed: gaps2, ar_Null; 2026-11-25, FNV 1.4.0.525,
+        // w6d8_13_teammate_count_vs_getteammates_on_death: c2=2 a2=2 deadA=1 tmA=0 c1=1 a1=1 plrTm=0 cPlr=0].
         "getteammates" => {
-            let t: Vec<XVal> = g.extra.iter().filter(|(_, e)| e.teammate).map(|(r, _)| XVal::Ref(r.0)).collect();
+            let t: Vec<XVal> = g.teammates().into_iter().map(|r| XVal::Ref(r.0)).collect();
             if t.is_empty() { zero } else { list(g, t) }
         }
         // 0 the actors in the loaded cells, 3 the others; 1 and 2 none here, no array
@@ -1787,9 +1791,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let (rise, set) = (t("sunrise_begin"), t("sunset_end"));
             yes(rise != set && (hour < rise || hour >= set))
         }
+        // Non-RCPE returns ar_Null [observed: w6d2p2_29_lutana_list_getters_empty_and_types];
+        // returning ar_Null on an empty valid RCPE is [hypothesis].
         "getrecipeoutputforms" => {
-            let outs: Vec<XVal> = form(args, 0).and_then(|f| crate::nvse_lutana::recipe(g, f)).map(|r| r.outputs.iter().map(|(f, _)| XVal::Ref(f.0)).collect()).unwrap_or_default();
-            list(g, outs)
+            let Some(r) = form(args, 0).and_then(|f| crate::nvse_lutana::recipe(g, f)) else { return Some(Ok(XVal::Array(0))) };
+            let outs: Vec<XVal> = r.outputs.iter().map(|(f, _)| XVal::Ref(f.0)).collect();
+            // [hypothesis: empty valid RCPE returns ar_Null]
+            if outs.is_empty() { XVal::Array(0) } else { list(g, outs) }
         }
         "getactivequest" => XVal::Ref(g.ui.active_quest.map_or(0, |q| q.0)),
         // ---- the player and the interface ----
@@ -1808,8 +1816,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.emit(crate::trace::EventKind::NoteShown { text, icon, seconds });
             zero
         }
-        // [observed: gaps2, off at the start; on at once, off from the next frame]
+        // [observed: gaps2, off at the start; on at once, off from the next frame;
+        // observed: w6d13_09_menumode_active_menu_paused_button_and_pipboy_light,
+        // returns previous light state lgt(0,0,1,1)]
         "togglepipboylight" => {
+            let was = g.pipboy_light();
             match args.first() {
                 Some(XVal::Num(x)) if *x != 0.0 => {
                     g.gaps.pipboy_light = true;
@@ -1818,11 +1829,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 Some(XVal::Num(_)) if g.gaps.pipboy_light && g.gaps.light_off_at.is_none() => g.gaps.light_off_at = Some(g.time),
                 _ => {}
             }
-            yes(g.pipboy_light())
+            yes(was)
         }
         // `slot [toggle]`: the slot's visibility, 1 shown [observed: gaps3, slot 2 reads 1].
         "togglebipedslotvisibility" => {
-            let slot = num(args, 0, -1.0).max(0.0) as u32;
+            let Some(slot) = u32::try_from(num(args, 0, -1.0) as i64).ok().filter(|&s| s < 20) else {
+                return Some(Ok(zero));
+            };
             if let Some(XVal::Num(t)) = args.get(1) {
                 if *t == 0.0 {
                     g.gaps.hidden_slots.insert(slot);

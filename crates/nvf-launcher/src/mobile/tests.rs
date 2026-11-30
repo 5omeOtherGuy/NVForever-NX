@@ -156,10 +156,10 @@ fn android_lists_omit_dlss_and_news_off_never_requests_a_url() {
     fixture.ini("[Launcher]\nNews=0\n");
     let model = fixture.call(json!({"action":"settings", "edits":{}}));
     let rows = model["data"]["rows"].as_array().unwrap();
-    for key in ["upscaler", "frame-generation"] {
+    for (key, expected_len) in [("upscaler", 3), ("frame-generation", 2)] {
         let row = rows.iter().find(|r| r["key"] == key).unwrap();
         let choices = row["control"]["choices"].as_array().unwrap();
-        assert_eq!(choices.len(), 2);
+        assert_eq!(choices.len(), expected_len);
         assert!(choices.iter().all(|choice| !choice["name"].as_str().unwrap().to_ascii_lowercase().contains("dlss")));
         assert!(fixture.call(json!({"action":"save_settings", "edits": {(key): "DLSS"}}))["error"].is_string());
     }

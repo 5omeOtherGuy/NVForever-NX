@@ -2816,9 +2816,9 @@ fn weapon_out_and_weapon_animation_type() {
     // Nothing equipped: Hand to Hand.
     assert_eq!(ask(&mut g, GET_WEAPON_ANIM_TYPE), 1.0);
     // The record's 14 types (0 Hand to Hand … 13 Thrown) as the function numbers them:
-    // both pistols 4, the ballistic and energy rifles 5, Thrown the catch-all.
+    // both pistols 4, the ballistic and energy rifles 5, Thrown shares 9 with Grenade.
     let codes: Vec<i64> = (0..=13).map(weapon_anim_code).collect();
-    assert_eq!(codes, [1, 2, 3, 4, 4, 5, 6, 5, 7, 8, 9, 10, 11, 0]);
+    assert_eq!(codes, [1, 2, 3, 4, 4, 5, 6, 5, 7, 8, 9, 10, 11, 9]);
     assert_eq!(weapon_anim_code(99), 0);
 }
 
@@ -5488,7 +5488,7 @@ fn jip_batch_four_reads_and_sets_record_traits() {
     assert_eq!(n(&mut g, "GetClassFlag TestClass 1"), num(0.0));
     assert_eq!(n(&mut g, "GetClassFlag TestClass 4"), num(1.0), "service bit 2, alcohol");
     assert_eq!(n(&mut g, "GetClassFlag TestClass 19"), num(1.0), "service bit 17, repair");
-    assert_eq!(n(&mut g, "SetClassTraitNumeric TestClass 2 34"), num(34.0));
+    assert_eq!(n(&mut g, "SetClassTraitNumeric TestClass 2 34"), num(0.0));
     assert_eq!(n(&mut g, "GetClassTraitNumeric TestClass 2"), num(34.0));
     q(&mut g, "SetClassFlag TestClass 19 0\nSetClassFlag TestClass 1 1");
     assert_eq!((n(&mut g, "GetClassFlag TestClass 19"), n(&mut g, "GetClassFlag TestClass 1"), n(&mut g, "GetClassFlag TestClass 4")), (num(0.0), num(1.0), num(1.0)));

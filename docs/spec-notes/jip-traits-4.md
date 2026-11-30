@@ -38,7 +38,13 @@ pages, IDs 0–10]:
 | 0–3 | tag skill #1–#4 (actor value codes) | DATA tag_skills[n] |
 | 4–10 | base Strength … Luck | ATTR strength … luck |
 
-SetClassTraitNumeric returns the value it set [documented: returnType traitValue].
+SetClassTraitNumeric returns `0` (not the trait value) while updating the trait [observed:
+Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse`
+(`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only probe;
+zero writes to game install or Saves), `w6d2p3_24_class_and_faction_reputation_and_ranks`
+(`tools/capture/nvse/catalogs/wave6d2_set_class_trait_return_zero.json`):
+`PROBE|w6d2p3_24_class_and_faction_reputation_and_ranks|cls(ret=0,v=5->8,cf20=0->0)|rep(badEq0=1,badZ=0,nullZ=0,omitZ=1)|rk(nth=[Squire],arr0=[Squire])`;
+zero DLL, PDB, or third-party source consulted].
 
 `GetClassFlag class id` / `SetClassFlag class id value` [documented: IDs 0–19]:
 - 0 Playable and 1 Guard are DATA flags bits 0 and 1.
@@ -72,7 +78,17 @@ FollowersCombatStyleRanged 43 reads -20, CSAD's first field; 44 reads 0; the sam
 blue (DATA radius, color.red/green/blue), 4 falloff exponent, 5 FOV (DATA), 6 fade
 (FNAM). `Get/SetLightFlag light id` [documented: IDs 0–31]: DATA flags bits. The page's
 11 and 12 (colour shift) have no schema name and read the bit all the same.
-BasementLightFillWarm: radius 200, red 177, fade 1.25.
+BasementLightFillWarm: radius 200, red 177, fade 1.25. `SetLightTraitNumeric` wraps red
+channel `1` modulo 256 (`300 -> 44`, `-10 -> 246`), preserves signed radius (`0`: `200 -> -50`),
+and ignores non-`LIGH` forms (`bad=0`) [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 +
+JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters,
+isolated clean-room staging copy (read-only probe; zero writes to game install or Saves),
+`w6d2_22_light_grass_txst_traits_and_flags`
+(`tools/capture/nvse/catalogs/wave6d2_set_light_trait_rgb_wrap.json`):
+`PROBE|w6d2_22_light_grass_txst_traits_and_flags|lt(rad=200->-50,r=177->300:44,neg:246,bad=0)|gr=30/0|txLen=36/0`;
+zero DLL, PDB, or third-party source consulted]; applying the same modulo-256 wrap to green/blue
+channels `2..=3` and `.trunc()` truncation on integer traits `0..=3` are [hypothesis], and
+ignoring non-finite inputs (`raw.is_finite()`) is [design].
 
 ## 5. Grass (GRAS)
 
@@ -142,10 +158,33 @@ not decode yet.
 ## 9. Factions, cells, waters, sounds
 
 - `Get/SetFactionReputationType faction`: FACT WMI1 [documented: its page; the field: the
-  schema's Reputation]. NCRFactionNV reads 0F43DE.
+  schema's Reputation]. NCRFactionNV reads 0F43DE. On a `FACT`, `SetFactionReputationType`
+  treats non-`REPU` forms and explicit null (`0`) as no-ops while omitting the second argument
+  clears `WMI1` to `0` [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30,
+  2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated
+  clean-room staging copy (read-only probe; zero writes to game install or Saves),
+  `w6d2p5_01_faction_reputation_validate`
+  (`tools/capture/nvse/catalogs/wave6d2_set_faction_reputation_validate.json`):
+  `PROBE|w6d2p5_01_faction_reputation_validate|badEq0=1,badZ=0,nullZ=0,omitZ=1`; zero DLL,
+  PDB, or third-party source consulted]; rejecting non-`FACT` targets and resolving
+  `TempCloneForm` aliases via `unclone()` on both arguments are [design] / [hypothesis]
+  (unprobed).
 - `Get/SetCellClimate`, `Get/SetCellLightingTemplate`, `Get/SetCellNoiseTexture`: CELL
   XCCM, LTMP and XNAM [documented: their pages]. Gomorrah00, the pages' example, has none
-  of the first two (0).
+  of the first two (0). `SetCellClimate` (`CLMT`), `SetCellLightingTemplate` (`LGTM`), and
+  `SetWaterSound` (`SOUN`) clear to `0` only when the 2nd arg is omitted and treat explicit
+  null (`0`) and wrong-type replacement forms as no-ops [observed: Fallout: New Vegas 1.4.0.525
+  + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official
+  base masters, isolated clean-room staging copy (read-only probes; zero writes to game install
+  or Saves), `w6d2_14_cell_water_form_and_set_clear` (for `SetWaterSound` wrong-type rejection
+  `ws(badEq0=1,badZ=0)`), `w6d2_15_cell_imagespace_climate_lgtm_noise` (for `SetCellClimate`
+  and `SetCellLightingTemplate` wrong-type rejection), and `w6d2p2_50_ref_setters_omit_null`
+  (`tools/capture/nvse/catalogs/wave6d2_cell_water_ref_setters_validate.json`):
+  `PROBE|w6d2_14_cell_water_form_and_set_clear|curZ=1,dam0z=0|cw(set=1,badEqW=1,badZ=0,nullEqW=1,nullZ=0)|ws(badEq0=1,badZ=0)|we(set=1,clrZ=0)`,
+  `PROBE|w6d2_15_cell_imagespace_climate_lgtm_noise|is=1|cc(set=1,badEqC=1,badZ=0)|lt(set=1,badEqL=1,badZ=0)|cf17=0->0`,
+  and `PROBE|w6d2p2_50_ref_setters_omit_null|cc(nZ=0,oZ=1)|lt(nZ=0,oZ=1)|ws(nZ=0,oZ=1)|we(oZ=1)|cw(oZ=1)|bm(oZ=1)`;
+  zero DLL, PDB, or third-party source consulted]; arg-0 `CELL`/`WATR` target-signature
+  validation is [documented] / [hypothesis].
 - `Get/SetWaterSound`, `Get/SetWaterNoiseTexture`: WATR SNAM and NNAM [documented]. NVCleanWater:
   sound 167340, noise `Data\Textures\Water\WastelandWaterPotomac.dds`. Not built:
   GetWaterTrait's 51 IDs, many of which its page leaves "Unknown".
@@ -158,9 +197,17 @@ not decode yet.
   in older records), bits the schema names the same way. EMTMedicalBeep01: loop (4) 1,
   2D (6) 0. `SetSoundFlag` stores per-`SOUN` session bitmask overrides
   (`Game::sound_flags`, `Game::sound_flag`, `Game::set_sound_flag`,
-  `Game::sound_flags_override`, `Game::snapshot_sound_flags`) [design] with
-  `TempCloneForm` snapshotting and post-clone isolation [hypothesis: also session-only
-  lifetime and rejection of fractional/out-of-range flag IDs and non-`SOUN` forms].
+  `Game::sound_flags_override`, `Game::snapshot_sound_flags`) [design] across all 32
+  flag bits (`0..=31`; bits `14` and `15` store/read back `1`, `-1` and non-`SOUN` are
+  rejected, and `TempCloneForm` snapshots/isolates overrides [observed: Fallout: New
+  Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse`
+  (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only
+  probe; zero writes to game install or Saves), `w6d2_08_sound_flag_oob_and_clone`
+  (`tools/capture/nvse/catalogs/wave6d2_sound_flag_32bit.json`):
+  `PROBE|w6d2_08_sound_flag_oob_and_clone|init=1,0|oob=1,1,0|bad=0|cl=1,1`; zero DLL,
+  PDB, or third-party source consulted]; upper bits `16..=31` (and `>= 32` rejection)
+  following the 32-bit `u32` field are [design]; session-only lifetime and
+  fractional-index rejection remain [hypothesis]).
 
 ### 9.1 `TempCloneForm` SOUN aliases and engine sound overrides
 
@@ -169,11 +216,17 @@ not decode yet.
   original sound's `FNAM` path and `SNDD` traits. Session overrides via
   `SetSoundSourceFile` and `SetSoundTraitNumeric` apply to the target FormID without
   mutating the original.
-- [hypothesis] Pre-clone `SetSoundSourceFile` and `SetSoundTraitNumeric` (`0..=11`) edits
-  on an original or parent clone carry onto newly created `TempCloneForm` `SOUN` clones,
+- [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25,
+  `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room
+  staging copy (read-only probe; zero writes to game install or Saves),
+  `w6d2p3_07_sound_source_file_and_clone`
+  (`tools/capture/nvse/catalogs/wave6d2_set_sound_source_soun_check.json`):
+  `PROBE|w6d2p3_07_sound_source_file_and_clone|len0=39,badLen=0|cl1Pre=[w6d2_pre.wav]/-12.0|origEmp=[sEmpty]|cl1Post=[w6d2_pre.wav]/-12.0|cl2Post=[w6d2_pre.wav]`;
+  zero DLL, PDB, or third-party source consulted] `SetSoundSourceFile` rejects non-`SOUN`
+  forms (`badLen=0`); pre-clone `SetSoundSourceFile` and `SetSoundTraitNumeric` edits on
+  an original or parent clone carry onto newly created `TempCloneForm` `SOUN` clones,
   while post-clone edits on the original or parent clone stay isolated from
-  already-created clones (e.g., silencing an original `SOUN` with trait `3 = -99` after
-  cloning a playable copy).
+  already-created clones (including clone-of-clone isolation).
 - [design] `TempCloneForm` snapshots the source form's active `SetSoundSourceFile` and
   `SetSoundTraitNumeric` (`0..=11`) overrides onto the new clone at creation time
   (`Game::snapshot_sound_traits`), and `Game::sound_source_override` /
@@ -217,7 +270,13 @@ not decode yet.
   [observed: jip4, 2 in the `nvftest` save, where Ringo, not hostile, stands near the
   player; hypothesis: 3 in combat, not probed]. With no measure it reads 0. NVForever never reads
   -1, because the function runs only in a game.
-- `GetRefType` [documented: the type code of the reference, not its base]: the
+- `GetRefType` [documented: the type code of the reference, not its base; observed: Fallout:
+  New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse`
+  (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only probe;
+  zero writes to game install or Saves), `w6d2_45_jip4_ref_type_teleport_global_poison`
+  (`tools/capture/nvse/catalogs/wave6d2_jip_lutana_observed.json`):
+  `PROBE|w6d2_45_jip4_ref_type_teleport_global_poison|rt=59,59,58,58|td=1/1|gr=1/1|pois=0,det=0,del=0.01`;
+  zero DLL, PDB, or third-party source consulted]: the
   reference's own record type. The player is an ACHR; an inventory reference or one made
   at run time is a REFR, an ACHR or an ACRE by its base, as the script host names it.
 - `GetTeleportDoor` [documented]: the door at the other end, SetDoorTeleport's change
@@ -267,7 +326,15 @@ not decode yet.
   (`tools/capture/nvse/catalogs/wave4b_extenders.json`, #3679):
   `PROBE|b3_jip4_02_session_time_and_start_angle|sess=5.31,docZ=22.92,dynZ=270.00`; zero
   DLL, PDB, or third-party source consulted; hypothesis: X/Y axes and persistence of
-  `made_rot` across saves].
+  `made_rot` across saves]. For dynamic references created via `PlaceAtMe`, `GetStartingPos`
+  likewise returns the reference's creation position (`RefState::made_at`) and remains
+  unchanged after `SetPos`, while `Player.GetStartingPos` reads `0` on every axis
+  [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9, 2026-11-25,
+  `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe
+  `w6d10_04_starting_pos_and_angle_player_placed_and_dynamic`
+  (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`):
+  `PROBE|w6d10_04_starting_pos_and_angle_player_placed_and_dynamic|pc(0.0,0.0,0.0,aZ=0.0)|doc(sx=2288.8->2288.8,aZ=22.92)|dyn(posX=2352.0,sx0=2352.0,sy0=1603.6,sz0=7360.4,aZ=270.00,sxAfter=2352.0)`;
+  zero DLL, PDB, or third-party source consulted].
 - `GetIsPoisoned` [documented: "under the influence of a poison-type effect"]: returns `1`
   for active `SPEL` type-5 poisons (`RadScorpion1Poison`, `BarkScorpionPoison`,
   `CazadorPoison`; cleared to `0` by Antivenom dispel), `ALCH` poisons (`BleakVenom`),
@@ -288,3 +355,11 @@ not decode yet.
 The detection state 3 (needs a fight), GetEditorPosition (does not compile at run time,
 §10), and GetIsPoisoned on a poisoned actor. The quest flag 5 rule and flag 7 are read
 from five quests only.
+
+## Wave 6D-8 Live Observation (2026-11-25)
+
+- **`GetPCDetectionState` & `GetActorLightAmount` indoor baseline** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_43_force_detection_value_and_pc_detection_state`: `PROBE|w6d8_43_force_detection_value_and_pc_detection_state|pc0=0 pc1=0 lt=100.0 v0=-42 v1=-42 d1=0 v2=-42 d2=0 l2=0 v3=-42 v4=-42`]: in `GSDocMitchellHouse` with no hostile detector, `GetPCDetectionState` returned `0` (`pc0=0 pc1=0`) and `Player.GetActorLightAmount` returned `100.0` (`lt=100.0`).
+
+## Wave 6D-9 Live Observation (2026-11-25)
+
+- **Quest flag bounds & post-`CompleteQuest` objective edge cases (`GetQuestFlag`)** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_12_quest_flags_and_objective_edge_indices`: `PROBE|w6d9_12_quest_flags_and_objective_edge_indices|flg(neg=0,oob=0,b3=0->1)|o999(d=0,c=0)|afterComp(d=0,c=0)`]: confirms `GetQuestFlag` returns `0` for `-1`/`8`, nonexistent objective `999` stays `0`, and `SetObjectiveDisplayed`/`SetObjectiveCompleted` after `CompleteQuest` leave `d=0,c=0`.

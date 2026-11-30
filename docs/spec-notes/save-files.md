@@ -739,6 +739,13 @@ order plus the decoded sections of §§3–6.5, then emits a standard `NVFSAVE\0
   bit-31 (`u32` count); `LVLI` bit-31; `REPU` bit-1; `CHAL` bit-1; and `INFO` bit-31 said-once
   (`[observed]` in named saves A–D, M, the `nvf*.fos` set, and the 318-save vanilla 1.4.0.525
   A/B save set).
+- **Non-player outfit recovery `[design]`**: Outfit actors from their reconstructed base inventory
+  before applying saved item deltas, so explicit removals can take off base gear and saved worn
+  items can replace it in their slots. A zero-count worn armour entry absent from the reconstructed
+  inventory can be a different leveled-list roll `[hypothesis]`. In that case restore one unit of
+  the saved form and try to equip it. Keep any displaced armour as carried gear. The reconstructed
+  stacks lack per-unit provenance, so stripping a displaced item could remove legitimately carried
+  gear. This recovery can leave an extra unequipped item when the two rolls differ.
 - **Remaining hypothesised fields written into `.nvfsave` `[hypothesis]`**:
   - `NPC_`/`CREA` bit-3 20-byte AI block and bit-9 28-byte skills block (consumed for framing
     only, not written to `.nvfsave`; §6.2),

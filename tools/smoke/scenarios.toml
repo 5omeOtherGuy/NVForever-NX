@@ -644,7 +644,7 @@ args = ["--play", "--pos=56992,37536,2745", "--hour", "12", "--no-voice", "--no-
 run_seconds = 24
 expect = [
   "water reflection: on (the water of cell 13,9 on screen)",
-  "water reflection: off (no water on screen for 1 s; ",
+  "water reflection: off (out of view for 1 s)",
 ]
 
 [[scenario]]
@@ -673,7 +673,7 @@ run_seconds = 16
 order = [[
   "water reflection: on (the water of cell",
   { text = "console: Water off", label = "water hidden" },
-  { text = "water reflection: off (no water on screen for 1 s; ", label = "camera off after the water is hidden (the line goes on with the reason: #3396)" },
+  { text = "water reflection: off (water hidden)", label = "camera off after the water is hidden (the reason since #2999)" },
 ]]
 
 [[scenario]]
@@ -2435,7 +2435,7 @@ expect = [
 
 [[scenario]]
 name = "advanced-movement-defaults"
-source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle and Advanced Recoil are on and Movement Inertia, Weapon Handling, Animation Smoothing, Weapon Inertia and Camera Motion are off: no glide, no eased crouch, the original's draw pace, no sway, no head bob"
+source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"), and 2026-11-30 (Weapon Inertia on by default, #4682 and #4940; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle, Advanced Recoil and Weapon Inertia are on and Movement Inertia, Weapon Handling, Animation Smoothing and Camera Motion are off: no glide, no eased crouch, the original's draw pace, the arms' sway, no head bob"
 areas = ["player-body", "settings"]
 paths = ["engine/nvforever/src/main.rs", "engine/nvf-play/src/inertia.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_MOVE = "5:1:0,8:0:0", NVF_PLAY_TEST_CONTROL = "10:sneak,12:sneak" }
@@ -2446,7 +2446,7 @@ expect = [
   { re = 'weapon handling: draws at x1\.00 before perks.*Weapon Handling off', label = "the original's draw pace at Agility 5" },
   { re = 'movement inertia: (up to|glided)', count = 0, label = "by default no start or glide under inertia" },
   { re = 'eased crouch', count = 0, label = "by default the crouch follows the clips" },
-  { re = 'player body summary: weapon sway off', label = "Weapon Inertia off" },
+  { re = 'player body summary: weapon sway on', label = "Weapon Inertia on (the owner, 2026-11-30)" },
   { re = 'player body summary: head bob off', label = "Camera Motion off" },
 ]
 
@@ -3185,6 +3185,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the shadow filter changes under the volume" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the shadow filter changes" },
   { text = "failed to process shader", label = "a shader that does not build while the shadow filter changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a view change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]
@@ -3215,6 +3216,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the level changes" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the level changes" },
   { text = "failed to process shader", label = "a shader that does not build while the level changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a level change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]
@@ -8750,6 +8752,18 @@ expect = [
 ]
 
 [[scenario]]
+name = "underwater-fog-no-lod-water-cell"
+source = "[design, review 2026-11-30] the vanilla look's under-water fog takes the camera cell's own water plane (engine/nvforever/src/water.rs near_water_surface), as a loaded cell draws it, also in cells flagged No LOD Water, which have no distant water; before, the camera under Zion Canyon's water kept the weather's fog (engine/nvforever/src/underwater.rs water_above)"
+note = "[observed, 2026-11-30: a read of HonestHearts.esm's CELL and LAND records] Zion Canyon cell (7,-4) is flagged No LOD Water and has the worldspace's 5000 default water over a dip of its land, lowest 4856 at (31360,-12544); the viewer's camera stands 40 units over 4860, 100 units under the surface, in the vanilla look (Water effects off)"
+areas = ["water", "render"]
+paths = ["engine/nvforever/src/underwater.rs", "engine/nvforever/src/water.rs"]
+args = ["--world", "NVDLC02ZionCanyon", "--pos=31360,-12600,4860", "--eye-height=40", "--hour", "12", "--graphics", "vanilla"]
+run_seconds = 8
+expect = [
+  { re = 'underwater: the camera is under water \(surface 5000\.0\), the water.s under-water fog: colour \(\d+, \d+, \d+\) 100 units down', label = "the No LOD Water cell's own plane gives the under-water fog" },
+]
+
+[[scenario]]
 name = "hello-shared-quest-order"
 source = "[hypothesis] #1895: Info Index places shared lines within the listing quest (docs/spec-notes/dialogue.md section 1.2); [design] crates/fnv-game/src/data.rs shared_lines preserves the Powder Ganger Random pool"
 note = "[design] Only issue-listed actor 000F0AF8 is handed to residents. Detection is disabled before approaching; the player alternates between offsets 900 and 100 units from that actor to rearm hellos (crates/fnv-ai/src/social.rs HELLO_DISTANCE / HELLO_REARM), the approaches 65 s apart since #2156: an actor that said an idle line says no other for 60 s (IDLE_LINE_AGAIN). Four approaches must choose eligible Random lines, never the later plain line; a line said in the last 180 s is not said again, so the four are the pool's four lines. Seeded variation is checked in dialogue_data.rs; this scenario does not require distinct picks. The ganger is restrained at 1 s (#2011): it stays where it stands and keeps its package, so each approach finds it standing; before #2011 it stood through a seatless meal from about 12:09, now it goes on wandering, and an actor on its way does not say hello (crates/fnv-ai/src/social.rs)"
@@ -14212,6 +14226,36 @@ expect = [
 ]
 
 [[scenario]]
+name = "first-person-limp-bob"
+source = "issue #4940: a crippled leg stopped the first-person weapon's bob; the original keeps bobbing it. The owner's decision of 2026-11-30 (#4954, #4682): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
+note = "the issue's repro with no switch given, so Weapon Inertia is on by default: the pistol 000E3778 equipped from the start and drawn at 4 s, the console crippling the player's left leg at 3 s, then the player walking at 9 s, running at 16 s and stopping at 20 s. The first-person hurt clips (locomotion/hurt/1hp*_hurt.kf) move the root only (animation.md §9.5), so the arms' bob is Weapon Inertia's. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body", "combat"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:1:0,20:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 23
+expect = [
+  "combat: player's left leg crippled",
+  { re = "movement: the player's legs allow 85% of the speed", label = "the player slows on a crippled leg before the walk" },
+  { re = 'player First rig: limping Move\(Stand, \w+, false, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpforward_hurt\.kf', label = "the arms rig limps walking on the pistol's hurt clip (root-only)" },
+  { re = 'player First rig: limping Move\(Stand, \w+, true, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpfastforward_hurt\.kf', label = "... and running on the hurt fast clip" },
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the limping arms, within the 0.9 unit dip" },
+]
+
+[[scenario]]
+name = "first-person-rifle-bob"
+source = "issue #4682: with no tweak the Varmint Rifle's first-person arms stood still walking and running (the first-person folder has no 2hr movement clips, only mt ones that move the root). The owner's decision of 2026-11-30 (#4954): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
+note = "no switch given, so Weapon Inertia is on by default: the Varmint Rifle 0007EA24 equipped and drawn at 4 s, then the player walking at 9 s, running at 14 s and stopping at 18 s. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_MOVE = "9:1:0:walk,14:1:0,18:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 21
+expect = [
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the rifle's arms, within the 0.9 unit dip" },
+]
+
+[[scenario]]
 name = "crippled-head-perception"
 source = "crippled limbs (docs/spec-notes/crippled-limbs.md §2): Perception -4 while the head's condition is at 0, the player's by the masters' PlayerConcussed [observed: FalloutNV.esm GenericScript, SPEL 0x0006533A], other actors' by HeadCrippleEffect"
 note = "the console sets the player's Perception to 6, cripples the head, reads Perception (2), heals the head and reads it again (6); the console is closed between, as the conditions are checked in game time. The player's -4 is the masters' own PlayerConcussed (GenericScript casts it), which must lift once healed"
@@ -15611,6 +15655,7 @@ run_seconds = 20
 expect = [
   { re = 'scope: WeapSniperRifle \(\S+\) up: interface.HUD.mildotscope\.NIF, sight FOV (?P<n>[\d.]+)°, a plain scope', range = [1, 74.9], label = "aimed, the sniper rifle's scope comes up at its sight FOV" },
   { re = 'scope view: meshes.interface.HUD.mildotscope\.NIF drawn \((?P<n>\d+) shapes\), 920 units high', range = [3, 8], label = "the MOD3 picture is drawn" },
+  { re = 'scope view: picture drawn in (?P<n>\d+) frames; its \d+ camera\(s\) and shapes are gone, the picture kept', range = [1, 600], label = "the picture's cameras render it once and go (#4781: its window-sized targets are not held while the scope is up)" },
   { re = 'scope sway: PSp [\d.]+, radius [\d.]+°', label = "the view sways through the scope" },
   { re = 'scope: down', label = "letting go of Block takes the scope down" },
   { re = 'scope: night vision', count = 0, label = "a plain scope gives no night vision" },
@@ -35365,6 +35410,24 @@ expect = [
 order = [["dialogue: conversation with VHDIntakeTowerCenturionREF started", "dialogue look: VHDIntakeTowerCenturionREF faces the player"]]
 
 [[scenario]]
+name = "ghost-courier-once"
+kind = "tool"
+source = "issue #5120: Ranger Ghost said \"You a Courier?\" twice in her first greeting. Her GREETING line 0x0015E605 says it as response 2, and its follow-up 0x0015E608 (her choices and end script) has that one response again; a follow-up's first responses that repeat its leader's word for word are passed over (Game::speak_from, repeated_responses)"
+note = "a headless new game talks to vMORangerGhostREF at once: the map marker of Nipton is not seen yet, so 0x0015E605 greets"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/dialogue.rs"]
+commands = [
+  ["dialogue", "talk", "--schema", "schemas/fnv", "--actions", "tools/smoke/actions/ghost-first-greeting.actions.json", "{data}", "FalloutNV.esm"],
+]
+expect = [
+  { json = "events.?kind=line_started.info", equals = "0x0015E605", count = 1, label = "she greets with 0x0015E605" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E605", count = 2, label = "both its responses are said (footsteps, then You a Courier?)" },
+  { json = "events.?kind=line_started.info", equals = "0x0015E608", count = 1, label = "its follow-up 0x0015E608 starts" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E608", count = 0, label = "the follow-up does not say You a Courier? again" },
+  { json = "events.?kind=choices_offered.choices.*.topic_edid", equals = "vMojaveGhostvMORangerGhostTopic005", min = 1, label = "her choices follow (Depends on the work.)" },
+]
+
+[[scenario]]
 name = "anders-free-after-diane"
 kind = "tool"
 source = "issue #2472: Anders on the cross at Cottonwood Cove offered no choice to free him. In the data the freeing choice AndersFree is reached only through the topic AndersJackandDiane, which is not top-level and is added only by Diane's lines 0x00146698 (VMS46) and 0x00144651 (VMS45): before her errand he has none (docs/spec-notes/anders-cross.md)"
@@ -38139,6 +38202,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "ssgi"
+source = "[design, #3827 part 4] engine/nvforever/src/ssgi.rs: with --graphics-only ssgi at Goodsprings at noon, the graphics line names the screen-space global illumination and its pipelines are made, without a pipeline or rendering error. The look and the cost are checked in pictures and GPU spans by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssgi.rs", "engine/nvforever/src/ssgi.wesl"]
+env = { NVF_PLAY_TEST_PIPELINE_LOG = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "ssgi"]
+run_seconds = 20
+expect = [
+  { re = 'graphics: .*screen-space global illumination', label = "the graphics line names the SSGI" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the SSGI shader does not compile)" },
+  { text = "DeviceLost", label = "the GPU device was lost" },
+]
+note = "Written 2026-11-25 without a run (the split of #3828; smoke runs to follow)."
+
+[[scenario]]
 name = "dawn-leaves-night-before-sunrise"
 source = "[hypothesis, fitted] docs/spec-notes/world.md §6 'Night key beyond sunrise and sunset' (#2916): the night key lies a third of the transition before sunrise begins (5:20 for the Mojave's 6:00-8:00), so at 06:00 the grade is already part of the way to the sunrise adapter (saturation under the night's and the day's 1.10), as the original's picture under Lake Mead is at 06:00 (observer job o35_uw_dawn)"
 areas = ["renderer", "sky"]
@@ -38378,4 +38459,24 @@ run_seconds = 24
 ends = "benchmark complete:"
 expect = [
   { re = '^\| vanilla \| torture-physics \| 0 \| 0 \| 0 \| 0 \| 0 \| 1152 \| [0-9.]', label = "report contains the procedural body population and a solver time" },
+]
+
+[[scenario]]
+name = "vault3-captives-out-of-the-fight"
+source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
+note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"
+areas = ["followers", "combat"]
+paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/provocation.rs", "crates/fnv-game/src/combat_group.rs"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:400", NVF_PLAY_TEST_SCRIPT = "1:moveto:0x00096BCE:player:0:-120:0,2:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONTROL = "5:weapon,6:aimactor,6.1:fire,20:fire,21:aimactor,21.1:fire,40:fire,41:aimactor,41.1:fire,60:fire,61:aimactor,61.1:fire,80:fire,81:aimactor,81.1:fire,100:fire" }
+args = ["--cell", "Vault3b", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 150
+expect = [
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "Boone hired: his Follow package" },
+  { re = 'npc combat: CraigBooneREF \S+ fights (?!the player)', label = "Boone joins the fight" },
+]
+forbid = [
+  { re = 'npc combat: CraigBooneREF \S+ fights V3Prisoner', label = "Boone fights a captive" },
+  { re = 'npc combat: V3Prisoner\S* \S+ fights', label = "a captive fights" },
+  { re = 'combat group: \S+ \S+ alarms V3Prisoner', label = "a Fiend's alarm reaches a captive (Unaggressive, Helps Nobody, kin by FiendFriendFaction)" },
+  { re = 'alert: Vault3Prisoner\S* \S+ Normal → Alert: saw an ally fight', label = "a captive takes up a Fiend's fight" },
 ]

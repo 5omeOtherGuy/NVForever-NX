@@ -899,7 +899,7 @@ impl Locomotion {
         if self.sneaking && armed.and_then(|a| a.sneak.as_ref()).or(self.sneak.as_ref()).is_some() {
             return "crouched";
         }
-        if !self.sneaking && self.limping && armed.and_then(|a| a.hurt.as_ref()).or(limp).is_some() {
+        if !self.sneaking && self.limping && armed.is_none() && limp.is_some() {
             return "limping";
         }
         match (armed.is_some(), self.alerted && self.alert.is_some()) {

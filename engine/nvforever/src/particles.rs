@@ -572,10 +572,23 @@ impl Default for Particles {
     }
 }
 
+/// The set of placed reference FormIDs that currently own at least one live particle system
+/// instance (`crate::nif_mirror`), built once per frame so watched references without
+/// particles skip scanning `instance_refs` and `systems` [design].
+pub(crate) fn placed_ref_set(p: &Particles) -> HashSet<u32> {
+    if p.systems.is_empty() || p.instance_refs.is_empty() {
+        return HashSet::new();
+    }
+    p.instance_refs.values().copied().collect()
+}
+
 /// The live systems of placed reference `r`'s models (each model instance's own,
 /// particles.md §7.1), for JohnnyGuitar's particle functions (`crate::nif_mirror`).
 pub(crate) fn placed_systems(p: &mut Particles, r: u32) -> Vec<&mut ParticleSystemDef> {
     let mine: HashSet<Entity> = p.instance_refs.iter().filter(|(_, &v)| v == r).map(|(e, _)| *e).collect();
+    if mine.is_empty() {
+        return Vec::new();
+    }
     p.systems
         .iter_mut()
         .filter(|(k, _)| k.instance.is_some_and(|e| mine.contains(&e)))
@@ -629,6 +642,14 @@ pub(crate) fn seed_test_system(
             camera_local: false,
         }]),
     );
+}
+
+/// A created reference's add-on nodes (`nvf_play::dropped::AddonNode`) emit as a placed
+/// reference's do: the flames and sparks of a fire a script places.
+fn dropped_addons(mut commands: Commands, added: Query<(Entity, &nvf_play::dropped::AddonNode), Added<nvf_play::dropped::AddonNode>>) {
+    for (e, a) in &added {
+        commands.entity(e).insert(AddonEmitter::placed(a.index, a.reference));
+    }
 }
 
 /// A system's values by GetNiPSysModifierValue's IDs [documented: the page's table]: 0
@@ -699,7 +720,7 @@ impl Plugin for ParticlesPlugin {
     fn build(&self, app: &mut App) {
         configure_draw_set(app);
         app.init_resource::<Particles>()
-            .add_systems(Update, (script_drawn, script_drawn_rig, staged_addons, emit.after(crate::effect_shaders::sync_player_effects), simulate, take_basis).chain().after(crate::shot_fx::ShotFxSet))
+            .add_systems(Update, (script_drawn, script_drawn_rig, dropped_addons, staged_addons, emit.after(crate::effect_shaders::sync_player_effects), simulate, take_basis).chain().after(crate::shot_fx::ShotFxSet))
             .add_systems(PostUpdate, draw.in_set(ParticleDrawSet))
             .add_systems(Last, report);
     }

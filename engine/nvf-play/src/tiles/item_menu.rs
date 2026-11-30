@@ -186,8 +186,8 @@ pub fn write_lists(ui: &mut Ui, s: &Snapshot, st: &mut MenuTiles) {
             }
             if s.ysi_icons {
                 fnv_game::ui_ysi::apply_row_icon(ui, &fnv_ui::MemSource::default(), row.tile, shown.ysi.as_ref());
-            } else if let Some(existing) = list::child(ui, row.tile, fnv_game::ui_ysi::YSI_IMAGE_TILE) {
-                ui.unload_tile(existing);
+            } else {
+                fnv_game::ui_ysi::remove_row_icon(ui, row.tile);
             }
         }
         set(ui, st.paths.titles[i], "string", Value::Str(s.titles[i].clone()));
@@ -207,6 +207,17 @@ pub fn settle(ui: &mut Ui, s: &Snapshot, st: &mut MenuTiles, write_sizes: &mut d
             break;
         }
         ui.update();
+    }
+    if s.ysi_icons {
+        let mut moved = false;
+        for side in SIDES {
+            for row in &st.rows[side as usize] {
+                moved |= fnv_game::ui_ysi::sync_row_icon_x(ui, row.tile);
+            }
+        }
+        if moved {
+            ui.update();
+        }
     }
     for side in SIDES {
         let i = side as usize;
@@ -430,6 +441,10 @@ pub fn row_commands_with(side: Side, index: usize, on_it: bool, shift: bool, ctr
         (true, false, false) => vec![Command::Select(side, index)],
     }
 }
+
+#[cfg(test)]
+#[path = "item_menu_ysi_tests.rs"]
+mod item_menu_ysi_tests;
 
 #[cfg(test)]
 mod tests {

@@ -25,6 +25,7 @@
 //! bounding boxes) is the hull's own. `NVF_PHYS_HULL_FACES=0` (a test aid, read once)
 //! builds parry's hull as before.
 
+use crate::tapered_cylinder::TaperedCylinder;
 use rapier3d::math::{Pose, Real, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingSphere};
 use rapier3d::parry::mass_properties::MassProperties;
@@ -66,13 +67,21 @@ struct FaceQuads {
     with: Vec<Quad>,
 }
 
-/// A convex hull that gives the four corners of a large face that span it best (see the
-/// module notes).
+/// A convex hull with its own support map and an outline available from its polygon.
+/// For ordinary hulls with large faces it also picks the four corners that span the
+/// face best (see the module notes).
 #[derive(Debug, Clone)]
 pub struct Hull {
-    poly: ConvexPolyhedron,
+    geometry: HullGeometry,
+    local_aabb: Aabb,
     /// By face: `None` for a face of four corners or fewer.
     quads: Vec<Option<FaceQuads>>,
+}
+
+#[derive(Debug, Clone)]
+enum HullGeometry {
+    Polyhedron { poly: ConvexPolyhedron, support: Option<HullSupport> },
+    Tapered(TaperedCylinder),
 }
 
 impl Hull {
@@ -89,12 +98,24 @@ impl Hull {
                 })
             })
             .collect();
-        Hull { poly, quads }
+        let local_aabb = poly.compute_local_aabb();
+        let support = HullSupport::new(&poly, local_aabb);
+        Hull { geometry: HullGeometry::Polyhedron { poly, support }, local_aabb, quads }
     }
 
-    /// The hull itself.
+    /// Wrap a character shape so collision diagnostics can still draw its polygon.
+    /// The taper supplies the original bounds and contact features.
+    pub(crate) fn tapered(shape: TaperedCylinder) -> Self {
+        let local_aabb = shape.compute_local_aabb();
+        Self { geometry: HullGeometry::Tapered(shape), local_aabb, quads: Vec::new() }
+    }
+
+    /// The hull's polygon, also used for wireframe diagnostics.
     pub fn polyhedron(&self) -> &ConvexPolyhedron {
-        &self.poly
+        match &self.geometry {
+            HullGeometry::Polyhedron { poly, .. } => poly,
+            HullGeometry::Tapered(shape) => shape.polyhedron(),
+        }
     }
 }
 
@@ -137,7 +158,8 @@ impl Hull {
     /// The face of the hull that looks most along `dir`, with the corners chosen for a
     /// contact near local point `hint` (see the module notes).
     fn feature(&self, dir: Vector, hint: Option<Vector>, out: &mut PolygonalFeature) {
-        let faces = self.poly.faces();
+        let poly = self.polyhedron();
+        let faces = poly.faces();
         let mut best = 0;
         let mut best_dot = faces[0].normal.dot(dir);
         for (i, f) in faces.iter().enumerate().skip(1) {
@@ -150,12 +172,12 @@ impl Hull {
         let face = &faces[best];
         let first = face.first_vertex_or_edge as usize;
         let n = face.num_vertices_or_edges as usize;
-        let verts = &self.poly.vertices_adj_to_face()[first..first + n];
-        let edges = &self.poly.edges_adj_to_face()[first..first + n];
+        let verts = &self.polyhedron().vertices_adj_to_face()[first..first + n];
+        let edges = &self.polyhedron().edges_adj_to_face()[first..first + n];
         let pick: Quad = match &self.quads[best] {
             None => [0, 1, 2, 3],
             Some(q) => {
-                let corner = |i: u32| self.poly.points()[verts[i as usize] as usize];
+                let corner = |i: u32| self.polyhedron().points()[verts[i as usize] as usize];
                 match hint {
                     Some(h) if !within(&q.best.map(corner), face.normal, h) => {
                         let nearest = (0..n).min_by(|&a, &b| (corner(a as u32) - h).length_squared().total_cmp(&(corner(b as u32) - h).length_squared())).unwrap_or(0);
@@ -168,7 +190,7 @@ impl Hull {
         let count = n.min(4);
         for (slot, &i) in pick[..count].iter().enumerate() {
             let v = verts[i as usize];
-            out.vertices[slot] = self.poly.points()[v as usize];
+            out.vertices[slot] = self.polyhedron().points()[v as usize];
             out.vids[slot] = PackedFeatureId::vertex(v);
             out.eids[slot] = PackedFeatureId::edge(edges[i as usize]);
         }
@@ -177,19 +199,101 @@ impl Hull {
     }
 }
 
+#[derive(Debug, Clone)]
+struct HullSupport {
+    seeds: [u16; 26],
+    offsets: Vec<usize>,
+    neighbors: Vec<u16>,
+    max_abs: Vector,
+}
+
+impl HullSupport {
+    fn new(poly: &ConvexPolyhedron, aabb: Aabb) -> Option<Self> {
+        let points = poly.points();
+        if !(17..=usize::from(u16::MAX) + 1).contains(&points.len()) {
+            return None;
+        }
+        let seeds = std::array::from_fn(|i| {
+            let i = i + usize::from(i >= 13);
+            let dir = Vector::new((i / 9) as f32 - 1.0, (i / 3 % 3) as f32 - 1.0, (i % 3) as f32 - 1.0);
+            let seed = poly.local_support_point(dir);
+            points.iter().position(|&p| p == seed).unwrap() as u16
+        });
+        let mut adjacency = vec![Vec::new(); points.len()];
+        for e in poly.edges() {
+            let [a, b] = e.vertices.map(|v| v as usize);
+            adjacency[a].push(b as u16);
+            adjacency[b].push(a as u16);
+        }
+        let mut offsets = Vec::with_capacity(points.len() + 1);
+        let mut neighbors = Vec::new();
+        for adj in adjacency {
+            offsets.push(neighbors.len());
+            neighbors.extend(adj);
+        }
+        offsets.push(neighbors.len());
+        Some(Self { seeds, offsets, neighbors, max_abs: aabb.mins.abs().max(aabb.maxs.abs()) })
+    }
+
+    fn point(&self, points: &[Vector], dir: Vector) -> Option<Vector> {
+        let largest = dir.abs().max_element();
+        // Bound dot-product rounding for both vertices. At a unique maximum,
+        // the second-best vertex is adjacent along an improving edge.
+        let tolerance = (self.max_abs * (8.0 * f32::EPSILON)).dot(dir.abs()).max(f32::MIN_POSITIVE);
+        if largest == 0.0 || !dir.is_finite() || !tolerance.is_finite() {
+            return None;
+        }
+        let sector = |v: f32| if v.abs() < largest * 0.5 { 1 } else if v < 0.0 { 0 } else { 2 };
+        let seed = 9 * sector(dir.x) + 3 * sector(dir.y) + sector(dir.z);
+        let mut at = usize::from(self.seeds[seed - usize::from(seed > 13)]);
+        let mut value = points[at].dot(dir);
+        loop {
+            let mut best = at;
+            let mut best_value = value;
+            let mut close = false;
+            for &next in &self.neighbors[self.offsets[at]..self.offsets[at + 1]] {
+                let next = usize::from(next);
+                let dot = points[next].dot(dir);
+                if dot > best_value {
+                    best = next;
+                    best_value = dot;
+                }
+                close |= value - dot <= tolerance;
+            }
+            if best == at {
+                return (!close && value.is_finite()).then_some(points[at]);
+            }
+            (at, value) = (best, best_value);
+        }
+    }
+}
+
 impl SupportMap for Hull {
     fn local_support_point(&self, dir: Vector) -> Vector {
-        self.poly.local_support_point(dir)
+        match &self.geometry {
+            HullGeometry::Polyhedron { poly, support } => support.as_ref()
+                .and_then(|s| s.point(poly.points(), dir))
+                .unwrap_or_else(|| poly.local_support_point(dir)),
+            HullGeometry::Tapered(shape) => shape.local_support_point(dir),
+        }
     }
 }
 
 impl PolygonalFeatureMap for Hull {
     fn local_support_feature(&self, dir: Vector, out: &mut PolygonalFeature) {
-        self.feature(dir, None, out);
+        if matches!(self.geometry, HullGeometry::Tapered(_)) {
+            self.polyhedron().local_support_feature(dir, out);
+        } else {
+            self.feature(dir, None, out);
+        }
     }
 
     fn local_support_feature_toward(&self, dir: Vector, hint: Vector, out: &mut PolygonalFeature) {
-        self.feature(dir, Some(hint), out);
+        if matches!(self.geometry, HullGeometry::Tapered(_)) {
+            self.polyhedron().local_support_feature_toward(dir, hint, out);
+        } else {
+            self.feature(dir, Some(hint), out);
+        }
     }
 
     fn is_convex_polyhedron(&self) -> bool {
@@ -199,43 +303,49 @@ impl PolygonalFeatureMap for Hull {
 
 impl RayCast for Hull {
     fn cast_local_ray_and_get_normal(&self, ray: &Ray, max_time_of_impact: Real, solid: bool) -> Option<RayIntersection> {
-        self.poly.cast_local_ray_and_get_normal(ray, max_time_of_impact, solid)
+        self.polyhedron().cast_local_ray_and_get_normal(ray, max_time_of_impact, solid)
     }
 }
 
 impl PointQuery for Hull {
     fn project_local_point(&self, point: Vector, solid: bool) -> PointProjection {
-        self.poly.project_local_point(point, solid)
+        self.polyhedron().project_local_point(point, solid)
     }
 
     fn project_local_point_and_get_feature(&self, point: Vector) -> (PointProjection, FeatureId) {
-        self.poly.project_local_point_and_get_feature(point)
+        self.polyhedron().project_local_point_and_get_feature(point)
     }
 }
 
 impl Shape for Hull {
     fn compute_local_aabb(&self) -> Aabb {
-        self.poly.compute_local_aabb()
+        self.local_aabb
     }
 
     fn compute_local_bounding_sphere(&self) -> BoundingSphere {
-        self.poly.compute_local_bounding_sphere()
+        self.polyhedron().compute_local_bounding_sphere()
     }
 
     fn compute_aabb(&self, position: &Pose) -> Aabb {
-        self.poly.compute_aabb(position)
+        match &self.geometry {
+            HullGeometry::Tapered(shape) => shape.compute_aabb(position),
+            HullGeometry::Polyhedron { .. } => self.local_aabb.transform_by(position),
+        }
     }
 
     fn clone_dyn(&self) -> Box<dyn Shape> {
         Box::new(self.clone())
     }
 
-    fn scale_dyn(&self, scale: Vector, _num_subdivisions: u32) -> Option<Box<dyn Shape>> {
-        Some(Box::new(Hull::new(self.poly.clone().scaled(scale)?)))
+    fn scale_dyn(&self, scale: Vector, num_subdivisions: u32) -> Option<Box<dyn Shape>> {
+        match &self.geometry {
+            HullGeometry::Tapered(shape) => shape.scale_dyn(scale, num_subdivisions),
+            HullGeometry::Polyhedron { poly, .. } => Some(Box::new(Hull::new(poly.clone().scaled(scale)?))),
+        }
     }
 
     fn mass_properties(&self, density: Real) -> MassProperties {
-        self.poly.mass_properties(density)
+        self.polyhedron().mass_properties(density)
     }
 
     fn is_convex(&self) -> bool {
@@ -251,11 +361,11 @@ impl Shape for Hull {
     }
 
     fn ccd_thickness(&self) -> Real {
-        self.poly.ccd_thickness()
+        self.polyhedron().ccd_thickness()
     }
 
     fn ccd_angular_thickness(&self) -> Real {
-        self.poly.ccd_angular_thickness()
+        self.polyhedron().ccd_angular_thickness()
     }
 
     fn as_support_map(&self) -> Option<&dyn SupportMap> {
@@ -263,11 +373,14 @@ impl Shape for Hull {
     }
 
     fn as_polygonal_feature_map(&self) -> Option<(&dyn PolygonalFeatureMap, Real)> {
-        Some((self as &dyn PolygonalFeatureMap, 0.0))
+        match &self.geometry {
+            HullGeometry::Tapered(shape) => shape.as_polygonal_feature_map(),
+            HullGeometry::Polyhedron { .. } => Some((self as &dyn PolygonalFeatureMap, 0.0)),
+        }
     }
 
     fn feature_normal_at_point(&self, subshape: SubShapeId, feature: FeatureId, point: Vector) -> Option<Vector> {
-        self.poly.feature_normal_at_point(subshape, feature, point)
+        self.polyhedron().feature_normal_at_point(subshape, feature, point)
     }
 }
 
@@ -300,6 +413,29 @@ mod tests {
     /// Area of a convex polygon in the xy plane.
     fn area(p: &[Vector]) -> f32 {
         (0..p.len()).map(|i| p[i].x * p[(i + 1) % p.len()].y - p[(i + 1) % p.len()].x * p[i].y).sum::<f32>().abs() / 2.0
+    }
+
+    #[test]
+    fn support_walk_matches_parry_vertex_for_a_thousand_directions() {
+        let mut points = Vec::new();
+        for i in 0..47 {
+            let angle = i as f32 * std::f32::consts::TAU / 47.0;
+            let (sin, cos) = angle.sin_cos();
+            points.push(Vector::new(3.0 * cos, 2.0 * sin, -1.0));
+            points.push(Vector::new(1.5 * cos + 0.2, sin, 2.0));
+        }
+        let hull = Hull::new(ConvexPolyhedron::from_convex_hull(&points).unwrap());
+        assert!(matches!(hull.geometry, HullGeometry::Polyhedron { support: Some(_), .. }));
+        for dir in [Vector::ZERO, Vector::X, Vector::Y, Vector::Z, -Vector::Z] {
+            assert_eq!(hull.local_support_point(dir), hull.polyhedron().local_support_point(dir), "{dir:?}");
+        }
+        for i in 0..1000 {
+            let z = -1.0 + (i as f32 + 0.5) * 0.002;
+            let (y, x) = (i as f32 * 2.399_963_1).sin_cos();
+            let radius = (1.0 - z * z).sqrt();
+            let dir = Vector::new(x * radius, y * radius, z);
+            assert_eq!(hull.local_support_point(dir), hull.polyhedron().local_support_point(dir), "{dir:?}");
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@
 pub mod after_combat;
 pub mod game_files;
 pub mod activate;
+pub mod visual_root_cache;
 pub mod aid;
 pub mod aim_zoom;
 pub mod touch_action_presentation;
@@ -23,6 +24,7 @@ pub mod audio_out;
 pub mod bindings;
 pub mod blocking;
 pub mod bullet_snap;
+pub mod campfire;
 pub mod chargen;
 pub mod clutter_pose;
 pub mod collision_view;
@@ -36,6 +38,13 @@ pub mod editor;
 pub mod container_anim;
 pub mod control;
 pub mod controller_aim;
+pub mod coop_downed;
+pub mod coop_mates;
+pub mod coop_subtitles;
+pub mod coop_social;
+pub mod coop_tables;
+pub mod coop_talk;
+pub mod coop_progress;
 pub mod corner_messages;
 pub mod crafting;
 pub mod cursor;
@@ -57,6 +66,7 @@ pub mod created_spots;
 pub mod dropped;
 pub mod ease;
 pub mod effect_sounds;
+pub mod emotes;
 pub mod fade;
 pub mod drowning;
 pub mod falls;
@@ -96,6 +106,7 @@ pub mod knockouts;
 pub mod loading;
 pub mod loading_look;
 pub mod lobby;
+pub mod split_screen;
 pub mod main_menu;
 pub mod menu_scale;
 pub mod menu_readability;
@@ -113,6 +124,7 @@ pub mod challenges;
 pub mod poker;
 pub mod flourish;
 pub mod casino_hud;
+pub mod poker_tables;
 pub mod menu;
 pub mod menu_shapes;
 pub mod mod_log;
@@ -146,6 +158,7 @@ pub mod reputation;
 pub mod quick_loot;
 pub mod reticle;
 pub mod rumble;
+pub mod safe_zone;
 pub mod save;
 pub mod screen_splatter;
 pub mod script;
@@ -195,6 +208,7 @@ pub mod weapon_wheel;
 pub mod voice;
 pub mod voice_filter;
 pub mod wait;
+pub mod world_marks;
 pub mod world_sounds;
 pub mod xp_meter;
 
@@ -286,7 +300,7 @@ pub struct PlayerCamera;
 /// Immutable: giving an entity another reference means inserting a new `RefVisual`, so
 /// its hooks see every change and keep [`hitvol::ActorBoundsCandidate`] right.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(immutable, on_insert = hitvol::ref_visual_inserted, on_remove = hitvol::ref_visual_removed)]
+#[component(immutable, on_insert = visual_root_cache::ref_visual_inserted, on_remove = hitvol::ref_visual_removed)]
 pub struct RefVisual(pub u32);
 
 /// Beside [`RefVisual`] on every entity nvforever's full-detail scenery ring draws (its
@@ -496,6 +510,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(script_texture_filter::ScriptTextureFilterPlugin)
             .add_plugins((chargen::ChargenPlugin, creator::CreatorPlugin, fade::FadePlugin))
             .add_plugins((levelup::LevelUpPlugin, sneak_gauges::SneakGaugesPlugin, sound_cover::SoundCoverPlugin))
+            .add_plugins(campfire::CampfirePlugin)
             .add_plugins(perk_marks::PerkMarksPlugin)
             .add_plugins(softlock::SoftlockPlugin)
             .add_plugins(sup_screen::SupScreenPlugin)
@@ -503,6 +518,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(tiles::TilesPlugin)
             .add_plugins(pipboy::PipBoyPlugin)
             .add_plugins(terminal::TerminalPlugin)
+            .add_plugins((coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
             .add_plugins(tutorial_menu::TutorialMenuPlugin)
             .add_plugins(credits::CreditsPlugin)
             .add_plugins(lockpick::LockpickPlugin)
@@ -524,6 +540,9 @@ impl Plugin for PlayPlugin {
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
+            // Co-op's social layer: the interaction wheel, one conversation per NPC, name
+            // tags and pings, emotes (nothing runs outside a session but the emote wheel).
+            .add_plugins((coop_social::CoopSocialPlugin, coop_talk::CoopTalkPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)
@@ -548,7 +567,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(tweaks::TweaksPlugin)
             .add_plugins(hardcore::HardcorePlugin)
             .add_plugins((ui_colour::UiColourPlugin, language::LanguagePlugin))
-            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin));
+            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin));
         test_aid::setup(app);
         stress::setup(app);
         settings::setup(app);

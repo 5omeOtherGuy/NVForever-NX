@@ -14,6 +14,15 @@ fn quest(g: &Game, a: &Args, i: usize) -> Result<FormId, String> {
     }
 }
 
+/// A co-op guest's world reads the host's story: quest `q` as the host has it, for a
+/// placed reference's script (`crate::coop::HostStory`), outside conditions.
+fn host<'g>(g: &'g Game, ctx: &Ctx, q: FormId) -> Option<&'g crate::coop::HostQuestState> {
+    if ctx.in_condition {
+        return None;
+    }
+    g.host_story(ctx.inst)?.quests.get(&q)
+}
+
 /// The quest a function names, or the running quest when the argument is absent
 /// (`GetQuestCompleted` documents an optional quest).
 fn quest_or_own(g: &Game, ctx: &Ctx, a: &Args) -> Result<FormId, String> {
@@ -30,14 +39,20 @@ pub fn set_stage(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     none()
 }
 
-pub fn get_stage(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn get_stage(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let q = quest(g, a, 0)?;
+    if let Some(h) = host(g, ctx, q) {
+        return Ok(Value::Num(h.stage as f64));
+    }
     Ok(Value::Num(g.quests.get(&q).map(|s| s.stage()).unwrap_or(0) as f64))
 }
 
-pub fn get_stage_done(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn get_stage_done(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let q = quest(g, a, 0)?;
     let stage = a.int(1)?;
+    if let Some(h) = host(g, ctx, q) {
+        return yes(h.stage_done(stage));
+    }
     yes(g.quests.get(&q).is_some_and(|s| s.stages_done.contains(&stage)))
 }
 
@@ -64,6 +79,9 @@ pub fn get_quest_running(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, St
 /// Quest stage makes it 1, `L5.quest.stage_order`].
 pub fn get_quest_completed(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let q = quest_or_own(g, ctx, a)?;
+    if let Some(h) = host(g, ctx, q) {
+        return yes(h.ended);
+    }
     yes(g.quests.get(&q).is_some_and(|s| s.completed || s.failed))
 }
 
@@ -117,10 +135,14 @@ pub fn get_script_variable(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
 pub fn set_quest_delay(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let q = quest(g, a, 0)?;
     let d = a.num(1)?;
-    // A delay of 0 is the INI default, 5 s, not the quest's own DATA delay [documented:
-    // GECK wiki SetQuestDelay, "Setting delay to 0 tells the quest to process at the INI
-    // setting default (5 seconds)"].
-    g.quest(q).delay = Some(if d > 0.0 { d } else { crate::quest::DEFAULT_QUEST_DELAY });
+    // Store the raw finite delay so GetQuestDelay reads back 0.0 and negative values
+    // verbatim while quest timing consumers still fall back to DEFAULT_QUEST_DELAY (5 s)
+    // when delay <= 0 [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30 + JG 528,
+    // w6d9_08_quest_delay_zero_neg_and_restore: tmr(0.50,2.5=2.50,0=0.00,-1=-1.00)|q0(0.00,0=0.00)|nonQ=0.00,badSt=1].
+    // [design]: ignore non-finite (NaN/inf) delay arguments instead of poisoning QuestState::delay.
+    if d.is_finite() {
+        g.quest(q).delay = Some(d);
+    }
     none()
 }
 
@@ -180,3 +202,7 @@ pub fn complete_quest(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, Strin
     }
     none()
 }
+
+#[cfg(test)]
+#[path = "w6d9_setquestdelay_tests.rs"]
+mod w6d9_setquestdelay_tests;

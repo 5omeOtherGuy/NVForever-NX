@@ -183,6 +183,17 @@ fn record_setters_read_back() {
     assert_eq!(n(&mut g, "GetRace TestNpcA"), f64::from(RACE_B));
     q(&mut g, "TestNpcRef.LNSetActorTemplate TestNpcB");
     assert_eq!(n(&mut g, "GetActorTemplate TestNpcA"), f64::from(NPC_B));
+    // GetActorTemplateFlag accepts explicit baseForm even without TPLT, and
+    // SetActorTemplateFlag accepts multi-bit masks within 0x3FF [observed: w6d2_28, w6d2p2_51].
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 1 TestNpcB"), 0.0);
+    q(&mut g, "SetActorTemplateFlag 3 1 TestNpcB");
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 1 TestNpcB"), 1.0);
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 2 TestNpcB"), 1.0);
+    q(&mut g, "SetActorTemplateFlag 2 0 TestNpcB");
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 3 TestNpcB"), 1.0, "partial mask matches any set bit");
+    q(&mut g, "SetActorTemplateFlag 3 0 TestNpcB");
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 1 TestNpcB"), 0.0);
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 2 TestNpcB"), 0.0);
 }
 
 #[test]
@@ -272,6 +283,22 @@ fn cell_events_follow_the_player() {
     g.tick();
     assert_eq!(n(&mut g, "PlayerREF.AuxVarGetRef \"*enter\""), f64::from(HALL));
     assert_eq!(n(&mut g, "PlayerREF.AuxVarGetRef \"*exit\""), f64::from(ROOM));
+}
+
+/// The co-op perks are offered at a level-up only in a co-op game: a single player game
+/// lists what the original does (`fnv_game::coop_perks`).
+#[test]
+fn the_co_op_perks_are_offered_only_in_a_co_op_game() {
+    let mut f = fixture();
+    fnv_game::coop_perks::add(&mut f.data);
+    let mut g = game(&f);
+    let coop = [fnv_game::coop_perks::HEALING_HANDS, fnv_game::coop_perks::QUACK_SURGEON];
+    let sheet = fnv_game::levelup::PerkSheet::of_player(&mut g, 10);
+    assert!(sheet.perks.contains(&FormId(PERK)), "the plugin's perk is offered");
+    assert!(coop.iter().all(|p| !sheet.perks.contains(p)), "no co-op perk out of a session");
+    g.coop_session = true;
+    let sheet = fnv_game::levelup::PerkSheet::of_player(&mut g, 10);
+    assert!(coop.iter().all(|p| sheet.perks.contains(p)), "both in a session");
 }
 
 /// Session `SetPerkLevel`, `SetPerkFlag` (0 trait, 1 playable, 2 hidden), and

@@ -471,21 +471,6 @@ fn nvf_specular_ao(NdotV: f32, ao: f32, roughness: f32) -> f32 {
 }
 
 NVF_FIRST_PERSON_HELPERS
-
-// The player's flashlight on first-person shapes takes the display sum's share (#3121,
-// #3280, #5133): Bevy's light_contrib holds a light's diffuse and specular light together
-// here, so the flashlight's specular part is evaluated again alone (`specular`, diffuse
-// off) and the diffuse part takes nvf_first_person_diffuse, the specular part 0.10, as
-// DISPLAY_EDITS give them. 1 for every other light and shape.
-@if(!PREPASS_FRAGMENT)
-fn nvf_first_person_physical(light_id: u32, light_contrib: vec3<f32>, specular: vec3<f32>) -> vec3<f32> {
-    @if(!FIRST_PERSON_DEPTH)
-    let nvf_fp_specular = 1.0;
-    @if(FIRST_PERSON_DEPTH)
-    let nvf_fp_specular = select(1.0, 0.10, nvf_is_flashlight(light_id));
-    return max(light_contrib - specular, vec3(0.0)) * nvf_first_person_diffuse(light_id) + specular * nvf_fp_specular;
-}
-
 @if(!PREPASS_FRAGMENT)
 fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
@@ -623,12 +608,33 @@ const FIRST_PERSON_MARK: &str = "NVF_FIRST_PERSON_HELPERS\n";
 
 /// The display sum's `nvf_is_flashlight` and `nvf_first_person_diffuse` ([`DISPLAY_HELPERS`],
 /// with their comments and `PREPASS_FRAGMENT` gates): one copy of the flashlight's mark and
-/// its first-person diffuse scale for both looks (#5133).
+/// its first-person diffuse scale for both looks; then Physical lighting's
+/// `nvf_first_person_physical`, its specular scale [`FIRST_PERSON_FLASHLIGHT_SPECULAR`]
+/// (#5133).
 fn first_person_helpers() -> Option<String> {
     let start = DISPLAY_HELPERS.find("// Whether a clustered light is the player's flashlight")?;
     let func = start + DISPLAY_HELPERS[start..].find("fn nvf_first_person_diffuse(")?;
     let end = func + DISPLAY_HELPERS[func..].find("\n}\n")? + 3;
-    Some(DISPLAY_HELPERS[start..end].to_string())
+    Some(format!(
+        "{}
+// The player's flashlight on first-person shapes takes the display sum's share (#3121,
+// #3280, #5133): Bevy's light_contrib holds a light's diffuse and specular light together
+// here, so the flashlight's specular part is evaluated again alone (`specular`, diffuse
+// off) and the diffuse part takes nvf_first_person_diffuse, the specular part {specular:.2},
+// as DISPLAY_EDITS give them. 1 for every other light and shape.
+@if(!PREPASS_FRAGMENT)
+fn nvf_first_person_physical(light_id: u32, light_contrib: vec3<f32>, specular: vec3<f32>) -> vec3<f32> {{
+    @if(!FIRST_PERSON_DEPTH)
+    let nvf_fp_specular = 1.0;
+    @if(FIRST_PERSON_DEPTH)
+    let nvf_fp_specular = select(1.0, {specular:.2}, nvf_is_flashlight(light_id));
+    return max(light_contrib - specular, vec3(0.0)) * nvf_first_person_diffuse(light_id) + specular * nvf_fp_specular;
+}}
+
+",
+        &DISPLAY_HELPERS[start..end],
+        specular = FIRST_PERSON_FLASHLIGHT_SPECULAR,
+    ))
 }
 
 /// Bevy's shader text with Windows line ends made `\n`: the patches' anchors are written

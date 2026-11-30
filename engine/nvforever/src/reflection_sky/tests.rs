@@ -873,8 +873,12 @@ fn a_light_of_any_older_cube_is_removed() {
 }
 
 /// Under Physical lighting sky.rs sets the directional light as a linear colour with the
-/// Physical gain on its illuminance; read back with that gain it is the display-value light
-/// display lighting sets, for the sun, the moon and an interior's light (#5133).
+/// Physical gain on its illuminance; read back with that gain, a light whose linear colour is
+/// the decoded display colour (the moon's and an interior's are; the sun's is so here, the
+/// weather's sunlight) is the display-value light display lighting sets, with the sun's, the
+/// moon's and an interior's gain (#5133). By day the physical sun's colour is the weather's
+/// sunlight blended toward the atmosphere's (sky.rs `physical_sun_color`), so there the round
+/// trip is close rather than exact, which this test does not cover.
 #[test]
 fn a_physical_light_reads_back_as_the_display_light() {
     use crate::sky::{physical_directional_gain, INTERIOR_DIRECTIONAL_SHARE, MOON_SHARE, SUN_SHARE};

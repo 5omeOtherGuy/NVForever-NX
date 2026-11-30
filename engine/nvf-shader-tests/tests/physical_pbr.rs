@@ -272,9 +272,65 @@ fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
         let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
         assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_diffuse", diffuse), first_person, "{defs:?}: diffuse scale");
         assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_physical", specular), first_person, "{defs:?}: specular scale");
-        defs.push("NVF_SKIN_SSS");
-        let skin = sss_compiler.compile("nvf_assets/nif_material.wesl", &defs);
-        assert_eq!(function_has_f32_literal(&skin, "nvf_first_person_diffuse", diffuse), first_person, "{defs:?}: skin's diffuse scale");
-        assert!(skin.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment), "{defs:?}: a fragment entry point");
     }
+
+    // The subsurface hooks' terms call the diffuse scale from the light loop itself (the
+    // point and spot lights' terms; the skin's diffuse share too under NVF_SKIN_SPLIT), on
+    // first-person shapes and elsewhere alike (where it is 1): skin, split skin, hair and
+    // cloth.
+    let textured = ["NVF_PHYSICAL_PBR", "VERTEX_UVS", "VERTEX_UVS_A", "STANDARD_MATERIAL_BASE_COLOR_TEXTURE"];
+    let variants: [(Vec<&'static str>, usize); 4] = [
+        (vec!["NVF_PHYSICAL_PBR", "DISTANCE_FOG", "NVF_SKIN_SSS"], 2),
+        (vec!["NVF_PHYSICAL_PBR", "DISTANCE_FOG", "NVF_SKIN_SSS", "NVF_SKIN_SPLIT", "DEPTH_PREPASS", "NVF_SKIN_ALBEDO"], 4),
+        ([&textured[..], &["NVF_HAIR"][..]].concat(), 2),
+        ([&textured[..], &["NVF_OUTFIT"][..]].concat(), 2),
+    ];
+    for (base, hooked_calls) in variants {
+        for first_person in [false, true] {
+            let mut defs = base.clone();
+            if first_person {
+                defs.extend(["FIRST_PERSON_DEPTH", "SHADE_LIGHT"]);
+            }
+            let compiled = sss_compiler.compile("nvf_assets/nif_material.wesl", &defs);
+            assert!(compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment), "{defs:?}: a fragment entry point");
+            assert_eq!(
+                count_calls_to(&compiled, "nvf_apply_pbr_lighting", "nvf_first_person_diffuse"),
+                hooked_calls,
+                "{defs:?}: the subsurface terms take the flashlight's diffuse scale"
+            );
+            assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_diffuse", diffuse), first_person, "{defs:?}: the scale is 0.15 on first-person shapes only");
+        }
+    }
+}
+
+/// How many calls functions whose names contain `caller_part` make, directly, to functions
+/// whose names contain `callee_part` (first_person_shade_light.rs has the same walk).
+fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> usize {
+    let callees: Vec<_> = compiled
+        .module
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(callee_part)))
+        .map(|(h, _)| h)
+        .collect();
+    fn walk(block: &naga::Block, callees: &[naga::Handle<naga::Function>]) -> usize {
+        block
+            .iter()
+            .map(|stmt| match stmt {
+                naga::Statement::Call { function, .. } if callees.contains(function) => 1,
+                naga::Statement::Block(b) => walk(b, callees),
+                naga::Statement::If { accept, reject, .. } => walk(accept, callees) + walk(reject, callees),
+                naga::Statement::Switch { cases, .. } => cases.iter().map(|c| walk(&c.body, callees)).sum(),
+                naga::Statement::Loop { body, continuing, .. } => walk(body, callees) + walk(continuing, callees),
+                _ => 0,
+            })
+            .sum()
+    }
+    compiled
+        .module
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(caller_part)))
+        .map(|(_, f)| walk(&f.body, &callees))
+        .sum()
 }

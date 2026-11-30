@@ -326,9 +326,9 @@ const PHYSICAL_INTERIOR_DIR_GAIN: f32 = 0.85;
 
 /// The gain Physical lighting puts on the directional light's illuminance over the
 /// display-value sum's (which has none): indoors `PHYSICAL_INTERIOR_DIR_GAIN`, outdoors
-/// `PHYSICAL_SUN_GAIN` by day and `PHYSICAL_MOON_GAIN` by night, as [`aim_sun`] and the
-/// interior light (`update_sky`) apply them. reflection_sky.rs divides it out again, since
-/// its cube takes the light in display values (#5133).
+/// `PHYSICAL_SUN_GAIN` by day and `PHYSICAL_MOON_GAIN` by night. The one source of the gain
+/// for [`aim_sun`] and the interior light (`update_sky`), and for reflection_sky.rs, which
+/// divides it out again since its cube takes the light in display values (#5133).
 pub(crate) fn physical_directional_gain(interior: bool, sun_up: bool) -> f32 {
     match (interior, sun_up) {
         (true, _) => PHYSICAL_INTERIOR_DIR_GAIN,
@@ -1302,13 +1302,17 @@ impl SkyState {
         self.sun_hour.unwrap_or(self.hour)
     }
 
+    /// Direction towards the sun light, in Bevy's axes (also below the horizon), from
+    /// [`Self::sun_light_hour`]: what `update_sky` hands [`aim_sun`].
+    pub(crate) fn sun_light_dir(&self) -> Vec3 {
+        game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH))
+    }
+
     /// Physical lighting's gain on the directional light as `update_sky` sets it now
     /// ([`physical_directional_gain`]): the interior's, else the sun's or the moon's by
-    /// whether the sun light's direction (from [`Self::sun_light_hour`], as `update_sky`
-    /// hands it to [`aim_sun`]) is above the horizon.
+    /// whether [`Self::sun_light_dir`] is above the horizon, the test [`aim_sun`] makes.
     pub(crate) fn physical_directional_gain(&self) -> f32 {
-        let dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH));
-        physical_directional_gain(self.interior.is_some(), dir.y >= 0.0)
+        physical_directional_gain(self.interior.is_some(), self.sun_light_dir().y >= 0.0)
     }
 
     /// Advance a weather fade by `hours` of game time.
@@ -1577,7 +1581,7 @@ impl SkyState {
             let weather = Vec3::from_array(weather) * level;
             weather.lerp(eval_physical_sky(dir, sun_dir, clearness) / scale, phys_weight).to_array()
         };
-        let gain = if sun_dir.y >= 0.0 { PHYSICAL_SUN_GAIN } else { PHYSICAL_MOON_GAIN };
+        let gain = physical_directional_gain(false, sun_dir.y >= 0.0);
         let upper = dome(self.color(ColorType::SkyUpper), Vec3::Y);
         let horizon = dome(self.color(ColorType::Horizon), horizon_ray);
         CloudDaylight {
@@ -2891,7 +2895,7 @@ pub fn update_sky(
             } else {
                 crate::lights::display_color(shown(l.directional))
             };
-            let gain = if physical { PHYSICAL_INTERIOR_DIR_GAIN } else { 1.0 };
+            let gain = if physical { physical_directional_gain(true, false) } else { 1.0 };
             light.illuminance = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE * gain;
         }
         apply_cell_fog(&sky, &mut fog, emissive_mod, tweaks.as_ref().is_some_and(|t| t.no_interior_fog));
@@ -2907,7 +2911,6 @@ pub fn update_sky(
         return;
     }
     *last_interior_fog = None;
-    let c = &sky.climate;
 
     // Follow the camera every frame; clouds drift with their ONAM speeds. The dome is
     // shrunk to nothing in interiors: give it its size back (the sun disc and glare are
@@ -2922,7 +2925,7 @@ pub fn update_sky(
     }
     // The sun light turns with the game clock every frame, not with the sky's half-minute
     // steps (`SkyState::sun_light_hour`); its colour still changes with the sky below.
-    let light_dir = to_bevy.rotation * Vec3::from_array(sun_direction(c, sky.sun_light_hour(), SUN_SOUTH));
+    let light_dir = sky.sun_light_dir();
     let moon_mult = sky.moon_brightness_multiplier();
     if let Ok((mut light, mut t)) = sun.single_mut() {
         aim_sun(&mut light, &mut t, light_dir, to_bevy.rotation * Vec3::Y, PI * unit * sky.sun_scale() * sun_mod, moon_mult);
@@ -3061,10 +3064,13 @@ pub(crate) fn aim_sun(light: &mut Mut<DirectionalLight>, t: &mut Mut<Transform>,
     // is about twice it, Dead Money's West Town's under half) [hypothesis].
     // When `MoonlightNVSE.ini` is absent or disabled `moon_mult` is 1.0 and nighttime
     // illuminance stays bit-for-bit identical to vanilla.
+    // Physical lighting's gain, by the same test of the sun's height as the share's below
+    // (`SkyState::physical_directional_gain` repeats it for the reflection cube).
+    let gain = if nvf_assets::authored::physical_pbr() { physical_directional_gain(false, sun_dir.y >= 0.0) } else { 1.0 };
     let share = if sun_dir.y >= 0.0 {
-        SUN_SHARE * if nvf_assets::authored::physical_pbr() { PHYSICAL_SUN_GAIN } else { 1.0 }
+        SUN_SHARE * gain
     } else {
-        let moon = MOON_SHARE * if nvf_assets::authored::physical_pbr() { PHYSICAL_MOON_GAIN } else { 1.0 };
+        let moon = MOON_SHARE * gain;
         if moon_mult == 1.0 { moon } else { moon * moon_mult }
     };
     let illuminance = full * (sun_dir.y.abs() / HORIZON_FADE.sin()).min(1.0) * share;

@@ -464,11 +464,15 @@ fn worldspace_clear_resets_loaded_seen_and_rebuilds_planes() {
     a.world_mut().resource_mut::<Streamer>().loaded.remove(&(0, 0));
     a.world_mut().despawn(local0);
     a.world_mut().run_system_once(|mut commands: Commands, mut dw: ResMut<DistantWater>| {
+        // A cell the read budget left for later: the old worldspace's, not to be read in
+        // the new one.
+        dw.unread.push((9, 9));
         dw.clear(&mut commands);
     }).unwrap();
     let dw = a.world().resource::<DistantWater>();
     assert!(dw.planes.is_empty());
     assert!(dw.loaded_seen.is_empty());
+    assert!(dw.unread.is_empty());
     assert!(old_planes.iter().all(|e| a.world().get_entity(*e).is_err()));
 
     settle_distant_water(&mut a);

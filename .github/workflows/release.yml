@@ -72,6 +72,9 @@ jobs:
         # (engine/nvforever/src/reports/mod.rs); local builds never do.
         env:
           NVF_OFFICIAL_BUILD: "1"
+          # What the build tells the co-op service it came from (#4939): this repository,
+          # or a fork's own name when a fork runs this workflow. Self-reported, a label only.
+          NVF_BUILD_ORIGIN: ${{ github.repository }}
 
       # The newest glibc any shipped binary asks for must not pass the floor: on an older
       # system the loader refuses the program with no window and no log. Weak references

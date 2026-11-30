@@ -71,7 +71,11 @@
 //!   light actually makes you less stealthy" and Broad Daylight's "the light's sneak
 //!   penalty"; observed: the base effect PipLight 00021EC4, archetype Light, names that
 //!   LIGH; hypothesis: the penalty is that light in the light level, docs/design/detection.md §9].
-//!   Our own flashlight cone is not counted: it is not the game's light.
+//!   Our own flashlight cone is not counted: it is not the game's light. Nor is another
+//!   co-op player's (`flashlight::PeerFlashlight`): on the host, where their puppets are
+//!   measured, each puppet whose player has the flashlight on gets the Pip-Boy light at
+//!   its own chest instead, counted for it alone (`coop::LitPuppets`), so their light
+//!   makes them, not this player, easier to see [design].
 //! - **Moving and running**: from how far an actor went since the last measurement
 //!   [engineering choice]; the player moves only while its movement controls are held (a
 //!   placement settling, a push or a slide makes no footsteps; #2286) and runs when
@@ -160,6 +164,7 @@ pub struct DetectionPlugin;
 impl Plugin for DetectionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DetectionState>()
+            .add_message::<crate::coop::PuppetShot>()
             .add_systems(Update, measure.after(nvf_play::PlaySet::Scripts).before(crate::residents::drive))
             .add_systems(Last, report);
     }
@@ -293,6 +298,17 @@ struct Person {
     swimming: bool,
     /// Its character is airborne (physics: not grounded and not swimming; IsInAir).
     in_air: bool,
+}
+
+/// The chest light a lit puppet carries for itself alone: the Pip-Boy light (radius,
+/// strength) on `chest`, when `id` is among the lit puppets.
+fn puppet_light(
+    pip: Option<(f32, f32)>,
+    lit: Option<&std::collections::HashSet<u32>>,
+    id: u32,
+    chest: [f32; 3],
+) -> Option<([f32; 3], f32, f32)> {
+    pip.filter(|_| lit.is_some_and(|l| l.contains(&id))).map(|(radius, lum)| (chest, radius, lum))
 }
 
 impl Person {
@@ -726,11 +742,15 @@ type Watched = (&'static ActorRig, &'static GlobalTransform, &'static InheritedV
 
 /// The light sources, the camera and the worldspace's records.
 type Scene<'w, 's> = (
-    Query<'w, 's, (&'static PointLight, &'static GlobalTransform, &'static InheritedVisibility)>,
-    Query<'w, 's, (&'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), Without<crate::flashlight::PlayerFlashlight>>,
+    Query<'w, 's, (&'static PointLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
+    Query<'w, 's, (&'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
     Query<'w, 's, &'static GlobalTransform, With<PlayerCamera>>,
     Option<Res<'w, WorldData>>,
+    Option<Res<'w, crate::coop::LitPuppets>>,
 );
+
+/// Lights that are no flashlight: this player's or another co-op player's.
+type NotFlashlight = (Without<crate::flashlight::PlayerFlashlight>, Without<crate::flashlight::PeerFlashlight>);
 
 /// What the player is doing and where, the player's weapons and the sky.
 type Inputs<'w> = (
@@ -781,10 +801,12 @@ fn measure(
     mut phys: Option<ResMut<PhysState>>,
     (player, intent, control, location, combat, sky, flashlight): Inputs,
     mut shots: MessageReader<ShotFired>,
-    (mut impacts, mut hits, mut booms): (MessageReader<ImpactFx>, MessageReader<ActorHit>, MessageReader<ExplosionFx>),
+    (mut impacts, mut hits, mut booms, mut puppet_shots): (MessageReader<ImpactFx>, MessageReader<ActorHit>, MessageReader<ExplosionFx>, MessageReader<crate::coop::PuppetShot>),
     (sfx, visuals): (Option<Res<Sfx>>, Option<Res<ShotVisuals>>),
-    actors: Query<Watched>,
-    (point_lights, spot_lights, camera, world): Scene,
+    // Co-op puppets (coop.rs) are other players: on the host, targets as the player is
+    // (their actors' AI is off, so they watch nobody); elsewhere, not measured at all.
+    actors: Query<(Watched, Has<crate::coop::Puppet>)>,
+    (point_lights, spot_lights, camera, world, lit_puppets): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
 ) {
@@ -792,6 +814,14 @@ fn measure(
     // Shots, heard at the next measurement.
     for s in shots.read() {
         hear_shot(state, combat.as_deref().and_then(|c| c.forms.weapons.get(&s.weapon)), s);
+    }
+    // The other players' shots too (coop.rs), heard as the player's are.
+    for s in puppet_shots.read() {
+        let level = combat.as_deref().and_then(|c| c.forms.weapons.get(&s.weapon)).and_then(|w| w.sound_level.as_deref());
+        let loud = level.map_or(0.0, |l| state.settings.unwrap_or_default().firing_sound(l));
+        let heard = state.shots.entry(s.shooter.0).or_default();
+        *heard = heard.max(loud);
+        state.shot_levels.insert(s.shooter.0, loud);
     }
     let settings_now = state.settings.unwrap_or_default();
     let level = |l: Option<&str>| l.map(|l| settings_now.firing_sound(l));
@@ -907,8 +937,8 @@ fn measure(
     // The drawn bodies (dying or dead), measured from the player's camera alone for
     // GetLineOfSight ([`bodies_seen`]), at the point the camera looks for.
     let mut bodies: Vec<(u32, [f32; 3])> = Vec::new();
-    for (rig, g, vis, dying, corpse, name) in &actors {
-        if !vis.get() {
+    for ((rig, g, vis, dying, corpse, name), puppet) in &actors {
+        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) {
             continue;
         }
         if dying || corpse || rt.game.is_dead(FormId(rig.reference)) {
@@ -958,16 +988,21 @@ fn measure(
     }
     // The Pip-Boy light, on the player while it is on (the module notes).
     let pip_on = flashlight.as_deref().is_some_and(|f| f.on);
-    if pip_on {
-        let pip = *state.pip_light.get_or_insert_with(|| {
+    let lit_puppets = lit_puppets.as_deref().map(|l| &l.0).filter(|l| !l.is_empty());
+    let pip = if pip_on || lit_puppets.is_some() {
+        *state.pip_light.get_or_insert_with(|| {
             let w = world.as_deref()?;
             let l = fnv_world::lighting::light_data(w.lo, w.schema, PIPBOY_LIGHT)?;
             Some((l.radius, strength(l.color.map(|b| b as f32 / 255.0))))
-        });
-        if let (Some((radius, lum)), Some(p)) = (pip, people.first()) {
-            lights.push((p.chest(), radius, lum));
-        }
+        })
+    } else {
+        None
+    };
+    if let (true, Some((radius, lum)), Some(p)) = (pip_on, pip, people.first()) {
+        lights.push((p.chest(), radius, lum));
     }
+    // Another player's Pip-Boy light, on their puppet's chest, for that puppet alone.
+    let own_light = |p: &Person| puppet_light(pip, lit_puppets, p.id, p.chest());
     // Outdoors with the sun up, whether something shades each one from it.
     let sun = sky.as_deref().filter(|s| s.interior.is_none()).map(SkyState::sun_dir_game).filter(|d| d[2] > 0.0);
     let mut sunlit = vec![true; people.len()];
@@ -987,7 +1022,14 @@ fn measure(
         state.stats.sun_measured += people.len();
         state.stats.shaded += sunlit.iter().filter(|lit| !**lit).count();
     }
-    let light: Vec<f64> = people.iter().zip(&sunlit).map(|(p, &lit)| light_at(sky.as_deref(), &lights, p.chest(), lit)).collect();
+    let light: Vec<f64> = people
+        .iter()
+        .zip(&sunlit)
+        .map(|(p, &lit)| match own_light(p) {
+            Some(own) => light_at(sky.as_deref(), &[lights.as_slice(), &[own]].concat(), p.chest(), lit),
+            None => light_at(sky.as_deref(), &lights, p.chest(), lit),
+        })
+        .collect();
     if let Some(g) = gauges.as_deref_mut() {
         g.light = light.first().copied().unwrap_or(0.0) as f32;
     }
@@ -1521,6 +1563,28 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lit_puppet_alone_gets_the_chest_light() {
+        let pip = Some((300.0, 0.8));
+        let chest = [1.0, 2.0, 3.0];
+        let lit: std::collections::HashSet<u32> = [7].into();
+        assert_eq!(puppet_light(pip, Some(&lit), 7, chest), Some((chest, 300.0, 0.8)));
+        assert_eq!(puppet_light(pip, Some(&lit), 8, chest), None, "an unlit puppet");
+        assert_eq!(puppet_light(pip, None, 7, chest), None, "nobody lit");
+        assert_eq!(puppet_light(None, Some(&lit), 7, chest), None, "no light data");
+    }
+
+    #[test]
+    fn no_flashlight_counts_as_a_light_in_the_world() {
+        // This player's and another co-op player's flashlights are skipped; a world lamp is not.
+        let mut world = World::new();
+        let lamp = world.spawn(PointLight::default()).id();
+        world.spawn((PointLight::default(), crate::flashlight::PlayerFlashlight));
+        world.spawn((PointLight::default(), crate::flashlight::PeerFlashlight(1, nvf_coop::net::LightLook::default())));
+        let seen: Vec<Entity> = world.query_filtered::<Entity, (With<PointLight>, NotFlashlight)>().iter(&world).collect();
+        assert_eq!(seen, vec![lamp]);
+    }
 
     #[test]
     fn combat_distraction_excludes_own_targets_and_lost_detectors() {

@@ -902,7 +902,8 @@ pub struct ViewKey {
     /// The far buffer's scale in force ([`scale_in_force`] of the row's cloud level), as its `f64`
     /// bits (the key is `Eq`). A level switch changes the size the render world wants; with the
     /// scale here the epoch moves on the switch's own frame, so that frame hands back instead of
-    /// keeping the last buffer while the trace waits for the new size (#5078).
+    /// keeping the last buffer while the trace waits for the new size (#5078). Reference mode keys
+    /// 0: it traces the render size whatever the level.
     pub buffer_scale: u64,
 }
 
@@ -1430,7 +1431,8 @@ pub(crate) fn follow_medium(
         prepasses: [depth, normal, motion],
         occlusion: occlusion.is_some_and(|ao| crate::ssao::in_lighting(ao, crate::ssao_lighting::hook_state())),
         sun: sun.as_ref().map_or([false; 3], |v| [v.active(), v.cloud_on(), v.terrain_on()]),
-        buffer_scale: scale_in_force(request.level).to_bits(),
+        // Reference mode traces the render size whatever the level: its scale changes no buffer.
+        buffer_scale: if *MODE == MediumMode::Reference { 0 } else { scale_in_force(request.level).to_bits() },
     });
     if request.wanted && !state.aids_told {
         state.aids_told = true;

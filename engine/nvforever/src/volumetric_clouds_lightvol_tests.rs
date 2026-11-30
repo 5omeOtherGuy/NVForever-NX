@@ -847,9 +847,12 @@ fn the_light_volume_holds_a_frame_it_cannot_encode() {
     assert!(p.event.is_none() && p.fronts.iter().all(Option::is_some), "{p:?}");
     s.encoded();
     // A plan made and not encoded (a genuine failure) still drops everything, held frames or not.
+    // The held frames after it give the trace no front: the plan's promotions were never written.
     s.plan(&u, cam);
     for _ in 0..3 {
-        assert_eq!(s.hold(&u, cam).event, None);
+        let h = s.hold(&u, cam);
+        assert_eq!((h.fronts, h.event), ([None, None], None));
+        assert_eq!((h.trace.lv.y, h.trace.lv.z), (0.0, 0.0), "no level read while a plan is pending");
     }
     let p = s.plan(&u, cam);
     assert_eq!(p.fronts, [None, None], "nothing claimed that was not written");

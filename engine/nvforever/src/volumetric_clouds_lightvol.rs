@@ -734,9 +734,19 @@ impl LvSchedule {
     /// no work, and the state as it stands: no drop checks, no layer counted, `pending` and the
     /// last uniform untouched (#5078). A [`LvSchedule::plan`] made and then not encoded still resets
     /// everything at the next plan; a held frame never does. The trace's uniform is the fronts' as
-    /// [`LvSchedule::plan`] gives it, for this camera.
+    /// [`LvSchedule::plan`] gives it, for this camera. While the last plan is still pending (made and
+    /// not encoded) its fronts are not trusted: a front promoted by that plan never had its last
+    /// layers written, so the held frame gives the trace no front at all (the legacy light), until
+    /// the next plan resets.
     pub fn hold(&self, u: &CloudVolumeUniform, cam: Vec3) -> LvPlan {
         let field = DVec2::new(f64::from(cam.x), f64::from(cam.z)) + lv_drift_units(u);
+        if self.pending {
+            let mut none = self.clone();
+            for level in &mut none.levels {
+                level.front = None;
+            }
+            return LvPlan { levels: [None, None], fronts: [None, None], trace: none.trace_block(u, cam, field), event: None };
+        }
         LvPlan { levels: [None, None], fronts: self.fronts(), trace: self.trace_block(u, cam, field), event: None }
     }
 

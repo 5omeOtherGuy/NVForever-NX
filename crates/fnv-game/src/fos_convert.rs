@@ -1008,7 +1008,7 @@ pub fn convert_fos(
                 }
             }
 
-            // Player Power Armor Training flag (`SetPCCanUsePowerArmor`) [hypothesis].
+            // Player Power Armor Training flag (`SetPCCanUsePowerArmor`) [observed: save-files §6.4].
             // Must be applied before `apply_player_inventory` so worn Power Armor pieces
             // (item extra `0x16`) pass `World::equip_check` rather than being refused with
             // `SimError::NoPowerArmorTraining`.
@@ -1016,7 +1016,6 @@ pub fn convert_fos(
                 g.player.power_armor = true;
                 g.world.set_power_armor_training(true);
                 inc_ok("player_power_armor_training");
-                inc_hyp("player_power_armor_training (ACHR 0x14 tail flag) [hypothesis]");
             }
 
             match &p.inventory {

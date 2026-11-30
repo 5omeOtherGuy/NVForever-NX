@@ -326,10 +326,11 @@ fn fos_convert_restores_power_armor_training_and_equips_worn_power_armor() {
     assert_eq!(converted.report.converted.get("player_power_armor_training"), Some(&1));
     assert_eq!(converted.report.converted.get("player_equipped"), Some(&3));
     assert!(
-        converted
+        !converted
             .report
             .hypothesis_fields
-            .contains_key("player_power_armor_training (ACHR 0x14 tail flag) [hypothesis]")
+            .keys()
+            .any(|field| field.starts_with("player_power_armor_training"))
     );
     assert!(
         !converted.report.skipped.keys().any(|k| k.starts_with("player_equipped")),
@@ -375,7 +376,8 @@ fn fos_convert_refuses_worn_power_armor_when_flag_is_zero_or_corrupt() {
         !zero
             .report
             .hypothesis_fields
-            .contains_key("player_power_armor_training (ACHR 0x14 tail flag) [hypothesis]")
+            .keys()
+            .any(|field| field.starts_with("player_power_armor_training"))
     );
     assert_eq!(zero.report.converted.get("player_equipped"), Some(&1));
 

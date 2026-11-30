@@ -434,7 +434,7 @@ pub struct FosPlayer {
     /// Player Power Armor Training flag (`SetPCCanUsePowerArmor`) from the `ACHR 0x14`
     /// post-inventory tail (`u8 |` at offset `-46` before the 11-slot `ref3 |` array,
     /// the 5th of 6 `u8 |` bytes following `f32 |` and preceding `7 × (u32 |) + u8 | +
-    /// u32 |`; §6.4) [hypothesis].
+    /// u32 |`; §6.4) [observed: 2026-11-30 A/B/A captures].
     pub power_armor_training: Option<bool>,
 }
 
@@ -3226,10 +3226,10 @@ impl Fos {
     }
 
     /// Extract the player's Power Armor Training flag (`SetPCCanUsePowerArmor`) from the
-    /// `ACHR 0x14` tail immediately before the 11-slot `ref3 |` array (§6.4) [hypothesis].
+    /// `ACHR 0x14` tail before the 11-slot `ref3 |` array [observed: 2026-11-30, §6.4].
     ///
-    /// Anchors on the last `AD DE AD DE |` marker and validates the exact 17 bar-delimited
-    /// prefix fields (`f32 | 6 × (u8 |) 7 × (u32 |) u8 | u32 |`) immediately before the
+    /// Anchors on the last `AD DE AD DE |` marker and validates the 16 prefix fields
+    /// bounded by 17 delimiters (`f32 | 6 × (u8 |) 7 × (u32 |) u8 | u32 |`) immediately before the
     /// 11-slot `ref3 |` array, checking that every slot resolves cleanly and that the flag
     /// byte at `i - 46` (5th of the 6 `u8 |` bytes) is strictly boolean (`0` or `1`).
     /// Fails closed (`None`) if zero or multiple anchors match or any byte fails validation.

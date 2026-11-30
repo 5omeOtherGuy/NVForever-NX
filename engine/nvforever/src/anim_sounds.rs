@@ -69,7 +69,7 @@ use nvf_play::phys::PhysState;
 use nvf_play::player::{Player, BodySet};
 use nvf_play::combat::{is_dead, ActorHit};
 use nvf_play::script::ScriptState;
-use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, Sfx, SoundSource};
+use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, SecondListener, Sfx, SoundSource};
 use fnv_actor::anim_sounds::{creature_key_type, creature_sound, creature_sound_type_name, creature_sounds, pick_creature_sound, CreatureSound};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlayWorld};
@@ -79,10 +79,28 @@ use std::sync::Arc;
 /// Actors farther than this from the player's feet are not heard, game units [design:
 /// most footstep records fade out well within it].
 pub const ACTOR_RANGE: f32 = 3000.0;
+
+/// Whether an actor at `feet` is beyond [`ACTOR_RANGE`] of the player's feet
+/// (`listener`) and of split screen's player 2 (`nvf_play::sfx::SecondListener`, its
+/// eye) [design].
+fn out_of_range(feet: Vec3, listener: Vec3, second: Option<&SecondListener>) -> bool {
+    feet.distance(listener) > ACTOR_RANGE && SecondListener::ear(second).is_none_or(|e| feet.distance(Vec3::from_array(e.eye)) > ACTOR_RANGE)
+}
 /// A clip first seen less than this far into its time is heard from its start, seconds.
 const JUST_STARTED: f32 = 0.1;
 /// The share of its layer a clip needs to be heard.
 const HEARD_WEIGHT: f32 = 0.5;
+/// Whether a layer of the player's rig is heard: one with at least [`HEARD_WEIGHT`] of its
+/// layer, or one coming in to that share (asked for, not fading out). A clip coming in is
+/// heard from its start [design, #4827: with animation smoothing the walk clip fades in,
+/// and its first footfall, near its start, passed while its weight was under half; the
+/// clip was then first seen part-way through and that step dropped, so the first footstep
+/// came half a stride late]. A clip going out and the one coming in are kept from stepping
+/// twice by [`MIN_STEP_GAP`].
+fn player_layer_heard(l: &nvf_assets::anim_blend::Layer) -> bool {
+    l.weight * l.ease >= HEARD_WEIGHT || (!l.is_leaving() && l.target >= HEARD_WEIGHT)
+}
+
 /// The shortest time between two footfalls (or two rustles) of one actor, seconds: two
 /// movement clips crossfading can pass their keys a frame or two apart [design].
 const MIN_STEP_GAP: f32 = 0.2;
@@ -159,7 +177,7 @@ pub struct AnimSounds {
     /// audio `HEARD_WEIGHT` and `Sfx` availability so blend-in/blend-out script keys
     /// never drop) [design].
     script_last: HashMap<Playing, f32>,
-    /// Distinct `ScriptLine:` commands that failed to compile or run, logged once each.
+    /// Bounded set of failed `ScriptLine:` commands already logged this session.
     script_failed: HashSet<String>,
     /// Total KF `ScriptLine:` text-key commands executed this session.
     script_lines_run: u32,
@@ -456,7 +474,7 @@ fn player_keys(
     let who = Who::Player(first);
     seen.clear();
     let mut heard: Vec<(&Clip, KeySound)> = Vec::new();
-    for l in a.layers.iter().filter(|l| l.weight * l.ease >= HEARD_WEIGHT) {
+    for l in a.layers.iter().filter(|l| player_layer_heard(l)) {
         let playing = (who, Arc::as_ptr(&l.clip) as usize, l.tag);
         for k in keys_of(&s.last, &mut seen, playing, &l.clip, l.sample_time(a.phase), l.mode == Mode::Once).into_iter().filter_map(parse) {
             heard.push((&l.clip, k));
@@ -502,8 +520,46 @@ fn script_keys_of<'a>(
     passed(&clip.text_keys, clip.start, from, now).collect()
 }
 
-/// Execute kNVSE `ScriptLine:` KF animation text keys passed on the player's rigs and
-/// drawn NPCs (e.g. B42 Inject / B42 Interact / B42 Loot attach/detach/sound triggers).
+/// Track both rigs' clocks so changing POV cannot replay previously passed keys.
+/// The shown rig alone contributes commands [design].
+fn player_script_lines(
+    first: Option<&nvf_assets::anim_blend::Animator>,
+    third: Option<&nvf_assets::anim_blend::Animator>,
+    first_shown: bool,
+    last: &HashMap<Playing, f32>,
+    seen: &mut Vec<(Playing, f32)>,
+    queued: &mut Vec<(FormId, String)>,
+) {
+    for (first_person, animator) in [(true, first), (false, third)] {
+        let Some(a) = animator else { continue };
+        for l in &a.layers {
+            if l.weight <= 0.0 || (l.ease <= 0.0 && l.is_leaving()) {
+                continue;
+            }
+            if !l.clip.text_keys.iter().any(|(_, k)| parse_script_line(k).is_some()) {
+                continue;
+            }
+            let playing = (Who::Player(first_person), Arc::as_ptr(&l.clip) as usize, l.tag);
+            let now = l.sample_time(a.phase);
+            if first_person == first_shown {
+                let keys = script_keys_of(last, seen, playing, &l.clip, now, l.mode == Mode::Once);
+                queued.extend(keys.into_iter().filter_map(parse_script_line).map(|cmd| (FormId::PLAYER_REF, cmd.to_owned())));
+            } else {
+                seen.push((playing, now));
+            }
+        }
+    }
+}
+
+/// Remember a failure for once-per-command logging within the same limits as the cache.
+fn remember_script_failure(failed: &mut HashSet<String>, cmd: &str) -> bool {
+    use fnv_game::game::{ANIM_SCRIPT_LINE_MAX_BYTES, ANIM_SCRIPT_LINE_MAX_ENTRIES};
+    cmd.len() <= ANIM_SCRIPT_LINE_MAX_BYTES
+        && failed.len() < ANIM_SCRIPT_LINE_MAX_ENTRIES
+        && failed.insert(cmd.to_owned())
+}
+
+/// Execute KF `ScriptLine:` text keys passed on the shown player rig and drawn NPCs.
 /// Runs independently of audio (`Sfx`) and without the `HEARD_WEIGHT` audio threshold so
 /// keys near `BlendIn` or `BlendOut` always fire [design].
 fn run_script_lines(
@@ -518,43 +574,9 @@ fn run_script_lines(
     let s = &mut *s;
     seen.clear();
     let mut queued: Vec<(FormId, String)> = Vec::new();
-    let mut collect_animator = |a: &nvf_assets::anim_blend::Animator, who: Who, special_only: bool| {
-        for l in &a.layers {
-            if l.weight <= 0.0 || (l.ease <= 0.0 && l.is_leaving()) {
-                continue;
-            }
-            if special_only && !(l.tag >= crate::player_body::TAG_SPECIAL && l.tag < 0x4000_0000) {
-                continue;
-            }
-            if !l.clip.text_keys.iter().any(|(_, k)| parse_script_line(k).is_some()) {
-                continue;
-            }
-            let playing = (who, Arc::as_ptr(&l.clip) as usize, l.tag);
-            let now = l.sample_time(a.phase);
-            for k in script_keys_of(&s.script_last, &mut seen, playing, &l.clip, now, l.mode == Mode::Once) {
-                if let Some(cmd) = parse_script_line(k) {
-                    queued.push((FormId::PLAYER_REF, cmd.to_string()));
-                }
-            }
-        }
-    };
     if let Some(body) = body.as_deref() {
         let (first, third, first_shown) = body.script_animators();
-        if first_shown {
-            if let Some(a) = first {
-                collect_animator(a, Who::Player(true), false);
-            }
-            if let Some(a) = third {
-                collect_animator(a, Who::Player(false), true);
-            }
-        } else {
-            if let Some(a) = third {
-                collect_animator(a, Who::Player(false), false);
-            }
-            if let Some(a) = first {
-                collect_animator(a, Who::Player(true), true);
-            }
-        }
+        player_script_lines(first, third, first_shown, &s.script_last, &mut seen, &mut queued);
     }
     for (e, bp, rig) in &actors {
         let who = Who::Actor(e);
@@ -589,7 +611,7 @@ fn run_script_lines(
                     s.script_lines_run += 1;
                 }
                 Err(err) => {
-                    if s.script_failed.insert(cmd.clone()) {
+                    if remember_script_failure(&mut s.script_failed, &cmd) {
                         debug!("anim scriptline failed on {:08X}: {cmd:?}: {err}", actor.0);
                     }
                 }
@@ -638,6 +660,7 @@ fn actor_keys(
     mut s: ResMut<AnimSounds>,
     sfx: Option<Res<Sfx>>,
     player: Option<Res<Player>>,
+    second: Option<Res<SecondListener>>,
     mut phys: Option<ResMut<PhysState>>,
     d: Res<PlayWorld>,
     location: Res<Location>,
@@ -658,7 +681,7 @@ fn actor_keys(
     let mut moved: HashMap<Entity, Vec3> = HashMap::new();
     for (e, bp, gt, rig, lo) in &actors {
         let feet = bevy_to_game(gt.translation());
-        if feet.distance(listener) > ACTOR_RANGE {
+        if out_of_range(feet, listener, second.as_deref()) {
             continue;
         }
         let who = Who::Actor(e);
@@ -852,6 +875,7 @@ fn actor_jumps(
     sfx: Option<Res<Sfx>>,
     mut air: MessageReader<ActorAir>,
     player: Option<Res<Player>>,
+    second: Option<Res<SecondListener>>,
     mut phys: Option<ResMut<PhysState>>,
     d: Res<PlayWorld>,
     location: Res<Location>,
@@ -872,7 +896,7 @@ fn actor_jumps(
             AirChange::Landed { air } if air >= LAND_AIR => true,
             _ => continue,
         };
-        if Vec3::from_array(m.feet).distance(listener) > ACTOR_RANGE {
+        if out_of_range(Vec3::from_array(m.feet), listener, second.as_deref()) {
             continue;
         }
         // Coming up out of water or falling into it is no jump on the ground.
@@ -1225,12 +1249,12 @@ mod tests {
     }
 
     #[test]
-    fn script_keys_fire_from_start_through_blend_out_on_b42_stimpak_timeline() {
+    fn script_keys_fire_from_start_through_blend_out() {
         let mut c = clip(&[
             (0.0, "start"),
-            (0.0333, r#"ScriptLine: Goo1.AuxVarSetStr "*_InjMP" "B42Inject\Stimpak01.nif""#),
-            (0.1000, r#"ScriptLine: Goo1.AuxVarSetFlt "*_InjM" 1"#),
-            (1.5667, r#"ScriptLine: Goo1.AuxVarSetFlt "*_InjM" 3"#),
+            (0.0333, r#"ScriptLine: FixtureRef.AuxVarSetStr "*_FixturePath" "Fixture\Prop.nif""#),
+            (0.1000, r#"ScriptLine: FixtureRef.AuxVarSetFlt "*_FixturePhase" 1"#),
+            (1.5667, r#"ScriptLine: FixtureRef.AuxVarSetFlt "*_FixturePhase" 3"#),
             (1.6333, "End"),
         ]);
         c.stop = 1.6333;
@@ -1249,11 +1273,61 @@ mod tests {
         };
         assert_eq!(
             step(&mut last, &mut seen, 0.05),
-            vec![r#"Goo1.AuxVarSetStr "*_InjMP" "B42Inject\Stimpak01.nif""#]
+            vec![r#"FixtureRef.AuxVarSetStr "*_FixturePath" "Fixture\Prop.nif""#]
         );
-        assert_eq!(step(&mut last, &mut seen, 0.12), vec![r#"Goo1.AuxVarSetFlt "*_InjM" 1"#]);
+        assert_eq!(step(&mut last, &mut seen, 0.12), vec![r#"FixtureRef.AuxVarSetFlt "*_FixturePhase" 1"#]);
         assert!(step(&mut last, &mut seen, 1.00).is_empty());
-        assert_eq!(step(&mut last, &mut seen, 1.60), vec![r#"Goo1.AuxVarSetFlt "*_InjM" 3"#]);
+        assert_eq!(step(&mut last, &mut seen, 1.60), vec![r#"FixtureRef.AuxVarSetFlt "*_FixturePhase" 3"#]);
         assert!(step(&mut last, &mut seen, 1.6333).is_empty());
+    }
+
+    #[test]
+    fn special_script_line_dispatches_once_with_both_player_rigs_playing() {
+        use nvf_assets::anim_blend::Animator;
+
+        let clip = Arc::new(clip(&[(0.04, "ScriptLine: AddItem TestItem 1")]));
+        let animator = || {
+            let mut animator = Animator::new(Arc::default(), Vec::new(), None);
+            let layer = animator.want(&clip, 1001, 1.0, Mode::Once, 0.0);
+            animator.layers[layer].time = 0.05;
+            animator
+        };
+        let (first, third) = (animator(), animator());
+        let mut seen = Vec::new();
+        let mut queued = Vec::new();
+        player_script_lines(Some(&first), Some(&third), true, &HashMap::new(), &mut seen, &mut queued);
+        assert_eq!(queued, [(FormId::PLAYER_REF, "AddItem TestItem 1".into())]);
+
+        let last = seen.drain(..).collect();
+        queued.clear();
+        player_script_lines(Some(&first), Some(&third), false, &last, &mut seen, &mut queued);
+        assert!(queued.is_empty(), "a POV change must not replay the command");
+    }
+
+    #[test]
+    fn script_failure_tracking_does_not_retain_overlong_commands() {
+        use fnv_game::game::ANIM_SCRIPT_LINE_MAX_BYTES;
+
+        let mut failed = HashSet::new();
+        let at_limit = "x".repeat(ANIM_SCRIPT_LINE_MAX_BYTES);
+        assert!(remember_script_failure(&mut failed, &at_limit));
+        for suffix in 0..10 {
+            assert!(!remember_script_failure(&mut failed, &format!("{at_limit}{suffix}")));
+        }
+        assert_eq!(failed.len(), 1);
+    }
+
+    #[test]
+    fn script_failure_tracking_stops_at_the_entry_limit() {
+        use fnv_game::game::ANIM_SCRIPT_LINE_MAX_ENTRIES;
+
+        let mut failed = HashSet::new();
+        for index in 0..ANIM_SCRIPT_LINE_MAX_ENTRIES {
+            assert!(remember_script_failure(&mut failed, &format!("Command {index}")));
+        }
+        for index in 0..10 {
+            assert!(!remember_script_failure(&mut failed, &format!("Rejected {index}")));
+        }
+        assert_eq!(failed.len(), ANIM_SCRIPT_LINE_MAX_ENTRIES);
     }
 }

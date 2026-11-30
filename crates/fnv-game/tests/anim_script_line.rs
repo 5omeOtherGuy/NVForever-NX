@@ -1,5 +1,4 @@
-//! Unit tests for `Game::run_anim_script_line` (kNVSE `ScriptLine:` KF animation text-key
-//! execution, as used by B42 Inject / B42 Interact / B42 Loot).
+//! Tests for KF text-key statement execution on a synthetic fixture.
 
 use crate::common::{record, sub, tes4, top, z};
 use fnv_esm::{LoadOrder, Plugin, Schema};
@@ -9,13 +8,13 @@ use fnv_script::FunctionTable;
 use fnv_sim::{FormId, FormStore, RefTable, World};
 use std::path::PathBuf;
 
-const GOO1: u32 = 0x801;
+const FIXTURE_REF: u32 = 0x801;
 
 #[test]
-fn anim_script_line_executes_b42_inject_auxvars_and_caches_compilation() {
+fn anim_script_line_executes_auxvars_and_caches_compilation() {
     let bytes = [
         tes4(),
-        top(b"MISC", &record(b"MISC", 0, GOO1, &[sub(b"EDID", z("Goo1"))])),
+        top(b"MISC", &record(b"MISC", 0, FIXTURE_REF, &[sub(b"EDID", z("FixtureRef"))])),
     ]
     .concat();
     let plugins = [Plugin::parse(&bytes, "AnimScriptLine.esm".into()).unwrap()];
@@ -35,20 +34,20 @@ fn anim_script_line_executes_b42_inject_auxvars_and_caches_compilation() {
 
     g.run_anim_script_line(
         FormId::PLAYER_REF,
-        r#"Goo1.AuxVarSetStr "*_InjMP" "B42Inject\Stimpak01.nif""#,
+        r#"FixtureRef.AuxVarSetStr "*_FixturePath" "Fixture\Prop.nif""#,
     )
     .expect("AuxVarSetStr ScriptLine compiles and runs");
-    g.run_anim_script_line(FormId::PLAYER_REF, r#"Goo1.AuxVarSetFlt "*_InjM" 1"#)
+    g.run_anim_script_line(FormId::PLAYER_REF, r#"FixtureRef.AuxVarSetFlt "*_FixturePhase" 1"#)
         .expect("AuxVarSetFlt ScriptLine compiles and runs");
 
-    assert_eq!(q(&mut g, r#"Goo1.AuxVarGetStr "*_InjMP""#), XVal::Str(r"B42Inject\Stimpak01.nif".into()));
-    assert_eq!(q(&mut g, r#"Goo1.AuxVarGetFlt "*_InjM""#), XVal::Num(1.0));
+    assert_eq!(q(&mut g, r#"FixtureRef.AuxVarGetStr "*_FixturePath""#), XVal::Str(r"Fixture\Prop.nif".into()));
+    assert_eq!(q(&mut g, r#"FixtureRef.AuxVarGetFlt "*_FixturePhase""#), XVal::Num(1.0));
 
     // Repeating the same line hits the cache and updates the value cleanly.
-    g.run_anim_script_line(FormId::PLAYER_REF, r#"Goo1.AuxVarSetFlt "*_InjM" 3"#)
+    g.run_anim_script_line(FormId::PLAYER_REF, r#"FixtureRef.AuxVarSetFlt "*_FixturePhase" 3"#)
         .expect("detach ScriptLine runs");
-    assert_eq!(q(&mut g, r#"Goo1.AuxVarGetFlt "*_InjM""#), XVal::Num(3.0));
-    g.run_anim_script_line(FormId::PLAYER_REF, r#"Goo1.AuxVarSetFlt "*_InjM" 1"#)
+    assert_eq!(q(&mut g, r#"FixtureRef.AuxVarGetFlt "*_FixturePhase""#), XVal::Num(3.0));
+    g.run_anim_script_line(FormId::PLAYER_REF, r#"FixtureRef.AuxVarSetFlt "*_FixturePhase" 1"#)
         .expect("cached ScriptLine re-runs");
-    assert_eq!(q(&mut g, r#"Goo1.AuxVarGetFlt "*_InjM""#), XVal::Num(1.0));
+    assert_eq!(q(&mut g, r#"FixtureRef.AuxVarGetFlt "*_FixturePhase""#), XVal::Num(1.0));
 }

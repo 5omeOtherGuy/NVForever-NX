@@ -63,7 +63,7 @@ Get/SetHUDVisibilityOverride (`crate::nvse_hud`, `Game::hud.visibility`).
 
 | Function | NVForever |
 |---|---|
-| GetScreenTrait `trait` | 0, 1 the UI's width and height, 2, 3 the window's pixels, 4 the resolution converter [documented: the page's table]: in interface units with no menu open too, 960 high and 960 × width/height wide, the converter 960/height [observed: sup6 screen, `1706.67 960 1280 720 1.33333` in a 1280 × 720 window; as the hud_menus capture of 2026-10-31, menu-xml.md]. Worked out from the window, not from `screen()` (which keeps pixels with no menu open). With no window, a headless run, 0 for all five [decision: these are the window's values; a headless run does not read the player's display settings, so the lab's run does not depend on the machine] |
+| GetScreenTrait `trait` | 0, 1 the UI's width and height, 2, 3 the window's pixels, 4 the resolution converter [documented: the page's table]: in interface units with no menu open too, 960 high and 960 × width/height wide, the converter 960/height [observed: sup6 screen, `1706.67 960 1280 720 1.33333` in a 1280 × 720 window; as the hud_menus capture of 2026-10-31, menu-xml.md]. Worked out from the window, not from `screen()` (which keeps pixels with no menu open). With no window, a headless run, 0 for all five [decision: these are the window's values; a headless run does not read the player's display settings, so the lab's run does not depend on the machine]. Out-of-range trait indices (`-1`, `5`) return `0` alongside traits `0..=4` (`1706.7, 960, 1280, 720, 1.3333`) and `GetFontTrait` returns `0` for fonts `0` and `9` and `31/31`, `26`, `52` for fonts `1`, `3`, `8` [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + SUP NVSE Plugin 855, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated staging copy, read-only, `w6d13_12_active_ui_screentrait_fonttrait_and_loadscreen` (`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`): `scr(0,1706.7,960,1280,720,1.3333,0)\|fnt(0=0,1=31/31,3=26,8=52,9=0)`; no DLL or source consulted] |
 | GetFontTrait `font trait` | 0 the base height, 1 the line height [documented]; both are the font file's line height, its first number, in fonts 1-8, and font 9 reads 0 0 [observed: sup6 fonts, `31/31 31/31 26/26 36/36 25/25 34/34 36/36 52/52 0/0`; fonts.md, monofonto_large 31 and glow_monofonto_vl_dialogs 34]. The engine gives its fonts (the install's own files, `nvf_play::interface::FONT_FILES`); a headless run reads the default files (`nvse_sup6::FONT_FILES`) |
 | GetModTraitSTR `index trait` | the plugin's author (0) and description (1), TES4 CNAM and SNAM [documented]; "(null)" for a field the header lacks [observed: sup6 modtraits, `[ipely] [(null)] []` for FalloutNV.esm, which has no SNAM]; "" for another index or trait [observed: the third] (`GameData::plugin_texts`) |
 | GetPCTrait | 0 [decision: no channel to the machine's Windows version, memory and time since it started (the 2026-11-08 brief); follow-up]. The original gave values above 0 for 0, 2 and 6 [observed: sup6 pctraits]: the machine's, not compared |
@@ -97,3 +97,16 @@ hudflags, lockpick.shut, grenade. Followed since: cursor.gradual and cursor.grad
 (§2), fonts (§5, headless too), modtraits (§5). Left: screen (the window's: 0 in a
 headless run by decision, the rule followed in the engine), pctraits (the machine's, by
 decision 0). Did not compile in the original: mouse.moves, mouse.pos (§1).
+
+### 7.1 Wave 6D-4 clean-room `[observed]` confirmations
+
+Confirmed `GetScreenTrait` (`-1` & `5` = `0`), `GetFontTrait` (`0` & `9` = `0`),
+`GetModTraitSTR`, `Get/SetHUDVisibilityFlags`, `GetGrenadeTimeHeld`, `GetCursorTrait`
+(`-1` = `0.0`, rest `255/32/32`), `SetCursorTraitGradual`, and `GetMouseMovement` (`0.0`)
+in Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only `PrintToConsole` probes; zero writes to game install or Saves); zero DLL, PDB, or third-party source consulted, SUP NVSE 855 [observed: probes `w6d4p2_31a_sup6_screen_font_mod`:
+`PROBE|w6d4p2_31a_sup6_screen_font_mod|scr(n=0,0=1706.7,1=960,2=1280,3=720,4=1.333,5=0)|fnt(31,31,z=0,f9=0)|mod([ipely],[(null)],[],oobLen=0)`,
+`w6d4p2_31b_sup6_hud_grenade_pc`:
+`PROBE|w6d4p2_31b_sup6_hud_grenade_pc|hud(131071->15->131071)|gr=0.00|pc(1,0,1)`,
+and `w6d4_32_sup6_cursor_traits_gradual_and_mouse`:
+`PROBE|w6d4_32_sup6_cursor_traits_gradual_and_mouse|ct(n=0.0,0=255.00,1=32.00,2=32.00->0.75,r=0)|grad(2a=0,bm=0)|mp(r=0,xOk=0,yOk=0)|mm(r=0,0.0,0.0)|mw(0,0)`
+(`tools/capture/nvse/catalogs/wave6d4_promote_observed.json`)].

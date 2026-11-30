@@ -63,10 +63,8 @@ pub enum KeySound<'a> {
     Foley { armor: bool, gait: Gait },
 }
 
-/// Read one `ScriptLine: <command>` text key (kNVSE animation text-key script
-/// dispatch, case-insensitive prefix); `None` for any other key or an empty command
-/// [documented: kNVSE README / GECK wiki NiTextKeyExtraData; observed: B42Inject
-/// `.kf` files use both `ScriptLine:` and `scriptLine:`].
+/// Read an NVForever KF `ScriptLine: <command>` key, with a case-insensitive
+/// prefix and a nonempty trimmed command [design, `docs/spec-notes/ext-knvse.md`].
 pub fn parse_script_line(key: &str) -> Option<&str> {
     let key = key.trim();
     let (head, rest) = key.split_once(':')?;
@@ -552,8 +550,8 @@ mod tests {
     #[test]
     fn parse_script_line_handles_case_and_whitespace() {
         assert_eq!(
-            parse_script_line(r#"ScriptLine: Goo1.AuxVarSetStr "*_InjMP" "B42Inject\Stimpak01.nif""#),
-            Some(r#"Goo1.AuxVarSetStr "*_InjMP" "B42Inject\Stimpak01.nif""#)
+            parse_script_line(r#"ScriptLine: FixtureRef.AuxVarSetStr "*_Fixture" "Fixture\Prop.nif""#),
+            Some(r#"FixtureRef.AuxVarSetStr "*_Fixture" "Fixture\Prop.nif""#)
         );
         assert_eq!(parse_script_line("scriptLine: Player.Say Hit"), Some("Player.Say Hit"));
         assert_eq!(parse_script_line("  SCRIPTLINE :  imod MoonshineIS  "), Some("imod MoonshineIS"));

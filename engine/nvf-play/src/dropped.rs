@@ -144,6 +144,16 @@ pub fn ref_pose_from_body(body: &BodyState, local: &Iso, scale: f32) -> ([f32; 3
     ([b[0] - rt[0], b[1] - rt[1], b[2] - rt[2]], r)
 }
 
+/// The body pose (translation, row-major rotation) of a reference placed at `pos`,
+/// `rot`: [`ref_pose_from_body`] the other way, `R_body = R R_local`, `t_body = t + R
+/// (scale · t_local)`.
+pub fn body_pose_from_ref(pos: [f32; 3], rot: &[f32; 9], local: &Iso, scale: f32) -> ([f32; 3], [f32; 9]) {
+    let r = mul(rot, &local.rotation);
+    let t = local.translation.map(|v| v * scale);
+    let rt = [rot[0] * t[0] + rot[1] * t[1] + rot[2] * t[2], rot[3] * t[0] + rot[4] * t[1] + rot[5] * t[2], rot[6] * t[0] + rot[7] * t[1] + rot[8] * t[2]];
+    ([pos[0] + rt[0], pos[1] + rt[1], pos[2] + rt[2]], r)
+}
+
 /// The model a created reference draws and collides with: its base form's world model
 /// (armour's MOD2 ground object, a weapon's MOD4, else MODL:
 /// `BaseObject::world_model_path`), except SpeedTree models, which items never use. A

@@ -529,7 +529,9 @@ fn mark_started(path: &Path) {
 /// the next start reads them as the player's). After the INI is applied and before the
 /// run's smooth terrain is fixed, so it takes effect in this run [design, #3909]. A row
 /// whose switch the command line gives keeps the command line's value, and a command line
-/// that names any row the preset sets leaves the preset untaken. On every machine the INI's
+/// that names any row the preset sets leaves the preset untaken. So does an INI that already
+/// holds such a row or the Quality row, and one holding Anti-aliasing keeps it (the
+/// launcher marks the INI it makes, and a player may set rows there before the first start). On every machine the INI's
 /// first-start mark is cleared afterwards.
 pub fn deck_first_start(world: &mut World) {
     let Some(path) = world.get_resource::<settings::SettingsFile>().and_then(|f| f.0.clone()) else { return };
@@ -547,14 +549,19 @@ pub fn deck_first_start(world: &mut World) {
 fn take_deck_settings(world: &mut World, path: &Path, first: bool, marked: bool) {
     let Some(settings) = world.get_resource::<Settings>() else { return };
     let preset = world.get_resource::<QualityPresets>().and_then(|p| p.presets.iter().find(|p| p.label == STEAM_DECK).cloned());
+    let ini = std::fs::read_to_string(path).unwrap_or_default();
+    let held = |k: &str| fnv_install::ini_get(&ini, "Settings", k).is_some();
     let named: Vec<&str> = preset.iter().flat_map(|p| p.rows.iter().map(|(k, _)| *k).chain(p.choices.iter().map(|(k, _)| *k))).filter(|k| given_for(world, settings, k)).collect();
-    let aa_given = given_for(world, settings, "anti-aliasing");
+    let kept: Vec<&str> = preset.iter().flat_map(|p| p.rows.iter().map(|(k, _)| *k).chain(p.choices.iter().map(|(k, _)| *k))).chain([QUALITY_KEY]).filter(|k| held(k)).collect();
+    let aa_given = given_for(world, settings, "anti-aliasing") || held("anti-aliasing");
     let aa_row = settings.index("anti-aliasing");
     let mut took = Vec::new();
-    if preset.is_some() && named.is_empty() && pick_quality(world, STEAM_DECK) {
+    if preset.is_some() && named.is_empty() && kept.is_empty() && pick_quality(world, STEAM_DECK) {
         took.push(format!("the {STEAM_DECK} quality preset"));
     } else if !named.is_empty() {
         info!("steam deck: first start; the {STEAM_DECK} preset not taken: the command line sets {}", named.join(", "));
+    } else if !kept.is_empty() {
+        info!("steam deck: first start; the {STEAM_DECK} preset not taken: {} already sets {}", path.display(), kept.join(", "));
     }
     if let (Some(i), false) = (aa_row, aa_given) {
         // Taken, or held already (a pick of the chosen name takes nothing).
@@ -950,6 +957,67 @@ mod tests {
                 // The next start is not a first start.
                 deck_first_start(app.world_mut());
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "deck {deck}: nothing more");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Resource)]
+    struct Aa(&'static str);
+
+    const AA_NAMES: [&str; 3] = ["Off", "SMAA", "MSAA 4x"];
+
+    fn pick_aa(w: &mut World, name: &str) -> bool {
+        let Some(n) = AA_NAMES.iter().find(|n| **n == name) else { return false };
+        let changed = w.resource::<Aa>().0 != *n;
+        w.resource_mut::<Aa>().0 = n;
+        changed
+    }
+
+    /// #3909 review: rows a player set in the launcher before the first start (the launcher
+    /// marks the INI it makes) are kept. Any row the preset sets, or the Quality row, leaves
+    /// the preset untaken; Anti-aliasing keeps its own value.
+    #[test]
+    fn a_steam_decks_first_start_keeps_the_launchers_rows() {
+        let dir = std::env::temp_dir().join(format!("nvf-quality-deck-launcher-{}", std::process::id()));
+        let path = dir.join("NVForever.ini");
+        let head = "[Game]\nPath=/games/FNV\nFirstStart=1\n";
+        // (the launcher's [Settings] lines, preset taken, anti-aliasing after the start)
+        for (rows, taken, aa) in [
+            ("", true, "SMAA"),
+            ("quality=High\n", false, "SMAA"),
+            ("sun-shadows=1\n", false, "SMAA"),
+            ("anti-aliasing=MSAA 4x\n", true, "MSAA 4x"),
+            ("quality=High\nanti-aliasing=Off\n", false, "Off"),
+        ] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let ini = if rows.is_empty() { head.to_string() } else { format!("{head}[Settings]\n{rows}") };
+            std::fs::write(&path, &ini).unwrap();
+            let mut app = app(&[("Low", LOW), ("High", HIGH)]);
+            let start_aa = fnv_install::ini_get(&ini, "Settings", "anti-aliasing").map(|v| AA_NAMES.into_iter().find(|n| *n == v).unwrap()).unwrap_or("Off");
+            app.insert_resource(Aa(start_aa));
+            add_choice_list(
+                &mut app,
+                Setting { key: "anti-aliasing", group: "Display", label: "a", note: "", switches: "", get: |_| false, set: |_, _| {}, slider: None },
+                ChoiceList {
+                    names: |_| AA_NAMES.iter().map(|n| n.to_string()).collect(),
+                    chosen: |w| w.resource::<Aa>().0.to_string(),
+                    pick: pick_aa,
+                    save: |w| w.resource::<Aa>().0.to_string(),
+                    load: pick_aa,
+                    ask_keep: false,
+                },
+            );
+            app.insert_resource(settings::SettingsFile(Some(path.clone()))).init_resource::<settings::StoreAttempts>().insert_resource(SteamDeck(true, false));
+            let w = app.world_mut();
+            deck_first_start(w);
+            assert_eq!(quality_reading(w) == STEAM_DECK, taken, "INI rows {rows:?}");
+            assert_eq!(w.resource::<Aa>().0, aa, "INI rows {rows:?}");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!fnv_install::first_start_pending(&text), "the mark is cleared: {text}");
+            for line in rows.lines() {
+                assert!(text.contains(line), "the launcher's {line} is kept: {text}");
             }
         }
         let _ = std::fs::remove_dir_all(&dir);

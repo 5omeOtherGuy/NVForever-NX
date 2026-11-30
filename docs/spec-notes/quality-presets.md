@@ -164,7 +164,10 @@ their INI), the start takes Steam Deck
 and Anti-aliasing SMAA as picks on the page would, so the INI keeps them and later starts
 are the player's. It runs after the INI is read and before the run's smooth terrain is
 fixed, so the first run already draws without it. A command line that names a row the
-preset sets leaves the preset untaken, and an anti-aliasing switch keeps its value. Other
+preset sets leaves the preset untaken, and an anti-aliasing switch keeps its value. Rows
+the INI already holds are kept the same way (the launcher marks the INI it makes, and a
+player may set rows there before the first start): Quality or a row the preset sets leaves
+the preset untaken, and a stored Anti-aliasing keeps its value. Other
 machines and later starts are unchanged. An INI made before the mark is a player's who has
 started the game, even with no settings in it, so an update changes none of their rows.
 Windows on a Deck is not recognised.

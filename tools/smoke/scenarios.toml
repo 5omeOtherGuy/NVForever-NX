@@ -37917,6 +37917,63 @@ forbid = ["menu: open Inventory", "Caught rendering error"]
 manual = "live_stats.png / live_quests.png / live_map_dragged.png / live_apparel.png: each page on the raised Pip-Boy, lower in the view than the full one, the world visible and moving over it; live_full.png: the full Pip-Boy, the arm up to the full hold"
 
 [[scenario]]
+name = "pipboy-glance-third-person"
+source = "[design; owner 2026-11-30: \"in third person the glance stays a glance\"] engine/nvf-play/src/pipboy.rs `keeps_view`, `flat_screen`: the glance raised in third person keeps the third-person camera, the body plays the game's own PipboyExamine idle (FalloutNV.esm IDLE 0x022C11, `idleanims/pipboyexamine.kf`), the screen is drawn small in the lower left over a world that is not darkened, and W walks"
+note = "Third person in NCR trooper armour on the Goodsprings road at noon (the settings aid binds the glance to G during a pause from 2 to 4 s; the view switch at 4.5 s). G at 6 s, W held 6.5 to 10 s, the ITEMS Apparel tab at 8 s, G again at 11 s"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvf-play/src/pipboy.rs", "engine/nvf-play/src/pipboy/glance.rs", "engine/nvforever/src/pipboy_check.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONTROL = "4.5:view", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:3.5,11:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.3:tab=1", NVF_PLAY_TEST_SHOTS = "7.5:third_glance_up.png,9:third_glance_apparel.png,12.5:third_glance_down.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { text = "pipboy glance: third person kept", label = "the camera stays third person" },
+  { text = "Third rig: PipBoyCheck plays", label = "the body raises its arm (PipboyExamine)" },
+  { text = "pipboy glance: the screen small in the lower left", label = "the screen is the small one, not the full-screen menu" },
+  { re = '(?i)pipboy: items apparel', label = "the small screen's pages work" },
+  { re = 'pipboy glance: down(?! \()', label = "G puts it down" },
+]
+forbid = ["menu: open Inventory", "Caught rendering error"]
+manual = "third_glance_up.png / third_glance_apparel.png: the third-person camera, the body walking with its left arm raised to look at the wrist, the Pip-Boy's screen small above the health bar in the lower left, the world not darkened; third_glance_down.png: the arm down, no screen"
+
+[[scenario]]
+name = "pipboy-glance-free-camera"
+source = "[design; owner 2026-11-30] engine/nvf-play/src/bindings.rs `free_cam_passes`: under the console's free camera (`tfc`) the glance key still raises the glance; its menu parks the camera (`free_cam::fly`), the glance stays a third-person one, and the player walks while the camera watches"
+note = "Goodsprings road at noon in NCR trooper armour; the settings aid binds the glance to G during a pause from 2 to 4 s. tfc at 5 s, G at 6.5 s, W held 7 to 10 s, G at 11 s, tfc again at 12.5 s"
+areas = ["pipboy", "console"]
+paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/free_cam.rs", "engine/nvf-play/src/pipboy.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:tfc;5.2:close;12.5:tfc;12.7:close", NVF_PLAY_TEST_KEYS = "6.5:g,7:w:3,11:g", NVF_PLAY_TEST_SHOTS = "8.5:tfc_glance_up.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { text = "free camera: on", label = "the free camera flies" },
+  { re = 'pipboy glance: up', label = "G raises the glance under it" },
+  { text = "pipboy glance: third person kept", label = "the view is the outside one" },
+  { re = 'pipboy glance: down(?! \()', label = "G puts it down" },
+]
+order = [["free camera: on", "pipboy glance: up", "pipboy glance: down"]]
+forbid = ["menu: open Inventory"]
+manual = "tfc_glance_up.png: the parked free camera watching the player walk with the arm raised, the small screen in the lower left"
+
+[[scenario]]
+name = "pipboy-glance-equip-holds-arm"
+source = "[observed: the owner's clip glance-first-person.mp4, 2026-11-30]: an outfit put on from ITEMS > Apparel while the glance was up rebuilt the arm (`player_body::ensure_body`), and the new arm's screen, read before it was posed, threw the screen-facing turn out: the arm vanished and jumped for a third of a second. engine/nvforever/src/pipboy_arm.rs `FaceSettle`, nvf-play glance `FACE_STEP`: the turn holds until the new arm is posed"
+note = "First person in NCR trooper armour on the Goodsprings road at noon (the settings aid binds G during a pause from 2 to 4 s; the outfit is added by the console). G at 6 s, W held 6.5 to 12 s, Apparel at 8.4 s, the second row put on at 10 s, G at 13 s; shots at every tenth of a second around the equip"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvforever/src/pipboy_arm.rs", "engine/nvforever/src/player_body.rs", "engine/nvf-play/src/pipboy/glance.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:player.additem OutfitMerc01 1;5.3:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:5.5,13:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.4:tab=1,9:key=down,10:key=use", NVF_PLAY_TEST_SHOTS = "9.8:equip_before.png,10.1:equip_1.png,10.2:equip_2.png,10.3:equip_3.png,10.5:equip_5.png,11:equip_after.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { re = 'menu: One: Equipped', label = "an outfit is put on from the glance" },
+  { text = "player body: rebuilt", label = "the body and the arm are built again" },
+  { text = "pipboy glance: the arm was built again; its turn is kept until the new screen is posed", label = "the screen-facing turn holds through the rebuild" },
+  { re = 'pipboy glance: the screen.s normal is (?P<n>[\d.]+) degrees off', range = [0, 15], all = true, label = "the screen faces the eye every time it is measured" },
+]
+forbid = ["menu: open Inventory", "pipboy glance: down ("]
+manual = "equip_*.png: the arm and its Pip-Boy in the same place in the lower left in every shot, the sleeve changing with the outfit; no frame without the arm, none with it larger or moved"
+
+[[scenario]]
 name = "pipboy-check-lets-go"
 source = "[observed: buckallobill, in game]: a glance put away before 0.6 s left the third-person check's arm raised the clip's next several seconds (pipboyexamine.kf, 7.37 s, its arm up at 0.6 s); the check now goes within its out-blend however early the glance is put away"
 note = "Third person in NCR trooper armour on the Goodsprings road: G held 0.4 s and 2 s (the glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s, so the view switch is at 4.5 s). Each check must be gone within its out-blend: 0.5 s faded where it is before the arm is up, else the clip from AccessDown to its end (0.64 s). The full Tab Pip-Boy has no check clip (unit test `the_normal_pipboy_has_no_check`)"

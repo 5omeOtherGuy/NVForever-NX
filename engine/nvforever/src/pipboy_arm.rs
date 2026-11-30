@@ -697,7 +697,46 @@ type MapPublication<'w,'s> = (
     Query<'w,'s,Entity,With<PrimaryWindow>>,
     Query<'w,'s,(Entity,&'static PipBoyPart,Option<&'static Visibility>,Option<&'static InheritedVisibility>)>,
 );
-type PointerParts<'w, 's> = Query<'w, 's, (Entity, &'static PipBoyPart, &'static PartMesh, &'static GlobalTransform, Option<&'static SkinnedMesh>, Option<&'static Visibility>, Option<&'static InheritedVisibility>)>;
+/// How far from the eye the live Pip-Boy's screen may be measured, units: the arm's screen is a forearm away; a
+/// screen farther than this is not yet posed (a rebuilt arm's first frame) and is not measured [design].
+const FACE_REACH: f32 = 256.0;
+
+/// When the live Pip-Boy's screen may be measured for [`nvf_play::pipboy::glance::GlanceFace`]: not while there is no
+/// posed screen, and not for [`FaceSettle::FRAMES`] frames after the screen became a new entity (the arm and its
+/// Pip-Boy are built again when clothes are put on or taken off, `player_body::ensure_body`, for any model swap).
+/// Meanwhile the turn found so far is kept, so the arm holds still through the rebuild [design: the owner's clip of
+/// 2026-11-30, the arm vanishing and jumping for a third of a second on an equip from ITEMS > Apparel].
+#[derive(Default, Debug)]
+pub(crate) struct FaceSettle {
+    screen: Option<Entity>,
+    wait: u8,
+}
+
+impl FaceSettle {
+    /// Frames a new screen is left alone.
+    pub(crate) const FRAMES: u8 = 2;
+
+    /// Whether the screen `entity` (posed this frame: `posed`) is measured now.
+    pub(crate) fn admit(&mut self, entity: Option<Entity>, posed: bool) -> bool {
+        if entity != self.screen {
+            if self.screen.is_some() && entity.is_some() {
+                info!("pipboy glance: the arm was built again; its turn is kept until the new screen is posed");
+            }
+            self.screen = entity;
+            self.wait = Self::FRAMES;
+        }
+        if !posed {
+            return false;
+        }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return false;
+        }
+        true
+    }
+}
+
+type PointerParts<'w, 's> = Query<'w, 's, (Entity, &'static PipBoyPart, &'static PartMesh, Ref<'static, GlobalTransform>, Option<&'static SkinnedMesh>, Option<&'static Visibility>, Option<&'static InheritedVisibility>)>;
 type TouchPointerInput<'w> = (Option<Res<'w,nvf_play::pad::pointer::PadPointer>>, Option<ResMut<'w,nvf_play::pipboy::touch_items::TouchItems>>, Option<Res<'w,nvf_play::ui_pointer::TouchUiCapture>>);
 
 #[allow(clippy::too_many_arguments)]
@@ -709,11 +748,11 @@ fn follow_pointer(
     cams: Query<(Entity, &Camera, &GlobalTransform, &bevy::camera::RenderTarget), With<PlayerCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     parts: PointerParts<'_, '_>,
-    globals: Query<&GlobalTransform>,
+    globals: Query<Ref<GlobalTransform>>,
     binds: Res<Assets<SkinnedMeshInverseBindposes>>,
     mouse: nvf_play::pad::ActionButtons<MouseButton>,
     mut aid: ResMut<PipBoyAid>,
-    mut aid_over: Local<Option<Page>>,
+    (mut aid_over, mut settle): (Local<Option<Page>>, Local<FaceSettle>),
     mut out: MessageWriter<PipBoyInput>,
     (pad_pointer, mut touch, overlay): TouchPointerInput<'_>,
     #[cfg(any(target_os = "android", test))] mut geometry: Option<ResMut<crate::touch::pipboy_model::Geometry>>,
@@ -799,8 +838,14 @@ fn follow_pointer(
     if let Some(mut face) = face {
         let turning = pip.live && pip.phase == nvf_play::pipboy::Phase::Up;
         let screen_shape = posed.iter().find(|(p, ..)| *p == PipBoyPart::Screen).map(|(_, s, _)| s);
-        match screen_shape.filter(|_| turning).and_then(|s| Some((s.middle()?, s.normal()))) {
-            Some((centre, normal)) if normal.length_squared() > 1e-12 => {
+        // A screen spawned since the last look (the arm rebuilt for a change of clothes, `player_body::ensure_body`)
+        // has not been placed yet: its transform and its bones' are the identity until the frame's propagation, so
+        // its triangles lie about the world's origin. It is not measured until it is posed (`FaceSettle`).
+        let screen = parts.iter().find(|(_, p, ..)| **p == PipBoyPart::Screen);
+        let fresh = screen.is_some_and(|(_, _, _, gt, skin, ..)| gt.is_added() || skin.is_some_and(|s| s.joints.iter().any(|j| globals.get(*j).is_ok_and(|g| g.is_added()))));
+        let admitted = settle.admit(screen.map(|(e, ..)| e), screen_shape.is_some() && !fresh);
+        match screen_shape.filter(|_| turning && admitted).and_then(|s| Some((s.middle()?, s.normal()))) {
+            Some((centre, normal)) if normal.length_squared() > 1e-12 && centre.distance(at.translation()) < FACE_REACH => {
                 let to_eye = (at.translation() - centre).normalize_or_zero();
                 let normal = if normal.dot(to_eye) < 0.0 { -normal } else { normal };
                 let rot = at.rotation();
@@ -941,6 +986,23 @@ pub(crate) mod tests {
         });
         app.insert_resource(pip);
         app
+    }
+
+    /// A rebuilt arm (clothes put on from ITEMS > Apparel while the glance is up, or any model swap) gives the screen
+    /// a new entity: it is not measured for `FaceSettle::FRAMES` posed frames, so the turn found so far holds.
+    #[test]
+    fn a_rebuilt_arms_screen_is_left_alone_until_posed() {
+        let mut world = World::new();
+        let (old, new) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let mut s = FaceSettle::default();
+        // The first screen: its first frames wait as well.
+        assert!(!s.admit(Some(old), true) && !s.admit(Some(old), true));
+        assert!(s.admit(Some(old), true), "an arm built and posed is measured");
+        // Rebuilt: the new screen not posed yet, then two posed frames left alone.
+        assert!(!s.admit(Some(new), false), "not posed: never measured");
+        assert!(!s.admit(Some(new), true) && !s.admit(Some(new), true));
+        assert!(s.admit(Some(new), true));
+        assert!(!s.admit(None, false), "no screen");
     }
 
     #[test]

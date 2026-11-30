@@ -816,13 +816,16 @@ fn follow_menu(active: Res<ActiveMenu>, mut pip: ResMut<PipBoy>, mut control: Re
             }
             pip.frame = frame_for(!use_pipboy.on, sim.as_deref().is_some_and(wears_pipboy));
             info!("pipboy: frame {:?}", pip.frame);
-            if pip.frame == Frame::Device {
+            if pip.frame == Frame::Device && !keeps_view(&pip, &control) {
                 pip.saved_pov = Some(control.pov);
             }
             info!("pipboy: up, page {} tab {}", pip.page.title(), pip.page.tabs()[pip.tab()]);
+            if keeps_view(&pip, &control) {
+                info!("pipboy glance: third person kept: the body raises its arm, the screen small in the corner");
+            }
         }
         pip.raise();
-        if pip.frame == Frame::Device {
+        if pip.frame == Frame::Device && !keeps_view(&pip, &control) {
             control.pov = Pov::First;
             control.orbit = default();
         }
@@ -830,6 +833,15 @@ fn follow_menu(active: Res<ActiveMenu>, mut pip: ResMut<PipBoy>, mut control: Re
         info!("pipboy: down");
         pip.lower();
     }
+}
+
+/// Whether the Pip-Boy coming up leaves the view as it is: the live one (the glance) in third person, as the free
+/// camera leaves it (`crate::free_cam` sets third person). The body then raises its arm to look at the wrist (the
+/// game's own `PipboyExamine` idle, nvforever `pipboy_check.rs`) and the screen is drawn small in the lower left
+/// ([`flat_screen`], [`glance_flat`]), so the player keeps walking in the view they chose [design: the owner,
+/// 2026-11-30: "in third person the glance stays a glance"]. The full Pip-Boy (Tab) goes to first person as before.
+pub fn keeps_view(pip: &PipBoy, control: &PlayerControl) -> bool {
+    pip.live && control.pov == Pov::Third
 }
 
 /// While the menus are up, follow the setting and the Pip-Boy being put on or taken off
@@ -853,14 +865,16 @@ fn follow_frame(mut pip: ResMut<PipBoy>, mut control: ResMut<PlayerControl>, use
             }
         }
         Frame::Device => {
-            pip.saved_pov = Some(control.pov);
             if pip.warmed {
                 pip.clip_time = HOLD_SECONDS;
             } else {
                 (pip.phase, pip.clip_time) = (Phase::Raising, 0.0);
             }
-            control.pov = Pov::First;
-            control.orbit = default();
+            if !keeps_view(&pip, &control) {
+                pip.saved_pov = Some(control.pov);
+                control.pov = Pov::First;
+                control.orbit = default();
+            }
         }
     }
 }
@@ -1059,14 +1073,17 @@ struct FlatCrop {
     physical: Option<(UVec2, f32)>,
     ui_scale: f32,
     menu_scale: f32,
+    /// The live Pip-Boy's small image in the lower left ([`glance_flat`]), not the screen menu's.
+    small: bool,
 }
 impl FlatCrop {
-    fn desired(scale: f32, zoom: f32, safe: crate::touch_safe_area::SafeInsets, window: Option<&Window>, ui_scale: f32, dismissal: touch_presentation::DismissalSpace) -> Self {
+    fn desired(scale: f32, zoom: f32, safe: crate::touch_safe_area::SafeInsets, window: Option<&Window>, ui_scale: f32, dismissal: touch_presentation::DismissalSpace, small: bool) -> Self {
         let logical = window.map(|w| w.resolution.size());
         let safe = dismissal.padding(safe,logical);
-        Self { scale, dimensions: touch_presentation::flat_dimensions(zoom, logical, safe), safe, window: logical,
+        let dimensions = touch_presentation::flat_dimensions(zoom, logical, safe) * if small { GLANCE_FLAT_SCALE } else { 1.0 };
+        Self { scale, dimensions, safe, window: logical,
             physical: window.map(|w| (UVec2::new(w.physical_width(), w.physical_height()), w.scale_factor())),
-            ui_scale, menu_scale: crate::interface::unit_scale() }
+            ui_scale, menu_scale: crate::interface::unit_scale(), small }
     }
     fn valid(&self) -> bool {
         self.scale.is_finite() && self.scale > 0.0 && self.dimensions.is_finite() && self.dimensions.min_element() > 0.0
@@ -1115,6 +1132,19 @@ fn image_scale(pip: Res<PipBoy>, sizing: Option<Res<touch_presentation::PipBoySi
     info!("pipboy: image scale {want}");
 }
 
+/// The live Pip-Boy's flat image's size against the screen menu's [design: about two fifths of the window's height,
+/// the size of the glance's screen in first person, `player_body::GLANCE_SCALE`].
+pub const GLANCE_FLAT_SCALE: f32 = 0.42;
+/// Where the live Pip-Boy's flat image sits: from the window's left edge (hundredths of its width) and from its
+/// foot (hundredths of its height), above the HUD's health bar [design].
+pub const GLANCE_FLAT_AT: Vec2 = Vec2::new(2.0, 12.0);
+
+/// Whether the flat image is the live Pip-Boy's small one: the glance with no arm on which to show it (third person,
+/// [`keeps_view`]; the free camera), never the full Pip-Boy or the screen menu.
+pub fn glance_flat(pip: &PipBoy) -> bool {
+    pip.live
+}
+
 /// Where nothing shows the model's screen, and always in the screen menu, the image is
 /// drawn flat in the middle of the window over the world blacked out, under the header's
 /// strip (docs/design/screen-menu.md §3); [`flat_pointer`] finds the pointer on it.
@@ -1140,7 +1170,7 @@ pub fn flat_screen(
     // A change of the image's scale needs the image node's crop made again.
     let zoom = sizing.as_deref().map_or(1.0, touch_presentation::PipBoySize::ratio);
     let safe = safe.as_deref().copied().unwrap_or_default();
-    let wanted = FlatCrop::desired(screen.scale, zoom, safe, windows.single().ok(), ui_scale.as_deref().map_or(1.0, |s| s.0), flat.dismissal.as_deref().copied().unwrap_or_default());
+    let wanted = FlatCrop::desired(screen.scale, zoom, safe, windows.single().ok(), ui_scale.as_deref().map_or(1.0, |s| s.0), flat.dismissal.as_deref().copied().unwrap_or_default(), glance_flat(&pip));
     let window = wanted.window;
     let dimensions = wanted.dimensions;
     let safe = wanted.safe;
@@ -1163,7 +1193,16 @@ pub fn flat_screen(
                 ..default()
             };
             let crop = Rect::new(0.0, 0.0, SCREEN_CROP.x * screen.scale, SCREEN_CROP.y * screen.scale);
-            commands.spawn((ScreenShade, shade, BackgroundColor(Color::BLACK.with_alpha(SHADE)), GlobalZIndex(90), Pickable::IGNORE, Name::new("Pip-Boy screen menu"))).with_children(|s| {
+            // The live Pip-Boy with no arm to show it on (third person, the free camera): small in the lower left
+            // over the world, which is not darkened, as the glance's screen sits in first person [design].
+            let (shade, backdrop) = if wanted.small {
+                let shade = Node { align_items: AlignItems::FlexStart, justify_content: JustifyContent::FlexEnd, padding: UiRect { left: Val::Vw(GLANCE_FLAT_AT.x), bottom: Val::Vh(GLANCE_FLAT_AT.y), ..padding }, ..shade };
+                info!("pipboy glance: the screen small in the lower left ({:.0} x {:.0} of the window's height in hundredths), the world not darkened", dimensions.x, dimensions.y);
+                (shade, Color::NONE)
+            } else {
+                (shade, Color::BLACK.with_alpha(SHADE))
+            };
+            commands.spawn((ScreenShade, shade, BackgroundColor(backdrop), GlobalZIndex(90), Pickable::IGNORE, Name::new("Pip-Boy screen menu"))).with_children(|s| {
                 s.spawn((FlatScreen, wanted, Node { width: Val::Vh(dimensions.x), height: Val::Vh(dimensions.y), flex_shrink: 0.0, ..default() }, ImageNode { rect: Some(crop), ..ImageNode::new(screen.image.clone()) }));
             });
         }
@@ -1227,7 +1266,7 @@ pub fn flat_pointer(
     let zoom=sizing.as_deref().map_or(1.0,touch_presentation::PipBoySize::ratio);
     let safe=safe.as_deref().copied().unwrap_or_default();
     let ui=ui_scale.as_deref().map_or(1.0,|s|s.0);
-    let wanted=FlatCrop::desired(screen.scale,zoom,safe,window,ui,flat.dismissal.as_deref().copied().unwrap_or_default());
+    let wanted=FlatCrop::desired(screen.scale,zoom,safe,window,ui,flat.dismissal.as_deref().copied().unwrap_or_default(),glance_flat(&pip));
     let valid=wanted.valid() && crop==Some(&wanted) && computed.size().is_finite()
         && computed.size().min_element()>0.0 && at.translation.is_finite();
     if let Some(touch) = touch.as_deref_mut() {

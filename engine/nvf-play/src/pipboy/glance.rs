@@ -146,6 +146,10 @@ pub struct GlanceFace {
     pub centre: [f32; 3],
 }
 
+/// The most the live Pip-Boy's arm turns in a frame to face the eye, radians (about 7 degrees: the usual 35 degrees
+/// are made in a tenth of a second) [design].
+pub const FACE_STEP: f32 = 0.12;
+
 /// One step of the correction: the heading and the elevation (radians, in the view's frame: x right, y up,
 /// z towards the eye) of the screen's normal `n` and of the direction `to_eye`, the turn so far, and the new turn
 /// and the angle between the two directions (degrees). The arm turns by `gain` of what is left each frame.
@@ -154,8 +158,10 @@ pub fn face_step(face: GlanceFace, n: [f32; 3], to_eye: [f32; 3], gain: f32) -> 
     let elevation = |v: [f32; 3]| v[1].atan2(v[0].hypot(v[2]));
     let dot = (n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2]) / ((n[0].powi(2) + n[1].powi(2) + n[2].powi(2)).sqrt() * (to_eye[0].powi(2) + to_eye[1].powi(2) + to_eye[2].powi(2)).sqrt()).max(1e-9);
     let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
-    let yaw = (face.yaw + gain * (heading(to_eye) - heading(n))).clamp(-1.3, 1.3);
-    let pitch = (face.pitch + gain * (elevation(n) - elevation(to_eye))).clamp(-0.9, 0.9);
+    // At most [`FACE_STEP`] a frame: one bad reading (a screen not yet posed) cannot throw the arm out of the view.
+    let step = |d: f32| (gain * d).clamp(-FACE_STEP, FACE_STEP);
+    let yaw = (face.yaw + step(heading(to_eye) - heading(n))).clamp(-1.3, 1.3);
+    let pitch = (face.pitch + step(elevation(n) - elevation(to_eye))).clamp(-0.9, 0.9);
     (GlanceFace { yaw, pitch, centre: face.centre }, angle)
 }
 
@@ -247,7 +253,7 @@ pub(super) fn update(
     script: Option<ResMut<crate::script::ScriptState>>,
     (mut active, mut fresh, mut live): (ResMut<ActiveMenu>, ResMut<FreshMenu>, ResMut<LiveMenu>),
     mut pip: ResMut<PipBoy>,
-    control: Res<PlayerControl>,
+    mut control: ResMut<PlayerControl>,
     glance: Res<Glance>,
     mut next: ResMut<NextState<PlayState>>,
 ) {
@@ -279,6 +285,13 @@ pub(super) fn update(
             live.0 = false;
             pip.live = false;
             next.set(PlayState::Menu);
+            // A glance kept in third person (`super::keeps_view`): the full Pip-Boy is on the arm in first person,
+            // as from Tab, and the view goes back to third person when it is put down.
+            if pip.frame == super::Frame::Device && control.pov == crate::control::Pov::Third {
+                pip.saved_pov = Some(control.pov);
+                control.pov = crate::control::Pov::First;
+                control.orbit = default();
+            }
             info!("pipboy glance: the full Pip-Boy");
         }
         return;
@@ -558,6 +571,18 @@ mod tests {
         assert!(angle < 0.01);
     }
 
+    /// One wild reading (a rebuilt arm's screen read before it is posed, its triangles about the world's origin)
+    /// moves the arm at most `FACE_STEP`, so the screen stays in the view; good readings after it bring it back.
+    #[test]
+    fn one_bad_reading_cannot_throw_the_arm_out_of_the_view() {
+        let settled = GlanceFace { yaw: 0.6, pitch: -0.05, centre: [1.0, 2.0, 3.0] };
+        // The normal pointing straight back from the eye, the eye far to one side: the worst reading.
+        let (next, _) = face_step(settled, [0.0, 0.0, -1.0], [1.0, 0.0, -0.01], 0.35);
+        assert!((next.yaw - settled.yaw).abs() <= FACE_STEP + 1e-6, "{next:?}");
+        assert!((next.pitch - settled.pitch).abs() <= FACE_STEP + 1e-6, "{next:?}");
+        assert_eq!(next.centre, settled.centre, "the turn's centre is the arm's, not the reading's");
+    }
+
     #[test]
     fn the_live_pipboy_reports_the_same_modes_as_the_full_one() {
         for phase in [Phase::Down, Phase::Raising, Phase::Up, Phase::Lowering] {
@@ -699,7 +724,9 @@ mod tests {
         use fnv_sim::{FormStore, RefTable, SimConfig, World as SimWorld};
         let mut forms = FormStore::default();
         for &(id, kind) in items {
-            let data = BaseData::Item(Item { kind, value: Some(1), money: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None });
+            // 0x107: a Pip-Boy (an apparel item in the Pip-Boy's slot).
+            let slots = (id == 0x107).then_some(1 << 6);
+            let data = BaseData::Item(Item { kind, value: Some(1), money: None, weight: Some(0.5), slots, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None });
             forms.bases.insert(FormId(id), BaseForm { id: FormId(id), sig: *b"MISC", edid: edids.iter().find(|e| e.0 == id).map(|e| e.1.to_string()), name: Some(format!("Item {id:X}")), script: None, prompt: None, voice_filter: false, data });
         }
         // The player, whose inventory the live Pip-Boy opens.
@@ -762,6 +789,37 @@ mod tests {
         app.world_mut().write_message(FastTravelGo(0x1234));
         app.update();
         assert!(app.world().resource::<ActiveMenu>().0.is_some());
+    }
+
+    /// A player wearing a Pip-Boy (an apparel item in its slot) with the live inventory open.
+    fn wearing_app(live: bool, pov: crate::control::Pov) -> App {
+        let mut sim = sim_with(&[(0x107, ItemKind::Armor)]);
+        sim.world.equip(FormId::PLAYER_REF, FormId(0x107)).unwrap();
+        assert!(super::super::wears_pipboy(&sim));
+        let model = MenuModel::open_inventory(&mut sim.world).unwrap();
+        let mut app = App::new();
+        app.insert_resource(sim).insert_resource(ActiveMenu(Some(model))).init_resource::<super::super::UsePipBoy>();
+        app.insert_resource(PipBoy { live, ..default() }).insert_resource(PlayerControl { pov, ..default() });
+        app
+    }
+
+    /// The glance raised in third person keeps the view (the body raises its arm, the screen is drawn small,
+    /// `flat_screen`); in first person, and the full Pip-Boy from either, go to first person as before.
+    #[test]
+    fn the_glance_keeps_third_person_and_the_full_pipboy_does_not() {
+        use crate::control::Pov;
+        use bevy::ecs::system::RunSystemOnce;
+        for (live, pov, kept) in [(true, Pov::Third, true), (true, Pov::First, false), (false, Pov::Third, false)] {
+            let mut app = wearing_app(live, pov);
+            app.world_mut().run_system_once(super::super::follow_menu).unwrap();
+            let pip = app.world().resource::<PipBoy>();
+            assert_eq!(pip.frame, super::super::Frame::Device, "worn: on the device");
+            assert_eq!(pip.phase, Phase::Raising);
+            let now = app.world().resource::<PlayerControl>().pov;
+            assert_eq!(now == Pov::Third, kept, "live {live}, from {pov:?}: {now:?}");
+            assert_eq!(pip.saved_pov.is_some(), !kept, "a kept view has nothing to give back");
+            assert_eq!(super::super::glance_flat(pip), live, "only the live Pip-Boy's flat image is the small one");
+        }
     }
 
     /// A menu opened the usual way is not the glance's live one.

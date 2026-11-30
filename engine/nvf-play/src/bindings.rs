@@ -1831,6 +1831,15 @@ impl ControlInput<'_, '_> {
         self.free_cam.as_ref().is_some_and(|f| f.active) || self.photo.as_ref().is_some_and(|p| p.on) || self.captured()
     }
 
+    /// The one control the free camera leaves to the player: the Pip-Boy glance (G by the player's binding), so the
+    /// glance can be raised while the camera watches from outside. Its menu stops the camera flying
+    /// (`crate::free_cam::fly`: no other menu open), so the player then walks with W, A, S and D while the
+    /// camera stays where it was put, and G puts it down and the camera flies on [design: the owner, 2026-11-30].
+    /// Photo mode and a text field keep every key.
+    pub fn free_cam_passes(&self, c: Control) -> bool {
+        c == Control::PipBoyGlance && self.free_cam.as_ref().is_some_and(|f| f.active) && !self.photo.as_ref().is_some_and(|p| p.on) && !self.captured()
+    }
+
     /// A text field has the keyboard ([`KeyboardCapture`]).
     pub fn captured(&self) -> bool {
         self.capture.as_ref().is_some_and(|c| c.0) || self.platform_capture.as_ref().is_some_and(|p| !p.allows_actions())
@@ -1985,7 +1994,7 @@ impl ControlInput<'_, '_> {
     }
 
     pub fn just_pressed(&self, c: Control) -> bool {
-        if self.suppressed() || self.held(c) {
+        if (self.suppressed() && !self.free_cam_passes(c)) || self.held(c) {
             return false;
         }
         let b = self.bindings.get(c);
@@ -2477,6 +2486,30 @@ Rumble=1"), "{text}");
         let c = sys.get(app.world()).expect("resources");
         assert!(c.pressed(Control::TogglePov) && c.just_pressed(Control::TogglePov));
         assert!(!c.pressed(Control::Use));
+    }
+
+    /// The free camera keeps the player's keys but the Pip-Boy glance's: G raises the glance while the camera watches
+    /// (its menu then stops the camera flying, `crate::free_cam::fly`); W still flies the camera, not the player.
+    #[test]
+    fn the_free_camera_leaves_the_glance_key_to_the_player() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<KeyboardCapture>();
+        let mut b = Bindings::game_defaults();
+        b.set(Control::PipBoyGlance, Binding { key: Some(KeyCode::KeyG), mouse: None });
+        app.insert_resource(b);
+        let mut free = crate::free_cam::FreeCam::default();
+        (free.on, free.active) = (true, true);
+        app.insert_resource(free);
+        for k in [KeyCode::KeyG, KeyCode::KeyW] {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(k);
+        }
+        let mut sys = bevy::ecs::system::SystemState::<ControlInput>::new(app.world_mut());
+        let c = sys.get(app.world()).unwrap();
+        assert!(c.suppressed());
+        assert!(c.just_pressed(Control::PipBoyGlance), "G raises the glance under the free camera");
+        assert!(!c.just_pressed(Control::Forward) && !c.pressed(Control::Forward), "W flies the camera");
+        app.world_mut().resource_mut::<KeyboardCapture>().0 = true;
+        assert!(!sys.get(app.world()).unwrap().just_pressed(Control::PipBoyGlance), "a text field keeps every key");
     }
 
     #[test]

@@ -225,6 +225,12 @@ fn effect_shader_traits_and_textures() {
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 46"), 9.0);
     assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 4 255"), 1.0);
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 4"), 255.0);
+    // Trait 4 wraps modulo 24 bits (16777216 -> 0, -5 -> 16777211) [observed: w6d3p3_28];
+    // sibling colour traits 14, 47, 48, 49 [hypothesis].
+    assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 4 16777216"), 1.0);
+    assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 4"), 0.0);
+    assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 4 -5"), 1.0);
+    assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 4"), 16_777_211.0);
     assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 48 65536"), 1.0);
     assert_eq!(n(&mut g, "GetEffectShaderTraitNumeric TestShader 48"), 65536.0);
     assert_eq!(n(&mut g, "SetEffectShaderTraitNumeric TestShader 49 1122334"), 1.0);
@@ -453,7 +459,7 @@ fn no_casino_bans_changes_real_source_reward_and_ban_branch_outputs_without_vers
         q(&mut g, "if (GetCasinoWinningsLevel TestCasino) == 4\nPlayerREF.AddItem TestChip 1\nelseif (GetCasinoWinningsLevel TestCasino) == 3\nPlayerREF.AddItem TestChip2 1\nendif");
         assert_eq!(g.world.item_count(FormId::PLAYER_REF, FormId(CHIP)).unwrap(), if enabled { 0 } else { 1 });
         assert_eq!(g.world.item_count(FormId::PLAYER_REF, FormId(CHIP2)).unwrap(), if enabled { 1 } else { 0 });
-        assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 960.0);
+        assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 970.0);
         assert_eq!(g.player.casino_earnings[&FormId(CSNO)], 1000);
     }
 }
@@ -540,7 +546,7 @@ fn casino_menu_close_events_fire_on_documented_menu_codes_1080_1081_1082() {
     g.open_menu(fnv_game::caravan::MENU_CODE);
     assert_eq!(g.close_menu(), Some(fnv_game::caravan::MENU_CODE));
     assert_eq!(g.world.item_count(FormId::PLAYER_REF, FormId(CHIP)).unwrap(), 1080 + 1081 + 1082);
-    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 960.0);
+    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 970.0);
 }
 
 #[test]

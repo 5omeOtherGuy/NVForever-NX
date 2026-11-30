@@ -305,6 +305,7 @@ pub(crate) fn air_compose_pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
+    mut bg_cache: Local<Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::TextureViewId, bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>>,
 ) {
     let entity = view.entity();
     let (target, gpu, prepass) = view.into_inner();
@@ -339,11 +340,21 @@ pub(crate) fn air_compose_pass(
         }
         _ => return,
     };
-    let (Some(pipeline), Some(uniform), Some(layouts)) = (pipeline, gpu.uniform.binding(), pipelines.layouts.clone()) else { return };
+    let (Some(pipeline), Some(uniform), Some(uniform_buf), Some(layouts)) = (pipeline, gpu.uniform.binding(), gpu.uniform.buffer(), pipelines.layouts.clone()) else { return };
     let volume_sampler = pipelines.sampler(&device);
     let layout = cache.get_bind_group_layout(&layouts[compose.multisampled as usize]);
     let post = target.post_process_write();
-    let group = device.create_bind_group("medium_air_compose_bind_group", &layout, &BindGroupEntries::sequential((post.source, depth, &gpu.volume_view, &volume_sampler, uniform)));
+    let key = (post.source.id(), depth.id(), gpu.volume_view.id(), uniform_buf.id(), compose.multisampled);
+    let group = if let Some((_, cached)) = bg_cache.iter().find(|(k, _)| *k == key) {
+        cached.clone()
+    } else {
+        if bg_cache.len() >= 8 {
+            bg_cache.clear();
+        }
+        let created = device.create_bind_group("medium_air_compose_bind_group", &layout, &BindGroupEntries::sequential((post.source, depth, &gpu.volume_view, &volume_sampler, uniform)));
+        bg_cache.push((key, created.clone()));
+        created
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_air_compose");

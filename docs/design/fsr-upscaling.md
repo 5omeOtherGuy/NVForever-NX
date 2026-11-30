@@ -10,15 +10,14 @@ shaders, as SPIR-V, vendored with its shader sources and compile tool
 is called when one is in the game's folder ("The FidelityFX API path"). Frame generation,
 built on top of it, is
 [frame-generation](frame-generation.md). What FSR
-needs and what the engine gives it: [spec notes](../spec-notes/fsr-upscaling.md). NVIDIA DLSS
-is the other upscaler of the same settings row, on the same common preparation:
-[dlss-upscaling](dlss-upscaling.md).
+needs and what the engine gives it: [spec notes](../spec-notes/fsr-upscaling.md). [NVIDIA DLSS](dlss-upscaling.md) and [SGSR 2](sgsr2-upscaling.md) use the same
+settings row and view preparation.
 
 ## Using it
 
-**Settings > Graphics > Picture > Upscaler** offers Off (the default), FSR 3.1 and DLSS
+**Settings > Display > Upscaling and Anti-Aliasing > Upscaler** offers Off (the default), SGSR 2, FSR 3.1 and DLSS
 ([dlss-upscaling](dlss-upscaling.md)); **Upscaling mode** below it, Native AA, Quality,
-Balanced, Performance and Ultra Performance, for either (dimmed while Upscaler is Off). They
+Balanced, Performance and Ultra Performance (hidden while Upscaler is Off). They
 are saved as `upscaler` and `upscaler-quality`; an older INI's single `fsr-upscaling` line,
 with the names FSR's choices were always saved by (`Off`, `Native AA`, `Quality`, …), still
 loads into both, and the test aids still take `fsr-upscaling=<choice>`. `--fsr <mode>`
@@ -537,7 +536,7 @@ libraries' sources and headers.
   hooks the load compares [observed 2026-11-12: OptiScaler's source,
   `LibraryLoad_Hooks.cpp`, `DllNames.h`], and such a tool may answer the load with a library
   of its own. NVForever ships no such file; without one the port runs as before.
-- **The setting.** Settings > Graphics > Picture > FSR library (`fsr-library`, under DLSS
+- **The setting.** Settings > Display > Upscaling and Anti-Aliasing > FSR library (`fsr-library`, under DLSS
   model; dimmed, reading `FSR only`, while FSR is not the upscaler that draws, as DLSS model is
   for DLSS): Built-in, or Game folder, shown with the library found (`Game folder (amd_fidelityfx_vk.dll)`, `(none
   found)`, or the library's name and `failed`). Game folder is the default; with no library

@@ -402,18 +402,22 @@ fn refusal(
                 return Some((Refusal::HostilesNear, format!("{} is hostile and within {distance:.0} units ({place})", g.data.name(a))));
             }
         }
-        // [design: wait-menu.md §9] Combat movement can still pursue the last
-        // detected target during a break in sight. Alert and Lost use search rules.
+        // [design: wait-menu.md §9] During a break in sight, allow rest once
+        // the player has left detection range. Combat memory outlasts the encounter.
         let player = FormId::PLAYER_REF;
-        let fighter = actors.iter().map(|(id, _)| FormId(*id)).find(|&actor| {
+        let reach = fnv_game::detection::Settings::read(g).max_distance(!indoors) as f32;
+        let fighter = actors.iter().find_map(|&(id, pos)| {
+            let actor = FormId(id);
             let target = g.fighting_target_of(actor).or_else(|| {
                 let awareness = g.awareness.get(actor)?;
-                if awareness.state != fnv_game::awareness::State::Combat {
+                if awareness.state != fnv_game::awareness::State::Combat
+                    || !feet.is_some_and(|p| (0..3).map(|k| (p[k] - pos[k]).powi(2)).sum::<f32>() < reach * reach)
+                {
                     return None;
                 }
                 awareness.last_detected_target().map(|(id, _)| id)
             });
-            target == Some(player) && fnv_game::rest::hostile_to_player(g, actor)
+            (target == Some(player) && fnv_game::rest::hostile_to_player(g, actor)).then_some(actor)
         });
         if let Some(actor) = fighter {
             return Some((Refusal::InCombat, format!("{} (0x{:08X}) is fighting the player", g.data.name(actor), actor.0)));
@@ -1211,7 +1215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wait_outdoors_refuses_a_fighter_and_opens_once_only_searchers_remain() {
+    fn wait_outdoors_opens_after_leaving_a_hidden_pursuers_detection_range() {
         use fnv_game::awareness::{Alarm, Cause, State as AwarenessState};
         use fnv_game::detection::Band;
 
@@ -1284,12 +1288,17 @@ mod tests {
         assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::InCombat as usize], 2);
         assert!(!app.world().resource::<WaitMenu>().is_open());
 
-        let mut script = app.world_mut().resource_mut::<ScriptState>();
-        let lost = script.rt.as_mut().unwrap().game.awareness.actors.get_mut(&fighter).unwrap();
-        lost.state = AwarenessState::Lost;
+        // The player returns to the outdoor rest spot beyond detection reach
+        // before the ally's combat memory has expired.
+        app.world_mut().resource_mut::<crate::phys::PhysState>().player.as_mut().unwrap().feet = [-3000.0, 0.0, 0.0];
+        assert_eq!(
+            app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.awareness.state(fighter),
+            AwarenessState::Combat,
+        );
         app.world_mut().write_message(OpenWait::default());
         app.update();
         assert!(app.world().resource::<WaitMenu>().is_open());
+        assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::InCombat as usize], 2);
     }
 
     #[test]

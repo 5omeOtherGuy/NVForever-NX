@@ -11364,7 +11364,7 @@ name = "wait-after-coyote-fight"
 source = "issue #4944 (docs/spec-notes/wait-menu.md §9): [design] the outdoor Wait request opens after leaving the encounter when all remaining player-related combat entries are for searches outside the hostile radius"
 note = "Move the player near the placed coyote and turn the coyote to face the player so it attacks. Use the kill aid on two coyotes and the position aid to return outdoors. An allied coyote remains drawn and searches at the encounter site."
 areas = ["wait", "combat"]
-paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/hitvol.rs", "crates/fnv-game/src/awareness.rs"]
+paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/hitvol.rs", "crates/fnv-game/src/awareness.rs", "crates/fnv-ai/src/alert.rs"]
 env = { NVFOREVER_HOME = "wait-after-coyote-fight-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:moveto:player:VERGSCoyote6REF:0:240:25,3.5:call:VERGSCoyote6REF:SetAngle:z:0,17:kill:0x00157B38,18:kill:0x00157B37", NVF_PLAY_TEST_GOTO = "21:-67900:1400:8500", NVF_PLAY_TEST_WAIT = "14:open,15:cancel,26:open,27:cancel" }
 args = ["--plugins", "FalloutNV.esm", "--play", "--pos=-59300,-753,9100", "--hour", "12", "--no-voice", "--no-music", "--no-messages", "--size", "800x600"]
 run_seconds = 34

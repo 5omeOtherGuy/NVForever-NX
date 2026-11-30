@@ -372,9 +372,11 @@ screen instead of the menu, in this order [engineering choice: the order]:
 6. **In combat** [design]: a drawn living actor hostile to the player refuses rest
    if it is in Combat and its fighting target is the player. When no target is
    currently detected, the Combat movement rule can still pursue the last detected
-   target at its last known position. This pursuit also refuses rest when the
-   target is the player, including beyond the nearby-hostile radius. Alert and Lost
-   searches alone cannot refuse rest. The nearby-hostile rule still applies to searchers.
+   target at its last known position. This pursuit refuses rest while the target is
+   the player and within the detector's configured range, including beyond the
+   nearby-hostile radius. A player outside detection range can rest while the actor
+   still remembers the encounter. Alert and Lost searches alone allow rest outside
+   the nearby-hostile radius.
    The script function `IsInCombat` can return 1 while enemies are searching for the
    player [documented: GECK wiki IsInCombat]. Comparison of the original game's
    Wait refusal on the Goodsprings route remains open.

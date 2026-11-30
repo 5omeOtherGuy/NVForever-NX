@@ -55,7 +55,7 @@ use crate::player_body::PlayerBody;
 use crate::world::bevy_to_game;
 use bevy::prelude::*;
 use fnv_actor::anim_sounds::{
-    Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, parse, passed, worn_foley, ArmourStep, FoleySound, KeySound,
+    Side, armour_foley, armour_step, clip_gait, script_line, footstep_candidates, footstep_family, foley_for, land_texture_material, parse, passed, worn_foley, ArmourStep, FoleySound, KeySound,
 };
 use fnv_combat::rng::SplitMix;
 use fnv_phys::{layers, Filter, Key, Owner};
@@ -190,6 +190,9 @@ pub struct AnimSounds {
     last_pos: HashMap<Entity, Vec3>,
     /// The player on the ground last frame, and seconds in the air then.
     air: Option<(bool, f32)>,
+    /// The `ScriptLine:` keys clips passed this frame, with the actor's reference
+    /// ([`run_script_lines`]).
+    lines: Vec<(u32, String)>,
 }
 
 impl Default for AnimSounds {
@@ -212,6 +215,7 @@ impl Default for AnimSounds {
             conscious: HashMap::new(),
             last_pos: HashMap::new(),
             air: None,
+            lines: Vec::new(),
         }
     }
 }
@@ -465,8 +469,14 @@ fn player_keys(
     let mut heard: Vec<(&Clip, KeySound)> = Vec::new();
     for l in a.layers.iter().filter(|l| player_layer_heard(l)) {
         let playing = (who, Arc::as_ptr(&l.clip) as usize, l.tag);
-        for k in keys_of(&s.last, &mut seen, playing, &l.clip, l.sample_time(a.phase), l.mode == Mode::Once).into_iter().filter_map(parse) {
-            heard.push((&l.clip, k));
+        for key in keys_of(&s.last, &mut seen, playing, &l.clip, l.sample_time(a.phase), l.mode == Mode::Once) {
+            // A script line the clip carries (kNVSE's `ScriptLine:`) runs as the player's.
+            if let Some(line) = script_line(key) {
+                s.lines.push((FormId::PLAYER_REF.0, line.to_string()));
+            }
+            if let Some(k) = parse(key) {
+                heard.push((&l.clip, k));
+            }
         }
     }
     s.last.retain(|(w, _, _), _| !matches!(w, Who::Player(_)));
@@ -482,6 +492,29 @@ fn player_keys(
             }
         }
         sound_heard(s, &mut out, None, &mut phys, &d, location.world, Heard { who, clip, key }, None, player.feet, exclude.clone(), &foley, swimming, FormId::PLAYER_REF);
+    }
+}
+
+/// Run the `ScriptLine:` keys clips passed this frame, each as a one-line function script with the
+/// animating actor as its calling reference, in the order they were passed. Hit - B42 Inject's
+/// animations use them to say "attach the item now" and "detach it" to its script; without them
+/// the item never reaches the hand. A line that fails to compile or run is logged once and left.
+fn run_script_lines(mut s: ResMut<AnimSounds>, script: Option<ResMut<nvf_play::script::ScriptState>>, sim: Option<ResMut<SimState>>, mut said: Local<HashSet<String>>) {
+    if s.lines.is_empty() {
+        return;
+    }
+    let lines = std::mem::take(&mut s.lines);
+    let (Some(mut script), Some(mut sim)) = (script, sim) else { return };
+    let Some(rt) = script.bypass_change_detection().rt.as_mut() else { return };
+    let sim = sim.bypass_change_detection();
+    for (actor, line) in lines {
+        let src = format!("Begin Function {{}}\n{line}\nEnd");
+        let ctx = fnv_game::game::RunCtx { self_ref: Some(FormId(actor)), ..Default::default() };
+        if let Err(e) = nvf_play::script::with_world(rt, sim, |rt| rt.game.run_query(&src, ctx)) {
+            if said.insert(line.clone()) {
+                warn!("script line key: {line:?} did not run: {e}");
+            }
+        }
     }
 }
 
@@ -573,6 +606,9 @@ fn actor_keys(
                 if let (Some(list), Some(kind)) = (&creature, creature_key_type(k)) {
                     creature_heard(s, &mut by_actors, who, kind, list, feet.to_array());
                     continue;
+                }
+                if let (Some(line), Some(r)) = (script_line(k), rig) {
+                    s.lines.push((r.reference, line.to_string()));
                 }
                 if let Some(k) = parse(k) {
                     heard.push((clip, k));
@@ -890,7 +926,7 @@ impl Plugin for AnimSoundsPlugin {
         app.init_resource::<AnimSounds>()
             .add_systems(
                 Update,
-                (player_keys.after(BodySet), actor_keys.after(crate::locomotion::drive), actor_jumps, door_sounds.after(nvf_play::doors::DoorSystems), creature_hits, tell_game).chain().before(nvf_play::sfx::SfxSet),
+                (player_keys.after(BodySet), actor_keys.after(crate::locomotion::drive), actor_jumps, door_sounds.after(nvf_play::doors::DoorSystems), creature_hits, tell_game, run_script_lines).chain().before(nvf_play::sfx::SfxSet),
             )
             .add_systems(
                 Update,
@@ -902,6 +938,48 @@ impl Plugin for AnimSoundsPlugin {
 
 #[cfg(test)]
 mod tests {
+    /// A clip that passes `ScriptLine:` keys gives them, in order, as it plays through them, and the
+    /// keys that are sounds are still heard as sounds.
+    #[test]
+    fn a_clip_passing_script_line_keys_gives_them_in_order() {
+        let c = clip(&[(0.2, "ScriptLine: Goo1.AuxVarSetStr \"*_InjMP\" \"B42Inject\\Stimpak01.nif\""), (0.4, "ScriptLine: Goo1.AuxVarSetFlt \"*_InjM\" 19"), (0.5, "Sound: UIMenuOK"), (0.9, "ScriptLine: Goo1.AuxVarSetFlt \"*_InjM\" 3")]);
+        let first: Vec<&str> = passed(&c.text_keys, c.start, Some(0.1), 0.5).collect();
+        let lines: Vec<&str> = first.iter().filter_map(|k| script_line(k)).collect();
+        assert_eq!(lines, ["Goo1.AuxVarSetStr \"*_InjMP\" \"B42Inject\\Stimpak01.nif\"", "Goo1.AuxVarSetFlt \"*_InjM\" 19"]);
+        assert!(first.iter().any(|k| matches!(parse(k), Some(KeySound::Sound("UIMenuOK")))));
+        let later: Vec<&str> = passed(&c.text_keys, c.start, Some(0.5), 1.0).filter_map(script_line).collect();
+        assert_eq!(later, ["Goo1.AuxVarSetFlt \"*_InjM\" 3"]);
+    }
+
+    /// The keys' lines run as one-line scripts with the actor as the calling reference: a mod's
+    /// game loop reads what they stored (the way Hit - B42 Inject's loop reads `*_InjM` to attach
+    /// the item to the hand).
+    #[test]
+    fn script_line_keys_run_as_the_animating_actors_scripts() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_game::game::RunCtx;
+        use fnv_script::vm::XVal;
+        use fnv_sim::{FormStore, RefTable, SimConfig, World as SimWorld};
+        let forms: &'static FormStore = Box::leak(Box::new(FormStore::default()));
+        let refs: &'static RefTable = Box::leak(Box::new(RefTable::default()));
+        let mut world = World::new();
+        world.insert_resource(SimState { forms, refs, world: SimWorld::new(forms, refs, SimConfig::default()) });
+        world.insert_resource(ScriptState::over_plugins(&[]));
+        let mut sounds = AnimSounds::default();
+        sounds.lines.push((FormId::PLAYER_REF.0, "Player.AuxVarSetStr \"*_InjMP\" \"B42Inject\\Stimpak01.nif\"".into()));
+        sounds.lines.push((FormId::PLAYER_REF.0, "Player.AuxVarSetFlt \"*_InjM\" 19".into()));
+        sounds.lines.push((FormId::PLAYER_REF.0, "ThisLineIsNotAScript((".into()));
+        world.insert_resource(sounds);
+        world.run_system_once(run_script_lines).unwrap();
+        assert!(world.resource::<AnimSounds>().lines.is_empty(), "taken");
+        let mut state = world.resource_mut::<ScriptState>();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        let got = game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"*_InjM\")\nEnd", RunCtx::default()).unwrap();
+        assert_eq!(got, XVal::Num(19.0), "the second key's line ran, after the first, and the bad line did not stop it");
+        let path = game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetStr \"*_InjMP\")\nEnd", RunCtx::default()).unwrap();
+        assert_eq!(path, XVal::Str("B42Inject\\Stimpak01.nif".into()));
+    }
+
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
     use fnv_actor::anim_sounds::Gait;

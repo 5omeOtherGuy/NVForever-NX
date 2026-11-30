@@ -94,6 +94,7 @@ Follow-ups (engine side, slice 2 of knvse-anim.md):
   NPCs, layered `ActivateAnim` sequences on `BlendPlayer::script_layers` with sequence
   priority, weight, ease-in/ease-out, sequence clocks, additive poses (`SetAnimAdditive`),
   and `Game::set_sequence_info` clip metadata publication in `play_npc_sequences`.
+- **`ScriptLine:` text keys** [observed: the keys in Hit - B42 Inject's `.kf` files, e.g. `ScriptLine: Goo1.AuxVarSetFlt "*_InjM" 19`; hypothesis: kNVSE runs the line when the clip passes the key, with the animating actor as the calling reference; the mod's script reads the values the lines store, in its game loop, to attach and detach the item model]: the player's and the actors' playing clips run each line they pass as a one-line function script (`nvforever` `anim_sounds::run_script_lines`); a line that fails is logged once.
 - **Remaining:** runtime text-key triggers (`AddAnimTextKey` / `SetAnimTextKeys`).
 
 ## 5. Runtime `kNVSE.ini` (`[Anim Fixes] sLegacyAnimTimePaths`)

@@ -14,8 +14,10 @@
 //!   or acts for them.
 //! - **The game goes on.** The state stays `PlayState::Playing` (`crate::menu::keep_menu_state`
 //!   leaves it), so the world, the physics, the AI and the game clock run. The scripts' game
-//!   is told of no open menu (`GetMenuMode`, `GetPipBoyMode` read 0, GameMode blocks run on)
-//!   [design], and the HUD, the prompt and the screen blood are left as they are.
+//!   is told of no open menu (`Game::menu` stays empty: `GetMenuMode` reads 0, GameMode blocks
+//!   run on) [design], but `GetPipBoyMode` reads what the full Pip-Boy's does (2, 3, 4, then 0,
+//!   `super::pipboy_mode`), so a mod that branches on it at a use gets the same branch from
+//!   here as from the full Pip-Boy; the HUD, the prompt and the screen blood are left as they are.
 //! - **The arm.** The same first-person clip as the full Pip-Boy (`super::RAISE_CLIP`), held at
 //!   [`GLANCE_HOLD`] instead of its `Hit` key ([`super::PipBoy::hold`]), so the screen stays
 //!   lower in the view and the world is seen over it [design]; going down it plays on from the
@@ -131,7 +133,7 @@ impl Check {
 }
 
 pub(super) fn setup(app: &mut App) {
-    app.init_resource::<Glance>().init_resource::<ControlHold>().init_resource::<crate::pad::LiveKeys>();
+    app.init_resource::<Glance>().init_resource::<ControlHold>().init_resource::<crate::pad::LiveKeys>().init_resource::<UseAnimations>();
     crate::settings::add_setting(
         app,
         crate::settings::Setting {
@@ -178,11 +180,33 @@ fn allowed(glance: &Glance, state: PlayState, paused: bool, use_pipboy: &UsePipB
         && !combat_barred
 }
 
+/// The folders of the aid use animations a mod adds, relative to Data: the Hit - B42 Inject
+/// mods keep each item's `.kf` files in `meshes\characters\_male\idleanims\B42Inject\<in
+/// power armour>\<first person>\<the item's editor ID>\`, and their script plays one when the
+/// player uses the item [observed: the mods' `NVSE\Plugins\Scripts\gl_B42Inject.txt` read as
+/// data, the folders of the Hit - B42 Inject - Stimpaks mod].
+pub fn use_animation_folders(edid: &str) -> Vec<String> {
+    [(0, 1), (0, 0), (1, 1), (1, 0)].iter().map(|(pa, first)| format!("meshes\\characters\\_male\\idleanims\\B42Inject\\{pa}\\{first}\\{edid}")).collect()
+}
+
+/// The `.kf` files of a Data folder, loose or in a mod (`fnv_game::mod_files::files_in`); the
+/// lookup [`use_plays_animation`] asks, a resource so a test can give its own.
+#[derive(Resource, Clone, Copy)]
+pub struct UseAnimations(pub fn(&str) -> Vec<String>);
+
+impl Default for UseAnimations {
+    fn default() -> Self {
+        UseAnimations(fnv_game::mod_files::files_in)
+    }
+}
+
 /// Whether an item's use plays an animation outside the Pip-Boy, so the live Pip-Boy goes down
-/// for it: an aid item (a Stimpak, food, drink, a chem, RadAway) [design: the owner,
-/// 2026-11-29]. Equipping and taking off, books, notes and the rest keep it up.
-pub fn use_plays_animation(kind: Option<ItemKind>) -> bool {
-    kind == Some(ItemKind::Aid)
+/// for it: an aid item (a Stimpak, food, drink, a chem, RadAway) that has a use animation
+/// (with the Hit - B42 Inject mods many do; a vanilla one has none) [design: the owner,
+/// 2026-11-29]. An aid item with none, equipping and taking off, books, notes and the rest keep
+/// it up.
+pub fn use_plays_animation(kind: Option<ItemKind>, edid: Option<&str>, files: &UseAnimations) -> bool {
+    kind == Some(ItemKind::Aid) && edid.is_some_and(|e| use_animation_folders(e).iter().any(|dir| (files.0)(dir).iter().any(|f| f.to_ascii_lowercase().ends_with(".kf"))))
 }
 
 /// The Pip-Boy Glance control raises and lowers the live Pip-Boy; anything that leaves no room
@@ -255,13 +279,16 @@ pub(super) fn update(
 /// ([`use_plays_animation`]), and fast travel (the DATA page's own close already sends the
 /// menu away, `super::data::travel::go`; here the arm is not left waiting for a frame)
 /// [design: the owner, 2026-11-29].
-pub(super) fn lower_on_events(mut used: MessageReader<ItemUsed>, mut travel: MessageReader<FastTravelGo>, sim: Option<Res<SimState>>, mut active: ResMut<ActiveMenu>, live: Res<LiveMenu>) {
+pub(super) fn lower_on_events(mut used: MessageReader<ItemUsed>, mut travel: MessageReader<FastTravelGo>, sim: Option<Res<SimState>>, files: Res<UseAnimations>, mut active: ResMut<ActiveMenu>, live: Res<LiveMenu>) {
     let items: Vec<u32> = used.read().map(|u| u.item).collect();
     let going = travel.read().count() > 0;
     if !live.0 || active.0.as_ref().is_none_or(|m| m.mode != Mode::Inventory) {
         return;
     }
-    let animated = items.iter().copied().find(|&i| use_plays_animation(sim.as_deref().and_then(|s| s.forms.item(FormId(i))).map(|i| i.kind)));
+    let animated = items.iter().copied().find(|&i| {
+        let sim = sim.as_deref();
+        use_plays_animation(sim.and_then(|s| s.forms.item(FormId(i))).map(|i| i.kind), sim.and_then(|s| s.forms.bases.get(&FormId(i))).and_then(|b| b.edid.as_deref()), &files)
+    });
     if let Some(item) = animated {
         active.0 = None;
         info!("pipboy glance: down ({} used)", sim.as_deref().and_then(|s| s.name(FormId(item))).unwrap_or("an aid item"));
@@ -325,6 +352,7 @@ mod tests {
     use super::*;
     use crate::bindings::{Binding, Bindings};
     use super::super::HOLD_SECONDS;
+    use fnv_game::game::menus;
 
     fn gate_ok(glance: &Glance, state: PlayState, locks: ControlLocks, seated: bool, barred: bool) -> bool {
         allowed(glance, state, false, &UsePipBoy::default(), true, &PlayerControl::default(), locks, seated, barred)
@@ -474,14 +502,75 @@ mod tests {
         assert_eq!((p.phase, p.clip_time), (Phase::Up, HOLD_SECONDS));
     }
 
+    /// The mode scripts read (`GetPipBoyMode`) is the same from the live Pip-Boy as from the full
+    /// one at every phase: a mod that branches on it at the moment an item is used (Hit - B42
+    /// Inject's direct branch, and its animation only once the mode is 0) takes the same path.
     #[test]
-    fn the_scripts_see_no_pipboy_while_it_is_live() {
-        let mut p = PipBoy { live: true, phase: Phase::Raising, ..default() };
-        assert_eq!(super::super::pipboy_mode(&p), None);
-        p.phase = Phase::Lowering;
-        assert_eq!(super::super::pipboy_mode(&p), None);
-        p.live = false;
-        assert_eq!(super::super::pipboy_mode(&p), Some(4));
+    fn the_live_pipboy_reports_the_same_modes_as_the_full_one() {
+        for phase in [Phase::Down, Phase::Raising, Phase::Up, Phase::Lowering] {
+            let full = PipBoy { phase, ..default() };
+            let live = PipBoy { phase, live: true, ..default() };
+            // Resting phases of the full one defer to the menu being open (3 / 0); the live one's
+            // are the same numbers, with no `Game::menu` set.
+            let expected = match phase {
+                Phase::Down => None,
+                Phase::Raising => Some(2),
+                Phase::Up => Some(3),
+                Phase::Lowering => Some(4),
+            };
+            assert_eq!(super::super::pipboy_mode(&live), expected, "live {phase:?}");
+            if phase != Phase::Up {
+                assert_eq!(super::super::pipboy_mode(&full), expected, "full {phase:?}");
+            }
+        }
+    }
+
+    /// What a script's handler reads through the runtime: during a use from the live Pip-Boy,
+    /// `GetPipBoyMode` is true (3), going down it is 4 (not 0), and only after it is 0, exactly
+    /// the sequence the full Pip-Boy gives a mod; and the game's menu is not held meanwhile.
+    #[test]
+    fn a_script_handler_sees_a_use_from_the_live_pipboy_as_from_the_full_one() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_game::game::RunCtx;
+        use fnv_script::vm::XVal;
+        fn mode(world: &mut World) -> f64 {
+            let mut state = world.resource_mut::<crate::script::ScriptState>();
+            let rt = state.rt.as_mut().unwrap();
+            // The test runs the mod's own two reads: `if GetPipBoyMode` at the use, and the loop's
+            // `GetPipBoyMode == 0`.
+            match rt.game.run_query("Begin Function {}\nint m = GetPipBoyMode\nSetFunctionValue (m * 10 + (GetPipBoyMode == 0))\nEnd", RunCtx::default()).unwrap() {
+                XVal::Num(n) => n,
+                other => panic!("{other:?}"),
+            }
+        }
+        let mut world = World::new();
+        world.insert_resource(crate::script::ScriptState::over_no_plugins());
+        let mut sequence = Vec::new();
+        for (phase, clip) in [(Phase::Up, GLANCE_HOLD), (Phase::Lowering, 0.5), (Phase::Down, 0.0)] {
+            world.insert_resource(PipBoy { phase, clip_time: clip, live: true, ..default() });
+            world.run_system_once(super::super::sync_pipboy_mode).unwrap();
+            sequence.push(mode(&mut world));
+            assert!(world.resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.menu.is_none(), "{phase:?}: no menu is held for the scripts");
+        }
+        // 3 and not zero at the use; 4 and not zero while the arm goes down; 0 and zero at the end.
+        assert_eq!(sequence, [30.0, 40.0, 1.0]);
+        // The full Pip-Boy gives a mod the same numbers.
+        let mut full = Vec::new();
+        for (phase, clip, menu) in [(Phase::Up, HOLD_SECONDS, true), (Phase::Lowering, 0.5, false), (Phase::Down, 0.0, false)] {
+            {
+                let mut state = world.resource_mut::<crate::script::ScriptState>();
+                let game = &mut state.rt.as_mut().unwrap().game;
+                if menu {
+                    game.open_menu(menus::INVENTORY);
+                } else {
+                    game.close_menu();
+                }
+            }
+            world.insert_resource(PipBoy { phase, clip_time: clip, ..default() });
+            world.run_system_once(super::super::sync_pipboy_mode).unwrap();
+            full.push(mode(&mut world));
+        }
+        assert_eq!(full, sequence, "the live Pip-Boy and the full one read alike");
     }
 
     #[test]
@@ -526,22 +615,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_an_aid_item_plays_an_animation() {
-        for kind in [ItemKind::Weapon, ItemKind::Armor, ItemKind::Ammo, ItemKind::Book, ItemKind::Key, ItemKind::Misc, ItemKind::Note, ItemKind::Light, ItemKind::ItemMod] {
-            assert!(!use_plays_animation(Some(kind)), "{kind:?}");
+    /// What the B42 Inject mods would have: a folder of `.kf` files for the Stimpak only.
+    fn fake_files(dir: &str) -> Vec<String> {
+        if dir.eq_ignore_ascii_case("meshes\\characters\\_male\\idleanims\\B42Inject\\0\\1\\Stim") {
+            vec!["Stimpak.kf".into(), "Stimpak2.kf".into()]
+        } else if dir.ends_with("\\Empty") {
+            vec!["readme.txt".into()]
+        } else {
+            Vec::new()
         }
-        assert!(use_plays_animation(Some(ItemKind::Aid)));
-        assert!(!use_plays_animation(None));
+    }
+
+    #[test]
+    fn only_an_aid_item_with_a_use_animation_plays_one() {
+        let files = UseAnimations(fake_files);
+        for kind in [ItemKind::Weapon, ItemKind::Armor, ItemKind::Ammo, ItemKind::Book, ItemKind::Key, ItemKind::Misc, ItemKind::Note, ItemKind::Light, ItemKind::ItemMod] {
+            assert!(!use_plays_animation(Some(kind), Some("Stim"), &files), "{kind:?}");
+        }
+        assert!(use_plays_animation(Some(ItemKind::Aid), Some("Stim"), &files), "an aid item whose mod has animations");
+        assert!(!use_plays_animation(Some(ItemKind::Aid), Some("Plain"), &files), "a vanilla aid item: no animation");
+        assert!(!use_plays_animation(Some(ItemKind::Aid), Some("Empty"), &files), "no .kf in its folder");
+        assert!(!use_plays_animation(Some(ItemKind::Aid), None, &files));
+        assert!(!use_plays_animation(None, Some("Stim"), &files));
+        assert!(use_animation_folders("Stim").iter().any(|d| d.ends_with("B42Inject\\1\\0\\Stim")));
     }
 
     fn sim_with(items: &[(u32, ItemKind)]) -> SimState {
+        let edids = [(0x100, "Stim"), (0x106, "Plain")];
         use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Item};
         use fnv_sim::{FormStore, RefTable, SimConfig, World as SimWorld};
         let mut forms = FormStore::default();
         for &(id, kind) in items {
             let data = BaseData::Item(Item { kind, value: Some(1), money: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None });
-            forms.bases.insert(FormId(id), BaseForm { id: FormId(id), sig: *b"MISC", edid: None, name: Some(format!("Item {id:X}")), script: None, prompt: None, voice_filter: false, data });
+            forms.bases.insert(FormId(id), BaseForm { id: FormId(id), sig: *b"MISC", edid: edids.iter().find(|e| e.0 == id).map(|e| e.1.to_string()), name: Some(format!("Item {id:X}")), script: None, prompt: None, voice_filter: false, data });
         }
         // The player, whose inventory the live Pip-Boy opens.
         forms.bases.insert(FormId::PLAYER_BASE, BaseForm { id: FormId::PLAYER_BASE, sig: *b"NPC_", edid: None, name: Some("Courier".into()), script: None, prompt: None, voice_filter: false, data: BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None }) });
@@ -557,7 +663,7 @@ mod tests {
     /// `FastTravelGo` messages.
     fn live_app(items: &[(u32, ItemKind)]) -> App {
         let mut app = App::new();
-        app.add_message::<ItemUsed>().add_message::<FastTravelGo>().insert_resource(sim_with(items)).insert_resource(LiveMenu(true)).add_systems(Update, lower_on_events);
+        app.add_message::<ItemUsed>().add_message::<FastTravelGo>().insert_resource(sim_with(items)).insert_resource(UseAnimations(fake_files)).insert_resource(LiveMenu(true)).add_systems(Update, lower_on_events);
         let model = {
             let mut sim = app.world_mut().resource_mut::<SimState>();
             MenuModel::open_inventory(&mut sim.world).expect("an empty inventory opens")
@@ -566,19 +672,21 @@ mod tests {
         app
     }
 
-    /// The owner's rule (2026-11-29): an aid item used from the live Pip-Boy puts it down so
-    /// the use plays as it does outside; equipping clothes or a weapon, a book, a note keep it up.
+    /// The owner's rule (2026-11-29, as changed): an aid item used from the live Pip-Boy puts it
+    /// down only if its use has an animation, so the use plays as it does outside; an aid item
+    /// without one, equipping clothes or a weapon, a book, a note keep it up.
     #[test]
     fn using_an_aid_item_lowers_the_live_pipboy_but_equipping_does_not() {
-        let mut app = live_app(&[(0x100, ItemKind::Aid), (0x101, ItemKind::Armor), (0x102, ItemKind::Weapon), (0x103, ItemKind::Book), (0x104, ItemKind::Note)]);
-        for keep in [0x101, 0x102, 0x103, 0x104] {
+        let mut app = live_app(&[(0x100, ItemKind::Aid), (0x101, ItemKind::Armor), (0x102, ItemKind::Weapon), (0x103, ItemKind::Book), (0x104, ItemKind::Note), (0x106, ItemKind::Aid)]);
+        // 0x106 is an aid item with no use animation (a vanilla one): it keeps the glance up.
+        for keep in [0x101, 0x102, 0x103, 0x104, 0x106] {
             app.world_mut().write_message(ItemUsed { item: keep, limb: None });
             app.update();
             assert!(app.world().resource::<ActiveMenu>().0.is_some(), "{keep:#x} keeps it up");
         }
         app.world_mut().write_message(ItemUsed { item: 0x100, limb: Some(2) });
         app.update();
-        assert!(app.world().resource::<ActiveMenu>().0.is_none(), "an aid item puts it down");
+        assert!(app.world().resource::<ActiveMenu>().0.is_none(), "an aid item with a use animation puts it down");
     }
 
     /// The owner's rule (2026-11-29): fast travelling from the live Pip-Boy puts it down.

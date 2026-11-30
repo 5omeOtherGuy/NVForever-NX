@@ -407,7 +407,10 @@ fn list_files(rel: &str, deep: bool) -> Vec<String> {
 /// The host's loose files under `rel` ([`Roots::list`]), relative to it, lower case.
 fn host_listing(r: &Roots, rel: &str) -> Vec<String> {
     let Some(list) = &r.list else { return Vec::new() };
-    let pre = norm(rel);
+    // A folder named with a trailing separator (`...\Stimpak\`, as Hit - B42 Inject's script
+    // passes it to GetFiles) is the same folder: the separator is not part of the name, or every
+    // file name lost its first letter (`Stimpak.kf` listed as `timpak.kf`, which no idle could load).
+    let pre = norm(rel).trim_end_matches('\\').to_string();
     let cut = if pre.is_empty() { 0 } else { pre.len() + 1 };
     list(&pre).into_iter().filter_map(|p| p.get(cut..).map(str::to_string)).filter(|s| !s.is_empty()).collect()
 }
@@ -1727,6 +1730,28 @@ fn glob(pat: &str, s: &str) -> bool {
         }
     }
     go(pat.as_bytes(), s.as_bytes())
+}
+
+#[cfg(test)]
+mod hosted_listing_tests {
+    use super::{host_listing, Roots};
+    use std::sync::Arc;
+
+    /// A host (a Mod Organizer 2 merge) listing the folder's files: the names come back whole
+    /// whether the folder is written with a trailing backslash or without, the form a script
+    /// builds a folder path in (`Hit - B42 Inject` passes `...\Stimpak\` to GetFiles).
+    #[test]
+    fn a_hosted_folder_lists_whole_file_names_with_or_without_a_trailing_separator() {
+        let folder = "meshes\\characters\\_male\\idleanims\\b42inject\\0\\1\\stimpak";
+        let files = [format!("{folder}\\stimpak.kf"), format!("{folder}\\stimpak2.kf"), format!("{folder}\\deeper\\x.kf")];
+        let host = Roots { list: Some(Arc::new(move |dir: &str| files.iter().filter(|f| f.starts_with(&format!("{}\\", dir.trim_end_matches('\\')))).cloned().collect())), ..Roots::default() };
+        for rel in [folder.to_string(), format!("{folder}\\"), format!("{}/", folder.replace('\\', "/")), format!("\\{folder}\\").to_ascii_uppercase()] {
+            assert_eq!(host_listing(&host, &rel), ["stimpak.kf", "stimpak2.kf", "deeper\\x.kf"], "{rel:?}");
+        }
+        // The Data root itself is still listed whole.
+        let top = Roots { list: Some(Arc::new(|_: &str| vec!["a.ini".to_string()])), ..Roots::default() };
+        assert_eq!(host_listing(&top, ""), ["a.ini"]);
+    }
 }
 
 #[cfg(test)]

@@ -90,6 +90,20 @@ pub fn parse(key: &str) -> Option<KeySound<'_>> {
     None
 }
 
+/// The script line of a `ScriptLine: <line>` text key: kNVSE runs the line, with the animating actor
+/// as the calling reference, when the clip passes the key [observed: Hit - B42 Inject's `.kf` files
+/// carry `ScriptLine: Goo1.AuxVarSetFlt "*_InjM" 19`, which its script's game loop reads to attach
+/// the item to the hand; the keys' text and times are in the files, the behaviour is
+/// hypothesis]. `None` for any other key.
+pub fn script_line(key: &str) -> Option<&str> {
+    let (head, rest) = key.trim().split_once(':')?;
+    if !head.trim().eq_ignore_ascii_case("scriptline") {
+        return None;
+    }
+    let line = rest.trim();
+    (!line.is_empty()).then_some(line)
+}
+
 /// The text keys a clip passed going from clip time `from` to `to` (both within
 /// `start..=stop`). A clip that went round (`to < from`) passed the keys after `from` and
 /// those up to `to`; `from` = `None` starts at the clip's start (keys there included).
@@ -443,6 +457,16 @@ pub fn land_texture_material(lo: &LoadOrder, schema: &Schema, ltex: u32) -> Opti
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_script_line_key_gives_its_line_and_no_sound() {
+        assert_eq!(super::script_line("ScriptLine: Goo1.AuxVarSetFlt \"*_InjM\" 19"), Some("Goo1.AuxVarSetFlt \"*_InjM\" 19"));
+        assert_eq!(super::script_line("  scriptline:Goo1.AuxVarSetStr \"*_InjMP\" \"B42Inject\\Stimpak01.nif\"  "), Some("Goo1.AuxVarSetStr \"*_InjMP\" \"B42Inject\\Stimpak01.nif\""));
+        assert_eq!(super::script_line("ScriptLine:"), None);
+        assert_eq!(super::script_line("Sound: UIMenuOK"), None);
+        assert_eq!(super::script_line("start"), None);
+        assert_eq!(super::parse("ScriptLine: PlaySound UIMenuOK"), None, "it is no sound key");
+    }
+
     use super::*;
 
     #[test]

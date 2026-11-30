@@ -715,9 +715,18 @@ fn report_menu(pip: Res<PipBoy>, repair: Res<repair::PipRepair>, modding: Res<it
 /// (`3` / `0`) immediately on same-frame `TogglePipBoy` / `CloseAllMenus` calls
 /// [documented: GECK wiki GetPipBoyMode; observed: `w4c_b3_06_toggle_pipboy_tab`; design].
 pub fn pipboy_mode(pip: &PipBoy) -> Option<u8> {
-    // The live Pip-Boy is no menu to the scripts: the game goes on [design].
+    // The live Pip-Boy reports the Pip-Boy's mode as the full one does: 2 raising, 3 up, 4 going
+    // down, 0 once the arm is away. A script that asks (Hit - B42 Inject: a use from a Pip-Boy
+    // takes its direct branch and starts the animation only when the mode is 0) sees the same
+    // from the live Pip-Boy as from the full one [design]. It is still no menu to the scripts
+    // otherwise: `Game::menu` stays empty and the game goes on.
     if pip.live {
-        return None;
+        return match pip.phase {
+            Phase::Raising => Some(2),
+            Phase::Up => Some(3),
+            Phase::Lowering => Some(4),
+            Phase::Down => None,
+        };
     }
     if pip.warming.as_ref().is_some_and(|w| w.covered) {
         return Some(0);

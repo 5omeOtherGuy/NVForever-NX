@@ -456,6 +456,11 @@ pub struct RefExtra {
     pub abilities_given: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ability_race: Option<FormId>,
+    /// True once [`Game::give_abilities`] verified `ability_race` equals the actor's
+    /// unoverridden base race with no active race override; cleared whenever a race
+    /// override is applied and not serialized so save loads always re-verify once [design].
+    #[serde(skip)]
+    pub ability_race_matches_base: bool,
     /// Abilities a Dispel took off while the actor is loaded (they come back when it is
     /// loaded again), and worn items whose enchantment a Dispel took off (until the item
     /// is unequipped).
@@ -1590,6 +1595,9 @@ pub struct Game<'a> {
     console_locals: ConsoleLocals,
     /// JIP's Script Runner: its files and their units (`crate::script_runner`).
     pub(crate) sr: crate::script_runner::SrState<'a>,
+    /// Compiled `ScriptLine:` KF animation text-key lines (kNVSE), cached for the session
+    /// under a bounded budget so repeated animation triggers do not recompile every pass.
+    anim_script_lines: std::collections::HashMap<String, ConsoleSource<'a>>,
     /// A lambda already made, by its unit, its number in the unit and whose variables it
     /// shares ([`LambdaKey`]).
     lambda_ids: std::collections::HashMap<LambdaKey, u32>,
@@ -3028,6 +3036,11 @@ pub struct RunCtx {
 
 type ConsoleSource<'a> = Result<(&'a Compiled, Vec<String>), String>;
 
+/// Maximum size in bytes of a trimmed KF ScriptLine [design].
+pub const ANIM_SCRIPT_LINE_MAX_BYTES: usize = 16 * 1024;
+/// Maximum number of distinct KF ScriptLines retained for a game [design].
+pub const ANIM_SCRIPT_LINE_MAX_ENTRIES: usize = 1024;
+
 /// The compiler's view of a running game: names as the winning records give them, a
 /// form's script by [`Game::instance_of`] (`fnv_script::compile::Env`).
 pub struct GameEnv<'g, 'a> {
@@ -3120,6 +3133,7 @@ impl<'a> Game<'a> {
             console_locals: Default::default(),
             combat_style_edits: Default::default(),
             sr: Default::default(),
+            anim_script_lines: Default::default(),
             lambda_ids: Default::default(),
             handlers: Vec::new(),
             handler_seq: 0,
@@ -4048,7 +4062,7 @@ impl<'a> Game<'a> {
     /// lines, a mod can run the same source every frame; cache it under bounded budgets
     /// (script-console-dispatch.md) and surface runtime errors as well as syntax.
     pub(crate) fn run_script_console_source(&mut self, src: &str, ctx: RunCtx) -> Result<Vec<String>, String> {
-        if src.len() > 16 * 1024 {
+        if src.len() > ANIM_SCRIPT_LINE_MAX_BYTES {
             return Err("script Console source exceeds the 16 KiB safety budget".into());
         }
         let compiled = match self.console_sources.get(src) {
@@ -4067,6 +4081,43 @@ impl<'a> Game<'a> {
         let (unit, warnings) = compiled?;
         let from = self.events.len();
         if !self.run_statements(unit, ctx) {
+            let error = self.events[from..].iter().find_map(|event| match &event.kind {
+                EventKind::ScriptError { error, .. } => Some(error.as_str()),
+                _ => None,
+            }).unwrap_or("statement evaluation failed");
+            return Err(format!("{src:?}: {error}"));
+        }
+        Ok(warnings)
+    }
+
+    /// Compile and run one `ScriptLine:` KF animation text-key statement on `actor`
+    /// (see `docs/spec-notes/ext-knvse.md`, KF text keys).
+    /// Compiled units are cached for the session under a bounded budget (1024 distinct
+    /// lines) using mod-runtime syntax and an empty plugin identity so public `*` AuxVars
+    /// and reference/extender calls work without inventing a private AuxVar namespace
+    /// [design].
+    pub fn run_anim_script_line(&mut self, actor: FormId, src: &str) -> Result<Vec<String>, String> {
+        let src = src.trim();
+        if src.is_empty() {
+            return Ok(Vec::new());
+        }
+        if src.len() > ANIM_SCRIPT_LINE_MAX_BYTES {
+            return Err("animation ScriptLine exceeds the 16 KiB safety budget".into());
+        }
+        let compiled = match self.anim_script_lines.get(src) {
+            Some(compiled) => compiled.clone(),
+            None => {
+                if self.anim_script_lines.len() >= ANIM_SCRIPT_LINE_MAX_ENTRIES {
+                    return Err("animation ScriptLine cache exceeds 1024 distinct lines in one game".into());
+                }
+                let compiled = self.compile_statements(src, "", "KF");
+                self.anim_script_lines.insert(src.to_string(), compiled.clone());
+                compiled
+            }
+        };
+        let (unit, warnings) = compiled?;
+        let from = self.events.len();
+        if !self.run_statements(unit, RunCtx { self_ref: Some(actor), ..Default::default() }) {
             let error = self.events[from..].iter().find_map(|event| match &event.kind {
                 EventKind::ScriptError { error, .. } => Some(error.as_str()),
                 _ => None,

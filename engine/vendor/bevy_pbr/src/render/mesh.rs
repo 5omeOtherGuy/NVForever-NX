@@ -1282,6 +1282,7 @@ impl RenderMeshInstances {
     }
 
     /// Returns the ID of the mesh asset attached to the given entity, if any.
+    #[inline]
     pub fn mesh_asset_id(&self, entity: MainEntity) -> Option<AssetId<Mesh>> {
         match *self {
             RenderMeshInstances::CpuBuilding(ref instances) => instances.mesh_asset_id(entity),
@@ -1291,6 +1292,7 @@ impl RenderMeshInstances {
 
     /// Constructs [`RenderMeshQueueData`] for the given entity, if it has a
     /// mesh attached.
+    #[inline]
     pub fn render_mesh_queue_data(&self, entity: MainEntity) -> Option<RenderMeshQueueData<'_>> {
         match *self {
             RenderMeshInstances::CpuBuilding(ref instances) => {
@@ -1304,6 +1306,7 @@ impl RenderMeshInstances {
 
     /// Inserts the given flags into the CPU or GPU render mesh instance data
     /// for the given mesh as appropriate.
+    #[inline]
     fn insert_mesh_instance_flags(&mut self, entity: MainEntity, flags: RenderMeshInstanceFlags) {
         match *self {
             RenderMeshInstances::CpuBuilding(ref mut instances) => {
@@ -1317,11 +1320,13 @@ impl RenderMeshInstances {
 }
 
 impl RenderMeshInstancesCpu {
+    #[inline]
     fn mesh_asset_id(&self, entity: MainEntity) -> Option<AssetId<Mesh>> {
         self.get(&entity)
             .map(|render_mesh_instance| render_mesh_instance.mesh_asset_id())
     }
 
+    #[inline]
     fn render_mesh_queue_data(&self, entity: MainEntity) -> Option<RenderMeshQueueData<'_>> {
         self.get(&entity)
             .map(|render_mesh_instance| RenderMeshQueueData {
@@ -1333,6 +1338,7 @@ impl RenderMeshInstancesCpu {
 
     /// Inserts the given flags into the render mesh instance data for the given
     /// mesh.
+    #[inline]
     fn insert_mesh_instance_flags(&mut self, entity: MainEntity, flags: RenderMeshInstanceFlags) {
         if let Some(instance) = self.get_mut(&entity) {
             instance.set_flags(instance.flags() | flags);
@@ -1341,11 +1347,13 @@ impl RenderMeshInstancesCpu {
 }
 
 impl RenderMeshInstancesGpu {
+    #[inline]
     fn mesh_asset_id(&self, entity: MainEntity) -> Option<AssetId<Mesh>> {
         self.get(&entity)
             .map(|render_mesh_instance| render_mesh_instance.mesh_asset_id())
     }
 
+    #[inline]
     fn render_mesh_queue_data(&self, entity: MainEntity) -> Option<RenderMeshQueueData<'_>> {
         self.get(&entity)
             .map(|render_mesh_instance| RenderMeshQueueData {
@@ -3003,7 +3011,7 @@ impl GetBatchData for MeshPipeline {
                     mesh_slabs,
                     lightmap_slab: maybe_lightmap.map(|lightmap| lightmap.slab_index.0),
                 },
-                mesh_instance.mesh_asset_id(),
+                mesh_asset_id,
             )),
         ))
     }
@@ -3029,7 +3037,8 @@ impl GetFullBatchData for MeshPipeline {
         };
 
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let mesh_slabs = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id())?;
+        let mesh_asset_id = mesh_instance.mesh_asset_id();
+        let mesh_slabs = mesh_allocator.mesh_slabs(&mesh_asset_id)?;
         let maybe_lightmap = lightmaps.render_lightmaps.get(&main_entity);
         let material_bind_group_index = mesh_instance.material_bindings_index();
 
@@ -3041,7 +3050,7 @@ impl GetFullBatchData for MeshPipeline {
                     mesh_slabs,
                     lightmap_slab: maybe_lightmap.map(|lightmap| lightmap.slab_index.0),
                 },
-                mesh_instance.mesh_asset_id(),
+                mesh_asset_id,
             )),
         ))
     }

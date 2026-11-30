@@ -5,6 +5,9 @@
 
 use crate::common;
 
+#[path = "combat_transitions/start_combat.rs"]
+mod start_combat;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::awareness::State;

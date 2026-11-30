@@ -434,9 +434,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: AddSpellNS] AddSpell without its message.
+        // [documented: AddSpellNS] AddSpell without its message, with a void return.
         "addspellns" => {
             let (Some(a), Some(s)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
+            if g.data.sig(g.unclone(s)) != Some(*b"SPEL") {
+                return Some(Ok(zero));
+            }
             if let Err(e) = crate::functions::console::call_words(g, Some(a), "AddSpell", &[format!("{:08X}", s.0)], "AddSpellNS") {
                 return Some(Err(e));
             }

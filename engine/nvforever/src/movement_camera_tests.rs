@@ -190,6 +190,42 @@ impl Fixture {
 }
 
 #[test]
+fn player_kf_prefetch_harvests_one_read_for_normalized_aliases() {
+    use std::time::{Duration, Instant};
+
+    let (mut app, _files) = crate::outfits::tests::asset_fixture();
+    let data = app.world().resource::<nvf_assets::GameData>().clone();
+    let path = data.vfs.data_dir().join("meshes/prefetch.kf");
+    std::fs::write(&path, clip("Camera1st")).unwrap();
+    let vfs = fnv_vfs::Vfs::open(data.vfs.data_dir(), &[]).unwrap();
+    let data = nvf_assets::GameData::new(Arc::new(vfs), data.schema);
+    app.insert_resource(data.clone());
+    {
+        let mut parts = app.world_mut().resource_mut::<ActorParts>();
+        parts.prefetch_clip(&data, "Meshes/Prefetch.KF");
+        parts.prefetch_clip(&data, r"meshes\prefetch.kf");
+    }
+    let timeout = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = app.world_mut().run_system_once(|mut parts: ResMut<ActorParts>, mut models: ModelCtx| {
+            parts.take_fetched(&mut models, 0.0)
+        }).unwrap();
+        if count != 0 {
+            assert_eq!(count, 1);
+            break;
+        }
+        assert!(Instant::now() < timeout, "prefetch did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::fs::remove_file(path).unwrap();
+    app.world_mut().run_system_once(|mut parts: ResMut<ActorParts>, mut models: ModelCtx| {
+        let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+        let clip = ctx.clip("meshes/prefetch.kf").expect("the worker populated the clip cache");
+        assert!(clip.tracks.iter().any(|(name, _)| name == "Camera1st"));
+    }).unwrap();
+}
+
+#[test]
 fn movement_camera_ecs_keeps_a_looping_overlay_free_to_step() {
     let mut f = Fixture::new();
     f.forward();

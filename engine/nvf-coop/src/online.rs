@@ -240,6 +240,10 @@ pub struct Online {
     sends_from: Vec<(u16, SocketAddr, Vec<u8>)>,
     /// [`BIRTHDAY_ONLY_ENV`].
     birthday_only: bool,
+    /// This player's relay (`[Coop] Relay`) when its address is one only this network
+    /// reaches: offered to the others at this network's public address with its port, once
+    /// STUN or the router names that address ([`relay_seen_from_outside`]).
+    relay_behind_nat: Option<SocketAddr>,
 }
 
 /// The guest's own checks' owner of birthday sockets (a host's are its guests' numbers).
@@ -294,9 +298,14 @@ impl Online {
     fn new(service: &str, io: Option<SignalIo>, side: Side, locals: Vec<SocketAddr>) -> Self {
         let mut found: Vec<Candidate> = locals.iter().map(|a| Candidate::new(Kind::Host, *a)).collect();
         // A relay this player hosts or uses: the last-resort path, for each peer a session of
-        // its own on it.
+        // its own on it. One on this network is offered at the public address later.
+        let mut relay_behind_nat = None;
         if let Some(r) = crate::prefs::hosted_relay() {
-            found.push(Candidate::new(Kind::Relayed, r));
+            if nvf_nat::candidate::is_lan(r.ip()) {
+                relay_behind_nat = Some(r);
+            } else {
+                found.push(Candidate::new(Kind::Relayed, r));
+            }
         }
         let portmap = locals.iter().find(|a| a.is_ipv4()).and_then(|a| PortMap::start(*a, Instant::now()));
         // The checks' local sockets: one per family (every address is the same socket).
@@ -305,7 +314,7 @@ impl Online {
         if birthday_only {
             log::info!("co-op: online: test aid: plain checks off ({BIRTHDAY_ONLY_ENV}); only the birthday punch can find a path");
         }
-        Self { service: service.into(), io, side, locals, gather: None, gathered: false, found, events: Vec::new(), reopen_at: None, portmap, no_stun: false, nat: report::Nat::Unknown, my_key: None, go_at: None, relays: Relays::default(), banned: Vec::new(), failed: false, host_password: String::new(), listing_sent: None, join_hash: None, socket_asks: Vec::new(), sends_from: Vec::new(), birthday_only }
+        Self { service: service.into(), io, side, locals, gather: None, gathered: false, found, events: Vec::new(), reopen_at: None, portmap, no_stun: false, nat: report::Nat::Unknown, my_key: None, go_at: None, relays: Relays::default(), banned: Vec::new(), failed: false, host_password: String::new(), listing_sent: None, join_hash: None, socket_asks: Vec::new(), sends_from: Vec::new(), birthday_only, relay_behind_nat }
     }
 
     /// The host key the service gave a guest: the only key its Noise session may have.
@@ -363,6 +372,11 @@ impl Online {
             Side::Host { client: Some(cl), .. } => cl.add_local(c),
             Side::Guest { client: Some(cl), .. } => cl.add_local(c),
             _ => {}
+        }
+        if let Some((lan, public)) = self.relay_behind_nat.and_then(|r| relay_seen_from_outside(r, &c).map(|p| (r, p))) {
+            self.relay_behind_nat = None;
+            self.events.push(OnlineEvent::Note(format!("the relay at {lan} is on this network: offered to the others at {public} (the router must forward UDP port {} to it)", lan.port())));
+            self.found(Candidate::new(Kind::Relayed, public));
         }
     }
 
@@ -1141,6 +1155,19 @@ impl Online {
     }
 }
 
+/// Where the others reach this player's relay `lan`, an address only this network reaches,
+/// once candidate `c` names this network's public IPv4 address (STUN's, or the router's
+/// mapping): that address with the relay's port, as the router forwards it
+/// (docs/coop-self-hosting.md). A host beside its relay gave its LAN address otherwise,
+/// and a guest with no relay of its own opened its session there, where nothing from
+/// outside arrives [observed 2026-11-30, #5002 test 7].
+fn relay_seen_from_outside(lan: SocketAddr, c: &Candidate) -> Option<SocketAddr> {
+    let IpAddr::V4(ip) = c.addr.ip() else { return None };
+    let [a, b, ..] = ip.octets();
+    let public = matches!(c.kind, Kind::ServerReflexive | Kind::Mapped) && !nvf_nat::candidate::is_lan(IpAddr::V4(ip)) && !ip.is_unspecified() && !(a == 100 && (64..128).contains(&b));
+    (public && lan.is_ipv4()).then(|| SocketAddr::new(IpAddr::V4(ip), lan.port()))
+}
+
 /// A candidate on a hosted relay ([`hosted_pair`]'s stand-in).
 fn is_hosted(c: &Candidate) -> bool {
     c.kind == Kind::Relayed
@@ -1285,6 +1312,21 @@ fn route_addrs(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
 
 #[cfg(test)]
 mod tests {
+    /// A relay on this network is offered at the public address STUN or the router names,
+    /// with its own port; a public relay is offered as it is set (#5002 test 7).
+    #[test]
+    fn a_relay_on_this_network_is_offered_at_the_public_address() {
+        use super::{relay_seen_from_outside, Candidate, Kind};
+        let lan: std::net::SocketAddr = "192.168.1.205:47961".parse().unwrap();
+        let srflx = Candidate::new(Kind::ServerReflexive, "86.168.140.197:51000".parse().unwrap());
+        let mapped = Candidate::new(Kind::Mapped, "86.168.140.197:47960".parse().unwrap());
+        assert_eq!(relay_seen_from_outside(lan, &srflx), Some("86.168.140.197:47961".parse().unwrap()));
+        assert_eq!(relay_seen_from_outside(lan, &mapped), Some("86.168.140.197:47961".parse().unwrap()));
+        for not in [Candidate::new(Kind::Host, "192.168.1.205:47960".parse().unwrap()), Candidate::new(Kind::ServerReflexive, "100.70.1.2:47960".parse().unwrap()), Candidate::new(Kind::ServerReflexive, "[2001:db8::1]:47960".parse().unwrap())] {
+            assert_eq!(relay_seen_from_outside(lan, &not), None, "{not:?}");
+        }
+    }
+
     /// The birthday-only aid drops just the plain checks to candidates passed on.
     #[test]
     fn birthday_only_drops_plain_checks_only() {

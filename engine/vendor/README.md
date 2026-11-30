@@ -208,6 +208,12 @@ A third auto-exposure change (#3917), marked `NVForever (#3917)`, in `src/auto_e
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
+previous mesh transforms only while an active 3D or shadow view uses
+`MotionVectorPrepass`. It backfills on activation and visits changed transforms
+on steady frames. `src/render/mesh.rs` inlines hot instance accessors and reuses the
+mesh asset ID in batch preparation.
+
 Skinning storage-buffer wrapping and normal hardening in `src/render/skinning.wesl`:
 storage `joint_matrices` and `prev_joint_matrices` are wrapped in
 `struct StorageJointMatrices`, an exactly singular skin matrix (`det == 0.0` in
@@ -590,6 +596,17 @@ views`, in `src/render/light.rs` and `src/material.rs`:
   before). A face drawn on views not made again gets its `RootNonCameraView` back (a held
   face's was removed). Event `views kept`. With `NVF_SHADOW_VIEW_CACHE=0` they are made again
   as before.
+- **Point and spot lists missing** (2026-11-30, LootJunkieAzza/NVForever#5049), marked
+  `NVForever point and spot lists missing`, in `src/render/light.rs`:
+  `get_shadow_map_visible_entities` returns `None` for a point or spot light's view whose
+  light has no `RenderShadowMapVisibleEntities` (or none for that face) this frame, where
+  upstream panics ("Failed to get point light visible entities"); `specialize_shadows` and
+  `queue_shadows` then treat the view as a light with no visible meshes (its pending queues
+  prepared, nothing new queued), and one warning is logged. With the kept shadow phases on,
+  entering Vault 21 from its gift shop with ALC shadows gave `prepare_lights` views of a light
+  whose lists `extract_lights` had removed that frame: the render thread panicked every time
+  [observed: 6 of 6 before, 0 of 6 after; with `NVF_LIGHT_SHADOW_KEEP_PHASES=0` 0 of 3].
+  Directional lights keep upstream's `expect`.
 
 Without `HoldLightShadowMaps` the set stays empty and the sweep is upstream's. [hypothesis:
 part of the measured 1.4 ms a held light's switch-on cost goes; the view spawn and the drawn
@@ -1353,6 +1370,13 @@ MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
   covers allocation, re-extraction with dropped index/metadata buffers, generation mismatch,
   and deallocation. Drop this patch if upstream adopts in-place slab reuse and dense
   allocator lookups.
+
+GPU diagnostics ([design, #4934]): `src/diagnostic/{internal,mod}.rs` and
+`src/renderer/render_context.rs` close spans by `SpanId`, keep encoder spans
+top-level, and sum matching GPU measurements per frame. The recorder reserves
+1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
+only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
+maps and range reads so their staging buffers can be retired.
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

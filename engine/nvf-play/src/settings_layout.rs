@@ -350,9 +350,10 @@ mod shared_table_tests {
     /// full-detail scenery row; #3014's distant objects row; #2993's aerial perspective row;
     /// #2995's night sky detail row; #3013's distant lights row; #3322's terrain parallax row;
     /// #2991's volumetric clouds row; #3348's HDR output row; #3783's occlusion culling row;
-    /// #3032's volumetric light row and its strength; #3843's localized armor DT/DR row; the
-    /// casino screens' poker tables and Caravan tips rows; the
-    /// physical lighting and subsurface scattering rows; the Light campfires row; #4690's tonemapping preset row; the Pip-Boy glance row), by the group it registers with.
+    /// #3032's volumetric light row and its strength; #3776's world decal limit row;
+    /// #3843's localized armor DT/DR row; the casino screens' poker tables and Caravan tips
+    /// rows; the physical lighting and subsurface scattering rows; the Light campfires row;
+    /// #4690's tonemapping preset row; the Pip-Boy glance row), by the group it registers with.
     pub(super) const KNOWN: &[(&str, &str)] = &[
         ("detached-camera", "Gameplay"),
         ("gore-shake", "Gameplay"),
@@ -493,6 +494,7 @@ mod shared_table_tests {
         ("full-detail", "Graphics"),
         ("distant-objects", "Graphics"),
         ("smooth-terrain", "Graphics"),
+        ("decal-limit", "Graphics"),
         ("light-shafts", "Graphics"),
         ("heat-haze", "Graphics"),
         ("desert-haze", "Graphics"),

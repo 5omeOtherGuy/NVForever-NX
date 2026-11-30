@@ -492,9 +492,13 @@ original's values, unless a line carries another tag. What is known of the origi
 
 - **Opening.** When the conversation starts the view eases onto the actor's face over
   0.4 s (smoothstep). The face is a point 5 units in front of and 6 above the drawn
-  head bone [design; the eyes are about 9 and 7, `player_body.rs`]; for an actor
-  without a drawn head, a point at 90 % of its hit volume's height, else 112 units
-  above its reference.
+  head bone [design; the eyes are about 9 and 7, `player_body.rs`], for a human-style
+  NPC whether its head turns or not and with `dialogue-look` off (one rule,
+  `nvforever` `dialogue_look::face_point`, since 2026-11-30; before, an NPC whose head
+  did not turn and every speaker with the turning off were aimed at the bare bone); a
+  creature or a robot is aimed at its head bone itself (§8.8). For an actor without a
+  drawn head, a point at 90 % of its hit volume's height, else 112 units above its
+  reference.
 - **The zoom locks the view; free look does not zoom.** **Owner decision 2026-11-13**
   (issue #2254): "want it split so free look camera does not zoom and when zoom lock
   the camera". While the conversation is zoomed (§8.8) the view follows the speaker's

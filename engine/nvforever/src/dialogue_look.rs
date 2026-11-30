@@ -104,6 +104,7 @@ pub const BODY_TURN_MIN_SECONDS: f32 = 0.5;
 pub const BODY_TURN_MAX_SECONDS: f32 = 1.4;
 /// The point of the face the player looks at, from the head bone: forward and up, in the
 /// skeleton's units [design; the eyes are about 9 forward and 7 up, `player_body.rs`].
+/// Human-style heads only ([`face_point`]).
 pub const FACE_FORWARD: f32 = 5.0;
 pub const FACE_UP: f32 = 6.0;
 /// The animation's head movement kept under the turn: the turn aims the head's slow
@@ -247,6 +248,20 @@ pub fn shares(necks: usize) -> Vec<f32> {
     s
 }
 
+/// The point of a head the view aims at ([`SpeakerFace`]), in the space `head` (the head
+/// bone's transform) maps into: for a human-style head, whose own forward and up axes are
+/// `axes`, [`FACE_FORWARD`] in front of the bone and [`FACE_UP`] above it; for a creature
+/// or a robot (`None`) the bone itself [design: `nvf_play::dialogue_zoom::creature_framing`
+/// was fitted to the bone, and their heads' axes are not looked at]. One rule for every
+/// path that says where the face is (turned or not, the turning switched off), so the
+/// view aims at the same point whatever the settings.
+pub fn face_point(head: Affine3A, axes: Option<(Vec3, Vec3)>) -> Vec3 {
+    match axes {
+        Some((forward, up)) => head.transform_point3(forward * FACE_FORWARD + up * FACE_UP),
+        None => head.translation.into(),
+    }
+}
+
 /// A body turning on the spot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BodyTurn {
@@ -319,6 +334,8 @@ struct Look {
     entity: Entity,
     name: String,
     head: Option<HeadRig>,
+    /// A human-style NPC: the view aims at its face, not its head bone ([`face_point`]).
+    human: bool,
     /// The conversation is open.
     active: bool,
     /// 0 (the animation's own pose) to 1 (on the player), before [`smooth`].
@@ -343,9 +360,9 @@ struct Look {
 }
 
 impl Look {
-    fn new(entity: Entity, name: String, head: Option<HeadRig>, weight: f32, body: Option<BodyTurn>) -> Look {
+    fn new(entity: Entity, name: String, head: Option<HeadRig>, human: bool, weight: f32, body: Option<BodyTurn>) -> Look {
         let written = vec![None; head.as_ref().map_or(0, |h| h.chain.len())];
-        Look { entity, name, head, active: true, weight, wanted_yaw: None, shown: (0.0, 0.0), torso: 0.0, upside_down: 0, rest: None, written, body }
+        Look { entity, name, head, human, active: true, weight, wanted_yaw: None, shown: (0.0, 0.0), torso: 0.0, upside_down: 0, rest: None, written, body }
     }
 }
 
@@ -417,6 +434,26 @@ fn rotation(m: &Affine3A) -> Quat {
     m.to_scale_rotation_translation().1
 }
 
+/// A bone of the skeleton by name, whatever its case (NIF node names vary in case).
+fn find_bone(rig: &ActorRig, name: &str) -> Option<usize> {
+    rig.skel.names.iter().position(|x| x.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(name)))
+}
+
+/// A head bone's own forward and up axes: in the bind pose the actor faces +y with z up.
+fn head_axes(rig: &ActorRig, head: usize) -> Option<(Vec3, Vec3)> {
+    let bind = rotation(rig.skel.bind_world.get(head)?).inverse();
+    Some((bind * Vec3::Y, bind * Vec3::Z))
+}
+
+/// Where the face of an actor whose head is not turned is drawn, game space
+/// ([`face_point`]; `human`: a human-style NPC). From the head bone as last drawn.
+fn drawn_face(rig: &ActorRig, human: bool, globals: &Query<&GlobalTransform>) -> Option<[f32; 3]> {
+    let head = find_bone(rig, HEAD_BONE)?;
+    let at = globals.get(*rig.nodes.get(head)?).ok()?;
+    let axes = if human { head_axes(rig, head) } else { None };
+    Some(space::to_game(face_point(at.affine(), axes)))
+}
+
 /// The bones to turn on a human-style skeleton, or why none.
 fn head_rig(rig: &ActorRig, combat: Option<&Combat>) -> Result<HeadRig, String> {
     // The body part that head tracking is set up on, when the actor has body part data.
@@ -426,8 +463,7 @@ fn head_rig(rig: &ActorRig, combat: Option<&Combat>) -> Result<HeadRig, String> 
         return Err("its body part data allows no head tracking".into());
     }
     let bone = part.and_then(|p| p.ik_start_node.as_deref()).unwrap_or(HEAD_BONE);
-    let find = |n: &str| rig.skel.names.iter().position(|x| x.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(n)));
-    let head = find(bone).or_else(|| find(HEAD_BONE)).filter(|&i| i > 0).ok_or_else(|| format!("its skeleton has no {bone}"))?;
+    let head = find_bone(rig, bone).or_else(|| find_bone(rig, HEAD_BONE)).filter(|&i| i > 0).ok_or_else(|| format!("its skeleton has no {bone}"))?;
     // The neck bones right above the head.
     let mut necks = Vec::new();
     let mut n = head;
@@ -440,16 +476,15 @@ fn head_rig(rig: &ActorRig, combat: Option<&Combat>) -> Result<HeadRig, String> 
     }
     necks.reverse();
     let chain: Vec<(usize, f32)> = necks.iter().copied().chain([head]).zip(shares(necks.len())).collect();
-    // In the bind pose the actor faces +y with z up: the head's own axes for those.
-    let bind = rotation(rig.skel.bind_world.get(head).ok_or("no bind pose")?).inverse();
+    let (forward, up) = head_axes(rig, head).ok_or("no bind pose")?;
     let top = rig.skel.parents.get(chain[0].0).copied().flatten().unwrap_or(0);
     let frame_bind = if top == 0 { Quat::IDENTITY } else { rotation(rig.skel.bind_world.get(top).ok_or("no bind pose")?) };
     let asked = part.map(|p| p.tracking_max_angle.to_radians()).filter(|a| a.is_finite() && *a > 1e-3);
     let bones = chain.iter().map(|c| rig.skel.names[c.0].as_deref().unwrap_or("?")).collect::<Vec<_>>().join(", ");
     Ok(HeadRig {
         chain,
-        forward: bind * Vec3::Y,
-        up: bind * Vec3::Z,
+        forward,
+        up,
         frame_bind,
         yaw_limit: asked.unwrap_or(HEAD_YAW_LIMIT).min(HEAD_YAW_LIMIT_MAX),
         bones,
@@ -594,7 +629,7 @@ pub(crate) fn turn_speaker(
                 // on from there: it hands the head over for the conversation.
                 let on_player = heads.get(entity).is_ok_and(|h| h.target() == Some(LookAt::Player));
                 let weight = before.as_ref().map_or(if on_player { 1.0 } else { 0.0 }, |l| l.weight);
-                let mut look = Look::new(entity, name, head.ok(), weight, body);
+                let mut look = Look::new(entity, name, head.ok(), npc, weight, body);
                 if let Some(b) = before.filter(|b| b.written.len() == look.written.len()) {
                     look.written = b.written;
                 }
@@ -674,8 +709,7 @@ pub(crate) fn turn_speaker(
         let Some(head) = look.head.as_ref() else {
             // Nobody turns: only say where the head is, if there is one.
             if look.active {
-                let at = rig.skel.by_name.get(HEAD_BONE).and_then(|&i| rig.nodes.get(i)).and_then(|&e| globals.get(e).ok());
-                said = at.map(|g| (r, space::to_game(g.translation())));
+                said = drawn_face(rig, look.human, &globals).map(|p| (r, p));
             } else {
                 over.push(r);
             }
@@ -749,8 +783,8 @@ pub(crate) fn turn_speaker(
             look.upside_down += 1;
         }
         if look.active {
-            let point = Vec3::from(head_m.translation) + turned * (head.forward * FACE_FORWARD + head.up * FACE_UP);
-            said = Some((r, space::to_game(root.transform_point3(point))));
+            let point = face_point(root * Affine3A::from_rotation_translation(turned, head_m.translation.into()), Some((head.forward, head.up)));
+            said = Some((r, space::to_game(point)));
         } else if look.weight <= 0.0 && look.body.is_none() {
             over.push(r);
         }
@@ -764,8 +798,8 @@ pub(crate) fn turn_speaker(
         let speaker = game.and_then(|g| g.dialogue.as_ref()).filter(|c| c.through.is_none()).map(|c| c.actor.0);
         said = speaker.and_then(|r| {
             let rig = actors.iter().find(|a| a.1.reference == r)?.1;
-            let at = globals.get(*rig.nodes.get(*rig.skel.by_name.get(HEAD_BONE)?)?).ok()?;
-            Some((r, space::to_game(at.translation())))
+            let human = sim.refs.get(FormId(r)).is_some_and(|p| &p.sig == b"ACHR");
+            Some((r, drawn_face(rig, human, &globals)?))
         });
     }
     face.set_if_neq(SpeakerFace(said));
@@ -950,6 +984,30 @@ mod tests {
         // Still what was written: the turn is not applied on top of itself.
         assert_eq!(animated_rotation(wrote, Some((anim, wrote))), anim);
         assert_eq!(animated_rotation(posed, None), posed);
+    }
+
+    #[test]
+    fn the_face_is_the_same_point_turned_or_not() {
+        // A head bone in a skeleton whose bind pose has the head's own axes turned (as NIF
+        // heads are), drawn under an actor placed and turned in the world.
+        let bind = Quat::from_euler(EulerRot::XYZ, 0.4, -1.2, 0.3);
+        let (forward, up) = (bind.inverse() * Vec3::Y, bind.inverse() * Vec3::Z);
+        let root = Affine3A::from_scale_rotation_translation(Vec3::splat(1.0), Quat::from_rotation_z(0.8), Vec3::new(100.0, -40.0, 7.0));
+        // The animation holds the head in its bind pose, nodded 0.2 down.
+        let head_rot = Quat::from_rotation_x(-0.2) * bind;
+        let head_at = Vec3::new(0.0, 2.0, 120.0);
+        let head = Affine3A::from_rotation_translation(head_rot, head_at);
+        // As the bone is drawn (the turning off, no head rig: its whole transform) and as the
+        // turning path builds it (the head's position and rotation, a turn of none): the
+        // same point.
+        let drawn = face_point(root * head, Some((forward, up)));
+        let turned = face_point(root * Affine3A::from_rotation_translation(head_rot, head_at), Some((forward, up)));
+        assert!(close(drawn, turned), "{drawn} {turned}");
+        // Forward and up of the face as the actor holds it, not of the bone's own axes.
+        let expect = root.transform_point3(head_at + Quat::from_rotation_x(-0.2) * Vec3::new(0.0, FACE_FORWARD, FACE_UP));
+        assert!(close(drawn, expect), "{drawn} {expect}");
+        // A creature or a robot: the bone itself.
+        assert!(close(face_point(root * head, None), root.transform_point3(head_at)));
     }
 
     #[test]

@@ -403,6 +403,30 @@ fn draw(ctx: &mut RenderContext, label: &'static str, target: &TextureView, pipe
     pass.draw(0..3, 0..1);
 }
 
+#[derive(Default)]
+pub(crate) struct PostBindGroupCache {
+    single: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
+    composite: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
+}
+
+impl PostBindGroupCache {
+    fn get_or_insert<K: PartialEq>(
+        cache: &mut Vec<(K, bevy::render::render_resource::BindGroup)>,
+        key: K,
+        create: impl FnOnce() -> bevy::render::render_resource::BindGroup,
+    ) -> bevy::render::render_resource::BindGroup {
+        if let Some((_, bg)) = cache.iter().find(|(k, _)| *k == key) {
+            return bg.clone();
+        }
+        if cache.len() >= 12 {
+            cache.clear();
+        }
+        let bg = create();
+        cache.push((key, bg.clone()));
+        bg
+    }
+}
+
 /// The bright part of the picture, blurred (when `bloom`), then the picture written back
 /// with it added (and sharpened, by the uniform's w).
 #[allow(clippy::too_many_arguments)]
@@ -414,10 +438,12 @@ fn glow_and_composite<C>(
     cache: &PipelineCache,
     device: &RenderDevice,
     binding: bevy::render::render_resource::BindingResource,
+    buf_id: bevy::render::render_resource::BufferId,
     offset: u32,
     bloom: bool,
     hdr: bool,
     label: &'static str,
+    bg_cache: &mut PostBindGroupCache,
 ) {
     let Some(composite) = cache.get_render_pipeline(pv.composite) else { return };
     let ids = if hdr { &pipelines.glow_hdr } else { &pipelines.glow };
@@ -430,15 +456,23 @@ fn glow_and_composite<C>(
     let span = diagnostics.time_span(ctx.command_encoder(), label);
     let post = target.post_process_write();
     if bloom {
-        let bright = device.create_bind_group("post_bright", &single, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding.clone())));
+        let bright = PostBindGroupCache::get_or_insert(&mut bg_cache.single, (post.source.id(), buf_id), || {
+            device.create_bind_group("post_bright", &single, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding.clone())))
+        });
         draw(ctx, "post_bright_pass", &pv.a.default_view, glow[0], &bright, offset);
-        let across = device.create_bind_group("post_across", &single, &BindGroupEntries::sequential((&pv.a.default_view, &pipelines.sampler, binding.clone())));
+        let across = PostBindGroupCache::get_or_insert(&mut bg_cache.single, (pv.a.default_view.id(), buf_id), || {
+            device.create_bind_group("post_across", &single, &BindGroupEntries::sequential((&pv.a.default_view, &pipelines.sampler, binding.clone())))
+        });
         draw(ctx, "post_blur_across_pass", &pv.b.default_view, glow[1], &across, offset);
-        let down = device.create_bind_group("post_down", &single, &BindGroupEntries::sequential((&pv.b.default_view, &pipelines.sampler, binding.clone())));
+        let down = PostBindGroupCache::get_or_insert(&mut bg_cache.single, (pv.b.default_view.id(), buf_id), || {
+            device.create_bind_group("post_down", &single, &BindGroupEntries::sequential((&pv.b.default_view, &pipelines.sampler, binding.clone())))
+        });
         draw(ctx, "post_blur_down_pass", &pv.a.default_view, glow[2], &down, offset);
     }
     let layout = cache.get_bind_group_layout(&pipelines.composite_layout);
-    let bind_group = device.create_bind_group("post_composite", &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding, &pv.a.default_view)));
+    let bind_group = PostBindGroupCache::get_or_insert(&mut bg_cache.composite, (post.source.id(), pv.a.default_view.id(), buf_id), || {
+        device.create_bind_group("post_composite", &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding, &pv.a.default_view)))
+    });
     draw(ctx, "post_composite_pass", post.destination, composite, &bind_group, offset);
     span.end(ctx.command_encoder());
 }
@@ -450,14 +484,15 @@ pub(crate) fn post_pass(
     uniforms: Res<ComponentUniforms<PostEffects>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
+    mut bg_cache: Local<PostBindGroupCache>,
 ) {
     let (target, index, effects, pv) = view.into_inner();
     let (bloom, sharpen) = (effects.params.z > 0.0, effects.params.w > 0.0);
     if (!bloom && !sharpen) || !crate::ssao::format_matches(target, pv.format) {
         return;
     }
-    let Some(binding) = uniforms.uniforms().binding() else { return };
-    glow_and_composite(&mut ctx, target, pv, &pipelines, &cache, &device, binding, index.index(), bloom, false, "nvf_bloom_sharpen");
+    let (Some(binding), Some(buf)) = (uniforms.uniforms().binding(), uniforms.uniforms().buffer()) else { return };
+    glow_and_composite(&mut ctx, target, pv, &pipelines, &cache, &device, binding, buf.id(), index.index(), bloom, false, "nvf_bloom_sharpen", &mut bg_cache);
 }
 
 /// The light glow's bright pass ([`BrightPass`]) on the HDR picture, before the tonemapper.
@@ -468,13 +503,14 @@ pub(crate) fn bright_pass_hdr(
     uniforms: Res<ComponentUniforms<BrightPass>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
+    mut bg_cache: Local<PostBindGroupCache>,
 ) {
     let (target, index, pass, pv) = view.into_inner();
     if pass.params.z <= 0.0 || !crate::ssao::format_matches(target, pv.format) {
         return;
     }
-    let Some(binding) = uniforms.uniforms().binding() else { return };
-    glow_and_composite(&mut ctx, target, pv, &pipelines, &cache, &device, binding, index.index(), true, true, "nvf_bright_pass");
+    let (Some(binding), Some(buf)) = (uniforms.uniforms().binding(), uniforms.uniforms().buffer()) else { return };
+    glow_and_composite(&mut ctx, target, pv, &pipelines, &cache, &device, binding, buf.id(), index.index(), true, true, "nvf_bright_pass", &mut bg_cache);
 }
 
 #[cfg(test)]

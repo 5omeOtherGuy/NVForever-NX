@@ -2511,29 +2511,30 @@ pub fn prepare_lights(
 
             let mut flags = DirectionalLightFlags::NONE;
 
-            // Lights are sorted, volumetric and shadow enabled lights are first
-            if light.volumetric
-                && light.shadow_maps_enabled
-                && (index < directional_volumetric_enabled_count)
-            {
-                flags |= DirectionalLightFlags::VOLUMETRIC;
-            }
-
-            // Shadow enabled lights are second
+            // NVForever (#4931): a camera can opt out of directional cascades without
+            // leaving the light's render layers. Only shadow views actually built for
+            // this camera get a GPU shadow flag and texture layers.
             let mut num_cascades = 0;
             if light.shadow_maps_enabled {
                 let cascades = light
-                    .cascade_shadow_config
-                    .bounds
-                    .len()
+                    .cascades
+                    .get(&entity)
+                    .zip(light.frusta.get(&entity))
+                    .map_or(0, |(c, f)| c.len().min(f.len()))
+                    .min(light.cascade_shadow_config.bounds.len())
                     .min(MAX_CASCADES_PER_LIGHT);
 
-                if num_directional_cascades_enabled_for_this_view + cascades
-                    <= max_texture_array_layers
+                if cascades > 0
+                    && num_directional_cascades_enabled_for_this_view + cascades
+                        <= max_texture_array_layers
                 {
                     flags |= DirectionalLightFlags::SHADOW_MAPS_ENABLED;
-                    num_cascades += cascades;
+                    num_cascades = cascades;
                 }
+            }
+
+            if light.volumetric && num_cascades > 0 && index < directional_volumetric_enabled_count {
+                flags |= DirectionalLightFlags::VOLUMETRIC;
             }
 
             if light.contact_shadows_enabled {
@@ -2654,18 +2655,9 @@ pub fn prepare_lights(
                 continue;
             }
 
-            let cascades = light
-                .cascades
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
-            let frusta = light
-                .frusta
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
+            let num_cascades = gpu_light.num_cascades as usize;
+            let cascades = light.cascades[&entity].iter().take(num_cascades);
+            let frusta = light.frusta[&entity].iter().take(num_cascades);
 
             let iter = cascades
                 .zip(frusta)

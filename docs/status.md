@@ -228,6 +228,10 @@ not here.
 | CI | Done | Linux job on pushes to main and on every pull request (#89, #272); a guard against game data in pull requests; PR template with a clean-room checklist; issue forms (bug, crash, differs from the original, build/tool, feature, #273) | `.github/workflows/ci.yml`, `game-data-guard.yml` |
 | Releases | Done, first version | Tag-triggered workflow builds Windows and Linux archives with launchers (`nvforever.cmd`/`.sh`) and the schemas; v0.1.0 pre-release 2026-10-13 (#270), then v0.2.0 (#418), v0.3.0 (#449), v0.4.0 (#573), v0.5.0 (2026-10-28), the v0.5.1 hotfix (2026-10-29, the night stutter, #897), v0.6.0 (2026-11-04, the first with script extender support), v0.7.0 (2026-11-11: FSR 3.1, the settings rebuild, the extender function lists completed, opt-in reports), v0.8.0 (2026-11-18: the launcher with self-updates, DLSS, the Tweaks tab, smooth terrain, grass fires, the settings menu overhaul) and v0.8.1 (2026-11-20: NPCs drawn without frame stalls, the pipeline cache, Linux builds held to glibc 2.39) | `.github/workflows/release.yml`, `tools/release/` |
 
+The Windows release game opens without a console from Explorer or the launcher (#4982).
+`--console` enables live console output, and redirected output and run logs remain
+available. See [Windows launch console](spec-notes/windows-launch-console.md).
+
 ## 9. Open items needing the owner
 
 - Open gameplay decisions for the owner: [owner-review.md](owner-review.md); guesses the

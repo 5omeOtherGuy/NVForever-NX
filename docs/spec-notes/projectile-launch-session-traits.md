@@ -262,3 +262,11 @@ separate).
 PROBE|w6d6_38_proj_ref_getters_nonproj_and_live_shot|non(d=0.0,s=0.0,l=0.0,m=0)|found=0|d=-1.0->-1.0|sp=-1.00->-1.00|src=00000000|w=00000000|lt=-1.000|dist=-1.0|imp=00000000(m=-2)
 PROBE|w6d6p2_38_proj_ref_live_shot|found=1|d=17.2->333.0|sp=1.00->0.25|src=00000014|w=0007EA25|lt=0.000|dist=0.0|imp=00000000(m=-1)
 ```
+
+### Wave 6D-6 PROJ traits/flags clone isolation and `SetAmmoProjectile` [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted; `tools/capture/nvse/catalogs/wave6d6_promote_observed.json`), `w6d6_39_proj_traits_flags_and_ammo_proj_fallback`]: Cloned PROJ speed/gravity/flag edits remain isolated from stock (`stSp=27520.0`), out-of-bounds indices (`-1`, `19`) return `0.0`, and `SetAmmoProjectile` sets and clears (`00000000 -> 0008F20A -> 00000000`):
+
+```text
+PROBE|w6d6_39_proj_traits_flags_and_ammo_proj_fallback|tr(sp=27520.0->1234.0,gr=3.00->0.42,rg=10000.0,stSp=27520.0)|oob(-1=0.0,19=0.0)|fl0(1->0,oob=0)|ap(00000000->0008F20A->00000000)
+```

@@ -197,9 +197,13 @@ address. The browser estimates instead:
 
 ## 6. Abuse
 
-- **Text:** titles, host names and places go through a word filter on the service. The filter is
-  NVForever's own list, kept in the Worker's repository. A filtered title shows as "<host
-  name>'s game".
+- **Text:** titles, host names, places, guest names and decline reasons go through a word
+  filter on the service. The filter is NVForever's own list, kept in the Worker's repository,
+  and strict (owner, 2026-11-29: "there's no reason for offensive lobby names"). From wire 3 a
+  create whose title or host name it blocks is refused (`offensive_text`) and the game tells the
+  player what to change; older games, and everything after the create, are blanked: a filtered
+  title shows as "<host name>'s game", a filtered name as "Courier"
+  (`docs/design/coop-signal-wire.md`, "Offensive text (wire 3)").
 - **Listing limits:** at most 2 public lobbies per IP. Titles in all capitals are lowered.
 - **Reports:** an opened row has Report, which asks "Report this lobby to the service?"
   (Report / Cancel) and then says in the corner whether it went through; a game reports a lobby
@@ -281,7 +285,8 @@ one game per scenario]. A two-machine run browses and joins a public lobby, then
 1. **Default visibility: Private.** Nothing changes unless the host chooses Public.
 2. **Reports: on.** A lobby is hidden from browse at 5 reports from 5 IPs.
 3. **Ping: estimated bars.** No addresses; the real ping only after joining.
-4. **Word filter: NVForever's own short list**, kept in the Worker's repository.
+4. **Word filter: NVForever's own short list**, kept in the Worker's repository. Made strict,
+   and a create with a blocked title or host name refused from wire 3 (owner, 2026-11-29).
 
 ## Sources
 

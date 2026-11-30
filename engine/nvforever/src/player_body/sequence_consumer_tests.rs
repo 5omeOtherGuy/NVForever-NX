@@ -194,6 +194,7 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         scope_eye: None,
         use_lens: false,
         sight_relief: None,
+        sights_line: SightsLine::default(),
         drawn: vec![],
         spawned_forms: vec![],
         shown: None,

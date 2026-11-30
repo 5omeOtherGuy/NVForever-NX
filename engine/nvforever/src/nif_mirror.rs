@@ -412,6 +412,20 @@ fn mutate_shape_material(
     }
 }
 
+/// Drop the private material copies (`Memory::owned`) that `keep` no longer wants: their
+/// shape despawned, or something else's material is on it now.
+fn prune_owned(owned: &mut HashMap<Entity, Handle<NifMaterial>>, keep: impl Fn(Entity, &Handle<NifMaterial>) -> bool) {
+    owned.retain(|e, h| keep(*e, h));
+}
+
+/// Whether shape `e` lives and wears `h` as its own material (seen through a mesh-terrain
+/// blend and a fade's see-through copy).
+fn wears(drawn: &DrawnMaterials, e: Entity, h: &Handle<NifMaterial>) -> bool {
+    drawn.get(e).is_ok_and(|(m, blend, drawing, fading)| {
+        nvf_assets::nif_surface_blend::source_material(m, blend).is_some_and(|m| nvf_play::fade::persistent_material(m, drawing, fading) == h)
+    })
+}
+
 /// A node transform a script set, held over the animation.
 #[derive(Clone, Copy, Default)]
 struct Held {
@@ -1417,6 +1431,10 @@ fn mirror_game_impl(
         if !alive { owned.remove(e); }
         alive
     });
+    // A private copy is kept only while its shape lives and still wears it (or took it in
+    // this drain, the insert being deferred): a despawned shape's entry is never read again
+    // and would hold the copy and its images for the session (#5134).
+    prune_owned(owned, |e, h| made_now.contains_key(&e) || wears(&drawn, e, h));
     // The trees of the references scripts asked about.
     // Once scripts use the NIF functions (a reference was asked about; the set never
     // shrinks), the player's tree and those of references scripts created (actors placed
@@ -1682,6 +1700,32 @@ mod tests {
         m.extension.height_overlay = true;
         m.extension.legacy = Some(legacy);
         m
+    }
+
+    /// #5134: a despawned shape's private copy is dropped, so its last strong handle goes; a
+    /// live shape wearing it keeps it.
+    #[test]
+    fn owned_copies_of_despawned_shapes_are_dropped() {
+        let mut world = World::new();
+        world.init_resource::<Assets<NifMaterial>>();
+        let (kept, gone) = {
+            let mut assets = world.resource_mut::<Assets<NifMaterial>>();
+            (assets.add(NifMaterial::default()), assets.add(NifMaterial::default()))
+        };
+        let live = world.spawn(MeshMaterial3d(kept.clone())).id();
+        let dead = world.spawn(MeshMaterial3d(gone.clone())).id();
+        let gone_id = gone.id();
+        let owned = HashMap::from([(live, kept.clone()), (dead, gone)]);
+        world.despawn(dead);
+        let owned_out = world
+            .run_system_once(move |drawn: DrawnMaterials| {
+                let mut out = owned.clone();
+                prune_owned(&mut out, |e, h| wears(&drawn, e, h));
+                out
+            })
+            .unwrap();
+        assert_eq!(owned_out.keys().copied().collect::<Vec<_>>(), vec![live]);
+        assert!(!owned_out.values().any(|h| h.id() == gone_id));
     }
 
     /// A live alpha or stencil edit that makes the shape blended or double-sided takes its

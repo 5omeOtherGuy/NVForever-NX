@@ -813,7 +813,7 @@ fn follow_pointer(
                     *face = next;
                 }
                 static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 90 == 0 {
+                if FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(90) {
                     info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch)", face.yaw.to_degrees(), face.pitch.to_degrees());
                 }
             }

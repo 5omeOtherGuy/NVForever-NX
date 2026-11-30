@@ -144,6 +144,20 @@ pub const FIRST_PERSON_FOV: f32 = 55.0;
 /// `nvf_play::pipboy::glance::GLANCE_HOLD`].
 pub const GLANCE_FOV: f32 = 70.0;
 
+/// How much of the first-person arm sway (`view_sway.rs`: the walking bob, the breathing at rest,
+/// the lag behind a turn and a start) the arm shows while the live Pip-Boy (the glance) is up
+/// [design: the owner, 2026-11-29: "a very slight bob so that it's not just a static png of your
+/// arm"; the sway the arms already have, a third of it, so the screen stays readable and the
+/// pointer, which is found on the posed model, keeps its rows].
+pub const GLANCE_SWAY: f32 = 0.35;
+
+/// Whether the arms' sway runs this frame: as it always did (`advanced` movement inertia, the
+/// Weapon Inertia switch, first person, no idle holding the view) and not under the full Pip-Boy,
+/// but under the live one, which keeps it ([`GLANCE_SWAY`]).
+pub fn sway_runs(advanced: bool, switch: bool, third_view: bool, idle_holds: bool, pipboy_up: bool, live: bool) -> bool {
+    advanced && switch && !third_view && !idle_holds && (!pipboy_up || live)
+}
+
 /// How much of the Pip-Boy clip shows at `t` seconds into it: up over its first
 /// [`PIPBOY_BLEND`], down over its last (smoothstep).
 pub fn pipboy_ease(t: f32) -> f32 {
@@ -4325,7 +4339,9 @@ fn drive_body(
         asked_fov.as_ref().and_then(|f| f.0).or_else(|| args.as_ref().map(|a| a.viewmodel_fov)).unwrap_or(FIRST_PERSON_FOV)
     };
     let sway_share = arms_magnification(1.0, FIRST_PERSON_FOV) / arms_magnification(1.0, viewmodel_fov).max(1e-3);
-    // The arms sway in first person by themselves: not under the Pip-Boy or an idle.
+    // The arms sway in first person by themselves: not under the full Pip-Boy or an idle; under the
+    // live one (the glance) a little, with no weapon's doings (it is hidden).
+    let live = pip.live && pipboy.is_some();
     let sway = body.first.as_ref().map_or(SwayPose::NONE, |f| {
         m.sway.update(SwayInput {
             dt,
@@ -4334,32 +4350,32 @@ fn drive_body(
             velocity: m.velocity,
             vertical,
             phase: f.animator.phase,
-            sights: control.aiming,
+            sights: control.aiming && !live,
             sneaking: stance == Stance::Sneak,
             airborne: m.falling,
-            heft: crate::view_sway::heft(weight),
+            heft: crate::view_sway::heft(if live { 0.0 } else { weight }),
             breathing: true,
             hard_landings,
             // How far the gun is up to aim or block: the true iron sights' own share
             // while they ran last frame, else the aim or block clip asked for.
-            raised: if m.sights_ran { m.sights_eased } else { f32::from(u8::from(control.aiming && m.hands.in_hand)) },
+            raised: if live { 0.0 } else if m.sights_ran { m.sights_eased } else { f32::from(u8::from(control.aiming && m.hands.in_hand)) },
             // How far the weapon is drawn: with movement inertia the draw's and the holster's
             // own progress, so their trail moves with the clip; a step at the draw's end
             // dipped the gun 1.4 units after the clip had settled (ninth playtest's trace).
-            drawn: match (equip_at, m.hands.phase) {
+            drawn: if live { 0.0 } else { match (equip_at, m.hands.phase) {
                 (Some(at), WeaponPhase::Drawing) => at,
                 (Some(at), WeaponPhase::Holstering) => 1.0 - at,
                 _ => f32::from(u8::from(m.hands.in_hand && m.hands.phase == WeaponPhase::Drawn)),
-            },
-            kick,
-            punch,
+            } },
+            kick: if live { 0.0 } else { kick },
+            punch: if live { Vec3::ZERO } else { punch },
             exertion: if advanced && state.head_bob { m.head.exertion() } else { 0.0 },
-            reloading: f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))),
-            on: advanced && state.weapon_sway && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
+            reloading: if live { 0.0 } else { f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))) },
+            on: sway_runs(advanced, state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
             sprint: sprint_share,
         })
     });
-    let sway = crate::view_sway::rescale(sway, sway_share);
+    let sway = crate::view_sway::rescale(sway, sway_share * if live { GLANCE_SWAY } else { 1.0 });
     let mut moved = [sway != SwayPose::NONE, false];
     // The head bob in first person moves the whole arms rig, camera node, arms and
     // weapon together (`head_bob.rs`).
@@ -4845,6 +4861,45 @@ mod tests {
         ];
         assert!(shape_shows(Some(Show::Arms), Some(name)));
         assert!(!mixed_arm_shape(name, &partitions));
+    }
+
+    /// The arms' sway runs under the live Pip-Boy and not under the full one: a slight bob, so
+    /// the glance is not a still picture of the arm.
+    #[test]
+    fn the_arm_sways_under_the_live_pipboy_but_not_the_full_one() {
+        // advanced, switch on, first person, no idle, no Pip-Boy: as ever.
+        assert!(sway_runs(true, true, false, false, false, false));
+        // The full Pip-Boy (up, not live): still.
+        assert!(!sway_runs(true, true, false, false, true, false));
+        // The live one: sways.
+        assert!(sway_runs(true, true, false, false, true, true));
+        // Everything else that stops it still does: the switch, third person, an idle, inertia off.
+        assert!(!sway_runs(true, false, false, false, true, true));
+        assert!(!sway_runs(true, true, true, false, true, true));
+        assert!(!sway_runs(true, true, false, true, true, true));
+        assert!(!sway_runs(false, true, false, false, true, true));
+    }
+
+    /// What the live Pip-Boy shows is the sway's own breathing at rest and its bob walking, a
+    /// third of it: small, still, and more walking than standing.
+    #[test]
+    fn the_live_arm_breathes_standing_and_bobs_more_walking_but_only_slightly() {
+        use crate::view_sway::{rescale, SwayInput, ViewSway};
+        fn peak(speed: f32, share: f32) -> f32 {
+            let mut sway = ViewSway::default();
+            let mut peak: f32 = 0.0;
+            for i in 0..600 {
+                let pose = sway.update(SwayInput { dt: 1.0 / 60.0, velocity: Vec2::new(0.0, speed), phase: (i as f32 / 72.0).fract(), on: true, ..Default::default() });
+                let pose = rescale(pose, share);
+                peak = peak.max(pose.offset.length()).max(pose.rotation.to_scaled_axis().length() * 10.0);
+            }
+            peak
+        }
+        let (still, walking, full) = (peak(0.0, GLANCE_SWAY), peak(150.0, GLANCE_SWAY), peak(150.0, 1.0));
+        assert!(still > 0.0, "it breathes at rest: {still}");
+        assert!(walking > still, "it bobs more walking: {walking} against {still}");
+        assert!(walking < full, "and less than the weapon's sway: {walking} against {full}");
+        assert!(walking < 2.0, "slightly: {walking} units at most");
     }
 
     #[test]

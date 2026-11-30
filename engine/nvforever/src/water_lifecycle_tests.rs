@@ -23,6 +23,12 @@ impl Drop for EmptyData {
 }
 
 fn setup() -> (App, Entity, EmptyData) {
+    setup_flags(2, 0)
+}
+
+/// [`setup`] with these CELL DATA flags on every cell (2: has water, 8: No LOD Water) and
+/// WRLD DATA flags on the worldspace (0x10: No LOD Water).
+fn setup_flags(cell_flags: u8, world_flags: u8) -> (App, Entity, EmptyData) {
     // WaterVisual's documented record fields, as decoded by schemas/fnv/sky.json.
     // No image files or installed records are needed by this authored water type.
     let mut visual = vec![0; 196];
@@ -75,6 +81,7 @@ fn setup() -> (App, Entity, EmptyData) {
     let mut ws = Worldspace {
         form_id: 1,
         water: Some(WATER),
+        data_flags: world_flags,
         ..Default::default()
     };
     for (n, grid) in [(-1, 0), (0, 0), (1, 0), (4, 0)].into_iter().enumerate() {
@@ -86,7 +93,7 @@ fn setup() -> (App, Entity, EmptyData) {
                 form_id: id,
                 world: Some(1),
                 grid: Some(grid),
-                data_flags: 2,
+                data_flags: cell_flags,
                 water_height: Some(100.0),
                 water_type: Some(WATER),
                 ..Default::default()
@@ -325,7 +332,11 @@ fn lod_and_interior_changes_reconcile_real_planes_without_camera_or_count_change
 }
 
 fn fog_setup() -> (App, Entity, EmptyData) {
-    let (mut a, camera, dir) = setup();
+    fog_setup_flags(2, 0)
+}
+
+fn fog_setup_flags(cell_flags: u8, world_flags: u8) -> (App, Entity, EmptyData) {
+    let (mut a, camera, dir) = setup_flags(cell_flags, world_flags);
     let mut sky = crate::sky::authored_session_sky();
     sky.fog_override = Some((17.0, 4500.0));
     a.insert_resource(sky)
@@ -537,6 +548,26 @@ fn lens_camera_and_hdr_emissive_restore_sync_with_underwater_fog_in_same_frame()
     };
     assert_falloff(a.world().get::<DistanceFog>(camera).unwrap(), &expected);
     assert_falloff(a.world().get::<DistanceFog>(lens).unwrap(), &expected);
+}
+
+/// Review 2026-11-30: the vanilla look took the camera cell's water from the distant
+/// water, which has none for No LOD Water cells (Zion Canyon's) and worldspaces (Big
+/// MT's), though their loaded cells draw a plane; under it the camera kept the weather's
+/// fog. Now the cell's own plane, as with Water effects.
+#[test]
+fn classic_mode_underwater_fog_in_no_lod_water_cells_and_worlds() {
+    for (cell_flags, world_flags) in [(2 | 8, 0), (2, 0x10)] {
+        let (mut a, camera, _dir) = fog_setup_flags(cell_flags, world_flags);
+        // The distant water has no surface there.
+        let distant = a.world_mut().resource_scope(|w, mut dw: Mut<DistantWater>| dw.surface(w.resource::<WorldData>(), (0, 0)));
+        assert_eq!(distant, None);
+        a.world_mut().get_mut::<Transform>(camera).unwrap().translation.y = 50.0;
+        a.update();
+        assert!(
+            matches!(a.world().get::<DistanceFog>(camera).unwrap().falloff, bevy::pbr::FogFalloff::Linear { start: 7.0, end: 321.0 }),
+            "cell flags {cell_flags:#x}, world flags {world_flags:#x}: the water's under-water fog"
+        );
+    }
 }
 
 #[test]

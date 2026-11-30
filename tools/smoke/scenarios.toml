@@ -3181,6 +3181,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the shadow filter changes under the volume" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the shadow filter changes" },
   { text = "failed to process shader", label = "a shader that does not build while the shadow filter changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a view change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]
@@ -3211,6 +3212,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the level changes" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the level changes" },
   { text = "failed to process shader", label = "a shader that does not build while the level changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a level change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]

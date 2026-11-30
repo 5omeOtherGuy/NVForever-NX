@@ -179,6 +179,9 @@ pub struct PlayerControl {
     /// A kill camera has the view (`crate::kill_cam`): it counts as a third-person view,
     /// so the body is drawn and the first-person arms are not.
     pub cinematic: bool,
+    /// A minigame's camera has the view (the slot machine's, nvforever `slots_view.rs`):
+    /// counted as a third-person view, as [`Self::cinematic`] is.
+    pub scene_cam: bool,
     /// A conversation's close-up from third person (`crate::dialogue_zoom`): how far the
     /// camera has travelled from its place behind the player to the first-person eye, 0 to 1.
     /// [`Self::pov`] stays the player's own.
@@ -207,6 +210,7 @@ impl Default for PlayerControl {
             crosshair: None,
             portrait: None,
             cinematic: false,
+            scene_cam: false,
             talk_camera: 0.0,
         }
     }
@@ -235,7 +239,7 @@ impl PlayerControl {
     /// conversation's close-up has come so close that the body goes
     /// ([`TALK_CAMERA_CLOSE`]), or a camera that does (the creator's, a kill camera).
     pub fn third_person_view(&self) -> bool {
-        self.portrait.is_some() || self.cinematic || (self.own_third_person() && self.talk_camera < TALK_CAMERA_CLOSE)
+        self.portrait.is_some() || self.cinematic || self.scene_cam || (self.own_third_person() && self.talk_camera < TALK_CAMERA_CLOSE)
     }
 
     /// The heading the view looks along for a player facing `heading`: turned by the
@@ -653,6 +657,7 @@ pub fn read_controls(
     hud: Option<ResMut<HudMessage>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     stance: Option<Res<crate::inertia::MovementInertia>>,
+    campfire: Option<Res<crate::campfire::SecondAction>>,
 ) {
     if let Some(held) = held_sneak.as_deref_mut() {
         control.sneak = held.base(control.sneak);
@@ -709,8 +714,9 @@ pub fn read_controls(
         c.auto_move = !c.auto_move;
     }
     // Ready Item: draw at once; with the weapon out, tap to reload, hold to holster.
-    // Not while Quick Loot has the key (its full menu, `crate::quick_loot`).
-    if input.just_pressed(Control::ReadyItem) && !crate::quick_loot::holds_input() {
+    // Not while Quick Loot has the key (its full menu, `crate::quick_loot`), nor for a
+    // press that lit a cold campfire (`crate::campfire`).
+    if input.just_pressed(Control::ReadyItem) && !campfire.is_some_and(|c| c.took) && !crate::quick_loot::holds_input() {
         if c.weapon_out {
             c.ready_held = Some(0.0);
         } else if tweaks.as_ref().is_some_and(|t| t.ready_does_not_draw) {
@@ -727,7 +733,10 @@ pub fn read_controls(
             Some(r) => r.delta_secs(),
             None => time.delta_secs(),
         };
-        if *t >= HOLSTER_HOLD {
+        // With Holster Weapon on a controller binding of its own (the split holds,
+        // `crate::bindings::SPLITS`), Ready Item's hold holsters nothing
+        // [design: the split holds].
+        if *t >= HOLSTER_HOLD && !input.bindings.split_moved(Control::HolsterWeapon) {
             c.weapon_out = false;
             c.ready_held = None;
             info!("Ready Item held: the weapon holstered");
@@ -794,18 +803,32 @@ pub fn read_controls(
         c.lowered = false;
     }
     // Toggle POV: a tap switches the view; held with the mouse moving, the camera circles
-    // (player::mouse_look turns `orbit` instead of the view).
-    if input.just_pressed(Control::TogglePov) {
+    // (player::mouse_look turns `orbit` instead of the view). With Orbit Camera on a
+    // controller binding of its own (`crate::bindings::SPLITS`), Toggle POV switches the
+    // view as it is pressed and Orbit Camera's binding circles the camera while held
+    // [design: the split holds].
+    let orbit_split = input.bindings.split_moved(Control::OrbitCamera);
+    let (orbit_key, pov_key) = if orbit_split { (Control::OrbitCamera, None) } else { (Control::TogglePov, Some(Control::TogglePov)) };
+    if orbit_split && input.just_pressed(Control::TogglePov) {
+        c.pov = match c.pov {
+            Pov::First => Pov::Third,
+            Pov::Third => Pov::First,
+        };
+    }
+    if input.just_pressed(orbit_key) {
         c.orbit.held = true;
         c.orbit.moved = false;
     }
-    if c.orbit.held && input.just_released(Control::TogglePov) {
+    if c.orbit.held && input.just_released(orbit_key) {
         c.orbit.held = false;
         if !c.orbit.moved {
-            c.pov = match c.pov {
-                Pov::First => Pov::Third,
-                Pov::Third => Pov::First,
-            };
+            // A held Orbit Camera let go unmoved changes nothing.
+            if pov_key.is_some() {
+                c.pov = match c.pov {
+                    Pov::First => Pov::Third,
+                    Pov::Third => Pov::First,
+                };
+            }
         } else {
             c.orbit = c.orbit.released();
             // The player's tweak puts a first-person view back [design: docs/design/tweaks.md].

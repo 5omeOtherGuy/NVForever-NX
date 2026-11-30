@@ -13,8 +13,11 @@ use serde::{Deserialize, Serialize};
 
 /// The version of this wire format, separate from the game protocol. Sent in [`CreateLobby`]
 /// and in the WebSocket's first message, so the service can turn old clients away. Version 2
-/// adds the lobby browser (listings, passwords, browse, reports).
-pub const WIRE_VERSION: u32 = 2;
+/// adds the lobby browser (listings, passwords, browse, reports). Version 3 has the service
+/// refuse a create whose title or host name its word filter blocks (400 `offensive_text`,
+/// [`ErrorBody::fields`]) where it blanked them before (owner decision 2026-11-29); a game
+/// may send it only once the service takes it.
+pub const WIRE_VERSION: u32 = 3;
 
 /// The oldest wire version the service still takes: a version-1 game keeps working, and its
 /// lobbies stay private.
@@ -126,6 +129,27 @@ pub fn from_wire(cands: &[WireCandidate]) -> Vec<Candidate> {
     cands.iter().filter_map(WireCandidate::parse).collect()
 }
 
+/// The origin the main repository's release builds report (lowercased, as the service keeps it).
+pub const OFFICIAL_ORIGIN: &str = "lootjunkieazza/nvforever";
+
+/// The origin of a build that sent none (one from before the field, #4939).
+pub const UNKNOWN_ORIGIN: &str = "unknown";
+
+fn unknown_origin() -> String {
+    UNKNOWN_ORIGIN.into()
+}
+
+/// A build's origin as it reported it: the GitHub repository (`owner/name`) whose CI built it,
+/// or `source` for a local build, lowercased; missing or malformed is [`UNKNOWN_ORIGIN`]. It
+/// is self-reported: a label for telling builds apart and blocking a misbehaving one, never
+/// proof that a build is genuine (#4939).
+pub fn clean_origin(v: Option<&str>) -> String {
+    match v {
+        Some(s) if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)) => s.to_ascii_lowercase(),
+        _ => unknown_origin(),
+    }
+}
+
 /// `POST /v1/lobbies`, the host's request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateLobby {
@@ -143,6 +167,9 @@ pub struct CreateLobby {
     /// Wire 2: the lobby browser's listing. None: private, no password (wire 1's lobbies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing: Option<Listing>,
+    /// Where the build came from ([`clean_origin`]); None from builds before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// The answer to [`CreateLobby`].
@@ -163,6 +190,9 @@ pub struct LobbyCreated {
 pub struct LobbyInfo {
     pub protocol: u32,
     pub build: String,
+    /// The host build's origin ([`clean_origin`]).
+    #[serde(default = "unknown_origin")]
+    pub origin: String,
     pub load_order_hash: String,
     pub players: u8,
     pub max_players: u8,
@@ -299,6 +329,9 @@ pub struct BrowseRow {
     pub age: u64,
     pub protocol: u32,
     pub build: String,
+    /// The host build's origin ([`clean_origin`]).
+    #[serde(default = "unknown_origin")]
+    pub origin: String,
     pub load_order_hash: String,
 }
 
@@ -323,6 +356,10 @@ pub struct Report {
 pub struct ErrorBody {
     pub error: String,
     pub message: String,
+    /// Wire 3, `offensive_text`: the create's fields the word filter blocks, to change
+    /// (`"title"`, `"name"`). Never the text itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
 }
 
 /// A guest's number in a lobby, given by the service. The host is not numbered.
@@ -343,6 +380,9 @@ pub enum ToService {
         candidates: Vec<WireCandidate>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<String>,
+        /// Where the guest's build came from ([`clean_origin`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
     /// Host (wire 2): the listing changed (place, title, visibility). `public: false` takes the
     /// lobby off the browser at once.
@@ -396,7 +436,15 @@ pub enum FromService {
     /// To a guest: the host has been asked; wait.
     Waiting { peer: PeerNo },
     /// To the host: a guest asks to join.
-    Join { peer: PeerNo, name: String, key: KeyHex, candidates: Vec<WireCandidate> },
+    Join {
+        peer: PeerNo,
+        name: String,
+        key: KeyHex,
+        candidates: Vec<WireCandidate>,
+        /// The guest build's origin, cleaned by the service.
+        #[serde(default = "unknown_origin")]
+        origin: String,
+    },
     /// To a guest: the host accepted.
     Accepted { host_key: KeyHex, host_name: String, candidates: Vec<WireCandidate> },
     /// To a guest: the host declined.
@@ -504,6 +552,6 @@ mod tests {
         assert_eq!(BrowseQuery::parse(&s), q);
         assert_eq!(BrowseQuery::default().to_query(), "");
         assert_eq!(BrowseQuery::parse("q=a+b&full=0&junk=1").q.as_deref(), Some("a b"));
-        assert!(wire_supported(1) && wire_supported(2) && !wire_supported(3) && !wire_supported(0));
+        assert!(wire_supported(1) && wire_supported(2) && wire_supported(3) && !wire_supported(4) && !wire_supported(0));
     }
 }

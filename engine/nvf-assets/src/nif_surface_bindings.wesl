@@ -56,7 +56,9 @@ struct NifSurface {
     // Landscape anti-tiling (nif_material.rs NifSurface::terrain_repeat): x world units per
     // texture repeat of a landscape material, 0 on every other shape; y an authored set's
     // metal gain (NifSurface::metal_gain, #2981; 0 on every other material), read by
-    // nif_material.wesl's lift only; z, w unused.
+    // nif_material.wesl's lift only; z outfit material class (NifSurface::outfit_kind: 0
+    // none, 1 leather, 2 cloth, 3 metal); w body skin flag (NifSurface::skin_body: 1 body,
+    // 0 head/other).
     terrain: vec4<f32>,
     // Environment map (nif_material.rs NifSurface::env): x the scale (0: none), y the mask
     // (0 none, 1 the mask's red, 2 the mask's alpha: the game's normal map bound as the
@@ -65,8 +67,8 @@ struct NifSurface {
     // (nif_surface_blend.rs: its uniform goes on with its own rows here).
     @if(!NIF_SURFACE_BLEND) env: vec4<f32>,
     // Environment map (NifSurface::env_how): x the cube orientation (0 #2669's lookup),
-    // y 1 scales by received light, 2 by the scene light, z 1 for a window shape, w 1 on
-    // every shape with an environment map. The blend type has none either.
+    // y 1 scales by received light, 2 by the scene light, z 1 for a window shape, w 0 without an
+    // environment map, 1 read at the shading normal, 2 at the interpolated one. The blend type has none either.
     @if(!NIF_SURFACE_BLEND) env_how: vec4<f32>,
     // [design] The enabled blend type (nif_surface_blend.rs): band, view, contact shape,
     // shading; the cache's southwest cell in origin.xy; hybrid v2's flat and steep band

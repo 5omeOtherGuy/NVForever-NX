@@ -201,6 +201,12 @@ pub struct TileFonts {
     /// What each mod-added HUD text's width was last measured from: its string and wrap
     /// ([`FontKit::write_mod_widths`]).
     mod_widths: HashMap<TileId, (String, f64)>,
+    /// Cached `(ui_instance_id, ui_shape, ui_value_gen, faces_len)` from the last
+    /// `write_widths` pass, plus cached `unmeasured_texts` list keyed by `(ui_instance_id,
+    /// ui_shape)` so unchanged frames avoid walking `HUDMainMenu` and save loads never alias
+    /// stale `TileId`s [design].
+    widths_last_gen: Option<(u64, u64, u64, usize)>,
+    unmeasured_cache: Option<(u64, u64, Vec<TileId>)>,
 }
 
 #[derive(SystemParam)]
@@ -327,10 +333,15 @@ impl FontKit<'_> {
 
     /// Write the HUD text tiles' measured widths into the tree ([`FontKit::widths`]).
     pub(crate) fn write_widths(&mut self, ui: &mut Ui) {
+        let key = (ui.instance_id(), ui.shape(), ui.value_gen(), self.fonts.faces.len());
+        if self.fonts.widths_last_gen == Some(key) {
+            return;
+        }
         if let Some(measure) = self.widths(ui) {
             fnv_game::ui_hud::write_text_widths(ui, &*measure);
         }
         self.write_mod_widths(ui);
+        self.fonts.widths_last_gen = Some((ui.instance_id(), ui.shape(), ui.value_gen(), self.fonts.faces.len()));
     }
 
     /// The widths of the text tiles mods add to the HUD (`fnv_game::ui_hud::unmeasured_texts`),
@@ -340,11 +351,20 @@ impl FontKit<'_> {
     /// width − text width) / 2 from its place) ran off the right edge of the view
     /// [observed 2026-11-21 in FadedLight's Nuclear Sunset fork, #4493].
     fn write_mod_widths(&mut self, ui: &mut Ui) {
-        // The notices' copies have their own measure (`write_notice_widths`).
-        let notices: std::collections::HashSet<TileId> = super::notices::texts(ui).into_iter().collect();
-        let tiles: Vec<TileId> = fnv_game::ui_hud::unmeasured_texts(ui).into_iter().filter(|t| !notices.contains(t)).collect();
-        let present: std::collections::HashSet<TileId> = tiles.iter().copied().collect();
-        self.fonts.mod_widths.retain(|id, _| present.contains(id));
+        let instance_id = ui.instance_id();
+        let shape = ui.shape();
+        let tiles = match self.fonts.unmeasured_cache.as_ref() {
+            Some((id, s, cached)) if *id == instance_id && *s == shape => cached.clone(),
+            _ => {
+                // The notices' copies have their own measure (`write_notice_widths`).
+                let notices: std::collections::HashSet<TileId> = super::notices::texts(ui).into_iter().collect();
+                let list: Vec<TileId> = fnv_game::ui_hud::unmeasured_texts(ui).into_iter().filter(|t| !notices.contains(t)).collect();
+                let present: std::collections::HashSet<TileId> = list.iter().copied().collect();
+                self.fonts.mod_widths.retain(|id, _| present.contains(id));
+                self.fonts.unmeasured_cache = Some((instance_id, shape, list.clone()));
+                list
+            }
+        };
         for tile in tiles {
             let t = ui.tile(tile);
             let Some(string) = t.get("string").map(Value::text) else { continue };
@@ -439,6 +459,12 @@ pub enum Fit {
     /// trait's name; the bars' 8-texel tick picture in boxes the code sizes in steps of 8,
     /// hud.md §14.3; zoom as the multiplier of the picture's size, GECK wiki Zoom].
     Tiled(f64),
+    /// `tile` `&scale;` (the map's dotted line, `PathLineTemplate`, the one vanilla use): the
+    /// picture scaled to this height (the box's), its shape kept, and repeated along the box
+    /// [observed: #4685, the original's World Map line is a row of whole dots about the line's
+    /// height apart; `&scale;` is the number 0, so it is not a true `tile`, and read as one
+    /// the 64 x 16 picture stood once at its texels' size, its dot cut to a sliver].
+    TiledToHeight(f64),
     /// The compass strip: twice side by side, moved across its window by the heading
     /// (nothing in the tree moves it, hud.md §14.4) at 1024 units a turn with its N at
     /// x 154 of the window at heading 0, and fading out at the window's right end
@@ -513,6 +539,11 @@ pub fn placed(fit: Fit, piece: bool, texels: (f64, f64)) -> Placed {
             let (width, height) = at(z);
             Placed::Repeat { width, height }
         }
+        Fit::TiledToHeight(h) if texels.1 > 0.0 => {
+            let (width, height) = at(h / texels.1 * 100.0);
+            Placed::Repeat { width, height }
+        }
+        Fit::TiledToHeight(_) => Placed::Fill,
         Fit::Strip => Placed::Strip,
     }
 }
@@ -697,17 +728,22 @@ fn system_colour(v: &Value) -> Option<[f32; 3]> {
 }
 
 /// A tile's base colour [hypothesis: the order is NVForever's, menu-xml.md §3.1.2]: its own
-/// `systemcolor`; else its own `red`/`green`/`blue` when it sets any; else the nearest
-/// tile above's `systemcolor`; else system colour 1, the HUD's [documented: GECK wiki
-/// Color UI directives, "Systemcolor is by default 1 and always assign"; observed: the
-/// ammo type's label, a menu child with no `systemcolor` above it, drew white before
-/// T12c where the hand-built HUD and the original draw the HUD's texts amber].
+/// `systemcolor`; else its own non-black `red`/`green`/`blue` when it sets any; else the
+/// nearest tile above's `systemcolor` (so child prefabs that copy `red`/`green`/`blue` from
+/// a parent without RGB traits — evaluating to 0/0/0 — still inherit an enclosing menu's
+/// `systemcolor`, while `&nosystemcolor;` / `&uselocalcolor;` / `0` on the tile or ancestor
+/// yields local RGB); else its own `red`/`green`/`blue` when no ancestor sets `systemcolor`;
+/// else system colour 1, the HUD's [documented: GECK wiki Color UI directives, "Systemcolor
+/// is by default 1 and always assign"; observed: the ammo type's label, a menu child with no
+/// `systemcolor` above it, drew white before T12c where the hand-built HUD and the original
+/// draw the HUD's texts amber].
 pub(super) fn base_colour(ui: &Ui, id: TileId, own: [f32; 3]) -> [f32; 3] {
     let tile = ui.tile(id);
     if let Some(v) = tile.get("systemcolor") {
         return system_colour(v).unwrap_or(own);
     }
-    if ["red", "green", "blue"].iter().any(|n| tile.get(n).is_some()) {
+    let has_rgb = ["red", "green", "blue"].iter().any(|n| tile.get(n).is_some());
+    if has_rgb && own != [0.0, 0.0, 0.0] {
         return own;
     }
     let mut at = tile.parent;
@@ -717,12 +753,24 @@ pub(super) fn base_colour(ui: &Ui, id: TileId, own: [f32; 3]) -> [f32; 3] {
         }
         at = ui.tile(p).parent;
     }
+    if has_rgb {
+        return own;
+    }
     system_colour(&Value::Num(1.0)).unwrap_or(own)
 }
+
+#[cfg(test)]
+mod systemcolor_inheritance_tests;
 
 /// How an image fills its box, by its `tile` and `zoom` ([`Fit`]).
 pub fn fit(tile: &fnv_ui::Tile) -> Fit {
     let zoom = tile.get("zoom");
+    if tile.get("tile").is_some_and(|t| *t == Value::Sym("scale".into())) {
+        let h = tile.get("height").map_or(0.0, Value::num);
+        if h > 0.0 {
+            return Fit::TiledToHeight(h);
+        }
+    }
     if tile.get("tile").is_some_and(Value::truthy) {
         let z = zoom.filter(|v| !matches!(v, Value::Sym(_))).map(Value::num).filter(|z| *z > 0.0).unwrap_or(100.0);
         return Fit::Tiled(z);
@@ -830,9 +878,9 @@ pub fn pieces_with_fonts(
     let items: Vec<(Option<TileId>, layout::DrawItem)> = match select {
         Select::Mods { by_locus, .. } => roots
             .iter()
-            .flat_map(|&r| if by_locus { layout::layout_by_locus(ui, r, measure, t15) } else { layout::layout(ui, r, measure, t15) }.into_iter().map(move |i| (Some(r), i)))
+            .flat_map(|&r| if by_locus { layout::layout_by_locus_visible(ui, r, measure, t15) } else { layout::layout_visible(ui, r, measure, t15) }.into_iter().map(move |i| (Some(r), i)))
             .collect(),
-        Select::Whole { .. } => layout::layout(ui, menu, measure, t15).into_iter().map(|i| (roots.iter().copied().find(|&r| under(ui, i.tile, &[r])), i)).collect(),
+        Select::Whole { .. } => layout::layout_visible(ui, menu, measure, t15).into_iter().map(|i| (roots.iter().copied().find(|&r| under(ui, i.tile, &[r])), i)).collect(),
     };
     let whole = matches!(select, Select::Whole { .. });
     let mut out = Vec::new();
@@ -947,19 +995,24 @@ pub struct Target {
     /// HUD, whose places are written for the scaled view, and a camera's image, which keeps
     /// its size: its picture is what scales) [design: #1631].
     pub frame: Option<Vec2>,
+    /// Override for `interface::unit_scale()` when painting into an off-screen camera image
+    /// whose pixel height is not 960 (e.g. `960.0 / viewport.height` for `ProjectUITile`
+    /// render targets so 1 interface unit maps to 1 target pixel); `None` uses `1.0`
+    /// (`original_units`), matching the 960px-tall Pip-Boy canvas [design].
+    pub unit_scale: Option<f32>,
 }
 
 impl Target {
     /// In the window, at `scale` logical pixels to an interface unit.
     pub fn window(scale: f32, z: i32) -> Target {
-        Target { camera: None, canvas: None, scale, image_scale: 1.0, text_scale: 1.0, z, frame: None }
+        Target { camera: None, canvas: None, scale, image_scale: 1.0, text_scale: 1.0, z, frame: None, unit_scale: None }
     }
 
     /// An image a camera renders: `canvas` is the part of it the pieces lie on. The image
     /// is as many logical pixels as interface units (`crate::pipboy::TARGET`), so one unit
     /// is one logical pixel whatever `image_scale` is [design: pipboy.rs, its module notes].
     pub fn image(camera: Entity, canvas: Vec2, image_scale: f32, z: i32) -> Target {
-        Target { camera: Some(camera), canvas: Some(canvas), scale: 1.0, image_scale, text_scale: 1.0, z, frame: None }
+        Target { camera: Some(camera), canvas: Some(canvas), scale: 1.0, image_scale, text_scale: 1.0, z, frame: None, unit_scale: None }
     }
 
     /// A menu in the window drawn at the UI scale in a frame kept at `anchor`
@@ -973,9 +1026,20 @@ impl Target {
         Self { text_scale: scale, ..self }
     }
 
-    /// Whether a root made for `self` serves `other`: the same camera, area, level and frame.
+    /// Override `interface::unit_scale()` for an off-screen camera target whose pixel
+    /// height is not 960 [design].
+    pub(crate) fn with_unit_scale(self, scale: f32) -> Self {
+        Self { unit_scale: Some(scale), ..self }
+    }
+
+    /// Whether a root made for `self` serves `other`: the same camera, area, level, frame
+    /// and target unit scale.
     fn same_root(&self, other: &Target) -> bool {
-        self.camera == other.camera && self.canvas == other.canvas && self.z == other.z && self.frame == other.frame
+        self.camera == other.camera
+            && self.canvas == other.canvas
+            && self.z == other.z
+            && self.frame == other.frame
+            && self.unit_scale == other.unit_scale
     }
 }
 
@@ -1001,6 +1065,7 @@ struct Slot {
     wrapper: Option<Entity>,
     outer: Option<Entity>,
     hud_size: Option<crate::hud_readability::Part>,
+    hud_size_shape: (u64, u64),
 }
 
 /// A piece by its tile and its count among that tile's pieces, as slots are kept.
@@ -1018,6 +1083,55 @@ fn keys(pieces: &[Piece]) -> Vec<Key> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HudCacheKey {
+    ui_instance: u64,
+    menu: TileId,
+    whole: bool,
+    t15: bool,
+    shape: u64,
+    value_gen: u64,
+    fonts_len: usize,
+    font_revision: u32,
+    runtime_rev: u64,
+    runtime_presentation_rev: u64,
+    itr_rev: u64,
+    glyphs_key: u64,
+    scale_bits: u32,
+}
+
+impl HudCacheKey {
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        ui: &Ui,
+        menu: TileId,
+        whole: bool,
+        t15: bool,
+        itr_rev: u64,
+        fonts_len: usize,
+        font_revision: u32,
+        runtime: Option<&super::runtime_images::RuntimeImages>,
+        glyphs_key: u64,
+        scale: f32,
+    ) -> Self {
+        Self {
+            ui_instance: ui.instance_id(),
+            menu,
+            whole,
+            t15,
+            shape: ui.shape(),
+            value_gen: ui.value_gen(),
+            fonts_len,
+            font_revision,
+            runtime_rev: runtime.map_or(0, super::runtime_images::RuntimeImages::revision),
+            runtime_presentation_rev: runtime.map_or(0, super::runtime_images::RuntimeImages::presentation_revision),
+            itr_rev,
+            glyphs_key,
+            scale_bits: scale.to_bits(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Drawn {
     root: Option<Entity>,
@@ -1027,6 +1141,13 @@ pub(crate) struct Drawn {
     target: Option<Target>,
     counts: (usize, usize),
     font_revision: u32,
+    /// Fast-path cache key for `hud()` when UI tree values/shape, fonts, runtime images,
+    /// ITR texture transforms, and scale are all unchanged (compass strip heading updates
+    /// separately via `scroll()`) [design].
+    hud_cache: Option<HudCacheKey>,
+    /// True when the last `paint()` deferred a `texmod::shift_in_place` bake to the next
+    /// frame, preventing `hud()` from skipping the retry [design].
+    tex_waiting: bool,
     /// The whole menu's start line is written (T12a).
     told: bool,
     pictures: Option<Pictures>,
@@ -1791,15 +1912,26 @@ fn hud(commands: &mut Commands, script: &ScriptState, view: &View, kit: &mut Fon
     let files = script.rt.as_ref().and_then(|rt| rt.game.ui_files.as_deref());
     let ui = script.rt.as_ref().filter(|rt| rt.game.ui_files.is_some()).map(|rt| &rt.game.ui_tree);
     let menu = ui.and_then(|ui| ui.menu(HUD_MENU).map(|m| (ui, m)));
+    let itr_rev = script.rt.as_ref().map_or(0, |rt| rt.game.other.itr.tile_tex_revision());
+    let glyphs_key = glyphs.state_key();
+    let hud_key = menu.map(|(ui, m)| {
+        HudCacheKey::build(ui, m, whole, t15, itr_rev, kit.fonts.faces.len(), crate::cjk_font::revision(), kit.runtime.as_deref(), glyphs_key, scale)
+    });
+    if hud_key.is_some() && !drawn.tex_waiting && drawn.hud_cache == hud_key {
+        return;
+    }
     // With the tile HUD off and no mod tiles in the HUD (the default game), nothing to
     // walk or lay out (`fnv_ui::Ui::has_mod_added_tiles`, a kept count) [design: #938].
     let (pieces, roots) = match menu {
         Some((ui, menu)) if whole || ui.has_mod_added_tiles(menu) => {
             kit.ensure_xfonts();
-            // The fonts of the text tiles drawn, read before measuring.
+            // The fonts of the visible text tiles drawn, read before measuring.
             let mut stack = if whole { vec![menu] } else { ui.mod_added_tiles(menu) };
             while let Some(t) = stack.pop() {
                 let tile = ui.tile(t);
+                if !tile.live || tile.get("visible").is_some_and(|v| !v.truthy()) {
+                    continue;
+                }
                 if tile.kind == "text" {
                     kit.load(tile.get("font").map_or(0.0, Value::num));
                 }
@@ -1836,7 +1968,12 @@ fn hud(commands: &mut Commands, script: &ScriptState, view: &View, kit: &mut Fon
     // The HUD keeps the view's own frame: its places are written for the scaled view.
     paint(commands, drawn, pieces, Target::window(scale, TILES_Z), Brightness::File, heading, ui, kit, nodes, glyphs);
     if let Some(ui) = ui {
+        let shape_key = (ui.instance_id(), ui.shape());
         for ((tile, _), slot) in &mut drawn.slots {
+            if slot.hud_size_shape == shape_key {
+                continue;
+            }
+            slot.hud_size_shape = shape_key;
             let wanted = crate::hud_readability::tile_part(&ui.path_of(*tile));
             if wanted != slot.hud_size {
                 if let Some(part) = wanted {
@@ -1849,6 +1986,9 @@ fn hud(commands: &mut Commands, script: &ScriptState, view: &View, kit: &mut Fon
             }
         }
     }
+    drawn.hud_cache = menu.map(|(ui, m)| {
+        HudCacheKey::build(ui, m, whole, t15, itr_rev, kit.fonts.faces.len(), crate::cjk_font::revision(), kit.runtime.as_deref(), glyphs_key, scale)
+    });
 }
 
 /// How bright a menu's pieces are painted ([`paint`]), chosen by the caller.
@@ -1915,6 +2055,8 @@ pub(crate) fn clear(commands: &mut Commands, drawn: &mut Drawn) {
     drawn.slots.clear();
     drawn.pieces.clear();
     drawn.target = None;
+    drawn.hud_cache = None;
+    drawn.tex_waiting = false;
 }
 
 /// Bring one menu's drawn nodes in line with its `pieces` on `target`: nothing when they and
@@ -1924,6 +2066,14 @@ pub(crate) fn clear(commands: &mut Commands, drawn: &mut Drawn) {
 /// device and the screen menu is recoloured.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<Piece>, target: Target, brightness: Brightness, heading: f32, ui: Option<&Ui>, kit: &mut FontKit, nodes: &mut Nodes, glyphs: &crate::pad::PadGlyphs) {
+    // Fast path for closed menus with nothing currently drawn and nothing to draw: skip
+    // per-frame texmod/runtime-image marking and cache pruning on all inactive menu slots [design].
+    if pieces.is_empty() && drawn.pieces.is_empty() && drawn.root.is_none() {
+        drawn.target = Some(target);
+        drawn.font_revision = crate::cjk_font::revision();
+        drawn.tex_waiting = false;
+        return;
+    }
     device_brightness(&mut pieces, ui, brightness);
     let scale = target.scale;
     // ITR's texture offsets and alpha maps on the pictures, before they are compared (#1833).
@@ -1932,7 +2082,7 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
     super::runtime_images::mark(&mut pieces, kit.runtime.as_deref(), &mut drawn.runtime_told);
     // Apply recipient metadata in the actual target's units, before final comparison.
     // A camera's image is laid out at its own size whatever the UI scale (#1631).
-    let _canvas = target.camera.map(|_| interface::original_units());
+    let _canvas = target.camera.map(|_| interface::units_at(target.unit_scale.unwrap_or(1.0)));
     super::runtime_images::present(&mut pieces, kit.runtime.as_deref(), ui);
     drawn.tex.frame();
     drawn.tex.prune(&pieces, ui);
@@ -2160,18 +2310,23 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
                     commands.entity(root).with_children(|r| {
                         let mut nodes = (None, None);
                         let node = r.spawn((full, ZIndex(i as i32), Pickable::IGNORE)).with_children(|s| nodes = fill(s, piece, &ctx, picture, baked, strip, model)).id();
-                        slot = Some(Slot { node, order: i, wrapper: nodes.0, outer: nodes.1, hud_size: None });
+                        slot = Some(Slot { node, order: i, wrapper: nodes.0, outer: nodes.1, hud_size: None, hud_size_shape: (0, 0) });
                     });
                     drawn.slots.extend(slot.map(|s| (key, s)));
                 }
             }
         }
     }
+    drawn.tex_waiting = !waiting.is_empty();
     for (i, shown) in waiting {
         pieces[i].tex = shown;
     }
     drawn.pieces = pieces;
 }
+
+#[cfg(test)]
+#[path = "hud_cache_tests.rs"]
+mod hud_cache_tests;
 
 /// A piece in its slot, in a clip wrapper when it has a clip: the wrapper and the piece's
 /// own outer node.
@@ -2724,15 +2879,16 @@ mod tests {
             r#"<menu name="Z"><image name="none"/><image name="free"><zoom>-1</zoom></image><image name="scale"><zoom>&scale;</zoom></image>
               <image name="hundred"><zoom>100</zoom></image><image name="more"><zoom> 125 </zoom></image><image name="tiled"><tile>&true;</tile><zoom>50</zoom></image>
               <image name="untiled"><tile>&false;</tile></image><image name="tiled_scale"><tile>&true;</tile><zoom>&scale;</zoom></image>
-              <image name="tiled_free"><tile>&true;</tile><zoom>-1</zoom></image></menu>"#,
+              <image name="tiled_free"><tile>&true;</tile><zoom>-1</zoom></image>
+              <image name="path"><tile>&scale;</tile><height>5.8</height></image><image name="path_flat"><tile>&scale;</tile></image></menu>"#,
         );
         let mut ui = Ui::new();
         ui.load_menu(&src, "z.xml").unwrap();
         ui.update();
         let fit_of = |name: &str| fit(ui.tile(ui.find_tile(&format!("Z/{name}")).unwrap()));
         assert_eq!(
-            ["none", "free", "scale", "hundred", "more", "tiled", "untiled", "tiled_scale", "tiled_free"].map(fit_of),
-            [Fit::Natural, Fit::Stretch, Fit::Stretch, Fit::Zoom(100.0), Fit::Zoom(125.0), Fit::Tiled(50.0), Fit::Natural, Fit::Tiled(100.0), Fit::Tiled(100.0)]
+            ["none", "free", "scale", "hundred", "more", "tiled", "untiled", "tiled_scale", "tiled_free", "path", "path_flat"].map(fit_of),
+            [Fit::Natural, Fit::Stretch, Fit::Stretch, Fit::Zoom(100.0), Fit::Zoom(125.0), Fit::Tiled(50.0), Fit::Natural, Fit::Tiled(100.0), Fit::Tiled(100.0), Fit::TiledToHeight(5.8), Fit::Natural]
         );
     }
 
@@ -2771,6 +2927,9 @@ mod tests {
         assert_eq!(placed(Fit::Stretch, false, (512.0, 128.0)), Placed::Fill);
         assert_eq!(placed(Fit::Zoom(75.0), false, (128.0, 64.0)), Placed::At { width: 96.0, height: 48.0 });
         assert_eq!(placed(Fit::Tiled(100.0), false, (8.0, 32.0)), Placed::Repeat { width: 8.0, height: 32.0 });
+        // #4685: the dotted line's 64 x 16 picture at its 5.8-high box's height, repeated.
+        let Placed::Repeat { width, height } = placed(Fit::TiledToHeight(5.8), false, (64.0, 16.0)) else { panic!("repeated") };
+        assert!((width - 23.2).abs() < 1e-9 && (height - 5.8).abs() < 1e-9);
         assert_eq!(placed(Fit::Strip, true, (1023.0, 63.0)), Placed::Strip);
         // The condition fill's zoom stands its picture's 11 drawn rows over its 20-unit
         // box: one repeat covers it.

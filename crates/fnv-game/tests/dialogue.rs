@@ -117,6 +117,12 @@ const U_LEAD: u32 = 0xF5E;
 const U_TARGET: u32 = 0xF5F;
 const U_PLAIN: u32 = 0xF60;
 const U_ONLY: u32 = 0xF61;
+// A SayTo topic whose first Conversation line has the next speaker Self: the speaker goes
+// on with the next line.
+const T_SELF: u32 = 0x964;
+const V_SELF: u32 = 0xF70;
+const V_BYE: u32 = 0xF71;
+const V_AFTER: u32 = 0xF72;
 const A_OFF: u32 = 0xA01;
 const A_FIRST: u32 = 0xA02;
 const A_HIGH: u32 = 0xA03;
@@ -671,6 +677,21 @@ fn plugin_bytes() -> Vec<u8> {
         ),
         // Fallout 3's speech challenge failure topic: a line whose Link From names the
         // challenge's topic (Lucas Simms's MegTownFatherChoice answer, #3024).
+        // SayTo with the next speaker Self: V_SELF, then V_BYE (Goodbye, TestOut 4); the
+        // Topic line after it is never reached.
+        topic(
+            T_SELF,
+            "TestSelf",
+            "TestSelf",
+            topic_type::CONVERSATION,
+            0,
+            50.0,
+            vec![
+                L { id: V_SELF, quest: QA, ty: CONV, next: 1, flags: info_flag::SAY_ONCE, speaker: me, responses: one("First"), ..L::default() },
+                L { id: V_BYE, quest: QA, ty: CONV, flags: info_flag::GOODBYE | info_flag::SAY_ONCE, speaker: me, responses: one("Second"), end: Some("4"), ..L::default() },
+                L { id: V_AFTER, quest: QA, ty: CONV, speaker: me, responses: one("Third"), ..L::default() },
+            ],
+        ),
         topic(T_FAIL, "SpeechChallengeFailure", "", topic_type::TOPIC, 0, 50.0, vec![L { id: S_FAIL, quest: QA, speaker: me, responses: one("Sorry friend."), link_from: vec![T_LF_PLAIN], ..L::default() }]),
         // Between actors: TestChat's line links nowhere; TestAnswer's second line names
         // TestChat in its Link From, its first (an opener) does not.
@@ -1467,6 +1488,36 @@ fn added_topics_follow_ups_and_the_topic_list() {
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::TopicAdded { topic, by: Some(by) } if topic == FormId(T_ADDED) && by == FormId(B_ASK))));
 }
 
+/// A follow-up whose first responses repeat, word for word, one the line before it said
+/// passes them over (Ranger Ghost's "You a Courier?", INFO 0015E605 → 0015E608): only the
+/// rest is said; with nothing left it is said silently, its end script still runs and the
+/// choices come after it.
+#[test]
+fn follow_up_responses_that_repeat_the_line_before_are_passed_over() {
+    let said = |g: &Game, info: u32| -> Vec<u8> {
+        g.events.iter().filter_map(|e| if let EventKind::ResponseSaid { info: i, number, .. } = e.kind { (i == FormId(info)).then_some(number) } else { None }).collect()
+    };
+    for both in [false, true] {
+        let mut f = fixture();
+        let asked = f.data.infos[&FormId(B_ASK)].responses[0].clone();
+        let follow = f.data.infos.get_mut(&FormId(B_FOLLOW)).unwrap();
+        let mut more = follow.responses[0].clone();
+        more.number = 2;
+        let chars = |r: &fnv_game::data::Response| r.text.chars().count();
+        (follow.response_chars, follow.responses) = if both { (vec![chars(&asked), chars(&more)], vec![asked, more]) } else { (vec![chars(&asked)], vec![asked]) };
+        let mut g = game(&f);
+        g.start_dialogue(actor(), None).unwrap();
+        listen(&mut g);
+        pick(&mut g, T_ASK);
+        listen(&mut g);
+        assert_eq!(said(&g, B_ASK), vec![1]);
+        assert_eq!(said(&g, B_FOLLOW), if both { vec![2] } else { vec![] });
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(B_FOLLOW))));
+        assert_eq!(out(&g), 7.0);
+        assert_eq!(offered(&g), vec![T_TOP2, T_TOP, T_ADDED, T_SKILL, GOODBYE]);
+    }
+}
+
 /// Issue #2308: a line without the Goodbye flag whose end script is `ShowRepairMenu` (Mick's,
 /// Old Lady Gibson's, Major Knight's in FalloutNV.esm) leaves the conversation open under
 /// the repair services menu: the menu is set for the engine to open, the conversation waits
@@ -1770,6 +1821,7 @@ fn a_farewell_ending_inside_another_farewells_end_script_keeps_the_outer_hand_of
         remaining: 100.0,
         say_to: false,
         greeting: false,
+        remote: false,
         farewell: true,
         conversation: None,
         earlier_topics: Vec::new(),
@@ -1825,6 +1877,7 @@ fn a_farewell_ending_inside_a_conversation_lines_end_script_leaves_the_conversat
         remaining: 100.0,
         say_to: false,
         greeting: false,
+        remote: false,
         farewell: true,
         conversation: None,
         earlier_topics: Vec::new(),
@@ -2552,6 +2605,26 @@ fn a_speech_check_counts_a_success_or_a_failure() {
     assert_eq!((g.misc_stat(SPEECH_SUCCESSES), g.misc_stat(SPEECH_FAILURES)), (0.0, 0.0));
 }
 
+/// Issue #4919: a StartConversation from far off leaves the speaker to walk up to the
+/// player (`Game::walk_up_greet`); an EvaluatePackage on it after the call drops the
+/// walk-up (the original's settler stayed in his sandbox, and Nelson's explorers, which
+/// call both, never came). The fixture's actors have no cell, so the walk-up is set as the
+/// far call leaves it.
+#[test]
+fn evaluate_package_after_start_conversation_drops_the_walk_up() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.cfg.package_interval = Some(10.0);
+    g.walk_up_greets.insert(actor(), None);
+    call(&mut g, 0x105E, NPC2_REF, &[]);
+    assert_eq!(g.walk_up_pending(actor()), Some(None), "another actor's EvaluatePackage leaves it");
+    g.tick();
+    assert_eq!(g.walk_up_pending(actor()), Some(None), "the frame's own package choices leave it");
+    call(&mut g, 0x105E, NPC1_REF, &[]);
+    assert_eq!(g.walk_up_pending(actor()), None, "its own EvaluatePackage drops the walk-up");
+    assert!(g.dialogue.is_none(), "and no conversation starts");
+}
+
 #[test]
 fn start_conversation_and_the_dialogue_functions() {
     let f = fixture();
@@ -2675,6 +2748,44 @@ fn actors_talk_to_each_other_only_with_conversation_lines() {
     assert_eq!(said, vec![K_HELLO, K_REPLY, K_LAST]);
     // A hello to the player takes the Topic line.
     assert_eq!(g.say_hello(a), Some(FormId(K_HELLO_PLAYER)));
+}
+
+/// A SayTo line to an actor that is a Conversation line with the next speaker Self: the
+/// speaker goes on with its next line of the topic, and stops at the Goodbye line.
+#[test]
+fn a_say_to_line_with_the_next_speaker_self_goes_on_with_the_next_line() {
+    let f = fixture();
+    let mut g = game(&f);
+    // A co-op game: the speaker's own next line is co-op only (`Game::coop_game`).
+    g.coop_game = true;
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    assert_eq!(g.say(a, Some(b), FormId(T_SELF), true), Some(FormId(V_SELF)));
+    for _ in 0..20_000 {
+        if g.speech.is_empty() {
+            break;
+        }
+        g.tick();
+    }
+    let lines: Vec<(FormId, u32)> = g.events.iter().filter_map(|e| if let EventKind::LineStarted { speaker, info, .. } = e.kind { Some((speaker, info.0)) } else { None }).collect();
+    assert_eq!(lines, vec![(a, V_SELF), (a, V_BYE)]);
+    assert_eq!(out(&g), 4.0);
+}
+
+/// Single player: the line with the next speaker Self is said alone, as on main.
+#[test]
+fn single_player_says_no_own_next_line() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    assert_eq!(g.say(a, Some(b), FormId(T_SELF), true), Some(FormId(V_SELF)));
+    for _ in 0..20_000 {
+        if g.speech.is_empty() {
+            break;
+        }
+        g.tick();
+    }
+    let lines: Vec<(FormId, u32)> = g.events.iter().filter_map(|e| if let EventKind::LineStarted { speaker, info, .. } = e.kind { Some((speaker, info.0)) } else { None }).collect();
+    assert_eq!(lines, vec![(a, V_SELF)]);
 }
 
 #[test]
@@ -3067,7 +3178,7 @@ SetFunctionValue (Ar_Size aQ) * 10 + (aQ[0] == QA)"), n(11.0));
     );
     assert_eq!(q(&mut g, "SetFunctionValue (AddNoteQuest TestTapeNote QHi) + (AddNoteQuest TestTapeNote QHi) + (RemoveNoteQuest TestTapeNote QA)"), n(3.0));
     assert_eq!(q(&mut g, "let aQ := GetNoteQuestList TestTapeNote
-SetFunctionValue (Ar_Size aQ) * 10 + (aQ[0] == QHi)"), n(11.0));
+SetFunctionValue (Ar_Size aQ) * 10 + (aQ[0] == QHi)"), n(21.0));
     assert_eq!(q(&mut g, "SetFunctionValue (SetNoteType TestTapeNote 9) * 10 + (SetNoteType Talker 1)"), n(0.0));
     // The read flag: the Pip-Boy marks it (saved); SetNoteRead without serialize lasts the
     // session, with it the save.
@@ -3108,6 +3219,97 @@ fn known_topics_newest_first() {
     assert_eq!(ids(&k), vec![0xC8, 0xCC, 0xCB, 0xCA, 0xC7]);
     let old: KnownTopics = serde_json::from_value(json!([FormId(1).to_string(), FormId(2).to_string(), FormId(3).to_string()])).unwrap();
     assert_eq!(ids(&old), vec![1, 2, 3]);
+}
+
+/// A co-op guest says the host's lines (`Game::set_remote_speech`): the host times them,
+/// so they never end here on their own and their end scripts do not run here; the next
+/// list replaces them. A line of the guest's own by an actor the host runs stops; its own
+/// Goodbye greeting at the player does not.
+#[test]
+fn the_hosts_lines_are_said_without_their_scripts() {
+    use fnv_game::game::{LineLook, Speech};
+    let f = fixture();
+    let mut g = game(&f);
+    set_global(&mut g, G_GATE, 7.0);
+    g.frames(3);
+    let line = |speaker: FormId, remaining: f64| Speech {
+        speaker,
+        target: None,
+        leads_on: false,
+        through: None,
+        topic: FormId(GREETING),
+        info: FormId(A_BARK),
+        remaining,
+        say_to: false,
+        greeting: false,
+        farewell: false,
+        conversation: None,
+        earlier_topics: Vec::new(),
+        hello: false,
+        look: LineLook::Both,
+        response: 0,
+        force_subtitles: false,
+        two_d: false,
+        end_ran: false,
+        remote: false,
+    };
+    let before = out(&g);
+    g.set_remote_speech(vec![line(actor(), 0.05)], |_| false);
+    g.frames(200);
+    assert!(matches!(g.speech.as_slice(), [s] if s.remote && s.speaker == actor()), "{:?}", g.speech);
+    assert_eq!(out(&g), before, "no end script here");
+    g.set_remote_speech(Vec::new(), |_| false);
+    assert!(g.speech.is_empty());
+    assert_eq!(out(&g), before);
+    // The guest's own line by an actor the host runs stops; its greeting at the player stays.
+    g.speech.push(line(FormId(NPC2_REF), 30.0));
+    assert_eq!(g.start_dialogue(actor(), None), Ok(FormId(A_BARK)));
+    assert_eq!(g.speech.len(), 2);
+    g.set_remote_speech(Vec::new(), |_| true);
+    assert!(matches!(g.speech.as_slice(), [s] if s.speaker == actor() && s.greeting && !s.remote), "{:?}", g.speech);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { speaker, cut: true, .. } if speaker == FormId(NPC2_REF))));
+}
+
+/// A co-op guest: an update of the host's line that comes a little late does not take its
+/// time left back up (that starts the sound over), a line said again does.
+#[test]
+fn a_hosts_line_come_late_is_not_said_again() {
+    use fnv_game::game::{LineLook, Speech, REMOTE_SAID_AGAIN};
+    let f = fixture();
+    let mut g = game(&f);
+    let line = |remaining: f64| Speech {
+        speaker: actor(),
+        target: None,
+        leads_on: false,
+        through: None,
+        topic: FormId(GREETING),
+        info: FormId(A_BARK),
+        remaining,
+        say_to: false,
+        greeting: false,
+        farewell: false,
+        conversation: None,
+        earlier_topics: Vec::new(),
+        hello: false,
+        look: LineLook::Both,
+        response: 0,
+        force_subtitles: false,
+        two_d: false,
+        end_ran: false,
+        remote: false,
+    };
+    let left = |g: &fnv_game::Game| g.speech.iter().find(|s| s.remote).map(|s| s.remaining);
+    g.set_remote_speech(vec![line(4.0)], |_| false);
+    g.set_remote_speech(vec![line(3.5)], |_| false);
+    // Late by 0.1 s: stays where it was.
+    g.set_remote_speech(vec![line(3.6)], |_| false);
+    assert_eq!(left(&g), Some(3.5));
+    // Down: taken.
+    g.set_remote_speech(vec![line(3.2)], |_| false);
+    assert_eq!(left(&g), Some(3.2));
+    // Said again from the start: taken.
+    g.set_remote_speech(vec![line(3.2 + REMOTE_SAID_AGAIN + 1.0)], |_| false);
+    assert_eq!(left(&g), Some(3.2 + REMOTE_SAID_AGAIN + 1.0));
 }
 
 #[test]

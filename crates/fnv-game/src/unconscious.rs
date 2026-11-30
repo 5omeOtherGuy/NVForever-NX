@@ -408,12 +408,31 @@ impl Game<'_> {
     /// One frame of `dt` game seconds: fatigue returns, and the knocked out whose time
     /// has come begin to get up (see the module notes). Returns those who began to.
     pub fn tick_knockouts(&mut self, dt: f64) -> Vec<FormId> {
-        let tired: Vec<FormId> = self.extra.iter().filter(|(_, e)| e.av_damage.contains_key(&FATIGUE)).map(|(r, _)| *r).collect();
-        for r in tired {
-            actor::restore(self, r, FATIGUE, FATIGUE_RETURN * dt);
+        self.extra.refresh_index();
+        if !self.extra.index.fatigue_damaged.is_empty() {
+            let tired: Vec<FormId> = self
+                .extra.index
+                .fatigue_damaged
+                .iter()
+                .copied()
+                .filter(|r| self.extra.get(r).is_some_and(|e| e.av_damage.contains_key(&FATIGUE)))
+                .collect();
+            for r in tired {
+                actor::restore(self, r, FATIGUE, FATIGUE_RETURN * dt);
+            }
+        }
+        self.extra.refresh_index();
+        if self.extra.index.knocked_out.is_empty() {
+            return Vec::new();
         }
         let now = self.time;
-        let down: Vec<(FormId, KnockOut)> = self.extra.iter().filter_map(|(r, e)| e.knocked_out.map(|k| (*r, k))).collect();
+        let down: Vec<(FormId, KnockOut)> = self
+            .extra.index
+            .knocked_out
+            .iter()
+            .copied()
+            .filter_map(|r| self.extra.get(&r).and_then(|e| e.knocked_out).map(|k| (r, k)))
+            .collect();
         let mut up = Vec::new();
         for (r, k) in down {
             if self.is_dead(r) {

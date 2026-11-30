@@ -29,7 +29,7 @@ struct MediumTrace {
     grid: vec4<f32>,
     // The default mode's cast pattern: x the phase; y the start offsets (0 turning, 1 fixed,
     // 2 blue, 3 centre: NVF_PLAY_DEBUG_MEDIUM_OFFSETS); z the tile side (1, 2 or 3:
-    // NVF_PLAY_DEBUG_MEDIUM_TILE); w unused (all 0 in the reference mode).
+    // NVF_PLAY_DEBUG_MEDIUM_TILE); w is the water plane's height above a mirror eye, zero for the main view.
     tiles: vec4<f32>,
 }
 
@@ -94,16 +94,13 @@ fn medium_corner(tile: vec2<u32>, size: vec2<u32>, phase: u32, side: u32) -> vec
         return vec2<u32>((col + tile.y) % w, (p / w + col + tile.x) % h);
     }
     let k = (phase + ((tile.x + tile.y) & 1u)) & 3u;
-    var order = array<vec2<u32>, 4>(vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));
-    var have = array<vec2<u32>, 4>(vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), vec2<u32>(0u, 0u));
-    var n = 0u;
-    for (var i = 0u; i < 4u; i++) {
-        if order[i].x < w && order[i].y < h {
-            have[n] = order[i];
-            n += 1u;
-        }
-    }
-    return have[k % max(n, 1u)];
+    let odd = k & 1u;
+    let row = k >> 1u;
+    // A full 2x2 tile traverses its second row in reverse. On an edge,
+    // alternate along the remaining axis. A 1x1 tile has neither axis.
+    let x = select(0u, select(odd, odd ^ row, h == 2u), w == 2u);
+    let y = select(0u, select(odd, row, w == 2u), h == 2u);
+    return vec2<u32>(x, y);
 }
 
 // The march's start offset for a ray of the default mode, 0..1: the R2 low-discrepancy
@@ -137,7 +134,16 @@ fn medium_offset(texel: vec2<u32>, phase: u32, mode: u32, cycle: u32) -> f32 {
 
 @fragment
 fn medium_trace_refined(in: FullscreenVertexOutput) -> TraceOutput {
-    let ray = MediumRay(medium.origin.xyz, medium_ray_dir(in.position.xy), 0.0, medium.grid.w, medium.origin.w);
+    let dir = medium_ray_dir(in.position.xy);
+    var start = 0.0;
+    if medium.tiles.w > 0.0 {
+        // Only the reflected line of sight from the water surface onward is visible.
+        if dir.y <= 0.0 {
+            return medium_output(MediumSample(vec3<f32>(0.0), 1.0, -1.0));
+        }
+        start = medium.tiles.w / dir.y;
+    }
+    let ray = MediumRay(medium.origin.xyz, dir, start, medium.grid.w, medium.origin.w);
     var s: MediumSample;
     let view = vc_view_code(volume);
     if view == 1u || view == 2u || view == 4u {

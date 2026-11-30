@@ -96,11 +96,24 @@ pub struct PhysState {
     pub ref_cell: HashMap<u32, PhysCell>,
     /// References created at run time (dropped items) that have collision now.
     pub created: BTreeMap<u32, CreatedBody>,
+    /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership so
+    /// caches keyed on loaded physics refs (e.g. `crate::mines`) never alias equal-length
+    /// cell swaps [design].
+    ref_cell_or_created_rev: u64,
     /// Placed references with one dynamic collision object, in the world now.
     pub placed_dynamic: BTreeMap<u32, PlacedDynamic>,
     /// Placed references whose pose [`PhysState::settle_placed`] wrote to the simulation
     /// this frame (for `crate::moved`).
     pub moved_now: Vec<u32>,
+    /// Placed references whose pose another game owns: a co-op guest's copies of what the
+    /// host's world moves (`nvforever::coop::replication`). [`PhysState::settle_placed`]
+    /// does not write them back, so this game's own simulation of them never overrides
+    /// the host's pose; their collision is built again where the host puts them. Always
+    /// empty outside co-op.
+    pub follow_only: BTreeSet<u32>,
+    /// Poses of `follow_only` references put in place without building their collision
+    /// again ([`PhysState::repose_ref`]), for the counts.
+    pub followed: u64,
     /// Placed clutter and dropped items drawn between physics steps this frame
     /// ([`PhysState::drawn_ref_pose`]).
     pub between: DrawnBetween,
@@ -148,6 +161,10 @@ pub struct PhysState {
     /// landscape, and how far below them the body is drawn
     /// ([`PhysState::standing_drawn_feet`]).
     standing: HashMap<u32, ([f32; 3], bool, f32)>,
+    /// Named NVForever option `sneak-bounding-box` (off by default; #3845): shrink crouch
+    /// collider height for the player and crouching human companions, synced live from
+    /// `crate::player::SneakBoundingBox`.
+    pub sneak_bounding_box_fix: bool,
     /// Where each actor's character stood, and how far below it its body was drawn, when
     /// the character was taken away ([`PhysState::remove_npc`]): feet still there came
     /// from physics and are drawn as the character was, never lifted onto the landscape
@@ -224,8 +241,11 @@ impl Default for PhysState {
             cells: BTreeMap::new(),
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
+            ref_cell_or_created_rev: 0,
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
+            follow_only: BTreeSet::new(),
+            followed: 0,
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
             animated: BTreeMap::new(),
@@ -241,6 +261,7 @@ impl Default for PhysState {
             actor_heights: HashMap::new(),
             actor_block_radii: HashMap::new(),
             standing: HashMap::new(),
+            sneak_bounding_box_fix: false,
             left: HashMap::new(),
             stats: PhysStats::default(),
             prev_feet: [0.0; 3],
@@ -362,6 +383,11 @@ pub struct NpcBody {
     pub sink: f32,
     /// Drawn above that after a step or a bump ([`step_lift::StepLift`]).
     pub lift: step_lift::StepLift,
+    /// Standing capsule height (for optional `sneak-bounding-box` crouch resizing, #3845).
+    pub standing_height: f32,
+    /// Whether this actor is a crouching human companion whose capsule should shrink under
+    /// `sneak-bounding-box` (synced live from `Game` by `crate::player::sync_sneak_bounding_box`).
+    pub sneak_crouch: bool,
 }
 
 /// Why [`PhysState::npc_spot`] found no place.
@@ -1126,6 +1152,7 @@ impl PhysState {
                 continue;
             }
             self.ref_cell.insert(e.form_id, cell);
+            self.bump_ref_cell_or_created();
             let shapes = e.shapes;
             with_collision += self.apply(ctx, e.placement, |_| shapes.expect("prepared with its placement")) as usize;
         }
@@ -1141,6 +1168,7 @@ impl PhysState {
             .collect();
         for r in created {
             self.ref_cell.insert(r, cell);
+            self.bump_ref_cell_or_created();
             with_collision += self.add_created(ctx, r) as usize;
             ids.push(r);
         }
@@ -1288,6 +1316,7 @@ impl PhysState {
                     if self.ref_cell.get(&r) == Some(&cell) {
                         if let Some(other) = self.cells.iter().find(|(_, o)| o.refs.contains(&r)).map(|(k, _)| *k) {
                             self.ref_cell.insert(r, other);
+                            self.bump_ref_cell_or_created();
                         }
                     }
                     continue;
@@ -1295,7 +1324,9 @@ impl PhysState {
                 self.held.remove(&r);
             }
             self.world.remove_ref(r);
-            self.created.remove(&r);
+            if self.created.remove(&r).is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.placed_dynamic.remove(&r);
             self.doors.remove(&r);
             self.animated.remove(&r);
@@ -1305,6 +1336,7 @@ impl PhysState {
             self.repose_pending.remove(&r);
             if self.ref_cell.get(&r) == Some(&cell) {
                 self.ref_cell.remove(&r);
+                self.bump_ref_cell_or_created();
             }
         }
         debug!("physics cell {cell:?} unloaded");
@@ -1340,6 +1372,19 @@ impl PhysState {
         }
     }
 
+    /// Where a reference with one dynamic body is now, by its body (position and angles,
+    /// as the settle write-back would put them), and whether the body sleeps. Co-op
+    /// replication sends a guest's carried object to the host with it.
+    pub fn ref_pose_now(&self, id: u32) -> Option<([f32; 3], [f32; 3], bool)> {
+        let (local, scale) = match self.created.get(&id) {
+            Some(cb) => cb.local.filter(|_| cb.dynamic).map(|l| (l, 1.0))?,
+            None => self.placed_dynamic.get(&id).map(|p| (p.local, p.scale))?,
+        };
+        let b = self.world.ref_bodies(id).first().copied()?;
+        let (pos, rot) = dropped::ref_pose_from_body(&b, &local, scale);
+        Some((pos, ref_angles(&rot), b.sleeping))
+    }
+
     /// A script moved or turned reference `id` (SetPos, SetAngle, Rotate, SetScale, the
     /// console's too) at time `now` (seconds): its collision is built again at the
     /// simulation's pose when it is not there already.
@@ -1367,6 +1412,18 @@ impl PhysState {
             Some(cb) => cb.local.filter(|_| cb.dynamic).map(|l| (l, 1.0)),
             None => self.placed_dynamic.get(&id).map(|p| (p.local, p.scale)),
         };
+        // A pose another game owns (`follow_only`): a placed body is moved there as it
+        // is, not built again at every pose that comes in (a co-op guest following the
+        // host's tumbleweeds rebuilt each about 11 times a second, #5002). A created one
+        // may change cell, so it is still built again.
+        if let (Some((local, scale)), true, false) = (single, self.follow_only.contains(&id), self.created.contains_key(&id)) {
+            let (t, r) = dropped::body_pose_from_ref(s.pos, &ref_rotation(s.rot), &local, scale);
+            if self.world.place_ref_body(id, t, &r) {
+                self.repose_pending.remove(&id);
+                self.followed += 1;
+                return;
+            }
+        }
         let (pos, rot) = match single {
             Some((local, scale)) => {
                 let Some(b) = self.world.ref_bodies(id).first().copied() else { return };
@@ -1424,7 +1481,9 @@ impl PhysState {
         let off = self.world.set_ref_keyframed_solid(id, true) > 0;
         self.world.remove_ref(id);
         let built = if FormId(id).is_dynamic() {
-            self.created.remove(&id);
+            if self.created.remove(&id).is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.add_created(ctx, id)
         } else {
             self.placed_dynamic.remove(&id);
@@ -1499,7 +1558,9 @@ impl PhysState {
                 if self.world.remove_ref(id) {
                     debug!("collision of {id:08X} removed");
                 }
-                self.created.remove(&id);
+                if self.created.remove(&id).is_some() {
+                    self.bump_ref_cell_or_created();
+                }
                 self.move_created(id, None);
             }
             Some(c) => {
@@ -1509,6 +1570,22 @@ impl PhysState {
                 }
             }
         }
+    }
+
+    /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership [design].
+    pub fn ref_cell_or_created_rev(&self) -> u64 {
+        self.ref_cell_or_created_rev
+    }
+
+    #[inline]
+    fn bump_ref_cell_or_created(&mut self) {
+        self.ref_cell_or_created_rev = self.ref_cell_or_created_rev.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_ref_cell_for_test(&mut self, id: u32, cell: PhysCell) {
+        self.ref_cell.insert(id, cell);
+        self.bump_ref_cell_or_created();
     }
 
     /// Track a created reference in loaded physics cell `to` (or in none).
@@ -1525,6 +1602,7 @@ impl PhysState {
             c.1.refs.push(id);
             self.ref_cell.insert(id, c.0);
         }
+        self.bump_ref_cell_or_created();
     }
 
     /// Add a created reference's collision: its base form's model at the simulation's
@@ -1590,6 +1668,7 @@ impl PhysState {
         }
         let added_at = self.world.stepped_secs();
         self.created.insert(id, CreatedBody { local, dynamic, start: s.pos, added_at, settled: false, marks: 0, rested_at: None, sank: false });
+        self.bump_ref_cell_or_created();
         true
     }
 
@@ -1686,6 +1765,9 @@ impl PhysState {
         self.note_created_sinking(woke, awake);
         for id in lost {
             let start = self.created.remove(&id).map(|c| c.start);
+            if start.is_some() {
+                self.bump_ref_cell_or_created();
+            }
             self.world.remove_ref(id);
             if let (Ok(s), Some(start)) = (sim.get(FormId(id)), start) {
                 s.pos = start;
@@ -1711,6 +1793,9 @@ impl PhysState {
     pub fn settle_placed(&mut self, sim: &mut World) -> Vec<u32> {
         let mut changed = Vec::new();
         for (&id, p) in self.placed_dynamic.iter_mut() {
+            if self.follow_only.contains(&id) {
+                continue;
+            }
             let Some(b) = self.world.ref_bodies(id).first().copied() else { continue };
             if b.sleeping && !p.moved {
                 continue;
@@ -1761,7 +1846,9 @@ impl PhysState {
         ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
         // A stuck actor's move is not swept again every step (`fnv_phys` `Held`, issue #1797).
         ch.hold_when_stuck = true;
-        let mut b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default() };
+        ch.hold_when_idle_static = true;
+        let standing_height = ch.params.height;
+        let mut b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
         self.npcs.insert(id, b);
         true
@@ -1976,7 +2063,11 @@ impl PhysState {
         let at = hit.as_ref().map_or(feet, |h| [feet[0], feet[1], h.point[2] + params.rest_gap(h.shell)]);
         match self.player.as_mut() {
             Some(c) => self.world.place_character(c, at),
-            None => self.player = Some(self.world.add_character(0, CharacterParams::default(), at)),
+            None => {
+                let mut ch = self.world.add_character(0, CharacterParams::default(), at);
+                ch.hold_when_stuck_same_input = true;
+                self.player = Some(ch);
+            }
         }
         self.stands_placed(hit.is_some());
         self.prev_feet = at;
@@ -2008,7 +2099,11 @@ impl PhysState {
         let a = self.world.arrival(feet, &params, &filter);
         match self.player.as_mut() {
             Some(c) => self.world.place_character(c, a.feet),
-            None => self.player = Some(self.world.add_character(0, params, a.feet)),
+            None => {
+                let mut ch = self.world.add_character(0, params, a.feet);
+                ch.hold_when_stuck_same_input = true;
+                self.player = Some(ch);
+            }
         }
         self.stands_placed(a.support.is_some());
         self.prev_feet = a.feet;

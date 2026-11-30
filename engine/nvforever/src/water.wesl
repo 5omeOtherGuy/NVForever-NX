@@ -5,7 +5,8 @@
 
 import bevy_pbr::{
     render::forward_io::VertexOutput,
-    render::mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler},
+    render::mesh_functions::get_tag,
+    render::mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler, fog as distance_fog},
     render::pbr_types,
     render::pbr_functions,
     render::view_transformations::{ndc_to_uv, position_ndc_to_world},
@@ -17,6 +18,7 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
+import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 
 // During temporal upscaling, the main pass occupies only the render-sized region
 // of full-sized attachments. Geometry UVs and texture UVs are distinct.
@@ -34,6 +36,14 @@ fn transmission_uv(uv: vec2<f32>) -> vec2<f32> {
     return bounded / vec2<f32>(textureDimensions(view_transmission_texture));
 }
 
+struct ShotRing {
+    point_time: vec4<f32>,
+    travel: vec2<f32>,
+    receiver: u32,
+    kind: u32,
+    blast_scale: vec2<f32>,
+};
+
 struct WaterParams {
     shallow: vec4<f32>,
     deep: vec4<f32>,
@@ -43,7 +53,7 @@ struct WaterParams {
     sky_horizon: vec4<f32>,
     // near, far, amount, 1 when the amount caps the opacity (placed water)
     above_fog: vec4<f32>,
-    // near, far, amount, enhanced depth attenuation enabled.
+    // near, far, amount, enhanced water effects enabled.
     under_fog: vec4<f32>,
     // reflectivity, fresnel amount, shininess, wave height (world units)
     surface: vec4<f32>,
@@ -60,6 +70,7 @@ struct WaterParams {
     seen_plane: vec4<f32>,
     // xyz = direction toward the sun (Bevy world), w = enabled daylight strength.
     water_sun: vec4<f32>,
+    shot_rings: array<ShotRing, 8>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> water: WaterParams;
@@ -125,6 +136,124 @@ fn ripple_slope(g: vec2<f32>) -> vec2<f32> {
     return vec2(dx, dy) / (2.0 * water.ripple.z) * water.ripple.w * fade;
 }
 
+// Derivative of a compact bell-shaped crest. Its two slopes bend the reflected sky
+// and the lakebed in opposite directions as the crest passes a fixed point.
+fn crest_slope(offset: f32, width: f32) -> f32 {
+    let u = clamp(offset / width, -1.0, 1.0);
+    let v = 1.0 - u * u;
+    return -u * v * v;
+}
+
+// Two groups of drops from the column land at different times and positions.
+// Their tiny rings use the same surface normal as the outgoing wave.
+fn fallout_slope(d: vec2<f32>, age: f32) -> vec2<f32> {
+    if age <= 0.0 || age >= 0.65 {
+        return vec2(0.0);
+    }
+    let radius = 1.0 + age * 30.0;
+    let r2 = dot(d, d);
+    if r2 > (radius + 3.5) * (radius + 3.5) {
+        return vec2(0.0);
+    }
+    let r = sqrt(r2);
+    return d / max(r, 1.0) * crest_slope(r - radius, 3.5) * (1.0 - smoothstep(0.12, 0.65, age));
+}
+
+// xy is the refracting slope and z is a signed crest/trough contrast.
+fn blast_wave(delta: vec2<f32>, age: f32, footprint: f32, entry: ShotRing) -> vec3<f32> {
+    let px = footprint / entry.blast_scale.x;
+    if px >= 23.0 || age >= 3.4 {
+        return vec3(0.0);
+    }
+    let d = delta / entry.blast_scale.x;
+    let width = 14.0 + 3.0 * age;
+    let front = 12.0 + age * 80.0 - 14.0 * max(age - 1.2, 0.0);
+    let r2 = dot(d, d);
+    // Both crests fit in this annulus, including the angular offset. The two
+    // groups of drops can only disturb the inner 57 units during their lifetimes.
+    let inner = max(front - 21.0 - width - 4.0, 0.0);
+    let outer = front + width + 4.0;
+    let near_crest = r2 >= inner * inner && r2 <= outer * outer;
+    let near_fallout = px < 10.0 && age > 0.57 && age < 1.50 && r2 < 57.0 * 57.0;
+    if !near_crest && !near_fallout {
+        return vec3(0.0);
+    }
+    let axis = entry.travel;
+    let side = vec2(-axis.y, axis.x);
+    var slope = vec2(0.0);
+    var contrast = 0.0;
+    if near_crest {
+        let r = sqrt(r2);
+        let n = d / max(r, 1.0);
+        let a = dot(n, axis);
+        let b = dot(n, side);
+        // Four uneven arcs near the column join into a longer front as it travels.
+        let arc = (a * a - b * b) * (2.0 * a * b);
+        let youth = 1.0 - smoothstep(0.24, 1.10, age);
+        let spread = r - front - 6.0 * arc * youth;
+        let broken = 1.0 - youth * (1.0 - smoothstep(-0.48, 0.04, arc + 0.2 * a));
+        let leading = crest_slope(spread, width);
+        let crest = leading + 0.23 * crest_slope(spread + 21.0, width * 0.7);
+        let decay = (1.0 - smoothstep(0.35, 3.4, age)) / (1.0 + age * 0.9);
+        let resolved = 1.0 - smoothstep(7.0, 23.0, px);
+        slope = n * crest * broken * decay * resolved;
+        // Keep the wave readable after the authored water column and its bright sheet clear.
+        let visible = smoothstep(0.64, 1.55, age) * (1.0 - smoothstep(2.55, 3.4, age));
+        contrast = leading * broken * resolved * visible * 1.65;
+    }
+    if near_fallout {
+        let fallout = fallout_slope(d - axis * 31.0, age - 0.57)
+            + fallout_slope(d + axis * 18.0 - side * 26.0, age - 0.85);
+        slope += 0.36 * fallout * (1.0 - smoothstep(3.0, 10.0, px));
+    }
+    return vec3(slope, contrast) * entry.blast_scale.y;
+}
+
+fn shot_rings(g: vec2<f32>, surface_z: f32, t: f32, instance_index: u32) -> vec3<f32> {
+    if water.shot_rings[0].point_time.w == 0.0 {
+        return vec3(0.0);
+    }
+    let footprint = max(length(dpdx(g)), length(dpdy(g)));
+    let resolved = 1.0 - smoothstep(3.0, 10.0, footprint);
+    // Placed pool meshes carry their reference ID; loaded and distant cell water share zero.
+    let receiver = get_tag(instance_index);
+    var disturbance = vec3(0.0);
+    for (var i = 0u; i < 8u; i += 1u) {
+        let entry = water.shot_rings[i];
+        if entry.point_time.w == 0.0 {
+            break;
+        }
+        // Nearby stacked water surfaces can share a material.
+        if receiver != entry.receiver || abs(surface_z - entry.point_time.z) > 1.0 {
+            continue;
+        }
+        var age = t - (entry.point_time.w - 1.0);
+        if age < -1800.0 {
+            age += 3600.0; // Bevy Globals.time wraps each hour.
+        }
+        age = max(age, 0.0);
+        let d = g - entry.point_time.xy;
+        if entry.kind == 2u {
+            disturbance += blast_wave(d, age, footprint, entry);
+            continue;
+        }
+        let size = select(1.0, 1.35, entry.kind == 1u);
+        let front = (3.0 + 54.0 * age) * size;
+        if dot(d, d) > (front + 8.0 * size) * (front + 8.0 * size) {
+            continue;
+        }
+        let r = length(d);
+        let outward = d / max(r, 1.0);
+        // An oblique entry initially pushes the leading crest further along the shot.
+        let bias = min(3.0, age * 18.0) * (1.0 - smoothstep(0.16, 0.65, age));
+        let spread = (r - front) / size - dot(outward, entry.travel) * bias;
+        let pair = crest_slope(spread, 4.5) + 0.42 * crest_slope(spread + 9.0, 3.5);
+        let decay = (1.0 - smoothstep(0.12, 1.2, age)) / (1.0 + age);
+        disturbance += vec3(outward * (0.64 * size * pair * decay * resolved), 0.0);
+    }
+    return disturbance;
+}
+
 // Distance along the wavy reflected ray at which the reflection texture is sampled: the
 // texture has no depth, so the wave offset is that of a point this far away [tuned by eye].
 const REFLECTION_SAMPLE_DISTANCE: f32 = 500.0;
@@ -140,11 +269,20 @@ const REFRACTION_DEPTH: f32 = 200.0;
 const SHALLOW_TINT_LENGTH: f32 = 90.0;
 const SHALLOW_TINT_FLOOR: f32 = 0.62;
 
+// Whether depth prepass value `d` is a world surface: not the sky (0), and not the
+// first-person arms and weapon, whose depth is squeezed into the nearest share of the range
+// (first_person_depth.wesl) and gives no world position (underwater_caustics.wesl skips
+// them the same way).
+fn is_world_depth(d: f32) -> bool {
+    return d > 0.0 && d <= 1.0 - FIRST_PERSON_DEPTH_SHARE;
+}
+
 // The opaque surface behind screen position `fc` (depth prepass): world position, and
-// w = 1 when there is one (0 for the sky or without a prepass).
+// w = 1 when there is one (0 for the sky, the first-person arms and weapon, or without a
+// prepass).
 fn scene_point(fc: vec2<f32>) -> vec4<f32> {
     @if(DEPTH_PREPASS) let d = prepass_utils::prepass_depth(vec4(fc, 0.0, 1.0), 0u);
-    @if(DEPTH_PREPASS) if d > 0.0 {
+    @if(DEPTH_PREPASS) if is_world_depth(d) {
         let ndc = frag_coord_to_ndc(vec4(fc, d, 1.0));
         return vec4(position_ndc_to_world(ndc), 1.0);
     }
@@ -156,8 +294,9 @@ fn scene_point(fc: vec2<f32>) -> vec4<f32> {
 // reflected ray is marched through the depth prepass and the opaque picture (the
 // transmission copy) is taken where it passes behind something. Steps grow by SSR_GROWTH
 // from SSR_FIRST units, SSR_STEPS of them (about 9,000 units in all), then four halvings
-// [engineering choices, by eye]. Returns the colour (display values: fogged and
-// tonemapped, as the copy holds them) and in w how much to trust it (0: no hit).
+// [engineering choices, by eye]. Returns the colour (the opaque pass's output, as the copy
+// holds it: fogged at the hit's own distance, and tonemapped when the shader tonemaps) and
+// in w how much to trust it (0: no hit). The first-person arms and weapon are never hit.
 const SSR_STEPS: i32 = 28;
 const SSR_FIRST: f32 = 24.0;
 const SSR_GROWTH: f32 = 1.16;
@@ -180,10 +319,11 @@ fn ssr(pos: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
         }
         let scene = prepass_utils::prepass_depth(vec4(view.main_pass_viewport.xy + uv * size, 0.0, 1.0), 0u);
         // Distance along the view axis of the ray's point and of the scene there
-        // (reverse infinite z: distance = near / depth; the sky, depth 0, is never hit).
+        // (reverse infinite z: distance = near / depth; the sky, depth 0, and the
+        // first-person shapes are never hit: the ray passes on).
         let ray_z = -p.z;
         let near = view.clip_from_view[3][2];
-        let scene_z = select(1.0e9, near / scene, scene > 0.0);
+        let scene_z = select(1.0e9, near / scene, is_world_depth(scene));
         // Behind the scene, by less than a step's length (else it passed behind an object
         // it does not touch).
         if ray_z > scene_z && ray_z - scene_z < stride * 2.0 + 20.0 {
@@ -196,7 +336,7 @@ fn ssr(pos: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
                 let cm = view.clip_from_view * vec4(pm, 1.0);
                 let um = ndc_to_uv(cm.xy / cm.w);
                 let sm = prepass_utils::prepass_depth(vec4(view.main_pass_viewport.xy + um * size, 0.0, 1.0), 0u);
-                if sm > 0.0 && -pm.z > near / sm {
+                if is_world_depth(sm) && -pm.z > near / sm {
                     hi = m;
                 } else {
                     lo = m;
@@ -244,6 +384,31 @@ fn sky_colour(y: f32) -> vec3<f32> {
     return mix(water.sky_horizon.rgb, water.sky_upper.rgb, sqrt(clamp(y / 0.5, 0.0, 1.0)));
 }
 
+// [design] Use the reconstructed receiver normal so a vertical wall makes
+// less wash. Reject widely separated samples at depth discontinuities.
+fn shoreline_bed_fade(bed: vec3<f32>) -> f32 {
+    let dx = dpdx(bed);
+    let dy = dpdy(bed);
+    let normal = cross(dx, dy);
+    let upward = abs(normal.y) / max(length(normal), 1e-4);
+    let support = 1.0 - smoothstep(9.0, 28.0, max(length(dx), length(dy)));
+    return smoothstep(0.30, 0.82, upward) * support;
+}
+
+// [design] A broken wash advances and retreats over the undistorted bed depth.
+// World-space phase and breakup keep sparse patches attached to the shallows.
+fn shoreline_foam(g: vec2<f32>, depth: f32, t: f32) -> f32 {
+    let phase = dot(g, vec2(0.023, -0.018));
+    let wash = 0.5 + 0.5 * sin(2.1 * t + 1.4 * sin(phase));
+    let crest_depth = mix(2.5, 12.0, wash);
+    let crest = 1.0 - smoothstep(0.7, 5.6, abs(depth - crest_depth));
+    let flow = g + t * vec2(2.2, -1.1);
+    let breakup = sin(dot(flow, vec2(0.072, 0.049)))
+        + 0.55 * sin(dot(flow, vec2(-0.051, 0.083)) + 0.7 * sin(phase));
+    let patches = smoothstep(0.16, 1.22, breakup);
+    return 0.24 * crest * smoothstep(0.8, 3.2, depth) * patches * mix(0.35, 1.0, wash);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let pos = in.world_position.xyz;
@@ -276,10 +441,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let g = vec2(pos.x, -pos.z);
     let t = globals.time;
+    let behind0 = scene_point(in.position.xy);
     var s = layer_slope(g, water.layers[0], vec4(1.0, 0.0, 0.0, 0.0), t);
     s += layer_slope(g, water.layers[1], vec4(0.0, 1.0, 0.0, 0.0), t);
     s += layer_slope(g, water.layers[2], vec4(0.0, 0.0, 1.0, 0.0), t);
+    let shore_depth = pos.y - behind0.y;
+    var shore_foam = 0.0;
+    // A thin placed pool can be shallow everywhere. Cell water supplies the shoreline.
+    if water.under_fog.w > 0.5 && water.above_fog.w < 0.5 {
+        let bed_fade = shoreline_bed_fade(behind0.xyz);
+        if above && behind0.w > 0.5 && shore_depth > 0.0 && shore_depth < 40.0 && dist < 2200.0 {
+            let near = 1.0 - smoothstep(1200.0, 2200.0, dist);
+            let wind_scale = mix(0.48, 1.0, smoothstep(0.0, 40.0, shore_depth));
+            s *= mix(1.0, wind_scale, near * bed_fade);
+            shore_foam = shoreline_foam(g, shore_depth, t) * (near * bed_fade);
+        }
+    }
     s += ripple_slope(g);
+    let shot = shot_rings(g, pos.y, t, in.instance_index);
+    s += shot.xy;
     // Game-space normal (-sx, -sy, 1) in Bevy space.
     var N = normalize(vec3(-s.x, 1.0, s.y));
     var up = vec3(0.0, 1.0, 0.0);
@@ -302,7 +482,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // "from the player" [documented: same page]). Nothing behind: the far end of both.
     let size = view.main_pass_viewport.zw;
     let uv0 = frag_coord_to_uv(in.position.xy);
-    let behind0 = scene_point(in.position.xy);
     var receiver = behind0;
     var fog_distance = 1.0e7;
     var fog_depth = 1.0e7;
@@ -401,7 +580,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // The water body is lit like a diffuse surface facing up (from either side).
     var pbr = pbr_types::pbr_input_new();
-    pbr.material.base_color = vec4(body_colour, 1.0);
+    // The body and its surface flecks have the same diffuse, zero-reflectance lighting.
+    // At covered pixels evaluate white once and apply each albedo before post-processing.
+    let has_foam = shore_foam > 0.0;
+    pbr.material.base_color = vec4(select(body_colour, vec3(1.0), has_foam), 1.0);
     pbr.material.perceptual_roughness = 1.0;
     pbr.material.metallic = 0.0;
     pbr.material.reflectance = vec3(0.0);
@@ -411,14 +593,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     pbr.N = vec3(0.0, 1.0, 0.0);
     pbr.V = V;
     pbr.is_orthographic = view.clip_from_view[3].w == 1.0;
-    let lit = pbr_functions::apply_pbr_lighting(pbr).rgb;
+    let diffuse = pbr_functions::apply_pbr_lighting(pbr).rgb;
+    let lit = select(diffuse, diffuse * body_colour, has_foam);
 
     // Reflection: the world (reflective types: the mirrored camera's texture when it shows
     // this plane, else the sky gradient) or the reflection colour, weighted by a Schlick
     // fresnel term blended with a constant by the fresnel amount.
     var fr = 0.0;
     var reflected = vec3(0.0);
-    // Screen-space reflection where the mirror camera does not cover (display values).
+    // The reflected world or sky alone, without the sun's highlight (reflective types).
+    var sky = vec3(0.0);
+    // Screen-space reflection where the mirror camera does not cover (the copy's values).
     var traced = vec4(0.0);
     if above {
         let R = reflect(-V, N);
@@ -430,17 +615,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // jitter (FSR, TAA): the reflection camera draws without it, so the jittered
         // projection put each lookup up to half a render pixel off, differently in every
         // frame, and the reflections wobbled. Without jitter the two are the same.
-        let mirrored = pos + vec3(R.x, -R.y, R.z) * REFLECTION_SAMPLE_DISTANCE;
+        //
+        // A steep wave seen at a grazing angle reflects the ray down into the water
+        // (R.y < 0), where it would meet the surface again: its mirror image lies above the
+        // plane and the lookup lands on the wrong side of the reflection's horizon (and the
+        // trace marches into the bed). Both lookups take the ray turned level instead, what
+        // a ray skimming the surface sees; continuous as R.y crosses 0 [design]. The floor
+        // above 0 keeps a straight-down R a direction for normalize().
+        let R_level = normalize(vec3(R.x, max(R.y, 1.0e-3), R.z));
+        let mirrored = pos + vec3(R_level.x, -R_level.y, R_level.z) * REFLECTION_SAMPLE_DISTANCE;
         let clip = view.unjittered_clip_from_world * vec4(mirrored, 1.0);
-        var uv = frag_coord_to_uv(in.position.xy);
+        // Behind the camera (no projection): this pixel's own point, also without jitter.
+        let here = view.unjittered_clip_from_world * vec4(pos, 1.0);
+        var uv = ndc_to_uv(here.xy / here.w);
         if clip.w > 0.0 {
             uv = ndc_to_uv(clip.xy / clip.w);
         }
         let world_reflection = textureSampleLevel(reflection_texture, reflection_sampler, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
         let mirror_here = water.reflection_plane.y > 0.5 && abs(pos.y - water.reflection_plane.x) < 2.0;
-        let sky = select(sky_colour(R.y), world_reflection, mirror_here);
+        sky = select(sky_colour(R.y), world_reflection, mirror_here);
         if !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
-            traced = ssr(pos, R);
+            traced = ssr(pos, R_level);
+            // The hit takes the reflected sky's place by its trust, before the sun's
+            // highlight is added and before the shore fade and the fog, as the mirror
+            // camera's picture does (drawn with the main view's fog, reflection.rs): the
+            // highlight stays and the rest applies to the hit as to the sky. With in-shader
+            // tonemapping the copy is tonemapped already; that case swaps after it (below).
+            @if(!TONEMAP_IN_SHADER) sky = mix(sky, traced.rgb, traced.w);
         }
         reflected = select(water.reflection.rgb, sky, water.reflection.a > 0.5);
         if lights.n_directional_lights > 0u {
@@ -491,8 +692,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     pbr.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
     colour = pbr_functions::main_pass_post_lighting_processing(pbr, colour);
     var result = colour.rgb * colour.a + refracted * (1.0 - colour.a);
-    // The traced reflection takes the reflected share's place [approximation: mixed in
-    // after fog and tonemapping, which the copy already has].
-    result = mix(result, traced.rgb, fr * traced.w);
+    // In-shader tonemapping (a view without HDR): the copy's values cannot be tonemapped
+    // again, so the hit replaces the sky's share as shown. That share is fr * edge of the
+    // pixel (`premultiplied`); the hit takes this pixel's fog as the sky did [approximation:
+    // exact were the tonemapping linear, as it is without it, where the swap is made above].
+    @if(TONEMAP_IN_SHADER) if traced.w > 0.0 {
+        let sky_shown = pbr_functions::main_pass_post_lighting_processing(pbr, vec4(sky, 1.0)).rgb;
+        var hit_shown = traced.rgb;
+        @if(DISTANCE_FOG) hit_shown = pbr_functions::apply_fog(distance_fog, vec4(hit_shown, 1.0), pos, view.world_position.xyz, in.position.xy).rgb;
+        result = max(result + fr * edge * traced.w * (hit_shown - sky_shown), vec3(0.0));
+    }
+    if above && shot.z != 0.0 {
+        result *= 1.0 + clamp(shot.z, -0.21, 0.35) * edge;
+    }
+    if has_foam {
+        let shore_tint = mix(body_colour, vec3(0.52, 0.56, 0.49), 0.58);
+        let foam = pbr_functions::main_pass_post_lighting_processing(pbr, vec4(diffuse * shore_tint, 1.0));
+        result = mix(result, foam.rgb, shore_foam);
+    }
     return vec4(result, 1.0);
 }

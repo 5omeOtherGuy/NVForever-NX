@@ -14,7 +14,7 @@ tags as in the charter.
 - **Archetype codes** [documented: GECK wiki GetBaseEffectArchetype; xEdit
   wbArchtypeEnum, schema `gameplay.json`]: 2 Dispel, 3 Cure Disease, 24 Paralysis,
   30 Cure Paralysis, 31 Cure Addiction, 32 Cure Poison, 33 Concussion, 36 Turbo (with the
-  others already built).
+  others already built). `GetBaseEffectArchetype` returns `-1` for non-`MGEF` and null forms (matching `GetBaseEffectAV`) [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 10 official base masters, read-only `PrintToConsole` probe `w6d12_06_base_effect_av_archetype_and_script_getters_setters` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `arch(v=0:16,st=5,sc=1:-1,ch=12:-1,lt=13:-1,pa=24:-1)|arch2(cu=31:-1,co=33:-1,vp=34:-1,lm=35:-1,bad=-1:-1,nul=-1:-1)|scr(o0=000E2C6E,cl0=000E2C6E,cl1=0001DEA6,o1=000E2C6E,bad=0001DEA6,nul=0001DEA6,nonSc=00000000->00000000)`; no DLL or source consulted].
 - **The masters' base effects** [observed: `fnvtool esm decode` of every MGEF of the six
   masters, 2026-10-21]. Of 425 MGEFs, 237 are Value Modifier and 175 Script. Of the
   archetypes here:
@@ -122,3 +122,6 @@ tags as in the charter.
   effect on the player ending, run out or dispelled).
 - Unit tests: `crates/fnv-game/tests/magic_archetypes.rs` (built records, no game data).
 - Smoke: `magic-archetypes` in `tools/smoke/scenarios.toml`.
+
+### Wave 6D-7 Live Observations (2026-11-25)
+- **Poison cure, Paralysis, Turbo, and Rad-X** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probes `w6d7_19_antivenom_poison_and_magic_archetypes` and `w6d7p2_19_poison_paralysis_radaway_settled`]: `NVAntivenom` clears `BarkScorpionPoison` (`poi(1->0)|par=1.0|rada(200->200.0)`), `Paralysis` reads `1.0`, `Turbo` reads `1.0`, and `Rad-X` boosts `RadResist` (`poi(0->0)|trb=1.0|par=0.0|radx(8.0->55.0)|rada(200->200.0)`).

@@ -3723,8 +3723,14 @@ what the feature mostly shows.
   pending: its own lights draw there, or will within moments. A cell outside the grid that
   is still drawn as it fades out gives its glows 1 - its fade level (`Streamer::cell_level`,
   fade.rs), so they come back as it goes; during that fade the cell draws both forms, its
-  dithered models and lights and the glows growing back. The full-detail ring (#2701, another branch) draws
-  more cells as loaded cells, which hand over by their level; `in_loaded_grid` is the hook.
+  dithered models and lights and the glows growing back. The full-detail ring (#2701) draws
+  scenery models (statics, collections and visible-when-distant activators) outside the
+  loaded grid without spawning placed lights; glows from those ring-drawn models hand over
+  by `max(loaded_level, ring_level)` (`ring_cell_share`), while placed `LIGH`s and
+  unflagged activators keep handing over only to the loaded grid (`cell_share`) and are not
+  merged across the two classes. The wanted cell list is gathered from the camera cell's
+  centre with a half-cell diagonal margin (`CELL_SIZE / sqrt(2)`) so walking across a cell
+  never reveals an unlisted cell inside the reach.
   The batched mesh is rebuilt when the camera's cell, a cell's share (16 steps) or a cell's
   set of present lights changes: a few hundred cards, a few times a second at most during
   fades.

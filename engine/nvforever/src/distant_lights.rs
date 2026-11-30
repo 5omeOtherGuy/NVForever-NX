@@ -27,16 +27,20 @@
 //!   going indoors or daylight move it on, so a running job stops at its next check and its
 //!   unread models go back to the queue; no job starts while a stopped one still runs.
 //!   Models are asked for on the main thread only, each once ([`GlowModels`]).
-//! - **Glow statics.** Statics and moveable statics (STAT, MSTT; not the parts of static
-//!   collections) whose model glows by its shapes' properties (`nvf_assets::model_glow`:
-//!   added glow cards and beams, unlit shapes emitting over white, lit shapes self-lit at
-//!   full emission; read once per model and kept, [`GlowModels`]) are sources too
-//!   ([`static_source`]): at the glowing shapes' centre (a lamp post's bulb), of their
-//!   colour, their radius × [`GLOW_RADIUS_SCALE`] standing in for a light's radius. They go
-//!   through the same present state, merge, cap, night share, fog and hand-over.
+//! - **Glow statics.** Statics, moveable statics, activators and static collections
+//!   (STAT, MSTT, ACTI, SCOL) whose model glows by its shapes' properties
+//!   (`nvf_assets::model_glow`: added glow cards and beams, unlit shapes emitting over
+//!   white, lit shapes self-lit at full emission; read once per model and kept,
+//!   [`GlowModels`]) are sources too ([`static_source`]): at the glowing shapes' centre (a
+//!   lamp post's bulb), of their colour, their radius × [`GLOW_RADIUS_SCALE`] standing in
+//!   for a light's radius. They go through the same present state, merge, cap, night share,
+//!   fog and hand-over.
 //! - **Hand-over.** No glow for a cell inside the loaded grid ([`cell_share`]): its own
 //!   lights draw, or will once it is loaded. A cell outside it that is still drawn (fading
-//!   out) gives its glows 1 − its fade level (`Streamer::cell_level`, fade.rs).
+//!   out) gives its glows 1 − its fade level (`Streamer::cell_level`, fade.rs). Model-glow
+//!   sources drawn by the full-detail scenery ring (STAT, MSTT, SCOL and flagged ACTI,
+//!   `full_detail.rs`) also hand over by 1 − the ring cell's fade level ([`ring_cell_share`],
+//!   #5036), while placed LIGH sources and unflagged activators stay until the cell loads.
 //! - **Budget.** Lights of a cell within [`MERGE_DISTANCE`] of each other are one glow
 //!   (a bucket grid, [`merge`]); of all glows the [`CAP`] with the most light for their
 //!   distance are drawn ([`select`], a partial selection, not a full sort).
@@ -155,6 +159,15 @@ pub fn reach_units() -> f32 {
     REACH_CELLS as f32 * CELL_SIZE
 }
 
+/// The cells whose glows can lie within [`reach_units`] from any camera position inside
+/// cell `c`, nearest first (#5038): `c`'s centre plus half a cell's diagonal so walking
+/// across `c` from one edge to the opposite edge never brings a cell into the shader's
+/// fade band before it is wanted.
+pub fn wanted_cells(c: Grid) -> Vec<Grid> {
+    let centre = Vec2::new((c.0 as f32 + 0.5) * CELL_SIZE, (c.1 as f32 + 0.5) * CELL_SIZE);
+    crate::treelod::cells_within(centre, reach_units() + CELL_SIZE * std::f32::consts::FRAC_1_SQRT_2)
+}
+
 /// One placed light as listed from the records (game space).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceLight {
@@ -173,6 +186,9 @@ pub struct SourceLight {
     pub shaft: Option<Segment>,
     /// A placed light (LIGH): a bright core with a fainter halo.
     pub halo: bool,
+    /// Drawn in full by the full-detail scenery ring (STAT, MSTT, SCOL, or visible-when-distant
+    /// ACTI; #5036): hands over with the ring cell's fade as well as the loaded cell's.
+    pub in_ring: bool,
 }
 
 /// A shaft in game space: its ends (`a` the bright end, a beam's source, when `directed`),
@@ -204,6 +220,8 @@ pub struct Glow {
     pub seed: f32,
     pub shaft: Option<Segment>,
     pub halo: bool,
+    /// From a source drawn by the full-detail scenery ring ([`SourceLight::in_ring`], #5036).
+    pub in_ring: bool,
 }
 
 impl Glow {
@@ -289,7 +307,7 @@ pub fn source_light(form_id: u32, pos: [f32; 3], l: &LightData, xrds: Option<f32
         Some(crate::lights::LightMotion::Flicker | crate::lights::LightMotion::FlickerSlow) => 1,
         Some(_) => 2,
     };
-    Ok(SourceLight { form_id, pos, color: l.color.map(|b| b as f32 / 255.0), radius, strength: l.fade.min(2.0), motion, start_enabled, shaft: None, halo: true })
+    Ok(SourceLight { form_id, pos, color: l.color.map(|b| b as f32 / 255.0), radius, strength: l.fade.min(2.0), motion, start_enabled, shaft: None, halo: true, in_ring: false })
 }
 
 /// The references of exterior cell `g` as world.rs spawns them when it loads the cell
@@ -354,6 +372,8 @@ pub struct PlacedStatic {
     /// The model (an archive path).
     pub model: Arc<str>,
     pub kind: GlowKind,
+    /// Drawn by the full-detail scenery ring (STAT, MSTT, SCOL, or visible-when-distant ACTI; #5036).
+    pub in_ring: bool,
 }
 
 /// One cell as listed from the records: its lights, and its statics with a model.
@@ -374,16 +394,16 @@ pub fn static_source(s: &PlacedStatic, g: &ModelGlow) -> Vec<SourceLight> {
     let mut out = Vec::new();
     if !g.shafts_only {
         let at = s.transform.transform_point3(Vec3::from_array(g.centre));
-        out.push(SourceLight { form_id: s.form_id, pos: at.to_array(), color: g.colour, radius: (g.radius * s.scale * GLOW_RADIUS_SCALE).max(1.0), strength: 1.0, motion: 0, start_enabled: s.start_enabled, shaft: None, halo: false });
+        out.push(SourceLight { form_id: s.form_id, pos: at.to_array(), color: g.colour, radius: (g.radius * s.scale * GLOW_RADIUS_SCALE).max(1.0), strength: 1.0, motion: 0, start_enabled: s.start_enabled, shaft: None, halo: false, in_ring: s.in_ring });
     }
     for sh in g.shafts.iter().flatten() {
         let (a, b) = (s.transform.transform_point3(Vec3::from_array(sh.a)), s.transform.transform_point3(Vec3::from_array(sh.b)));
         let seg = Segment { a: a.to_array(), b: b.to_array(), width_a: sh.width_a * s.scale, width_b: sh.width_b * s.scale, directed: sh.directed };
         let reach = seg.length().max(seg.width_a).max(seg.width_b) * 0.5;
-        out.push(SourceLight { form_id: s.form_id, pos: ((a + b) * 0.5).to_array(), color: sh.colour, radius: (reach * GLOW_RADIUS_SCALE).max(1.0), strength: 1.0, motion: 0, start_enabled: s.start_enabled, shaft: Some(seg), halo: false });
+        out.push(SourceLight { form_id: s.form_id, pos: ((a + b) * 0.5).to_array(), color: sh.colour, radius: (reach * GLOW_RADIUS_SCALE).max(1.0), strength: 1.0, motion: 0, start_enabled: s.start_enabled, shaft: Some(seg), halo: false, in_ring: s.in_ring });
         // The lamp at a directed shaft's source: a small round core.
         if seg.directed {
-            out.push(SourceLight { form_id: s.form_id, pos: seg.a, color: sh.colour, radius: (seg.width_a * GLOW_RADIUS_SCALE).max(1.0), strength: SOURCE_CORE, motion: 0, start_enabled: s.start_enabled, shaft: None, halo: false });
+            out.push(SourceLight { form_id: s.form_id, pos: seg.a, color: sh.colour, radius: (seg.width_a * GLOW_RADIUS_SCALE).max(1.0), strength: SOURCE_CORE, motion: 0, start_enabled: s.start_enabled, shaft: None, halo: false, in_ring: s.in_ring });
         }
     }
     out
@@ -421,7 +441,12 @@ pub fn list_cell(lo: &LoadOrder, schema: &EsmSchema, index: &fnv_world::WorldInd
                 Err(Skip::NoRadius) => stats.no_radius += 1,
                 Err(Skip::NoColour) => stats.no_colour += 1,
             },
-            BaseKind::Static(model, kind) => out.statics.push(PlacedStatic { form_id: p.form_id, transform: crate::world::ref_affine(&p), scale: p.scale, start_enabled: start, model: model.into(), kind }),
+            BaseKind::Static(model, kind) => {
+                // STAT, MSTT and SCOL are always drawn by full_detail.rs; ACTI only when
+                // flagged visible when distant (`full_detail::ring_choice`, #5036).
+                let in_ring = matches!(kind, GlowKind::Static | GlowKind::Collection) || fnv_world::placed::placement_visible_when_distant(lo, &p);
+                out.statics.push(PlacedStatic { form_id: p.form_id, transform: crate::world::ref_affine(&p), scale: p.scale, start_enabled: start, model: model.into(), kind, in_ring });
+            }
             BaseKind::Other => {}
         }
     }
@@ -613,7 +638,7 @@ pub fn merge(lights: &[SourceLight], within: f32) -> Vec<Glow> {
         // A shaft keeps its shape: it neither joins nor is joined.
         if l.shaft.is_some() {
             sums.push((p, Vec3::from_array(l.color), l.strength));
-            out.push(Glow { pos: l.pos, color: l.color, radius: l.radius, strength: l.strength, motion: l.motion, seed: seed(l.form_id), shaft: l.shaft, halo: l.halo });
+            out.push(Glow { pos: l.pos, color: l.color, radius: l.radius, strength: l.strength, motion: l.motion, seed: seed(l.form_id), shaft: l.shaft, halo: l.halo, in_ring: l.in_ring });
             continue;
         }
         let (bx, by) = bucket(p);
@@ -621,7 +646,9 @@ pub fn merge(lights: &[SourceLight], within: f32) -> Vec<Glow> {
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for &i in buckets.get(&(bx + dx, by + dy)).into_iter().flatten() {
-                    if Vec3::from_array(out[i].pos).distance(p) < within && near.is_none_or(|n| i < n) {
+                    // Ring-drawn model glows hand over to the full-detail ring while placed
+                    // lights stay until the cell loads (#5036), so they never merge together.
+                    if out[i].in_ring == l.in_ring && Vec3::from_array(out[i].pos).distance(p) < within && near.is_none_or(|n| i < n) {
                         near = Some(i);
                     }
                 }
@@ -650,7 +677,7 @@ pub fn merge(lights: &[SourceLight], within: f32) -> Vec<Glow> {
             None => {
                 buckets.entry((bx, by)).or_default().push(out.len());
                 sums.push((p * l.strength, Vec3::from_array(l.color) * l.strength, l.strength));
-                out.push(Glow { pos: l.pos, color: l.color, radius: l.radius, strength: l.strength, motion: l.motion, seed: seed(l.form_id), shaft: None, halo: l.halo });
+                out.push(Glow { pos: l.pos, color: l.color, radius: l.radius, strength: l.strength, motion: l.motion, seed: seed(l.form_id), shaft: None, halo: l.halo, in_ring: l.in_ring });
             }
         }
     }
@@ -664,8 +691,6 @@ fn seed(form_id: u32) -> f32 {
 
 /// Whether exterior cell `g` lies inside the loaded grid around `centre` (`Streamer::radius`
 /// steps, the square world.rs loads): its own lights draw there, or will once it is loaded.
-/// Hook for the full-detail ring (#2701, another branch): cells it draws are loaded cells
-/// and hand over by their fade level, so nothing more is needed here.
 pub fn in_loaded_grid(g: Grid, centre: Option<Grid>, radius: i32) -> bool {
     centre.is_some_and(|c| (g.0 - c.0).abs().max((g.1 - c.1).abs()) <= radius)
 }
@@ -680,20 +705,32 @@ pub fn cell_share(g: Grid, level: f32, centre: Option<Grid>, radius: i32) -> f32
     }
 }
 
+/// The share of their strength a cell's ring-drawn model glows keep (#5036): none inside
+/// the loaded grid, else 1 − max(loaded level, ring level) so a full-detail ring cell's
+/// glowing models hand over smoothly without doubling over synthetic distant glows.
+pub fn ring_cell_share(g: Grid, loaded_level: f32, ring_level: f32, centre: Option<Grid>, radius: i32) -> f32 {
+    cell_share(g, loaded_level.max(ring_level), centre, radius)
+}
+
 /// The glows to draw for a camera at `eye` (game space): of each cell's glows (`cells`:
-/// the cell, its merged glows, the share of strength they keep, [`cell_share`]), the `cap`
-/// with the most light for their distance, brightest first. The cap is taken by a partial
-/// selection and only the chosen are sorted.
-pub fn select<'a>(cells: impl IntoIterator<Item = (Grid, &'a [Glow], f32)>, eye: Vec3, cap: usize) -> Vec<Glow> {
+/// the cell, its merged glows, and the `(loaded, ring)` shares of strength they keep:
+/// [`cell_share`] for placed lights and unflagged activators, [`ring_cell_share`] for
+/// models drawn by the full-detail ring), the `cap` with the most light for their distance,
+/// brightest first. The cap is taken by a partial selection and only the chosen are sorted.
+pub fn select<'a>(cells: impl IntoIterator<Item = (Grid, &'a [Glow], (f32, f32))>, eye: Vec3, cap: usize) -> Vec<Glow> {
     if cap == 0 {
         return Vec::new();
     }
     let mut all: Vec<(f32, Glow)> = Vec::new();
-    for (_, glows, keep) in cells {
-        if keep <= 0.0 {
+    for (_, glows, (keep_light, keep_ring)) in cells {
+        if keep_light <= 0.0 && keep_ring <= 0.0 {
             continue;
         }
         for g in glows {
+            let keep = if g.in_ring { keep_ring } else { keep_light };
+            if keep <= 0.0 {
+                continue;
+            }
             let g = Glow { strength: g.strength * keep, ..*g };
             let d2 = Vec3::from_array(g.pos).distance_squared(eye);
             all.push((g.weight() / (d2 + CELL_SIZE * CELL_SIZE), g));
@@ -1251,13 +1288,14 @@ impl DistantLights {
         used
     }
 
-    /// The digest of what the glows depend on besides the centre: each wanted cell's share
-    /// (as a fade step) and the key of its present lights.
-    fn digest(&self, share: impl Fn(Grid) -> f32) -> u64 {
+    /// The digest of what the glows depend on besides the centre: each wanted cell's shares
+    /// (loaded and ring, as fade steps) and the key of its present lights.
+    fn digest(&self, share: impl Fn(Grid) -> (f32, f32)) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for g in &self.want {
             if let Some(c) = self.glows.get(g) {
-                (g, crate::fade::step(share(*g)), c.key).hash(&mut h);
+                let (loaded, ring) = share(*g);
+                (g, crate::fade::step(loaded), crate::fade::step(ring), c.key).hash(&mut h);
             }
         }
         h.finish()
@@ -1320,7 +1358,7 @@ fn update(
     mut commands: Commands,
     graphics: Option<Res<Graphics>>,
     world: Option<Res<WorldData>>,
-    streamer: Option<Res<Streamer>>,
+    (streamer, ring): (Option<Res<Streamer>>, Option<Res<crate::full_detail::FullDetailRing>>),
     sky: Option<Res<SkyState>>,
     sim: Option<Res<nvf_play::sim::SimState>>,
     data: Option<Res<nvf_assets::GameData>>,
@@ -1387,7 +1425,7 @@ fn update(
     let c = cell_of(eye.x, eye.y);
     if st.centre != Some(c) {
         st.centre = Some(c);
-        st.want = crate::treelod::cells_within(eye.truncate(), reach_units());
+        st.want = wanted_cells(c);
         let keep: HashSet<Grid> = st.want.iter().copied().collect();
         // Keep the lists of cells a little beyond the reach.
         let r = REACH_CELLS + 3;
@@ -1470,7 +1508,12 @@ fn update(
     }
     // The mesh again when the centre, a cell's share or its present lights changed.
     let (grid, radius) = (streamer.centre, streamer.radius);
-    let share = |g: Grid| cell_share(g, streamer.cell_level(g), grid, radius);
+    let ring = ring.as_deref();
+    let share = |g: Grid| {
+        let loaded = streamer.cell_level(g);
+        let ring_level = ring.and_then(|r| r.cells.get(&g)).map_or(0.0, |s| s.level);
+        (cell_share(g, loaded, grid, radius), ring_cell_share(g, loaded, ring_level, grid, radius))
+    };
     let key = (c, st.digest(share));
     if st.built != Some(key) {
         st.built = Some(key);
@@ -1524,7 +1567,7 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     fn light(id: u32, pos: [f32; 3], strength: f32) -> SourceLight {
-        SourceLight { form_id: id, pos, color: [1.0, 0.5, 0.25], radius: 512.0, strength, motion: 0, start_enabled: true, shaft: None, halo: true }
+        SourceLight { form_id: id, pos, color: [1.0, 0.5, 0.25], radius: 512.0, strength, motion: 0, start_enabled: true, shaft: None, halo: true, in_ring: false }
     }
 
     fn data(flags: u32) -> LightData {
@@ -1595,7 +1638,7 @@ mod tests {
                     }
                     None => {
                         sums.push((p * l.strength, Vec3::from_array(l.color) * l.strength, l.strength));
-                        out.push(Glow { pos: l.pos, color: l.color, radius: l.radius, strength: l.strength, motion: l.motion, seed: seed(l.form_id), shaft: None, halo: l.halo });
+                        out.push(Glow { pos: l.pos, color: l.color, radius: l.radius, strength: l.strength, motion: l.motion, seed: seed(l.form_id), shaft: None, halo: l.halo, in_ring: l.in_ring });
                     }
                 }
             }
@@ -1613,22 +1656,22 @@ mod tests {
     }
 
     fn glow(x: f32, strength: f32) -> Glow {
-        Glow { pos: [x, 0.0, 0.0], color: [1.0; 3], radius: 512.0, strength, motion: 0, seed: 0.0, shaft: None, halo: true }
+        Glow { pos: [x, 0.0, 0.0], color: [1.0; 3], radius: 512.0, strength, motion: 0, seed: 0.0, shaft: None, halo: true, in_ring: false }
     }
 
     #[test]
     fn the_cap_keeps_the_nearest_and_brightest() {
         let a = [glow(10_000.0, 1.0), glow(40_000.0, 1.0)];
         let b = [glow(-20_000.0, 2.0), glow(-45_000.0, 0.1)];
-        let chosen = select([((2, 0), &a[..], 1.0), ((-5, 0), &b[..], 1.0)], Vec3::ZERO, 2);
+        let chosen = select([((2, 0), &a[..], (1.0, 1.0)), ((-5, 0), &b[..], (1.0, 1.0))], Vec3::ZERO, 2);
         assert_eq!(chosen.len(), 2);
         assert_eq!(chosen[0].pos[0], 10_000.0, "nearest first");
         assert_eq!(chosen[1].pos[0], -20_000.0, "a brighter light further away before a dimmer nearer one");
-        assert_eq!(select([((2, 0), &a[..], 1.0)], Vec3::ZERO, 10).len(), 2, "under the cap all are drawn");
-        assert!(select([((2, 0), &a[..], 1.0)], Vec3::ZERO, 0).is_empty());
+        assert_eq!(select([((2, 0), &a[..], (1.0, 1.0))], Vec3::ZERO, 10).len(), 2, "under the cap all are drawn");
+        assert!(select([((2, 0), &a[..], (1.0, 1.0))], Vec3::ZERO, 0).is_empty());
         // The partial selection gives the same as a full sort and truncate.
         let many: Vec<Glow> = (0..500).map(|i| glow(5_000.0 + (i * 7919 % 40_000) as f32, 0.2 + (i % 5) as f32 * 0.3)).collect();
-        let picked = select([((1, 0), &many[..], 1.0)], Vec3::ZERO, 40);
+        let picked = select([((1, 0), &many[..], (1.0, 1.0))], Vec3::ZERO, 40);
         let mut all: Vec<Glow> = many.clone();
         all.sort_by(|x, y| (y.weight() / (y.pos[0] * y.pos[0] + CELL_SIZE * CELL_SIZE)).total_cmp(&(x.weight() / (x.pos[0] * x.pos[0] + CELL_SIZE * CELL_SIZE))).then(x.pos[0].total_cmp(&y.pos[0])));
         assert_eq!(picked, all[..40].to_vec());
@@ -1647,9 +1690,69 @@ mod tests {
         assert_eq!(cell_share((1, 0), 0.5, centre, 2), 0.0);
         assert!(in_loaded_grid((-2, 2), centre, 2) && !in_loaded_grid((3, 0), centre, 2));
         assert!(!in_loaded_grid((0, 0), None, 2), "no grid loaded: nothing inside it");
-        let half = select([((5, 0), &a[..], cell_share((5, 0), 0.25, centre, 2))], Vec3::ZERO, CAP);
+        let s = cell_share((5, 0), 0.25, centre, 2);
+        let half = select([((5, 0), &a[..], (s, s))], Vec3::ZERO, CAP);
         assert_eq!(half[0].strength, 0.75);
-        assert!(select([((1, 0), &a[..], cell_share((1, 0), 0.0, centre, 2))], Vec3::ZERO, CAP).is_empty());
+        let z = cell_share((1, 0), 0.0, centre, 2);
+        assert!(select([((1, 0), &a[..], (z, z))], Vec3::ZERO, CAP).is_empty());
+    }
+
+    /// #5036: model-glow sources drawn by the full-detail ring hand over with the ring's
+    /// fade level, while placed LIGH sources stay until their cell loads; the two never
+    /// merge together at the same lamp post, and a ring fade step moves the mesh digest.
+    #[test]
+    fn ring_models_hand_over_to_full_detail_ring_while_placed_lights_stay() {
+        let centre = Some((0, 0));
+        // Ring cell at (3, 0) outside the loaded 5 x 5 (radius 2).
+        assert_eq!(ring_cell_share((3, 0), 0.0, 0.0, centre, 2), 1.0, "ring off");
+        assert_eq!(ring_cell_share((3, 0), 0.0, 0.25, centre, 2), 0.75, "ring fading in");
+        assert_eq!(ring_cell_share((3, 0), 0.0, 1.0, centre, 2), 0.0, "ring at rest");
+        assert_eq!(ring_cell_share((3, 0), 0.5, 1.0, centre, 2), 0.0, "ring standing by under a loaded hysteresis cell");
+        assert_eq!(ring_cell_share((3, 0), 0.75, 0.0, centre, 2), 0.25, "loaded hysteresis without ring");
+        assert_eq!(ring_cell_share((2, 0), 0.0, 0.0, centre, 2), 0.0, "inside loaded grid");
+        // A placed light and a ring-drawn lamp static at the same spot stay distinct through merge.
+        let placed = light(1, [12_500.0, 100.0, 0.0], 1.0);
+        let bulb = SourceLight { form_id: 2, halo: false, in_ring: true, ..light(2, [12_500.0, 100.0, 0.0], 1.0) };
+        let merged = merge(&[placed, bulb], MERGE_DISTANCE);
+        assert_eq!(merged.len(), 2, "LIGH and ring-drawn static never merge together");
+        assert_eq!(merged.iter().filter(|g| g.in_ring).count(), 1);
+        assert_eq!(merged.iter().filter(|g| !g.in_ring).count(), 1);
+        // Ring at rest: the static glow drops out while the placed LIGH stays at full strength.
+        let rest_shares = (cell_share((3, 0), 0.0, centre, 2), ring_cell_share((3, 0), 0.0, 1.0, centre, 2));
+        let chosen = select([((3, 0), merged.as_slice(), rest_shares)], Vec3::ZERO, CAP);
+        assert_eq!(chosen.len(), 1);
+        assert!(!chosen[0].in_ring && chosen[0].strength == 1.0);
+        // Ring at 0.25: static glow dims to 0.75 while placed LIGH keeps 1.0.
+        let fade_shares = (cell_share((3, 0), 0.0, centre, 2), ring_cell_share((3, 0), 0.0, 0.25, centre, 2));
+        let fading = select([((3, 0), merged.as_slice(), fade_shares)], Vec3::ZERO, CAP);
+        assert_eq!(fading.len(), 2);
+        assert_eq!(fading.iter().find(|g| g.in_ring).unwrap().strength, 0.75);
+        assert_eq!(fading.iter().find(|g| !g.in_ring).unwrap().strength, 1.0);
+        // Digest follows the ring fade step so the mesh rebuilds as ring cells fade.
+        let mut st = DistantLights { want: vec![(3, 0)], ..default() };
+        st.glows.insert((3, 0), CellGlows { glows: merged, key: 42 });
+        let d0 = st.digest(|_| (1.0, 1.0));
+        let d1 = st.digest(|_| (1.0, 0.5));
+        let d2 = st.digest(|_| (1.0, 0.0));
+        assert!(d0 != d1 && d1 != d2 && d0 != d2);
+    }
+
+    /// #5038: walking across a cell from one edge to the opposite edge never brings a cell
+    /// inside `reach_units()` before it is already listed in `wanted_cells(c)`.
+    #[test]
+    fn wanted_cells_covers_reach_from_every_corner_of_the_camera_cell() {
+        for c in [(0, 0), (-17, 5)] {
+            let want: HashSet<Grid> = wanted_cells(c).into_iter().collect();
+            let base = Vec2::new(c.0 as f32 * CELL_SIZE, c.1 as f32 * CELL_SIZE);
+            for fx in [0.001, 0.5, 0.999] {
+                for fy in [0.001, 0.5, 0.999] {
+                    let eye = base + Vec2::new(fx * CELL_SIZE, fy * CELL_SIZE);
+                    for g in crate::treelod::cells_within(eye, reach_units()) {
+                        assert!(want.contains(&g), "cell {g:?} within reach from {eye:?} inside {c:?} missing from wanted_cells");
+                    }
+                }
+            }
+        }
     }
 
     /// Review #3013: one light disabled and another enabled between two checks leaves the
@@ -1664,13 +1767,13 @@ mod tests {
         let mut st = DistantLights { want: vec![(0, 0)], ..default() };
         st.lists.insert((0, 0), Arc::new(list.to_vec()));
         st.check_present(&|l: &SourceLight| l.form_id == 1, usize::MAX);
-        let before = st.digest(|_| 1.0);
+        let before = st.digest(|_| (1.0, 1.0));
         assert_eq!(st.glows[&(0, 0)].glows[0].pos, [0.0; 3]);
         st.pass = vec![(0, 0)];
         st.check_present(&|l: &SourceLight| l.form_id == 2, usize::MAX);
         assert_eq!(st.glows[&(0, 0)].glows.len(), 1);
         assert_eq!(st.glows[&(0, 0)].glows[0].pos, [3000.0, 0.0, 0.0], "B drawn, A gone");
-        assert_ne!(st.digest(|_| 1.0), before, "the mesh is rebuilt");
+        assert_ne!(st.digest(|_| (1.0, 1.0)), before, "the mesh is rebuilt");
     }
 
     /// Review #3013: a light disabled at the start stays listed; without a simulation it
@@ -2066,9 +2169,10 @@ mod tests {
         use nvf_assets::model_glow::Shaft;
         let mut g = ModelGlow { centre: [0.0, 0.0, -20.0], radius: 10.0, colour: [1.0, 0.8, 0.5], shapes: 2, ..ModelGlow::default() };
         g.shafts[0] = Some(Shaft { a: [0.0; 3], b: [0.0, 0.0, 500.0], width_a: 4.0, width_b: 80.0, directed: true, colour: [0.9, 0.9, 1.0] });
-        let s = PlacedStatic { form_id: 7, transform: bevy::math::Affine3A::from_scale_rotation_translation(Vec3::splat(2.0), bevy::math::Quat::IDENTITY, Vec3::new(100.0, 0.0, 0.0)), scale: 2.0, start_enabled: true, model: "m".into(), kind: GlowKind::Static };
+        let s = PlacedStatic { form_id: 7, transform: bevy::math::Affine3A::from_scale_rotation_translation(Vec3::splat(2.0), bevy::math::Quat::IDENTITY, Vec3::new(100.0, 0.0, 0.0)), scale: 2.0, start_enabled: true, model: "m".into(), kind: GlowKind::Static, in_ring: true };
         let out = static_source(&s, &g);
         assert_eq!(out.len(), 3, "the round glow, the shaft and the lamp at its source");
+        assert!(out.iter().all(|l| l.in_ring), "each part of a ring static carries in_ring");
         assert!(out[0].shaft.is_none() && !out[0].halo);
         assert_eq!(out[0].pos, [100.0, 0.0, -40.0]);
         let seg = out[1].shaft.expect("a shaft");
@@ -2159,7 +2263,7 @@ mod tests {
         let mut st = DistantLights::default();
         let lamp: Arc<str> = "meshes\\lamp.nif".into();
         let other: Arc<str> = "meshes\\other.nif".into();
-        let placed = |id: u32, model: &Arc<str>| PlacedStatic { form_id: id, transform: bevy::math::Affine3A::IDENTITY, scale: 1.0, start_enabled: true, model: model.clone(), kind: GlowKind::Static };
+        let placed = |id: u32, model: &Arc<str>| PlacedStatic { form_id: id, transform: bevy::math::Affine3A::IDENTITY, scale: 1.0, start_enabled: true, model: model.clone(), kind: GlowKind::Static, in_ring: true };
         st.add_cell((0, 0), CellList { lights: Vec::new(), statics: vec![placed(1, &lamp)] });
         st.add_cell((1, 0), CellList { lights: Vec::new(), statics: vec![placed(2, &other)] });
         assert_eq!(st.model_cells[&lamp], vec![(0, 0)]);
@@ -2376,6 +2480,7 @@ mod tests {
             // that state), the lamp post as a glow static; not the deleted light, the one off
             // by default, the boulder or the static without a model.
             assert_eq!(ids(&a), vec![(TEMP_REF, true), (DORMANT_REF, false), (POST_REF, true)]);
+            assert!(!a[0].in_ring && !a[1].in_ring && a[2].in_ring, "LIGH stays until loaded; STAT hands over to the ring (#5036)");
             assert_eq!(a[0].pos, [100.0, 100.0, 50.0]);
             let post = a[2];
             assert_eq!(post.pos, [400.0, 600.0, 320.0], "at the bulb, taken by the reference");
@@ -2388,6 +2493,7 @@ mod tests {
             let kinds: Vec<GlowKind> = cells[1].1.statics.iter().map(|s| s.kind).collect();
             assert_eq!(kinds, vec![GlowKind::Activator, GlowKind::Activator, GlowKind::Collection]);
             assert_eq!(ids(&b), vec![(PERSISTENT_REF, true), (NEON_REF, true), (BLOCK_REF, true)]);
+            assert!(!b[0].in_ring && !b[1].in_ring && b[2].in_ring, "unflagged ACTI stays until loaded; SCOL hands over to the ring (#5036)");
             assert_eq!((b[1].pos, b[1].color), ([4500.0, 800.0, 130.0], [1.0, 0.2, 0.6]));
             assert_eq!(b[2].pos, [6050.0, 900.0, 10.0]);
             assert!(cells[1].1.statics.iter().all(|s| s.form_id != PRIM_REF));
@@ -2403,6 +2509,38 @@ mod tests {
             // A stopped listing lists no more cells.
             epoch.bump();
             assert!(list_cells(w.lo, w.schema, w.index, vec![((0, 0), cell_refs(&w, (0, 0)))], &epoch, 0, &mut stats).is_empty());
+        }
+
+        /// #5036: an activator flagged visible when distant is drawn by the full-detail
+        /// ring (`full_detail::ring_choice`), so its glow static carries `in_ring == true`
+        /// while an unflagged activator carries `false`.
+        #[test]
+        fn flagged_activator_hands_over_to_the_ring() {
+            const FAR_SIGN_REF: u32 = 0x30D;
+            let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+            let tes4 = record(b"TES4", 0, 0, &[sub(b"HEDR", hedr)]);
+            let acti = group(*b"ACTI", 0, &record(b"ACTI", 0, NEON, &[sub(b"EDID", b"Neon\0".to_vec()), sub(b"MODL", b"Neon.nif\0".to_vec())]));
+            let wrld = record(b"WRLD", 0, WRLD, &[sub(b"EDID", b"TestWorld\0".to_vec())]);
+            let temps = [
+                refr(NEON_REF, 0, NEON, [100.0, 100.0, 30.0]),
+                refr(FAR_SIGN_REF, ref_flags::VISIBLE_WHEN_DISTANT, NEON, [200.0, 100.0, 30.0]),
+            ]
+            .concat();
+            let exterior = [cell(CELL_A, Some((0, 0))), group(CELL_A.to_le_bytes(), 6, &group(CELL_A.to_le_bytes(), 9, &temps))].concat();
+            let children = group(WRLD.to_le_bytes(), 1, &[group([0; 4], 4, &group([0; 4], 5, &exterior))].concat());
+            let bytes = [tes4, acti, group(*b"WRLD", 0, &[wrld, children].concat())].concat();
+            let plugins: &'static [Plugin] = Box::leak(vec![Plugin::parse(&bytes, "Flagged.esm".into()).unwrap()].into_boxed_slice());
+            let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+            let schema: &'static Schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
+            let index: &'static WorldIndex = Box::leak(Box::new(WorldIndex::build(lo, schema)));
+            let mut w = WorldData { lo, schema, index, ..crate::outfits::tests::empty_world_data() };
+            w.set_world(WRLD);
+            let mut stats = Stats::default();
+            let mut bases = HashMap::new();
+            let listed = list_cell(w.lo, w.schema, w.index, &cell_refs(&w, (0, 0)), &mut bases, &mut stats);
+            let by_id: HashMap<u32, bool> = listed.statics.iter().map(|s| (s.form_id, s.in_ring)).collect();
+            assert_eq!(by_id.get(&NEON_REF), Some(&false), "unflagged ACTI is not drawn by the ring");
+            assert_eq!(by_id.get(&FAR_SIGN_REF), Some(&true), "visible-when-distant ACTI is drawn by the ring");
         }
     }
 }

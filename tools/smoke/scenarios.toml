@@ -644,7 +644,7 @@ args = ["--play", "--pos=56992,37536,2745", "--hour", "12", "--no-voice", "--no-
 run_seconds = 24
 expect = [
   "water reflection: on (the water of cell 13,9 on screen)",
-  "water reflection: off (no water on screen for 1 s; ",
+  "water reflection: off (out of view for 1 s)",
 ]
 
 [[scenario]]
@@ -673,7 +673,7 @@ run_seconds = 16
 order = [[
   "water reflection: on (the water of cell",
   { text = "console: Water off", label = "water hidden" },
-  { text = "water reflection: off (no water on screen for 1 s; ", label = "camera off after the water is hidden (the line goes on with the reason: #3396)" },
+  { text = "water reflection: off (water hidden)", label = "camera off after the water is hidden (the reason since #2999)" },
 ]]
 
 [[scenario]]

@@ -283,6 +283,22 @@ impl ResolvedLayout {
     }
 }
 
+/// [`KNOWN`]'s rows on the Tweaks tab: the flashlight's, in the page's order (the shared and
+/// Android tests both check the tab against it).
+#[cfg(test)]
+const FLASHLIGHT_ROWS: [&str; 10] = [
+    "flashlight-shadows",
+    "flashlight-type",
+    "flashlight-colour",
+    "flashlight-red",
+    "flashlight-green",
+    "flashlight-blue",
+    "flashlight-range",
+    "flashlight-brightness",
+    "flashlight-beam-width",
+    "flashlight-beam-softness",
+];
+
 #[cfg(test)]
 mod shared_table_tests {
     use super::*;
@@ -335,7 +351,8 @@ mod shared_table_tests {
     /// #2995's night sky detail row; #3013's distant lights row; #3322's terrain parallax row;
     /// #2991's volumetric clouds row; #3348's HDR output row; #3783's occlusion culling row;
     /// #3032's volumetric light row and its strength; #3843's localized armor DT/DR row; the
-    /// casino screens' Caravan tips row), by the group it registers with.
+    /// casino screens' poker tables and Caravan tips rows; the
+    /// physical lighting and subsurface scattering rows; the Light campfires row; #4690's tonemapping preset row; the Pip-Boy glance row), by the group it registers with.
     pub(super) const KNOWN: &[(&str, &str)] = &[
         ("detached-camera", "Gameplay"),
         ("gore-shake", "Gameplay"),
@@ -347,10 +364,12 @@ mod shared_table_tests {
         ("sprint", "Gameplay"),
         ("animation-smoothing", "Gameplay"),
         ("sound-cover", "Gameplay"),
+        ("poker-tables", "Gameplay"),
         ("caravan-tips", "Gameplay"),
         ("npc-weapon-mods", "Gameplay"),
         ("quantity-select-short-keys", "Gameplay"),
         ("sneak-bounding-box", "Gameplay"),
+        ("light-campfires", "Gameplay"),
         ("menu-pause", "Gameplay"),
         ("dialogue-goodbye-hint", "Gameplay"),
         ("reload-slows", "Gameplay"),
@@ -371,6 +390,7 @@ mod shared_table_tests {
         ("crosshair-style", "Gameplay"),
         ("sneak-gauges", "Gameplay"),
         ("UsePipBoy", "Gameplay"),
+        ("PipBoyGlance", "Gameplay"),
         ("kill-camera", "Gameplay"),
         ("vats-style", "Gameplay"),
         ("vats-slowdown", "Gameplay"),
@@ -407,6 +427,7 @@ mod shared_table_tests {
         ("sky-clock", "World"),
         ("resolution", "Display"),
         ("borderless", "Display"),
+        ("split-layout", "Display"),
         ("hdr-output", "Display"),
         ("monitor", "Display"),
         ("first-person-body", "Display"),
@@ -478,6 +499,9 @@ mod shared_table_tests {
         ("volumetric-clouds", "Graphics"),
         ("aerial-perspective", "Graphics"),
         ("night-sky-detail", "Graphics"),
+        ("physical-pbr", "Graphics"),
+        ("subsurface-scattering", "Graphics"),
+        ("tonemap-preset", "Graphics"),
         ("distant-lights", "Graphics"),
         ("volumetric-light", "Graphics"),
         ("volumetric-light-strength", "Graphics"),
@@ -501,6 +525,26 @@ mod shared_table_tests {
         ("send-reports", "Reports"),
         ("reports-delete", "Reports"),
         ("coop", "Gameplay"),
+        ("name-tags", "Gameplay"),
+        ("name-tag-near", "Gameplay"),
+        ("name-tag-far", "Gameplay"),
+        ("kill-in-conversation", "Gameplay"),
+        // The co-op connection rows (nvforever `coop/net_settings.rs`).
+        ("coop-connection", "Gameplay"),
+        ("coop-router-port", "Gameplay"),
+        ("coop-relay", "Gameplay"),
+        ("coop-ask", "Gameplay"),
+        // #3280's flashlight rows, as on the desktop page.
+        ("flashlight-shadows", "Flashlight"),
+        ("flashlight-type", "Flashlight"),
+        ("flashlight-colour", "Flashlight"),
+        ("flashlight-red", "Flashlight"),
+        ("flashlight-green", "Flashlight"),
+        ("flashlight-blue", "Flashlight"),
+        ("flashlight-range", "Flashlight"),
+        ("flashlight-brightness", "Flashlight"),
+        ("flashlight-beam-width", "Flashlight"),
+        ("flashlight-beam-softness", "Flashlight"),
     ];
 
     /// What every tweak's key starts with (#1892's `tweaks.rs`: `concat!("tweak-", $key)`).
@@ -734,19 +778,26 @@ mod shared_table_tests {
         assert_eq!(all, (0..list.len()).collect::<Vec<_>>(), "each registered row once");
         assert_eq!(keys(&list, &l, "Gameplay")[..16], ["[Game]", "difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "", "[V.A.T.S.]", "vats-style", "vats-slowdown", "kill-camera"]);
         assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "", "[Sound]", "music", "voice", "reverb", "voice-reverb"]);
-        assert_eq!(keys(&list, &l, "Controls")[..6], ["[Input]", "@device", "button-style", "@automatic-input", "@rumble", ""]);
+        assert_eq!(keys(&list, &l, "Controls")[..9], ["[Input]", "@device", "button-style", "@automatic-input", "@rumble", "@hold-time", "@double-tap", "@combo-window", ""]);
         assert_eq!(
             keys(&list, &l, NVF_FEATURES_TAB),
-            ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "", "[World Interaction]", "grass-fire", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
+            ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "", "[World Interaction]", "grass-fire", "light-campfires", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
         );
         assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]);
-        assert!(keys(&list, &l, "Tweaks").is_empty(), "an empty tab is still a tab");
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
+        // The Tweaks tab without #1892: the flashlight's category alone.
+        let mut flashlight = vec!["[Flashlight]"];
+        flashlight.extend(FLASHLIGHT_ROWS);
+        assert_eq!(keys(&list, &l, "Tweaks"), flashlight);
+        assert_eq!(at("flashlight-shadows"), "Tweaks > Quality of Life > Flashlight");
+        assert!(needs("flashlight-shadows").is_empty(), "the rows apply at once, no main switch");
+        assert!(needs("flashlight-beam-width").iter().any(|r| r.parent == "flashlight-type" && r.choices == ["Spot"]), "a point light has no cone");
         assert_eq!(at("menu-pause"), "Gameplay > Dialogue");
         assert_eq!(at("hud-red"), "Display > Colours");
         assert_eq!(at("upscaler"), "Display > Upscaling and Anti-Aliasing");
         assert_eq!(at("sky-clock"), "Graphics > World and Animation");
         assert_eq!(at("grass-fire"), "NVF Features > World Interaction");
+        assert_eq!(at("light-campfires"), "NVF Features > World Interaction", "the owner's word, 2026-11-28 (#4885)");
         assert_eq!(at("quick-loot"), "NVF Features > Quick Loot");
         assert_eq!(at("button-style"), "Controls > Input");
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Detail and Distance", "beside terrain height blending (#2551)");
@@ -759,6 +810,7 @@ mod shared_table_tests {
         assert_eq!(at("terrain-shadows"), "Graphics > Shadows", "after Cloud shadows (#2671)");
         assert_eq!(at("light-shadows"), "Graphics > Shadows", "after Terrain shadows (light_shadows.rs)");
         assert_eq!(at("sound-cover"), "Gameplay > Game", "#2688");
+        assert_eq!(at("poker-tables"), "NVF Features > Gameplay");
         assert_eq!(at("caravan-tips"), "Display > Interface");
         assert_eq!(at("localized-dt-dr"), "Gameplay > Combat", "#3843");
         assert_eq!(at("location-load-screens"), "Display > Interface", "#3844");
@@ -767,8 +819,11 @@ mod shared_table_tests {
         assert_eq!(at("sneak-bounding-box"), "Gameplay > Game", "#3845");
         assert_eq!(at("volumetric-light"), "Graphics > Lighting and Effects", "with the other experimental effects (#3032)");
         assert_eq!(at("volumetric-light-strength"), "Graphics > Lighting and Effects", "right after its switch");
-        // The strength is greyed while its switch is off.
+        // The strength is greyed while its switch is off; the volumetric rows run under
+        // Physical lighting too (graphics-enhanced.md §3.25).
         assert_eq!(needs("volumetric-light-strength"), vec![Rule { parent: "volumetric-light", choices: &[], why: "Needs Volumetric Light." }]);
+        assert_eq!(needs("volumetric-light"), vec![]);
+        assert_eq!(needs("volumetric-clouds"), vec![]);
         // Sun shafts have no shared rule: whether Volumetric light replaces them depends on its
         // strength (nvforever settings.rs `shafts_status`, the game's page alone).
         assert_eq!(needs("light-shafts"), vec![]);
@@ -871,7 +926,7 @@ mod shared_table_tests {
             assert!(s.placement.subgroup.is_some() && s.placement.heading.is_some(), "{}: a group and a heading", s.placement.path());
             assert!(s.placement.closed_by_default());
         }
-        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len(), "the tweaks, and only they, on the tab");
+        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len() + FLASHLIGHT_ROWS.len(), "the tweaks and the flashlight's rows, and only they, on the tab");
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         assert_eq!(at("tweak-no-xp-messages"), "Tweaks > HUD > Messages");
         assert_eq!(at("tweak-weightless-ammo"), "Tweaks > Cheats > Weight");
@@ -1109,19 +1164,23 @@ mod android_profile_tests {
         assert_eq!(all, (0..list.len()).collect::<Vec<_>>(), "each registered row once");
         assert_eq!(keys(&list, &l, "Gameplay")[..16], ["[Game]", "difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "", "[V.A.T.S.]", "vats-style", "vats-slowdown", "kill-camera"]);
         assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "", "[Sound]", "music", "voice", "reverb", "voice-reverb"]);
-        assert_eq!(keys(&list, &l, "Controls")[..6], ["[Input]", "@device", "button-style", "@automatic-input", "@rumble", ""]);
+        assert_eq!(keys(&list, &l, "Controls")[..9], ["[Input]", "@device", "button-style", "@automatic-input", "@rumble", "@hold-time", "@double-tap", "@combo-window", ""]);
         assert_eq!(
             keys(&list, &l, NVF_FEATURES_TAB),
-            ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "", "[World Interaction]", "grass-fire", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
+            ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "", "[World Interaction]", "grass-fire", "light-campfires", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
         );
         assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]);
-        assert!(keys(&list, &l, "Tweaks").is_empty(), "an empty tab is still a tab");
+        // The Tweaks tab holds the flashlight's category alone (#3280), no #1892 tweak.
+        let mut flashlight = vec!["[Flashlight]"];
+        flashlight.extend(FLASHLIGHT_ROWS);
+        assert_eq!(keys(&list, &l, "Tweaks"), flashlight);
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         assert_eq!(at("menu-pause"), "Gameplay > Dialogue");
         assert_eq!(at("hud-red"), "Display > Colours");
         assert_eq!(at("upscaler"), "Display > Upscaling and Anti-Aliasing");
         assert_eq!(at("sky-clock"), "Graphics > World and Animation");
         assert_eq!(at("grass-fire"), "NVF Features > World Interaction");
+        assert_eq!(at("light-campfires"), "NVF Features > World Interaction", "the owner's word, 2026-11-28 (#4885)");
         assert_eq!(at("quick-loot"), "NVF Features > Quick Loot");
         assert_eq!(at("button-style"), "Controls > Input");
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Detail and Distance", "beside terrain height blending (#2551)");
@@ -1221,7 +1280,7 @@ mod android_profile_tests {
             assert!(s.placement.subgroup.is_some() && s.placement.heading.is_some(), "{}: a group and a heading", s.placement.path());
             assert!(s.placement.closed_by_default());
         }
-        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len(), "the tweaks, and only they, on the tab");
+        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len() + FLASHLIGHT_ROWS.len(), "the tweaks and the flashlight rows, and only they, on the tab");
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         assert_eq!(at("tweak-no-xp-messages"), "Tweaks > HUD > Messages");
         assert_eq!(at("tweak-weightless-ammo"), "Tweaks > Cheats > Weight");
@@ -1294,6 +1353,9 @@ mod android_profile_tests {
         let grass_fire = list.iter().position(|row| row.key == "grass-fire").unwrap();
         assert_eq!(mobile.placement_of(grass_fire).unwrap().path(), "NVF Features > World Interaction");
         assert!(!mobile_keys.contains("grass-fire"), "upstream world setting is shared, not mobile-only");
+        let campfires = list.iter().position(|row| row.key == "light-campfires").unwrap();
+        assert_eq!(mobile.placement_of(campfires).unwrap().path(), "NVF Features > World Interaction");
+        assert!(!mobile_keys.contains("light-campfires"), "upstream world setting is shared, not mobile-only");
         let fallback = resolve_layout(&list);
         for (index, row) in list.iter().enumerate() {
             if !mobile_keys.contains(row.key) {

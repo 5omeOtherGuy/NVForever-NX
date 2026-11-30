@@ -74,7 +74,7 @@ fn deleted_scene_save_runs_callback_and_roundtrips_real_container_without_reviva
     assert_eq!(writes.waiting.len(), 1);
     let write = &writes.waiting[0];
     assert_eq!(write.path, file.0);
-    fnv_save::write(&file.0, &write.header, &[], &write.body, false).unwrap();
+    fnv_save::write(&file.0, &write.header, &[], &write.body.to_bytes(), false).unwrap();
     let (_, body, order) = read_for_load(&file.0, &write.header.plugins).unwrap();
     assert!(order.is_none());
     assert_eq!(body.game.format, "fnv.game.state/2-retired-scenes-lambda-handles");
@@ -99,7 +99,7 @@ fn retired_scene_container_allows_appended_plugins_but_refuses_identity_remappin
     let (reference, alias) = retire(&mut world, true);
     save_now(&mut world, &SaveRequest { name: "retired".into(), kind: SaveKind::Manual }).unwrap();
     let writes = world.resource::<SaveWrites>(); let write = &writes.waiting[0];
-    fnv_save::write(&file.0, &write.header, &[], &write.body, false).unwrap();
+    fnv_save::write(&file.0, &write.header, &[], &write.body.to_bytes(), false).unwrap();
     let bytes = std::fs::read(&file.0).unwrap();
     let other = PluginEntry { name: "OwnedOther.esm".into(), size: 0 };
     let mut appended = write.header.plugins.clone(); appended.push(other.clone());
@@ -125,11 +125,11 @@ fn ordinary_deleted_reference_still_uses_real_plugin_remapping() {
     assert_eq!(query(&mut world, "SetFunctionValue (GetModLocalData \"owned.save.callback\")"), XVal::Num(1.0));
     let writes = world.resource::<SaveWrites>(); let write = &writes.waiting[0];
     assert_eq!(write.header.plugins.len(), 1);
-    let saved: SaveBody = serde_json::from_slice(&write.body).unwrap();
+    let saved: SaveBody = serde_json::from_slice(&write.body.to_bytes()).unwrap();
     assert_eq!(saved.game.format, "fnv.game.state/2-lambda-handles");
     assert_eq!(saved.game.lambdas.len(), 1, "the SaveGame callback contributes a lambda definition");
     assert_eq!(saved.game.lambdas[0].handle, Some(fnv_game::game::LAMBDA_BASE));
-    fnv_save::write(&file.0, &write.header, &[], &write.body, false).unwrap();
+    fnv_save::write(&file.0, &write.header, &[], &write.body.to_bytes(), false).unwrap();
     let mut current = vec![PluginEntry { name: "OwnedEarlier.esm".into(), size: 0 }];
     current.extend(write.header.plugins.clone());
     let (_, body, order) = read_for_load(&file.0, &current).unwrap();

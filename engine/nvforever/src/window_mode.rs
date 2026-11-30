@@ -289,6 +289,8 @@ type DisplayWant = (WindowChoice, String, Option<UVec2>, Option<String>);
 struct DisplayState {
     /// The frame after a monitor move bounced through windowed: the target mode to enter.
     bounce: Option<WindowMode>,
+    /// Split screen had the window last frame ([`split_holds_window`]).
+    held: bool,
     /// Windows refused to put the desktop's display mode back on leaving exclusive full
     /// screen: the window stays exclusive and the restore is asked again at this time (#3332).
     restore_retry: Option<Instant>,
@@ -448,6 +450,19 @@ mod display_check {
 /// on the main thread, where winit changes the display's mode too.
 #[allow(clippy::too_many_arguments)]
 fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorModes>, monitor: Res<MonitorChoice>, mut windows: Query<&mut Window, With<PrimaryWindow>>, mut last: Local<Option<DisplayWant>>, mut state: Local<DisplayState>, _main_thread: NonSendMarker) {
+    // Split screen places its windows itself (`crate::split`, each on its half, no frame):
+    // full screen from the settings first put player 2's window over the whole screen,
+    // its loading screen and black syncing screen there for 6 s, and leaving it showed
+    // the window's title bar [design: borderless full screen on].
+    // Once split screen ends, the settings' mode again.
+    if split_holds_window(&args) {
+        state.held = true;
+        state.bounce = None;
+        return;
+    }
+    if std::mem::take(&mut state.held) {
+        *last = None;
+    }
     // The frame after a monitor move bounced through windowed: enter the target mode.
     if let Some(mode) = state.bounce {
         if let Ok(mut w) = windows.single_mut() {
@@ -468,8 +483,9 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
     if last.as_ref() == Some(&want) && !modes.is_changed() && !retry_due {
         return;
     }
-    *last = Some(want);
+    let prev = last.replace(want);
     let Ok(mut w) = windows.single_mut() else { return };
+    let prev_mode = w.mode;
     let selection = borderless_selection(&modes, &monitor);
     let mode = match (args.window, full.0) {
         (WindowChoice::Windowed, _) => WindowMode::Windowed,
@@ -510,13 +526,35 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
         }
     }
     // A window of --size (leaving full screen keeps no size of its own [observed:
-    // 800x600]). main checked --size at the start.
-    if let (WindowMode::Windowed, WindowMode::Windowed, Some(s)) = (mode, w.mode, parse_size(&args.size)) {
-        if w.resolution.physical_size() != s {
-            w.resolution.set_physical_resolution(s.x, s.y);
+    // 800x600]). main checked --size at the start. Only apply --size on initial apply,
+    // when --size itself changed, or when returning to windowed mode from full screen;
+    // a window resized or maximized by the user must not be snapped back on monitor
+    // refreshes (module doc).
+    if should_apply_windowed_size(prev.as_ref().map(|p| p.1.as_str()), &args.size, prev_mode) {
+        if let (WindowMode::Windowed, WindowMode::Windowed, Some(s)) = (mode, w.mode, parse_size(&args.size)) {
+            if w.resolution.physical_size() != s {
+                w.resolution.set_physical_resolution(s.x, s.y);
+            }
         }
     }
 }
+
+/// Split screen has the window: player 2's game always, player 1's while split screen is
+/// on (`NVF_SPLIT_P1`, set by `crate::split` and on a load's new run in split screen).
+fn split_holds_window(args: &Args) -> bool {
+    args.split_p2.is_some() || crate::split::is_p1()
+}
+
+/// Whether `apply_display` should enforce `args.size` on a windowed surface: true on
+/// first apply, when the requested size changed, or when leaving a full-screen mode;
+/// false when re-running for monitor-list changes while already windowed with the same
+/// requested size [design].
+fn should_apply_windowed_size(prev_size: Option<&str>, current_size: &str, prev_mode: WindowMode) -> bool {
+    prev_size != Some(current_size) || prev_mode != WindowMode::Windowed
+}
+
+#[cfg(test)]
+mod windowed_resize_tests;
 
 /// [`log_mode`]'s frame-to-frame state: the mode and physical size it last printed, and the one
 /// the window had the frame before.

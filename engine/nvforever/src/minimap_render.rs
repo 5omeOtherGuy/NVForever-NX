@@ -19,7 +19,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::camera::{RenderTarget, ScalingMode};
-use bevy::light::SimulationLightSystems;
+use bevy::light::{SimulationLightSystems, cascade::NoDirectionalLightCascades};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::transform::TransformSystems;
@@ -182,7 +182,6 @@ impl Plugin for MinimapRenderPlugin {
             update
                 .after(TransformSystems::Propagate)
                 .before(VisibilitySystems::UpdateFrusta)
-                // An active camera needs its sun cascades (as `crate::reflection`).
                 .before(SimulationLightSystems::UpdateDirectionalLightCascades),
         );
     }
@@ -202,6 +201,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, data: Option
         Name::new("Modern Minimap camera"),
         MinimapCamera,
         Camera3d::default(),
+        NoDirectionalLightCascades,
         Camera { order: -2, is_active: false, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() },
         RenderTarget::Image(handle.clone().into()),
         Msaa::Off,
@@ -248,7 +248,54 @@ fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::light::{CascadeShadowConfig, Cascades, DirectionalLightShadowMap};
     use std::sync::Arc;
+
+    mod render_prepare;
+
+    fn shadow_scene() -> (App, Entity, [Entity; 3], [Entity; 3]) {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .add_systems(Startup, setup)
+            .add_systems(PostUpdate, bevy::light::cascade::build_directional_light_cascades);
+        let world = app.world_mut();
+        let main = world.spawn(Camera3d::default()).id();
+        let reflection = world.spawn((Camera3d::default(), crate::reflection::ReflectionCamera, RenderLayers::layer(0))).id();
+        let scope = world.spawn((Camera3d::default(), RenderLayers::layer(0))).id();
+        let disjoint = world.spawn((Camera3d::default(), RenderLayers::layer(7))).id();
+        let overlay = world.spawn(Camera2d).id();
+        let sun = world.spawn((DirectionalLight {
+            color: Color::linear_rgb(0.25, 0.5, 1.0),
+            illuminance: 8.0,
+            shadow_maps_enabled: true,
+            ..default()
+        }, RenderLayers::layer(0))).id();
+        app.update();
+
+        let world = app.world_mut();
+        let minimap = world.query_filtered::<Entity, With<MinimapCamera>>().single(world).unwrap();
+        assert!(world.get::<RenderLayers>(minimap).unwrap().intersects(world.get::<RenderLayers>(sun).unwrap()));
+        world.get_mut::<Camera>(minimap).unwrap().is_active = true;
+        app.update();
+        (app, sun, [main, reflection, scope], [minimap, overlay, disjoint])
+    }
+
+    #[test]
+    fn active_minimap_shares_world_layer_and_builds_no_sun_cascades() {
+        let (app, sun, shadowed, unshadowed) = shadow_scene();
+        let world = app.world();
+        let cascades = &world.get::<Cascades>(sun).unwrap().cascades;
+        let expected = world.get::<CascadeShadowConfig>(sun).unwrap().bounds.len();
+        assert!(expected > 0);
+        for view in shadowed {
+            assert_eq!(cascades[&view].len(), expected);
+        }
+        for view in unshadowed {
+            assert!(!cascades.contains_key(&view));
+        }
+    }
+
 
     #[test]
     fn the_camera_looks_down_with_north_up_over_the_whole_frustum() {

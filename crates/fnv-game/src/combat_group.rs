@@ -744,11 +744,17 @@ impl Game<'_> {
                 return false;
             }
             for id in lost_party {
+                if self.awareness.forced.contains(&(id, about)) {
+                    continue;
+                }
                 let a = self.awareness.actors.get_mut(&id).expect("listed");
                 a.forget(about);
                 self.awareness.tactics.searched.remove(&(id, about));
             }
-            return true;
+            return !self.awareness.forced.contains(&(actor, about));
+        }
+        if self.awareness.forced.contains(&(actor, about)) {
+            return false;
         }
         let now = self.time;
         if let Some(a) = self.awareness.actors.get_mut(&actor) {

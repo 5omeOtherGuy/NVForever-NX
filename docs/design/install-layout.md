@@ -25,14 +25,16 @@ downloads. **Download DLSS…** stages and installs NVIDIA's files in
 ([owner decision 2026-12-01, #5046](https://github.com/LootJunkieAzza/NVForever/pull/5046)).
 Both downloads use staging beside their destinations and keep the original game's folder read-only.
 
-Never touched at all: the original game's user folder
-`%USERPROFILE%\Documents\My Games\FalloutNV` (its `Fallout.ini`, `FalloutPrefs.ini`,
-`FalloutCustom.ini` and saves) and its plugin list `%LOCALAPPDATA%\FalloutNV\plugins.txt`
-[observed: there, not in `My Games`, on the owner's PC]. NVForever keeps its own settings,
-saves and load order, so playing either game never changes the other.
+The original game's user folder
+`%USERPROFILE%\Documents\My Games\FalloutNV` (its INIs and saves) and its plugin list
+`%LOCALAPPDATA%\FalloutNV\plugins.txt` are protected from writes. NVForever keeps its own
+settings, saves and load order, so playing either game never changes the other.
 
-The one exception: a start from Mod Organizer 2 reads that `plugins.txt` path, where MO2's
-hook shows the program its profile's list instead of the game's file (next section).
+Original saves are read on explicit import only, never written
+([owner decision 2026-12-01, #4984](https://github.com/LootJunkieAzza/NVForever/pull/4984)
+and [save and load](save-load.md#62-import-original-game-saves)). NVForever leaves the
+original INIs alone. A start from Mod Organizer 2 reads the original `plugins.txt` path,
+where MO2's hook shows the program its profile's list (next section).
 
 ## First start (`engine/nvforever/src/setup.rs`)
 

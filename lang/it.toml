@@ -6,6 +6,25 @@
 name = "Italiano"
 
 [words]
+# Load Game: original save import
+"Import original game save" = "Importa un salvataggio originale"
+"Browse for save file..." = "Scegli un file..."
+"Fallout: New Vegas Save" = "Salvataggio di Fallout: New Vegas"
+"Looking for original saves…" = "Ricerca dei salvataggi originali…"
+"Waiting for file selection…" = "In attesa della scelta del file…"
+"Importing save…" = "Importazione del salvataggio…"
+"The file picker is unavailable in this session." = "La selezione dei file non è disponibile in questa sessione."
+"Save import requires loaded game data and a saves folder." = "Per importare servono i dati di gioco caricati e una cartella di salvataggio."
+"Could not import the save. See the log for details." = "Importazione non riuscita. Consulta il registro."
+"Save imported. It is ready to load." = "Salvataggio importato e pronto da caricare."
+"Some original data may be missing. See the log for details." = "Alcuni dati originali potrebbero mancare. Consulta il registro."
+"Missing plugins: {count}" = "Plugin mancanti: {count}"
+"The xNVSE co-save was skipped." = "Il file di salvataggio xNVSE è stato ignorato."
+"No original saves found. You can browse for a save file." = "Nessun salvataggio originale trovato. Puoi cercare un file."
+"{name}, level {level}" = "{name}, livello {level}"
+"Unknown date" = "Data sconosciuta"
+"Save {number} · {file}" = "Salvataggio {number} · {file}"
+
 # [design, #2200; engine/nvf-play/src/pause.rs] NVForever's device selection.
 "Automatic Input Switching" = "Cambio automatico del dispositivo"
 "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself." = "Attivo: un pulsante, una levetta o un grilletto sceglie Controller; un tasto o un clic, Tastiera e mouse (muovere il mouse no). Disattivo: scegli tu il dispositivo."

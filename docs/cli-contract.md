@@ -475,7 +475,9 @@ Keys:
   `by_result`, `files` (`path`, `in_game`, `result`, `detail`: the alpha's range and the
   level judged, or why it is not read). Results: `height` (a DXT5 whose alpha varies: the
   layer's terrain height while Terrain parallax and Authored materials are on, on a GPU that
-  samples BC formats), `authored-set` (an authored set in the pack covers the diffuse, so
+  samples BC formats; with terrain anti-tiling on, these heights are not loaded, #5135, which
+  the survey cannot know, so the text report says so under the count when there are any),
+  `authored-set` (an authored set in the pack covers the diffuse, so
   the set decides), `flat` (the alpha varies by less than 16 of 255), `opaque`, `no-alpha` (a
   format without an alpha the rule reads: DXT1, BC4, BC5, the layouts without alpha),
   `format-not-read` (DXT3, BC7 or uncompressed with a real alpha, or a DXT5 cube map or off

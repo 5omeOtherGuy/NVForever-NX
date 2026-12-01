@@ -1224,7 +1224,10 @@ map with the parallax flag is drawn when the height gate allows ("Height maps" a
 the shape is no skin, eye or hair (#5134); a
 loose `_p` that no NIF of the pack names is not read; a landscape diffuse's DXT5 alpha is a
 terrain height when no set covers the layer ("Heights from a ground pack's diffuse alpha"
-above), and a layer is never faded by that alpha (#3820). Five groups: the pack's textures
+above), and a layer is never faded by that alpha (#3820). The survey cannot know the
+player's settings, so its ground section counts the heights as Terrain parallax would read
+them and adds that with terrain anti-tiling on, these heights are not loaded (#5135: the
+march never runs under it). Five groups: the pack's textures
 (replacers of the game's own told apart with `--data`) and whether the texture loader takes
 them; per NIF shape with slot 3, drawn, flat (with the reason: `skin`, `eye` or `hair`
 first, then the gate's) or not loaded; the

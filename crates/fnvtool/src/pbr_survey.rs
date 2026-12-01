@@ -1109,7 +1109,12 @@ impl Survey {
         for d in self.plugins_dropped.iter().take(TEXT_EXAMPLES) {
             let _ = writeln!(o, "   plugin left out: {d}");
         }
-        let _ = writeln!(o, "   diffuses: {}; alpha read as terrain height (Terrain parallax and Authored materials on): {}", self.ground.len(), self.ground.iter().filter(|g| g.verdict == "height").count());
+        let ground_heights = self.ground.iter().filter(|g| g.verdict == "height").count();
+        let _ = writeln!(o, "   diffuses: {}; alpha read as terrain height (Terrain parallax and Authored materials on): {ground_heights}", self.ground.len());
+        if ground_heights > 0 {
+            // The player's setting is not known here (engine terrain.rs `alpha_heights_wanted`).
+            let _ = writeln!(o, "   with terrain anti-tiling on, these heights are not loaded (#5135: anti-tiling draws no terrain parallax)");
+        }
         for (v, n) in ranked(self.ground.iter().map(|g| g.verdict.as_str())) {
             let ex = examples(&mut self.ground.iter().filter(|g| g.verdict == v).map(|g| shown(&g.path)));
             let _ = writeln!(o, "   {v:<16} {n:>5}  e.g. {ex}");

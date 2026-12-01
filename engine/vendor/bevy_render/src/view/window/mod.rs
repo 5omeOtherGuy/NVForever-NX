@@ -455,6 +455,7 @@ impl SurfaceData {
     }
 
     /// The present modes of the existing surface, without creating another native surface.
+    #[cfg(target_vendor = "apple")]
     pub fn supported_present_modes(&self, adapter: &RenderAdapter) -> Vec<wgpu::PresentMode> {
         self.surface.get_capabilities(adapter).present_modes
     }

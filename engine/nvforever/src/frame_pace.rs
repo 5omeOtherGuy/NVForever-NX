@@ -61,7 +61,11 @@
 
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapter;
-use bevy::render::view::{create_surfaces, prepare_windows, SurfaceData};
+#[cfg(not(target_vendor = "apple"))]
+use bevy::{render::{renderer::RenderInstance, view::ExtractedWindow}, window::RawHandleWrapper};
+#[cfg(target_vendor = "apple")]
+use bevy::render::view::{create_surfaces, SurfaceData};
+use bevy::render::view::prepare_windows;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::window::{Monitor, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, VideoModeSelection, WindowMode};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -297,7 +301,10 @@ impl Plugin for FramePacePlugin {
             app.init_resource::<PaceLog>().add_systems(First, pace_log_frame_start.before(bevy::time::TimeSystems));
         }
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.add_systems(Render, log_present_modes.in_set(RenderSystems::PrepareViews).after(create_surfaces).before(prepare_windows));
+            let diagnostic = log_present_modes.in_set(RenderSystems::PrepareViews).before(prepare_windows);
+            #[cfg(target_vendor = "apple")]
+            let diagnostic = diagnostic.after(create_surfaces);
+            render.add_systems(Render, diagnostic);
         }
     }
 }
@@ -546,6 +553,7 @@ fn vsync_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
 
 /// Query Bevy's surface once. Creating another from an AppKit handle here would require
 /// the main thread [documented: `raw-window-metal`, `Layer::from_ns_view`].
+#[cfg(target_vendor = "apple")]
 fn log_present_modes(window: Query<&SurfaceData, With<PrimaryWindow>>, adapter: Res<RenderAdapter>, mut done: Local<bool>) {
     if *done {
         return;
@@ -555,6 +563,29 @@ fn log_present_modes(window: Query<&SurfaceData, With<PrimaryWindow>>, adapter: 
     let modes = surface.supported_present_modes(&adapter);
     let backend = adapter.get_info().backend;
     info!("frame pace: the surface ({backend:?}) supports present modes {modes:?}; vsync presents as {:?}", vsync_mode(&modes));
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn log_present_modes(windows: Query<(&ExtractedWindow, &RawHandleWrapper)>, instance: Res<RenderInstance>, adapter: Res<RenderAdapter>, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    let Some((_, handle)) = windows.iter().find(|(w, _)| w.physical_width > 0) else { return };
+    *done = true;
+    let target = wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(handle.get_display_handle()), raw_window_handle: handle.get_window_handle() };
+    // SAFETY: the window's handles are valid while it has a RawHandleWrapper, as Bevy's
+    // create_surfaces relies on; the surface is dropped before this returns.
+    let surface = match unsafe { instance.create_surface_unsafe(target) } {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("frame pace: the window's present modes not read: {e}");
+            return;
+        }
+    };
+    let caps = surface.get_capabilities(&adapter);
+    drop(surface);
+    let backend = adapter.get_info().backend;
+    info!("frame pace: the surface ({backend:?}) supports present modes {:?}; vsync presents as {:?}", caps.present_modes, vsync_mode(&caps.present_modes));
 }
 
 #[cfg(test)]

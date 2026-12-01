@@ -680,6 +680,10 @@ pub struct Survey {
     nif_errors: Vec<(String, String)>,
     shapes: usize,
     textures: Vec<TextureRow>,
+    /// Files under `textures\` (outside `textures\pbr\`) that are not DDS and that no NIF of
+    /// the pack names: UI fonts, source images, readmes. Not textures the loader is asked for,
+    /// so neither loaded nor refused.
+    other_files: Vec<String>,
     heights: Vec<HeightRow>,
     ground: Vec<GroundRow>,
     authored: Option<(pbr_check::PackCheck, Vec<(String, String)>)>,
@@ -833,10 +837,14 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         })
         .collect();
 
-    // Every texture outside textures\pbr\: its roles and whether it loads in them.
+    // Files outside textures\pbr\ that are not DDS and that no pack NIF names are not asked
+    // of the texture loader (fonts, source images, readmes): listed apart, not refused.
+    let is_other = |p: &str| !p.ends_with(".dds") && !refs.contains_key(p);
+    let other_files: Vec<String> = texture_paths.iter().filter(|p| !p.starts_with(PBR_DIR) && is_other(p)).map(|p| (*p).clone()).collect();
+    // Every other file outside textures\pbr\: its roles and whether it loads in them.
     let textures: Vec<TextureRow> = texture_paths
         .par_iter()
-        .filter(|p| !p.starts_with(PBR_DIR))
+        .filter(|p| !p.starts_with(PBR_DIR) && !is_other(p))
         .map(|p| {
             let named = refs.get(p.as_str());
             let mut roles: Vec<Role> = named.map(|r| r.iter().copied().collect()).unwrap_or_else(|| Role::by_name(p).into_iter().collect());
@@ -849,7 +857,7 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
                     None => (None, Loads::No("cannot be read".to_string())),
                 }
             } else {
-                (None, Loads::No("not a DDS file (the engine loads DDS textures only)".to_string()))
+                (None, Loads::No("not a DDS file, named by a NIF (the engine loads DDS textures only)".to_string()))
             };
             TextureRow { path: (*p).clone(), in_game: in_game(p), roles, named: named.is_some(), header, loads }
         })
@@ -881,6 +889,7 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         nif_errors,
         shapes,
         textures,
+        other_files,
         heights,
         ground,
         authored,
@@ -890,6 +899,12 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         plugins: m.plugins.clone(),
         plugins_dropped: m.plugins_dropped.clone(),
     }
+}
+
+/// An other file's extension as counted (`.png`, `.fnt`; `(no extension)`).
+fn other_extension(path: &str) -> &str {
+    let name = &path[path.rfind('\\').map_or(0, |i| i + 1)..];
+    name.rfind('.').map_or("(no extension)", |i| &name[i..])
 }
 
 /// Counts by key, sorted by count (highest first), then key.
@@ -1005,6 +1020,11 @@ impl Survey {
                 "refused_by_reason": counts_json(&ranked(refused.into_iter())),
                 "files": self.textures.iter().map(texture).collect::<Vec<_>>(),
             },
+            "other_files": {
+                "total": self.other_files.len(),
+                "by_extension": counts_json(&ranked(self.other_files.iter().map(|p| other_extension(p)))),
+                "files": self.other_files,
+            },
             "game_heights": {
                 "shapes": self.heights.len(),
                 "drawn": self.heights.iter().filter(|h| h.verdict == GameHeight::Drawn).count(),
@@ -1057,6 +1077,11 @@ impl Survey {
         for (why, n) in ranked(self.refused().filter_map(TextureRow::why)) {
             let ex = examples(&mut self.refused().filter(|t| t.why() == Some(why)).map(|t| shown(&t.path)));
             let _ = writeln!(o, "   refused {n:>5}  {why}  e.g. {ex}");
+        }
+        if !self.other_files.is_empty() {
+            let by: Vec<String> = ranked(self.other_files.iter().map(|p| other_extension(p))).iter().map(|(e, n)| format!("{e} {n}")).collect();
+            let ex = examples(&mut self.other_files.iter().map(|p| shown(p)));
+            let _ = writeln!(o, "   other files, not DDS and named by no pack NIF (fonts, source images, readmes; not judged): {} ({})  e.g. {ex}", self.other_files.len(), by.join(", "));
         }
 
         let _ = writeln!(o, "\n2. Game height maps (texture-set slot 3) per NIF shape");

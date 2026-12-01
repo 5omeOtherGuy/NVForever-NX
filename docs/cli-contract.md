@@ -426,7 +426,8 @@ Keys:
 - `nifs`: `total` (every `meshes\...\*.nif`), `unreadable`, `errors` (`path`, `error`),
   `shapes` (the shapes the engine builds a mesh for: a data block with vertices and
   triangles).
-- `textures` (group 1; every file under `textures\` outside `textures\pbr\`): `total`,
+- `textures` (group 1; every file under `textures\` outside `textures\pbr\`, except the
+  other files below): `total`,
   `replacers` (paths in the game's archives; `null` without `--data`),
   `replacers_refused`, `loads`, `refused`, `depends_on_slot`, `refused_by_reason` (count per
   reason text), `files` (sorted by path: `path`, `in_game` (`null` without `--data`),
@@ -440,7 +441,11 @@ Keys:
   never as a colour; for a GPU that samples BC formats). A cube slot is judged by the layout
   only. A file with no known role is refused only when every flat role refuses it; a BC4 or
   BC5 file whose loading depends on the role is `null` (`depends on the slot`). A file that
-  is not `.dds` is refused.
+  is not `.dds` and that a pack NIF names is refused (the engine loads DDS textures only).
+- `other_files` (in group 1's text, on a line of its own): files under `textures\` outside
+  `textures\pbr\` that are not `.dds` and that no pack NIF names (UI fonts, source images,
+  readmes), which the texture loader is never asked for: neither loaded nor refused. `total`,
+  `by_extension` (count per extension, `(no extension)` for none), `files` (sorted by path).
 - `game_heights` (group 2; every built shape of a pack NIF with texture-set slot 3 set):
   `shapes`, `drawn`, `flat` (count per reason), `not_loaded` (count per reason),
   `not_asked`, `nifs_drawing` (NIFs with at least one drawn shape), `shapes_list` (`nif`,

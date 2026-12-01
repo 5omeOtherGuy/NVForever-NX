@@ -461,6 +461,29 @@ fn later_folders_win() {
     assert_eq!(v["textures"]["files"][0]["loads"], true, "the second folder's DXT1 is read");
 }
 
+/// Files under `textures\` that are not DDS and that no NIF names (fonts, source images,
+/// readmes) are listed apart, not counted as refused textures.
+#[test]
+fn files_that_are_not_dds_are_listed_apart() {
+    let root = fresh("other");
+    let pack = root.0.join("p");
+    put(&pack, "textures/t/x.dds", &dxt1());
+    put(&pack, "textures/fonts/glow.fnt", b"font");
+    put(&pack, "textures/t/source.png", b"png");
+    put(&pack, "textures/t/b.png", b"png");
+    put(&pack, "textures/readme", b"text");
+    let m = mount(&[pack], None, None).unwrap();
+    let s = survey(&m, &schema());
+    let v = s.json();
+    assert_eq!(v["textures"]["total"], 1);
+    assert_eq!(v["textures"]["refused"], 0);
+    let o = &v["other_files"];
+    assert_eq!(o["total"], 4);
+    assert_eq!(o["by_extension"], json!({".png": 2, "(no extension)": 1, ".fnt": 1}));
+    assert_eq!(o["files"][0], r"textures\fonts\glow.fnt");
+    assert!(s.text().contains("other files, not DDS and named by no pack NIF"), "{}", s.text());
+}
+
 #[test]
 fn suffixes_count_map_names_only() {
     assert_eq!(suffix_of(r"textures\a\rock_p.dds"), "_p");

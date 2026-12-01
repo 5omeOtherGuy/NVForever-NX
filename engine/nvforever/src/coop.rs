@@ -1289,6 +1289,7 @@ fn track_place(world: &mut World) {
     let mut coop = world.resource_mut::<Coop>();
     coop.place_at = now;
     if coop.place != place {
+        info!("co-op: the lobby listing's place: {}", if place.is_empty() { "(none)" } else { &place });
         coop.place = place;
     }
 }

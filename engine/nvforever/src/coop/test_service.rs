@@ -109,7 +109,7 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                 let secs = (now - at).as_secs_f32();
                 let in_menu = menu_window.is_some_and(|(from, to)| secs >= from && secs < to);
                 if sent != Some(in_menu) {
-                    let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0), [0.0, 0.0, 0.0], 0.0);
+                    let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), [0.0, 0.0, 100.0], 0.0);
                     if in_menu {
                         state.more |= nvf_coop::net::more_flag::IN_MENU;
                     }

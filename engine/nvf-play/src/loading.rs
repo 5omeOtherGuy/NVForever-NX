@@ -430,7 +430,7 @@ impl Plugin for LoadingPlugin {
                 key: "location-load-screens",
                 group: "Interface",
                 label: "Location-specific loading screens",
-                note: "On: prefer loading screens matching the destination cell or worldspace over generic screens. Off: mix matching and generic loading screens as in the original.",
+                note: "On: prefer loading screens that match the destination cell or worldspace. Off: mix them with generic screens, as in the original.",
                 switches: "",
                 get: |w| w.resource::<LocationLoadScreens>().0,
                 set: |w, on| w.resource_mut::<LocationLoadScreens>().0 = on,

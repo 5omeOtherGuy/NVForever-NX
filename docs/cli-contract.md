@@ -331,8 +331,10 @@ Keys:
   as `fnv_pbr::PbrIndex` classifies them), `unmatched`, `members` (per member: `files`;
   for `orm`, `normal` and `height` also `formats`, a count per format name, and
   `largest_side`, the largest width or height, `null` with none), `formats` (every format
-  name read, sorted), `gpu_bytes_estimate` (the `payload_bytes` of every `_orm`, `_n` and
-  `_p` without an error in a set that is authored or height only), `errors`, `warnings`.
+  name read, sorted), `gpu_bytes_estimate` (the `payload_bytes` of the members without an
+  error that the engine would load once the pack passes the check, in a set that is
+  authored or height only: every `_orm`, an `_n` only beside an `_orm` without an error, a
+  `_p` unless the set's scalar file gives a depth of 0; #5132), `errors`, `warnings`.
   Scalar values are not listed: a scalar file is only validated (`metal_gain`,
   `parallax_depth`, `roughness_scale`, `reflectance`, docs/spec-notes/pbr-materials.md
   "Scalars").

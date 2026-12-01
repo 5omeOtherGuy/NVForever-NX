@@ -1,6 +1,8 @@
-use super::path::Waypoint;
-use super::report::{self, Conditions, Frame, GpuSample, SceneReport, Stats};
+use super::path::{Scene, Waypoint};
+use super::report::{self, Conditions, Frame, GpuSample, Process, SceneReport, Stats};
 use super::Job;
+use crate::sky::SkyState;
+use crate::world::WorldData;
 use bevy::diagnostic::{DiagnosticsStore, SystemInfo};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -13,10 +15,17 @@ use std::time::{Duration, Instant};
 const MAX_FRAMES: usize = 250_000;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const GPU_DRAIN: Duration = Duration::from_millis(500);
+/// Frames drawn with the black cover up before a shared process leaves a scene, as many
+/// as the play mode's loading screen shows before its travel (`nvf_play::loading`).
+const COVER_FRAMES: u32 = 2;
 
 #[derive(Resource)]
 pub(crate) struct Runtime {
     job: Job,
+    /// The scene being run: an index into the job's scenes.
+    index: usize,
+    /// When the scene began loading: the process's launch for the first, the travel
+    /// into it for the others.
     launched: Instant,
     phase: Phase,
     load_s: f64,
@@ -25,16 +34,60 @@ pub(crate) struct Runtime {
     frames: Vec<Frame>,
     gpu_samples: Vec<GpuSample>,
     last_gpu_import: Option<Instant>,
+    /// The full-window black cover between the scenes of a shared process.
+    cover: Option<Entity>,
+    /// The pipeline gate's render frames when the scene began loading.
+    gate_frames: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Loading,
     Warmup(Instant),
-    Measuring { start: Instant, previous: Instant },
-    Drain { start: Instant, end: Instant },
+    Measuring {
+        start: Instant,
+        previous: Instant,
+    },
+    Drain {
+        start: Instant,
+        end: Instant,
+    },
     Capturing(Instant),
+    /// The cover is up over the finished scene: the frames drawn with it so far.
+    Covering(u32),
+    /// [`enter_scene`] takes the process into the next scene this frame.
+    Entering,
     Done,
 }
+
+/// What follows a saved scene: the cover before the next one, or the end.
+fn after_scene(index: usize, scenes: usize) -> Phase {
+    if index + 1 < scenes {
+        Phase::Covering(0)
+    } else {
+        Phase::Done
+    }
+}
+
+/// The cover is up from the end of a scene until the next one's cells are loaded, so
+/// warm-up shows the scene as a fresh process does and no measured frame has it.
+fn cover_up(phase: Phase, index: usize) -> bool {
+    match phase {
+        Phase::Covering(_) | Phase::Entering => true,
+        Phase::Loading => index > 0,
+        _ => false,
+    }
+}
+
+/// Warm-up may end once two render frames of this scene have reported their pipelines
+/// (`since`: the gate's count when the scene began loading) and none is still busy.
+fn pipelines_ready(frames: u32, since: u32, busy: u32) -> bool {
+    frames.saturating_sub(since) >= 2 && busy == 0
+}
+
+/// A screenshot's outcome, for [`tick`] to read.
+#[derive(Resource, Default)]
+pub(super) struct Captured(Option<Result<(), String>>);
 
 impl Runtime {
     pub(super) fn measuring(&self) -> bool {
@@ -44,6 +97,7 @@ impl Runtime {
     pub(super) fn new(job: Job, launched: Instant) -> Self {
         Self {
             job,
+            index: 0,
             launched,
             phase: Phase::Loading,
             load_s: 0.0,
@@ -52,6 +106,35 @@ impl Runtime {
             frames: Vec::new(),
             gpu_samples: Vec::new(),
             last_gpu_import: None,
+            cover: None,
+            gate_frames: 0,
+        }
+    }
+
+    fn scene(&self) -> &Scene {
+        &self.job.scenes[self.index].scene
+    }
+
+    /// Go on to the next scene: its keys, a new load clock and nothing measured yet;
+    /// `gate_frames` is the pipeline gate's render frame count now.
+    fn next_scene(&mut self, now: Instant, gate_frames: u32) {
+        self.index += 1;
+        self.launched = now;
+        self.gate_frames = gate_frames;
+        self.phase = Phase::Loading;
+        self.load_s = 0.0;
+        self.warmup_s = 0.0;
+        self.conditions = None;
+        self.frames.clear();
+        self.gpu_samples.clear();
+        self.last_gpu_import = None;
+    }
+
+    /// The scene is saved: the cover goes up before the next one, or the process ends.
+    fn finish_scene(&mut self, exit: &mut MessageWriter<AppExit>) {
+        self.phase = after_scene(self.index, self.job.scenes.len());
+        if self.phase == Phase::Done {
+            exit.write(AppExit::Success);
         }
     }
 
@@ -106,9 +189,9 @@ impl Runtime {
         self.gpu_samples
             .sort_unstable_by_key(|s| s.recorded_elapsed_ns);
         report::write_json(
-            &self.job.report,
+            &self.job.scenes[self.index].report,
             &SceneReport {
-                path: self.job.scene.clone(),
+                path: self.scene().clone(),
                 load_s: self.load_s,
                 warmup_s: self.warmup_s,
                 conditions: self
@@ -137,6 +220,7 @@ pub(super) struct Inputs<'w, 's> {
     gpu_frame: Option<Res<'w, RenderDiagnosticsRecorded>>,
     entities: Query<'w, 's, Entity>,
     args: Res<'w, crate::Args>,
+    lamps: Res<'w, crate::light_shadows::LightShadows>,
     streamer: Res<'w, crate::world::Streamer>,
     lod: Res<'w, crate::lod::LodState>,
     pipelines: Res<'w, crate::pipeline_gate::PipelineGate>,
@@ -144,7 +228,12 @@ pub(super) struct Inputs<'w, 's> {
 }
 
 impl Inputs<'_, '_> {
-    fn conditions(&self, msaa_samples: u32) -> Result<Conditions, String> {
+    fn conditions(
+        &self,
+        msaa_samples: u32,
+        process: Process,
+        ordinal: usize,
+    ) -> Result<Conditions, String> {
         let window = self.window.single().map_err(|e| e.to_string())?;
         let cpu = SystemInfo::default().cpu;
         let adapter = self.adapter.as_deref();
@@ -158,12 +247,12 @@ impl Inputs<'_, '_> {
             present_mode: format!("{:?}", window.present_mode),
             graphics: self.graphics.describe(),
             sun_shadows: self.sky.shadows,
-            lamp_shadows: format!(
-                "{:?}",
-                self.args
-                    .light_shadows
-                    .unwrap_or(crate::light_shadows::LightShadowMode::Off)
-            ),
+            // The drawn choice: a shared process sets each scene's own.
+            lamp_shadows: crate::light_shadows::CHOICES
+                .get(self.lamps.choice)
+                .copied()
+                .unwrap_or(crate::light_shadows::CHOICES[0])
+                .to_owned(),
             upscaler_requested: self.graphics.upscaler.describe(),
             upscaler_drawn: self
                 .drawn
@@ -174,6 +263,8 @@ impl Inputs<'_, '_> {
             fov_degrees: self.args.fov,
             stream_radius: self.streamer.radius,
             plugins: self.args.plugins.clone(),
+            process,
+            ordinal,
         })
     }
 }
@@ -195,6 +286,7 @@ pub(super) fn tick(
     inputs: Inputs,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
+    mut captured: ResMut<Captured>,
 ) {
     let now = Instant::now();
     let cpu = inputs.clock.0.take();
@@ -212,21 +304,27 @@ pub(super) fn tick(
             }
             Phase::Warmup(began) => {
                 let elapsed = (now - began).as_secs_f64();
-                let warmup = run.job.scene.warmup_secs;
+                let warmup = run.scene().warmup_secs;
                 if elapsed > warmup + LOAD_TIMEOUT.as_secs_f64() {
                     return Err("benchmark render pipeline warmup timed out".into());
                 }
                 if elapsed >= warmup
-                    && inputs.pipelines.frames() >= 2
-                    && inputs.pipelines.busy() == 0
+                    && pipelines_ready(
+                        inputs.pipelines.frames(),
+                        run.gate_frames,
+                        inputs.pipelines.busy(),
+                    )
                 {
                     let (_, _, msaa) = camera.single().map_err(|e| e.to_string())?;
-                    run.conditions = Some(inputs.conditions(msaa.samples())?);
+                    let (process, ordinal) = (run.job.process, run.index);
+                    run.conditions = Some(inputs.conditions(msaa.samples(), process, ordinal)?);
                     let start = Instant::now();
                     run.warmup_s = (start - began).as_secs_f64();
                     info!(
                         "benchmark {}: load {:.2} s, warmup {:.2} s",
-                        run.job.scene.id, run.load_s, run.warmup_s
+                        run.scene().id,
+                        run.load_s,
+                        run.warmup_s
                     );
                     run.phase = Phase::Measuring {
                         start,
@@ -253,8 +351,9 @@ pub(super) fn tick(
                 run.gpu(&inputs, start, now);
                 let (mut transform, mut cam, _) = camera.single_mut().map_err(|e| e.to_string())?;
                 let elapsed = (now - start).as_secs_f64();
-                pose(&mut transform, &mut cam, run.job.scene.pose(elapsed));
-                run.phase = if elapsed >= run.job.scene.duration() {
+                let key = run.scene().pose(elapsed);
+                pose(&mut transform, &mut cam, key);
+                run.phase = if elapsed >= run.scene().duration() {
                     Phase::Drain { start, end: now }
                 } else {
                     Phase::Measuring {
@@ -267,11 +366,12 @@ pub(super) fn tick(
                 run.gpu(&inputs, start, end);
                 if now - end >= GPU_DRAIN {
                     run.save()?;
-                    if let Some(path) = run.job.screenshot.clone() {
+                    if let Some(path) = run.job.scenes[run.index].screenshot.clone() {
+                        captured.0 = None;
                         commands.spawn(Screenshot::primary_window()).observe(
                             move |capture: On<ScreenshotCaptured>,
-                                  mut exit: MessageWriter<AppExit>| {
-                                let result = (|| -> Result<(), String> {
+                                  mut captured: ResMut<Captured>| {
+                                captured.0 = Some((|| -> Result<(), String> {
                                     let rgb = capture
                                         .image
                                         .clone()
@@ -290,21 +390,31 @@ pub(super) fn tick(
                                         .write_image_data(rgb.as_raw())
                                         .map_err(|e| e.to_string())?;
                                     writer.finish().map_err(|e| e.to_string())
-                                })();
-                                exit.write(exit_status(result));
+                                })());
                             },
                         );
                         run.phase = Phase::Capturing(now);
                     } else {
-                        exit.write(AppExit::Success);
-                        run.phase = Phase::Done;
+                        run.finish_scene(&mut exit);
                     }
                 }
             }
-            Phase::Capturing(since) if now - since >= Duration::from_secs(20) => {
-                return Err("benchmark screenshot timed out".into())
+            Phase::Capturing(since) => {
+                if let Some(result) = captured.0.take() {
+                    result?;
+                    run.finish_scene(&mut exit);
+                } else if now - since >= Duration::from_secs(20) {
+                    return Err("benchmark screenshot timed out".into());
+                }
             }
-            Phase::Capturing(_) | Phase::Done => {}
+            Phase::Covering(drawn) => {
+                run.phase = if drawn + 1 >= COVER_FRAMES {
+                    Phase::Entering
+                } else {
+                    Phase::Covering(drawn + 1)
+                };
+            }
+            Phase::Entering | Phase::Done => {}
         }
         Ok(())
     })();
@@ -312,6 +422,149 @@ pub(super) fn tick(
         run.phase = Phase::Done;
         exit.write(exit_status(result));
     }
+    match (cover_up(run.phase, run.index), run.cover) {
+        (true, None) => {
+            run.cover = Some(
+                commands
+                    .spawn((
+                        Name::new("Benchmark scene cover"),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::BLACK),
+                        GlobalZIndex(i32::MAX),
+                    ))
+                    .id(),
+            )
+        }
+        (false, Some(cover)) => {
+            commands.entity(cover).despawn();
+            run.cover = None;
+        }
+        _ => {}
+    }
+}
+
+/// What taking a shared process into its next scene resets: door travel's worldspace
+/// switch and the scene's own graphics choices.
+#[derive(SystemParam)]
+pub(super) struct SceneReset<'w, 's> {
+    commands: Commands<'w, 's>,
+    world: ResMut<'w, WorldData>,
+    sky: ResMut<'w, SkyState>,
+    lod: ResMut<'w, crate::lod::LodState>,
+    water: ResMut<'w, crate::water::DistantWater>,
+    sky_entities: Query<'w, 's, Entity, crate::worldspace::SkyEntity>,
+    game: Res<'w, nvf_assets::GameData>,
+    args: Res<'w, crate::Args>,
+    graphics: ResMut<'w, crate::graphics::Graphics>,
+    lamps: ResMut<'w, crate::light_shadows::LightShadows>,
+    travel: MessageWriter<'w, nvf_play::Travel>,
+    pipelines: Res<'w, crate::pipeline_gate::PipelineGate>,
+}
+
+/// Take a shared process into its next scene behind the cover, through door travel's
+/// reset: the scene's worldspace drawn afresh with a new sky (`worldspace::switch_to`),
+/// its graphics choices, the camera at its first key, and a travel there, which
+/// `world::travel` (next) applies by dropping the loaded cells.
+pub(super) fn enter_scene(
+    mut run: ResMut<Runtime>,
+    mut reset: SceneReset,
+    mut camera: Query<(&mut Transform, &mut crate::fly::FlyCam), crate::fly::WorldCamera>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if run.phase != Phase::Entering {
+        return;
+    }
+    let result = (|| -> Result<(), String> {
+        run.next_scene(Instant::now(), reset.pipelines.frames());
+        let index = run.index;
+        let scene = run.scene().clone();
+        info!(
+            "benchmark: scene {} of {}: {}",
+            index + 1,
+            run.job.scenes.len(),
+            scene.id
+        );
+        let r = &mut reset;
+        let to = r
+            .world
+            .index
+            .world_by_name(&scene.world)
+            .map(|w| w.form_id)
+            .ok_or_else(|| format!("{}: no worldspace {}", scene.id, scene.world))?;
+        let interior = r
+            .world
+            .index
+            .cell_by_name(&scene.cell)
+            .filter(|c| c.world.is_none())
+            .map(|c| c.form_id);
+        let (start, sky_day) = (r.args.start_weather.clone(), r.args.sky_day);
+        crate::worldspace::switch_to(
+            &mut r.commands,
+            to,
+            &mut r.world,
+            &mut r.sky,
+            &mut r.lod,
+            &mut r.water,
+            &r.sky_entities,
+            &r.game,
+            &r.args,
+            true,
+            |world, old| scene_sky(world, old, &scene, start.as_deref(), sky_day),
+        )
+        .map_err(|e| format!("{}: {e}", scene.id))?;
+        run.job.apply_scene(index, &mut r.graphics, &mut r.lamps);
+        let key = scene.waypoints[0];
+        let (mut transform, mut cam) = camera.single_mut().map_err(|e| e.to_string())?;
+        pose(&mut transform, &mut cam, key);
+        r.travel.write(nvf_play::Travel {
+            world: interior.is_none().then_some(to),
+            interior,
+            feet: [key.x, key.y, key.z],
+            heading_deg: key.yaw,
+            pitch_deg: Some(key.pitch),
+        });
+        Ok(())
+    })();
+    if result.is_err() {
+        run.phase = Phase::Done;
+        exit.write(exit_status(result));
+    }
+}
+
+/// A scene's sky as a fresh process starts it: its weather, hour and day with the
+/// benchmark's weather seed, so the weather rolls are the ones a fresh process makes.
+/// The look the start took from the command line and the plugin INIs is kept; the
+/// previous scene's clock and weather are not (`worldspace::carry_sky` would carry both).
+fn scene_sky(
+    world: &WorldData,
+    old: &SkyState,
+    scene: &Scene,
+    start: Option<&str>,
+    sky_day: Option<f32>,
+) -> Result<SkyState, String> {
+    let (weather, hour, seed) = (
+        Some(scene.weather.as_str()),
+        scene.hour,
+        super::WEATHER_SEED,
+    );
+    let mut sky = SkyState::new(world, weather, start, hour, seed)
+        .or_else(|e| SkyState::fallback(world, weather, start, hour, seed).map_err(|_| e))?;
+    sky.shadows = old.shadows;
+    sky.shadow_distance = old.shadow_distance;
+    sky.shadow_reach = old.shadow_reach;
+    sky.shadow_layout = old.shadow_layout;
+    sky.grade = old.grade;
+    sky.fog_override = old.fog_override;
+    sky.moonlight = old.moonlight;
+    sky.cloud_upgrade = old.cloud_upgrade;
+    sky.time_scale = 0.0;
+    sky.days_passed = crate::start_days(Some(scene.day), sky_day, None).1;
+    Ok(sky)
 }
 
 pub(crate) fn exit_status(result: Result<(), String>) -> AppExit {
@@ -321,5 +574,83 @@ pub(crate) fn exit_status(result: Result<(), String>) -> AppExit {
             eprintln!("benchmark: {e}");
             AppExit::error()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_process_covers_only_the_change_between_scenes() {
+        let launched = Instant::now();
+        let mut run = Runtime::new(super::super::test_job("all", Process::Shared), launched);
+        let scenes = run.job.scenes.len();
+        assert_eq!(scenes, 5);
+        // The first scene loads as a fresh process does: no cover.
+        assert!(!cover_up(Phase::Loading, 0));
+        for phase in [
+            Phase::Warmup(launched),
+            Phase::Measuring {
+                start: launched,
+                previous: launched,
+            },
+            Phase::Drain {
+                start: launched,
+                end: launched,
+            },
+            Phase::Capturing(launched),
+            Phase::Done,
+        ] {
+            assert!(!cover_up(phase, 0) && !cover_up(phase, 3), "{phase:?}");
+        }
+        for index in 0..scenes - 1 {
+            assert_eq!(after_scene(index, scenes), Phase::Covering(0));
+        }
+        assert_eq!(after_scene(scenes - 1, scenes), Phase::Done);
+        assert_eq!(after_scene(0, 1), Phase::Done);
+        assert!(cover_up(Phase::Covering(0), 0));
+        assert!(cover_up(Phase::Entering, 0));
+        // What the first scene measured goes; the next one loads behind the cover.
+        run.load_s = 2.0;
+        run.warmup_s = 8.0;
+        run.frames.push(Frame {
+            duration_ns: 1,
+            main_thread_ms: None,
+            render_thread_ms: None,
+            surface_wait_ms: None,
+            loaded_cells: 1,
+            entities: 1,
+            vram_used_mib: None,
+            vram_budget_mib: None,
+            physics_step_ms: None,
+        });
+        run.last_gpu_import = Some(launched);
+        let later = launched + Duration::from_secs(30);
+        run.next_scene(later, 900);
+        assert_eq!(
+            (run.index, run.phase, run.launched, run.gate_frames),
+            (1, Phase::Loading, later, 900)
+        );
+        assert_eq!(run.scene().id, run.job.scenes[1].scene.id);
+        assert!(run.frames.is_empty() && run.gpu_samples.is_empty());
+        assert!(run.conditions.is_none() && run.last_gpu_import.is_none());
+        assert_eq!((run.load_s, run.warmup_s), (0.0, 0.0));
+        assert!(cover_up(run.phase, run.index));
+        // Loading done: the cover comes down before warm-up.
+        assert!(!cover_up(Phase::Warmup(later), run.index));
+    }
+
+    #[test]
+    fn warmup_counts_render_frames_from_the_scenes_own_start() {
+        // The first scene: frames since process start, as before.
+        assert!(!pipelines_ready(1, 0, 0));
+        assert!(pipelines_ready(2, 0, 0));
+        assert!(!pipelines_ready(2, 0, 1));
+        // A later scene: the process's earlier frames do not count.
+        assert!(!pipelines_ready(900, 900, 0));
+        assert!(!pipelines_ready(901, 900, 0));
+        assert!(pipelines_ready(902, 900, 0));
+        assert!(!pipelines_ready(902, 900, 3));
     }
 }

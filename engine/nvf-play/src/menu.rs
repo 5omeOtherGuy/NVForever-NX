@@ -250,7 +250,7 @@ impl Plugin for MenuPlugin {
                 key: "quantity-select-short-keys",
                 group: crate::pause::GROUP_MENUS,
                 label: "Quantity select shortcuts",
-                note: "In inventory, container and barter menus, Shift transfers or drops the whole stack, Ctrl acts on one item, and weightless container stacks open the quantity prompt.",
+                note: "In inventory, container and barter menus, Shift transfers or drops the whole stack, Ctrl one item, and weightless container stacks ask a quantity.",
                 switches: "",
                 get: |w| w.resource::<QuantitySelectShortKeys>().0,
                 set: |w, on| w.resource_mut::<QuantitySelectShortKeys>().0 = on,

@@ -3,7 +3,9 @@
 [design, #4973] Benchmark mode runs a scripted free camera through stock locations or a
 user-authored route. The benchmark driver starts one fresh desktop engine process per
 preset and scene, in preset order and then scene order. Each process loads its own world
-and builds the requested graphics pipelines before the measured route. On-disk shader
+and builds the requested graphics pipelines before the measured route.
+`--benchmark-process shared` runs each preset's world routes in one process instead
+([Shared process](#shared-process)). On-disk shader
 and terrain caches, the OS file cache, driver state and machine load can vary across runs.
 Keep the same machine, display mode, graphics flags and cache conditions when comparing
 builds. Two runs show observed variance.
@@ -17,6 +19,7 @@ nvforever --benchmark all --benchmark-presets vanilla,enhanced --benchmark-out p
 nvforever --benchmark ttw --benchmark-out capital
 nvforever --benchmark torture --benchmark-screenshots --benchmark-out stress
 nvforever --benchmark my-route.toml --benchmark-actors --benchmark-out route
+nvforever --benchmark all --benchmark-process shared --benchmark-out one-process
 nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 ```
 
@@ -53,6 +56,69 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 | `mojave-stream` | The Mojave roads around Freeside | Cell crossings, near and distant geometry, streaming hitches |
 | `saloon-interior` | The Prospector Saloon | An aisle sweep across clutter, fixtures and interior lighting |
 | `hoover-vista` | Hoover Dam and Lake Mead | Water, sky and distant canyon terrain |
+
+## Shared process
+
+[design, #5085] `--benchmark-process fresh` (the default) starts one engine process per
+preset and scene, as above. `--benchmark-process shared` starts one per preset, which
+runs all of the preset's world routes in order (stock, TTW or a custom file). Torture
+scenes and `--benchmark-actors` keep one process per scene: torture switches world
+streaming off and installs its own rigs, and actors build the start worldspace's
+residents and navmesh once. The driver says so on its output when it falls back.
+Before the window opens, the process checks every scene it will run: worldspace, start
+cell, exterior keys and the sky its hour and weather make, so a bad later route fails
+the run before anything is measured. A sky or generated-terrain job that still cannot be
+built when a later scene goes in fails the run, as it fails a fresh process's start.
+
+[design] Between two scenes a black full-window cover goes up and stays for two drawn
+frames, as the play mode's loading screen does before a door travel. The next scene then
+goes in through door travel's reset (`worldspace::switch_to`, then `world::travel`),
+also when it is in the same worldspace. The cover comes down when the scene's cells are
+loaded, before warm-up, so warm-up shows the scene as a fresh process does and no
+measured frame contains the cover. Warm-up waits for two render frames of the scene
+itself, counted from its travel, before the pipeline gate can end it.
+
+| State | Between scenes |
+| --- | --- |
+| Loaded, spawning and dying cells, fades, interior or exterior, arrival cell | Dropped by `world::travel`; streaming loads the scene's cells around the camera |
+| Interior lighting and grade, distant LOD on or off | Set by `world::travel` |
+| Worldspace grid and persistent references | Indexed again for the scene's worldspace |
+| Distant LOD and generated terrain | A new LOD state and terrain job; loading waits for it as at the start |
+| Distant water | Dropped |
+| Sky entities | Spawned again |
+| Sky clock, day and weather | A new sky from the scene's hour, day and weather with the fixed weather seed, so the rolls match a fresh process. Shadows, grade, fog and the plugin INI settings stay; the previous scene's clock and weather do not |
+| The Strip's lamp shadows, Hoover Vista's clouds | Set for the scene and undone for the next |
+| Camera | Posed at the scene's first key |
+| Frames, GPU samples, conditions | Started afresh |
+| Render pipelines | Kept; warm-up still waits for the pipeline gate, over the scene's own frames |
+| Model, texture and terrain caches, read-ahead | Kept |
+
+[design] Kept caches are what makes a shared run differ from a fresh one: later scenes
+can find assets of earlier ones already loaded, GPU and process memory are higher, and
+on a card near its memory budget that can change what is drawn. Scene order matters for
+the same reason. Each scene's conditions record `process` (`fresh` or `shared`) and
+`ordinal`, its place among the scenes its process ran (always 0 when fresh). A shared
+run of one scene runs as a fresh one does and is recorded as `fresh`. The comparison
+accepts only equal conditions, so a shared run of several scenes never compares against
+a fresh one. For scenes after the first, `load_s` runs from the travel to the settled streamer
+and finished terrain job, not from process start. Fresh stays the default until a
+measured run puts shared scenes inside the spread of two fresh runs.
+
+[observed 2026-12-01: this change at cb199af2c, release build, Ryzen 9 7945HX3D and
+GeForce RTX 5070 Ti (Vulkan), 1280x720, `--benchmark all`, vanilla, two fresh and two
+shared runs alternated] It does not yet. Median frame time, the two fresh runs and then
+the two shared: the first scene, Goodsprings, 2.41 and 2.53 against 2.45 and 2.70 ms (the
+means 0.10 apart, the fresh runs 0.12); the Strip 1.99 and 2.03 against 2.22 and 2.46; the
+Mojave roads 2.32 and 2.70 against 2.71 and 2.76 (the means 0.23 apart, the fresh runs
+0.38); the saloon 1.88 and 2.10 against 2.44 and 2.40; Hoover Dam 1.84 and 1.92 against
+2.27 and 2.22. So the Strip, the saloon and Hoover Dam were slower shared by more than
+their two fresh runs differ, and Goodsprings and the Mojave roads were not.
+Entities, loaded cells and every GPU pass's time were the same in both modes; the
+difference is the render thread's time a frame (the saloon 1.60 ms in the first fresh run,
+2.13 and 2.10 shared), with GPU memory at 1,714 to 2,226 MiB in later shared scenes against 665 to 1,434
+fresh. The frame here is held by the processor at about 2 ms, so 0.4 ms shows; where the
+GPU holds the frame it may not [hypothesis]. What the render thread still carries after a
+travel is not traced.
 
 ## Optional suites
 
@@ -134,11 +200,13 @@ preset has pooled `overall` frame statistics and ordered `scenes`. Each scene re
 the exact `path`, `load_s`, `warmup_s`, `conditions`, `stats`, `frames` and `gpu_samples`.
 Conditions include the CPU and adapter, driver and backend, physical resolution, Bevy
 window present-mode setting, loaded plugin names, graphics features, MSAA, FOV, stream
-radius and requested and observed upscaler. An Auto present mode describes the
-engine's request to the driver.
+radius, requested and observed upscaler, drawn lamp-shadow mode, and the process mode
+and ordinal ([Shared process](#shared-process)); reports written before those two
+fields existed load as `fresh` and 0. An Auto present mode describes the engine's
+request to the driver.
 
-[design] Load time starts at child entry and ends when the starting streamer settles and
-generated terrain has no pending work. The camera stays at the first key for at least
+[design] Load time starts at child entry (in a shared process, at the travel into the
+scene) and ends when the streamer settles and generated terrain has no pending work. The camera stays at the first key for at least
 the requested warmup, until the render pipeline gate reports no pending work.
 The benchmark then measures whole update-to-update monotonic intervals, including a
 possible final interval that crosses the nominal path endpoint. Only those intervals

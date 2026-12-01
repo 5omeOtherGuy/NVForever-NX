@@ -82,13 +82,18 @@ total = 28896
 # same with and without the change [measured 2026-11-14, lonesome-road-launch, fnvtool script run].
 # 2489 -> 2491: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
 # V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
-said = 2508
+# 2508 -> 2510: #5013, a quest's speaker conditions open a fixed-speaker line. The
+# companion-ede chain now plays ED-E's audio logs of "ED-E My Love" (vDialogueEDE) through
+# EDEDialoguePackage02/03, and lines 0x00157F17 and 0x00158829 are said; both are in that
+# chain's coverage log on main [measured 2026-12-01, fnvtool script cover --log-dir] (#5129).
+said = 2510
 
 [summary.actors]
 with_lines = 704
 # 267 -> 268: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
 # V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
-touched = 269
+# 269 -> 270: #5013's two audio-log lines above (companion-ede): one more actor says a line (#5129).
+touched = 270
 
 [summary.results.info]
 total = 8639

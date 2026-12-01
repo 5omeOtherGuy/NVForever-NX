@@ -1416,10 +1416,12 @@ fn register_graphics(app: &mut App) {
             |w| w.resource::<Graphics>().glow,
             |w, on| w.resource_mut::<Graphics>().glow = on,
         ),
+        // Runs with the light glow or under the run's Physical lighting (graphics.rs `apply`,
+        // graphics-enhanced.md); greyed in the game by `eye_status` (#5135).
         (
             "eye-adaptation",
             "Eye adaptation",
-            "On: dark views brighten after a moment, as the eye gets used to the dark, by the place's image space. Needs the light glow.",
+            "On: dark views brighten after a moment, as the eye gets used to the dark, by the place's image space. Needs the light glow or Physical lighting.",
             "--graphics-only",
             |w| w.resource::<Graphics>().eye_adaptation,
             |w, on| w.resource_mut::<Graphics>().eye_adaptation = on,
@@ -1489,11 +1491,12 @@ fn register_graphics(app: &mut App) {
         ),
         // #3322: needs Authored materials (nvf_settings_layout NEEDS, for the next start) and
         // the run's state of it (`parallax_status`), whose height maps it draws; switched
-        // while the game runs (terrain.rs `sync_parallax`).
+        // while the game runs (terrain.rs `sync_parallax`). Greyed while anti-tiling is on,
+        // under which the march never runs (#5135; NEEDS_CHOICE, `parallax_status`).
         (
             "terrain-parallax",
             "Terrain parallax",
-            "On: ground textures a texture pack gives height maps for (textures\\pbr\\) show depth near you, for some GPU time. Without such a pack nothing changes.",
+            "On: ground with height maps (textures\\pbr\\ sets or a ground pack's diffuse alpha) shows depth near you, for some GPU time. Not with anti-tiling.",
             "--graphics-only",
             |w| w.resource::<Graphics>().terrain_parallax,
             |w, on| w.resource_mut::<Graphics>().terrain_parallax = on,
@@ -1622,7 +1625,16 @@ fn register_graphics(app: &mut App) {
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
     // World decal limit (#3776; decals.rs).
     crate::decals::add_row(app, GROUP_GRAPHICS);
-    nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| parallax_status(nvf_assets::authored::enabled(), w.get_resource::<Graphics>().is_some_and(|g| g.authored_materials)));
+    // #5135: eye adaptation runs under the run's Physical lighting even with the light glow
+    // off (graphics.rs `apply`), so the game's page greys the row by both. The launcher keeps
+    // the shared NEEDS rule on the glow alone: its rules cannot say "or", and Physical
+    // lighting takes effect only at the next start, which is what the launcher shows.
+    nvf_play::settings::set_needs_in_game(app, "eye-adaptation", |w| eye_status(w.get_resource::<Graphics>().is_some_and(|g| g.glow), nvf_assets::authored::physical_pbr()));
+    nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| {
+        let g = w.get_resource::<Graphics>();
+        // By the anti-tiling switch alone: it differs from where anti-tiling applies only with the test argument `--terrain-tile 0`.
+        parallax_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_anti_tiling))
+    });
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
     // wanted at a strength above 0 (they yield to it where it draws, shafts.rs): the game's page
@@ -1683,17 +1695,34 @@ fn air_strength_slider() -> Slider {
 /// saved value (`row`, which the launcher's NEEDS rule follows for the next start): free
 /// while the run has authored materials, even with the row turned off for the next start
 /// (the height maps stay loaded); greyed with a restart note while the row is on but the run
-/// started without them; the NEEDS words while both are off [design, #3322 review].
-pub(crate) fn parallax_status(session: bool, row: bool) -> Option<&'static str> {
+/// started without them; the NEEDS words while both are off [design, #3322 review]. Then,
+/// in the shared rules' order (NEEDS before NEEDS_CHOICE), greyed while Terrain anti-tiling
+/// is on (`anti_tiling`), under which the march never runs: this rule is read instead of the
+/// shared ones, so it says that itself [design, #5135].
+pub(crate) fn parallax_status(session: bool, row: bool, anti_tiling: bool) -> Option<&'static str> {
     match (session, row) {
-        (true, _) => None,
+        (true, _) => anti_tiling.then_some(PARALLAX_ANTI_TILING),
         (false, true) => Some(PARALLAX_RESTART),
         (false, false) => Some(PARALLAX_NEEDS),
     }
 }
 
+/// The Eye adaptation row's availability in the game: free with the light glow on (`glow`)
+/// or under this run's Physical lighting (`physical`, nvf_assets `authored::physical_pbr`,
+/// fixed at the start, as the camera's HDR and auto exposure follow it), else the shared
+/// NEEDS words [design, #5135].
+pub(crate) fn eye_status(glow: bool, physical: bool) -> Option<&'static str> {
+    (!glow && !physical).then_some(EYE_NEEDS)
+}
+
+/// The NEEDS words of the Eye adaptation row (nvf_settings_layout `NEEDS`).
+pub(crate) const EYE_NEEDS: &str = "Needs Light Glow (HDR).";
+
 /// The NEEDS words of the Terrain parallax row (nvf_settings_layout `NEEDS`).
 pub(crate) const PARALLAX_NEEDS: &str = "Needs Authored Materials.";
+
+/// The NEEDS_CHOICE words of the Terrain parallax row while anti-tiling is on (#5135).
+pub(crate) const PARALLAX_ANTI_TILING: &str = "Not with Terrain anti-tiling.";
 
 /// What the Terrain parallax row says while Authored materials waits for the next start.
 pub(crate) const PARALLAX_RESTART: &str = "After a restart (Authored Materials)";
@@ -1735,7 +1764,7 @@ pub(crate) fn physical_pbr_after_ini(command_line: bool, given: Option<&nvf_play
 }
 
 /// The Subsurface scattering row's note (graphics-enhanced.md §3.26).
-const SSS_NOTE: &str = "On: light passes softly through skin; eyes get a wet cornea, hair a strand sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at the next start. Not in the original.";
+const SSS_NOTE: &str = "On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and a restart. Not in the original.";
 
 /// The run's Subsurface scattering state, decided before the first shader hook and material
 /// by [`physical_pbr_after_ini`]'s rule (`NVF_SSS=1`/`0` overrides in a build with the
@@ -3563,14 +3592,20 @@ dlss-model=Preset K
     /// #3322 review: in the game the Terrain parallax row follows the run's Authored
     /// materials state, not the row's saved value (the launcher's NEEDS rule, for the next
     /// start): free while the run has them, even with the row turned off; greyed with a
-    /// restart note while the row is on but the run started without them.
+    /// restart note while the row is on but the run started without them. #5135: greyed
+    /// while Terrain anti-tiling is on, after the Authored materials words, as the shared
+    /// rules have it.
     #[test]
     fn the_terrain_parallax_row_follows_this_runs_authored_materials() {
-        assert_eq!(parallax_status(true, true), None);
-        assert_eq!(parallax_status(true, false), None, "turned off for the next start: still drawn this run");
-        assert_eq!(parallax_status(false, true), Some(PARALLAX_RESTART));
-        assert_eq!(parallax_status(false, false), Some(PARALLAX_NEEDS));
-        assert_eq!(nvf_settings_layout_why("terrain-parallax"), Some(PARALLAX_NEEDS), "the same words as the shared NEEDS rule");
+        assert_eq!(parallax_status(true, true, false), None);
+        assert_eq!(parallax_status(true, false, false), None, "turned off for the next start: still drawn this run");
+        assert_eq!(parallax_status(false, true, false), Some(PARALLAX_RESTART));
+        assert_eq!(parallax_status(false, false, false), Some(PARALLAX_NEEDS));
+        assert_eq!(parallax_status(true, true, true), Some(PARALLAX_ANTI_TILING), "no march under anti-tiling");
+        assert_eq!(parallax_status(false, false, true), Some(PARALLAX_NEEDS), "the Authored materials words first");
+        assert_eq!(parallax_status(false, true, true), Some(PARALLAX_RESTART));
+        let shared: Vec<_> = nvf_play::settings_layout::needs("terrain-parallax").iter().map(|r| (r.parent, r.choices, r.why)).collect();
+        assert_eq!(shared, [("authored-materials", &[][..], PARALLAX_NEEDS), ("terrain-anti-tiling", &["Off"][..], PARALLAX_ANTI_TILING)], "the same words and order as the shared rules");
         assert!(PARALLAX_RESTART.len() <= 40);
         let mut app = rows_app();
         let i = row(&app, "terrain-parallax");
@@ -3578,11 +3613,33 @@ dlss-model=Preset K
         assert_eq!(status(&app), None, "Authored materials on, as this run's");
         app.world_mut().resource_mut::<Graphics>().authored_materials = false;
         assert_eq!(status(&app), None, "the saved row off does not grey it while this run has them");
-        assert!(!app.world().resource::<nvf_play::settings::Settings>().list()[i].note.contains("original"), "the page note says what the row adds, not what the original lacks (observer check 268: it draws none)");
+        app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = true;
+        assert_eq!(status(&app), Some(PARALLAX_ANTI_TILING), "greyed with anti-tiling on");
+        app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = false;
+        assert_eq!(status(&app), None);
+        let note = app.world().resource::<nvf_play::settings::Settings>().list()[i].note;
+        assert!(!note.contains("original"), "the page note says what the row adds, not what the original lacks (observer check 268: it draws none)");
+        assert!(note.contains("anti-tiling") && note.contains("diffuse alpha"), "{note}");
+    }
 
-        fn nvf_settings_layout_why(key: &str) -> Option<&'static str> {
-            nvf_play::settings_layout::needs(key).first().map(|r| r.why)
-        }
+    /// #5135: the Eye adaptation row is greyed in the game only while neither the light glow
+    /// nor this run's Physical lighting is on (it runs under either, graphics.rs `apply`),
+    /// with the shared NEEDS words; its note says so in two lines' worth.
+    #[test]
+    fn the_eye_adaptation_row_follows_the_glow_or_this_runs_physical_lighting() {
+        assert_eq!(eye_status(true, false), None);
+        assert_eq!(eye_status(true, true), None);
+        assert_eq!(eye_status(false, true), None, "Physical lighting makes the view HDR: it runs");
+        assert_eq!(eye_status(false, false), Some(EYE_NEEDS));
+        assert_eq!(nvf_play::settings_layout::needs("eye-adaptation").first().map(|r| (r.parent, r.why)), Some(("glow", EYE_NEEDS)), "the same words as the shared NEEDS rule");
+        let mut app = rows_app();
+        let i = row(&app, "eye-adaptation");
+        let status = |app: &App| app.world().resource::<nvf_play::settings::Settings>().disabled_status(app.world(), i);
+        assert_eq!(status(&app), None, "the glow on");
+        app.world_mut().resource_mut::<Graphics>().glow = false;
+        assert_eq!(status(&app), eye_status(false, nvf_assets::authored::physical_pbr()), "by this run's Physical lighting");
+        let note = app.world().resource::<nvf_play::settings::Settings>().list()[i].note;
+        assert!(note.contains("Physical lighting") && note.len() < 158, "{note}");
     }
 
     /// #2661: the mesh terrain blend's row stands among the Graphics switches, off in a

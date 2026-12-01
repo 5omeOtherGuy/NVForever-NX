@@ -93,7 +93,11 @@ Only the sun: the `Sun` light (sky.rs) carries the marker `OutdoorSunLight` whil
 extracted as bevy_pbr's `NvfOutdoorSun`, which sets `DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT`
 in its GPU flags; the hook tests that bit. At night the same light is the moon's, so V
 applies to the moonlight too. Indoors the same entity is the cell's directional light and
-is unmarked. The first-person arms' shade light and menu views' lights never carry it.
+is unmarked. Indoors is one rule for the sun visibility, the cloud shadows' producer, the
+volumetric clouds and the light in the air (sky.rs `indoors`, #5077): the streamer holds an
+interior cell, or the sky has interior lighting; an interior cell without lighting of its own
+leaves the sky's unset and is indoors by the streamer's cell alone. The first-person arms'
+shade light and menu views' lights never carry it.
 
 Which views: the world camera (`FlyCam`), the water reflection camera and a scope's lens
 camera. While Cloud shadows is switched on they keep their bindings, layout key bit and

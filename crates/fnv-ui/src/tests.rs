@@ -1897,6 +1897,33 @@ fn uio_bt_admission_retains_unknown_operator_diagnostics_and_boolean_controls() 
 }
 
 #[test]
+fn reshaping_items_visits_only_the_stats_menu_and_its_cross_menu_reader() {
+    let rows = r#"<text name="Item"><x><copy src="parent()" trait="x"/></x></text>"#.repeat(1_358);
+    let items = format!(r#"<menu name="Items"><x>12</x>{rows}</menu>"#);
+    let src = MemSource::default()
+        .with("stats.xml", r#"<menu name="Stats"><x><copy src="me()" trait="childcount"/></x></menu>"#)
+        .with("items.xml", &items)
+        .with("hud.xml", r#"<menu name="HUD"><_read><copy src="sibling(Stats)" trait="x"/></_read></menu>"#)
+        .with("mcm.xml", r#"<menu name="MCM"><x><copy src="globals()" trait="_mcm"/></x></menu>"#);
+    let mut ui = Ui::new();
+    let stats = ui.load_menu(&src, "stats.xml").unwrap();
+    ui.load_menu(&src, "items.xml").unwrap();
+    ui.load_menu(&src, "hud.xml").unwrap();
+    ui.load_menu(&src, "mcm.xml").unwrap();
+    ui.update();
+    ui.expression_visits = 0;
+    assert!(ui.inject_text(&src, "Stats", r#"<rect name="StatRow"/>"#));
+    ui.update();
+    assert_eq!(ui.get_float("HUD/_read"), Some(1.0));
+    assert!(ui.expression_visits <= 3, "{} expressions visited", ui.expression_visits);
+
+    let row = ui.tile(stats).children[0];
+    ui.unload_tile(row);
+    ui.update();
+    assert_eq!(ui.get_float("HUD/_read"), Some(0.0));
+}
+
+#[test]
 fn scoped_invalidation_keeps_unrelated_menus_and_subtrees_untouched() {
     use std::sync::atomic::Ordering::Relaxed;
     let src = MemSource::default()

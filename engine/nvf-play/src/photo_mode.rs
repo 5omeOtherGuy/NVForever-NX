@@ -662,7 +662,7 @@ impl PhotoMode {
     pub fn depth_of_field(&self) -> Option<PhotoDof> {
         let s = &self.settings;
         let n = f_number(s.get(Setting::Aperture));
-        let Some(n) = n.filter(|_| self.on) else { return None };
+        let n = n.filter(|_| self.on)?;
         let strength = blur_strength(n, crate::free_cam::vertical_fov(s.fov));
         let focus = focus_units(s.get(Setting::Focus)).unwrap_or(self.auto_focus).max(1.0);
         let sharp = (focus * DOF_SHARP.0 + DOF_SHARP.1) * sharp_scale(n);
@@ -1273,7 +1273,7 @@ fn place(
                 }
             }
             // Locked: the camera stays where it is, whatever the mouse and keys do.
-            Route::Camera(i) => camera_inputs = Some((i, fast)).filter(|_| !f.locked),
+            Route::Camera(i) => camera_inputs = (!f.locked).then_some((i, fast)),
         }
     }
     if let Some((i, fast)) = camera_inputs {

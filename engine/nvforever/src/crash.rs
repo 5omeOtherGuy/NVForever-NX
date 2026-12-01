@@ -340,17 +340,26 @@ const ALLOC_FAIL_LINES: u32 = 4;
 /// Allocations that failed in this run.
 static ALLOC_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The system allocator, which says in the run log when it has no memory to give (#2755).
+/// Backing allocator for [`SaysWhenEmpty`]: `mimalloc` on desktop platforms (#5244), or
+/// `std::alloc::System` on Android and under `--features system-allocator` (for A/B checks).
+#[cfg(all(not(target_os = "android"), not(feature = "system-allocator")))]
+static BACKING_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(any(target_os = "android", feature = "system-allocator"))]
+static BACKING_ALLOCATOR: std::alloc::System = std::alloc::System;
+
+/// Global allocator wrapper that logs to the run log when an allocation fails (#2755), backed
+/// by `mimalloc` on desktop platforms (#5244) to avoid Windows Segment Heap contention.
 /// Rust aborts when an allocation fails and its caller cannot go on: on Windows that is a
 /// fail-fast, which no exception filter sees (native_crash.rs), so the run log just stopped.
 /// Rust's own "memory allocation of N bytes failed" goes to the console only.
 pub struct SaysWhenEmpty;
 
-// SAFETY: every call goes to the system allocator unchanged; a null answer is only noted.
+// SAFETY: every call goes to `BACKING_ALLOCATOR` unchanged; a null answer is only noted.
 unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // SAFETY: the caller's contract is System's.
-        let p = unsafe { std::alloc::System.alloc(layout) };
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        let p = unsafe { BACKING_ALLOCATOR.alloc(layout) };
         if p.is_null() {
             alloc_failed(layout.size());
         }
@@ -358,13 +367,13 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        // SAFETY: the caller's contract is System's.
-        unsafe { std::alloc::System.dealloc(ptr, layout) }
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        unsafe { BACKING_ALLOCATOR.dealloc(ptr, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // SAFETY: the caller's contract is System's.
-        let p = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        let p = unsafe { BACKING_ALLOCATOR.alloc_zeroed(layout) };
         if p.is_null() {
             alloc_failed(layout.size());
         }
@@ -372,8 +381,8 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: the caller's contract is System's.
-        let p = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        let p = unsafe { BACKING_ALLOCATOR.realloc(ptr, layout, new_size) };
         if p.is_null() {
             alloc_failed(new_size);
         }

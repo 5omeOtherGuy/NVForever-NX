@@ -87,6 +87,8 @@ ash = { version = "0.38", default-features = false }
 tracy-client = { version = "0.19", optional = true, default-features = false, features = ["ondemand", "only-localhost"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# Fast thread-local global allocator backing `crash::SaysWhenEmpty` (#5244; MIT).
+mimalloc = { version = "0.1", default-features = false }
 # Player reports (reports/upload.rs): HTTPS through the system's TLS (Windows: SChannel;
 # Linux: the system's OpenSSL, the same build nvf-dlss-files already brings there, #3144)
 # and the system's certificates, not rustls. `native-tls-no-default`, not `native-tls`:
@@ -164,3 +166,6 @@ profile = ["bevy/trace", "fnv-phys/solver-timers"]
 tracy = ["profile", "bevy/trace_tracy", "dep:tracy-client"]
 # Tracy with every allocation tracked too (slower).
 tracy-memory = ["tracy", "bevy/trace_tracy_memory"]
+# Opt-out to the OS allocator (`std::alloc::System`) inside `crash::SaysWhenEmpty`, for A/B
+# comparison against `mimalloc` (#5244).
+system-allocator = []

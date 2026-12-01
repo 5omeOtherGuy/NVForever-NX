@@ -763,12 +763,12 @@ mod tests {
         cube.extend_from_slice(&own[128..].repeat(5));
         assert!(Dds::parse(&cube).is_ok());
         assert!(!cached_dds_usable(&cube));
-        // A legacy volume (capability bit 0x200000, depth 4): fnv-dds still parses it as
-        // one chain, but it is not what the writer emits.
+        // A legacy volume (capability bit 0x200000, depth 4): fnv-dds refuses it (#5132),
+        // and it is not what the writer emits either.
         let mut volume = own.clone();
         set(&mut volume, 24, 4);
         set(&mut volume, 112, 0x20_0000);
-        assert!(Dds::parse(&volume).is_ok());
+        assert!(Dds::parse(&volume).is_err());
         assert!(!cached_dds_usable(&volume));
         // Five levels for an 8×8 texture (at most four), with the data a parse needs.
         let mut deep = own.clone();

@@ -74,6 +74,12 @@ which the original draws textured; refused, they drew white (#4488)].
   Uncompressed levels take w × h × (bit count / 8) bytes.
 - Cube maps (capabilities-2 value 0xFE00: cube map with all six faces [documented: MS
   DDS]) store six faces one after another, each a full mip chain. Six files are cube maps.
+- A volume texture is marked by capabilities-2 bit 0x200000 (`DDSCAPS2_VOLUME` [documented:
+  MS "DDS_HEADER", dwCaps2]). `Dds::parse` refuses a legacy file with that bit and a
+  depth over 1 as `Unsupported`, as it refuses a DX10 volume (§6.3): it does not size the
+  slices, and cutting them as one 2D chain would give the lower levels another slice's data
+  [design: #5132]. One slice (depth 0 or 1) has the 2D layout and is read as a 2D texture.
+  The depth field alone does not make a volume.
 - The bytes after the 128-byte header equal the sum above exactly; no file has trailing
   data.
 - Mods' files are not all exact [observed: Classic Fallout Weapons, 78 of its 468

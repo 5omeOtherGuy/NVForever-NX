@@ -129,6 +129,18 @@ them correctly.
 - Recommended formats: `_orm` **BC7** (or BC1 when its quality is enough), `_n` **BC5**
   (unsigned), `_p` **BC4** (unsigned). BC1 and BC3 will be accepted for `_orm` and `_n`
   from stage 3, and for `_p` when height maps land (stage 4); `_albedo` stays reserved.
+- [design] The formats above are the publishing rule, the list `fnvtool pbr check` applies
+  (`fnv_pbr::allowed_formats`, #5132). The engine judges `_p` by the same list. For `_orm`
+  it is more lenient: it refuses only a format whose channels it would misread, one
+  without three colour channels (BC4, BC5, L8, A8L8), with one warning naming the file
+  and its format, and the shapes keep the game's material (a one-channel BC4 `_orm` would
+  otherwise read as roughness 0, a mirror). It still draws an `_orm` in DXT3 or an
+  uncompressed colour layout (A8R8G8B8 and the like), whose red, green and blue read
+  right; its own generated test packs use the uncompressed form for exact values. The
+  check refuses those, so a pack that passes it never relies on them. A loose `_orm` or
+  `_p` is judged by its header before it is loaded, so a refused one is never decoded or
+  uploaded; one in an archive is judged by its own format once decoded [documented:
+  `authored.rs` `orm_refusal`, `header_source`].
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0
@@ -154,7 +166,9 @@ them correctly.
   `textures` folder or the `pbr` folder). It reads each file's DDS headers and size and the
   scalar files: formats per member, sides that are multiples of 4, mip chains, cut-off or
   padded files, `_SRGB` codes, incomplete sets and unmatched files, and it estimates the
-  pack's GPU memory; it exits non-zero on an error. It does not decode or judge the maps'
+  pack's GPU memory (the members the engine would load once the pack passes: no `_n` of a
+  height-only set or beside an `_orm` with an error, no `_p` at a depth of 0); it exits
+  non-zero on an error. It does not decode or judge the maps'
   content (whether the roughness or normals look right): view them in the engine.
 
 ## Scalars: `<stem>.toml`
@@ -422,8 +436,10 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   multiple of 4 is refused as well, with one warning naming the file and its size, as the
   validator refuses it (`not-block-aligned`), although the engine could decode an allowed
   format off the grid on the CPU [documented: `authored.rs` `height_size_refusal`]. The size
-  is the file's own, noted when it is decoded (`note_source`); a `_p` whose source the
-  engine did not note is judged by its uploaded format only.
+  is the file's own, read from a loose file's header before it is loaded (`header_source`)
+  or noted when it is decoded (`note_source`); a `_p` whose source the engine did not note
+  is judged by its uploaded format only. The refusal is its own warning, also for a file
+  whose header names an sRGB format and so already got the sRGB note (#5132).
 - [design] **Development switches** (aids for choosing the method, the layers and the
   alpha-tested rule by picture and by frame time without a rebuild; off by default, read once
   at the start, a line in the log when one is set; text that is garbage or out of range is

@@ -156,8 +156,9 @@ pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
 pub const DEBUG_EDIT: usize = 5;
 
 /// The point light line of lights/display_shader.rs `PHYSICAL_EDITS` (the light's whole
-/// linear contribution, diffuse and highlight together).
-pub const PHYSICAL_POINT_LINE: &str = "        direct_light += light_contrib * shadow; // nvf_physical_point\n";
+/// linear contribution, diffuse and highlight together), with its gate: first-person shapes
+/// keep #5133's flashlight line, where the occlusion is 1 anyway.
+pub const PHYSICAL_POINT_LINE: &str = "        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_point\n";
 
 /// The same kept without the def, and its twin taking the lamps' factor in a world view: the
 /// whole factor where the light's shadow is not looked up for this fragment, the share of it
@@ -165,21 +166,21 @@ pub const PHYSICAL_POINT_LINE: &str = "        direct_light += light_contrib * s
 /// view (`nvf_display` false: the Pip-Boy, the scopes, the minigames) the light stays whole.
 /// The physical loop adds a lamp's diffuse light and highlight as one, so its highlight takes
 /// the diffuse factor here, not `nvf_specular_visibility` [design].
-pub const PHYSICAL_POINT_LINE_HOOKED: &str = "        @if(!NVF_AMBIENT_OCCLUSION)
+pub const PHYSICAL_POINT_LINE_HOOKED: &str = "        @if(!FIRST_PERSON_DEPTH && !NVF_AMBIENT_OCCLUSION)
         direct_light += light_contrib * shadow; // nvf_physical_point
         // NVForever ambient occlusion (nvforever ssao_lighting.rs): the lamps' factor, a share of it with a shadow here.
-        @if(NVF_AMBIENT_OCCLUSION)
+        @if(!FIRST_PERSON_DEPTH && NVF_AMBIENT_OCCLUSION)
         direct_light += light_contrib * shadow * select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
 ";
 
 /// The spot light line of lights/display_shader.rs `PHYSICAL_EDITS`.
-pub const PHYSICAL_SPOT_LINE: &str = "        direct_light += light_contrib * shadow; // nvf_physical_spot\n";
+pub const PHYSICAL_SPOT_LINE: &str = "        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_spot\n";
 
 /// As [`PHYSICAL_POINT_LINE_HOOKED`], for spot lights.
-pub const PHYSICAL_SPOT_LINE_HOOKED: &str = "        @if(!NVF_AMBIENT_OCCLUSION)
+pub const PHYSICAL_SPOT_LINE_HOOKED: &str = "        @if(!FIRST_PERSON_DEPTH && !NVF_AMBIENT_OCCLUSION)
         direct_light += light_contrib * shadow; // nvf_physical_spot
         // NVForever ambient occlusion (nvforever ssao_lighting.rs): the lamps' factor, a share of it with a shadow here.
-        @if(NVF_AMBIENT_OCCLUSION)
+        @if(!FIRST_PERSON_DEPTH && NVF_AMBIENT_OCCLUSION)
         direct_light += light_contrib * shadow * select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
 ";
 

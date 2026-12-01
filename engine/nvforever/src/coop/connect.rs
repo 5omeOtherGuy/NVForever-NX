@@ -326,6 +326,15 @@ pub(super) fn online_event(coop: &mut Coop, e: OnlineEvent, notes: &mut Vec<Stri
             coop.control = None;
             coop.fail(&why);
         }
+        // In the host's game until now: the session ended, not a join that failed.
+        OnlineEvent::Dropped(why) => {
+            info!("co-op: the session ended: {why}");
+            coop.link = None;
+            coop.control = None;
+            let shown = fnv_util::words::tr_str(&why).to_string();
+            coop.joining = Joining::Failed(shown.clone());
+            notes.push(shown);
+        }
         OnlineEvent::HostAt(at) => info!("co-op: the host is at {at}: saying hello there"),
         OnlineEvent::HostVia(at) => info!("co-op: the host is reached through another player at {at} (relayed)"),
         OnlineEvent::RelayFor(peer) => info!("co-op: relaying for guest {peer}, who cannot reach the host"),

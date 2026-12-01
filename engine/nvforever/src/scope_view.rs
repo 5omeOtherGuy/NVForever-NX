@@ -11,6 +11,18 @@
 //!   (`scope_composite_pass`, `scope_composite.wesl`) [design]. Black bars stand beyond the
 //!   mask's sides on wider screens, sized to the model's horizontal mask extent [design]. The
 //!   materials are the model's own (additive shapes use linear add on the off-screen target).
+//! - **The picture's memory** (#4781): the picture does not change while the scope is up
+//!   (the sway turns the main view), so its cameras render it once and are then despawned
+//!   with the shapes they drew: they stay on until the render world has drawn every shape
+//!   of it ([`PictureCheck`]: mesh, material and pipeline ready for its own camera's view)
+//!   on [`PICTURE_READY_FRAMES`] frames in a row.
+//!   A camera that is on gets its own window-sized view targets; at 4x MSAA, 3440x1440,
+//!   they were about 217 MB beside the picture's 20 MB [observed: `NVF_PLAY_TEST_SAMPLE`
+//!   allocator labels, upstream main 6c393607a, #4781, then one camera]. They render
+//!   without MSAA or transmission. The pictures are kept (their images held in `Drawn`),
+//!   out of the composite while the scope is down, and composited again at the next
+//!   scope-up with the same model and window size; another model, the 3D lens or another
+//!   window size makes them anew.
 //! - **Night vision** (§4): a night-vision scope holds `NightScopeISFX` on the screen at its
 //!   first keys in an interior or at night [documented: GECK wiki "Weapons"; hypothesis:
 //!   the record, and night as sunset's end to sunrise's start].
@@ -31,17 +43,21 @@ use crate::scope_lens::LensMount;
 use crate::sky::SkyState;
 use crate::world::WorldData;
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::RenderLayers;
+use bevy::asset::UntypedAssetId;
+use bevy::camera::visibility::{RenderLayers, ViewVisibility};
 use bevy::camera::{ImageRenderTarget, RenderTarget, ScalingMode};
 use bevy::core_pipeline::fullscreen_material::fullscreen_material_system;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::light::AmbientLight;
 use bevy::math::Affine3A;
-use bevy::pbr::DistanceFog;
+use bevy::pbr::{DistanceFog, PreparedMaterial, RenderMaterialInstances, ScreenSpaceTransmission, SpecializedMaterialPipelineCache};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::material_bind_groups::MaterialBindGroupAllocators;
+use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d};
 use bevy::render::render_resource::{
@@ -52,8 +68,9 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::GpuImage;
+use bevy::render::sync_world::MainEntity;
 use bevy::render::view::{ExtractedView, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::window::PrimaryWindow;
 use fnv_nif::anim::TransformTrack;
 use nvf_assets::data::GameData;
@@ -63,6 +80,7 @@ use nvf_play::aim_zoom::Scope;
 use nvf_play::combat::Combat;
 use nvf_play::player::{Player, MAX_PITCH};
 use nvf_play::PlayerCamera;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 
 /// The render layer of the scope's `over` picture (opaque mask, side bars, reticle) and its camera.
@@ -223,8 +241,10 @@ impl Plugin for ScopeViewPlugin {
                     // After the desert haze and the aerial perspective (fog.rs FogWriters): the
                     // lens copies the main camera's fog.
                     lens_camera.after(show).after(crate::fog::FogWriters),
+                    settle_picture.after(show),
                 ),
             )
+            .init_resource::<PictureCheck>()
             // After underwater_fog in PostUpdate so the 3D scope lens receives the current
             // frame's underwater fog or freshly restored weather/interior fog.
             .add_systems(PostUpdate, sync_lens_fog.after(crate::underwater::underwater_fog));
@@ -234,6 +254,130 @@ impl Plugin for ScopeViewPlugin {
             .add_systems(Render, prepare_scope_composite.in_set(RenderSystems::Prepare))
             .add_systems(Core3d, scope_composite_pass.in_set(Core3dSystems::PostProcess).after(fullscreen_material_system::<ImageSpaceGrade>));
     }
+
+    fn finish(&self, app: &mut App) {
+        let Some(check) = app.world().get_resource::<PictureCheck>().cloned() else { return };
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render
+                .insert_resource(check)
+                .add_systems(ExtractSchedule, extract_picture_check)
+                .add_systems(Render, observe_picture.in_set(RenderSystems::Cleanup));
+        }
+    }
+}
+
+/// Render frames in a row with the whole picture drawn before its cameras are turned off
+/// [engineering choice: the first frame drawn plus one, for a pipeline compiled during it].
+pub const PICTURE_READY_FRAMES: u32 = 2;
+
+/// One shape of the 2D picture as the render world checks it: the camera that draws it
+/// (`over`, `multiply` or `add`), the shape, its mesh and its material.
+type PictureShape = (MainEntity, MainEntity, AssetId<Mesh>, UntypedAssetId);
+
+/// The 2D picture's cameras and shapes as the render world checks them (#4781): set by
+/// [`show`] while the picture's cameras render, empty otherwise. `ready` counts the render
+/// frames in a row on which every shape was drawable for its camera's view; shared by
+/// both worlds.
+#[derive(Resource, Clone, Default)]
+struct PictureCheck {
+    cameras: Vec<MainEntity>,
+    /// The cameras render this frame (they are on).
+    active: bool,
+    shapes: Vec<PictureShape>,
+    ready: Arc<AtomicU32>,
+}
+
+/// The shapes the cameras see, only: one outside its camera's view is culled and never
+/// drawn (the side bars on a screen of 16:10 or narrower) [observed: 1280x800, the bars
+/// never queued, the picture waited for them]. Each pass has a render layer of its own
+/// with one camera on it, so a shape's `ViewVisibility` is its visibility in its camera.
+fn extract_picture_check(main: Extract<Res<PictureCheck>>, seen: Extract<Query<&ViewVisibility>>, mut render: ResMut<PictureCheck>) {
+    render.cameras.clone_from(&main.cameras);
+    render.active = main.active;
+    render.shapes.clear();
+    render.shapes.extend(main.shapes.iter().filter(|(_, e, _, _)| seen.get(e.id()).is_ok_and(|v| v.get())).copied());
+}
+
+/// Count the frame as drawn when every shape's mesh and material are on the GPU (the
+/// material only prepares once its textures are) and its pipeline for its camera's view
+/// is compiled [design: as android_render_admission.rs `Observe::flags`].
+#[allow(clippy::too_many_arguments)]
+fn observe_picture(
+    check: Res<PictureCheck>,
+    instances: Res<RenderMaterialInstances>,
+    materials: Res<ErasedRenderAssets<PreparedMaterial>>,
+    allocators: Res<MaterialBindGroupAllocators>,
+    specialized: Res<SpecializedMaterialPipelineCache>,
+    pipelines: Res<PipelineCache>,
+    meshes: Res<RenderAssets<RenderMesh>>,
+    mut waited: Local<u32>,
+) {
+    if check.cameras.is_empty() || !check.active {
+        check.ready.store(0, Relaxed);
+        *waited = 0;
+        return;
+    }
+    // Each test in turn: mesh, material instance, material bound, pipeline asked, pipeline ready.
+    let flags = |(camera, entity, mesh, material): &PictureShape| {
+        let bound = materials.get(*material).is_some_and(|m| allocators.get(&material.type_id()).and_then(|a| a.get(m.binding.group)).is_some_and(|g| g.bind_group().is_some()));
+        let ids: Vec<_> = specialized.iter().filter(|(view, _)| view.main_entity == *camera).filter_map(|(_, e)| e.get(entity)).collect();
+        [meshes.get(*mesh).is_some(), instances.instances.get(entity).is_some_and(|i| i.asset_id == *material), bound, !ids.is_empty(), ids.iter().any(|id| pipelines.get_render_pipeline(**id).is_some())]
+    };
+    if !check.shapes.is_empty() && check.shapes.iter().all(|s| flags(s).iter().all(|f| *f)) {
+        check.ready.fetch_add(1, Relaxed);
+        return;
+    }
+    check.ready.store(0, Relaxed);
+    *waited += 1;
+    // Once, should the picture take long: which test holds it.
+    if *waited == PICTURE_WAIT_LOG_FRAMES {
+        let held: Vec<String> = check.shapes.iter().map(|s| flags(s).iter().map(|f| if *f { '1' } else { '0' }).collect()).collect();
+        let views = specialized.iter().filter(|(view, _)| check.cameras.contains(&view.main_entity)).count();
+        info!("scope view: the picture not drawn after {PICTURE_WAIT_LOG_FRAMES} frames; per shape mesh/instance/bound/asked/ready: {}; views with pipelines for its cameras: {views}", held.join(" "));
+    }
+}
+
+/// Render frames of waiting after which [`observe_picture`] says what holds the picture.
+const PICTURE_WAIT_LOG_FRAMES: u32 = 60;
+
+/// The picture's cameras on while the scope is up and the picture is not yet drawn (off
+/// while it is down). Once drawn, the cameras and the shapes they drew are despawned and
+/// only the pictures' images are kept (`Drawn::images`): a camera turned off keeps its
+/// view targets on its render-world entity [observed: 60 MB still allocated at 3440x1440
+/// with the camera off; vendored bevy_render `extract_cameras` takes away only the
+/// extracted components].
+fn settle_picture(mut commands: Commands, scope: Res<Scope>, mut check: ResMut<PictureCheck>, mut cameras: Query<(Entity, &mut Camera, &mut PictureCamera)>) {
+    if !check.cameras.is_empty() && check.ready.load(Relaxed) >= PICTURE_READY_FRAMES {
+        let frames = check.cameras.iter().filter_map(|c| cameras.get(c.id()).ok()).map(|(_, _, p)| p.frames).max().unwrap_or(0);
+        info!("scope view: picture drawn in {frames} frames; its {} camera(s) and shapes are gone, the picture kept", check.cameras.len());
+        for camera in check.cameras.drain(..) {
+            commands.entity(camera.id()).try_despawn();
+        }
+        for (_, shape, _, _) in check.shapes.drain(..) {
+            commands.entity(shape.id()).try_despawn();
+        }
+        check.active = false;
+        check.ready.store(0, Relaxed);
+        return;
+    }
+    let on = scope.on && !scope.lens_3d;
+    for (_, mut camera, mut pic) in &mut cameras {
+        if on {
+            pic.frames += 1;
+        }
+        if camera.is_active != on {
+            camera.is_active = on;
+        }
+    }
+    if !check.cameras.is_empty() && check.active != on {
+        check.active = on;
+    }
+}
+
+/// A camera of the 2D picture, while it has not drawn the picture yet.
+#[derive(Component, Default)]
+struct PictureCamera {
+    frames: u32,
 }
 
 /// Render-world pipelines and 1×1 identity fallback views for [`scope_composite_pass`].
@@ -366,14 +510,60 @@ pub fn is_night(hour: f32, sunrise_begin: f32, sunset_end: f32) -> bool {
     h >= sunset_end || h < sunrise_begin
 }
 
-/// The picture as drawn: its entities, the model and the window size it was built for.
+/// The picture as drawn: its entities, the model and the window size it was built for,
+/// and (the 2D picture) its images and what composites them, kept out of the composite
+/// while the scope is down.
 #[derive(Default)]
 struct Drawn {
     entities: Vec<Entity>,
     model: Option<String>,
     lens: bool,
     size: UVec2,
+    /// The 2D picture's images, held here: its cameras, which held them as their targets,
+    /// are gone once it is drawn (`settle_picture`).
+    images: Vec<Handle<Image>>,
+    targets: ScopeCompositeTargets,
+    hidden: bool,
     warned: Option<String>,
+}
+
+/// What [`show`] does with what is drawn, for the scope wanted (`want`: its picture's
+/// model path while up) [design, #4781].
+#[derive(Debug, PartialEq, Eq)]
+enum Keep {
+    /// Leave it as it is.
+    Leave,
+    /// The 2D picture out of the composite (the scope went down) or in again (back up, the same).
+    Hide,
+    Show,
+    /// Despawn it (and build what is wanted, if anything).
+    Remake,
+}
+
+fn keep(drawn_model: Option<&str>, drawn_lens: bool, drawn_size: UVec2, hidden: bool, want: Option<&str>, lens: bool, size: UVec2) -> Keep {
+    let Some(model) = drawn_model else { return Keep::Leave };
+    match want {
+        // The 3D lens goes with its scope; the 2D picture is kept for the next scope-up.
+        None if drawn_lens => Keep::Remake,
+        None => if hidden { Keep::Leave } else { Keep::Hide },
+        Some(w) if w != model || lens != drawn_lens || (!lens && drawn_size != size) => Keep::Remake,
+        Some(_) if hidden => Keep::Show,
+        Some(_) => Keep::Leave,
+    }
+}
+
+/// What [`spawn_scope_overlay`] made.
+struct Overlay {
+    /// Everything spawned: shapes, side bars, cameras.
+    entities: Vec<Entity>,
+    targets: ScopeCompositeTargets,
+    counts: ScopePassCounts,
+    half_width: f32,
+    /// The pictures' images, to be held while they are kept.
+    images: Vec<Handle<Image>>,
+    /// The cameras, and each shape with the camera that draws it (#4781).
+    cameras: Vec<Entity>,
+    shapes: Vec<PictureShape>,
 }
 
 fn overlay_image(images: &mut Assets<Image>, size: UVec2, fill: [u8; 4]) -> Handle<Image> {
@@ -391,9 +581,12 @@ fn overlay_image(images: &mut Assets<Image>, size: UVec2, fill: [u8; 4]) -> Hand
 fn spawn_scope_camera(commands: &mut Commands, name: &'static str, order: isize, clear: Color, target: Handle<Image>, place: Affine3A, layer: RenderLayers) -> Entity {
     let to = |p: Vec3| place.transform_point3(p);
     let eye = Vec3::new(0.0, -1000.0, 0.0);
+    // No MSAA and no transmission: each would add window-sized targets while the camera is
+    // on (module notes, #4781).
     commands
         .spawn((
             Name::new(name),
+            PictureCamera::default(),
             Camera3d::default(),
             Camera { order, clear_color: ClearColorConfig::Custom(clear), ..default() },
             RenderTarget::Image(ImageRenderTarget::from(target)),
@@ -404,7 +597,8 @@ fn spawn_scope_camera(commands: &mut Commands, name: &'static str, order: isize,
                 ..OrthographicProjection::default_3d()
             }),
             Tonemapping::Linear,
-            Msaa::Sample4,
+            Msaa::Off,
+            ScreenSpaceTransmission { steps: 0, ..default() },
             AmbientLight { color: Color::WHITE, brightness: 500.0, ..default() },
             Transform::from_translation(to(eye)).looking_at(to(Vec3::ZERO), Vec3::Y),
             layer,
@@ -422,7 +616,7 @@ fn spawn_scope_overlay(
     images: &mut Assets<Image>,
     plain: &mut Assets<StandardMaterial>,
     size: UVec2,
-) -> (Vec<Entity>, ScopeCompositeTargets, ScopePassCounts, f32) {
+) -> Overlay {
     let over_layer = RenderLayers::layer(SCOPE_LAYER);
     let mul_layer = RenderLayers::layer(SCOPE_MULTIPLY_LAYER);
     let add_layer = RenderLayers::layer(SCOPE_ADDITIVE_LAYER);
@@ -431,6 +625,9 @@ fn spawn_scope_overlay(
     let to = |p: Vec3| place.transform_point3(p);
     let mut entities = Vec::new();
     let mut counts = ScopePassCounts::default();
+    // Each shape the render world must have drawn before the cameras are turned off, by
+    // pass (its camera is known only once spawned, below).
+    let mut by_pass: Vec<(ScopePass, MainEntity, AssetId<Mesh>, UntypedAssetId)> = Vec::new();
     for s in &model.shapes {
         let world = place * model.root * s.transform;
         let name = s.name.as_deref().unwrap_or("");
@@ -460,7 +657,10 @@ fn spawn_scope_overlay(
                 (add_layer.clone(), mat)
             }
         };
-        entities.push(commands.spawn((Name::new(format!("Scope {name}")), Mesh3d(s.mesh.clone()), MeshMaterial3d(mat), Transform::from_matrix(Mat4::from(world)), layer)).id());
+        let material = mat.id().untyped();
+        let e = commands.spawn((Name::new(format!("Scope {name}")), Mesh3d(s.mesh.clone()), MeshMaterial3d(mat), Transform::from_matrix(Mat4::from(world)), layer)).id();
+        by_pass.push((pass, MainEntity::from(e), s.mesh.id(), material));
+        entities.push(e);
     }
     // Black beyond the mask's sides, for screens wider than the mask's own aspect ratio.
     let half_width = mask_half_width_from_bounds(model.bounds);
@@ -468,18 +668,27 @@ fn spawn_scope_overlay(
     let black = plain.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() });
     for side in [-1.0f32, 1.0] {
         let at = to(Vec3::new(side * (half_width + 2.0 * VIEW_HEIGHT - 1.0), 0.0, 0.0));
-        entities.push(commands.spawn((Name::new("Scope side bar"), Mesh3d(bar.clone()), MeshMaterial3d(black.clone()), Transform::from_translation(at), over_layer.clone())).id());
+        let e = commands.spawn((Name::new("Scope side bar"), Mesh3d(bar.clone()), MeshMaterial3d(black.clone()), Transform::from_translation(at), over_layer.clone())).id();
+        by_pass.push((ScopePass::Over, MainEntity::from(e), bar.id(), black.id().untyped()));
+        entities.push(e);
     }
+    let mut cameras = Vec::new();
+    let mut shapes = Vec::new();
+    let mut camera_for = |pass: ScopePass, camera: Entity, cameras: &mut Vec<Entity>| {
+        cameras.push(camera);
+        shapes.extend(by_pass.iter().filter(|(p, ..)| *p == pass).map(|&(_, e, mesh, material)| (MainEntity::from(camera), e, mesh, material)));
+        camera
+    };
     let over_image = overlay_image(images, size, [0, 0, 0, 0]);
-    entities.push(spawn_scope_camera(commands, "Scope camera", -5, Color::NONE, over_image.clone(), place, over_layer));
+    entities.push(camera_for(ScopePass::Over, spawn_scope_camera(commands, "Scope camera", -5, Color::NONE, over_image.clone(), place, over_layer), &mut cameras));
     let mul_image = (counts.multiply > 0).then(|| {
         let img = overlay_image(images, size, [255, 255, 255, 255]);
-        entities.push(spawn_scope_camera(commands, "Scope multiply camera", -6, Color::WHITE, img.clone(), place, mul_layer));
+        entities.push(camera_for(ScopePass::Multiply, spawn_scope_camera(commands, "Scope multiply camera", -6, Color::WHITE, img.clone(), place, mul_layer), &mut cameras));
         img
     });
     let add_image = (counts.add > 0).then(|| {
         let img = overlay_image(images, size, [0, 0, 0, 0]);
-        entities.push(spawn_scope_camera(commands, "Scope add camera", -7, Color::BLACK, img.clone(), place, add_layer));
+        entities.push(camera_for(ScopePass::Add, spawn_scope_camera(commands, "Scope add camera", -7, Color::BLACK, img.clone(), place, add_layer), &mut cameras));
         img
     });
     let targets = ScopeCompositeTargets {
@@ -487,7 +696,8 @@ fn spawn_scope_overlay(
         multiply: mul_image.as_ref().map(Handle::id),
         add: add_image.as_ref().map(Handle::id),
     };
-    (entities, targets, counts, half_width)
+    let images = [Some(over_image), mul_image, add_image].into_iter().flatten().collect();
+    Overlay { entities, targets, counts, half_width, images, cameras, shapes }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -499,17 +709,34 @@ fn show(
     mut composite: ResMut<ScopeCompositeTargets>,
     window: Query<&Window, With<PrimaryWindow>>,
     (mounts, main_cam): (Query<(Entity, &LensMount)>, Query<Entity, With<PlayerCamera>>),
+    mut check: ResMut<PictureCheck>,
     mut drawn: Local<Drawn>,
 ) {
     let size = window.single().map(|w| UVec2::new(w.physical_width().max(1), w.physical_height().max(1))).unwrap_or(UVec2::new(1280, 720));
     let want = scope.model.as_deref().filter(|_| scope.on).map(model_path);
     let lens = scope.lens_3d;
-    if drawn.model.is_some() && (drawn.model != want || drawn.lens != lens || (!lens && drawn.size != size)) {
-        for e in drawn.entities.drain(..) {
-            commands.entity(e).despawn();
+    match keep(drawn.model.as_deref(), drawn.lens, drawn.size, drawn.hidden, want.as_deref(), lens, size) {
+        Keep::Leave => {}
+        k @ (Keep::Hide | Keep::Show) => {
+            drawn.hidden = k == Keep::Hide;
+            *composite = if drawn.hidden { ScopeCompositeTargets::default() } else { drawn.targets.clone() };
+            if !drawn.hidden {
+                info!("scope view: {} shown again (kept)", drawn.model.as_deref().unwrap_or(""));
+            }
         }
-        drawn.model = None;
-        *composite = ScopeCompositeTargets::default();
+        Keep::Remake => {
+            // The 2D picture's cameras and shapes may be gone already (`settle_picture`).
+            for e in drawn.entities.drain(..) {
+                commands.entity(e).try_despawn();
+            }
+            drawn.model = None;
+            drawn.images.clear();
+            drawn.targets = ScopeCompositeTargets::default();
+            drawn.hidden = false;
+            *composite = ScopeCompositeTargets::default();
+            *check = PictureCheck { ready: check.ready.clone(), ..default() };
+            check.ready.store(0, Relaxed);
+        }
     }
     let Some(path) = want else { return };
     if drawn.model.is_some() {
@@ -531,7 +758,7 @@ fn show(
         *composite = ScopeCompositeTargets::default();
         return;
     }
-    let (entities, targets, counts, half_width) = spawn_scope_overlay(
+    let Overlay { entities, targets, counts, half_width, images, cameras, shapes } = spawn_scope_overlay(
         &mut commands,
         &model,
         &mut models.materials,
@@ -540,7 +767,10 @@ fn show(
         &mut plain,
         size,
     );
-    *composite = targets;
+    *composite = targets.clone();
+    check.cameras = cameras.into_iter().map(MainEntity::from).collect();
+    check.shapes = shapes;
+    check.ready.store(0, Relaxed);
     info!(
         "scope view: {path} drawn ({} shapes), {VIEW_HEIGHT} units high ({} over, {} multiply, {} add, mask ±{half_width:.1})",
         model.shapes.len(),
@@ -549,6 +779,8 @@ fn show(
         counts.add,
     );
     drawn.entities = entities;
+    drawn.images = images;
+    drawn.targets = targets;
     drawn.model = Some(path);
     drawn.lens = false;
     drawn.size = size;
@@ -943,6 +1175,68 @@ mod tests {
         assert_eq!(plain, [0.3, 0.5, 0.7]);
     }
 
+    /// #4781: the 2D picture is kept out of the composite across a scope-down and put back
+    /// for the same model and window size; anything else makes it anew; the 3D lens goes
+    /// with it.
+    #[test]
+    fn the_2d_picture_is_kept_between_scope_ups() {
+        let (a, b, s, t) = (Some("meshes\\a.nif"), Some("meshes\\b.nif"), UVec2::new(3440, 1440), UVec2::new(1280, 720));
+        assert_eq!(keep(None, false, s, false, a, false, s), Keep::Leave, "nothing drawn: build");
+        assert_eq!(keep(a, false, s, false, a, false, s), Keep::Leave, "up and drawn");
+        assert_eq!(keep(a, false, s, false, None, false, s), Keep::Hide, "down: hidden, kept");
+        assert_eq!(keep(a, false, s, true, None, false, s), Keep::Leave, "down and hidden");
+        assert_eq!(keep(a, false, s, true, a, false, s), Keep::Show, "up again, the same");
+        assert_eq!(keep(a, false, s, true, None, false, t), Keep::Leave, "a resize while down waits for the next scope-up");
+        assert_eq!(keep(a, false, s, true, a, false, t), Keep::Remake, "up again at another window size");
+        assert_eq!(keep(a, false, s, false, a, false, t), Keep::Remake, "a resize while up");
+        assert_eq!(keep(a, false, s, true, b, false, s), Keep::Remake, "another scope");
+        assert_eq!(keep(a, false, s, true, a, true, s), Keep::Remake, "the 3D lens instead");
+        assert_eq!(keep(a, true, s, false, None, true, s), Keep::Remake, "the 3D lens goes down with its scope");
+        assert_eq!(keep(a, true, s, false, a, true, t), Keep::Leave, "the 3D lens does not follow the window size");
+    }
+
+    /// #4781: every pass's camera renders without MSAA, holds its picture's image, and each
+    /// shape is checked against the camera of its own pass.
+    #[test]
+    fn each_shape_is_checked_against_its_own_passes_camera() {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<NifMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut plain = Assets::<StandardMaterial>::default();
+        let model = PreparedModel {
+            shapes: vec![
+                test_shape("Plane01:0", AlphaMode::Blend, &mut meshes, &mut materials),
+                test_shape("Additive:5", AlphaMode::Add, &mut meshes, &mut materials),
+                test_shape("SuperRedFilter:0", AlphaMode::Multiply, &mut meshes, &mut materials),
+                test_shape("Scope:0", AlphaMode::Opaque, &mut meshes, &mut materials),
+            ],
+            ..default()
+        };
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let overlay = {
+            let mut commands = Commands::new(&mut queue, &world);
+            spawn_scope_overlay(&mut commands, &model, &mut materials, &mut meshes, &mut images, &mut plain, UVec2::new(1280, 720))
+        };
+        queue.apply(&mut world);
+        assert_eq!(overlay.cameras.len(), 3);
+        assert_eq!(overlay.images.len(), 3, "the over, multiply and add pictures are held");
+        assert_eq!(overlay.shapes.len(), 4 + 2, "4 shapes + 2 side bars");
+        for &camera in &overlay.cameras {
+            let c = world.entity(camera);
+            assert_eq!(c.get::<Msaa>(), Some(&Msaa::Off));
+            assert!(c.get::<PictureCamera>().is_some());
+        }
+        let layer_of = |e: Entity| world.entity(e).get::<RenderLayers>().cloned();
+        for (camera, shape, mesh, material) in &overlay.shapes {
+            assert_eq!(layer_of(shape.id()), layer_of(camera.id()), "a shape is checked against the camera that sees it");
+            assert_eq!(world.entity(shape.id()).get::<Mesh3d>().map(|m| m.id()), Some(*mesh));
+            let drawn_with = world.entity(shape.id()).get::<MeshMaterial3d<NifMaterial>>().map(|m| m.id().untyped());
+            let bar = world.entity(shape.id()).get::<MeshMaterial3d<StandardMaterial>>().map(|m| m.id().untyped());
+            assert_eq!(drawn_with.or(bar), Some(*material), "the material checked is the one drawn (the add pass's linear copy)");
+        }
+    }
+
     #[test]
     fn red_glare_five_shape_layout_spawns_multiply_over_white_and_narrower_side_bars() {
         let mut world = World::new();
@@ -963,7 +1257,7 @@ mod tests {
             ..default()
         };
         let mut queue = bevy::ecs::world::CommandQueue::default();
-        let (entities, targets, counts, half_width) = {
+        let Overlay { entities, targets, counts, half_width, .. } = {
             let mut commands = Commands::new(&mut queue, &world);
             spawn_scope_overlay(&mut commands, &model, &mut materials, &mut meshes, &mut images, &mut plain, UVec2::new(1280, 720))
         };
@@ -1032,7 +1326,7 @@ mod tests {
             ..default()
         };
         let mut queue = bevy::ecs::world::CommandQueue::default();
-        let (entities, targets, counts, half_width) = {
+        let Overlay { entities, targets, counts, half_width, .. } = {
             let mut commands = Commands::new(&mut queue, &world);
             spawn_scope_overlay(&mut commands, &model, &mut materials, &mut meshes, &mut images, &mut plain, UVec2::new(1280, 720))
         };

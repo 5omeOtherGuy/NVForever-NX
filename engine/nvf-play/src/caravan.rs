@@ -467,7 +467,7 @@ impl Plugin for CaravanPlugin {
                 key: "caravan-tips",
                 group: crate::pause::GROUP_MENUS,
                 label: "Caravan tips",
-                note: "On: the Caravan table says what the chosen card does and why a card can't be played, and the menu has a Tips button. Off: only the game's short messages. Not in the original.",
+                note: "On: the Caravan table explains the chosen card and why one can't be played; the menu has Tips. Off: the game's messages. Not in the original.",
                 switches: "",
                 get: |_| tips(),
                 set: |_, on| set_tips(on),

@@ -94,7 +94,7 @@ pub const DECAL_FADE: f32 = 1.0;
 /// Distance; note <= 200 chars, settings-page.md §0 rule 7) [design, #3776].
 pub const KEY: &str = "decal-limit";
 pub const LABEL: &str = "World decal limit";
-pub const NOTE: &str = "Maximum bullet holes, scorch marks and blood splatters kept on the world before the oldest fade out over 10 seconds. Higher limits keep more marks at some GPU cost.";
+pub const NOTE: &str = "Bullet holes, scorch marks and blood splatters kept on the world before the oldest fade out over 10 seconds. Higher limits cost GPU time.";
 
 /// Hard ceiling on total live world decals (non-fading plus currently fading) for a given
 /// `limit`, keeping rapid bursts bounded while giving displaced oldest decals room to fade

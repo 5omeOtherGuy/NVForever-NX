@@ -15,7 +15,10 @@
 //!   never sends to the project's server, as development sessions would skew what reports
 //!   show of players' games; it sends only to a server it is pointed at
 //!   (`NVF_REPORTS_ENDPOINT`, or `Endpoint=` in `[Reports]`). `NVF_REPORTS_PRODUCTION=1` lets
-//!   a local build send to the project's server (the owner's own testing).
+//!   a local build send to the project's server (the owner's own testing). One exception: a
+//!   benchmark result sent by hand (`--benchmark-upload`, bench_upload.rs) may go to the
+//!   project's server from a local build too, marked as not official, with reports on and
+//!   outside a developer or test run [owner 2026-12-01, relayed by a contributor].
 //! - **The summary** (summary.rs, collected here): written to
 //!   `<home>\reports\pending\session-<UTC time>-<pid>.json` every [`WRITE_EVERY`] and at
 //!   exit, so a crash leaves the latest copy. Only while reports are on.

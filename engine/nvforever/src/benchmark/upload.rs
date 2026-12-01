@@ -366,6 +366,10 @@ mod tests {
         let e = encode_hidden(&r, "id-1", &data, &[]).unwrap();
         let text = String::from_utf8(e.json).unwrap();
         assert!(!text.contains("NVF Drive") && !text.contains("nvf-drive") && text.contains("<Data>"), "{text}");
+        // Review round 4, point 4: the mark is the build's own, not the destination rule's
+        // `ANY_BUILD_MAY_SEND`.
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["build"]["official"], crate::reports::OFFICIAL_BUILD);
     }
 
     #[test]

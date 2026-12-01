@@ -303,9 +303,16 @@ yet, #5086).
   `NVF_REPORTS_ENDPOINT` (a test server, even in a developer or smoke run); nothing from a
   developer or test run without it; `[Reports] Endpoint`; else the project's server, from
   any build. A build that is not official may send a benchmark result, marked by the
-  result's `build.official: false` [owner, #5219 answer 3: accepted and marked; confirmed
-  2026-12-01]. Hand reports and automatic sending (sessions, crashes) keep the
-  official-build gate (§8).
+  result's `build.official: false` [owner 2026-12-01, relayed by a contributor]; #5219 answer 3: accepted and
+  marked as modified, and kept out of the totals. Hand reports and automatic sending
+  (sessions, crashes) keep the official-build gate (§8). The mark holds for honest builders
+  only: anyone who sets `NVF_OFFICIAL_BUILD` when building gets `build.official: true`.
+  Under the test switch (`NVF_REPORTS=1` with `NVF_REPORTS_ENDPOINT`) the upload stores no
+  choice: it sends to the test server as the home's install if reports are on there, else
+  under an identity made for that one send. A game's start under the switch does store
+  `Send=1` in the home it uses (§2.2, `choose`), and that is indistinguishable from a
+  player's answer: a later run in that home, of a build that is not official too, may then
+  send a benchmark result to the project's server.
 - **What is sent**, `nvf-benchmark/1` [documented: `engine/nvforever/src/benchmark/upload.rs`,
   `payload`], made from the run's `benchmark.json`: `schema`, `install_id`; `build`
   (`version`, `revision`, `official`); `run` (`report_schema`, `route` builtin or custom,
@@ -336,11 +343,11 @@ yet, #5086).
   `benchmark: false` keeps it for a later start, with the server it was made for in
   `benchmark-<UTC time>-<pid>.endpoint` beside it (not sent) — except a result whose server
   came from `NVF_REPORTS_ENDPOINT` or from a run that never sends on its own (`--data`, a
-  test aid, split screen's player 2), or that a build that is not official made (its own
-  reports' sender, which sends kept results, does not run there without a server of its
-  own): that one is deleted, so a developer's run never reaches the project's server at a
-  later start (§8). A kept result may be sent at a later start [owner, confirmed
-  2026-12-01]. At a later start with reports on,
+  test aid, split screen's player 2), or that a build that is not official made with
+  neither `[Reports] Endpoint` nor `NVF_REPORTS_PRODUCTION=1` (its reports' sender, which
+  sends kept results, never runs there): that one is deleted, so a developer's run
+  never reaches the project's server at a later start (§8). A kept result may be sent at
+  a later start [owner 2026-12-01, relayed by a contributor]. At a later start with reports on,
   before the server is asked anything, the reports' sender (§8) deletes kept results older
   than 14 days, written under another install ID or with no server recorded (or an empty
   one), and files naming a server whose result is gone. A result made for another server
@@ -653,7 +660,10 @@ login, allow-list).
   `NVF_REPORTS_ENDPOINT`, never to the project's server. Enforced too: only official
   builds (the release workflow sets `NVF_OFFICIAL_BUILD=1` when it builds) ask and send to
   the project's server; a local build never does, unless it is pointed at a server of its
-  own or `NVF_REPORTS_PRODUCTION=1` is set (the owner's own testing).
+  own or `NVF_REPORTS_PRODUCTION=1` is set (the owner's own testing). One exception: a
+  benchmark result sent by hand (§3.4) may go to the project's server from a local build,
+  marked `build.official: false`, with reports on and never from a developer or test run
+  [owner 2026-12-01, relayed by a contributor].
 - Test aids: `NVF_REPORTS_ENDPOINT` to point at a local `wrangler dev` server; a smoke
   scenario that checks the popup is not shown in a scripted run, that `NVF_REPORTS=0`
   sends nothing, and that a session file is written and is valid `nvf-session/1`.

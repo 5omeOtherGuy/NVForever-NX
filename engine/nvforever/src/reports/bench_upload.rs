@@ -6,14 +6,16 @@
 //! - **Consent** [owner, #5219 answer 1]: reports must be on (`[Reports] Send=1` for the
 //!   current [`super::CONSENT_VERSION`], with an install ID and delete token): the result
 //!   carries the install ID and the server refuses one without it. `--benchmark-upload` is
-//!   the opt-in for that one result. `NVF_REPORTS=1` turns reports on without asking, as for
-//!   any run, and then sends only to `NVF_REPORTS_ENDPOINT`.
+//!   the opt-in for that one result. Under the test switch `NVF_REPORTS=1` it sends only to
+//!   `NVF_REPORTS_ENDPOINT`, as the home's install if reports are on there, else under an
+//!   identity made for that one send and kept nowhere; it stores no choice (a game's start
+//!   under the switch does, `super::choose`).
 //! - **Where it goes**: as a hand report ([`super::hand_destination`]): `NVF_REPORTS_ENDPOINT`;
 //!   nothing from a developer or test run without it; `[Reports] Endpoint`; else the
 //!   project's server, from any build: one that is not official sends too, marked by the
-//!   result's `build.official: false` [owner, #5219 answer 3, confirmed 2026-12-01]. Hand
-//!   reports and automatic sending keep the official-build gate. `NVF_REPORTS=0` sends
-//!   nothing, endpoint or not.
+//!   result's `build.official: false` [[owner 2026-12-01, relayed by a contributor]; #5219 answer 3: accepted and
+//!   marked as modified, and kept out of the totals]. Hand reports and automatic sending
+//!   keep the official-build gate. `NVF_REPORTS=0` sends nothing, endpoint or not.
 //! - **On disk first**: `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, the JSON
 //!   as it is sent (before gzip). Accepted: moved to `reports\sent\`; when the move fails it
 //!   is deleted from `pending`, and when that fails too the file naming its server is
@@ -24,12 +26,14 @@
 //!   `benchmark: false`): kept for a later start, with the server it was made for beside it
 //!   (`benchmark-<time>-<pid>.endpoint`, not sent) — unless that server came from
 //!   `NVF_REPORTS_ENDPOINT` or the run is one that never sends on its own (`--data`, a test
-//!   aid, split screen's player 2), or the build is not official (its reports' sender, which
-//!   sends kept results, does not run without a server of its own): such a result is
-//!   deleted, so a developer's run never reaches the project's server at a later start (§8). The reports' sender sends a kept
-//!   result at a later start with reports on, only to the same server (a start sending to
-//!   another server leaves it as it is) and under the same install ID (upload.rs); turning
-//!   reports off or "Delete my reports" deletes it.
+//!   aid, split screen's player 2), or the build's own reports' sender, which sends kept
+//!   results, never runs (a build that is not official with neither `[Reports] Endpoint`
+//!   nor `NVF_REPORTS_PRODUCTION=1`, `super::choose`): such a result is deleted, so a
+//!   developer's run never reaches the project's server at a later start (§8). A kept
+//!   result may be sent at a later start [owner 2026-12-01, relayed by a contributor]: the reports' sender sends it
+//!   with reports on, only to the same server (a start sending to another server leaves it
+//!   as it is) and under the same install ID (upload.rs); turning reports off or "Delete my
+//!   reports" deletes it.
 //! - **The wire** (#5219, the maintainer's answer 4): `GET /v1/config` first; then
 //!   `POST /v1/benchmark`, multipart with one part `result` (`result.json.gz`, gzip JSON),
 //!   the headers `X-NVF-Build` and `X-NVF-Delete-Token`; `202 {id, ref}`. One attempt: the
@@ -59,7 +63,8 @@ pub struct Sender {
     pub delete_token: String,
     pub endpoint: String,
     /// A result the server did not take may wait for a later start: false when the server
-    /// came from `NVF_REPORTS_ENDPOINT` or the run never sends on its own (module notes).
+    /// came from `NVF_REPORTS_ENDPOINT`, the run never sends on its own, or the build's own
+    /// reports' sender never runs (module notes).
     pub keep_for_later: bool,
 }
 
@@ -85,6 +90,15 @@ pub struct Inputs {
     pub production: bool,
 }
 
+/// What the benchmark's destination passes as the hand report's official-build step: met
+/// for every build. A build that is not official may send a benchmark result to the
+/// project's server, marked by the result's own `build.official` (the build's
+/// `super::OFFICIAL_BUILD`, never this) [owner 2026-12-01, relayed by a contributor]; #5219 answer 3: accepted and
+/// marked as modified, and kept out of the totals. Every other step holds (a run
+/// `forced_off` reaches only `NVF_REPORTS_ENDPOINT`); hand reports (form.rs) and automatic
+/// sending keep the official-build gate.
+pub const ANY_BUILD_MAY_SEND: bool = true;
+
 /// Whether a result may be sent and where (module notes); the reason when not, in words a
 /// line of the log can carry.
 pub fn decide(i: &Inputs) -> Result<Sender, String> {
@@ -101,20 +115,28 @@ pub fn decide(i: &Inputs) -> Result<Sender, String> {
     if i.test_on && endpoint_env.is_none() {
         return Err("NVF_REPORTS=1 sends only to NVF_REPORTS_ENDPOINT, never to the project's server".into());
     }
-    // A build that is not official may send a benchmark result to the project's server,
-    // marked by the result's `build.official: false` [owner, #5219 answer 3; confirmed
-    // 2026-12-01]: the official-build step of the hand report's rule is passed as met. Every
-    // other step holds (a run `forced_off` reaches only `NVF_REPORTS_ENDPOINT`); hand reports
-    // (form.rs) and automatic sending keep the official-build gate.
-    let endpoint = super::hand_destination(endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), true, i.production)?;
+    let endpoint = super::hand_destination(endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), ANY_BUILD_MAY_SEND, i.production)?;
+    // The build's own reports' sender runs (`super::choose`): an official build, or one with
+    // a server of its own or `NVF_REPORTS_PRODUCTION=1`. Without it a kept result would
+    // never be sent or pruned by this build.
+    let sender_runs = i.official || i.ini_endpoint.as_deref().is_some_and(|e| !e.trim().is_empty()) || i.production;
     Ok(Sender {
         install_id: install_id.clone(),
         delete_token: delete_token.clone(),
         endpoint,
-        // Only an official build keeps a result: elsewhere the reports' own sender, which
-        // sends kept results, does not run without a server of its own (`super::choose`).
-        keep_for_later: endpoint_env.is_none() && i.forced_off.is_none() && !i.test_on && i.official,
+        keep_for_later: endpoint_env.is_none() && i.forced_off.is_none() && !i.test_on && sender_runs,
     })
+}
+
+/// The environment [`sender_in`] reads.
+#[derive(Debug, Clone, Default)]
+pub struct Env {
+    /// `NVF_REPORTS=1`.
+    pub test_on: bool,
+    /// `NVF_REPORTS=0`.
+    pub env_off: bool,
+    /// `NVF_REPORTS_ENDPOINT`.
+    pub endpoint_env: Option<String>,
 }
 
 /// [`decide`] for this run. `developer_data`: `--data` / `NVFOREVER_DATA` was given.
@@ -124,24 +146,35 @@ pub fn sender(developer_data: bool) -> Result<Sender, String> {
     }
     let home = EngineHome::user().ok_or("no engine home to read [Reports] from")?;
     let flag = |v: &str| std::env::var("NVF_REPORTS").is_ok_and(|s| s.trim() == v);
-    let (test_on, env_off) = (flag("1"), flag("0"));
-    let endpoint_env = std::env::var("NVF_REPORTS_ENDPOINT").ok().filter(|e| !e.trim().is_empty());
-    let mut r = Reports::load(&home);
-    // As at a game's start (`super::choose`): the test switch turns reports on without
-    // asking, here only when there is a test server to send to.
-    if test_on && endpoint_env.is_some() && (r.send != Some(true) || r.install_id.is_none() || r.delete_token.is_none()) {
-        r = super::store_choice(&home, true)?;
-    }
+    let env = Env {
+        test_on: flag("1"),
+        env_off: flag("0"),
+        endpoint_env: std::env::var("NVF_REPORTS_ENDPOINT").ok().filter(|e| !e.trim().is_empty()),
+    };
+    sender_in(&home, &env, super::forced_off(developer_data))
+}
+
+/// [`decide`] for `home` and `env`. It reads the INI and writes nothing: under the test
+/// switch with a test server, a home without reports on sends under an identity made for
+/// that one send and kept nowhere (a test server takes any).
+pub fn sender_in(home: &EngineHome, env: &Env, forced_off: Option<&'static str>) -> Result<Sender, String> {
+    let r = Reports::load(home);
+    let reports_on = r.send == Some(true) && r.install_id.is_some() && r.delete_token.is_some();
+    let (install_id, delete_token) = if env.test_on && env.endpoint_env.is_some() && !reports_on {
+        (Some(super::new_uuid()), Some(super::new_token()))
+    } else {
+        (r.install_id, r.delete_token)
+    };
     decide(&Inputs {
         send: r.send,
         consent_version: r.consent_version,
-        install_id: r.install_id,
-        delete_token: r.delete_token,
+        install_id,
+        delete_token,
         ini_endpoint: r.endpoint,
-        test_on,
-        env_off,
-        endpoint_env,
-        forced_off: super::forced_off(developer_data),
+        test_on: env.test_on,
+        env_off: env.env_off,
+        endpoint_env: env.endpoint_env.clone(),
+        forced_off,
         official: super::OFFICIAL_BUILD,
         production: super::production_allowed(),
     })
@@ -263,7 +296,8 @@ pub enum Place {
     Deleted,
     /// Not taken: waits for a later start.
     Kept(PathBuf),
-    /// Not taken, and not kept (a test server, or a run that never sends on its own): deleted.
+    /// Not taken, and not kept (a test server, a run that never sends on its own, or a build
+    /// whose own reports' sender never runs): deleted.
     NotKept,
 }
 
@@ -317,7 +351,7 @@ pub fn line(endpoint: &str, a: &Attempt, place: &Place) -> String {
         ),
         Place::Deleted => format!("benchmark upload: refused by {endpoint} ({}); the copy in the reports folder is deleted", a.why),
         Place::Kept(p) => format!("{not_sent}; the result waits in {} for a later start with reports on, to the same server", p.display()),
-        Place::NotKept => format!("{not_sent}; not kept for a later start (a test server, a developer or test run, or a build that is not official): deleted from the reports folder"),
+        Place::NotKept => format!("{not_sent}; not kept for a later start (a test server, a developer or test run, or a build that never sends kept results): deleted from the reports folder"),
     }
 }
 
@@ -517,8 +551,10 @@ mod tests {
         assert_eq!(decide(&local).unwrap().endpoint, upload::DEFAULT_ENDPOINT, "a local build, reports on");
         assert!(decide(&Inputs { send: Some(false), ..local.clone() }).unwrap_err().starts_with(REPORTS_OFF), "reports off");
         assert!(decide(&Inputs { env_off: true, ..local.clone() }).unwrap_err().contains("NVF_REPORTS=0"));
-        let local_dev = Inputs { forced_off: Some("a developer or smoke run (--data)"), ..local.clone() };
-        assert!(decide(&local_dev).unwrap_err().starts_with("This run does not send reports (a developer or smoke run"), "--data");
+        for why in ["a developer or smoke run (--data)", "a test aid drives this run", "player 2 of split screen (player 1's game reports)"] {
+            let held = Inputs { forced_off: Some(why), ..local.clone() };
+            assert_eq!(decide(&held), Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)")), "{why}");
+        }
         // The hand report's rule for the same build is unchanged: refused without a server of
         // its own or NVF_REPORTS_PRODUCTION.
         assert_eq!(
@@ -541,8 +577,10 @@ mod tests {
     fn only_a_players_run_to_its_configured_server_keeps_a_result() {
         assert!(decide(&on()).unwrap().keep_for_later, "official, reports on, the project's server");
         assert!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), ..on() }).unwrap().keep_for_later);
-        assert!(!decide(&Inputs { official: false, ..on() }).unwrap().keep_for_later, "a build that is not official");
-        assert!(!decide(&Inputs { ini_endpoint: Some("https://self.example".into()), official: false, ..on() }).unwrap().keep_for_later);
+        // A build that is not official keeps one only where its own sender runs.
+        assert!(!decide(&Inputs { official: false, ..on() }).unwrap().keep_for_later, "no server of its own");
+        assert!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), official: false, ..on() }).unwrap().keep_for_later, "self-hosted");
+        assert!(decide(&Inputs { production: true, official: false, ..on() }).unwrap().keep_for_later, "NVF_REPORTS_PRODUCTION=1");
         let env = decide(&Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), ..on() }).unwrap();
         assert!(!env.keep_for_later, "NVF_REPORTS_ENDPOINT");
         let dev = Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), forced_off: Some("a developer or smoke run (--data)"), ..on() };
@@ -729,6 +767,32 @@ mod tests {
         assert!(r.exists(), "turning reports on keeps it");
         super::super::store_choice(&home, false).unwrap();
         assert_eq!(names(&pending), ["session-20231114-221320-3.json"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Review round 4, point 1: the test switch stores no choice. The home's INI is the same
+    /// byte for byte after a send's decision, whether reports are off there or never answered.
+    #[test]
+    fn the_test_switch_leaves_the_reports_choice_as_it_was() {
+        let (dir, _, _) = temp("switch");
+        let env = Env { test_on: true, endpoint_env: Some("http://127.0.0.1:9".into()), ..Env::default() };
+        let home = EngineHome::new(dir.join("never-asked"));
+        let s = sender_in(&home, &env, Some("a developer or smoke run (--data)")).unwrap();
+        assert_eq!((s.endpoint.as_str(), s.keep_for_later), ("http://127.0.0.1:9", false));
+        assert!(!home.config_file().exists(), "no INI written");
+        let home = EngineHome::new(dir.join("off"));
+        std::fs::create_dir_all(&home.root).unwrap();
+        let ini = "[Reports]\nSend=0\nConsentVersion=1\n";
+        std::fs::write(home.config_file(), ini).unwrap();
+        let a = sender_in(&home, &env, None).unwrap();
+        let b = sender_in(&home, &env, None).unwrap();
+        assert_ne!(a.install_id, b.install_id, "an identity for that one send");
+        assert_eq!(std::fs::read_to_string(home.config_file()).unwrap(), ini);
+        // A home with reports on sends as its own install.
+        let home = EngineHome::new(dir.join("on"));
+        std::fs::create_dir_all(&home.root).unwrap();
+        std::fs::write(home.config_file(), "[Reports]\nSend=1\nConsentVersion=1\nInstallId=id-9\nDeleteToken=tok-9\n").unwrap();
+        assert_eq!(sender_in(&home, &env, None).unwrap().install_id, "id-9");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

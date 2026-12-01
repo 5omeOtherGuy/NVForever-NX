@@ -11733,7 +11733,7 @@ run_seconds = 18
 expect = [
   { re = 'photo mode: open \(co-op: the view holds, the world goes on\), zoom \d+°', label = "the test aid opens photo mode as in co-op" },
   { re = 'photo mode: the view holds \(\d+ things drawn as they are now; the world goes on\)', label = "the drawn places and poses are held" },
-  { re = "view hold: the shaders' clock stands at \d+\.\d\d s", label = "the shaders' clock (water, wind, fire) stands still" },
+  { re = 'view hold: the shaders. clock stands at \d+\.\d\d s', label = "the shaders' clock (water, wind, fire) stands still" },
   { re = 'photo mode: photo saved: .*\.png', label = "the PNG is written" },
   "photo mode: closed, the view is back on the player",
   "photo mode: the view goes live again",

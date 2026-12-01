@@ -2401,7 +2401,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Update, advance_animations)
     .add_systems(Update, particles::sync_idle_materials.after(anim_objects::hold).before(nvf_assets::material_anim::bind_rig_materials))
     // Vertex morphs (waving flags, sagging wires): docs/spec-notes/vertex-morphs.md.
-    .add_systems(Update, nvf_assets::morph::play_vertex_morphs.after(world::stream))
+    // [design, #5231] Written only while a visible entity draws the mesh: after this
+    // frame's visibility propagation, before the asset events that carry it to the GPU.
+    .add_observer(nvf_assets::morph::mark_morph_user)
+    .add_systems(
+        PostUpdate,
+        nvf_assets::morph::play_vertex_morphs
+            .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+            .before(bevy::asset::AssetEventSystems),
+    )
     // [design, #2685] Manager morphs follow the active rig, including restored groups.
     .add_systems(Update, nvf_assets::morph::play_sequence_morphs.after(advance_animations))
     .init_resource::<activators::ActivatorStats>()

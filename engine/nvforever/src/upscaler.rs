@@ -42,7 +42,10 @@ use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 
-/// The backend kind (`--upscaler off|fsr|dlss|sgsr2`).
+/// The backend kind (`--upscaler off|fsr|dlss|sgsr2|metalfx`). MetalFX (Apple's `MTLFXTemporalScaler`,
+/// `metalfx.rs`) runs on macOS only; every platform knows the kind (a Mac's INI loads anywhere) and
+/// lists it with the reason it cannot run. It shares FSR's preparation and pass (`fsr.rs`), with
+/// Apple's scaler in place of FSR's reconstruction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, clap::ValueEnum)]
 pub enum Upscaler {
     #[default]
@@ -50,12 +53,14 @@ pub enum Upscaler {
     Fsr,
     Dlss,
     Sgsr2,
+    #[value(name = "metalfx")]
+    MetalFx,
 }
 
 impl Upscaler {
     // The tests' list of every kind.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [Upscaler; 4] = [Upscaler::Off, Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2];
+    pub const ALL: [Upscaler; 5] = [Upscaler::Off, Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2, Upscaler::MetalFx];
 
     /// The name for log lines (not a settings label: those come from the language files).
     pub fn name(self) -> &'static str {
@@ -64,6 +69,7 @@ impl Upscaler {
             Self::Fsr => "FSR 3.1",
             Self::Dlss => "DLSS",
             Self::Sgsr2 => "SGSR 2",
+            Self::MetalFx => "MetalFX",
         }
     }
 }
@@ -156,6 +162,8 @@ pub enum UpscalerChoice {
     Fsr(UpscaleQuality),
     Dlss(UpscaleQuality),
     Sgsr2(UpscaleQuality),
+    /// Apple MetalFX Temporal at a quality (macOS): FSR's render sizes and preparation.
+    MetalFx(UpscaleQuality),
 }
 
 impl UpscalerChoice {
@@ -165,6 +173,7 @@ impl UpscalerChoice {
             Upscaler::Fsr => Self::Fsr(quality),
             Upscaler::Dlss => Self::Dlss(quality),
             Upscaler::Sgsr2 => Self::Sgsr2(quality),
+            Upscaler::MetalFx => Self::MetalFx(quality),
         }
     }
 
@@ -179,13 +188,14 @@ impl UpscalerChoice {
             Self::Fsr(_) => Upscaler::Fsr,
             Self::Dlss(_) => Upscaler::Dlss,
             Self::Sgsr2(_) => Upscaler::Sgsr2,
+            Self::MetalFx(_) => Upscaler::MetalFx,
         }
     }
 
     pub fn quality(self) -> Option<UpscaleQuality> {
         match self {
             Self::Off => None,
-            Self::Fsr(q) | Self::Dlss(q) | Self::Sgsr2(q) => Some(q),
+            Self::Fsr(q) | Self::Dlss(q) | Self::Sgsr2(q) | Self::MetalFx(q) => Some(q),
         }
     }
 
@@ -208,6 +218,22 @@ impl UpscalerChoice {
     pub fn sgsr2(self) -> Option<UpscaleQuality> {
         match self {
             Self::Sgsr2(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    /// The quality when this is MetalFX.
+    pub fn metalfx(self) -> Option<UpscaleQuality> {
+        match self {
+            Self::MetalFx(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    /// The quality when FSR's preparation and pass draw it: FSR, or MetalFX in FSR's place.
+    pub fn fsr_pipeline(self) -> Option<UpscaleQuality> {
+        match self {
+            Self::Fsr(q) | Self::MetalFx(q) => Some(q),
             _ => None,
         }
     }
@@ -257,6 +283,11 @@ pub enum Unavailable {
     FsrUnsupported,
     /// SGSR 2 needs baseline compute and the storage formats used by its WGSL shaders.
     Sgsr2Unsupported,
+    /// MetalFX is Apple's: macOS with the Metal renderer only.
+    MetalFxUnsupported,
+    /// MetalFX's scaler could not be made on this device this session (`fsr::PreparedFsr`);
+    /// FSR 3.1 draws in its place where it can.
+    MetalFxFailed,
 }
 
 /// A signature check's refusal (`nvf-dlss-files` `security`) as the reason DLSS is unavailable.
@@ -284,6 +315,8 @@ impl Unavailable {
             Self::EvaluateFailed => "evaluate-failed",
             Self::FsrUnsupported => "fsr-unsupported",
             Self::Sgsr2Unsupported => "sgsr2-unsupported",
+            Self::MetalFxUnsupported => "metalfx-unsupported",
+            Self::MetalFxFailed => "metalfx-failed",
         }
     }
 
@@ -302,6 +335,8 @@ impl Unavailable {
             Self::EvaluateFailed => "DLSS stopped working this session; it is tried again at the next start",
             Self::FsrUnsupported => "FSR 3.1 cannot run on this GPU",
             Self::Sgsr2Unsupported => "SGSR 2 cannot run on this GPU",
+            Self::MetalFxUnsupported => "MetalFX needs macOS and the Metal renderer",
+            Self::MetalFxFailed => "MetalFX could not start on this GPU; FSR 3.1 draws instead",
         }
     }
 }
@@ -327,10 +362,15 @@ pub struct Session {
     /// Streamline was loaded and initialised at start (the interposer made the device).
     pub streamline_loaded: bool,
     pub dlss: DlssState,
-    /// Why FSR cannot run, or `None` when it can (`fsr::FsrSupport`).
+    /// Why FSR cannot run, or `None` when it can (`fsr::FsrSupport`, and on Metal
+    /// `fsr::FsrPortSupport`).
     pub fsr: Option<Unavailable>,
     /// Why SGSR 2 cannot run, or `None` when baseline compute is available.
     pub sgsr2: Option<Unavailable>,
+    /// Why MetalFX cannot run on this Mac, or `None` when it can (`fsr::metalfx_unavailable`:
+    /// FSR's preparation, the Metal renderer, a scaler that could be made). Off macOS
+    /// [`metalfx_platform`] decides first.
+    pub metalfx: Option<Unavailable>,
 }
 
 /// What a requested choice comes to in a session.
@@ -354,6 +394,9 @@ pub struct Resolution {
 ///   restart is pending.
 /// - FSR asked for: FSR draws at once where it can run (with Streamline loaded or not), else
 ///   native with the reason.
+/// - MetalFX asked for: off macOS native with `MetalFxUnsupported`. On a Mac it draws where it
+///   can; where it cannot (another renderer, its scaler failed) FSR draws in its place with the
+///   reason, as the render world then runs FSR's port [design], else native with the reason.
 /// - Off: native at once.
 pub fn resolve(requested: UpscalerChoice, previous: Option<UpscalerChoice>, session: Session) -> Resolution {
     let now = |effective: UpscalerChoice, reason: Option<Unavailable>| Resolution { effective, restart_pending: false, reason };
@@ -374,8 +417,20 @@ pub fn resolve(requested: UpscalerChoice, previous: Option<UpscalerChoice>, sess
             None => now(requested, None),
             Some(why) => now(UpscalerChoice::Off, Some(why)),
         },
+        UpscalerChoice::MetalFx(quality) => match (metalfx_platform(), session.metalfx, session.fsr) {
+            (false, _, _) => now(UpscalerChoice::Off, Some(Unavailable::MetalFxUnsupported)),
+            (true, None, _) => now(requested, None),
+            (true, Some(why), None) => now(UpscalerChoice::Fsr(quality), Some(why)),
+            (true, Some(why), Some(_)) => now(UpscalerChoice::Off, Some(why)),
+        },
         UpscalerChoice::Off => now(UpscalerChoice::Off, None),
     }
+}
+
+/// Whether MetalFX can be built here at all: macOS (its scaler is made on the Metal device,
+/// `metalfx.rs`; on another backend it says so and FSR's port draws).
+pub fn metalfx_platform() -> bool {
+    cfg!(target_os = "macos")
 }
 
 /// The session's facts and what the requested choice comes to (docs/design/dlss-upscaling.md,
@@ -612,20 +667,24 @@ fn before_loading(windows: bool, vulkan: bool) -> DlssState {
 /// The session's facts now: DLSS as [`dlss_state_now`] says, FSR as `fsr::FsrSupport` says,
 /// and whether the device came through Streamline (`dlss::streamline_loaded`, which stays true
 /// when DLSS turned out unsupported or stopped working).
-pub fn session_now(fsr_supported: bool, sgsr2_supported: bool) -> Session {
+/// `metalfx` is `fsr::metalfx_unavailable`'s answer.
+pub fn session_now(fsr_supported: bool, sgsr2_supported: bool, metalfx: Option<Unavailable>) -> Session {
     Session {
         streamline_loaded: crate::dlss::streamline_loaded(),
         dlss: dlss_state_now(),
         fsr: (!fsr_supported).then_some(Unavailable::FsrUnsupported),
         sgsr2: (!sgsr2_supported).then_some(Unavailable::Sgsr2Unsupported),
+        metalfx,
     }
 }
 
 /// Keeps [`UpscalerStatus`] with the request (`Graphics::upscaler`) and the session's facts,
 /// before `graphics::apply` puts the effective choice on the camera. Made on the first frame
 /// (after the INI is applied at `PostStartup`).
-pub fn follow_request(mut commands: Commands, graphics: Res<crate::graphics::Graphics>, fsr: Option<Res<crate::fsr::FsrSupport>>, sgsr2: Option<Res<sgsr2::Support>>, status: Option<ResMut<UpscalerStatus>>, thermal: Option<Res<crate::mobile_performance::ThermalRuntime>>) {
-    let session = session_now(fsr.as_deref().is_some_and(|s| s.0), sgsr2.is_some_and(|s| s.0));
+#[allow(clippy::too_many_arguments)]
+pub fn follow_request(mut commands: Commands, graphics: Res<crate::graphics::Graphics>, fsr: Option<Res<crate::fsr::FsrSupport>>, port: Option<Res<crate::fsr::FsrPortSupport>>, sgsr2: Option<Res<sgsr2::Support>>, metalfx: Option<Res<crate::fsr::MetalFxSupport>>, status: Option<ResMut<UpscalerStatus>>, thermal: Option<Res<crate::mobile_performance::ThermalRuntime>>) {
+    let pipeline = fsr.as_deref().is_some_and(|s| s.0);
+    let session = session_now(pipeline && port.as_deref().is_none_or(|p| p.0), sgsr2.is_some_and(|s| s.0), crate::fsr::metalfx_unavailable(pipeline, metalfx.as_deref()));
     let requested = thermal.as_deref().map_or(graphics.upscaler, |t| t.render_request(graphics.upscaler, fsr.as_deref().is_some_and(|s| s.0)));
     match status {
         None => {
@@ -719,11 +778,41 @@ mod tests {
     use clap::ValueEnum;
     use UpscaleQuality::*;
 
-    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
-    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
+    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
+    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
 
     fn ok(effective: UpscalerChoice) -> Resolution {
         Resolution { effective, restart_pending: false, reason: None }
+    }
+
+    /// MetalFX draws where FSR's preparation can (macOS only), else natively with its reason;
+    /// whatever DLSS's state.
+    #[test]
+    fn metalfx_resolves_like_fsr_on_macos_only() {
+        let asked = UpscalerChoice::MetalFx(Balanced);
+        let fsr_ok = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::NotWindows), fsr: None, sgsr2: None, metalfx: None };
+        let got = resolve(asked, None, fsr_ok);
+        if cfg!(target_os = "macos") {
+            assert_eq!(got, Resolution { effective: asked, restart_pending: false, reason: None });
+        } else {
+            assert_eq!(got, Resolution { effective: UpscalerChoice::Off, restart_pending: false, reason: Some(Unavailable::MetalFxUnsupported) });
+        }
+        if cfg!(target_os = "macos") {
+            // FSR's port blocked (Metal below MSL 3.2): MetalFX, which needs no SPD, still draws.
+            let no_port = Session { fsr: Some(Unavailable::FsrUnsupported), ..fsr_ok };
+            assert_eq!(resolve(asked, None, no_port).effective, asked);
+            // MetalFX unavailable on a Mac (another renderer, or its scaler failed): FSR draws
+            // in its place with the reason, as the render world runs FSR's port then.
+            for why in [Unavailable::MetalFxUnsupported, Unavailable::MetalFxFailed] {
+                let no_metalfx = Session { metalfx: Some(why), ..fsr_ok };
+                assert_eq!(resolve(asked, Some(asked), no_metalfx), Resolution { effective: UpscalerChoice::Fsr(Balanced), restart_pending: false, reason: Some(why) });
+                let neither = Session { metalfx: Some(why), fsr: Some(Unavailable::FsrUnsupported), ..fsr_ok };
+                assert_eq!(resolve(asked, None, neither), Resolution { effective: UpscalerChoice::Off, restart_pending: false, reason: Some(why) });
+            }
+        }
+        assert_eq!(asked.describe(), "MetalFX Balanced");
+        assert_eq!((asked.fsr(), asked.dlss(), asked.metalfx(), asked.fsr_pipeline()), (None, None, Some(Balanced), Some(Balanced)));
+        assert_eq!(UpscalerChoice::new(Upscaler::MetalFx, Performance), UpscalerChoice::MetalFx(Performance));
     }
 
     #[test]
@@ -738,7 +827,7 @@ mod tests {
 
     #[test]
     fn command_line_names_parse() {
-        for (name, upscaler) in [("off", Upscaler::Off), ("fsr", Upscaler::Fsr), ("dlss", Upscaler::Dlss), ("sgsr2", Upscaler::Sgsr2)] {
+        for (name, upscaler) in [("off", Upscaler::Off), ("fsr", Upscaler::Fsr), ("dlss", Upscaler::Dlss), ("sgsr2", Upscaler::Sgsr2), ("metalfx", Upscaler::MetalFx)] {
             assert_eq!(Upscaler::from_str(name, true), Ok(upscaler));
         }
         assert!(Upscaler::from_str("xess", true).is_err());
@@ -956,11 +1045,11 @@ mod tests {
         assert_eq!(before_loading(false, true), DlssState::Unavailable(Unavailable::NotWindows));
         assert_eq!(before_loading(true, false), DlssState::Unavailable(Unavailable::NotVulkan));
         assert_eq!(before_loading(true, true), DlssState::NotLoaded);
-        let session = Session { streamline_loaded: false, dlss: before_loading(true, false), fsr: None, sgsr2: None };
+        let session = Session { streamline_loaded: false, dlss: before_loading(true, false), fsr: None, sgsr2: None, metalfx: None };
         assert_eq!(resolve(UpscalerChoice::Dlss(Quality), Some(UpscalerChoice::Off), session).reason, Some(Unavailable::NotVulkan));
-        assert_eq!(session_now(false, true).fsr, Some(Unavailable::FsrUnsupported));
-        assert_eq!(session_now(true, true).fsr, None);
-        assert!(!session_now(true, true).streamline_loaded, "no loader ran in the tests");
+        assert_eq!(session_now(false, true, None).fsr, Some(Unavailable::FsrUnsupported));
+        assert_eq!(session_now(true, true, None).fsr, None);
+        assert!(!session_now(true, true, None).streamline_loaded, "no loader ran in the tests");
     }
 
     /// Without Streamline loaded at start, the files decide: there now, a restart brings DLSS
@@ -1000,7 +1089,7 @@ mod tests {
         }
         // What the status makes of it: missing, DLSS asked for draws natively with the reason;
         // the files there, what drew (FSR) keeps drawing until the restart, no reason left.
-        let mut status = UpscalerStatus::new(Session { streamline_loaded: false, dlss: missing, fsr: None, sgsr2: None });
+        let mut status = UpscalerStatus::new(Session { streamline_loaded: false, dlss: missing, fsr: None, sgsr2: None, metalfx: None });
         status.update(UpscalerChoice::Fsr(Quality));
         status.update(UpscalerChoice::Dlss(Quality));
         assert_eq!((status.effective(), status.reason()), (UpscalerChoice::Off, Some(Unavailable::FilesMissing)), "missing: native with the reason");
@@ -1026,7 +1115,7 @@ mod tests {
         let mut status = UpscalerStatus::new(READY);
         status.update(UpscalerChoice::Dlss(Balanced));
         assert_eq!(effective_temporal(UpscalerChoice::Off, true, Some(&status)), UpscalerChoice::Dlss(Balanced));
-        status.session = Session { streamline_loaded: true, dlss: state_now(failed, true, true, true, || true), fsr: None, sgsr2: None };
+        status.session = Session { streamline_loaded: true, dlss: state_now(failed, true, true, true, || true), fsr: None, sgsr2: None, metalfx: None };
         assert!(status.update(UpscalerChoice::Dlss(Balanced)));
         assert_eq!(effective_temporal(UpscalerChoice::Off, true, Some(&status)), UpscalerChoice::Off, "native, not FSR");
         assert_eq!((status.restart_pending(), status.reason()), (false, Some(Unavailable::EvaluateFailed)));

@@ -407,6 +407,8 @@ pub(super) struct TypedGlobalVariable<'a> {
     pub handle: Handle<crate::GlobalVariable>,
     pub usage: valid::GlobalUse,
     pub reference: bool,
+    /// The MSL version written (`Options::lang_version`): coherent images need 3.2.
+    pub lang_version: (u8, u8),
 }
 
 struct TypedGlobalVariableParts {
@@ -485,11 +487,19 @@ impl TypedGlobalVariable<'_> {
         );
         // A coherent storage image (SPIR-V `Coherent`,
         // HLSL `globallycoherent`) keeps its writes visible to other threadgroups of the same
-        // dispatch: MSL 3.2's `memory_coherence_device` texture template argument.
+        // dispatch: MSL 3.2's `memory_coherence_device` texture template argument [documented: Metal
+        // Shading Language Specification 3.2, textures' memory coherence]. Earlier MSL versions
+        // have no coherent textures, and writing the image without it would drop the
+        // guarantee silently, so below 3.2 this is an error [design].
         if var.space == crate::AddressSpace::Handle
             && var.memory_decorations.contains(crate::MemoryDecorations::COHERENT)
             && ty.ends_with('>')
         {
+            if self.lang_version < (3, 2) {
+                return Err(Error::UnsupportedAttribute(
+                    "coherent storage image (memory_coherence_device needs MSL 3.2)".into(),
+                ));
+            }
             ty.pop();
             ty.push_str(", metal::memory_coherence::memory_coherence_device>");
         }
@@ -7031,6 +7041,7 @@ template <typename A>
                     handle,
                     usage: fun_info[handle],
                     reference: true,
+                    lang_version: options.lang_version,
                 };
                 let separator =
                     separate(index + 1 != pass_through_globals.len() || needs_buffer_sizes);
@@ -7803,6 +7814,7 @@ template <typename A>
                             handle,
                             usage,
                             reference: true,
+                            lang_version: options.lang_version,
                         };
                         let parts = tyvar.to_parts()?;
                         let mut binding = String::new();
@@ -8101,6 +8113,7 @@ template <typename A>
                         usage,
 
                         reference: false,
+                        lang_version: options.lang_version,
                     };
                     write!(self.out, "{}", back::INDENT)?;
                     tyvar.try_fmt(&mut self.out)?;

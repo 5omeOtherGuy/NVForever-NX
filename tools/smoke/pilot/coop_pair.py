@@ -79,10 +79,12 @@ def compare(host: list, heard: list, own: list, late_s: float, guest_from: int |
         return seen
 
     def final(rows):
-        out: dict[str, tuple] = {}
+        # A quest gone from the host's story (stopped with no stage done) and one the guest
+        # heard as not running and not ended are the same: stopped.
+        out: dict[str, object] = {}
         for _, q, st, run, end in rows:
-            out[q] = (st, run, end) if st is not None else None
-        return {q: v for q, v in out.items() if v is not None}
+            out[q] = "stopped" if st is None or (not run and not end and st == 0) else (st, run, end)
+        return out
 
     hs, gs, os_ = stages(host), stages(sorted([*heard, *heard_done])), stages(sorted([*own, *own_done]))
     missing, late = [], []
@@ -98,7 +100,7 @@ def compare(host: list, heard: list, own: list, late_s: float, guest_from: int |
         elif (got - ms) / 1000 > late_s:
             late.append({"quest": q, "stage": st, "late_s": round((got - ms) / 1000, 1)})
     hf, gf = final(host), final(heard)
-    end_diff = [{"quest": q, "host": hf.get(q), "guest_heard": gf.get(q)} for q in sorted(set(hf) | set(gf)) if hf.get(q) != gf.get(q)]
+    end_diff = [{"quest": q, "host": hf.get(q), "guest_heard": gf.get(q)} for q in sorted(set(hf) | set(gf)) if hf.get(q) != gf.get(q) and {hf.get(q), gf.get(q)} != {None, "stopped"}]
     own_missing = sorted({q for (q, st) in hs if guest_from is None or hs[(q, st)] >= guest_from} - {q for (q, _) in os_})
     return {"missing": missing, "late": late, "end_differs": end_diff, "own_never_took": own_missing}
 

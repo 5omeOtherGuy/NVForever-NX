@@ -38524,7 +38524,7 @@ ends = "benchmark complete:"
 expect = [
   { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames for the requested scene" },
 ]
-forbid = [{ text = "benchmark upload:", label = "an upload line without --benchmark-upload (#5090: nothing written to the reports folder or sent)" }]
+forbid = [{ text = "benchmark upload:", label = "no upload line without the flag (#5090)" }]
 
 [[scenario]]
 name = "benchmark-ttw-missing"
@@ -38589,7 +38589,7 @@ name = "benchmark-upload-reports-off"
 source = "[design, #5090] docs/design/player-reports.md section 3.4; the maintainer's answer 1 on #5219: an upload needs reports on. Without them the run completes, says so in one line, writes nothing to the reports folder and sends nothing (engine/nvforever/src/reports/bench_upload.rs)"
 note = "A fresh NVFOREVER_HOME has no answer in [Reports], so reports are off. NVF_REPORTS_ENDPOINT names port 9 on this machine, which refuses connections: even a wrong decision reaches no server"
 areas = ["benchmark", "reports"]
-paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs"]
+paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/main.rs"]
 env = { NVFOREVER_HOME = "benchmark-upload-off-home", NVF_REPORTS_ENDPOINT = "http://127.0.0.1:9" }
 args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-upload"]
 run_seconds = 24
@@ -38603,23 +38603,24 @@ forbid = [
 ]
 
 [[scenario]]
-name = "benchmark-upload-kept"
-source = "[design, #5090] docs/design/player-reports.md section 3.4; #5219's wire format: with reports on, the result is written to <home>/reports/pending, /v1/config is asked first, the result is posted once, and a server error keeps it for a later start (engine/nvforever/src/reports/bench_upload.rs)"
-note = "NVF_REPORTS=1 turns reports on in this home without asking and sends only to NVF_REPORTS_ENDPOINT: the runner's loopback server (serve), never the project's. It answers GET /v1/config with benchmark: true; it has no POST, so Python's server answers the post 501 (or drops it: no answer), and either keeps the result"
+name = "benchmark-upload-test-server"
+source = "[design, #5090] docs/design/player-reports.md section 3.4; #5219's wire format: with reports on, the result is written to <home>/reports/pending, /v1/config is asked first and the result is posted once; a result for a test server (NVF_REPORTS_ENDPOINT) from a developer run (--data) that the server did not take is deleted, never kept for a later start (engine/nvforever/src/reports/bench_upload.rs)"
+note = "NVF_REPORTS=1 turns reports on in this home without asking and sends only to NVF_REPORTS_ENDPOINT: the runner's loopback server (serve), never the project's. It answers GET /v1/config with benchmark: true; it has no POST, so Python's server answers the post 501 (or drops it: no answer)"
 areas = ["benchmark", "reports"]
-paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/upload.rs"]
+paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/upload.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/main.rs"]
 serve = { status = 200, body = '{"kill":false,"benchmark":true}' }
 env = { NVFOREVER_HOME = "benchmark-upload-home", NVF_REPORTS = "1", NVF_REPORTS_ENDPOINT = "{serve}" }
 args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-upload"]
 run_seconds = 24
 ends = "benchmark complete:"
 expect = [
-  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501|no answer)\); the result waits in .*reports[\\/]pending[\\/]benchmark-\d{8}-\d{6}-\d+\.json for a later start with reports on$', count = 1, label = "written to pending, posted after the config, kept on the server's error" },
+  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501|no answer)\); not kept for a later start \(a test server, or a developer or test run\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
 ]
 forbid = [
   { text = "benchmark upload: sent to", label = "a result taken by a server that cannot take one" },
   { text = "benchmark upload: not sent: ", label = "the upload refused before it was tried" },
   { text = "(the server could not be reached)", label = "the loopback server's config not read" },
+  { text = "the result waits in", label = "a test server's result kept for a later start" },
 ]
 
 [[scenario]]

@@ -314,26 +314,38 @@ yet, #5086).
   them, `load_s`, `warmup_s`, a frame-time `histogram` in §3.1's `perf` buckets, the median
   GPU wall time `gpu_wall_ms` and the median of each GPU pass `gpu_passes_ms`, and a
   procedural scene's `workload`. Not the per-frame list, the raw GPU samples or the
-  route's camera keys. The conditions are hardware, driver and setting names, numbers and
-  plugin file names (sent as the summary sends them, §3.1 `load_order`); no path or name.
-  The text goes through the reports' redaction all the same.
+  route's camera keys. The conditions are hardware, driver and setting names and numbers,
+  and the plugins, each cut to its file name (a `--plugins` given with a path sends only
+  the name; §3.1 `load_order` names plugins so). A custom route's scene ids are the
+  player's own text, limited to 1-48 characters of `a-z`, `0-9` and `-`. The whole text then
+  goes through the redaction a session summary gets: the home folder, and the Data, game,
+  NVForever and `--mo2` folders, which the benchmark's driver sets before it writes the
+  result (it never builds the reports' plugin, which sets them in a game).
 - **The cap** [#5219]: 256 KiB compressed. A result over it leaves out the per-pass GPU
   medians first (listed in a `cut` field); still over, it is not sent and the line says
   so. The largest suite's result (2 presets of 32 scenes) is some tens of KiB.
 - **On disk first**: after `benchmark complete`, the result (the JSON as sent, before gzip)
-  is written to `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, then sent: accepted
-  moves it to `reports\sent\` (the last 20 results kept beside the sessions); refused
-  (`400`, `413`, `403`, `410`) deletes it; no answer, `429`, a `5xx`, `kill`, `503` or
-  `benchmark: false` keeps it, and the reports' sender (§8) sends it at a later start with
-  reports on, after the sessions, only under the install ID it was written with (one from
-  before reports were turned off, or before "Delete my reports", is deleted unsent) and
-  within the 14 days pending files are kept. The run's own `benchmark.json` stays where
-  the benchmark wrote it. One line says what became of the result, with the server's
-  `ref` when it gave one.
+  is written to `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, then sent.
+  Accepted moves it to `reports\sent\` (the last 20 results kept beside the sessions); if
+  the move fails it is deleted from `pending`, so it is never sent twice. Refused (`400`,
+  `413`, `403`, `410`) deletes it. No answer, `429`, a `5xx`, `kill`, `503` or
+  `benchmark: false` keeps it for a later start, with the server it was made for in
+  `benchmark-<UTC time>-<pid>.endpoint` beside it (not sent) — except a result whose server
+  came from `NVF_REPORTS_ENDPOINT` or from a run that never sends on its own (`--data`, a
+  test aid, split screen's player 2): that one is deleted, so a developer's run never
+  reaches the project's server at a later start (§8). At a later start with reports on,
+  before the server is asked anything, the reports' sender (§8) deletes kept results older
+  than 14 days, written under another install ID or made for another server, then sends
+  the rest to the same server after the sessions, when `/v1/config` says `benchmark: true`
+  and no session had to wait or was stopped. Turning reports off and "Delete my reports"
+  (§6) delete kept results too. The run's own `benchmark.json` stays where the benchmark
+  wrote it. One line says what became of the result, with the server's `ref` when it gave
+  one.
 - **The wire** [#5219, answer 4]: `GET /v1/config` first; then `POST /v1/benchmark`,
   multipart like `/v1/crash`, one part `result` (`result.json.gz`, gzip JSON), the headers
-  `X-NVF-Build` and `X-NVF-Delete-Token`; one attempt with the uploader's 10 s timeout,
-  after the measurement, never during it.
+  `X-NVF-Build` and `X-NVF-Delete-Token`. One attempt: the two requests each have the
+  uploader's 10 s timeout, so the driver waits about 20 s at most, after the measurement,
+  never during it.
 
 [built, #5090] `engine/nvforever/src/benchmark/upload.rs` (the payload, the cap, the
 driver's step after `benchmark complete`) and `engine/nvforever/src/reports/bench_upload.rs`
@@ -573,7 +585,9 @@ register the version (build string → commit) through an authenticated admin en
   Access) can see logs, dumps, screenshots and saves. Aggregates may be made public
   later (owner's call).
 - Deletion: "Delete my reports" calls `DELETE /v1/install/{id}`; the Worker removes rows
-  and R2 objects for that install within 7 days and the client then makes new IDs. A report
+  and R2 objects for that install within 7 days and the client then makes new IDs. Reports
+  not sent yet under the deleted IDs go too: session summaries and kept benchmark results
+  (§3.4; turning reports off deletes kept benchmark results as well). A report
   not sent yet that cannot be deleted (another program holds it open) or read stays on disk:
   the row and the log say how many and in which folder.
 - GDPR: lawful basis is consent; the popup is the consent; the install ID is
@@ -607,7 +621,8 @@ login, allow-list).
   engine already counts (the stress sampler's phases, the perf overlay, `crash.rs`'s
   place) rather than adding new timing.
 - Sending: at start, after the main menu shows, a background thread sends each file in
-  `reports\pending\` (oldest first, at most 5 per start), moves sent ones to
+  `reports\pending\` (oldest first, at most 5 per start: sessions first, then kept
+  benchmark results, §3.4, one budget), moves sent ones to
   `reports\sent\` (last 20 kept for the player to see), drops files older than 14 days.
   HTTP with `ureq` or `reqwest` (blocking, rustls), 10 s timeout, no retries in the same
   run. Offline is normal and silent. **As built** [documented:

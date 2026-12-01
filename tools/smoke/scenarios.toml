@@ -11746,7 +11746,7 @@ name = "photo-mode-camera-lock"
 source = "owner 2026-11-30: photo mode needs a camera lock (the view stays where it is while the mouse moves) and calmer, finer camera controls; the aperture is a lens f-number that sets depth of field (docs/design/photo-mode.md)"
 areas = ["ui"]
 paths = ["engine/nvf-play/src/photo_mode.rs"]
-env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,10.5:set=aperture=1,11:lock,11.5:bump=30,12:lock,12.5:set=aperture=8,13:close" }
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,10.5:set=aperture=1,11:lock,11.5:bump=30,12:lock,12.5:set=aperture=6,13:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 16
 expect = [

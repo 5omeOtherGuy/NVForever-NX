@@ -639,7 +639,7 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   staged profile with all ten official masters]. Start a fresh character with
   `coc GSProspectorSaloonInterior` and run
   [`w6d_reset_quest_sge_external`](../../tools/capture/jobs/w6d_reset_quest_sge_external.steps.json).
-  Use the separate staged game copy because the job enables a console output file there.
+  The job returns the sampled states through the capture plugin's query readback.
   The external job sampled `GetQuestRunning`, started the stopped control, sampled again,
   called `ResetQuest`, and read back immediately and after two frames. `VDeadSea`
   (`00125E7E`) and `VFreeformGoodsprings` (`00104C66`) stayed running.
@@ -650,8 +650,9 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   ```
 
   Applying the observed result to other Start Game Enabled quests, including the
-  installed MCM quest in #3916, remains [hypothesis]. An initially stopped Start Game
-  Enabled quest starts in NVForever under this rule. That case is open in the
+  installed MCM quest in #3916, remains [hypothesis]. NVForever leaves a stopped Start
+  Game Enabled quest stopped on reset [design]. Original-game behavior for that case
+  remains open in the
   [external reset observer check](../handoff/observer-checks/3916-external-reset-quest.md).
   MCM Extender's
   `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`

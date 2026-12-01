@@ -1,12 +1,9 @@
 {
   "format": "fnv.capture.steps/1",
-  "name": "t108_resetquest",
+  "name": "w6d_reset_quest_sge_external",
   "title": "External ResetQuest on Start Game Enabled quests",
   "start": "Fresh original Fallout: New Vegas via COC GSProspectorSaloonInterior",
   "steps": [
-    {
-      "console": "scof t108-3936-console.log"
-    },
     {
       "query": "Begin Function {}\n  SetFunctionValue (ar_List (GetNVSEVersion) (GetNVSERevision) (GetNVSEBeta) (GetPluginVersion \"JIP LN NVSE Plugin\"))\nEnd",
       "field": "registered_plugins",

@@ -188,7 +188,7 @@ pub fn reset_quest(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let q = quest(g, a, 0)?;
     let (running, delay) = g.quests.get(&q).map_or((false, None), |s| (s.running, s.delay));
     let start_enabled = g.data.quests.get(&q).is_some_and(crate::quest::QuestDef::start_enabled);
-    let running = start_enabled || (running && ctx.quest == Some(q));
+    let running = (start_enabled && running) || (running && ctx.quest == Some(q));
     g.quests.insert(q, crate::quest::QuestState { running, delay, ..Default::default() });
     g.instances.remove(&InstKey::Quest { quest: q });
     none()

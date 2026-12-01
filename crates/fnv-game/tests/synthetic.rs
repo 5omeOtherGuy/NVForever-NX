@@ -845,12 +845,11 @@ fn reset_quest_keeps_the_set_quest_delay() {
     assert!(s.stages_done.is_empty());
 }
 
-/// ResetQuest from another script stops a non-start-enabled quest (o41, VMQ03aTimer,
-/// issue #1232), keeps a Start Game Enabled quest running (hypothesis: MCM Extender's
-/// OnPauseMenuClose resets MCM without StartQuest, issue #3916), and from a quest's own
-/// script keeps it running (Emergency Radio's self-reset, not observed).
+/// External ResetQuest keeps running Start Game Enabled quests running and stops the
+/// manual-start control (observed, scripts.md §5). The stopped case follows NVForever's
+/// reset rule. Self-reset keeping an already running quest alive remains a hypothesis.
 #[test]
-fn reset_quest_stops_the_quest_unless_its_own_script() {
+fn reset_quest_preserves_existing_running_state_for_start_enabled_or_self_reset() {
     const RESET_QUEST: u16 = 0x11DB;
     let f = fixture();
     let mut g = game(&f);
@@ -873,6 +872,12 @@ fn reset_quest_stops_the_quest_unless_its_own_script() {
     assert!(g.quest(q()).running, "a self-reset keeps a start-enabled quest running");
     reset(&mut g, QUEST, None);
     assert!(g.quest(q()).running, "a reset from another script keeps a start-enabled quest running");
+
+    g.quest(q()).running = false;
+    reset(&mut g, QUEST, None);
+    assert!(!g.quest(q()).running, "a reset from another script leaves a stopped start-enabled quest stopped");
+    reset(&mut g, QUEST, Some(q()));
+    assert!(!g.quest(q()).running, "a self-reset leaves a stopped start-enabled quest stopped");
 }
 
 #[test]

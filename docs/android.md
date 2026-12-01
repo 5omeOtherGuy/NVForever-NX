@@ -223,10 +223,11 @@ Android pixels, performance, save/Doc exit or loading-cure result is inferred.
 ## Mobile performance
 
 **Mobile > Mobile performance** offers
-Battery (30 FPS, 50% world resolution), Balanced
-(60 FPS, 67%) and Quality (60 FPS, native). The frame limit and world resolution
-can also be selected separately. Smaller world resolutions require FSR support;
-unsupported choices explain why they are unavailable. Menus stay at display resolution.
+Battery (30 FPS, 50% world resolution, Fast shadow filtering),
+Balanced (60 FPS, 67%, Smooth shadow filtering), and
+Quality (60 FPS, native, Smooth shadow filtering). The frame limit and world
+resolution can also be selected separately. Smaller world resolutions require FSR support.
+Unsupported choices explain why they are unavailable. Menus stay at display resolution.
 
 Automatic thermal adjustment starts off. When enabled, warming temporarily limits
 frames to 45 or 30 FPS and may lower an already-selected FSR resolution. Native

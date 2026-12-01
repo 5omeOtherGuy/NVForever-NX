@@ -36,7 +36,9 @@ What this gets us, compared with the original game plus DLLs:
   the extender state (§5.4) and the game runtime never reads or writes `.fos` or `.nvse`
   files. Offline inspection and import of sibling `.nvse` co-saves is supported alongside
   `.fos` conversion strictly inside `fnvtool save inspect-fos` and `fnvtool save convert`
-  (`crates/fnv-save/src/nvse.rs`, `docs/spec-notes/nvse-cosaves.md`, #4747).
+  (`crates/fnv-save/src/nvse.rs`, `docs/spec-notes/nvse-cosaves.md`). This is the scope of the
+  [2026-12-01 owner decision](https://github.com/LootJunkieAzza/NVForever/pull/4760#issuecomment-7296223376),
+  recorded on [#4747](https://github.com/LootJunkieAzza/NVForever/issues/4747#issuecomment-7299420300).
 - **Other extenders**, such as ShowOff (173 function pages), kNVSE (28) and the long tail. The
   design leaves room for them (one module per origin) but they are not in this plan's scope. (Later work built several of them anyway: ShowOff,
   kNVSE, ITR, One111, ppNVSE and others, release v0.6.0; see docs/status.md.)

@@ -2510,6 +2510,8 @@ fn apply_nvse_cosave(
     };
 
     // 1. xNVSE RVRA (`ARVR` v2) array variables -> `g.ext.arrays`.
+    let mut arrays = Vec::new();
+    let mut imported_ids = BTreeSet::new();
     for arr_res in nvse.arrays() {
         let Ok(arr) = arr_res else {
             inc_skip("cosave_array", "RVRA chunk malformed");
@@ -2523,6 +2525,11 @@ fn apply_nvse_cosave(
             inc_skip("cosave_array", why);
             continue;
         }
+        imported_ids.insert(arr.id);
+        arrays.push(arr);
+    }
+    // Resolve links only against accepted arrays, including forward and cyclic references.
+    for arr in arrays {
         let kind = match arr.kind {
             NvseArrayKind::List => ArrayKind::List,
             NvseArrayKind::Map => ArrayKind::Map,
@@ -2540,26 +2547,26 @@ fn apply_nvse_cosave(
                 }
                 NvseArrayKey::Str(s) => XKey::Str(s.clone()),
             };
-            let xv = match v {
-                NvseArrayVal::Num(x) => {
-                    if !x.is_finite() {
-                        inc_skip("cosave_array_element", "non-finite value");
-                        continue;
-                    }
-                    XVal::Num(*x)
-                }
-                NvseArrayVal::Form(raw) => match map_cosave_form(*raw) {
-                    Ok(f) => XVal::Ref(f.0),
-                    Err(why) => {
-                        inc_skip("cosave_array_element", why);
-                        continue;
-                    }
-                },
-                NvseArrayVal::Str(s) => XVal::Str(s.clone()),
-                NvseArrayVal::Array(child_id) => XVal::Array(*child_id),
+            let value = match v {
+                NvseArrayVal::Num(x) if x.is_finite() => Ok(XVal::Num(*x)),
+                NvseArrayVal::Num(_) => Err("non-finite value"),
+                NvseArrayVal::Form(raw) => map_cosave_form(*raw).map(|f| XVal::Ref(f.0)),
+                NvseArrayVal::Str(s) => Ok(XVal::Str(s.clone())),
+                NvseArrayVal::Array(id) if imported_ids.contains(id) => Ok(XVal::Array(*id)),
+                NvseArrayVal::Array(_) => Err("child array not imported"),
             };
-            entries.push((xk, xv));
-            inc_ok("cosave_array_elements");
+            match value {
+                Ok(value) => {
+                    entries.push((xk, value));
+                    inc_ok("cosave_array_elements");
+                }
+                Err(why) => {
+                    inc_skip("cosave_array_element", why);
+                    if kind == ArrayKind::List {
+                        entries.push((xk, XVal::Ref(0)));
+                    }
+                }
+            }
         }
         let refs_count = u32::try_from(arr.ref_mods.len()).unwrap_or(u32::MAX).max(1);
         g.ext.insert_imported_array(arr.id, XArray { kind, entries, refs: refs_count });

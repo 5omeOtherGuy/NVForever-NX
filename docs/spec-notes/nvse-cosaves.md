@@ -324,7 +324,9 @@ original-game constraints):
    `array_id` via `ExtStore::insert_imported_array` (advancing `ExtStore::next` past the
    highest imported ID) with `refs = ref_mods.len().max(1)` so saved script variables
    holding those array IDs stay valid without being swept prematurely; arrays owned by an
-   unloaded plugin (`owning_mod < 0xFF`) are skipped.
+   unloaded plugin (`owning_mod < 0xFF`) are skipped. A list retains a zero reference
+   at each unimportable value's index. Maps omit those entries. A nested array value
+   points only to an imported array ID.
 4. **`JPSV` 8-byte union classification:** Non-zero `low32` with `high32 == 0` is
    decoded as `FormId(low32)` and remapped; all other finite values decode as `f64`.
    Added script variables are attached via `Game::instance_of(owner)` into

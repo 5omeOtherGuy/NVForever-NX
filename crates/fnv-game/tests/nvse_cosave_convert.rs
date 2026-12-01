@@ -622,3 +622,92 @@ fn fos_without_cosave_remains_completely_unchanged() {
     assert!(converted.body.game.extra_misc_stats.is_empty());
     assert!(converted.body.game.jip10.is_empty());
 }
+
+
+fn array_chunk(owner: u8, id: u32, packed: bool, count: u32, entries: &[u8]) -> Vec<u8> {
+    let mut payload = vec![owner];
+    payload.extend(id.to_le_bytes());
+    payload.extend([1, u8::from(packed)]);
+    payload.extend(1u32.to_le_bytes());
+    payload.push(owner);
+    payload.extend(count.to_le_bytes());
+    payload.extend(entries);
+    chunk(b"RVRA", 2, &payload)
+}
+
+fn array_cosave(chunks: &[Vec<u8>]) -> NvseCosave {
+    let mut raw = b"NVSE".to_vec();
+    for value in [1u32, 0x0004_0006, 0x0400_20D0, 1] {
+        raw.extend(value.to_le_bytes());
+    }
+    raw.extend(plugin_block(PLUGIN_NVSE, chunks));
+    NvseCosave::parse(&raw).unwrap()
+}
+
+#[test]
+fn cosave_unmappable_list_values_keep_their_indices() {
+    let fx = build_fixture();
+    let fos = minimal_fos_with_created_ref(0xFF00_1321);
+    let mut entries = vec![2];
+    entries.extend(0x0200_0555u32.to_le_bytes()); // Gone.esp
+    entries.push(1);
+    entries.extend(5.0f64.to_le_bytes());
+    entries.push(2);
+    entries.extend((0x0100_0000 | MODA_ITEM_LOCAL).to_le_bytes());
+    let mut nonfinite = vec![1];
+    nonfinite.extend(f64::NAN.to_le_bytes());
+    let cosave = array_cosave(&[
+        array_chunk(0xFF, 1, true, 3, &entries),
+        array_chunk(0xFF, 2, true, 1, &nonfinite),
+    ]);
+    let opts = ConvertOptions {
+        kind: SaveKind::Manual,
+        plugins: fx.plugin_entries.clone(),
+        include_thumbnail: false,
+        cosave_present: true,
+    };
+    let converted = convert_fos_with_cosave(&fos, Some(&cosave), &fx.data, &fx.forms, &fx.refs, &opts).unwrap();
+    let arrays = &converted.body.game.ext.arrays;
+    assert_eq!(arrays[&1].entries, vec![
+        (XKey::Num(0.0), XVal::Ref(0)),
+        (XKey::Num(1.0), XVal::Num(5.0)),
+        (XKey::Num(2.0), XVal::Ref(0x0200_0000 | MODA_ITEM_LOCAL)),
+    ]);
+    assert_eq!(arrays[&2].entries, vec![(XKey::Num(0.0), XVal::Ref(0))]);
+}
+
+#[test]
+fn cosave_nested_values_only_point_to_imported_arrays() {
+    let fx = build_fixture();
+    let fos = minimal_fos_with_created_ref(0xFF00_1321);
+    let mut list = vec![4];
+    list.extend(4u32.to_le_bytes()); // An unloaded owner.
+    list.push(4);
+    list.extend(3u32.to_le_bytes()); // A forward reference to an imported child.
+    let mut map = 7.0f64.to_le_bytes().to_vec();
+    map.push(4);
+    map.extend(5u32.to_le_bytes()); // A child with no chunk.
+    let cosave = array_cosave(&[
+        array_chunk(0xFF, 1, true, 2, &list),
+        array_chunk(0xFF, 2, false, 1, &map),
+        array_chunk(0xFF, 3, true, 0, &[]),
+        array_chunk(2, 4, true, 0, &[]),
+    ]);
+    let opts = ConvertOptions {
+        kind: SaveKind::Manual,
+        plugins: fx.plugin_entries.clone(),
+        include_thumbnail: false,
+        cosave_present: true,
+    };
+    let converted = convert_fos_with_cosave(&fos, Some(&cosave), &fx.data, &fx.forms, &fx.refs, &opts).unwrap();
+    let snap = &converted.body.game;
+    let world = World::new(&fx.forms, &fx.refs, fnv_sim::SimConfig::default());
+    let mut restored = Game::restore(&fx.data, world, GameConfig::default(), snap).unwrap();
+    assert!(restored.ext.array(4).is_none());
+    assert_eq!(restored.ext.new_array(ArrayKind::List, Vec::new()), 4);
+    assert_eq!(restored.ext.array(1).unwrap().entries, vec![
+        (XKey::Num(0.0), XVal::Ref(0)),
+        (XKey::Num(1.0), XVal::Array(3)),
+    ]);
+    assert!(restored.ext.array(2).unwrap().entries.is_empty());
+}

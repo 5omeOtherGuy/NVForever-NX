@@ -472,7 +472,7 @@ fn camera_idle_holds(section: u8) -> bool {
 /// opening's wake-up, a cutscene): the mods turn them off themselves when they want the player
 /// still (Inject's Hardcore setting, Interact's flagged sequences), so with them on the player
 /// walks and looks on while the idle plays, the camera node moving the view about the player's own
-/// [design: the owner, 2026-11-29; documented: the mods' scripts read as data, Inject calls
+/// [design, #5023; documented: the mods' scripts read as data, Inject calls
 /// `DisablePlayerControls 0 1 ...` only under `*InC` (its Hardcore setting)].
 pub fn player_idle_holds(source: IdleSource, section: u8, controls_locked: bool) -> bool {
     source != IdleSource::Activate && camera_idle_holds(section) && (source != IdleSource::Script || controls_locked)

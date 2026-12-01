@@ -1834,7 +1834,7 @@ impl ControlInput<'_, '_> {
     /// The one control the free camera leaves to the player: the Pip-Boy glance (G by the player's binding), so the
     /// glance can be raised while the camera watches from outside. Its menu stops the camera flying
     /// (`crate::free_cam::fly`: no other menu open), so the player then walks with W, A, S and D while the
-    /// camera stays where it was put, and G puts it down and the camera flies on [design: the owner, 2026-11-30].
+    /// camera stays where it was put, and G puts it down and the camera flies on [design, #5023].
     /// Photo mode and a text field keep every key.
     pub fn free_cam_passes(&self, c: Control) -> bool {
         c == Control::PipBoyGlance && self.free_cam.as_ref().is_some_and(|f| f.active) && !self.photo.as_ref().is_some_and(|p| p.on) && !self.captured()

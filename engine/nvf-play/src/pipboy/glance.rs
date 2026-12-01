@@ -42,8 +42,8 @@
 //! - **Putting itself down.** Fast travel from the DATA page's map goes through the page's
 //!   own close, and so does using an aid item (a Stimpak, food, drink, a chem, RadAway) from
 //!   ITEMS or STATS, so the travel or the use plays as it does outside the Pip-Boy; equipping
-//!   or taking off clothes and weapons, reading notes and the rest keep it up [design: the
-//!   owner, 2026-11-29]. A book is not an animation: it keeps it up [design].
+//!   or taking off clothes and weapons, reading notes and the rest keep it up [design,
+//!   #5023]. A book is not an animation: it keeps it up [design].
 //! - Logged: `pipboy glance: up`, `pipboy glance: down`, `pipboy glance: down (it gives way)`,
 //!   `pipboy glance: down (<item> used)`, `pipboy glance: the full Pip-Boy`.
 
@@ -135,7 +135,7 @@ impl Check {
 /// How far the live Pip-Boy's arm is turned (radians, in the view's frame: yaw about the up axis, pitch about the
 /// right axis) so that its screen faces the eye, whatever the clip's pose: measured from the screen's posed
 /// triangles' normal against the ray to the eye by nvforever `pipboy_arm::follow_pointer`, applied by
-/// `player_body` [design: the owner, 2026-11-29: "the screen angles AWAY from you"]. Zero unless the live
+/// `player_body` [design, #5023: the screen angles away from the viewer]. Zero unless the live
 /// Pip-Boy is up.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
 pub struct GlanceFace {
@@ -235,8 +235,8 @@ impl Default for UseAnimations {
 
 /// Whether an item's use plays an animation outside the Pip-Boy, so the live Pip-Boy goes down
 /// for it: an aid item (a Stimpak, food, drink, a chem, RadAway) that has a use animation
-/// (with the Hit - B42 Inject mods many do; a vanilla one has none) [design: the owner,
-/// 2026-11-29]. An aid item with none, equipping and taking off, books, notes and the rest keep
+/// (with the Hit - B42 Inject mods many do; a vanilla one has none) [design,
+/// #5023]. An aid item with none, equipping and taking off, books, notes and the rest keep
 /// it up.
 pub fn use_plays_animation(kind: Option<ItemKind>, edid: Option<&str>, files: &UseAnimations) -> bool {
     kind == Some(ItemKind::Aid) && edid.is_some_and(|e| use_animation_folders(e).iter().any(|dir| (files.0)(dir).iter().any(|f| f.to_ascii_lowercase().ends_with(".kf"))))
@@ -318,7 +318,7 @@ pub(super) fn update(
 /// The live Pip-Boy goes down for what plays an animation outside it: a used aid item
 /// ([`use_plays_animation`]), and fast travel (the DATA page's own close already sends the
 /// menu away, `super::data::travel::go`; here the arm is not left waiting for a frame)
-/// [design: the owner, 2026-11-29].
+/// [design, #5023].
 pub(super) fn lower_on_events(mut used: MessageReader<ItemUsed>, mut travel: MessageReader<FastTravelGo>, sim: Option<Res<SimState>>, files: Res<UseAnimations>, mut active: ResMut<ActiveMenu>, live: Res<LiveMenu>) {
     let items: Vec<u32> = used.read().map(|u| u.item).collect();
     let going = travel.read().count() > 0;
@@ -341,8 +341,7 @@ pub(super) fn lower_on_events(mut used: MessageReader<ItemUsed>, mut travel: Mes
 /// Q and E, the glance's own controls ([`Control::GlanceTabPrev`] and
 /// [`Control::GlanceTabNext`], read only while the live Pip-Boy is up, so they may share a key
 /// with a game control, which is held meanwhile): the previous and next page, STATS, ITEMS,
-/// DATA, round [design, owner 2026-11-30: "q and e change tabs like stat inv data though and
-/// arrow keys sub tabs only"]. Left and Right step the page's own tabs, as on the full
+/// DATA, round [design, #5023]. Left and Right step the page's own tabs, as on the full
 /// Pip-Boy (`super::keys`).
 pub(super) fn tab_keys(input: ControlInput, pip: Res<PipBoy>, mut out: MessageWriter<PipBoyInput>) {
     if !(pip.live && pip.open()) {
@@ -770,7 +769,7 @@ mod tests {
         app
     }
 
-    /// The owner's rule (2026-11-29, as changed): an aid item used from the live Pip-Boy puts it
+    /// An aid item used from the live Pip-Boy puts it
     /// down only if its use has an animation, so the use plays as it does outside; an aid item
     /// without one, equipping clothes or a weapon, a book, a note keep it up.
     #[test]
@@ -787,7 +786,7 @@ mod tests {
         assert!(app.world().resource::<ActiveMenu>().0.is_none(), "an aid item with a use animation puts it down");
     }
 
-    /// The owner's rule (2026-11-29): fast travelling from the live Pip-Boy puts it down.
+    /// Fast travelling from the live Pip-Boy puts it down.
     #[test]
     fn fast_travel_lowers_the_live_pipboy() {
         let mut app = live_app(&[(0x105, ItemKind::Misc)]);

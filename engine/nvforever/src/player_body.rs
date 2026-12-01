@@ -146,15 +146,14 @@ pub const GLANCE_FOV: f32 = 70.0;
 
 /// How much of the first-person arm sway (`view_sway.rs`: the walking bob, the breathing at rest,
 /// the lag behind a turn and a start) the arm shows while the live Pip-Boy (the glance) is up
-/// [design: the owner, 2026-11-29: "a very slight bob so that it's not just a static png of your
-/// arm"; the sway the arms already have, a third of it, so the screen stays readable and the
+/// [design, #5023: a very slight bob so the arm is not a still picture; the sway the arms already have, a third of it, so the screen stays readable and the
 /// pointer, which is found on the posed model, keeps its rows].
 pub const GLANCE_SWAY: f32 = 0.35;
 
 /// How much smaller the live Pip-Boy's picture is drawn than the arms' view gives it, and where its
 /// centre moves to (rig units across the view: x right, y up), so it sits small in the lower left
-/// corner of the screen, about a quarter of it, the screen facing the viewer (the clip held near its `Hit` key, `GLANCE_HOLD`) and still readable [design: the owner,
-/// 2026-11-29: "make it smaller and lower like the sketch"].
+/// corner of the screen, about a quarter of it, the screen facing the viewer (the clip held near its `Hit` key, `GLANCE_HOLD`) and still readable [design,
+/// #5023: small and low].
 pub const GLANCE_SCALE: f32 = 0.46;
 pub const GLANCE_SHIFT: Vec2 = Vec2::new(-7.2, -1.9);
 

@@ -704,8 +704,8 @@ const FACE_REACH: f32 = 256.0;
 /// When the live Pip-Boy's screen may be measured for [`nvf_play::pipboy::glance::GlanceFace`]: not while there is no
 /// posed screen, and not for [`FaceSettle::FRAMES`] frames after the screen became a new entity (the arm and its
 /// Pip-Boy are built again when clothes are put on or taken off, `player_body::ensure_body`, for any model swap).
-/// Meanwhile the turn found so far is kept, so the arm holds still through the rebuild [design: the owner's clip of
-/// 2026-11-30, the arm vanishing and jumping for a third of a second on an equip from ITEMS > Apparel].
+/// Meanwhile the turn found so far is kept, so the arm holds still through the rebuild [observed: a recording,
+/// the arm vanishing and jumping for a third of a second on an equip from ITEMS > Apparel].
 #[derive(Default, Debug)]
 pub(crate) struct FaceSettle {
     screen: Option<Entity>,

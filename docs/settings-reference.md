@@ -1936,7 +1936,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   controls cannot share one. It opens on the page last shown. Esc or the glance key puts
   it down; Tab makes it the full Pip-Boy (the game pauses). Using an aid item (a Stimpak,
   food, drink, a chem, RadAway) or fast travelling puts it down so that plays as it does
-  outside the Pip-Boy (the owner's rule, 2026-11-29); equipping, taking off, notes and
+  outside the Pip-Boy; equipping, taking off, notes and
   books keep it up. A conversation, a loading screen, the pause menu, a script's Pip-Boy lock
   and the No Pip-Boy In Combat tweak put it down too. Off by default, as every NVF Features
   part; once on, its key is still unbound until you bind it. Not in the original.

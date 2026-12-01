@@ -838,8 +838,8 @@ fn follow_menu(active: Res<ActiveMenu>, mut pip: ResMut<PipBoy>, mut control: Re
 /// Whether the Pip-Boy coming up leaves the view as it is: the live one (the glance) in third person, as the free
 /// camera leaves it (`crate::free_cam` sets third person). The body then raises its arm to look at the wrist (the
 /// game's own `PipboyExamine` idle, nvforever `pipboy_check.rs`) and the screen is drawn small in the lower left
-/// ([`flat_screen`], [`glance_flat`]), so the player keeps walking in the view they chose [design: the owner,
-/// 2026-11-30: "in third person the glance stays a glance"]. The full Pip-Boy (Tab) goes to first person as before.
+/// ([`flat_screen`], [`glance_flat`]), so the player keeps walking in the view they chose [design,
+/// #5023: in third person the glance stays a glance]. The full Pip-Boy (Tab) goes to first person as before.
 pub fn keeps_view(pip: &PipBoy, control: &PlayerControl) -> bool {
     pip.live && control.pov == Pov::Third
 }

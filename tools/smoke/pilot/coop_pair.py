@@ -144,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host-at", default="0,0")
     ap.add_argument("--guest-at", default="1290,0")
     ap.add_argument("--start", default="", help="a save in the host's home to load instead of the first chain's own start")
+    ap.add_argument("--start-save", default="", help="a .nvfsave both games start from (copied into each home): the batch's pilot-after-intro")
     ap.add_argument("--given", action="store_true", help="each chain from its own given state (--pilot-given), as the batch runs them: no campaign from the opening")
     ap.add_argument("--compare-only", action="store_true", help="compare the logs of an earlier run in --out")
     a = ap.parse_args(argv)
@@ -161,8 +162,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"no chain {c}", file=sys.stderr)
                 return 2
         base = [a.exe, "--data", a.data, "--play", "--no-voice", "--no-music", "--size", a.size, "--run-seconds", str(int(a.minutes * 60) + 120)]
-        first_save = a.start or json.loads(chains[0].read_text(encoding="utf-8")).get("save") or ""
-        start = ["--load", first_save] if first_save and (host_home / "saves" / f"{first_save}.nvfsave").exists() else ["--new-game"]
+        guest_start = ["--new-game"]
+        if a.start_save:
+            src = Path(a.start_save)
+            for h in (host_home, guest_home):
+                shutil.copy2(src, h / "saves" / src.name)
+            start = guest_start = ["--load", src.stem]
+        else:
+            first_save = a.start or json.loads(chains[0].read_text(encoding="utf-8")).get("save") or ""
+            start = ["--load", first_save] if first_save and (host_home / "saves" / f"{first_save}.nvfsave").exists() else ["--new-game"]
         host_cmd = base + [f"--window-at={a.host_at}", *start, "--host", str(a.port)]
         for c in chains:
             host_cmd += ["--pilot", str(c)]
@@ -173,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         # The host lets the guest in when it asks (join approval), for the first minutes.
         admits = ",".join(f"{t}:admit" for t in range(10, 600, 4))
         host_env = dict(os.environ, NVFOREVER_HOME=str(host_home), NVF_PLAY_TEST_LOBBY=admits, **AIDS)
-        guest_cmd = base + [f"--window-at={a.guest_at}", "--new-game", "--join", f"127.0.0.1:{a.port}", "--pilot-follow", "--pilot-out", str(guest_rep), "--pilot-minutes", str(a.minutes + 2)]
+        guest_cmd = base + [f"--window-at={a.guest_at}", *guest_start, "--join", f"127.0.0.1:{a.port}", "--pilot-follow", "--pilot-out", str(guest_rep), "--pilot-minutes", str(a.minutes + 2)]
         guest_env = dict(os.environ, NVFOREVER_HOME=str(guest_home), NVF_COOP_JOINT="1", **AIDS)
         for env in (host_env, guest_env):
             env.pop("NVF_REPORTS", None)

@@ -2058,6 +2058,23 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.door_from = feet;
                 let r = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(FormId(d.door))));
                 info!("pilot: step {}: goes through door {:08X}: {}", p.i, d.door, outcome(r.as_ref()));
+                // Why a door refused, for the report: a co-op guest was turned away at Doc
+                // Mitchell's front door the host had just used (2026-12-01).
+                if matches!(r, Some(Ok(ByHand::Refused))) {
+                    let door = FormId(d.door);
+                    let why = h.game(|g| {
+                        let script = g.ref_script(door);
+                        let block = script.and_then(|s| g.data.script(s)).is_some_and(|u| u.has_block(fnv_game::game::event::ON_ACTIVATE));
+                        format!(
+                            "destroyed {}, script {script:?} (OnActivate {block}), interaction disabled {}, activate parents only {}, co-op guest {}",
+                            g.activation_refused(door),
+                            g.player_interaction_disabled(door),
+                            g.parent_activate_only(door),
+                            g.coop_guest
+                        )
+                    });
+                    info!("pilot: step {}: door {:08X} refused: {}", p.i, d.door, why.unwrap_or_default());
+                }
             } else if hdist(feet, w.door_from) > DOOR_JUMP {
                 // Through a load door into the same space: a new path from the far side.
                 info!("pilot: step {}: door {:08X} took the player {:.0} units within its own space: a new path from there", p.i, d.door, hdist(feet, w.door_from));

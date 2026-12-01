@@ -836,7 +836,9 @@ fn follow_pointer(
     // The live Pip-Boy's arm is turned until its screen faces the eye (`GlanceFace`): the screen's posed normal
     // against the ray to the eye, a step each frame, logged now and then.
     if let Some(mut face) = face {
-        let turning = pip.live && pip.phase == nvf_play::pipboy::Phase::Up;
+        // It turns while the arm comes up too, so that the screen already faces the eye when the arm is in view.
+        let up = pip.phase == nvf_play::pipboy::Phase::Up;
+        let turning = pip.live && (up || pip.phase == nvf_play::pipboy::Phase::Raising);
         let screen_shape = posed.iter().find(|(p, ..)| *p == PipBoyPart::Screen).map(|(_, s, _)| s);
         // A screen spawned since the last look (the arm rebuilt for a change of clothes, `player_body::ensure_body`)
         // has not been placed yet: its transform and its bones' are the identity until the frame's propagation, so
@@ -858,7 +860,7 @@ fn follow_pointer(
                     *face = next;
                 }
                 static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(90) {
+                if up && FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(90) {
                     info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch)", face.yaw.to_degrees(), face.pitch.to_degrees());
                 }
             }

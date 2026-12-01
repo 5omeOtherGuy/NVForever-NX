@@ -35,8 +35,9 @@
 //!   not Activate. The pages read their keys through [`crate::pad::PageKeys`], which does not
 //!   see the walking keys and the glance's tab keys as the player bound them
 //!   ([`crate::pad::LiveKeys`]): W, A, S and D walk and are not rows and tabs, the arrows are.
-//!   Q and E (Controls: Glance Tab Left and Right, free to share a key with a game control)
-//!   change the tab, as Left and Right do; F1, F2 and F3 show the pages. Pointer, wheel,
+//!   Q and E (Controls: Glance: Previous Page and Next Page, free to share a key with a game
+//!   control) change the page, round; Left and Right change the page's tabs; F1, F2 and F3
+//!   show the pages. Pointer, wheel,
 //!   drag and click are the pages' own. The glance key again, or Esc, puts it down; Tab makes
 //!   it the full Pip-Boy (the game pauses, the arm comes on up).
 //! - **Putting itself down.** Fast travel from the DATA page's map goes through the page's

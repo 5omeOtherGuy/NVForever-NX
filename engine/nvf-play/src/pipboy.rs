@@ -757,21 +757,24 @@ mod mode_transition_tests;
 /// pages start again on their defaults (ITEMS, every page on its first tab) and its
 /// light (NVForever's flashlight, `crate::flashlight`) goes off [documented: GECK wiki
 /// ResetPipboyManager, the look back to its default and the light off; hypothesis: the
-/// pages]. Logged: `pipboy: manager reset (…)`.
+/// pages]. While the Pip-Boy is up (the live glance included) the pages are not changed under
+/// the player: the reset waits until it is down [design]. Logged: `pipboy: manager reset (…)`.
 fn reset_manager(
     script: Option<Res<crate::script::ScriptState>>,
     mut seen: Local<u64>,
+    mut pending: Local<bool>,
     mut pip: ResMut<PipBoy>,
     light: Option<ResMut<crate::flashlight::Flashlight>>,
 ) {
     let Some(n) = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.ui.pipboy_resets) else { return };
-    if n <= *seen {
-        *seen = n;
+    let asked = n > *seen;
+    *seen = n;
+    if !asked && !*pending {
         return;
     }
-    *seen = n;
-    pip.page = Page::default();
-    pip.tabs = [0; 3];
+    if !reset_pages(&mut pip, &mut pending) {
+        return;
+    }
     let lit = light.is_some_and(|mut l| {
         let on = l.on;
         if on {
@@ -780,6 +783,38 @@ fn reset_manager(
         on
     });
     info!("pipboy: manager reset (ResetPipboyManager): page {} tab {}{}", pip.page.title(), pip.page.tabs()[pip.tab()], if lit { ", light off" } else { "" });
+}
+
+/// The reset's page half: the default page and first tabs when the Pip-Boy is down; while it is up the
+/// reset is kept (`pending`) and made once it is down [design]. Whether it was made.
+fn reset_pages(pip: &mut PipBoy, pending: &mut bool) -> bool {
+    if pip.phase != Phase::Down {
+        *pending = true;
+        return false;
+    }
+    *pending = false;
+    pip.page = Page::default();
+    pip.tabs = [0; 3];
+    true
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+
+    #[test]
+    fn a_reset_waits_for_the_pip_boy_to_go_down() {
+        let mut pip = PipBoy { page: Page::Stats, phase: Phase::Up, ..default() };
+        pip.tabs = [2, 1, 0];
+        let mut pending = false;
+        assert!(!reset_pages(&mut pip, &mut pending));
+        assert!(pending);
+        assert_eq!(pip.page, Page::Stats);
+        pip.phase = Phase::Down;
+        assert!(reset_pages(&mut pip, &mut pending));
+        assert!(!pending);
+        assert_eq!((pip.page, pip.tabs), (Page::default(), [0; 3]));
+    }
 }
 
 fn setup_screen(mut commands: Commands, mut images: ResMut<Assets<Image>>) {

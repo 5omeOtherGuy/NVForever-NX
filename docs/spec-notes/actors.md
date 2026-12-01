@@ -2110,6 +2110,12 @@ and run with the limping clips. `engine/nvforever/src/limping.rs` (NPCs, creatur
   weapon stance), names the move; when it does not, the sequence name cleaned the same
   way (a trailing `h2h` dropped) does. The first file in name order wins a move. Moves
   without a limping clip keep the standing one.
+- **Not with a weapon drawn** [design: owner 2026-11-30, #5116]: an armed NPC and the
+  player with the weapon out play the weapon's own walk and run, slowed by the leg as
+  before; the limp returns when the weapon is put away. 12 of the 16 `1hp`/`1hm`
+  limping clips hold only root tracks, so the aim clip held the legs still. The original
+  does limp with a pistol out (animation.md §9.5); smoke
+  `first-person-pistol-crippled-leg-no-limp`.
 - **When** [design; hypothesis for the original]: while either Left or Right Mobility
   Condition (actor values 29, 30) is 0 or below. The leg parts of the body part data
   name those two for people and creatures alike [observed: `NVGecko` BPTD, hind legs

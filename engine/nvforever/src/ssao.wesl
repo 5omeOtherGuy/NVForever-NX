@@ -861,7 +861,7 @@ fn denoise_physical_channels(px: vec2<i32>, d: f32, ao_in: f32) -> vec3<f32> {
     return select(vec3(1.0), clamp(out, vec3(0.0), vec3(1.0)), out >= vec3(0.0));
 }
 
-// Stage 2 physical denoise: 7x7 separable Gaussian a-trous filter (up to 50x50 px at distance
+// Stage 2 physical denoise: one 7x7 Gaussian a-trous pass, 49 taps plus 5 (not separable; up to 50x50 px at distance
 // or on non-planar grass/bushes). Passes through unchanged when physical PBR channels are off.
 @fragment
 fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {

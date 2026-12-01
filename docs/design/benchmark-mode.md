@@ -104,6 +104,20 @@ a fresh one. For scenes after the first, `load_s` runs from the travel to the se
 and finished terrain job, not from process start. Fresh stays the default until a
 measured run puts shared scenes inside the spread of two fresh runs.
 
+[observed 2026-12-01: this change at cb199af2c, release build, Ryzen 9 7945HX3D and
+GeForce RTX 5070 Ti (Vulkan), 1280x720, `--benchmark all`, vanilla, two fresh and two
+shared runs alternated] It does not yet. The first scene matched (Goodsprings, median 2.41
+and 2.53 ms fresh, 2.45 and 2.70 shared). The scenes after it were slower shared than fresh
+by more than the two fresh runs differ: the Strip 2.22 and 2.46 against 1.99 and 2.03 ms,
+the saloon 2.44 and 2.40 against 1.88 and 2.10, Hoover Dam 2.27 and 2.22 against 1.84 and
+1.92; the Mojave roads were inside the spread (2.71 and 2.76 against 2.32 and 2.70).
+Entities, loaded cells and every GPU pass's time were the same in both modes; the
+difference is the render thread's time a frame (the saloon 1.60 ms fresh, 2.13 and 2.10
+shared), with GPU memory at 1,714 to 2,226 MiB in later shared scenes against 665 to 1,434
+fresh. The frame here is held by the processor at about 2 ms, so 0.4 ms shows; where the
+GPU holds the frame it may not [hypothesis]. What the render thread still carries after a
+travel is not traced.
+
 ## Optional suites
 
 [design] `--benchmark ttw` selects the three routes below. Each scene can also

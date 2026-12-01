@@ -306,8 +306,10 @@ extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut li
     // SAFETY: alarm(2) is async-signal-safe and needs no state.
     unsafe { libc::alarm(UNWIND_WATCHDOG_SECS) };
     // The thread's name (#5282: which thread crashed decides which fix is right): read after
-    // the signal line is out and under the watchdog, so a `/proc` read that fails or blocks
-    // costs only this line. On a line of its own, kept out of the signal line's shape.
+    // the signal line is out and under the watchdog: a `/proc` read that fails costs only this
+    // line, and one that blocks is ended by the watchdog's `SIGALRM`, which costs the frames too
+    // (and ends the process by that signal) but never the signal line. On a line of its own,
+    // kept out of the signal line's shape.
     let mut name = [0u8; COMM_BYTES];
     let name_len = read_comm(tid, &mut name);
     // SAFETY: getpid(2) is async-signal-safe and needs no state.
@@ -559,8 +561,9 @@ fn compose_fault_line(fault: &Fault, line: &mut Line) -> usize {
 
 /// The name a thread was given (`/proc/self/task/<tid>/comm`) is at most 15 bytes and a newline.
 const COMM_BYTES: usize = 16;
-/// `/proc/self/task/` (16), a tid of at most 10 digits, `/comm` (5) and the NUL.
-const COMM_PATH_BYTES: usize = 32;
+/// `/proc/self/task/` (16), a tid of at most 10 digits, `/comm` (5) and the NUL make 32; the
+/// rest is room to spare, since `Line::push` cuts silently and the NUL must survive.
+const COMM_PATH_BYTES: usize = 48;
 
 /// `/proc/self/task/<tid>/comm` and its NUL, built in `out`; its length, NUL included.
 fn comm_path(tid: libc::c_int, out: &mut [u8; COMM_PATH_BYTES]) -> usize {
@@ -700,7 +703,9 @@ fn map_line(line: &[u8]) -> Option<MapLine<'_>> {
             at += 1;
         }
         if field == 1 {
-            offset = parse_hex(rest.get(from..at).unwrap_or_default());
+            // An empty field is no offset (`parse_hex` reads it as 0, which would make any
+            // malformed line a load-base candidate).
+            offset = rest.get(from..at).filter(|f| !f.is_empty()).and_then(parse_hex);
         }
     }
     while rest.get(at) == Some(&b' ') {
@@ -708,7 +713,6 @@ fn map_line(line: &[u8]) -> Option<MapLine<'_>> {
     }
     let path = rest.get(at..).unwrap_or_default();
     let path = path.strip_suffix(b"\r").unwrap_or(path);
-    let path = path.trim_ascii_end();
     Some(MapLine { start, end, offset: offset.unwrap_or(usize::MAX), path })
 }
 
@@ -989,6 +993,46 @@ mod tests {
         assert_eq!(map_of(0x7f00_0010_0040, maps), Some((&b"[heap]"[..], 0x7f00_0010_0000)));
         assert_eq!(map_of(0x7f00_0030_0040, maps), Some((&b""[..], 0x7f00_0030_0000)));
         assert_eq!(map_of(0x7f00_0050_0040, maps), Some((&b"/tmp/slice.bin"[..], 0x7f00_0050_0000)));
+    }
+
+    /// Paths as `/proc/self/maps` really writes them: with spaces (a game on a drive named
+    /// "External SSD"), with ` (deleted)` after a replaced file, a per-thread `[stack:<tid>]`,
+    /// and another file's offset-0 mapping below this one's, which is not its base.
+    #[test]
+    fn spaced_deleted_and_stack_paths_and_another_files_mapping() {
+        let maps = b"5500000000-5500001000 r--p 00000000 08:01 4 /usr/lib/other.so\n\
+5600000000-5600001000 r--p 00000000 08:01 5 /run/media/a/External SSD/nvf/nvforever\n\
+5600001000-5600009000 r-xp 00001000 08:01 5 /run/media/a/External SSD/nvf/nvforever\n\
+5700000000-5700001000 r--p 00000000 08:01 6 /opt/x/libold.so (deleted)\n\
+5700001000-5700005000 r-xp 00001000 08:01 6 /opt/x/libold.so (deleted)\n\
+5800000000-5800100000 rw-p 00000000 00:00 0                          [stack:4242]\n";
+        assert_eq!(map_of(0x56_0000_2000, maps), Some((&b"/run/media/a/External SSD/nvf/nvforever"[..], 0x56_0000_0000)));
+        assert_eq!(map_of(0x57_0000_2000, maps), Some((&b"/opt/x/libold.so (deleted)"[..], 0x57_0000_0000)));
+        assert_eq!(map_of(0x58_0000_0040, maps), Some((&b"[stack:4242]"[..], 0x58_0000_0000)));
+    }
+
+    /// A line cut short before its offset (a read that stopped mid-line at the buffer's end) is
+    /// no load base, though `parse_hex` reads "" as 0.
+    #[test]
+    fn a_line_with_no_offset_is_no_load_base() {
+        assert_eq!(map_line(b"5600000000-5600001000 r--p").map(|m| m.offset), Some(usize::MAX));
+        assert_eq!(map_line(b"5600000000-5600001000 r--p ").map(|m| m.offset), Some(usize::MAX));
+    }
+
+    /// The name a thread was given, read back through `/proc` the way the handler reads it.
+    #[test]
+    fn read_comm_reads_the_threads_own_name() {
+        let got = std::thread::Builder::new()
+            .name("nvf-comm-test".into())
+            .spawn(|| {
+                let mut name = [0u8; COMM_BYTES];
+                let n = read_comm(current_tid(), &mut name);
+                name[..n].to_vec()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(got, b"nvf-comm-test\n");
     }
 
     /// The signal line ends with the thread's id: no syscall beyond the one the guard already

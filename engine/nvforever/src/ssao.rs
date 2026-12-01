@@ -2,21 +2,29 @@
 //! docs/design/graphics-enhanced.md §3.1): creases, corners and the ground under things
 //! are darkened by how much of the space around them the depth prepass shows filled.
 //!
-//! The estimate is ground-truth ambient occlusion (Jimenez, Wu, Pesce, Jarabo,
+//! Since #2897 the estimate is ground-truth ambient occlusion (Jimenez, Wu, Pesce, Jarabo,
 //! "Practical Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course;
 //! ssao.wesl `gtao_visibility`): per pixel a few slices through the view vector, the depth
-//! marched on both sides of each for the highest horizon (inner steps at full resolution,
-//! outer steps from a 3-mip half/quarter/eighth-res `R32Float` reverse-Z depth pyramid),
-//! the cosine-weighted visible arc integrated, then a symmetric denoise that keeps to the
-//! pixel's own plane.
+//! marched on both sides of each for the highest horizon (since #5170 the outer steps read a
+//! 3-mip half/quarter/eighth-resolution depth pyramid, the inner ones the full-resolution
+//! depth), the cosine-weighted visible arc integrated, then a denoise that keeps to the
+//! pixel's own plane. The older estimate described below (a spiral of samples) stayed as the
+//! fallback until the new one was measured; #5170 removed it.
 //!
 //! Bevy's own SSAO needs a normal prepass and a view without multisampling; the game's
 //! views are multisampled (alpha-tested plants are smoothed with it) and the NIF, grass,
 //! tree and water prepasses write depth only. So this pass works from the depth alone:
-//! normals from the neighbouring depths, evaluated at half resolution (one pixel of each
-//! 2 x 2 block, a quarter of the work), denoised over 4 x 4 half-resolution texels and
-//! applied in the lighting (or, with `NVF_PLAY_DEBUG_AO=post`, multiplied into the picture
-//! after tonemapping or before FSR/DLSS via [`ao_before_fsr`]).
+//! normals from the neighbouring depths, a 12-sample spiral turned by a 4 x 4 pattern (the
+//! old estimate; the slices take the same pattern now), worked out at half resolution (one
+//! pixel of each 2 x 2 block, a quarter of the work: about 1.0-1.25 ms a frame at 1920x1080
+//! at full resolution, #1370), the result blurred over those 4 x 4 texels at about the same
+//! distance and multiplied into the picture after tonemapping, before the image-space grade
+//! and its blur (imagespace.rs). It darkens all light, not only the ambient light as the
+//! lighting itself could [engineering choice: the strength is kept low for that]. While a
+//! temporal upscaler (FSR, DLSS) upscales it runs at the render size on the HDR picture
+//! before the upscaler instead ([`ao_before_fsr`]; the names say FSR, the first to use it).
+//! That is the picture placement, since #2897 stage two the fallback
+//! (`NVF_PLAY_DEBUG_AO=post`, and what runs while the lighting hook is not in place).
 //!
 //! On the main camera only, while it carries [`AmbientOcclusion`], at the Ambient occlusion
 //! row's level ([`AoLevel`]: Performance marches one slice direction a pixel instead of
@@ -73,17 +81,21 @@ const RADIUS: f32 = 64.0;
 /// = 1 - strength x (1 - visibility). Open flat ground has visibility 1 (ssao.wesl
 /// `gtao_visibility` divides by the slices' open integral), so it stays as bright as with the
 /// switch off; a floor point at the foot of a wall has 0.5 (the wall hides half the
-/// cosine-weighted hemisphere), which this darkens to 0.77 (0.8 until 2026-11-25)
-/// [engineering choice: the factor still multiplies all light in the picture placement, so
-/// it is kept low]. The picture placement's (`NVF_PLAY_DEBUG_AO=post`, and the fallback
-/// while the lighting hook is not in place).
+/// cosine-weighted hemisphere), which this darkens to 0.77 (0.8 until 2026-11-25), about what the old estimate gave
+/// in such a crease [engineering choice, from that estimate, not yet from pictures: the
+/// factor still multiplies all light, so it is kept low as the old one was]. The picture
+/// placement's (`NVF_PLAY_DEBUG_AO=post`, and the fallback while the lighting hook is not in
+/// place): stage one's 0.4, raised with the lighting placement's ([`LIGHTING_STRENGTH`]).
 const GTAO_STRENGTH: f32 = 0.46;
 /// The ground-truth estimate's strength in the lighting placement (the default): there the
 /// factor reaches only the ambient light and the lamps that cast no shadow, never the sun,
-/// the moon or highlights [engineering choice, the player's: at exponent 1 and lamps 1,
-/// indoors 0.4 and 0.8 looked about the same and neither too dark, and outdoors 0.8 "feels
-/// about right" (observed 2026-11-18, the player's play test); raised from 0.8 to 0.92 on
-/// 2026-11-25 by eye once `nvf_display_to_linear` showed dark values as they are].
+/// the moon or highlights, so the reason for keeping the picture placement's low is gone
+/// [engineering choice, the player's: at exponent 1 and lamps 1, indoors 0.4 and 0.8 looked
+/// about the same and neither too dark, and outdoors 0.8 with `thin+soft` "feels about right"
+/// (observed 2026-11-18, the player's play test)]. 0.92 since 2026-11-25, 0.8 until then
+/// [design, set by eye: the factor darkens the ambient light, and once the display sum
+/// showed its dark values as they are (lights/display_shader.rs `nvf_display_to_linear`)
+/// the creases at 0.8 read as too light; both placements' strengths went up by 15%].
 const LIGHTING_STRENGTH: f32 = 0.92;
 /// The remedies for the shimmer on plants in the lighting placement: `thin` and `soft`
 /// ([`AoVariant`]). Measured on the occlusion alone at the Goodsprings street, two bush crops
@@ -98,22 +110,28 @@ const LIGHTING_STRENGTH: f32 = 0.92;
 /// keeps none.
 const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, soft: true, thin: true };
 /// Slice directions per pixel and depth samples on each side of a slice: the shader's
-/// `SLICES` and `STEPS` (ssao.wesl; a test keeps them the same), for the log line
-/// [engineering choice: two by four at half resolution].
+/// `SLICES` and `STEPS` (ssao.wesl; a test keeps them the same), for the log line. Two by
+/// four at half resolution, about the old pass's twelve samples in cost [engineering choice:
+/// to be traded once measured].
 const GTAO_SLICES: u32 = 2;
 const GTAO_STEPS: u32 = 4;
 /// Slice directions per pixel at Performance ([`AoLevel`]): one, its sixteen turns over the
 /// half circle across the denoise's 4 x 4 texels instead of Quality's thirty-two. Halves the
-/// horizon march and its scattered depth reads (16 to 8 per half-res texel) [engineering
-/// choice, from the shader's reads: ssao.wesl].
+/// horizon march, the pass's scattered depth reads (16 to 8 a half-resolution texel) and most
+/// of its arithmetic; the steps a side, the denoise and the remedies stay Quality's, so the
+/// look stays close: the same contact shadows, a little more grain where the 4 x 4 texels
+/// lie on different surfaces [engineering choice, from the shader's reads: ssao.wesl].
 const PERFORMANCE_SLICES: u32 = 1;
-/// Largest radius on the screen, as a share of the picture's height (80 pixels of 1080)
-/// [engineering choice, 2026-11-24: at 4K native the earlier fixed 80-pixel cap fell short
-/// of the 64-unit world radius on close surfaces; scaling with height keeps the same world
-/// coverage across resolutions].
+/// Largest radius on the screen, as a share of the picture's height (near things, e.g. the
+/// player's arms): 80 pixels of 1080. Until 2026-11-24 it was 80 pixels at any size, so at
+/// 4K half as far as at 1080p: the radius was held to about 5% of a point's distance there,
+/// 12 units (17 cm) at 3 m against the 64 meant, and a room's creases were barely shaded
+/// [observed 2026-11-24, an audit of the pass against the lamp shadows' rewrite]. Under an
+/// upscaler the share is of the render size's height, which the pass runs at.
 const MAX_SCREEN_RADIUS: f32 = 80.0 / 1080.0;
 
-/// [`MAX_SCREEN_RADIUS`], or `NVF_PLAY_DEBUG_AO_SCREEN=<share of the height>` (dev-aids).
+/// [`MAX_SCREEN_RADIUS`], or `NVF_PLAY_DEBUG_AO_SCREEN=<share of the height>` (a test aid,
+/// for comparing: 0.037 is what 4K had; since #5170 read only in builds with dev-aids).
 fn max_screen_radius() -> f32 {
     static SHARE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *SHARE.get_or_init(|| match crate::dev_aids::var("NVF_PLAY_DEBUG_AO_SCREEN").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0) {
@@ -177,9 +195,9 @@ pub struct AmbientOcclusion {
     /// size (x, y), the part of the depth prepass drawn, and z 1. Set in the render world by
     /// `upscaler/prep.rs` `prepare`; 0 otherwise (the extraction puts 0 back every frame).
     pub area: Vec4,
-    /// x unused (0), y 1 for the factor shown alone as grey, z 1 for the occlusion asked for
-    /// in the lighting ([`AoDebug`]), w 1 at Performance ([`AoLevel`]; not read by the
-    /// shaders: the level reaches them through `variant`).
+    /// x 0 (1 for the old estimate until #5170), y 1 for the factor shown alone as grey, z 1
+    /// for the occlusion asked for in the lighting ([`AoDebug`]), w 1 at Performance
+    /// ([`AoLevel`]; not read by the shaders: the level reaches them through `variant`).
     pub mode: Vec4,
     /// The candidate remedy for the shimmer on plants ([`AoVariant::uniform`]); all 0 for
     /// the estimate as shipped.
@@ -248,66 +266,104 @@ impl AmbientOcclusion {
         self.area.z > 0.5
     }
 
-    /// The occlusion is asked for in the lighting (the default; not `post` or `view`);
-    /// whether it goes there also takes the lighting hook ([`extract_lighting`]).
+    /// The occlusion is asked for in the lighting (the default; not `post` or `view`; `old`
+    /// and `view-old` went in #5170); whether it goes there also takes the lighting hook
+    /// ([`extract_lighting`]).
     pub(crate) fn wants_lighting(&self) -> bool {
         self.mode.z > 0.5
     }
 }
 
 /// Whether the occlusion is applied before FSR while FSR upscales ([`ao_before_fsr`]);
-/// `NVF_AO_BEFORE_FSR=0` (dev-aids) applies it after tonemapping at the display size instead.
-/// The picture placement only: in the lighting it always runs at the render size.
+/// `NVF_AO_BEFORE_FSR=0` applies it after tonemapping, at the display size, as without FSR
+/// (the way of builds before 2026-11-08), for comparisons. The picture placement only: in the
+/// lighting it always runs at the render size (upscaler/prep.rs). A developer aid since #5170:
+/// read only in builds with the aids (`crate::dev_aids::var`).
 pub(crate) static AO_BEFORE_FSR: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| !crate::dev_aids::var("NVF_AO_BEFORE_FSR").is_some_and(|v| v.trim() == "0"));
 
 /// Whether a multisampled depth prepass is resolved once to one sample for the occlusion
-/// ([`resolve_depth`]); `NVF_AO_RESOLVE_DEPTH=0` (dev-aids) reads the multisampled depth in
-/// every pass instead.
+/// ([`resolve_depth`]); `NVF_AO_RESOLVE_DEPTH=0` reads the multisampled depth in every pass
+/// instead (the way of builds before 2026-11-19), for cost comparisons. The picture is the same
+/// either way. A developer aid since #5170: read only in builds with the aids
+/// (`crate::dev_aids::var`).
 pub(crate) static AO_RESOLVE_DEPTH: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| !crate::dev_aids::var("NVF_AO_RESOLVE_DEPTH").is_some_and(|v| v.trim() == "0"));
 
-/// Debug switch `NVF_PLAY_DEBUG_AO` (`post` stays available for fallback smoke runs; tuning
-/// aids and debug views read through `dev_aids::var`):
-/// - Unset, empty, `0`, `off` or `false`: GTAO in the lighting (default).
-/// - `post`: GTAO on the picture (stage-one fallback).
-/// - `view-lighting` / `view` (dev-aids): factor alone as grey.
+/// Debug switch `NVF_PLAY_DEBUG_AO` (read once at the start; a development aid for
+/// before/after pictures and cost runs, not a setting). Unset, empty, `0`, `off` or `false`:
+/// the ground-truth estimate on the ambient light and the lamps inside the lighting
+/// (ssao_lighting.rs; #2897 stage two), the placement the switch has by default.
+/// `view-lighting`: the same, the factor each surface took drawn in place of its colour. On
+/// the picture (stage one's placement, also what runs while the lighting hook is not in
+/// place): `post` the ground-truth estimate multiplied into the picture, `view` the
+/// ground-truth estimate's factor alone as a grey picture. Anything else (the stage's earlier
+/// `lighting` among them, and the old estimate's `old` and `view-old`, removed with it in
+/// #5170) is unknown: a warning, and the default runs. Since #5170 `post` is read in every
+/// build (the smoke's fallback scenarios run it), `view-lighting` and `view` only in builds
+/// with the developer aids (`crate::dev_aids`).
+///
+/// The remaining aids (each read once too, and since #5170 only in builds with the developer
+/// aids, `crate::dev_aids::var`) replace one default of the placement that runs:
+///
+/// - `NVF_PLAY_DEBUG_AO_STRENGTH=<number>`, held to 0..1: the ground-truth estimate's strength
+///   ([`LIGHTING_STRENGTH`] in the lighting, [`GTAO_STRENGTH`] on the picture).
+/// - `NVF_PLAY_DEBUG_AO_VARIANT=<names>`: the candidate remedies for the shimmer on plants
+///   ([`AoVariant`]); unset or empty, [`LIGHTING_VARIANT`] in the lighting and none on the
+///   picture; `none` (or `0`, `off`) the plain estimate in either.
+/// - `NVF_PLAY_DEBUG_AO_LAMPS=<number>`, held to 0..1, the lighting only: how much of the
+///   factor reaches the light of lamps that cast no shadow at the surface
+///   (ssao_lighting.rs `LAMPS`; 0 puts the occlusion on the ambient light alone).
+/// - `NVF_PLAY_DEBUG_AO_EXPONENT=<number>`, held to 0.1..2, the lighting only: the exponent
+///   the factor is raised to before it scales the display-value sum (ssao_lighting.rs
+///   `EXPONENT`).
+/// - `NVF_PLAY_DEBUG_AO_MULTIBOUNCE=0` (or `1`), the lighting only: the ambient's factor
+///   without (with) the multi-bounce fit by the surface's colour (ssao_lighting.rs
+///   `MULTIBOUNCE`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct AoDebug {
-    /// The factor alone instead of the lit picture (`view` on the picture, `view-lighting` in the lighting).
+    /// The factor alone instead of the lit picture: as grey on the picture (`view`), or drawn
+    /// by the lighting (`view-lighting`).
     view: bool,
     /// On the picture (stage one's placement) instead of in the lighting.
     post: bool,
-    /// The ground-truth estimate's strength from `NVF_PLAY_DEBUG_AO_STRENGTH` (dev-aids).
+    /// The ground-truth estimate's strength from `NVF_PLAY_DEBUG_AO_STRENGTH`.
     gtao_strength: Option<f32>,
-    /// The lamps' weight from `NVF_PLAY_DEBUG_AO_LAMPS` (dev-aids, lighting only).
+    /// The lamps' weight from `NVF_PLAY_DEBUG_AO_LAMPS` (the lighting only).
     lamps: Option<f32>,
-    /// The exponent from `NVF_PLAY_DEBUG_AO_EXPONENT` (dev-aids, lighting only).
+    /// The exponent from `NVF_PLAY_DEBUG_AO_EXPONENT` (the lighting only).
     exponent: Option<f32>,
-    /// The multi-bounce fit from `NVF_PLAY_DEBUG_AO_MULTIBOUNCE` (dev-aids, lighting only).
+    /// The multi-bounce fit from `NVF_PLAY_DEBUG_AO_MULTIBOUNCE` (the lighting only).
     multibounce: Option<bool>,
-    /// Variant override from `NVF_PLAY_DEBUG_AO_VARIANT` (dev-aids); `None` uses the placement's default.
+    /// The candidate remedies from `NVF_PLAY_DEBUG_AO_VARIANT`; `None` when unset or empty
+    /// (the placement's default).
     variant: Option<AoVariant>,
 }
 
-/// Active GTAO options (`NVF_PLAY_DEBUG_AO_VARIANT`, dev-aids): `slices3`/`slices4`, `steps8`,
-/// `soft`, `thin`, or `none`/`off`/`0`. Retired experiment flags (`wide`, `wide6`, `nearest`)
-/// were removed from production `ssao.wesl` (#5170); `soft` stays, part of the lighting's
-/// default ([`LIGHTING_VARIANT`]).
+/// Debug aid `NVF_PLAY_DEBUG_AO_VARIANT` (#2897): candidate remedies for the ground-truth
+/// estimate's shimmer on swaying alpha-tested plants, measured against each other in one
+/// build (docs/design/graphics-enhanced.md §3.1.2); `thin+soft` is the lighting placement's
+/// default ([`LIGHTING_VARIANT`]), the others stay for comparisons [engineering choice].
+/// Names joined by `+`, any order, case ignored: `slices3` / `slices4` (3 or 4 slice
+/// directions a texel instead of 2), `steps8` (8 depth samples a side instead of 4), `soft`
+/// (where few texels lie on the pixel's plane, the result pulled towards the plain mean of
+/// the nearby texels), `thin` (a lower sample lets the horizon sink: thin occluders). `0`,
+/// `off` or `none`: the plain estimate, bit for bit. `wide`, `wide6` (a wider denoise) and
+/// `nearest` (the nearest of a multisampled pixel's samples), measured and not taken, went
+/// in #5170 (graphics-enhanced.md §3.1.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AoVariant {
     /// Slice directions per texel (3 or 4) instead of [`GTAO_SLICES`].
     slices: Option<u32>,
     /// Depth samples on each side of a slice (8) instead of [`GTAO_STEPS`].
     steps: Option<u32>,
-    /// Where few texels lie on the pixel's plane, the denoise's result pulled towards the
-    /// plain mean of the texels near the pixel's distance (ssao.wesl `VARIANT_SOFT`).
+    /// The pull towards the plain local mean where the plane is sparse.
     soft: bool,
-    /// The thin-occluder horizon decay.
+    /// The thin-occluder horizon.
     thin: bool,
 }
 
-/// ssao.wesl's `VARIANT_SOFT` and `VARIANT_THIN` flags (`Ao.variant.z`; a test keeps them the same).
+/// ssao.wesl's `VARIANT_*` flags (`Ao.variant.z`; a test keeps them the same).
 const VARIANT_SOFT: u32 = 4;
 const VARIANT_THIN: u32 = 8;
 
@@ -315,7 +371,8 @@ impl AoVariant {
     /// The names the aid takes, in the order [`AoVariant::name`] writes them.
     const NAMES: [&'static str; 5] = ["slices3", "slices4", "steps8", "soft", "thin"];
 
-    /// The aid's value: `Err` with the value for an unknown name, duplicate, or `slices3+slices4`.
+    /// The aid's value: `Err` with the value for a name it does not know, a name given twice
+    /// or two that exclude each other (`slices3` and `slices4`).
     fn parse(value: Option<&str>) -> Result<AoVariant, String> {
         let v = value.map(str::trim).unwrap_or("");
         let lower = v.to_ascii_lowercase();
@@ -338,7 +395,8 @@ impl AoVariant {
         Ok(out)
     }
 
-    /// The aid as set: `None` unset or empty (the placement's default), else as [`AoVariant::parse`].
+    /// The aid as set: `None` unset or empty (the placement's default), else as
+    /// [`AoVariant::parse`] takes it.
     fn parse_aid(value: Option<&str>) -> Result<Option<AoVariant>, String> {
         match value.map(str::trim) {
             None | Some("") => Ok(None),
@@ -350,7 +408,8 @@ impl AoVariant {
         self != AoVariant::default()
     }
 
-    /// The uniform's `variant` (ssao.wesl `Ao.variant`): slices, steps (0 for default), flags.
+    /// The uniform's `variant` (ssao.wesl `Ao.variant`): slices, steps (0 for the shader's
+    /// own), the flags.
     fn uniform(self) -> Vec4 {
         let flags = if self.soft { VARIANT_SOFT } else { 0 } | if self.thin { VARIANT_THIN } else { 0 };
         Vec4::new(self.slices.unwrap_or(0) as f32, self.steps.unwrap_or(0) as f32, flags as f32, 0.0)
@@ -419,7 +478,8 @@ impl AoDebug {
         }
     }
 
-    /// The remedies in the placement that runs (`lighting`).
+    /// The remedies in the placement that runs (`lighting`): the aid's, or the placement's
+    /// default.
     fn variant_for(self, lighting: bool) -> AoVariant {
         match self.variant {
             Some(v) => v,
@@ -471,7 +531,9 @@ impl AoDebug {
         Vec4::new(0.0, on(self.view), on(self.lighting()), 0.0)
     }
 
-    /// The lighting's uniform for an occlusion of `settings` (ssao_lighting.rs).
+    /// The lighting's uniform for an occlusion of `settings` (ssao_lighting.rs): the
+    /// exponent, its fade end and strength, the lamps' weight, the debug view with
+    /// `view-lighting`.
     fn lighting_uniform(self, settings: &AmbientOcclusion) -> AmbientOcclusionLightingUniform {
         AmbientOcclusionLightingUniform::new(self.exponent(), settings.params.w, settings.params.y, self.lamps(), self.multibounce(), self.view && self.lighting())
             .with_physical(nvf_assets::authored::physical_pbr())
@@ -483,7 +545,10 @@ impl AoDebug {
         self.describe_with(lighting, None)
     }
 
-    /// The log line for the placement that runs (`lighting`) at `level`.
+    /// The log line for the placement that runs (`lighting`) at `level`: the estimate, the
+    /// remedies and the strength actually used, where it goes, then the level (`level
+    /// Performance`); an aid's value is named after it. `None`: Quality's line without the
+    /// level.
     fn describe_with(self, lighting: bool, level: Option<AoLevel>) -> String {
         let aid = |set: bool, name: &str| if set { format!(" ({name})") } else { String::new() };
         let variant = self.variant_for(lighting);
@@ -492,7 +557,9 @@ impl AoDebug {
         let slice_word = if slices == 1 { "slice" } else { "slices" };
         let remedies = match (variant.is_set(), lighting) {
             (true, _) => format!(", variant {}{}", variant.name(), aid(self.variant.is_some(), "NVF_PLAY_DEBUG_AO_VARIANT")),
+            // The plain estimate in the lighting only by the aid's `none`.
             (false, true) => format!(", variant none{}", aid(self.variant.is_some(), "NVF_PLAY_DEBUG_AO_VARIANT")),
+            // On the picture the plain estimate is the default: stage one's line.
             (false, false) if self.variant.is_some() => ", variant none (NVF_PLAY_DEBUG_AO_VARIANT)".to_string(),
             (false, false) => String::new(),
         };
@@ -640,8 +707,9 @@ fn physical_occlusion_vectors(
     (up_view, sun_view)
 }
 
-/// `NVF_PLAY_DEBUG_AO_STILL=1` (a test aid): the sample pattern stays where it lies under a
-/// temporal method too, as before 2026-11-24, for comparing.
+/// `NVF_PLAY_DEBUG_AO_STILL=1` (a test aid; since #5170 read only in builds with the
+/// developer aids): the sample pattern stays where it lies under a temporal method too, as
+/// before 2026-11-24, for comparing.
 fn moving_pattern() -> bool {
     static MOVING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MOVING.get_or_init(|| {
@@ -1031,7 +1099,8 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
             ),
         )
     };
-    // Under multisampling: the resolve reads only sample 0 of the multisampled depth.
+    // Under multisampling: the resolve's (the multisampled depth alone, ssao.wesl; the uniform
+    // it also took went with variant `nearest` in #5170).
     let resolve_layout = BindGroupLayoutDescriptor::new(
         "ssao_resolve_layout",
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_depth_2d_multisampled(),)),
@@ -1365,10 +1434,11 @@ pub(crate) fn depth_multisampled(prepass: &ViewPrepassTextures) -> Option<bool> 
 /// while the view resolves it ([`AoView::resolve`]), the prepass's multisampled depth
 /// resolved here to one sample, sample 0 as every pass read it (ssao.wesl `resolve_depth`).
 /// The passes then read single-sampled texels close together in memory instead of sample 0
-/// of the multisampled texture at each depth read (docs/design/frame-rate-audit.md §9: 0.3 of
-/// AO's 0.6 ms at 1440p 4x) [engineering choice]. Checked against the prepass texture itself:
-/// in the frame the multisampling or the window's size changes the view's settings and its
-/// textures can disagree.
+/// of the multisampled texture at each of their 26 reads a half-resolution texel (counted
+/// before #5170's depth pyramid took the outer steps; docs/design/frame-rate-audit.md §9: 0.3
+/// of AO's 0.6 ms at 1440p 4x) [engineering choice]. Checked against the prepass texture
+/// itself: in the frame the multisampling or the window's size changes the view's settings
+/// and its textures can disagree.
 fn resolve_depth<'a>(
     ctx: &mut RenderContext,
     device: &RenderDevice,
@@ -1686,13 +1756,15 @@ impl AoBindGroupCache {
     }
 }
 
-/// In the lighting: between the depth prepass and the main pass, builds the 3-mip depth
-/// pyramid, computes GTAO into the view's texture, then writes the denoised factor per
-/// half-resolution texel with its distance (ssao.wesl `denoise`) into the texture the view's
-/// mesh bind group holds at binding 44. Every frame the view is in the lighting that texture
-/// is written whole: by the passes, or, when they cannot run (a pipeline still compiling, the
-/// depth's sample count changing for a frame, no uniform), cleared to open, so the main pass
-/// never reads a stale or undefined texture.
+/// In the lighting: between the depth prepass and the main pass, the depth pyramid (#5170),
+/// the occlusion into the view's texture, then the denoised factor per half-resolution texel
+/// with its distance (ssao.wesl `denoise`) into the texture the view's mesh bind group holds
+/// at binding 44. Every frame the view is in the lighting that texture is written whole: by
+/// the passes, or, when they cannot run (a pipeline still compiling, the depth's sample count
+/// changing for a frame, no uniform), cleared to open, so the main pass never reads a stale
+/// or undefined texture. The settings' uniform offset and the prepass textures are optional
+/// here for that reason: the view is never left out of this system while its bindings point
+/// at the texture.
 #[allow(clippy::type_complexity)]
 pub(crate) fn ao_lighting_pass(
     view: ViewQuery<(&AoView, Option<&DynamicUniformIndex<AmbientOcclusion>>, Option<&ViewPrepassTextures>)>,
@@ -1875,13 +1947,9 @@ mod tests {
     /// (Bevy's fullscreen vertex output) and nvf_assets' `FIRST_PERSON_DEPTH_SHARE` given its
     /// value, the conditional bindings resolved.
     fn resolved_shader(multisampled: bool) -> String {
-        let source = include_str!("ssao.wesl").replace("
-", "
-");
+        let source = include_str!("ssao.wesl").replace("\r\n", "\n");
         let mut out = format!(
-            "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, }};
-const FIRST_PERSON_DEPTH_SHARE: f32 = {:?};
-",
+            "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, }};\nconst FIRST_PERSON_DEPTH_SHARE: f32 = {:?};\n",
             nvf_assets::nif_material::FIRST_PERSON_DEPTH_SHARE
         );
         for line in source.lines() {
@@ -2002,7 +2070,7 @@ const FIRST_PERSON_DEPTH_SHARE: f32 = {:?};
         assert_eq!(picture(with("slices3")).variant, Vec4::new(3.0, 0.0, 0.0, 0.0));
         assert_eq!(picture(with("slices4+steps8")).variant, Vec4::new(4.0, 8.0, 0.0, 0.0));
         assert_eq!(picture(with("thin")).variant, Vec4::new(0.0, 0.0, VARIANT_THIN as f32, 0.0));
-        // `none` in the lighting: the plain estimate there too; a name: that one.
+        // `none` in the lighting: the plain estimate there too; a name: that one, not thin+soft.
         let none = AoDebug { variant: Some(AoVariant::default()), ..AoDebug::default() };
         assert_eq!(AmbientOcclusion::with_debug(none, true).variant, Vec4::ZERO);
         assert_eq!(
@@ -2180,13 +2248,14 @@ const FIRST_PERSON_DEPTH_SHARE: f32 = {:?};
         }
         assert!(AoDebug::default().lighting());
         assert_eq!(AoDebug::parse(Some("view-lighting")), Ok(AoDebug { view: true, ..AoDebug::default() }));
-        // On the picture: post and grey view.
+        // On the picture: post, and the grey view as before.
         assert_eq!(AoDebug::parse(Some("post")), Ok(AoDebug { post: true, ..AoDebug::default() }));
         assert_eq!(AoDebug::parse(Some("view")), Ok(AoDebug { view: true, post: true, ..AoDebug::default() }));
         for picture in ["post", "view"] {
             assert!(!AoDebug::parse(Some(picture)).unwrap().lighting(), "{picture}");
         }
-        // Retired or unknown modes are rejected.
+        // The stage's temporary `lighting` is gone: unknown, as anything else; so are the old
+        // estimate's `old` and `view-old` since #5170.
         for bad in ["gtao", "lighting", "old", "view-old", "old-lighting"] {
             assert_eq!(AoDebug::parse(Some(bad)), Err(bad.to_string()), "{bad}");
         }
@@ -2345,9 +2414,9 @@ const FIRST_PERSON_DEPTH_SHARE: f32 = {:?};
 
     /// The log line says what runs. The default, in the lighting: the remedies, the strength,
     /// the lamps and the exponent built in. On the picture the line is stage one's with the
-    /// placement named. The smoke scenarios match the common start, "ambient occlusion:
-    /// ground-truth estimate (GTAO), 2 slices x 4 steps a side at half resolution,
-    /// depth-aware denoise".
+    /// placement named; the grey view's as before. The smoke scenarios match the common start,
+    /// "ambient occlusion: ground-truth estimate (GTAO), 2 slices x 4 steps a side at half
+    /// resolution, depth-aware denoise".
     #[test]
     fn the_log_line_names_the_estimate_and_the_placement() {
         let start = "ambient occlusion: ground-truth estimate (GTAO), 2 slices x 4 steps a side at half resolution, depth-aware denoise";
@@ -2456,7 +2525,7 @@ const FIRST_PERSON_DEPTH_SHARE: f32 = {:?};
         assert_eq!(AO_CHOICES, ["Off", AoLevel::Performance.name(), AoLevel::Quality.name()]);
     }
 
-    /// The resolve returns sample 0 as it is and writes the depth itself.
+    /// The resolve returns sample 0 as it is (no unsqueeze) and writes the depth itself.
     #[test]
     fn the_resolve_keeps_sample_zero_as_it_is() {
         let source = include_str!("ssao.wesl").replace("\r\n", "\n");

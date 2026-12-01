@@ -87,7 +87,8 @@ pub const DISTANCE_TOLERANCE: f32 = 0.05;
 /// another for a run.
 pub const SHADOWED_LAMPS: f32 = 0.5;
 
-/// [`SHADOWED_LAMPS`], or the dev-aid override.
+/// [`SHADOWED_LAMPS`], or the test aid's (since #5170 read only in builds with the developer
+/// aids).
 pub fn shadowed_lamps() -> f32 {
     static SHARE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *SHARE.get_or_init(|| match crate::dev_aids::var("NVF_PLAY_DEBUG_AO_SHADOWED").and_then(|v| v.trim().parse::<f32>().ok()) {
@@ -107,7 +108,7 @@ pub fn shadowed_lamps() -> f32 {
 /// `NVF_PLAY_DEBUG_AO_HIGHLIGHTS=<0..1>` (dev-aids) gives another for a run.
 pub const HIGHLIGHTS: f32 = 1.0;
 
-/// [`HIGHLIGHTS`], or the dev-aid override.
+/// [`HIGHLIGHTS`], or the test aid's (since #5170 read only in builds with the developer aids).
 pub fn highlights() -> f32 {
     static WEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *WEIGHT.get_or_init(|| match crate::dev_aids::var("NVF_PLAY_DEBUG_AO_HIGHLIGHTS").and_then(|v| v.trim().parse::<f32>().ok()) {

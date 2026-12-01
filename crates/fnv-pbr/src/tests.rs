@@ -305,3 +305,121 @@ fn scalars_metal_gain_reads_clamps_and_defaults() {
     assert_eq!(word.scalars.metal_gain, None);
     assert_eq!(word.warnings, ["`metal_gain` is a string, not a number: ignored"]);
 }
+
+// The shared decisions (`height`, `shape`, `ground`, `orm_refusal`). Files built here, no
+// game data.
+
+use crate::ground::{ground_alpha, GroundAlpha, ALPHA_HEIGHT_RANGE};
+use crate::height::{height_alpha, height_gate, AlphaClass, HeightInputs, HeightSkip};
+use crate::shape::{game_height_slot, is_decal, nif_alpha, parallax_flag, refracts, stencil_double_sided, NifAlpha};
+
+fn opaque_inputs() -> HeightInputs {
+    HeightInputs { unlit: false, refract: false, holes: false, alpha: AlphaClass::Opaque, mask_switch: false, double_sided: false, decal: false, tangents: true }
+}
+
+#[test]
+fn the_height_gate_names_the_first_failing_test() {
+    let ok = opaque_inputs();
+    assert_eq!(height_gate(&ok), Ok(()));
+    for (i, why) in [
+        (HeightInputs { unlit: true, ..ok }, HeightSkip::Other),
+        (HeightInputs { refract: true, ..ok }, HeightSkip::Other),
+        (HeightInputs { holes: true, ..ok }, HeightSkip::Other),
+        (HeightInputs { alpha: AlphaClass::Tested, ..ok }, HeightSkip::AlphaTested),
+        (HeightInputs { alpha: AlphaClass::Blended, ..ok }, HeightSkip::Blended),
+        (HeightInputs { double_sided: true, ..ok }, HeightSkip::DoubleSided),
+        (HeightInputs { decal: true, ..ok }, HeightSkip::Decal),
+        (HeightInputs { tangents: false, ..ok }, HeightSkip::NoTangents),
+        // The order: refraction before the alpha, the alpha before double-sided and decal.
+        (HeightInputs { refract: true, alpha: AlphaClass::Blended, ..ok }, HeightSkip::Other),
+        (HeightInputs { alpha: AlphaClass::Blended, double_sided: true, decal: true, ..ok }, HeightSkip::Blended),
+        (HeightInputs { double_sided: true, decal: true, tangents: false, ..ok }, HeightSkip::DoubleSided),
+    ] {
+        assert_eq!(height_gate(&i), Err(why), "{i:?}");
+    }
+    // The alpha-tested switch lets cut-outs through, never blends.
+    assert_eq!(height_gate(&HeightInputs { alpha: AlphaClass::Tested, mask_switch: true, ..ok }), Ok(()));
+    assert_eq!(height_alpha(AlphaClass::Blended, true), Err(HeightSkip::Blended));
+    let names: std::collections::BTreeSet<&str> = HeightSkip::ALL.iter().map(|s| s.name()).collect();
+    assert_eq!(names.len(), HeightSkip::ALL.len(), "names are distinct");
+}
+
+#[test]
+fn nif_alpha_flags_map_to_modes() {
+    // 0x10ED: blend SRC_ALPHA / INV_SRC_ALPHA, no test; 0x12EC: test GREATER, no blend.
+    assert_eq!(nif_alpha(0x10ED, 0), NifAlpha::Blend);
+    assert_eq!(nif_alpha(0x12EC, 128), NifAlpha::Mask(128.5 / 255.0));
+    // GREATER_EQUAL (6) keeps the threshold.
+    assert_eq!(nif_alpha(0x200 | 6 << 10, 128), NifAlpha::Mask(128.0 / 255.0));
+    // Test function GREATER (4 in bits 10-12) moves the cut half a step up.
+    assert_eq!(nif_alpha(0x200 | 4 << 10, 127), NifAlpha::Mask(127.5 / 255.0));
+    // Blend and test: tested from the cut up, blended below.
+    assert_eq!(nif_alpha(0x12ED, 64), NifAlpha::Mask(64.5 / 255.0));
+    assert_eq!(nif_alpha(0x12ED, 63), NifAlpha::Blend);
+    // Destination ONE adds; a source of ZERO or DEST_COLOR multiplies.
+    assert_eq!(nif_alpha(1 | 6 << 1, 0), NifAlpha::Add);
+    assert_eq!(nif_alpha(1 | 1 << 1 | 2 << 5, 0), NifAlpha::Multiply);
+    assert_eq!(nif_alpha(1 | 4 << 1 | 2 << 5, 0), NifAlpha::Multiply);
+    assert_eq!(nif_alpha(0, 0), NifAlpha::Opaque);
+    assert_eq!(NifAlpha::Mask(0.5).class(), AlphaClass::Tested);
+    assert_eq!(NifAlpha::Add.class(), AlphaClass::Blended);
+}
+
+#[test]
+fn shader_flags_and_slot_three() {
+    assert!(parallax_flag(1 << 11) && !parallax_flag(1 << 28));
+    assert!(is_decal(1 << 26) && is_decal(1 << 27) && !is_decal(1 << 25));
+    assert!(refracts(1 << 15) && !refracts(1 << 16));
+    let slots: Vec<String> = ["d.dds", "d_n.dds", "", "d_p.dds"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(game_height_slot(&slots, true, false), Some("d_p.dds"));
+    assert_eq!(game_height_slot(&slots, false, false), None);
+    assert_eq!(game_height_slot(&slots, true, true), None, "an unlit shape draws none");
+    assert_eq!(game_height_slot(&slots[..3], true, false), None);
+    assert!(stencil_double_sided(3) && !stencil_double_sided(2) && stencil_double_sided(7));
+}
+
+#[test]
+fn orm_refusal_takes_formats_with_three_colours() {
+    use fnv_dds::Format;
+    for f in [Format::Dxt1, Format::Dxt3, Format::Dxt5, Format::Bc7, Format::A8R8G8B8, Format::R5G6B5] {
+        assert_eq!(orm_refusal(f), None, "{f:?}");
+    }
+    for f in [Format::Bc4U, Format::Bc4S, Format::Bc5U, Format::Bc5S, Format::L8, Format::A8L8] {
+        assert!(orm_refusal(f).is_some(), "{f:?}");
+    }
+}
+
+/// A legacy DDS file of one level: FourCC `fourcc`, `w`×`h`, then `payload`.
+fn legacy_dds(fourcc: &[u8; 4], w: u32, h: u32, payload: &[u8]) -> Vec<u8> {
+    let mut b = vec![0u8; 128];
+    b[..4].copy_from_slice(b"DDS ");
+    for (at, v) in [(4usize, 124u32), (8, 0x1007), (12, h), (16, w), (28, 1), (76, 32), (80, 4), (108, 0x1000)] {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b[84..88].copy_from_slice(fourcc);
+    b.extend_from_slice(payload);
+    b
+}
+
+/// A DXT5 block whose alpha endpoints are `a0` and `a1`, every texel on `a0` but the last on
+/// `a1` (index 1).
+fn dxt5_block(a0: u8, a1: u8) -> [u8; 16] {
+    let mut blk = [0u8; 16];
+    blk[0] = a0;
+    blk[1] = a1;
+    // Texel 15's 3-bit index sits in bits 45-47 of the 48-bit index field.
+    blk[7] = 0b0010_0000;
+    blk
+}
+
+#[test]
+fn ground_alpha_reads_a_varying_dxt5_alpha_only() {
+    let two = |a: u8, b: u8| legacy_dds(b"DXT5", 4, 4, &dxt5_block(a, b));
+    assert_eq!(ground_alpha(&two(200, 200 + ALPHA_HEIGHT_RANGE)), GroundAlpha::Height { level: 0, least: 200, most: 216 });
+    assert_eq!(ground_alpha(&two(200, 215)), GroundAlpha::Flat { least: 200, most: 215 });
+    assert_eq!(ground_alpha(&legacy_dds(b"DXT1", 4, 4, &[0; 8])), GroundAlpha::NoAlpha);
+    assert!(matches!(ground_alpha(&legacy_dds(b"DXT3", 4, 4, &[0; 16])), GroundAlpha::Refused(_)));
+    assert_eq!(ground_alpha(&legacy_dds(b"DXT3", 4, 4, &[0xFF; 16])), GroundAlpha::Opaque);
+    assert!(matches!(ground_alpha(&legacy_dds(b"DXT5", 6, 4, &[0; 32])), GroundAlpha::Refused(_)), "sides off the 4-texel grid");
+    assert_eq!(ground_alpha(b"not a dds"), GroundAlpha::Unreadable);
+}

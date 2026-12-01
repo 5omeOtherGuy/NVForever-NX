@@ -310,21 +310,19 @@ fn glow_map(shader_flags: i64, textures: &[String]) -> Option<String> {
 }
 
 /// Whether a BSShaderPPLightingProperty's flags ask for parallax: BSShaderFlags bit 11
-/// "Parallax_Shader_Index_15" [documented: nif.xml BSShaderFlags]. Bit 28
-/// "Parallax_Occlusion" is not asked: no shape of the base game or its DLC sets it, and all
-/// 510 shapes with a slot-3 texture set bit 11 [observed: the per-shape survey of upstream
-/// issue #2979, counts only; docs/spec-notes/nif.md §6 "Parallax height maps"].
+/// "Parallax_Shader_Index_15" ([`fnv_pbr::shape::parallax_flag`], shared with `fnvtool pbr
+/// survey`; its evidence is there).
 pub(crate) fn parallax_flag(shader_flags: i64) -> bool {
-    shader_flags & (1 << 11) != 0
+    fnv_pbr::shape::parallax_flag(shader_flags)
 }
 
-/// The game's own height map of a shape (#2979): texture-set slot 3 ("height"
-/// [documented: nif.xml BSShaderTextureSet]) of a BSShaderPPLightingProperty with the
-/// parallax flag ([`parallax_flag`]); `None` without the flag or with an empty slot. Read
+/// The game's own height map of a shape (#2979): texture-set slot 3 of a
+/// BSShaderPPLightingProperty with the parallax flag ([`parallax_flag`]), not unlit
+/// ([`fnv_pbr::shape::game_height_slot`]); `None` without the flag or with an empty slot. Read
 /// from the slots as they stand, so a record's texture set (`Props::use_texture_set`, TXST
 /// TX04 into slot 3) and the first-person forms replace it as they replace the others.
 pub(crate) fn game_height_slot(props: &Props) -> Option<&str> {
-    props.textures.get(3).filter(|t| props.parallax && !props.unlit && !t.is_empty()).map(String::as_str)
+    fnv_pbr::shape::game_height_slot(&props.textures, props.parallax, props.unlit)
 }
 
 /// The shape is a decal: BSShaderFlags bit 26 "Decal_Single_Pass" or bit 27
@@ -333,9 +331,10 @@ pub(crate) fn game_height_slot(props: &Props) -> Option<&str> {
 /// cracks, markings and insignia laid 0.05 to 1 unit in front of another shape of their
 /// file, a few exactly in its plane [observed: `crates/fnv-nif/examples/decal_survey.rs`,
 /// docs/spec-notes/nif.md §6 "Decal flags"]. They are drawn with a depth offset towards
-/// the camera (`nif_material::decal_bias`) [hypothesis].
+/// the camera (`nif_material::decal_bias`) [hypothesis]. The bit test is
+/// [`fnv_pbr::shape::is_decal`], shared with `fnvtool pbr survey`.
 pub(crate) fn is_decal(shader_flags: i64) -> bool {
-    shader_flags & (1 << 26 | 1 << 27) != 0
+    fnv_pbr::shape::is_decal(shader_flags)
 }
 
 /// The shape bends what lies behind it instead of being drawn: BSShaderFlags bit 15
@@ -344,9 +343,10 @@ pub(crate) fn is_decal(shader_flags: i64) -> bool {
 /// BSShaderPPLightingProperty (the heat-haze shells of explosions), as do Mister Handy's
 /// jet clouds, whose diffuse texture is plain white (`FXWHITE.dds`) [observed]; drawn as
 /// ordinary shapes they show as solid grey or white domes [observed: the Incinerator's
-/// `dlc03flamerexplosion.nif`, owner 2026-10-20].
+/// `dlc03flamerexplosion.nif`, owner 2026-10-20]. The bit test is
+/// [`fnv_pbr::shape::refracts`], shared with `fnvtool pbr survey`.
 pub(crate) fn refracts(shader_flags: i64) -> bool {
-    shader_flags & (1 << 15) != 0
+    fnv_pbr::shape::refracts(shader_flags)
 }
 
 /// Seconds for a refracting shape's normal map to scroll once up its texture: with
@@ -569,20 +569,19 @@ pub fn is_editor_marker(name: Option<&str>) -> bool {
 /// The test compares alpha with the threshold by bits 10-12 (TestFunction: 4 GREATER, 6
 /// GREATER_EQUAL, ...) [documented: nif.xml AlphaFlags]. Bevy's mask keeps alpha ≥ cutoff,
 /// so GREATER moves the cutoff half a step above the threshold; other functions keep ≥.
-pub(crate) const BLEND_TEST_CUT: i64 = 64;
+///
+/// The mapping is [`fnv_pbr::shape::nif_alpha`], shared with `fnvtool pbr survey`, one mode
+/// for one.
+pub(crate) const BLEND_TEST_CUT: i64 = fnv_pbr::shape::BLEND_TEST_CUT;
 
 pub fn alpha_mode(flags: i64, threshold: i64) -> AlphaMode {
-    let (src, dst) = ((flags >> 1) & 0xF, (flags >> 5) & 0xF);
-    let (blend, test) = (flags & 1 != 0, flags & 0x200 != 0);
-    let strict = (flags >> 10) & 7 == 4;
-    let cutoff = (threshold as f32 + if strict { 0.5 } else { 0.0 }) / 255.0;
-    match (blend, test, src, dst) {
-        (true, _, _, 0) => AlphaMode::Add,
-        (false, true, _, _) => AlphaMode::Mask(cutoff),
-        (true, true, _, _) if threshold >= BLEND_TEST_CUT => AlphaMode::Mask(cutoff),
-        (true, _, 1 | 4, _) => AlphaMode::Multiply,
-        (true, ..) => AlphaMode::Blend,
-        _ => AlphaMode::Opaque,
+    use fnv_pbr::shape::NifAlpha;
+    match fnv_pbr::shape::nif_alpha(flags, threshold) {
+        NifAlpha::Opaque => AlphaMode::Opaque,
+        NifAlpha::Mask(cutoff) => AlphaMode::Mask(cutoff),
+        NifAlpha::Blend => AlphaMode::Blend,
+        NifAlpha::Add => AlphaMode::Add,
+        NifAlpha::Multiply => AlphaMode::Multiply,
     }
 }
 
@@ -592,8 +591,11 @@ pub fn alpha_mode(flags: i64, threshold: i64) -> AlphaMode {
 /// design: shared by load-time `NiStencilProperty` material creation and live
 /// `SetStencilPropertyValue` updates so both paths produce identical culling].
 pub fn stencil_draw_mode_cull(draw_mode: i64) -> (bool, Option<bevy::render::render_resource::Face>) {
+    // Both faces: [`fnv_pbr::shape::stencil_double_sided`], shared with `fnvtool pbr survey`.
+    if fnv_pbr::shape::stencil_double_sided(draw_mode) {
+        return (true, None);
+    }
     match draw_mode & 3 {
-        3 => (true, None),
         2 => (false, Some(bevy::render::render_resource::Face::Front)),
         _ => (false, Some(bevy::render::render_resource::Face::Back)),
     }
@@ -1579,25 +1581,30 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let authored = found.as_ref().and_then(crate::authored::PbrSet::authored);
     let height = found.as_ref().and_then(crate::authored::PbrSet::height);
     // A height map is drawn only on an opaque (or, under the alpha-tested switch, an
-    // alpha-tested), single-sided, non-decal shape (`crate::authored::height_gate`, asked
-    // again of the built material): only such a shape gains tangents for one.
-    let height_wanted = height.is_some()
-        && height_mesh_ok
-        && crate::authored::height_alpha(alpha_mode, crate::authored::parallax_mask()).is_ok()
-        && !props.double_sided
-        && !props.decal;
+    // alpha-tested), single-sided, non-decal, lit, non-refracting shape: the shared gate
+    // (`fnv_pbr::height::height_gate`, the one `crate::authored::height_gate` asks again of the
+    // built material and `fnvtool pbr survey` reports), asked here before the tangents are
+    // settled (so as if the mesh had them; a built material has no holes). Only such a shape
+    // gains tangents for one. A set reaches a shape that is lit and does not refract
+    // (`crate::authored::shape_eligible`), and a game height map one that is lit
+    // (`game_height_slot`).
+    let early_gate = fnv_pbr::height::height_gate(&fnv_pbr::height::HeightInputs {
+        unlit: props.unlit,
+        refract: props.refraction.is_some(),
+        holes: false,
+        alpha: crate::authored::alpha_class(alpha_mode),
+        mask_switch: crate::authored::parallax_mask(),
+        double_sided: props.double_sided,
+        decal: props.decal,
+        tangents: true,
+    });
+    let height_wanted = height.is_some() && height_mesh_ok && early_gate.is_ok();
     // The game's own height map (#2979: texture-set slot 3 with the parallax flag), whatever
-    // the Authored materials setting; the same shapes as a set's height map
-    // (`crate::authored::height_gate`), and none at a game depth of 0 (the development
-    // switch, `crate::authored::game_parallax_depth`). Loaded only for a shape that may draw it.
+    // the Authored materials setting; the same shapes as a set's height map, with texture
+    // coordinates, and none at a game depth of 0 (the development switch,
+    // `crate::authored::game_parallax_depth`). Loaded only for a shape that may draw it.
     let game_slot = game_height_slot(props).filter(|_| crate::authored::game_parallax_depth() > 0.0);
-    let game_height_wanted = game_slot.is_some()
-        && has_uv
-        && height_mesh_ok
-        && props.refraction.is_none()
-        && crate::authored::height_alpha(alpha_mode, crate::authored::parallax_mask()).is_ok()
-        && !props.double_sided
-        && !props.decal;
+    let game_height_wanted = game_slot.is_some() && has_uv && height_mesh_ok && early_gate.is_ok();
     // The final normal is chosen before the tangents are settled: a set's `_n` or `_p`, or the
     // game's height map, on a shape without a normal map needs tangents on the drawn mesh,
     // given here from `tangents` (kept, stored or generated, as for the game's normal map).

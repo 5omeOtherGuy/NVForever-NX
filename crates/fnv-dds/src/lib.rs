@@ -458,6 +458,37 @@ impl DdsHeader {
         }
     }
 
+    /// Whether [`Dds::parse`] takes a file with this header and `payload_len` bytes after
+    /// the headers ([`Self::data_offset`]), and its format if so: every check of the parse
+    /// but the slicing, so a caller that holds only the head of a file and its length (the
+    /// pack survey, `fnvtool pbr survey`) judges it as the parse would.
+    pub fn check_layout(&self, payload_len: u64) -> Result<Format, DdsError> {
+        let format = self.format().map_err(DdsError::Unsupported)?;
+        if let Some(why) = self.dx10_refusal() {
+            return Err(DdsError::Unsupported(why));
+        }
+        // A legacy volume (the capability bit, no DX10 header) of more than one slice is
+        // refused like a DX10 one: its layout is not sized here, so its slices would be cut
+        // as the levels of a 2D chain, the top level right and the rest another slice's bytes
+        // (dds.md §3, #5132). One slice has the 2D layout and is read as before. The depth
+        // field alone does not make a volume: some writers fill it on a flat 2D file.
+        if self.dx10.is_none() && self.is_volume() && self.depth > 1 {
+            return Err(DdsError::Unsupported(format!("legacy volume texture of {} slices (only 2D textures are read)", self.depth)));
+        }
+        // A side of 0 laid out as 1 wide while the header kept 0; one past the cap gave
+        // callers that size the image from the header a 2-billion-wide texture [#1995].
+        if !(1..=MAX_SIDE).contains(&self.width) || !(1..=MAX_SIDE).contains(&self.height) {
+            return Err(DdsError::BadSize { width: self.width, height: self.height });
+        }
+        let expected = self.expected_size(format);
+        // More data than the layout needs is taken: the levels the header counts are
+        // read and the rest is left alone (dds.md §3, #2164). Less is a cut-off file.
+        if payload_len < expected as u64 || self.levels() > 32 {
+            return Err(DdsError::SizeMismatch { expected, actual: usize::try_from(payload_len).unwrap_or(usize::MAX) });
+        }
+        Ok(format)
+    }
+
     /// Payload bytes the layout needs (all array elements, faces, levels and, for a DX10
     /// volume, slices), saturating on absurd headers. Meaningful when
     /// [`Self::layout_sized`].
@@ -484,30 +515,8 @@ pub struct Dds<'a> {
 impl<'a> Dds<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Dds<'a>, DdsError> {
         let header = DdsHeader::parse(data)?;
-        let format = header.format().map_err(DdsError::Unsupported)?;
-        if let Some(why) = header.dx10_refusal() {
-            return Err(DdsError::Unsupported(why));
-        }
-        // A legacy volume (the capability bit, no DX10 header) of more than one slice is
-        // refused like a DX10 one: its layout is not sized here, so its slices would be cut
-        // as the levels of a 2D chain, the top level right and the rest another slice's bytes
-        // (dds.md §3, #5132). One slice has the 2D layout and is read as before. The depth
-        // field alone does not make a volume: some writers fill it on a flat 2D file.
-        if header.dx10.is_none() && header.is_volume() && header.depth > 1 {
-            return Err(DdsError::Unsupported(format!("legacy volume texture of {} slices (only 2D textures are read)", header.depth)));
-        }
-        // A side of 0 laid out as 1 wide while the header kept 0; one past the cap gave
-        // callers that size the image from the header a 2-billion-wide texture [#1995].
-        if !(1..=MAX_SIDE).contains(&header.width) || !(1..=MAX_SIDE).contains(&header.height) {
-            return Err(DdsError::BadSize { width: header.width, height: header.height });
-        }
         let payload = &data[header.data_offset()..];
-        let expected = header.expected_size(format);
-        // More data than the layout needs is taken: the levels the header counts are
-        // read and the rest is left alone (dds.md §3, #2164). Less is a cut-off file.
-        if payload.len() < expected || header.levels() > 32 {
-            return Err(DdsError::SizeMismatch { expected, actual: payload.len() });
-        }
+        let format = header.check_layout(payload.len() as u64)?;
         let mut levels = Vec::new();
         let mut off = 0;
         for _ in 0..header.faces() {
@@ -597,6 +606,63 @@ fn append_rgba8(format: Format, src: &[u8], out: &mut Vec<u8>) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The 16 alphas of one DXT1, DXT3 or DXT5 block (`b`: the block's 8 or 16 bytes), in
+/// texel order (row by row) [documented: Microsoft, "Block Compression (Direct3D 10)",
+/// BC1 to BC3]. DXT1: 0 where colour 0 is not above colour 1 and the index is 3 (the
+/// transparent black), else 255; DXT3: the 4-bit alpha times 17; DXT5 (and any other
+/// format): the interpolated 8-bit alpha. Shared by the engine's alpha readers
+/// (nvf-assets `texture.rs`) and the landscape height rule (fnv-pbr `ground`).
+pub fn block_alpha(format: Format, b: &[u8]) -> [u8; 16] {
+    match format {
+        // Colour 0 not above colour 1: the fourth index is transparent black.
+        Format::Dxt1 => {
+            let (c0, c1) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
+            let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            std::array::from_fn(|i| if c0 <= c1 && (bits >> (2 * i)) & 3 == 3 { 0 } else { 255 })
+        }
+        Format::Dxt3 => std::array::from_fn(|i| ((b[i / 2] >> (4 * (i % 2))) & 15) * 17),
+        _ => {
+            let (a0, a1) = (b[0] as u32, b[1] as u32);
+            let pal: [u32; 8] = if a0 > a1 {
+                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, k => ((8 - k as u32) * a0 + (k as u32 - 1) * a1) / 7 })
+            } else {
+                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, 6 => 0, 7 => 255, k => ((6 - k as u32) * a0 + (k as u32 - 1) * a1) / 5 })
+            };
+            let bits = b[2..8].iter().rev().fold(0u64, |acc, &x| (acc << 8) | u64::from(x));
+            std::array::from_fn(|i| pal[((bits >> (3 * i)) & 7) as usize] as u8)
+        }
+    }
+}
+
+/// Whether every texel of a DDS file's top level is opaque (alpha 255), all of them
+/// looked at: a layout without alpha is, a DX10 header stating opaque alpha is, and one
+/// with alpha is when no texel has less. `None` for a file that does not parse and for
+/// BC7 without that statement (no CPU decoder). Nothing is sampled: one clear texel in a
+/// large texture is a hole someone drew. (Moved here from nvf-assets `texture.rs`, which
+/// re-exports it, so the pack survey reads alpha as the engine does.)
+pub fn alpha_all_opaque(bytes: &[u8]) -> Option<bool> {
+    let dds = Dds::parse(bytes).ok()?;
+    if dds.alpha_opaque() {
+        return Some(true);
+    }
+    let top = *dds.levels.first()?.first()?;
+    let (w, h) = (dds.header.width as usize, dds.header.height as usize);
+    match dds.format {
+        Format::Dxt1 | Format::Dxt3 | Format::Dxt5 => {
+            let size = dds.format.block_bytes()?;
+            let blocks = (w.div_ceil(4) * h.div_ceil(4)).min(top.len() / size);
+            Some(top.chunks_exact(size).take(blocks).all(|b| block_alpha(dds.format, b).iter().all(|&a| a == 255)))
+        }
+        Format::A8R8G8B8 | Format::A4R4G4B4 | Format::A8B8G8R8 | Format::A1R5G5B5 | Format::A8L8 => {
+            let rgba = to_rgba8(dds.format, top)?;
+            Some(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255))
+        }
+        Format::R8G8B8 | Format::X8R8G8B8 | Format::X8B8G8R8 | Format::R5G6B5 | Format::X1R5G5B5 | Format::L8
+        | Format::Bc5U | Format::Bc5S | Format::Bc4U | Format::Bc4S => Some(true),
+        Format::Bc7 => None,
+    }
 }
 
 /// Convert one level of an uncompressed format to RGBA8. `None` for block formats.

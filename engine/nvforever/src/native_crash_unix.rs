@@ -344,6 +344,8 @@ fn current_tid() -> libc::c_int {
 unsafe fn fault_from(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) -> Fault {
     // `si_addr` only means an address for a fault the kernel raised (`si_code > 0`); for a
     // signal sent by a process (abort, kill) the same bits are a pid.
+    // SAFETY: `info` is dereferenced only when non-null (the `||` short-circuits), and then it
+    // is the kernel's siginfo_t for this signal (the caller's contract).
     let address = if info.is_null() || unsafe { (*info).si_code } <= 0 {
         0
     } else {

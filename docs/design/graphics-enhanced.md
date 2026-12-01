@@ -4931,9 +4931,11 @@ temporal upscaler and before bloom and tonemapping:
    linear picture.
 
 The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
-Whether it should need Physical lighting (it was tuned under it) is open, and it is not to
-run together with the interior bounce light of #3009 (whichever lands second adds the
-exclusion).
+It does not need Physical lighting, though it was tuned under it [design, decided on #4264].
+It is not to run together with the interior bounce light of #3009. RTGI has no settings row
+yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so the exclusion goes in with that
+row. Its four pipelines (resolve, trace, both denoise stages) are queued the first time a
+view has the row on, so with the row off (every preset) nothing is compiled.
 
 | Constant | Value | Tag and basis |
 |---|---|---|
@@ -4946,7 +4948,7 @@ exclusion).
   AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
   without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
   GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
-- **Screenshots**: before and after, for the owner, still to be taken.
+- **Screenshots**: before and after, posted on #4264.
 
 ## 4. Tried and dropped
 

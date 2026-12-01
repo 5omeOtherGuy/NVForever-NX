@@ -34,9 +34,10 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
   The single-preset default is vanilla. Use `--graphics enhanced` to choose one preset,
   and the regular `--upscaler` and `--upscaler-quality` flags to control upscaling
   for the invocation. The driver forces uncapped presentation and disables frame generation.
-  Sun shadows use Quality unless an explicit shadow option is given.
+  Sun shadows use Quality unless an explicit shadow option is given, as the play mode
+  starts them.
   The Strip enables Performance lamp shadows unless a lamp-shadow mode is given.
-  Hoover Vista also enables volumetric clouds in its enhanced run. Those three choices
+  Hoover Vista also enables volumetric clouds in its enhanced run. Those two choices
   are the default `--benchmark-settings flags` run's; a stored run keeps the player's rows
   ([Stored settings](#stored-settings)).
 - [design] Hour, weather and elapsed game days come from the path. Weather rolls use
@@ -127,7 +128,9 @@ travel is not traced.
 ## Stored settings
 
 [design, #5085, #5229] `--benchmark-settings flags` (the default) draws with the preset
-and the command line alone; no `NVForever.ini` is read, as before the option existed.
+and the command line alone; no `NVForever.ini` is read, as before the option existed. The
+one difference: each scene logs `benchmark <id>: multisampling Nx, settings from the
+command line` (a stored run's says `settings stored (N rows)`).
 `--benchmark-settings stored` measures the game as the player has set it up: each engine
 process registers the renderer's settings rows and applies the values stored in
 `[Settings]` of the player's `NVForever.ini` (the engine home's, or `NVFOREVER_HOME`'s) over
@@ -135,6 +138,14 @@ the preset, by the rows' own rules, as the play mode's start does (`apply_stored
 rows that are decided before the renderer exists (authored materials and their
 reflections, physical lighting, subsurface scattering, the upscaler, occlusion culling)
 are read at that point too, as in the game. The driver names the file on its output.
+
+[design] A row the INI lacks starts where a player's game starts it when the INI is silent:
+the preset's state (vanilla unless `--benchmark-presets` or `--graphics` names another, as
+the play mode's default look is vanilla) and the command line's, with the sun's shadows on
+at Quality as `--play` starts them. With no `NVForever.ini` at all (a fresh install) the run
+is still valid: every row is that start state, the driver says `no NVForever.ini at <path>:
+graphics and display settings as a fresh install has them`, the report records
+`no_settings_file` and `benchmark.md` says the rows are a fresh install's.
 
 [design] What is read: every row the settings page shows on its Graphics or Display tab
 (`nvf_settings_layout::SECTIONS`), but those listed below. The INI's text is cut to those
@@ -148,6 +159,7 @@ and `--graphics enhanced` over every row a look sets (`--benchmark-presets` is n
 | --- | --- |
 | Quality preset | It reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI |
 | Head tracking, feet follow the ground, sky follows the game clock | Animation and the clock, not the picture; a benchmark's clock stands still |
+| Head tracking, feet follow the ground with `--benchmark-actors` | They cost processor time there, and keep the command line's state (`--no-head-tracking`, `--no-foot-ik`) |
 | Monitor, resolution, full screen, split layout, HDR output | The window is the benchmark's own (`--size`) |
 | Display sync, frame rate limit | Every benchmark presents its frames uncapped |
 | Physics rate | The play mode's physics, which a benchmark does not run |
@@ -159,24 +171,30 @@ either read or on it with its reason.
 
 [design] What stays forced in both modes: uncapped presentation, no frame generation,
 no sound, music or voice, the path's hour, weather, day and weather seed, and
-the stock scenes' load order. What a stored run does not force: the flags run's Quality
-sun shadows, the Strip's Performance lamp shadows and Hoover Vista's enhanced clouds. The
-player's Sun shadows, ALCS and Volumetric clouds rows stand instead, for every scene; in a
-shared process no scene sets a choice of its own. `--benchmark-presets` still names the
-look the rows start from, so a row the INI lacks keeps the preset's state. Torture scenes
-bring their own graphics and refuse `--benchmark-settings stored`.
+the stock scenes' load order. Both modes start the sun's shadows at Quality, as the play
+mode does; a stored Sun shadows row then sets them like any row. What a stored run does not
+force: the Strip's Performance lamp shadows and Hoover Vista's enhanced clouds. The
+player's ALCS and Volumetric clouds rows stand instead, for every scene; in a shared
+process no scene sets a choice of its own. Torture scenes bring their own graphics and
+refuse `--benchmark-settings stored`.
 
-[design] The file is only read. It is read once, when the process starts, and then let go
-(`nvf_play::settings::setup_rows_only`): nothing in the run can write it, and the page's
-other files (the launcher's `settings-menu.json`, the key bindings) are not touched. The
-field of view and the CPU placement are not Graphics or Display rows and keep the command
-line's.
+[design] The file is only read. Each engine process the benchmark starts reads it once,
+when it starts, and then lets it go (`nvf_play::settings::setup_rows_only`): nothing in
+those processes can write it, and the page's other files (the launcher's
+`settings-menu.json`, the key bindings) are not touched. The driver process is as before:
+without `--data` it can store a chosen game folder in the INI, as any start can. The
+field of view is not a Graphics or Display row and keeps the command line's. The CPU
+placement is decided before the rows, in both modes: in the player's own home it keeps the
+command line's (the driver's measuring aid makes the process unattended); with
+`NVFOREVER_HOME` set it reads `cpu-cache-placement` from that home's INI, as any
+unattended run there does.
 
 [design] Each scene's conditions record `settings`: every row the run read, as the INI
 keeps it (`"anti-aliasing": "Off"`), after it was applied; the process logs the same list
 once. A flags run records no `settings` (as every report written before the field), so the
 comparison never pairs a stored run with a flags run, nor two stored runs whose rows
-differ. `benchmark.md` says when a run used stored rows.
+differ, nor a run without an INI with one that had it. `benchmark.md` says when a run
+used stored rows, or a fresh install's.
 
 ## Optional suites
 

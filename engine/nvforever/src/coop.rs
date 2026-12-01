@@ -213,6 +213,9 @@ pub const FRIENDLY_FIRE_ENV: &str = "NVF_COOP_FRIENDLY_FIRE";
 /// Another player up within this distance (same place) can come and revive a downed one
 /// [design].
 const ALONE_NEAR: f32 = 8192.0;
+/// How long a knocked-down body is left to get up once its player's does (seconds): the
+/// get-up clip is about 2 s, and the ragdoll may take a moment to start it [design].
+const KNOCK_GETUP_SECS: f32 = 6.0;
 /// A puppet holds its aim this long after an attack, aimed or not (seconds).
 const AIM_AFTER_ATTACK: f32 = 1.5;
 /// Env var: a guest's game a load restarts goes to its host again (`rejoin`).
@@ -364,6 +367,8 @@ pub(crate) struct Coop {
     /// References whose every body in the world is taken away on the next frame ([`draw`]:
     /// players who left), and when the bodies were last checked for strays.
     strays: Vec<u32>,
+    /// References of players who left while knocked down: their knock-out is cleared.
+    unknock: Vec<u32>,
     swept_at: f32,
     /// A guest's: its own actors near the host that the host's world does not have, since
     /// when each has not been heard of, and those it disabled ([`not_in_hosts_world`]).
@@ -485,6 +490,7 @@ impl Coop {
             revive_offer: None,
             revived_by: None,
             strays: Vec::new(),
+            unknock: Vec::new(),
             swept_at: 0.0,
             unheard: HashMap::new(),
             hidden: HashSet::new(),
@@ -1389,6 +1395,11 @@ struct Peer {
     actor: Option<FormId>,
     /// Down, as last seen ([`downed`]); drawn anew (standing) on the next frame.
     down: bool,
+    /// Its body is drawn knocked down here (a duel's loser, a push), not dead.
+    knocked: bool,
+    /// Until when (seconds of `Time`) a knocked-down body is left to get up (its get-up
+    /// clip is not cut short by drawing the player standing).
+    getup_until: f32,
     redraw: bool,
     /// Every body of this player in the world is taken away before it is drawn again
     /// ([`Peer::undraw`]).
@@ -1930,6 +1941,9 @@ fn take_events(
                         commands.entity(e).despawn();
                     }
                     coop.strays.extend(p.references(id));
+                    if p.knocked {
+                        coop.unknock.extend(p.references(id));
+                    }
                     if id != 0 {
                         notes.push(trf("{name} left", &[("name", &label(id, &p.name))]));
                     }
@@ -2284,7 +2298,7 @@ fn draw(
         if p.rising.is_some() && p.root.is_some() && !p.redraw {
             continue;
         }
-        if std::mem::take(&mut p.redraw) || (lies && !newest.has(flag::DOWN)) {
+        if std::mem::take(&mut p.redraw) || (lies && !newest.has(flag::DOWN) && !newest.has(flag::LYING) && now >= p.getup_until) {
             if lies {
                 info!("co-op: {} is up: drawn standing", label(id, &p.name));
             }
@@ -3921,6 +3935,12 @@ fn downed_body(
             c.push(n.into());
         }
     };
+    // Players who left while knocked down: the reference is no longer knocked out.
+    for r in std::mem::take(&mut coop.unknock) {
+        let e = g.extra.entry(FormId(r)).or_default();
+        e.unconscious = false;
+        e.knocked_out = None;
+    }
     // The others' puppets: down, they lie down as the dead do; up, they are drawn anew.
     for (&id, p) in coop.peers.iter_mut() {
         let Some(&(_, s)) = p.samples.back() else { continue };
@@ -3928,6 +3948,33 @@ fn downed_body(
         // A player up is never dead here, whatever happened while it was down.
         if !down && !p.down && g.is_dead(FormId(p.reference(id))) {
             g.extra.entry(FormId(p.reference(id))).or_default().dead = false;
+        }
+        // Knocked down, not down: its game says its body lies (`flag::LYING`; a duel's loser
+        // thrown, a push), so its body lies here too, as a knocked-out actor's does
+        // (`knockouts.rs` draws the fall), and gets up here when its own does
+        // [observed: buckallobill, in game, FNV 1.4.0.525: the loser's game ragdolled it,
+        // the others saw it standing].
+        // Not while it is being revived (`revive`): its game keeps saying lying then too.
+        let lying = s.has(flag::LYING) && !down && !p.down && p.rising.is_none();
+        if lying != p.knocked {
+            p.knocked = lying;
+            if !lying {
+                p.getup_until = now + KNOCK_GETUP_SECS;
+            }
+            let r = FormId(p.reference(id));
+            let at = g.time;
+            let e = g.extra.entry(r).or_default();
+            if lying {
+                e.knocked_out = Some(fnv_game::unconscious::KnockOut { cause: fnv_game::unconscious::Cause::KnockedDown, at, facing_up: None, held: false, rising: None, pushed: false, shove: None });
+                e.unconscious = true;
+                info!("co-op: {} lies knocked down: its body falls here too", label(id, &p.name));
+            } else {
+                e.unconscious = false;
+                if let Some(k) = e.knocked_out.as_mut().filter(|k| k.lying()) {
+                    k.rising = Some(at);
+                    info!("co-op: {} gets up from being knocked down: its body gets up here too", label(id, &p.name));
+                }
+            }
         }
         if down == p.down {
             continue;

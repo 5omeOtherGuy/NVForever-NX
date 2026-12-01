@@ -13,7 +13,7 @@
 //! original compressed bytes to stay byte-identical.
 
 use flate2::{Decompress, FlushDecompress, Status};
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InflateError {
@@ -164,13 +164,15 @@ fn check_zlib_header([cmf, flg]: [u8; 2]) -> Result<(), InflateError> {
     Ok(())
 }
 
-/// Fill `out` with the first decoded bytes, without reading ahead or checking the
-/// remaining stream or its checksum. A short or invalid prefix is an error. An
-/// empty `out` succeeds without reading anything.
+/// Fill `out` with the first decoded bytes. Input is read in chunks of up to
+/// 4 KiB, so the reader can advance past the bytes needed for the prefix, including
+/// into the trailer. The remaining stream and its checksum are not verified.
+/// A short or invalid prefix is an error. An empty `out` leaves the reader untouched.
 pub fn zlib_prefix(reader: &mut impl Read, out: &mut [u8]) -> Result<(), InflateError> {
     if out.is_empty() {
         return Ok(());
     }
+    let mut reader = BufReader::with_capacity(4096, reader);
     let mut read = |buf: &mut [u8]| {
         reader.read_exact(buf).map_err(|err| match err.kind() {
             io::ErrorKind::UnexpectedEof => InflateError::Truncated,
@@ -200,8 +202,8 @@ pub fn zlib_prefix(reader: &mut impl Read, out: &mut [u8]) -> Result<(), Inflate
             if pending {
                 return Err(InflateError::Truncated);
             }
-            // Drain any pending output before fetching another byte. The caller's
-            // reader need not buffer or rewind the stream.
+            // Drain any pending output before giving the decoder another
+            // buffered byte.
             read(&mut byte)?;
             pending = true;
         }
@@ -234,7 +236,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefix_leaves_the_rest_of_a_compressed_stream_unread() {
+    fn prefix_matches_full_decompression_and_leaves_large_streams_unread() {
         use std::io::Write;
 
         let data: Vec<_> = (0u32..256 * 1024).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
@@ -249,15 +251,45 @@ mod tests {
             assert_eq!(prefix, full[..len]);
             if len == 0 {
                 assert_eq!(reader.len(), stream.len());
-            } else if len < full.len() {
-                assert!(reader.len() > stream.len() / 2);
             }
         }
 
         let stored = zlib_store(&data);
         let mut reader = stored.as_slice();
-        zlib_prefix(&mut reader, &mut [0; 20]).unwrap();
-        assert_eq!(stored.len() - reader.len(), 2 + 5 + 20);
+        let mut prefix = [0; 4096 + 20];
+        zlib_prefix(&mut reader, &mut prefix).unwrap();
+        assert_eq!(prefix, full[..prefix.len()]);
+        assert_eq!(stored.len() - reader.len(), 2 * 4096);
+    }
+
+    #[test]
+    fn prefix_buffers_underlying_reads() {
+        use std::io::Write;
+
+        struct CountingReader<'a> {
+            stream: &'a [u8],
+            reads: usize,
+        }
+
+        impl Read for CountingReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                self.stream.read(buf)
+            }
+        }
+
+        let data = b"compressed prefix fixture".repeat(128);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&data).unwrap();
+        let stream = encoder.finish().unwrap();
+        let full = zlib_decompress(&stream, Some(data.len())).unwrap();
+        let mut reader = CountingReader { stream: &stream, reads: 0 };
+        let mut prefix = [0; 148];
+
+        zlib_prefix(&mut reader, &mut prefix).unwrap();
+
+        assert_eq!(prefix, full[..prefix.len()]);
+        assert!(reader.reads <= 2, "read the compressed prefix in {} calls", reader.reads);
     }
 
     #[test]

@@ -1082,8 +1082,9 @@ mod tests {
                 let full = archive.extract(&record).unwrap();
                 let (prefix, bytes) = archive.read_prefix(&record, 148).unwrap();
                 assert_eq!(prefix, full[..148]);
-                let framing = if archive.is_compressed(&record) { 4 + 2 + 5 } else { 0 };
-                assert_eq!(bytes, 148 + u64::from(embed) + framing);
+                // Compressed reads include the size header and one buffered zlib chunk.
+                let payload_bytes_read = if archive.is_compressed(&record) { 4 + 4096 } else { 148 };
+                assert_eq!(bytes, u64::from(embed) + payload_bytes_read);
                 assert_eq!(archive.file.stream_position().unwrap(), u64::from(record.offset) + bytes + name.map_or(0, |n| n.len() as u64));
                 assert!(bytes < u64::from(record.stored_size()));
                 assert_eq!(archive.read_prefix(&record, 0).unwrap(), (Vec::new(), 0));

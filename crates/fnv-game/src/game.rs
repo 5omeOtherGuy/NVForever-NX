@@ -2032,6 +2032,10 @@ pub struct Game<'a> {
     /// in it yet. A speaker's own next line (`Game::continue_own_line`) acts only then;
     /// single player behaves as before it [design: co-op only].
     pub coop_game: bool,
+    /// A co-op game in which another player is still in play: a menu or conversation of this
+    /// player does not stop game time or the GameMode blocks (`Game::time_held`). Set by the
+    /// co-op layer each frame; single player never sets it.
+    pub world_runs_in_menu: bool,
     /// On a co-op host, while a guest's shot on a placed object runs its hit blocks as
     /// the player's ([`Game::hit_object`]): the weapon it was fired with.
     pub(crate) shot_for_player: Option<FormId>,
@@ -3295,6 +3299,7 @@ impl<'a> Game<'a> {
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
             coop_game: false,
+            world_runs_in_menu: false,
             shot_for_player: None,
             coop_effects: None,
             coop_host_locks: [false; 7],
@@ -4638,7 +4643,7 @@ impl<'a> Game<'a> {
     /// `None`): zero while paused in menus, loading, or `FreezeTime`, otherwise the current
     /// frame step `cfg.frame_seconds` [observed: w4g_03_jip_callback_getsecondspassed].
     pub(crate) fn stateless_udf_seconds(&self) -> f64 {
-        if self.in_menu() || self.loading || self.gaps.jip3.time_frozen {
+        if self.time_held() || self.loading || self.gaps.jip3.time_frozen {
             0.0
         } else {
             self.cfg.frame_seconds
@@ -5549,7 +5554,7 @@ impl<'a> Game<'a> {
         }
         let dt = self.cfg.frame_seconds;
         // A conversation with the player is menu mode too (`Game::in_menu`).
-        let in_menu = self.in_menu();
+        let in_menu = self.time_held();
         // FreezeTime holds game time (`nvse_jip3`).
         if !in_menu && !self.gaps.jip3.time_frozen {
             self.time += dt;
@@ -5656,7 +5661,7 @@ impl<'a> Game<'a> {
             })
             .collect();
         // A menu opened during this frame's GameMode holds the rest of it.
-        let held = |g: &Game| !in_menu && g.in_menu();
+        let held = |g: &Game| !in_menu && g.time_held();
         for (q, script) in due {
             if held(self) {
                 break;
@@ -5914,7 +5919,15 @@ impl<'a> Game<'a> {
     /// Whether game time is stopped for scripts (a menu, a conversation with the player,
     /// or a loading screen).
     pub fn paused(&self) -> bool {
-        self.in_menu() || self.loading
+        self.time_held() || self.loading
+    }
+
+    /// Whether an open menu or a conversation holds game time and the GameMode blocks:
+    /// [`Game::in_menu`], except in a co-op game where another player is still in play
+    /// ([`Game::world_runs_in_menu`]): the shared world stops only when every player is in a
+    /// menu.
+    pub fn time_held(&self) -> bool {
+        self.in_menu() && !self.world_runs_in_menu
     }
 
     /// Whether the game is in menu mode: a menu is open ([`Game::menu`]) or a

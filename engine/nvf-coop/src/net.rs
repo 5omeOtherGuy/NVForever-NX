@@ -540,6 +540,9 @@ pub mod more_flag {
     /// Somewhere no one may fast travel to this player: in a conversation or a scene that
     /// holds the controls, or with fast travel turned off by a script.
     pub const NO_TRAVEL: u8 = 4;
+    /// In a menu, the pause menu or a conversation: the shared world stops only while every
+    /// player has this set.
+    pub const IN_MENU: u8 = 8;
 }
 
 impl PlayerState {

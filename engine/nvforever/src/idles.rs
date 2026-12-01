@@ -691,7 +691,7 @@ pub fn play_npc_sequences(
     mut layer_eases: Local<HashMap<(u32, u32), f32>>,
 ) {
     let Some(game) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
-    let dt = if game.menu.is_some() { 0.0 } else { time.delta_secs().min(0.1) };
+    let dt = if game.menu.is_some() && !game.world_runs_in_menu { 0.0 } else { time.delta_secs().min(0.1) };
     let me = FormId::PLAYER_REF;
     let same = |a: &str, b: &str| a.replace('/', "\\").eq_ignore_ascii_case(&b.replace('/', "\\"));
     let wanted: Vec<(u32, String)> = game
@@ -977,8 +977,8 @@ pub fn drive(
     // stage that opens the trait menu starts the birth scene's last section, which
     // played out behind the menu; hypothesis: the original's menu mode stops it].
     // ... except the player's body at a menu played in the world (`PlayerIdles::under_menu`).
-    let body_dt = if pi.under_menu { dt } else if game.menu.is_some() { 0.0 } else { dt };
-    let dt = if game.menu.is_some() { 0.0 } else { dt };
+    let body_dt = if pi.under_menu { dt } else if game.menu.is_some() && !game.world_runs_in_menu { 0.0 } else { dt };
+    let dt = if game.menu.is_some() && !game.world_runs_in_menu { 0.0 } else { dt };
     // Between frames the game being played keeps its world in the simulation
     // (`nvf_play::script::with_world`); conditions are evaluated with it put back.
     let mut with_world = |game: &mut Game<'static>, f: &mut dyn FnMut(&mut Game<'static>)| match sim.as_deref_mut().filter(|_| played) {

@@ -1611,7 +1611,7 @@ pub(crate) fn fight(
 ) {
     let dt = time.delta_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.menu.is_some() || rt.game.dialogue.is_some() {
+    if rt.game.time_held() {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).

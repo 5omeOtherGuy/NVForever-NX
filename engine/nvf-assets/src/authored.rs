@@ -836,7 +836,9 @@ pub fn key_eligible(key: &str) -> bool {
 /// ([`metallic_debug`]), so the blue channel takes effect, and with reflections on
 /// (`reflection_cube::enabled`), where nif_material.wesl holds the sampled value at 0 in every
 /// view without a reflection cube, so only a view with one shades a metal as a metal; and
-/// under Physical lighting ([`physical_pbr`]), whose sky image-based light every view has.
+/// under Physical lighting ([`physical_pbr`]), where the world views' cube is the sky's
+/// image-based light unless reflections keep the reflection cube, with the same hold and the
+/// metal gain (nif_material.rs `METAL_DEF`).
 pub fn authored_metallic() -> f32 {
     if view() == PbrView::Metallic || metallic_debug() || crate::reflection_cube::enabled() || physical_pbr() { 1.0 } else { 0.0 }
 }
@@ -1241,6 +1243,23 @@ pub fn mount_has_sets(data: &GameData) -> bool {
 
 fn mount_has_sets_when(data: &GameData, on: bool) -> bool {
     on && data.pbr_index().counts().active() > 0
+}
+
+/// Whether a NIF shape of `data`'s mount can read a reflection cube: the run's setting on
+/// (`enabled`) and at least one set with an `_orm` (an authored set) in the mount's index,
+/// the only sets that put the authored mark on a material (`apply`; a height-only set keeps
+/// the game's material, and the landscape's texture layers take a set's height map alone,
+/// [`find_height`]). The world camera's cube is made only for such a mount (nvforever
+/// reflection_sky.rs `decide`), and under Physical lighting the run's reflections state asks
+/// it too (`run_switch`), so the two agree [design, #5131]. A landscape stem is not left
+/// out: the index cannot tell a terrain layer's texture from one a model uses (rocks and
+/// plants under `textures\landscape\`), so an `_orm` set there counts.
+pub fn mount_has_reflecting_sets(data: &GameData) -> bool {
+    mount_has_reflecting_sets_when(data, enabled())
+}
+
+fn mount_has_reflecting_sets_when(data: &GameData, on: bool) -> bool {
+    on && data.pbr_index().counts().authored > 0
 }
 
 /// Whether `material` is shaded from an authored set.

@@ -270,7 +270,10 @@ fn advance(world: &mut World, field: &mut ReflectField, elapsed: Duration) -> Re
     }
     check_layer(world)?;
     if field.scene.is_none() {
-        // The gate decides whether a cube can be attached at all; wait for lights.rs.
+        // The gate decides whether a cube can be attached at all; wait for lights.rs. Under
+        // Physical lighting with a mount of no `_orm` set (vanilla data) the run's switch is
+        // off, no gate goes in and this waits for ever (nvforever reflection_sky.rs
+        // `run_switch`, #5131): the aid needs the display-value lighting or such a mount.
         if crate::reflection_cube::gate_state() == crate::reflection_cube::GateState::Pending {
             return Ok(());
         }

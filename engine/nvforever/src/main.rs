@@ -2116,16 +2116,31 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
     // before the first NIF pipeline (the opt-in def and the metallic factor); the world
     // camera's cube is made later, only where the mount has authored sets
-    // (reflection_sky.rs).
+    // (reflection_sky.rs). Under Physical lighting the state also says who has the world
+    // views' environment map, the reflection cube or the sky's image-based light, so there it
+    // is on only where the mount has an authored set with an `_orm`, a reader of the cube
+    // (reflection_sky.rs `run_switch`, the predicate its `decide` asks too; #5131).
+    // The mount's set index is then built here, before the log is set up, so its line is
+    // logged at the start in its place.
     let reflections = settings::reflections_after_ini(graphics.authored_reflections, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
-    nvf_assets::reflection_cube::set_enabled(reflections && authored);
-    if physical_pbr && reflections && authored {
-        app.add_systems(Startup, || info!("physical PBR: authored reflections keep the view's environment map; the sky's image-based light is off and other surfaces take flat ambient"));
+    let mut index_line = None;
+    let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
+        index_line = Some(game.pbr_index().summary());
+        nvf_assets::authored::mount_has_reflecting_sets(&game)
+    });
+    nvf_assets::reflection_cube::set_enabled(reflection_run);
+    if let Some(line) = index_line {
+        app.add_systems(Startup, move || info!("{line}"));
     }
+    // Under Physical lighting the line says which of the two has the environment map: the cube
+    // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
+    // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
+                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube once the reflection gate is in; under Physical lighting the cube then takes the sky's image-based light's place and every surface takes flat ambient)",
+                (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",
                 _ => "off (setting)",

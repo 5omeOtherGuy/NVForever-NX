@@ -1438,8 +1438,9 @@ below cover them all.
   start: the row changes the next start's lighting. Off by default and in every preset;
   the original's display-value lighting stays the default look. The volumetric clouds and
   Volumetric light run with it, lit by the same sun and sky. With a material pack and
-  Reflections on authored materials, the pack's materials keep their reflections and other
-  surfaces take flat ambient light in place of the sky's.
+  Reflections on authored materials, the pack's materials keep their reflections and every
+  surface takes flat ambient light in place of the sky's; without a pack the sky's light
+  reaches every surface.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 

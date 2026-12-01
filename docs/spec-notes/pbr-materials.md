@@ -622,10 +622,16 @@ it acts only with Authored materials on, and changes no picture without a pack.
   and reads no cube (`nif_material.wesl`). If the patch cannot be made, no cube is ever
   attached (a log line says so).
 - **Which view.** [design] Only the world camera has a cube, and only when the setting and Authored
-  materials are on, the mount has at least one authored set (`authored::mount_has_sets`)
-  and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
+  materials are on, the mount has at least one authored set with an `_orm`, the only kind
+  that puts the authored mark on a material (`authored::mount_has_reflecting_sets`; a
+  height-only set makes no reader) and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
   component goes on once the first fill is on the GPU. The water mirror, the scope, the
-  minigame views and the terminal have none.
+  minigame views and the terminal have none. Under Physical lighting the run's state itself
+  is on only where the mount has such a set (`engine/nvforever/src/reflection_sky.rs`
+  `run_switch`), since there the cube takes the world camera's environment map from the
+  sky's image-based light: every surface, authored or not, then takes the flat ambient and
+  authored materials alone the cube's reflection; without a pack the sky's light reaches
+  every surface (`docs/design/graphics-enhanced.md` §3.25, #5131).
 - **Metallic.** [design] With the setting on, authored materials are built with metallic 1, so the
   ORM's blue acts, but the NIF fragment holds it at 0 in any view without a cube of its own
   on the GPU: the shader def `ENVIRONMENT_MAP` that Bevy sets from the view, and the view's
@@ -753,7 +759,10 @@ at `8a9abf4a9`, then with the experiment's gains at `8e1f196c6`].
   channel reaches 1, so the hue is kept (`nif_material.wesl` `nvf_metal_base`; its CPU
   mirror `authored.rs` `lifted_base`). The glow keeps the unlifted colour, alpha is
   unchanged, and a dielectric (metallic 0) is untouched. Views without a cube, and the
-  setting Reflections on authored materials off, draw the base colour as it is.
+  setting Reflections on authored materials off, draw the base colour as it is, except under
+  Physical lighting: there authored materials are metallic with the setting off too, the
+  view's cube is the sky's image-based light, and the hold and the gain act as with the
+  setting on (the NIF main pass's def `NVF_PBR_METAL`, `nif_material.rs` `METAL_DEF`; #5131).
 - **Per set.** The gain is the scalar file's `metal_gain` (1 to 40), by default 12
   [design, owner 2026-11-21, #3237: the maintainer accepted 12 as a design value]. That
   default was chosen from pictures of **one steel

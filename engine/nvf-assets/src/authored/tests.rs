@@ -590,6 +590,24 @@ fn a_mount_has_sets_only_with_the_setting_on_and_an_active_set() {
     let _ = std::fs::remove_dir_all(&heights);
 }
 
+/// The reflection cube's reader (#5131): only a set with an `_orm` puts the authored mark on a
+/// material, so a mount of height-only sets has none, and the setting off asks nothing.
+#[test]
+fn a_mount_has_reflecting_sets_only_with_an_orm_set() {
+    let pack = Pack::new();
+    assert!(!mount_has_reflecting_sets_when(&pack.data, false));
+    assert!(!pack.data.pbr_index_built(), "off asks nothing of the index");
+    assert!(pack.data.pbr_index().counts().authored > 0, "the pack has an ORM set");
+    assert!(mount_has_reflecting_sets_when(&pack.data, true));
+    let heights = std::env::temp_dir().join(format!("nvf-authored-reflect-heights-{}", std::process::id()));
+    std::fs::create_dir_all(heights.join("textures/pbr/landscape")).unwrap();
+    std::fs::write(heights.join("textures/pbr/landscape/dirt02_p.dds"), legacy(b"BC4U", 4, 4, &[0; 8])).unwrap();
+    let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(&heights, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
+    assert!(mount_has_sets_when(&data, true), "an active set for the role pass");
+    assert!(!mount_has_reflecting_sets_when(&data, true), "height-only sets put no mark on a material");
+    let _ = std::fs::remove_dir_all(&heights);
+}
+
 /// The swap rule with height maps (#2981 stage 4): authored with `_p` → height only → none
 /// → authored without `_p`, each from the legacy look, the old overlay taken off first; on a
 /// drawn mesh without tangents no height map goes on; a blended copy takes none.

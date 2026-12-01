@@ -4648,11 +4648,21 @@ its author.
 spooknik's review of #3828, which switched them off]: Bevy gives a view one environment map,
 and both want it. In such a run the reflection cube keeps it: authored materials keep their
 cube, `metal_gain` and room fill through the reflection gate, which goes in after the
-physical light loop (lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`), and every other
-surface takes the light loop's flat physical ambient in place of the sky's image-based light
-(physical_ibl.rs makes none in such a run). Without a pack the sky's light reaches every
-surface. Two cubes at once (the sky's for all, the room's for authored materials) are a
-follow-up.
+physical light loop (lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`), and every surface
+takes the light loop's flat physical ambient in place of the sky's image-based light
+(physical_ibl.rs makes none in such a run). Every surface means every NIF shape too,
+authored or not: the opt-in def is on every NIF main pass and the cube's diffuse light is
+black, so under the gate the two ambient paths are one and do not ask for the environment
+map (#5131); a fragment that reads the cube takes its highlight from it instead of from the
+flat ambient's. Such a run is one whose mount has an authored set with an `_orm` (the
+only kind a NIF reads the cube through; a height-only pack makes no reader): the run's
+reflections state is fixed at the start, under Physical lighting only where the mount has
+one (reflection_sky.rs `run_switch`, the predicate `decide` asks too), so without a pack
+the run lights as with the row off, the sky's light reaching every surface (log lines
+"authored reflections: on, but no authored set in the mount reads a cube ..." and
+"physical PBR: the sky's image-based light is attached to a world camera"). With the row off, authored metals keep the hold in views without a cube and
+`metal_gain` against the sky's light (nif_material.rs `METAL_DEF`). Two cubes at once (the
+sky's for all, the room's for authored materials) are a follow-up.
 
 The reflection cube (reflection_sky.rs) is built in display values, as in the display-value
 look: its sun lobe, its ground and its room mix the directional light with the weather's or

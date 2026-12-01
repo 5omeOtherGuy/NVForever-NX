@@ -144,14 +144,17 @@ impl ShapeMorph {
 #[derive(Default)]
 pub struct MorphMeshes {
     entries: Vec<(AssetId<Mesh>, Arc<ShapeMorph>, Vec<f32>)>,
+    /// The ids of `entries`, for [`MorphMeshes::contains`] (asked for every `Mesh3d` inserted).
+    registered: HashSet<AssetId<Mesh>>,
     logged: HashSet<String>,
-    /// Meshes rewritten, summed over frames (the `--run-seconds` summary).
+    /// Meshes rewritten, summed over frames.
     pub writes: u64,
 }
 
 impl MorphMeshes {
     pub fn add(&mut self, mesh: AssetId<Mesh>, morph: Arc<ShapeMorph>) {
         self.entries.push((mesh, morph, Vec::new()));
+        self.registered.insert(mesh);
     }
 
     /// Morphing meshes registered and still present.
@@ -170,13 +173,16 @@ impl MorphMeshes {
 
     /// Whether `mesh` is a registered morphing mesh.
     pub fn contains(&self, mesh: AssetId<Mesh>) -> bool {
-        self.ids().any(|id| id == mesh)
+        self.registered.contains(&mesh)
     }
 }
 
 /// [design, #5231] An entity whose `Mesh3d` was a registered morphing mesh when it was
 /// inserted ([`mark_morph_user`]). The mark is not taken off: [`play_vertex_morphs`]
 /// reads the entity's current mesh, so a stale mark costs one query row and no write.
+/// The mark needs an insert: a `Mesh3d` whose handle were set in place to a registered
+/// mesh would stay unmarked and its shape would not move. No code does that; the rigs'
+/// and the trees' in-place changes set private copies, which are not registered.
 #[derive(Component)]
 pub struct MorphUser;
 
@@ -212,7 +218,8 @@ pub fn play_vertex_morphs(
     let clock = time.elapsed_secs();
     in_use.clear();
     in_use.extend(users.iter().filter(|(_, v)| v.get()).map(|(m, _)| m.id()));
-    let MorphMeshes { entries, logged, writes } = &mut cache.morphs;
+    let MorphMeshes { entries, registered, logged, writes } = &mut cache.morphs;
+    let before = entries.len();
     entries.retain_mut(|(id, morph, last)| {
         if !in_use.contains(id) {
             last.clear();
@@ -236,6 +243,10 @@ pub fn play_vertex_morphs(
         *writes += 1;
         true
     });
+    if entries.len() != before {
+        registered.clear();
+        registered.extend(entries.iter().map(|(id, ..)| *id));
+    }
 }
 
 #[cfg(test)]

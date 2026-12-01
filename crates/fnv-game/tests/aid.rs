@@ -1160,6 +1160,56 @@ fn rad_child_regenerates_by_the_second_in_a_stage() {
     assert_eq!(av(&mut g, HEALTH), h);
 }
 
+#[test]
+fn add_spell_ns_ignores_non_spell_and_continues_the_script() {
+    let f = fixture();
+    let mut g = game(&f);
+    let result = g.run_query(
+        "Begin Function {}\nPlayerREF.AddSpellNS TestCell\nPlayerREF.AddSpellNS Dehydration200\nPlayerREF.AddSpellNS Dehydration200\nSetFunctionValue 42\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(result, fnv_script::vm::XVal::Num(42.0));
+    assert_eq!(g.extra[&P].spells, vec![FormId(THIRST1)]);
+}
+
+#[test]
+fn set_hardcore_stage_threshold_ignores_a_non_stage_form() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(true);
+    let result = g.run_query(
+        "Begin Function {}\nPlayer.SetAV Dehydration 250\nSetHardcoreStageThreshold TestCell 25\nSetFunctionValue (GetHardcoreStageThreshold TestCell)\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(result, fnv_script::vm::XVal::Num(0.0));
+    assert!(!g.jip2.stage_thresholds.contains_key(&FormId(CELL)));
+    assert!(!g.extra[&P].spells.contains(&FormId(THIRST1)));
+    g.frames(1);
+    assert!(g.extra[&P].spells.contains(&FormId(THIRST1)));
+}
+
+#[test]
+fn set_hardcore_stage_threshold_takes_effect_on_stage_evaluation() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(true);
+    let run_q = |g: &mut Game, src: &str| {
+        g.run_query(&format!("Begin Function {{ }}\n{src}\nEnd\n"), Default::default()).unwrap()
+    };
+    let has_stage = |g: &Game| g.extra[&P].spells.contains(&FormId(THIRST1));
+
+    run_q(&mut g, "SetHardcoreStageThreshold Water1 50\nPlayer.SetAV Dehydration 60");
+    assert_eq!(run_q(&mut g, "SetFunctionValue (GetHardcoreStageThreshold Water1)"), fnv_script::vm::XVal::Num(50.0));
+    assert!(!has_stage(&g));
+    g.frames(4);
+    assert!(has_stage(&g));
+
+    run_q(&mut g, "SetHardcoreStageThreshold Water1 200");
+    assert!(has_stage(&g));
+    g.frames(1);
+    assert!(!has_stage(&g));
+}
+
 /// #3471: saved while active, the regeneration goes on at its rate, neither lost nor
 /// twice; one saved as a single restoration (before the fix) goes on by the second too.
 #[test]
@@ -1300,4 +1350,38 @@ fn grab_triggers_theft_respects_min_value_and_stack_count() {
     assert!(!g.grab_triggers_theft(FormId(VAL5), 1));
     assert!(g.grab_triggers_theft(FormId(VAL5), 2));
     assert!(g.grab_triggers_theft(FormId(VAL15), 1));
+}
+
+#[test]
+fn temp_effects_hide_usage_monitor_and_inactive_and_report_scaled_magnitude() {
+    let f = fixture();
+    let mut g = game(&f);
+    let run_q = |g: &mut Game, body: &str| -> f64 {
+        match g.run_query(&format!("Begin Function {{ }}\n{body}\nEnd\n"), fnv_game::game::RunCtx::default()).unwrap() {
+            fnv_script::vm::XVal::Num(v) => v,
+            other => panic!("expected num, got {other:?}"),
+        }
+    };
+    // Outside Hardcore, StimGated's Hardcore-only HoT is inactive and must not appear in GetTempEffects.
+    g.ingest(P, FormId(STIM_GATED));
+    assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (Player.GetTempEffects))"), -1.0);
+    assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (GetTempIngestibleEffects))"), 0.0);
+
+    // Buff has MOD_STR (4s) + USAGE_MONITOR (0x14F, 100s); UMON must be hidden.
+    g.ingest(P, FormId(BUFF));
+    assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (Player.GetTempEffects))"), 1.0, "only active non-monitor Buff effect");
+    assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (GetTempIngestibleEffects))"), 1.0, "one ingestible row");
+    let ing_dur = run_q(&mut g, "array_var a\narray_var r\nlet a := GetTempIngestibleEffects\nlet r := a[0]\nSetFunctionValue (r[2])");
+    assert_eq!(ing_dur, 4.0, "GetTempIngestibleEffects does not report 100s USAGE_MONITOR");
+    assert_eq!(run_q(&mut g, "SetFunctionValue (Player.RemoveNthTempEffect 0)"), 1.0);
+    assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (Player.GetTempEffects))"), -1.0);
+
+    // Hardcore StimGated at Medicine 100 reports scaled magnitude (5 * 3.0 = 15.0).
+    g.dispel(P, None, |_| true);
+    g.set_hardcore(true);
+    set_actor_value_current(&mut g, P, MEDICINE, 100.0).unwrap();
+    g.ingest(P, FormId(STIM_GATED));
+    assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (Player.GetTempEffects))"), 1.0, "one active HC stimpak effect");
+    let mag = run_q(&mut g, "array_var t\narray_var r\nlet t := Player.GetTempEffects\nlet r := t[0]\nSetFunctionValue (r[2])");
+    assert_eq!(mag, 15.0, "GetTempEffects reports scaled magnitude");
 }

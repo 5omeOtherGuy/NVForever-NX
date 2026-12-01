@@ -674,6 +674,44 @@ fn fair_material_resolves_the_reconstructed_texel_across_the_view_ray() {
     }
 }
 
+/// Lower-interior displacement in the lobe field (march vc_m2_lobes).
+fn lean_shelf_detail(detail: f32, coarse: f32, warp: f32, over: f32, h: f32, u: &CloudVolumeUniform) -> f32 {
+    let towers = u.mix.z;
+    let growing = smoothstep(0.30, 0.47, u.scale.w) * smoothstep(0.00, 0.07, towers) * (1.0 - smoothstep(0.85, 1.0, towers));
+    let lower_interior = growing * smoothstep(0.055, 0.17, over) * (1.0 - smoothstep(0.22, 0.50, h));
+    let fold = 0.075 + 0.36 * coarse + 0.22 * warp + 0.15 * detail;
+    detail + (fold - detail) * lower_interior
+}
+
+#[test]
+fn an_interior_lower_shelf_keeps_broad_folds_as_its_fine_erosion_fades() {
+    let mut u = lean_ground_with_puff(0.48, None, 1.0);
+    u.mix.z = 0.09;
+    let relief = |coarse, over, h, u: &CloudVolumeUniform| {
+        [-0.25, 0.25].map(|detail| lean_shelf_detail(detail, coarse, 0.0, over, h, u))
+    };
+    let shelf = relief(0.0, 0.18, 0.18, &u);
+    assert!((shelf[1] - shelf[0] - 0.075).abs() < 1e-6);
+    assert!(shelf[0] > 0.0, "a fine trough leaves the broad shelf connected");
+    assert!(relief(0.4, 0.18, 0.18, &u)[0] > relief(-0.4, 0.18, 0.18, &u)[1],
+        "broad relief exceeds the residual fine erosion");
+    for (over, h) in [(0.04, 0.18), (0.18, 0.54)] {
+        assert_eq!(relief(0.0, over, h, &u), [-0.25, 0.25]);
+    }
+    u.scale.w = 0.39;
+    let during = relief(0.0, 0.18, 0.18, &u);
+    assert!(during[1] - during[0] > 0.075 && during[1] - during[0] < 0.5);
+    u.scale.w = 0.48;
+    u.mix.z = 0.925;
+    let nearly_tower = relief(0.0, 0.18, 0.18, &u);
+    assert!(nearly_tower[1] - nearly_tower[0] > 0.075 && nearly_tower[1] - nearly_tower[0] < 0.5);
+    for (amount, tower) in [(0.29, 0.0), (0.07, 0.0), (0.48, 0.0), (0.48, 1.0)] {
+        u.scale.w = amount;
+        u.mix.z = tower;
+        assert_eq!(relief(0.0, 0.18, 0.18, &u), [-0.25, 0.25]);
+    }
+}
+
 /// Fair material against the production noise bytes, including its view/light footprint.
 fn lean_lobes(xz: Vec2, col: &crate::volumetric_clouds_model2::Column, g: &crate::volumetric_clouds_model2::Geometry,
     s: &crate::volumetric_clouds_model2::Sample, u: &CloudVolumeUniform) -> (f32, f32) {
@@ -718,7 +756,8 @@ fn lean_lobes(xz: Vec2, col: &crate::volumetric_clouds_model2::Column, g: &crate
     let cap = (h - (0.68 * shoulder).max(0.30)).min(small_top - h);
     let heads = (large.x + 0.42 * coarse).max(cap - 0.59 * (1.0 - tower)) + 0.16 * warp - 0.67 * exterior;
     let erosion_strength = (u.nscale.w / 1.26).clamp(0.0, 2.0);
-    let field = shelf.max(heads) + erosion_strength * detail;
+    let shelf_detail = lean_shelf_detail(detail, coarse, warp, col.over, h, u);
+    let field = shelf.max(heads) + erosion_strength * shelf_detail;
     let soft = (width / g.parent).clamp(0.14, 0.32);
     let roof = 0.75 + 0.44 * g.cover;
     let roof = roof + 0.45 * (large.y.max(small_top).max(0.5) - roof);
@@ -792,13 +831,47 @@ fn water_content_varies_inside_fair_cloud_bases_and_wraps_with_wind() {
     assert!(range.0 < 0.95 && range.1 > 1.05, "water concentration range {range:?}");
 }
 
+/// Read the column material's base texture at the requested frequency and its own mip.
+fn lean_base_reader(xz: Vec2, above: f32, u: &CloudVolumeUniform) -> impl Fn(f32, f32, Vec3) -> f32 + '_ {
+    use crate::cloud_noise::{level_for, production, BASE_SIZE};
+    let uv = Vec3::new(xz.x, above, xz.y) * u.nscale.x + Vec3::new(u.nphase.x, 0.0, u.nphase.y);
+    let texture = &production().base;
+    move |width: f32, frequency: f32, offset: Vec3| {
+        let mip = level_for(width, BASE_SIZE, (u.nscale.x * frequency).recip(), 8);
+        texture.sample((uv * frequency + offset).to_array(), mip)[0]
+    }
+}
+
+#[test]
+fn the_deck_detail_samples_its_own_mip_and_wraps_with_the_wind() {
+    use crate::cloud_noise::{production, BASE_REPEAT, BASE_SIZE};
+    let mut u = lean_ground_with_puff(0.73, None, 1.0);
+    u.nphase.x = 0.25;
+    u.nphase.y = 0.375;
+    let mut wrapped = u;
+    wrapped.nphase.x -= 1.0;
+    wrapped.nphase.y += 1.0;
+    let xz = Vec2::new(26_000.0, -17_000.0);
+    let above = 385.0;
+    let offset = Vec3::new(0.44, 0.37, 0.192);
+    let read = lean_base_reader(xz, above, &u);
+    let wrapped_read = lean_base_reader(xz, above, &wrapped);
+    let uv = Vec3::new(xz.x, above, xz.y) / BASE_REPEAT + Vec3::new(u.nphase.x, 0.0, u.nphase.y);
+    for lod in [1.5_f32, 3.5] {
+        let width = BASE_REPEAT / (3.0 * BASE_SIZE as f32) * lod.exp2();
+        let expected = production().base.sample((3.0 * uv + offset).to_array(), lod)[0];
+        assert!((read(width, 3.0, offset) - expected).abs() < 1e-5);
+        assert!((wrapped_read(width, 3.0, offset) - expected).abs() < 1e-5);
+    }
+}
+
 /// The lean field at world (x, z) `xz`, bent height `yb`, cast width `width`, placement footprint `pw` and
 /// the view's step filter `fw` (march `vc_m2_support` and `vc_shape`, no drift): (the
 /// support, (the optical density per unit, the shape)); `eroded` false is the light's read (no wisps,
 /// its own filter). The view's erosion read is displaced and stretched by the wisps as the march does.
 #[allow(clippy::too_many_arguments)]
 fn lean_at(xz: Vec2, yb: f32, (width, pw, fw): (f32, f32, f32), a: f32, forced: Option<CloudType>, u: &CloudVolumeUniform, eroded: bool) -> (bool, (f32, f32)) {
-    use crate::cloud_noise::{level_for, BASE_REPEAT, BASE_SIZE, EROSION_REPEAT, EROSION_SIZE};
+    use crate::cloud_noise::{level_for, EROSION_REPEAT, EROSION_SIZE};
     use crate::volumetric_clouds_model2 as m2;
     if yb <= u.slab.x || yb >= u.slab.x + u.slab.y {
         return (false, (0.0, 0.0));
@@ -823,7 +896,7 @@ fn lean_at(xz: Vec2, yb: f32, (width, pw, fw): (f32, f32, f32), a: f32, forced: 
             epos = pos + Vec3::new(wp.d.x, 0.0, wp.d.y);
             wisp_g = wp.g;
         }
-        let mut base = |w: f32| noise.base.sample([pos.x * u.nscale.x + u.nphase.x, above * u.nscale.x, pos.z * u.nscale.x + u.nphase.y], level_for(w, BASE_SIZE, BASE_REPEAT, 8))[0];
+        let mut base = lean_base_reader(xz, above, u);
         let mut erode = |w: f32| {
             let c = m2::erode_coord(epos, yb, u);
             let e = noise.erosion.sample([c.x, c.y, c.z], level_for(w, EROSION_SIZE, EROSION_REPEAT / m2::ERODE_FREQ, 6));
@@ -1372,10 +1445,7 @@ fn lean_density_report() {
                     for s in 0..64 {
                         let above = (s as f32 + 0.5) * dy;
                         let pos = Vec3::new(xz.x, u.slab.x + above, xz.y);
-                        let mut base = |width: f32| {
-                            let mip = crate::cloud_noise::level_for(width, crate::cloud_noise::BASE_SIZE, crate::cloud_noise::BASE_REPEAT, 8);
-                            noise.base.sample([pos.x * u.nscale.x, above * u.nscale.x, pos.z * u.nscale.x], mip)[0]
-                        };
+                        let mut base = lean_base_reader(xz, above, &u);
                         let mut erode = |_w: f32| {
                             let c = m2::erode_coord(pos, pos.y, &u);
                             let e = noise.erosion.sample([c.x, c.y, c.z], 0.0);

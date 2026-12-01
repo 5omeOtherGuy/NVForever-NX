@@ -558,9 +558,9 @@ fn vc_spread_base(b: f32, v: CloudVolume) -> f32 {
 // [hypothesis] Fair-weather placement sets the horizontal span independently of the type's
 // shallow vertical extent. A level fair-weather base supports the rounded crown.
 // The carrier is cover times a height profile. Signed cellular relief displaces its sides
-// and crown about the mean Perlin-Worley surface. One base read and one three-band cellular
-// read suffice, and unresolved bands converge on zero displacement. The light samples the
-// same carrier at its own footprint.
+// and crown about the mean Perlin-Worley surface. The column also samples a finer band
+// of the base texture at the foot of a mixed deck. The light filters the same field at
+// its own footprint.
 
 // [hypothesis] Surface of four overlapping spherical caps. The farthest a cap can
 // reach on either axis is 0.24 + 0.75 cells, so four vertices suffice even across
@@ -1055,15 +1055,30 @@ fn vc_m2_density(column: VcPreparedColumn, above: f32, pos: vec3<f32>, yb: f32, 
     // [hypothesis] A common condensation altitude bounds a shallow turbulent
     // skin. It tapers inward, so the bank stays level when seen side-on.
     let fair_skin = fair * (0.32 + 0.68 * side) * min(0.34 * parent, 1150.0);
-    let skin = storm * (1.0 - w.x) * min(0.16 * parent, 840.0) + fair_skin;
-    if e - r - most + offset >= widest && above >= bed + 0.65 * skin + max(soft, 1.5 * skin) {
+    let storm_skin = storm * (1.0 - w.x) * min(0.25 * parent, 1350.0);
+    let skin = fair_skin + storm_skin;
+    // At zero noise the dry pocket reaches its highest edge. Only above its
+    // water ramp can the whole sample be accepted without a texture read.
+    let edge_lift = 0.12 * storm * storm_skin;
+    if e - r - most + offset >= widest && above >= bed + edge_lift + 0.65 * skin + max(soft, 1.5 * skin) {
         return vec2<f32>(1.0, hs);
     }
     // Filter individual base cells near the foot while retaining broader texture in the deck.
     let base_width = max(lw, mix(1600.0 * (1.0 - max(upper, side)), 240.0, storm));
-    let b = textureSampleLevel(nb, ns, vc_base_coord(pos, yb, v), vc_level(base_width, v.nlevel.x, v.nscale.x, v.nlevel.y)).r;
-    let n = vc_spread_base(b, v);
-    let lower_edge = max(0.0, bed + skin * (0.65 - n));
+    let uv = vc_base_coord(pos, yb, v);
+    let b = textureSampleLevel(nb, ns, uv, vc_level(base_width, v.nlevel.x, v.nscale.x, v.nlevel.y)).r;
+    var n = vc_spread_base(b, v);
+    // Break up the lower face of a mixed deck inside its existing support. Three
+    // whole repeats keep the detail attached as the wind phase wraps.
+    let deck_foot = storm * (1.0 - w.x) * (1.0 - smoothstep(0.30, 0.65, h));
+    if deck_foot > 0.0 {
+        let bend = vec3<f32>(column.deck_relief.y, n - 0.5, column.deck_relief.x);
+        let detail_uv = 3.0 * uv + vec3<f32>(0.41, 0.37, 0.18) + 0.10 * bend;
+        let local = vc_spread_base(textureSampleLevel(nb, ns, detail_uv,
+            vc_level(base_width, v.nlevel.x, 3.0 * v.nscale.x, v.nlevel.y)).r, v);
+        n = clamp(n + deck_foot * 0.90 * (local - 0.5), 0.0, 1.0);
+    }
+    let lower_edge = max(0.0, bed + edge_lift + skin * (0.65 - n));
     // Thin pockets contain less water just above the displaced edge. Keep
     // this local optical contrast under the broad deck, including from below.
     let height_in_bank = above - lower_edge;
@@ -1232,7 +1247,14 @@ fn vc_m2_lobes(column: VcPreparedColumn, above: f32, pos: vec3<f32>, yb: f32, wi
     let cap = min(h - max(0.30, 0.68 * shoulder), small_top - h);
     let heads = max(large.x + 0.42 * coarse, cap - 0.59 * (1.0 - tower)) + 0.16 * warp - 0.67 * exterior;
     let erosion_strength = clamp(v.nscale.w / 1.26, 0.0, 2.0);
-    let field = max(shelf, heads) + erosion_strength * detail;
+    // [hypothesis] As a convective bank spreads, the underside joins in broad
+    // folds. Keep the fine erosion on the exposed rim and upper lobes.
+    let towers = v.mix.z;
+    let growing = smoothstep(0.30, 0.47, v.scale.w) * smoothstep(0.00, 0.07, towers) * (1.0 - smoothstep(0.85, 1.0, towers));
+    let lower_interior = growing * smoothstep(0.055, 0.17, column.col.over) * (1.0 - smoothstep(0.22, 0.50, h));
+    let fold = 0.075 + 0.36 * coarse + 0.22 * warp + 0.15 * detail;
+    let shelf_detail = mix(detail, fold, lower_interior);
+    let field = max(shelf, heads) + erosion_strength * shelf_detail;
     let soft = clamp(width / column.col.local, 0.14, 0.32);
     let foot = smoothstep(0.02, 0.13, h);
     let roof = mix(0.75 + 0.44 * column.m2.x, max(0.5, max(large.y, small_top)), 0.45);
@@ -1664,7 +1686,7 @@ fn vc_dither(frag: vec2<f32>, frame: u32, temporal: bool) -> f32 {
 // What the light's shading (volumetric_clouds_light.wesl `vc_lean_shade`) takes of the uniform, once per
 // ray (#3032 stage 2e: the leaf takes plain values, never `CloudVolume`).
 fn vc_shading(v: CloudVolume) -> VcShading {
-    return VcShading(vc_view_code(v), v.lmode, v.lupper.rgb, v.llower.rgb, v.loct, v.lfloor, v.light_dir.y);
+    return VcShading(vc_view_code(v), v.lmode, v.lupper.rgb, v.llower.rgb, v.loct, v.lfloor, v.light_dir.y, vec2<f32>(0.0));
 }
 
 // The light's angular part for a ray along `dir` (volumetric_clouds_light.wesl `vc_ray_light`): the
@@ -1740,9 +1762,28 @@ fn vc_m2_crown_depth(column: VcPreparedColumn, above: f32, pos: vec3<f32>, width
     return sigma * distance * weight * buried * resolved;
 }
 
+fn vc_front_weather(amount: f32, towers: f32) -> f32 {
+    // Joining banks share light across lower lobes. Once the deck has closed,
+    // only a substantial convective component still supports that contrast.
+    let deck = smoothstep(0.55, 0.73, amount);
+    let convective = mix(1.0, smoothstep(0.23, 0.38, towers), deck);
+    return convective * smoothstep(0.32, 0.46, amount) * smoothstep(0.008, 0.09, towers) * (1.0 - smoothstep(0.85, 1.0, towers));
+}
+
+fn vc_front_underside(col: VcColumn, height: f32) -> f32 {
+    return col.res * smoothstep(0.015, 0.12, col.over) * (1.0 - smoothstep(0.38, 0.78, height));
+}
+
+fn vc_front_fold(height: f32) -> f32 {
+    return 1.0 - 2.0 * smoothstep(0.01, 0.115, height);
+}
+
 // The light a view sample `d` at `rel` gives toward the camera (linear), through the lean light
-// (volumetric_clouds_light.wesl `vc_lean_shade`), with the march's estimates of its column.
-fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcShading, rel: vec3<f32>, cam: vec3<f32>, width: f32, column: VcPreparedColumn, v: CloudVolume) -> vec3<f32> {
+// (volumetric_clouds_light.wesl `vc_lean_shade`), with the march's estimates of its column. `pw` is
+// the sample's placement footprint (`vc_place_width` along the ray's unit direction), which the
+// march already has: taking it from the caller, not by normalizing the camera-relative point, keeps a sample at
+// `t == 0` (a camera inside the slab with a zero start offset, `rel` = 0) finite.
+fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcShading, rel: vec3<f32>, cam: vec3<f32>, pw: f32, column: VcPreparedColumn, v: CloudVolume) -> vec3<f32> {
     if s.mode == 13u {
         // The height share the light is given (from the flat base to the column's estimated top).
         return vec3<f32>(0.9 * clamp(d.w, 0.0, 1.0));
@@ -1761,7 +1802,6 @@ fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcSh
     if column.col.res < 1.0 && d.w > 0.0 {
         ls.column.y = d.y * VC_M2_FILL * max(above / d.w, 1.0);
     }
-    let pw = vc_place_width(rel, normalize(rel), width, v);
     let lobes = vc_m2_lobe_weight(column.col.types, v) * column.col.res;
     var crown_depth = 0.0;
     if lobes < 1.0 {
@@ -1793,6 +1833,23 @@ fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcSh
         let filled = mix(1.0, smoothstep(0.0, 0.20, column.col.over), column.col.res);
         sheet_depth = v.lmode.y * filled * exp2(2.0 * column.col.res * column.deck_relief.x);
     }
+    // A wet convective front can already span several lobes before the deck closes.
+    // Its lower light follows the water in the broader parent, keeping the rims local.
+    let parent = max(column.col.local, 1.0);
+    let height = clamp(above / parent, 0.0, 1.0);
+    let underside = vc_front_weather(d.z, v.mix.z) * vc_front_underside(column.col, height);
+    if underside > 0.0 {
+        // Early in the front, broad, humid columns shelter more of the lower face.
+        // In a closed deck the visible optical height distinguishes its hanging foot
+        // from the thinner recessed folds. Fade humidity before its read ends at .75.
+        let deck = smoothstep(0.55, 0.73, d.z);
+        let humid = 1.6 * (column.base_humidity - 0.5);
+        let fold = vc_front_fold(d.w);
+        let water = exp2(column.deck_relief.x + column.deck_relief.y + mix(humid, fold, deck));
+        let parent_depth = vc_m2_sigma(column.col.types, v) * VC_M2_FILL * parent;
+        let regional = sqrt(parent_depth * v.lmode.y) * water * (1.0 - height);
+        ls.front = vec2<f32>(mix(0.70, 0.85, deck) * underside, regional);
+    }
     return vc_lean_shade(d, above, depth, sampled, ray, ls, crown_depth, foot * (1.0 - 0.70 * lobes), sheet_depth, open_flank);
 }
 
@@ -1821,13 +1878,19 @@ struct VcIncidentCache {
     valid: bool,
 }
 
-fn vc_reuse_incident(cache: VcIncidentCache, d: vec4<f32>, t: f32, threshold: f32) -> bool {
+fn vc_reuse_incident(cache: VcIncidentCache, d: vec4<f32>, t: f32, threshold: f32, fold_weather: f32, col: VcColumn, above: f32) -> bool {
     let distance = t - cache.t;
     let extinction = d.x * d.y;
     let larger = max(cache.extinction, extinction);
-    return cache.valid && d.x > 2.0 * threshold && distance <= 2500.0
+    let similar = cache.valid && d.x > 2.0 * threshold && distance <= 2500.0
         && abs(d.w - cache.height) <= 0.10 && abs(extinction - cache.extinction) <= 0.30 * larger
         && distance * larger <= 0.45;
+    if !similar || fold_weather <= 0.0 {
+        return similar;
+    }
+    // Bound the fold's contribution to log2 optical depth across the two samples.
+    let weight = fold_weather * vc_front_underside(col, above / max(col.local, 1.0));
+    return weight * abs(vc_front_fold(d.w) - vc_front_fold(cache.height)) <= 0.25;
 }
 
 // --- The view march (#3032 stage 2c, checkpoint C1; the medium's trace entries `medium_trace_refined`
@@ -1972,6 +2035,8 @@ fn vc_march_refined(ray: MediumRay, t0: f32, t1: f32, grow: f32, blocks: u32, of
     let ray_light = vc_ray_light_of(ray.dir, v);
     let shading = vc_shading(v);
     let allow_reuse = v.families.w > 0.5 && v.light_dir.w > 0.0;
+    let deck = smoothstep(0.55, 0.73, v.scale.w);
+    let fold_weather = deck * mix(0.70, 0.85, deck) * vc_front_weather(v.scale.w, v.mix.z);
     var cache: VcIncidentCache;
     let stride_limit = u32(v.families.x);
     let ld = v.light_dir.xyz;
@@ -2113,7 +2178,7 @@ fn vc_march_refined(ray: MediumRay, t0: f32, t1: f32, grow: f32, blocks: u32, of
                 cache.valid = false;
                 next_cell = true;
             } else {
-                reuse = allow_reuse && vc_reuse_incident(cache, d, t, v.march.w);
+                reuse = allow_reuse && vc_reuse_incident(cache, d, t, v.march.w, fold_weather, column.col, yb - v.slab.x);
                 if !reuse && d.x > v.march.w && v.light_dir.w > 0.0 {
                     j = 0u;
                     s = 0.0;
@@ -2147,7 +2212,7 @@ fn vc_march_refined(ray: MediumRay, t0: f32, t1: f32, grow: f32, blocks: u32, of
             if reuse {
                 cache.valid = false;
             } else {
-                emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);
+                emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v);
                 if allow_reuse {
                     cache = VcIncidentCache(emitted, t, d.x * d.y, d.w, sampled && d.x > 2.0 * v.march.w);
                 }

@@ -30,11 +30,10 @@ use fnv_util::words::tr_str;
 pub const ENDED_TEXT: &str = "Host has ended the lobby.";
 /// Carries [`ENDED_TEXT`] into the main menu's run (`crate::handoff` keeps the variables).
 pub const ENDED_ENV: &str = "NVF_COOP_ENDED";
-/// Set when a lobby ends, for the main menu's run: it neither hosts nor joins
-/// (`--host` and `--join` stay on its command line).
+/// Set when a lobby ends, so the main menu's run neither hosts nor joins.
 pub const NO_LOBBY_ENV: &str = "NVF_COOP_NO_LOBBY";
 /// The longest a leaving guest waits for its autosave (seconds, real time) [design].
-const SAVE_WAIT: f64 = 10.0;
+pub(crate) const SAVE_WAIT: f64 = 10.0;
 
 /// A guest's way out, while it saves.
 #[derive(Default)]

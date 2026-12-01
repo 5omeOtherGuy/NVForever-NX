@@ -5,7 +5,8 @@
 //! refs drawn <n>, meshes <n>, images <n>, materials <n>, models cached <n>, textures
 //! cached <n>, audio <n>, cells <n>,
 //! bodies <fixed>/<kinematic>/<dynamic>, bodies awake <n>, contact pairs <n>, manifolds <n>,
-//! solver contacts <n>, joints <n>, solver ms <a>/<r>/<d>/<i>/<c>/<s>, actors <n>,
+//! solver contacts <n>, joints <n>, solver ms <a>/<r>/<d>/<i>/<c>/<s>[, step cores
+//! <p>/<e>/<moved>, step ghz <g>], actors <n>,
 //! nan actors <n>, ragdolls <n>,
 //! projectiles <n>[, gpu allocated <MB>, gpu reserved <MB>, gpu blocks <n>], mesh alloc
 //! <ms> ms, mesh alloc worst <ms> ms, meshes written <n>, meshes freed <n>, slabs made <n>,
@@ -17,6 +18,9 @@
 //! `bodies awake` to `joints` are the physics solver's load now, and `solver ms` rapier's
 //! stage timers summed since the start (`fnv_phys::Stats::solver_us`: set-up, solve,
 //! collision detection, islands, CCD, the whole step; 0 outside the profile build) (#1798),
+//! `step cores` the steps begun on performance and efficiency cores and those moved to
+//! another processor mid-step, `step ghz` the cycles the stepping thread got per
+//! nanosecond of step (`fnv_phys::step_cores`; profile build on Windows only, #2082),
 //! and `stress gpu labels: <label> <MB> in <n>; …` (the GPU allocator's report, where the
 //! backend gives one: [`gpu_memory`]). At the exit, `stress frames: <n> frames, mean <m> ms,
 //! 1% low <l> ms (<fps> fps), worst <w> ms` over the run after its start-up ([`frame_stats`]),
@@ -602,6 +606,10 @@ fn sample(
     let (bodies, ragdolls) = phys.as_deref().map_or(("0/0/0".to_string(), 0), |p| {
         let st = p.world.stats();
         let solver = format!(", bodies awake {}, contact pairs {}, manifolds {}, solver contacts {}, joints {}, solver ms {:.0}/{:.0}/{:.0}/{:.0}/{:.0}/{:.0}", st.bodies_awake, st.contact_pairs, st.manifolds, st.solver_contacts, st.joints, st.solver_us[0] as f64 / 1000.0, st.solver_us[1] as f64 / 1000.0, st.solver_us[2] as f64 / 1000.0, st.solver_us[3] as f64 / 1000.0, st.solver_us[4] as f64 / 1000.0, st.solver_us[5] as f64 / 1000.0);
+        // Where the steps ran (profile build on Windows only, #2082): steps begun on
+        // performance / efficiency cores / moved mid-step, and the clock they ran at.
+        let c = st.step_cores;
+        let solver = if c.on_performance + c.on_efficiency > 0 { format!("{solver}, step cores {}/{}/{}, step ghz {:.2}", c.on_performance, c.on_efficiency, c.migrated, c.ghz()) } else { solver };
         (format!("{}/{}/{}{solver}", st.bodies_fixed, st.bodies_kinematic, st.bodies_dynamic), p.world.ragdolls().count())
     });
     let gpu = cached.2.as_deref().map_or(String::new(), gpu_memory);

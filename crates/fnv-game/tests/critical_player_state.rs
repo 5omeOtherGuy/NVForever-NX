@@ -152,6 +152,19 @@ fn player_swimming_source_tracks_player_motion_across_call_contexts() {
 }
 
 #[test]
+fn hardcore_tracking_reads_off_outside_hardcore() {
+    // [observed: gaps7 hctracking 0 in a game that is not Hardcore, #2130]
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(false);
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
+    g.set_hardcore(true);
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(1.0));
+    query(&mut g, "ToggleHardcoreTracking 0");
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
+}
+
+#[test]
 fn disabling_hardcore_eligibility_persists_without_changing_mode_or_needs_toggle() {
     let f = fixture();
     let mut g = game(&f);

@@ -226,26 +226,47 @@ type PreviousMeshFilter = Or<(With<Mesh3d>, With<MeshletMesh3d>)>;
 
 pub fn update_mesh_previous_global_transforms(
     mut commands: Commands,
-    views: Query<&Camera, Or<(With<Camera3d>, With<ShadowView>)>>,
+    views: Query<&Camera, (Or<(With<Camera3d>, With<ShadowView>)>, With<MotionVectorPrepass>)>,
     new_meshes: Query<
         (Entity, &GlobalTransform),
         (PreviousMeshFilter, Without<PreviousGlobalTransform>),
     >,
-    mut meshes: Query<(Ref<GlobalTransform>, &mut PreviousGlobalTransform), PreviousMeshFilter>,
+    mut meshes: ParamSet<(
+        Query<
+            (Ref<GlobalTransform>, &mut PreviousGlobalTransform),
+            (PreviousMeshFilter, Changed<GlobalTransform>),
+        >,
+        Query<(&GlobalTransform, &mut PreviousGlobalTransform), PreviousMeshFilter>,
+    )>,
+    mut was_active: Local<bool>,
 ) {
-    if !views.iter().any(|camera| camera.is_active) {
+    let active = views.iter().any(|camera| camera.is_active);
+    if !active {
+        *was_active = false;
         return;
     }
+
+    let backfill = !*was_active;
+    *was_active = true;
 
     for (entity, transform) in &new_meshes {
         let new_previous_transform = PreviousGlobalTransform(transform.affine());
         commands.entity(entity).try_insert(new_previous_transform);
     }
-    meshes.par_iter_mut().for_each(|(transform, mut previous)| {
-        if transform.is_changed_after(previous.last_changed()) {
-            *previous = PreviousGlobalTransform(transform.affine());
-        }
-    });
+    if backfill {
+        meshes.p1().par_iter_mut().for_each(|(transform, mut previous)| {
+            let next = PreviousGlobalTransform(transform.affine());
+            if *previous != next {
+                *previous = next;
+            }
+        });
+    } else {
+        meshes.p0().par_iter_mut().for_each(|(transform, mut previous)| {
+            if transform.is_changed_after(previous.last_changed()) {
+                *previous = PreviousGlobalTransform(transform.affine());
+            }
+        });
+    }
 }
 
 #[derive(Resource, Clone)]
@@ -1617,3 +1638,84 @@ pub type DrawDepthOnlyPrepass = (
     SetPrepassEmptyMaterialBindGroup<3>,
     DrawMesh,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, TaskPoolPlugin, Update};
+    use bevy_math::Vec3;
+    use bevy_transform::components::Transform;
+
+    #[test]
+    fn previous_global_transform_skips_without_motion_vectors_and_backfills_on_enable() {
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default())
+            .add_systems(Update, update_mesh_previous_global_transforms);
+
+        let cam = app.world_mut().spawn((Camera3d::default(), Camera::default())).id();
+        let mesh_a = app
+            .world_mut()
+            .spawn((
+                Mesh3d::default(),
+                GlobalTransform::from(Transform::from_xyz(1.0, 2.0, 3.0)),
+            ))
+            .id();
+
+        // Without `MotionVectorPrepass`, no `PreviousGlobalTransform` is inserted or updated.
+        app.update();
+        assert!(app.world().get::<PreviousGlobalTransform>(mesh_a).is_none());
+
+        // Enabling `MotionVectorPrepass` backfills `PreviousGlobalTransform` immediately.
+        app.world_mut().entity_mut(cam).insert(MotionVectorPrepass);
+        app.update();
+        assert_eq!(
+            app.world().get::<PreviousGlobalTransform>(mesh_a).map(|p| p.0),
+            Some(Transform::from_xyz(1.0, 2.0, 3.0).compute_affine())
+        );
+
+        // Moving the mesh while active updates `PreviousGlobalTransform`, while a static mesh
+        // is untouched on steady frames.
+        let mesh_static = app
+            .world_mut()
+            .spawn((
+                Mesh3d::default(),
+                GlobalTransform::from(Transform::from_xyz(9.0, 0.0, 0.0)),
+                PreviousGlobalTransform(Transform::from_xyz(9.0, 0.0, 0.0).compute_affine()),
+            ))
+            .id();
+        app.world_mut().clear_trackers();
+        app.world_mut()
+            .entity_mut(mesh_a)
+            .insert(GlobalTransform::from(Transform::from_xyz(4.0, 5.0, 6.0)));
+        app.update();
+        assert_eq!(
+            app.world().get::<PreviousGlobalTransform>(mesh_a).map(|p| p.0),
+            Some(Transform::from_xyz(4.0, 5.0, 6.0).compute_affine())
+        );
+        assert_eq!(
+            app.world().get::<PreviousGlobalTransform>(mesh_static).map(|p| p.0),
+            Some(Transform::from_xyz(9.0, 0.0, 0.0).compute_affine())
+        );
+
+        // Disabling `MotionVectorPrepass` skips updates while off; re-enabling backfills stale transforms.
+        app.world_mut()
+            .entity_mut(cam)
+            .remove::<MotionVectorPrepass>();
+        app.world_mut()
+            .entity_mut(mesh_a)
+            .insert(GlobalTransform::from(Transform::from_xyz(10.0, 11.0, 12.0)));
+        app.update();
+        assert_eq!(
+            app.world().get::<PreviousGlobalTransform>(mesh_a).map(|p| p.0),
+            Some(Transform::from_xyz(4.0, 5.0, 6.0).compute_affine())
+        );
+
+        app.world_mut().entity_mut(cam).insert(MotionVectorPrepass);
+        app.update();
+        assert_eq!(
+            app.world().get::<PreviousGlobalTransform>(mesh_a).map(|p| p.0),
+            Some(Transform::from_xyz(10.0, 11.0, 12.0).compute_affine())
+        );
+        let _ = Vec3::ZERO;
+    }
+}

@@ -12,3 +12,8 @@ sha2 = "0.10"
 [features]
 # The in-process NAT simulator (`natsim`), for other crates' tests. Its own tests always have it.
 natsim = []
+
+[dev-dependencies]
+# Arbitrary and mutated bytes against the decoders (tests/fuzz.rs, #4948); already in the
+# root lock through fnv-esm. MIT/Apache.
+proptest = "1"

@@ -777,6 +777,13 @@ order plus the decoded sections of §§3–6.5, then emits a standard `NVFSAVE\0
 - **Player Power Armor Training flag** at byte offset `-46` before the 11-slot `ref3 |`
   array in the `ACHR 0x14` tail [observed: §6.4, 2026-11-30 A/B/A].
   The converter restores training before trying to equip worn player inventory items.
+- **Non-player outfit recovery `[design]`**: Outfit actors from their reconstructed base inventory
+  before applying saved item deltas, so explicit removals can take off base gear and saved worn
+  items can replace it in their slots. A zero-count worn armour entry absent from the reconstructed
+  inventory can be a different leveled-list roll `[hypothesis]`. In that case restore one unit of
+  the saved form and try to equip it. Keep any displaced armour as carried gear. The reconstructed
+  stacks lack per-unit provenance, so stripping a displaced item could remove legitimately carried
+  gear. This recovery can leave an extra unequipped item when the two rolls differ.
 - **Remaining hypothesised fields written into `.nvfsave` `[hypothesis]`**:
   - `NPC_`/`CREA` bit-3 20-byte AI block and bit-9 28-byte skills block (consumed for framing
     only, not written to `.nvfsave`; §6.2),

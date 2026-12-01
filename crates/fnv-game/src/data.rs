@@ -1059,6 +1059,9 @@ pub struct GameData {
     /// The name the player sees (FULL) of every winning record that has one.
     pub full_names: HashMap<FormId, String>,
     pub sigs: HashMap<FormId, [u8; 4]>,
+    /// Lazy cache for [`GameData::forms_of_type`], keyed by form type code, populated on
+    /// first query so repeat `GetLoadedTypeArray` calls avoid scanning all `sigs` [design].
+    forms_by_type_cache: std::sync::RwLock<HashMap<i32, Vec<FormId>>>,
     /// The decoded subrecords of the record types JIP's trait getters read
     /// ([`FIELD_SIGS`]; jip-records.md), enums as their numbers, decoded on first use.
     pub record_fields: RecordFields,
@@ -1172,6 +1175,10 @@ pub struct GameData {
     pub talking_voices: HashMap<FormId, FormId>,
     /// PERK: perks and traits ([`PerkDef`]).
     pub perks: HashMap<FormId, PerkDef>,
+    /// Precomputed set of every `PerkEffect::Ability(spell)` referenced by any loaded perk
+    /// so `Game::sync_perk_abilities_of` tests stale perk abilities in O(1) instead of
+    /// scanning every perk every frame [design].
+    pub perk_ability_spells: HashSet<FormId>,
     /// AVIF: the name, short name, description and icon of each actor value
     /// ([`GameData::actor_value_info`]).
     pub actor_value_infos: HashMap<FormId, ActorValueInfo>,
@@ -2068,6 +2075,7 @@ impl GameData {
             form_flags,
             full_names: HashMap::new(),
             sigs: HashMap::new(),
+            forms_by_type_cache: std::sync::RwLock::new(HashMap::new()),
             ini_texts: Vec::new(),
             record_fields,
             scripted_by_cell: BTreeMap::new(),
@@ -2109,6 +2117,7 @@ impl GameData {
             station_flags,
             talking_voices,
             perks: HashMap::new(),
+            perk_ability_spells: HashSet::new(),
             actor_value_infos: HashMap::new(),
             recipes: HashMap::new(),
             camera_paths: HashMap::new(),
@@ -2384,8 +2393,14 @@ impl GameData {
                 if let Some(mut v) = r.perk {
                     // An entry's script (an activate choice's, `crate::activate_choices`).
                     for e in &mut v.entries {
-                        if let PerkEffect::EntryPoint(ep) = &mut e.effect {
-                            ep.unit = unit_of.get(&UnitOwner::Perk { form: id.0, entry: e.ordinal }).copied().filter(|&u| units[u].unit.has_scda);
+                        match &mut e.effect {
+                            PerkEffect::EntryPoint(ep) => {
+                                ep.unit = unit_of.get(&UnitOwner::Perk { form: id.0, entry: e.ordinal }).copied().filter(|&u| units[u].unit.has_scda);
+                            }
+                            PerkEffect::Ability(spell) => {
+                                d.perk_ability_spells.insert(*spell);
+                            }
+                            _ => {}
                         }
                     }
                     d.perks.insert(id, v);
@@ -2634,6 +2649,11 @@ impl GameData {
     /// Fists 1F4, then FalloutNV.esm's WEAP records as the file has them, the last
     /// plugin's last; hypothesis: the low forms' order].
     pub fn forms_of_type(&self, code: i32) -> Vec<FormId> {
+        if let Ok(cache) = self.forms_by_type_cache.read() {
+            if let Some(hit) = cache.get(&code) {
+                return hit.clone();
+            }
+        }
         let mut out: Vec<FormId> = self.sigs.iter().filter(|(_, s)| crate::functions::items::form_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
         out.sort_by_key(|f| {
             if f.0 < 0x800 {
@@ -2645,6 +2665,9 @@ impl GameData {
                 }
             }
         });
+        if let Ok(mut cache) = self.forms_by_type_cache.write() {
+            cache.insert(code, out.clone());
+        }
         out
     }
 

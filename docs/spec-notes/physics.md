@@ -1662,6 +1662,31 @@ close to the measured speeds: 85.3 walking, 353.9 running, 282.5 running backwar
 backward share of 0.798 against the measured 0.793) [observed: animation.md §9.2];
 whether the game derives its speeds from the clips is [hypothesis].
 
+With a weapon out (#4941) [observed: capture `mv_weapon_speeds`, 2026-11-29, the owner's
+install (GOTY through Steam, xNVSE 6.4.9), save `nvfdoc`, on the same flat ground; each
+stretch from 0.3 s after the keys go down, for 1 s; `IsWeaponOut`, `IsRunning` and `MenuMode`
+read in each; walking is the Run key held with Always Run on], units/s:
+
+| Out | walk forward | walk back | walk right | run forward |
+|---|---|---|---|---|
+| nothing (the 9mm Pistol holstered) | 85.0 | 67.3 | 61.2 | 340.1 |
+| 9mm Pistol | 76.8 | 83.1 | 62.3 | 309.1 |
+| Varmint Rifle | 72.4 | 74.9 | 61.2 | 278.3 |
+| fists raised | 79.5 | 88.6 | 64.5 | 308.5 |
+| fists blocking | 78.2 | | | |
+| 9mm Pistol, left leg crippled | 86.6 | | | 262.9 |
+| the third-person clips' root speed, `mt` / `1hp` (animation.md §9.2) | 85.3 / 81.2 | 67.5 / 87.3 | 85.7 / 82.9 (`1hpleft`) | 353.9 / 353.8 |
+
+Over sixths of a second within a stretch the speed swings by about ±5% (nothing out,
+walking: 82–88). The first run of the job stood still until the add-ons' intro message
+boxes were closed; the job now closes them. Readings [hypothesis]: a weapon out does not
+scale the unarmed speed by one factor. With the pistol or fists out, walking back is faster
+than walking forward, as their back clips' root speeds are (87.3 against 81.2 and 77.5), and
+a crippled leg walks faster than the pistol's own walk. Sideways is about 0.72 of forward
+with nothing out. So the speed may follow each weapon's clips. `nvf-play` moves at 86.8 and
+344 whatever is out (running at 0.9 of that with a two-handed weapon,
+`combat.rs` `run_pace`), and sideways at the forward speed.
+
 Movement scenarios designed from this (`L4.phys.walk.*`, inputs
 `parity-lab/inputs/layer4/move_*.walk.json`, job `mv_traces`, golden builder
 `tools/capture/capture_moves.py`): the candidate walks at the observed 344 units/s along

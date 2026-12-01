@@ -73,6 +73,7 @@ use nvf_play::RefVisual;
 use bevy::camera::primitives::Aabb;
 
 mod clouds;
+pub(crate) use clouds::MIRROR_CLOUD_LAYER;
 pub(crate) use clouds::ReflectedClouds;
 
 /// Render layer of water surfaces: seen by the main camera, not by the reflection camera
@@ -162,12 +163,15 @@ fn setup_reflection(mut commands: Commands, mut images: ResMut<Assets<Image>>, w
         Hdr,
         Tonemapping::Linear,
         Msaa::Off,
+        // Depth prepass eliminates PBR fragment overdraw behind terrain/buildings
+        // in the planar water mirror [design].
+        bevy::core_pipeline::prepass::DepthPrepass,
         Projection::Perspective(PerspectiveProjection::default()),
         crate::sky::initial_fog(),
         // The world without the water; the player's first-person arms and seen body as
         // before they had layers of their own. Keep the flat sky until the mirror's
         // own volume has rendered and the mirror can draw its dome.
-        RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER, clouds::MIRROR_CLOUD_LAYER]),
+        RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER, MIRROR_CLOUD_LAYER]),
     ));
     commands.insert_resource(Reflection { image });
 }
@@ -416,6 +420,7 @@ type PlacedWater<'w, 's> = Query<
 /// What put water on screen (module notes, "Only when water is seen").
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SeenWater {
+    Synthetic,
     /// A cell's water surface (its grid position).
     Cell((i32, i32)),
     /// A placed water object (its reference's FormID).
@@ -609,6 +614,7 @@ fn update_reflection(
     mut materials: ResMut<Assets<WaterMaterial>>,
     graphics: Option<Res<crate::graphics::Graphics>>,
     placed: PlacedWater,
+    pool: Option<Res<crate::benchmark::Pool>>,
     time: Res<Time<Real>>,
     hidden: Option<Res<crate::console_toggles::Hidden>>,
     mut probe: ResMut<WaterProbe>,
@@ -621,12 +627,20 @@ fn update_reflection(
     let water_drawn = !hidden.is_some_and(|h| h.water);
     let near_water = match (streamer.interior, main) {
         (None, Some((_, main_gt, Projection::Perspective(_), _))) if mirror && water_drawn && !no_reflection() => {
-            reflection_height(&world, &mut dw, bevy_to_game(main_gt.translation()))
+            match &pool {
+                Some(pool) => (main_gt.translation().y > pool.center.y).then_some(pool.center.y),
+                None => reflection_height(&world, &mut dw, bevy_to_game(main_gt.translation())),
+            }
         }
         _ => None,
     };
     let seen = near_water.zip(main).and_then(|(h, (_, main_gt, main_proj, _))| {
         let clip_from_world = main_proj.get_clip_from_view() * main_gt.to_matrix().inverse();
+        if let Some(pool) = &pool {
+            let r = pool.half_width;
+            let corners = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, z)| pool.center + Vec3::new(x, 0.0, z));
+            return polygon_in_view(clip_from_world, &corners).then_some(SeenWater::Synthetic);
+        }
         water_on_screen(&world, &streamer, &mut dw, &placed, clip_from_world, h, main_gt.translation())
     });
     let now = time.elapsed_secs();
@@ -673,6 +687,7 @@ fn update_reflection(
         match (height, seen) {
             (Some(_), Some(SeenWater::Cell(c))) => info!("water reflection: on (the water of cell {},{} on screen)", c.0, c.1),
             (Some(_), Some(SeenWater::Placed(r))) => info!("water reflection: on (placed water {r:08X} on screen)"),
+            (Some(_), Some(SeenWater::Synthetic)) => info!("water reflection: on (benchmark pool on screen)"),
             (Some(_), None) => {}
             (None, _) if !mirror => info!("water reflection: off (mirrored water switched off)"),
             (None, _) if !water_drawn => info!("water reflection: off (water hidden)"),

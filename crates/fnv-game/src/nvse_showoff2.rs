@@ -31,6 +31,10 @@ fn yes(b: bool) -> XVal {
 /// EDID Fists].
 const FISTS: FormId = FormId(0x1F4);
 
+#[cfg(test)]
+#[path = "w6d12_islimbcrippled_tests.rs"]
+mod w6d12_islimbcrippled_tests;
+
 /// The limbs' condition actor values in the pages' order: head, torso, left arm, right
 /// arm, left leg, right leg, brain [documented: IsLimbCrippled; GetCrippledLimbsAsBitMask].
 const LIMB_AVS: [&str; 7] = ["PerceptionCondition", "EnduranceCondition", "LeftAttackCondition", "RightAttackCondition", "LeftMobilityCondition", "RightMobilityCondition", "BrainCondition"];
@@ -76,9 +80,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let Some(a) = subject else { return Some(Ok(zero)) };
             let limb = num(args, 0, -1.0) as i64;
             let c = crippled(g, a, num(args, 1, 0.0));
-            yes(match usize::try_from(limb).ok() {
-                Some(i) => c.get(i).copied().unwrap_or(false),
-                None => c.iter().any(|&x| x),
+            yes(match limb {
+                -1 => c.iter().any(|&x| x),
+                0..=6 => c[limb as usize],
+                _ => false,
             })
         }
         "getcrippledlimbsasbitmask" | "getnumcrippledlimbs" => {
@@ -151,7 +156,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "setingestibleconsumesound" => {
             let (Some(s), Some(i)) = (form(args, 0), form(args, 1).or(subject).map(|f| base(g, f))) else { return Some(Ok(zero)) };
-            if g.data.sig(g.unclone(i)) != Some(*b"ALCH") {
+            if g.data.sig(g.unclone(i)) != Some(*b"ALCH") || g.data.sig(g.unclone(s)) != Some(*b"SOUN") {
                 return Some(Ok(zero));
             }
             g.field_overrides.insert((i, "ENIT/sound_consume".into()), XVal::Ref(s.0));
@@ -236,6 +241,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
     let _ = ctx;
     Some(Ok(v))
 }
+
+#[cfg(test)]
+#[path = "w6d12_consume_sound_tests.rs"]
+mod w6d12_consume_sound_tests;
 
 /// An actor value argument: its code, or its name.
 fn av(g: &Game, v: &XVal) -> Option<u16> {

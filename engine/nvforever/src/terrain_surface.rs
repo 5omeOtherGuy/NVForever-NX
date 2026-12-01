@@ -93,7 +93,7 @@ pub const CAPTURE_SHADER: &str = "embedded://nvforever/terrain_capture.wesl";
 /// [design] The unlit capture of one landscape draw that is not a folded base: a fallback
 /// or non-bindless base, or a blended layer (terrain_capture.wesl). One diffuse texture,
 /// one sampler, one uniform: its material group fits a GPU without bindless textures,
-/// where [`TerrainMaterial`]'s (six standard and thirteen layer textures) does not.
+/// where [`TerrainMaterial`]'s (six standard and the layers' textures) does not.
 /// Registered in every run behind the blend's gate ([`SurfaceBakePlugin`]), drawn only
 /// while the blend bakes; no prepass, no shadows.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -211,6 +211,8 @@ fn bake_copy(material: &mut TerrainMaterial) {
     e.parallax = false;
     e.parallax_depths = [0.0; crate::terrain::FOLDED_LAYERS];
     e.alpha_heights = 0;
+    e.height_base = None;
+    e.base_depth = 0.0;
     material.base.fog_enabled = false;
     material.base.normal_map_texture = None;
 }
@@ -2211,6 +2213,10 @@ pub(crate) mod tests {
             ("terminal", crate::terminal_view::MONITOR_LAYER), ("blackjack", crate::blackjack_view::TABLE_LAYER),
             ("roulette", crate::roulette_view::ROULETTE_LAYER), ("poker", crate::poker_view::POKER_LAYER),
             ("decal", crate::decals::DECAL_LAYER), ("scope", crate::scope_view::SCOPE_LAYER),
+            ("dialogue_pipboy", crate::dialogue_pipboy::LAYER),
+            ("mirror_cloud", crate::reflection::MIRROR_CLOUD_LAYER),
+            ("scope_multiply", crate::scope_view::SCOPE_MULTIPLY_LAYER),
+            ("scope_add", crate::scope_view::SCOPE_ADDITIVE_LAYER),
             ("vigor", nvf_play::chargen::vigor::VIGOR_LAYER), ("creator", crate::creator_view::STUDIO_LAYER),
             ("vats", crate::vats_highlight::MASK_LAYER), ("bake", BAKE_LAYER),
             ("overlay_pre_is", crate::camera_overlay::OVERLAY_PRE_IS_LAYER),

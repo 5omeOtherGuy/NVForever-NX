@@ -16,7 +16,7 @@ impl Game<'_> {
     /// picked up (deleted) only with `taken` [documented: GetFirstRef, IncludeTakenRefs].
     pub(crate) fn refs_in_cell(&self, cell: FormId, taken: bool) -> Vec<FormId> {
         let mut out: Vec<FormId> = self.world.placed.by_cell.get(&cell).into_iter().flatten().copied().collect();
-        out.extend(self.world.changed().filter(|(_, s)| s.cell == Some(cell)).map(|(r, _)| r));
+        self.world.changed_in_cell(cell, &mut out);
         out.sort();
         out.dedup();
         out.retain(|&r| self.cell_of(r) == Some(cell) && (taken || !self.world.peek(r).is_some_and(|s| s.deleted())));
@@ -68,16 +68,37 @@ impl Game<'_> {
         let Some(cell) = cell.or(here) else { return Vec::new() };
         let loaded: Vec<FormId> = here.map(|h| self.scan_cells(h, 2)).unwrap_or_default();
         let cells = if depth > 0 { self.scan_cells(cell, depth) } else { vec![cell] };
-        cells
-            .into_iter()
-            .flat_map(|c| {
-                let open = loaded.contains(&c);
-                self.refs_in_cell(c, taken).into_iter().filter(move |&r| open || self.persistent(r))
-            })
-            // The player is not in the walk [observed: nvse-eighth, GetFirstRef 200 in the
-            // player's cell skips the player].
-            .filter(|&r| r != FormId::PLAYER_REF && self.ref_of_type(r, code))
-            .collect()
+        if cells.len() == 1 {
+            let c = cells[0];
+            let open = loaded.contains(&c);
+            return self
+                .refs_in_cell(c, taken)
+                .into_iter()
+                // The player is not in the walk [observed: nvse-eighth, GetFirstRef 200 in the
+                // player's cell skips the player].
+                .filter(|&r| (open || self.persistent(r)) && r != FormId::PLAYER_REF && self.ref_of_type(r, code))
+                .collect();
+        }
+        // Multi-cell walk: query the O(1) incremental `World::changed_in_cell` index per
+        // cell instead of scanning every entry in `World::refs` [design].
+        let mut out = Vec::new();
+        let mut changed_buf = Vec::new();
+        for c in cells {
+            let open = loaded.contains(&c);
+            let mut in_cell: Vec<FormId> = self.world.placed.by_cell.get(&c).into_iter().flatten().copied().collect();
+            changed_buf.clear();
+            self.world.changed_in_cell(c, &mut changed_buf);
+            in_cell.extend_from_slice(&changed_buf);
+            in_cell.sort();
+            in_cell.dedup();
+            in_cell.retain(|&r| self.cell_of(r) == Some(c) && (taken || !self.world.peek(r).is_some_and(|s| s.deleted())));
+            for r in in_cell {
+                if (open || self.persistent(r)) && r != FormId::PLAYER_REF && self.ref_of_type(r, code) {
+                    out.push(r);
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn persistent(&self, r: FormId) -> bool {

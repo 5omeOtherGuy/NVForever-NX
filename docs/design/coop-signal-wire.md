@@ -1,6 +1,6 @@
 # Co-op matchmaking: the wire format
 
-Status: 2026-11-24, wire version 1. This is the contract between the game and the matchmaking
+Status: 2026-11-29, wire version 3. This is the contract between the game and the matchmaking
 service at `coop.nv-forever.com` (#3795 section 6). The service introduces players and
 passes keys and addresses. It never carries game traffic.
 
@@ -20,8 +20,14 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 
 ```json
 {"wire":1,"protocol":138,"build":"0.8.1","load_order_hash":"…","max_players":6,
- "host_key":"<64 lowercase hex>","name":"Courier"}
+ "host_key":"<64 lowercase hex>","name":"Courier","origin":"LootJunkieAzza/NVForever"}
 ```
+
+- `origin` (optional, #4939) says where the build came from: the GitHub repository
+  (`owner/name`) whose CI built it, or `source` for a local build. Up to 64 characters of
+  letters, digits and `._/-`. The service lowercases it. A missing or malformed one, or one the
+  word filter blocks, reads as `unknown`. It is self-reported: a label for telling builds apart
+  and blocking a misbehaving one, never proof that a build is genuine.
 
 - 200: `{"code":"K7QM2X","host_secret":"…","stun":["stun.cloudflare.com:3478","stun.l.google.com:19302"],"expires":1764000000}`.
   - `code` is 6 random characters of Crockford base32. The game shows it as `K7Q-M2X`.
@@ -29,13 +35,20 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
   - `expires` is in unix seconds. A lobby whose host socket never opens is gone after it
     (grace: 120 s).
 - 400 `bad_request` (not this shape, a bad key, `max_players` outside 2..6) or `wire_version`.
+- 400 `offensive_text` (wire 3): the word filter blocks a text the player typed. The body adds
+  `fields`, the ones to change: `"title"` (the listing's), `"name"` (the host's), or both. It
+  never carries the text. Show which to change; do not retry the same body. See "Offensive text
+  (wire 3)".
 - 403 `protocol`: this game version is turned off.
+- 403 `blocked`: an admin blocked this host (its IP or its key) from co-op. Show "You can't host
+  or join co-op games right now." Do not retry.
+- 403 `origin_blocked`: the owner has blocked this build's `origin` (`BLOCKED_ORIGINS`).
 
 ### `GET /v1/lobbies/{code}`: look a code up (the guest, before connecting)
 
 - The code is accepted in any typed form: dash or not, any case, with `O`, `I` and `L` read as
   `0`, `1` and `1`.
-- 200: `{"protocol":138,"build":"0.8.1","load_order_hash":"…","players":2,"max_players":6,"full":false}`.
+- 200: `{"protocol":138,"build":"0.8.1","origin":"lootjunkieazza/nvforever","load_order_hash":"…","players":2,"max_players":6,"full":false}`.
   The game compares `protocol` and `load_order_hash` with its own and explains a mismatch
   before it tries anything.
 - 404 `not_found`.
@@ -51,7 +64,7 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 
 ### `GET /v1/lobbies/{code}/ws`: the lobby socket
 
-- This is a WebSocket upgrade, or 404 `not_found`.
+- This is a WebSocket upgrade, or 404 `not_found`, or 403 `blocked` (as above: the IP is blocked).
 - Each frame is a text frame holding one JSON object with a `"type"`.
 - The first frame decides who the socket is: `host` or `join`.
 
@@ -60,7 +73,7 @@ Every non-2xx answer has the body `{"error": "<code>", "message": "<text for the
 | type | From | Fields | Meaning |
 |---|---|---|---|
 | `host` | host | `wire`, `host_secret` | I am this lobby's host. Again after a reconnect: a new socket replaces the old one. |
-| `join` | guest | `wire`, `name`, `key`, `candidates` | Let me in. `key` is 64 lowercase hex. |
+| `join` | guest | `wire`, `name`, `key`, `candidates`, `origin` (optional) | Let me in. `key` is 64 lowercase hex. `origin` as for `POST /v1/lobbies`. A blocked origin gets `error` `origin_blocked`, and the socket closes. |
 | `accept` | host | `peer`, `candidates` | Let this guest in. My candidates so far. |
 | `decline` | host | `peer`, `reason` | Turn this guest away. |
 | `candidates` | either | `peer` (host only, optional), `candidates` | Found more (trickle). From the host, no `peer` means every accepted guest. |
@@ -81,9 +94,9 @@ in `docs/spec-notes/nat-traversal.md`, "Hosted relay"). A receiver skips kinds i
 |---|---|---|---|
 | `hosting` | host | `code`, `peers` | After a good `host`. `peers` lists the guests still in the lobby. |
 | `waiting` | guest | `peer` | After a good `join`. `peer` is the guest's number (1, 2, …, never reused in a lobby). |
-| `join` | host | `peer`, `name`, `key`, `candidates` | A guest asks. |
-| `accepted` | guest | `host_key`, `host_name`, `candidates` | The host accepted. |
-| `declined` | guest | `reason` | The host declined. The socket closes. |
+| `join` | host | `peer`, `name`, `key`, `candidates`, `origin` | A guest asks. `name` is the guest's, or `Courier` when the word filter blocks it. `origin` is the guest's, cleaned (`unknown` when it sent none). |
+| `accepted` | guest | `host_key`, `host_name`, `candidates` | The host accepted. `host_name` is the host's `name`, or `Courier` when the word filter blocks it. |
+| `declined` | guest | `reason` | The host declined. The socket closes. A `reason` the word filter blocks arrives empty. |
 | `candidates` | either | `peer` (to the host), `candidates` | Passed on. A guest's candidates go only after it is accepted. |
 | `go` | both | `peer` (to the host) | Start the checks now. It goes to both in the same instant, right after `accepted` and after each `reconnect`. |
 | `reconnect` | host | `peer` | That guest lost its path. A `go` follows. |
@@ -122,13 +135,16 @@ guest to guest and the host takes no part in it.
 
 [design: NVForever `docs/design/coop-lobby-browser.md`; the owner's decisions of 2026-11-25]
 
-The service takes wire versions 1 and 2. A wire-1 game works as before, and its lobbies stay
+The service takes wire versions 1 to 3. A wire-1 game works as before, and its lobbies stay
 private. Wire 2 adds the following.
 
 **Create** takes an optional `listing`:
 `{"public": true, "title": "…", "place": "…", "friendly_fire": false, "plugins": 14, "locked": true}`.
 - `title` is cut to 40 characters and `place` to 32. A text in all capitals is lowered.
 - A text the word filter blocks becomes empty. An empty title shows as "<host name>'s game".
+- In browse rows, a host name the filter blocks shows as `Courier` and a `build` it blocks as
+  `unknown`. From wire 3 a blocked title or host name refuses the create instead
+  (`offensive_text`, below).
 - `locked` says a password will be set. Until the host's first `password`, every join is
   declined `bad_password`.
 
@@ -156,7 +172,7 @@ upgrades to that lobby get a 429 with `Retry-After: 60`.
 - The answer:
   `{"lobbies": [row…], "cursor": "100" | null, "total": n}`, newest first, 100 rows a page.
 - A row:
-  `{code, title, host_name, host_fp, place, players, max_players, locked, friendly_fire, plugins, region, km, age, protocol, build, load_order_hash}`.
+  `{code, title, host_name, host_fp, place, players, max_players, locked, friendly_fire, plugins, region, km, age, protocol, build, origin, load_order_hash}`.
   - `host_fp` is the first 16 hex digits of the host's key, for favourites.
   - `region` is "continent/country" as Cloudflare places the host's socket.
   - `km` is the distance between where Cloudflare places the host's socket and the browsing
@@ -169,9 +185,22 @@ upgrades to that lobby get a 429 with `Retry-After: 60`.
 - One browse every 2 s per IP (`browse_rate_limited`, `Retry-After: 2`).
 
 **`POST /v1/lobbies/{code}/report`**: body `{}` or `{"reason": "…"}`, answered `{"ok": true}`.
-- Each IP counts once.
+- Each IP counts once. The `reason` is not kept.
+- An IP's reports past 5 in an hour, and any report from a blocked IP, do not count. The answer
+  is the same `{"ok": true}`, so a reporter cannot tell.
 - At 5 reports, the lobby leaves the browser. It can still be joined by its code.
-- Reports are kept only while the lobby lives.
+- Reports are kept only while the lobby lives. The owner's dashboard lists a reported lobby
+  (code, host name, count) for 24 h after it ends, so an admin can still act on it.
+
+**Moderation (the owner's dashboard only; no route on `coop.nv-forever.com`):**
+- *Close* ends a live lobby at once: every socket gets `closed` `moderated`.
+- *Block* refuses the lobby's host, by its socket's IP hash and its key's fingerprint, for 1 h,
+  1 d, 7 d or 30 d. It closes every live lobby of that host. A blocked host gets 403 `blocked`
+  on create, and its IP gets 403 `blocked` on the socket upgrade, so it can join no lobby
+  either. A block holds at once.
+- *Clear reports* lists the lobby again. The IPs that reported it cannot report it again.
+- The stand-in has no IPs: `Config::blocked_keys` refuses a blocked key on create and on join,
+  and `StandIn::moderate_close` is the close.
 
 **The Directory:** one Durable Object holds every public lobby's row in memory.
 - A lobby renews its row every 30 s, and a row not renewed for 90 s is gone.
@@ -180,6 +209,26 @@ upgrades to that lobby get a 429 with `Retry-After: 60`.
 
 The stand-in (`crates/nvf-signal`) and `nvf-signal-server` serve the same calls. They have no
 word filter, no rate limits, `km: null` and an empty `region`.
+
+## Offensive text (wire 3)
+
+[the owner's decision of 2026-11-29: refuse on create]
+
+Wire 3 changes one thing: what happens to a create whose texts the word filter blocks.
+- Wire 3: `POST /v1/lobbies` answers 400 `offensive_text` with
+  `{"error":"offensive_text","message":"…","fields":["title"]}` when the filter blocks the
+  listing's `title` or the host's `name`. No lobby is made.
+  - The game's own default title, "<name>'s game", holds the name: a blocked name gives
+    `["title", "name"]`.
+  - The `place` (the game's name for where the host is) and the `build` are still blanked, not
+    refused: the player did not type them.
+- Wire 1 and 2: blanked as before (an empty title, `Courier`, an empty place).
+- After the create, nothing is refused at any wire version: a `listing` over the socket, a
+  guest's `name` and a `declined` `reason` are blanked as before, so a running lobby never
+  ends over a text.
+- A game sends wire 3 only once the service takes it: the service ships first.
+
+The stand-in has no word filter, so it never answers `offensive_text`.
 
 ## Lifetimes
 
@@ -194,6 +243,12 @@ word filter, no rate limits, `km: null` and an empty `region`.
 
 - Only memory: the code, the secret, the keys, the sockets and the candidates in flight.
 - No database rows, no stored objects, invocation logs off.
+- The diagnostics' counters are totals only. Among them, `filtered:<field>` counts the texts the
+  word filter blanked (`title`, `place`, `host_name`, `build`, `decline_reason`, `guest_name`)
+  and `refused:<field>` the wire-3 creates it refused (`title`, `name`); the text itself is
+  never kept.
+- One exception: an admin's block keeps the host's IP hash and key fingerprint in the
+  Directory's storage until it expires (30 days at most), with the admins' log of what they did.
 - The client's IP is used only for the rate limits; the Durable Objects see it only hashed (the
   password lockout, reports, 2 public lobbies per IP).
 

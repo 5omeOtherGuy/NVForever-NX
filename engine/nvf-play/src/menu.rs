@@ -250,7 +250,7 @@ impl Plugin for MenuPlugin {
                 key: "quantity-select-short-keys",
                 group: crate::pause::GROUP_MENUS,
                 label: "Quantity select shortcuts",
-                note: "In inventory, container and barter menus, Shift transfers or drops the whole stack, Ctrl acts on one item, and weightless container stacks open the quantity prompt.",
+                note: "In inventory, container and barter menus, Shift transfers or drops the whole stack, Ctrl one item, and weightless container stacks ask a quantity.",
                 switches: "",
                 get: |w| w.resource::<QuantitySelectShortKeys>().0,
                 set: |w, on| w.resource_mut::<QuantitySelectShortKeys>().0 = on,
@@ -474,6 +474,12 @@ pub(crate) fn open_menus(
                     let list: Vec<String> = held.iter().map(|(i, c)| format!("{} ({c})", model::display_name(sim.world.forms, *i))).collect();
                     info!("barter: {merchant} holds back {} item(s) outside its services: {}", held.len(), if list.is_empty() { "none".into() } else { list.join(", ") });
                 }
+                // Its own items lying loose in its cell, offered too (`model::owned_loose`, #3350).
+                let loose = model::owned_loose(&sim.world, merchant);
+                if !loose.is_empty() {
+                    let names: Vec<String> = loose.iter().filter_map(|r| sim.world.peek(*r).map(|s| s.base).or_else(|| sim.refs.get(*r).map(|p| p.base))).map(|i| model::display_name(sim.world.forms, i)).collect();
+                    info!("barter: {merchant} also offers {} owned loose item(s) lying in its cell: {}", loose.len(), names.join(", "));
+                }
                 Ok(m)
             })
         }
@@ -495,7 +501,17 @@ pub(crate) fn open_menus(
                 Ok(m)
             })
         }
-        (None, Some(c)) => MenuModel::open_container(&mut sim.world, FormId(c.container)),
+        (None, Some(c)) => {
+            // A co-op guest's container: the host's quest items are not listed.
+            let guest = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+            MenuModel::open_container(&mut sim.world, FormId(c.container)).and_then(|mut m| {
+                if guest {
+                    m.guest = true;
+                    m.refresh(&mut sim.world)?;
+                }
+                Ok(m)
+            })
+        }
         (None, None) => MenuModel::open_inventory(&mut sim.world),
     };
     match opened {
@@ -962,8 +978,8 @@ fn quantity_mouse(
 
 /// The inventory's Caravan cards follow the player's (`fnv_game::caravan`; kept by the
 /// scripts' game, not in the inventory): the Misc tab's card folder
-/// (`model::Folder::Cards`).
-fn sync_cards(mut active: ResMut<ActiveMenu>, mut sim: ResMut<SimState>, script: Option<Res<crate::script::ScriptState>>) {
+/// (`model::Folder::Cards`, or ySI's Caravan Deck category when `bEnableCategories` is on).
+fn sync_cards(mut active: ResMut<ActiveMenu>, mut sim: ResMut<SimState>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     let Some(cards) = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.player.caravan.cards) else { return };
     if !active.0.as_ref().is_some_and(|m| m.mode == Mode::Inventory && m.cards != *cards) {
         return;
@@ -972,19 +988,28 @@ fn sync_cards(mut active: ResMut<ActiveMenu>, mut sim: ResMut<SimState>, script:
     if let Some(m) = active.0.as_mut() {
         if let Err(e) = m.set_cards(&mut sim.world, cards) {
             warn!("menu: the Caravan cards: {e}");
+        } else if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            sync_ysi_model(m, &mut rt.game);
         }
     }
 }
 
-/// Attach resolved ySI sorting tags and row icons to `m` when ySI is active in `game`,
-/// honoring `yUI.ini` `[Sorting and Icons]` `bSortInventory` and `bAddInventoryIcons`
-/// (zero-cost no-op in vanilla sessions without ySI) [design:
-/// `docs/spec-notes/ysi-filename.md`, `docs/spec-notes/yui-ini.md`].
-fn sync_ysi_model(m: &mut MenuModel, game: &mut fnv_game::Game<'_>) {
+/// Attach resolved ySI sorting tags, row icons, and Pip-Boy category folders to `m` when
+/// ySI is active in `game`, honoring `yUI.ini` `[Sorting and Icons]` `bSortInventory`,
+/// `bAddInventoryIcons`, and `bEnableCategories` (zero-cost no-op in vanilla sessions
+/// without ySI) [design: `docs/spec-notes/ysi-filename.md`, `docs/spec-notes/yui-ini.md`].
+pub(crate) fn sync_ysi_model(m: &mut MenuModel, game: &mut fnv_game::Game<'_>) {
     let sort_by_tag = game.ysi_sort_inventory();
     let add_icons = game.ysi_add_inventory_icons();
+    let categories = if m.mode == Mode::Inventory {
+        game.ysi_categories()
+    } else {
+        None
+    };
+    let has_categories = categories.is_some();
+    m.set_ysi_categories(categories);
     m.ysi_icons = add_icons;
-    if sort_by_tag || add_icons {
+    if sort_by_tag || add_icons || has_categories {
         m.apply_ysi_options(sort_by_tag, add_icons, |item| game.ysi_item_display(item));
     }
 }
@@ -1038,7 +1063,7 @@ fn publish_menu_picks(
             e.1 = p;
         }
     };
-    if let Some(m) = active.0.as_ref() {
+    if let Some(m) = active.0.as_ref().filter(|m| !m.coop) {
         let other = match m.mode {
             Mode::Container(c) | Mode::Barter(c) => Some(c),
             Mode::Inventory => None,
@@ -1146,6 +1171,10 @@ fn apply_input(
             for mut paint in &mut physical_meter {paint.requested=None;paint.accepted=None;}
         }
         let Some(m) = active.0.as_mut() else { return };
+        // A co-op trade's commands are `crate::coop_social::barter`'s.
+        if m.coop {
+            return;
+        }
         if let Command::Expect(guard) = cmd {
             dropping = if m.row_is(&guard) { 0 } else { guard.then };
             if dropping > 0 {
@@ -1192,7 +1221,9 @@ fn apply_input(
                     let allowed = crate::script::with_world(rt, &mut sim, |rt| rt.game.pre_activate_inventory_item(FormId::PLAYER_REF, row.item, 0, !row.equipped));
                     if !allowed {
                         info!("menu: {cmd:?}: {} activation prevented by script", row.name);
-                        let _ = m.refresh(&mut sim.world);
+                        if m.refresh(&mut sim.world).is_ok() {
+                            sync_ysi_model(m, &mut rt.game);
+                        }
                         continue;
                     }
                 }
@@ -1226,8 +1257,10 @@ fn apply_input(
             let before = crate::ui_sounds::MenuBefore::of(m);
             let asking = m.quantity.is_some();
             let quantity_before=m.quantity;
+            let folder_before = m.folder;
             let a = m.apply(&mut sim.world, cmd);
             let refreshed_rows = a.changed
+                || m.folder != folder_before
                 || matches!(
                     cmd,
                     Command::Category(..)
@@ -1349,6 +1382,10 @@ fn apply_input(
 
 /// The line under a container menu: the note for a container that refills.
 pub(crate) fn note(m: &MenuModel, sim: &SimState) -> Option<String> {
+    // A co-op trade: the line its module keeps (where the selected item's trade stands).
+    if m.coop {
+        return m.status.clone();
+    }
     let refused = m.status.as_deref().filter(|s| s.ends_with("enough caps.") || s.starts_with("Cannot"));
     if let Some(s) = refused {
         return Some(s.to_string());
@@ -1609,6 +1646,7 @@ mod wheel_hold_tests {
                 row: 0,
                 max: 5,
                 amount: 2,
+                label: None,
             });
             let mut tweaks = crate::tweaks::TweakSettings::default();
             tweaks.game.wasd_as_arrow_keys = wasd;

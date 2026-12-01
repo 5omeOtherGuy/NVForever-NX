@@ -17,6 +17,8 @@ are in scripts.md §7.6 and layer5-captures.md §9.3 a. This note is what play a
 
 ## 2. What the records and the page say
 
+- **`AddReputationExact` negative delta & `RemoveReputationExact` clamps** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8_32_reputation_add_remove_exact_clamps_and_pct`: `PROBE|w6d8_32_reputation_add_remove_exact_clamps_and_pct|step2=2.0 negAdd=-8.0 over=30.0 pctOver=1.0 under=0.0 pctF=2.0 pctI=1.0 th=5,0,0`; no DLL, PDB, or third-party source consulted]: on `RepNVPrimm` (scale `30.0`), `AddReputationExact` with `+200.0` clamps to the scale (`30.0`) and `RemoveReputationExact 500.0` clamps to `0.0`, while `AddReputationExact` with `-10.0` from `2.0` is unclamped below zero (`-8.0`).
+
 - [documented: xEdit wbDefinitionsFNV.pas FACT "Reputation"; observed:
   GoodspringsFaction 00104C6E has WMI1 RepNVGoodsprings 00104C22] A faction names the
   reputation its members count towards.
@@ -75,3 +77,8 @@ are in scripts.md §7.6 and layer5-captures.md §9.3 a. This note is what play a
   that does not change the title: not seen on a screenshot.
 - Whether killing a hostile faction member counts in the original when nobody else is
   near (here the victim's own detection counts as seeing).
+
+## Wave 6D-8 Live Observations (2026-11-25)
+
+- **Invalid positive reputation axes (`2` / `3`)** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8p3_33_reputation_axis_2_and_3`: `PROBE|w6d8p3_33_reputation_axis_2_and_3|get2=2(-99.0) pct2=2(-99.0) th3=2(-99.0) add2=1 addEx2=1 set2=1`]: writers (`AddReputation`, `AddReputationExact`, `SetReputation`) abort on out-of-range positive axis `2` (`add2=1 addEx2=1 set2=1`), while readers (`GetReputation`, `GetReputationPct`, `GetReputationThreshold`) do not abort (`get2=2 pct2=2 th3=2`).
+- **Seen vs unseen kill infamy baseline** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8p2_34_seen_vs_unseen_kill_infamy`: `PROBE|w6d8p2_34_seen_vs_unseen_kill_infamy|detU=0 dInfU=0.0 detS=0 dInfS=0.0`]: killing an actor while undetected (`detU=0`) adds `0.0` infamy (`dInfU=0.0`).

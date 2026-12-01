@@ -1,10 +1,12 @@
-//! Serial benchmark orchestration. Each scene starts a fresh engine process.
+//! Serial benchmark orchestration. Each scene starts a fresh engine process, or, with
+//! `--benchmark-process shared`, each preset starts one for all of its world routes.
 
 mod path;
 mod report;
 mod runtime;
 mod torture;
 
+pub(crate) use report::Process;
 pub(crate) use runtime::{exit_status, Runtime};
 pub(crate) use torture::Pool;
 
@@ -13,6 +15,7 @@ use bevy::prelude::*;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -35,15 +38,63 @@ fn ttw_loaded(plugins: &[String]) -> bool {
 const TTW_REQUIRED: &str =
     "TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order";
 
+/// What one engine process runs: one preset's scenes, in order.
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Job {
-    scene: path::Scene,
     preset: String,
     builtin: bool,
     ttw: bool,
+    process: Process,
+    /// Only in a job of one scene.
     torture: Option<torture::Workload>,
+    scenes: Vec<SceneJob>,
+    /// `--light-shadows` as given, before a scene's own choice.
+    #[serde(skip)]
+    lamp_shadows: Option<crate::light_shadows::LightShadowMode>,
+    /// The preset's volumetric clouds, before a scene's own choice.
+    #[serde(skip)]
+    clouds: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct SceneJob {
+    scene: path::Scene,
     report: PathBuf,
     screenshot: Option<PathBuf>,
+}
+
+/// The scenes each engine process runs, as ranges of the suite: all of them in one shared
+/// process, else one each.
+fn batches(count: usize, process: Process) -> Vec<Range<usize>> {
+    match process {
+        Process::Shared if count > 0 => std::iter::once(0..count).collect(),
+        _ => (0..count).map(|i| i..i + 1).collect(),
+    }
+}
+
+/// The process mode a run uses: torture scenes switch world streaming off and bring their
+/// own rigs, and actors build the start worldspace's residents and navmesh once, so both
+/// keep one process per scene.
+fn process_mode(requested: Process, torture: bool, actors: bool) -> Process {
+    if torture || actors {
+        Process::Fresh
+    } else {
+        requested
+    }
+}
+
+/// The mode a batch records: one scene alone in its process runs as a fresh one does.
+fn batch_process(process: Process, scenes: usize) -> Process {
+    if scenes > 1 {
+        process
+    } else {
+        Process::Fresh
+    }
+}
+
+/// How long one process may take: 900 s for each of its scenes.
+fn deadline(scenes: usize) -> Duration {
+    Duration::from_secs(900 * scenes.max(1) as u64)
 }
 
 pub(crate) fn compare(paths: &[PathBuf]) -> Result<(), String> {
@@ -116,25 +167,48 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         skipped: Vec::new(),
         presets: Vec::new(),
     };
+    let requested = args.benchmark_process.unwrap_or_default();
+    let process = process_mode(
+        requested,
+        torture::selection(selection),
+        args.benchmark_actors,
+    );
+    if process != requested {
+        eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
+    }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     for preset in presets {
         let name = preset_name(preset);
+        let stem = |scene: &path::Scene| format!("{name}-{}", scene.id);
         let mut results = Vec::new();
-        for scene in &scenes {
-            eprintln!("benchmark: {name} / {}", scene.id);
-            let stem = format!("{name}-{}", scene.id);
+        for batch in batches(scenes.len(), process) {
+            let batch = &scenes[batch];
+            let ids: Vec<&str> = batch.iter().map(|scene| scene.id.as_str()).collect();
+            eprintln!("benchmark: {name} / {}", ids.join(", "));
+            let label = match batch {
+                [scene] => stem(scene),
+                _ => format!("{name}-shared"),
+            };
             let job = Job {
-                scene: scene.clone(),
                 preset: name.to_owned(),
                 builtin,
                 ttw,
+                process: batch_process(process, batch.len()),
                 torture: torture::selection(selection)
-                    .then(|| torture::Workload::named(&scene.id))
+                    .then(|| torture::Workload::named(&batch[0].id))
                     .flatten(),
-                report: out.join(format!(".{stem}.json")),
-                screenshot: args
-                    .benchmark_screenshots
-                    .then(|| out.join("screenshots").join(format!("{stem}.png"))),
+                scenes: batch
+                    .iter()
+                    .map(|scene| SceneJob {
+                        scene: scene.clone(),
+                        report: out.join(format!(".{}.json", stem(scene))),
+                        screenshot: args
+                            .benchmark_screenshots
+                            .then(|| out.join("screenshots").join(format!("{}.png", stem(scene)))),
+                    })
+                    .collect(),
+                lamp_shadows: None,
+                clouds: false,
             };
             let mut command = Command::new(&executable);
             command
@@ -154,7 +228,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 .env("NVF_PLAY_TEST_PROFILE_ENCODERS", "1")
                 .env("NVF_REPORTS", "0");
             let payload = serde_json::to_vec(&job).map_err(|e| e.to_string())?;
-            let mut child = command.spawn().map_err(|e| format!("{stem}: {e}"))?;
+            let mut child = command.spawn().map_err(|e| format!("{label}: {e}"))?;
             if let Err(e) = child
                 .stdin
                 .take()
@@ -163,13 +237,13 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
             {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{stem}: {e}"));
+                return Err(format!("{label}: {e}"));
             }
-            let deadline = Instant::now() + Duration::from_secs(900);
+            let deadline = Instant::now() + deadline(batch.len());
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) if status.success() => break,
-                    Ok(Some(status)) => return Err(format!("{stem} exited with {status}")),
+                    Ok(Some(status)) => return Err(format!("{label} exited with {status}")),
                     Ok(None) if Instant::now() < deadline => {
                         std::thread::sleep(Duration::from_millis(100))
                     }
@@ -177,26 +251,29 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                         let _ = child.kill();
                         let _ = child.wait();
                         return Err(format!(
-                            "{stem}: {}",
+                            "{label}: {}",
                             wait.err()
                                 .map_or_else(|| "scene timed out".into(), |e| e.to_string())
                         ));
                     }
                 }
             }
-            let result: Option<report::SceneReport> = report::read_json(&job.report)?;
-            let Some(result) = result else {
-                if !ttw {
-                    return Err(format!("{stem}: missing scene capture"));
+            for scene in &job.scenes {
+                let stem = stem(&scene.scene);
+                let result: Option<report::SceneReport> = report::read_json(&scene.report)?;
+                let Some(result) = result else {
+                    if !ttw {
+                        return Err(format!("{stem}: missing scene capture"));
+                    }
+                    report.skipped.push(format!("{stem} — {TTW_REQUIRED}"));
+                    std::fs::remove_file(&scene.report).map_err(|e| e.to_string())?;
+                    continue;
+                };
+                if result.path.id != scene.scene.id || result.frames.is_empty() {
+                    return Err(format!("{stem}: incomplete scene capture"));
                 }
-                report.skipped.push(format!("{stem} — {TTW_REQUIRED}"));
-                std::fs::remove_file(&job.report).map_err(|e| e.to_string())?;
-                continue;
-            };
-            if result.path.id != job.scene.id || result.frames.is_empty() {
-                return Err(format!("{stem}: incomplete scene capture"));
+                results.push(result);
             }
-            results.push(result);
         }
         if !results.is_empty() {
             report
@@ -240,16 +317,17 @@ impl Job {
             .take(1 << 20)
             .read_to_end(&mut data)
             .map_err(|e| e.to_string())?;
-        let job: Job =
+        let mut job: Job =
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
-        job.scene.validate()?;
-        let start = job.scene.waypoints[0];
-        args.world.clone_from(&job.scene.world);
-        args.cell.clone_from(&job.scene.cell);
-        args.hour = job.scene.hour;
-        args.weather = Some(job.scene.weather.clone());
+        job.check(args.benchmark_actors)?;
+        let first = &job.scenes[0].scene;
+        let start = first.waypoints[0];
+        args.world.clone_from(&first.world);
+        args.cell.clone_from(&first.cell);
+        args.hour = first.hour;
+        args.weather = Some(first.weather.clone());
         args.weather_seed = Some(WEATHER_SEED);
-        args.day = Some(job.scene.day);
+        args.day = Some(first.day);
         args.pos = Some(format!("{},{},{}", start.x, start.y, start.z));
         args.eye_height = 0.0;
         args.heading = start.yaw;
@@ -274,12 +352,8 @@ impl Job {
             args.mo2 = None;
             args.mod_layers.clear();
         }
-        if matches!(job.scene.id.as_str(), "strip-night" | "ttw-megaton-night")
-            && (job.builtin || job.ttw)
-            && args.light_shadows.is_none()
-        {
-            args.light_shadows = Some(crate::light_shadows::LightShadowMode::Performance);
-        }
+        job.lamp_shadows = args.light_shadows;
+        args.light_shadows = job.lamp_shadows_for(0);
         if job.synthetic() {
             args.no_lod = true;
             args.no_lodgen = true;
@@ -288,6 +362,17 @@ impl Job {
             args.sun_shadows = None;
         }
         Ok(job)
+    }
+
+    /// A job has valid scenes, and only world routes of a shared run share a process.
+    fn check(&self, actors: bool) -> Result<(), String> {
+        if self.scenes.is_empty()
+            || (self.scenes.len() > 1
+                && (self.process != Process::Shared || self.torture.is_some() || actors))
+        {
+            return Err("invalid benchmark job: these scenes cannot share a process".into());
+        }
+        self.scenes.iter().try_for_each(|s| s.scene.validate())
     }
 
     pub(crate) fn builtin(&self) -> bool {
@@ -301,21 +386,43 @@ impl Job {
     pub(crate) fn synthetic(&self) -> bool {
         self.torture.is_some()
     }
+
+    /// Without the TTW masters every scene of the job is written as skipped.
     pub(crate) fn skip_if_missing_ttw(&self, plugins: &[String]) -> Option<AppExit> {
         if !self.ttw || ttw_loaded(plugins) {
             return None;
         }
-        eprintln!("benchmark: {} skipped. {TTW_REQUIRED}", self.scene.id);
-        Some(exit_status(report::write_json(
-            &self.report,
-            &None::<report::SceneReport>,
-        )))
+        Some(exit_status(self.scenes.iter().try_for_each(|scene| {
+            eprintln!("benchmark: {} skipped. {TTW_REQUIRED}", scene.scene.id);
+            report::write_json(&scene.report, &None::<report::SceneReport>)
+        })))
     }
 
-    pub(crate) fn apply_graphics(&self, graphics: &mut crate::graphics::Graphics) {
-        if self.builtin && self.scene.id == "hoover-vista" && self.preset == "enhanced" {
-            graphics.volumetric_clouds = true;
+    /// Lamp shadows for scene `index`: the command line's, else the stock and TTW night
+    /// routes' own.
+    fn lamp_shadows_for(&self, index: usize) -> Option<crate::light_shadows::LightShadowMode> {
+        let night = matches!(
+            self.scenes[index].scene.id.as_str(),
+            "strip-night" | "ttw-megaton-night"
+        ) && (self.builtin || self.ttw);
+        match self.lamp_shadows {
+            None if night => Some(crate::light_shadows::LightShadowMode::Performance),
+            given => given,
         }
+    }
+
+    /// Volumetric clouds for scene `index`: the preset's, and on for the enhanced stock
+    /// Hoover Dam view.
+    fn clouds_for(&self, index: usize) -> bool {
+        self.clouds
+            || (self.builtin
+                && self.scenes[index].scene.id == "hoover-vista"
+                && self.preset == "enhanced")
+    }
+
+    pub(crate) fn apply_graphics(&mut self, graphics: &mut crate::graphics::Graphics) {
+        self.clouds = graphics.volumetric_clouds;
+        graphics.volumetric_clouds = self.clouds_for(0);
         if self.torture == Some(torture::Workload::Overdraw) {
             graphics.volumetric_clouds = true;
             graphics.volumetric_light = true;
@@ -324,42 +431,99 @@ impl Job {
         }
     }
 
-    pub(crate) fn validate_world(
+    /// Scene `index`'s own graphics choices, live: what a fresh process sets for it at the
+    /// start, with the previous scene's undone.
+    fn apply_scene(
         &self,
-        world: &crate::world::WorldData,
-        interior: bool,
-    ) -> Result<(), String> {
+        index: usize,
+        graphics: &mut crate::graphics::Graphics,
+        lamps: &mut crate::light_shadows::LightShadows,
+    ) {
+        let clouds = self.clouds_for(index);
+        if graphics.volumetric_clouds != clouds {
+            graphics.volumetric_clouds = clouds;
+        }
+        let mode = self
+            .lamp_shadows_for(index)
+            .unwrap_or(crate::light_shadows::LightShadowMode::Off);
+        let wanted = crate::light_shadows::LightShadows::of(mode);
+        if *lamps != wanted {
+            *lamps = wanted;
+        }
+    }
+
+    /// Every scene's worldspace, start cell and (outdoors) keys exist, so a bad route fails
+    /// before the window opens and not after earlier scenes were measured. `world` draws
+    /// the worldspace it drew before afterwards.
+    pub(crate) fn validate_world(&self, world: &mut crate::world::WorldData) -> Result<(), String> {
         if self.synthetic() {
             return Ok(());
         }
-        let cell = &self.scene.cell;
-        let grid = cell
-            .split_once(',')
-            .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
-        let cell_exists = world
-            .index
-            .cell_by_name(cell)
-            .is_some_and(|c| c.world.is_none() || c.world == Some(world.world))
-            || grid.is_some_and(|g| world.grid_cell(g).is_some());
-        if !cell_exists {
-            return Err(format!(
-                "{}: no cell {cell} in {}",
-                self.scene.id, self.scene.world
-            ));
+        let drawn = world.world;
+        let result = self.scenes.iter().try_for_each(|scene| {
+            let scene = &scene.scene;
+            let to = world
+                .index
+                .world_by_name(&scene.world)
+                .map(|w| w.form_id)
+                .ok_or_else(|| format!("{}: no worldspace {}", scene.id, scene.world))?;
+            if to != world.world {
+                world.set_world(to);
+            }
+            validate_scene(world, scene)?;
+            // The sky the scene starts with, as the start and a shared process's travel
+            // build it: a weather the load order lacks fails here, not mid-run.
+            crate::sky::SkyState::new(world, Some(&scene.weather), None, scene.hour, WEATHER_SEED)
+                .or_else(|e| {
+                    crate::sky::SkyState::fallback(
+                        world,
+                        Some(&scene.weather),
+                        None,
+                        scene.hour,
+                        WEATHER_SEED,
+                    )
+                    .map_err(|_| e)
+                })
+                .map(drop)
+                .map_err(|e| format!("{}: sky: {e}", scene.id))
+        });
+        if world.world != drawn {
+            world.set_world(drawn);
         }
-        if !interior {
-            for p in &self.scene.waypoints {
-                let grid = fnv_world::cell_of(p.x, p.y);
-                if world.grid_cell(grid).is_none() {
-                    return Err(format!(
-                        "{}: waypoint {},{} is outside mapped cells",
-                        self.scene.id, p.x, p.y
-                    ));
-                }
+        result
+    }
+}
+
+/// `scene`'s start cell and, outdoors, its keys exist in the worldspace `world` draws.
+fn validate_scene(world: &crate::world::WorldData, scene: &path::Scene) -> Result<(), String> {
+    let cell = &scene.cell;
+    let interior = world
+        .index
+        .cell_by_name(cell)
+        .is_some_and(|c| c.world.is_none());
+    let grid = cell
+        .split_once(',')
+        .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
+    let cell_exists = world
+        .index
+        .cell_by_name(cell)
+        .is_some_and(|c| c.world.is_none() || c.world == Some(world.world))
+        || grid.is_some_and(|g| world.grid_cell(g).is_some());
+    if !cell_exists {
+        return Err(format!("{}: no cell {cell} in {}", scene.id, scene.world));
+    }
+    if !interior {
+        for p in &scene.waypoints {
+            let grid = fnv_world::cell_of(p.x, p.y);
+            if world.grid_cell(grid).is_none() {
+                return Err(format!(
+                    "{}: waypoint {},{} is outside mapped cells",
+                    scene.id, p.x, p.y
+                ));
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
@@ -367,10 +531,48 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
     if let Some(workload) = job.torture {
         torture::install(app, workload);
     }
+    let shared = job.scenes.len() > 1;
     app.add_plugins(crate::pipeline_gate::PipelineGatePlugin)
+        .init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
         .insert_resource(bevy::winit::WinitSettings::continuous())
         .add_systems(Update, runtime::tick.before(crate::fly::fly));
+    if shared {
+        // The next scene goes in through door travel's reset: `enter_scene` switches the
+        // worldspace and sends the travel, `world::travel` drops the loaded cells, and
+        // streaming loads the scene's cells around the posed camera.
+        app.add_message::<nvf_play::Travel>().add_systems(
+            Update,
+            (runtime::enter_scene, crate::world::travel)
+                .chain()
+                .after(runtime::tick)
+                .before(crate::fly::fly)
+                .before(crate::world::stream),
+        );
+    }
+}
+
+/// A job over the named suite's scenes, for tests.
+#[cfg(test)]
+fn test_job(selection: &str, process: Process) -> Job {
+    let (scenes, builtin) = path::Suite::load(selection).unwrap();
+    Job {
+        preset: "enhanced".into(),
+        builtin,
+        ttw: is_ttw(selection),
+        process,
+        torture: None,
+        scenes: scenes
+            .into_iter()
+            .map(|scene| SceneJob {
+                report: PathBuf::from(format!(".enhanced-{}.json", scene.id)),
+                scene,
+                screenshot: None,
+            })
+            .collect(),
+        lamp_shadows: None,
+        clouds: false,
+    }
 }
 
 #[cfg(test)]
@@ -408,6 +610,7 @@ mod tests {
         let args = parse(&["--benchmark=all", "--benchmark-presets", "vanilla,enhanced"]).unwrap();
         assert!(!args.play && !args.menu);
         assert_eq!(presets(&args).unwrap(), [Preset::Vanilla, Preset::Enhanced]);
+        assert_eq!(args.benchmark_process, None);
         let duplicate = parse(&[
             "--benchmark",
             "all",
@@ -422,5 +625,97 @@ mod tests {
                 .unwrap()
                 .play
         );
+        let shared = parse(&["--benchmark", "all", "--benchmark-process", "shared"]).unwrap();
+        assert_eq!(shared.benchmark_process, Some(Process::Shared));
+        // Without a mode on the line (the default mode adds --play, which --benchmark conflicts
+        // with, and clap then drops the requirement), the option needs --benchmark.
+        assert!(Args::try_parse_from(["nvforever", "--benchmark-process", "shared"]).is_err());
+        assert!(parse(&["--benchmark", "all", "--benchmark-process", "warm"]).is_err());
+    }
+
+    #[test]
+    fn shared_runs_batch_a_presets_world_routes_and_scale_the_deadline() {
+        assert_eq!(batches(5, Process::Fresh), [0..1, 1..2, 2..3, 3..4, 4..5]);
+        assert_eq!(batches(5, Process::Shared), [Range { start: 0, end: 5 }]);
+        assert_eq!(batches(1, Process::Shared), [Range { start: 0, end: 1 }]);
+        assert!(batches(0, Process::Shared).is_empty());
+        assert_eq!(process_mode(Process::Shared, false, false), Process::Shared);
+        assert_eq!(process_mode(Process::Shared, true, false), Process::Fresh);
+        assert_eq!(process_mode(Process::Shared, false, true), Process::Fresh);
+        assert_eq!(process_mode(Process::Fresh, false, false), Process::Fresh);
+        assert_eq!(batch_process(Process::Shared, 5), Process::Shared);
+        assert_eq!(batch_process(Process::Shared, 1), Process::Fresh);
+        assert_eq!(batch_process(Process::Fresh, 1), Process::Fresh);
+        assert_eq!(deadline(1), Duration::from_secs(900));
+        assert_eq!(deadline(5), Duration::from_secs(4500));
+        // One process takes the whole stock suite through the job's payload.
+        let shared = test_job("all", Process::Shared);
+        assert!(shared.check(false).is_ok());
+        assert!(shared.check(true).is_err());
+        let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&shared).unwrap()).unwrap();
+        assert_eq!(decoded.scenes.len(), 5);
+        assert_eq!(decoded.process, Process::Shared);
+        assert!(test_job("all", Process::Fresh).check(false).is_err());
+        let mut torture = test_job("all", Process::Shared);
+        torture.torture = Some(torture::Workload::Overdraw);
+        assert!(torture.check(false).is_err());
+        torture.scenes.truncate(1);
+        assert!(torture.check(false).is_ok());
+    }
+
+    #[test]
+    fn scene_overrides_follow_the_scene_and_are_undone_for_the_next() {
+        use crate::light_shadows::{LightShadowMode, LightShadows};
+        let mut job = test_job("all", Process::Shared);
+        let index = |id: &str| job.scenes.iter().position(|s| s.scene.id == id).unwrap();
+        let (night, vista, day) = (
+            index("strip-night"),
+            index("hoover-vista"),
+            index("goodsprings-day"),
+        );
+        let mut graphics = crate::graphics::Graphics::preset(Preset::Enhanced);
+        graphics.volumetric_clouds = false;
+        job.apply_graphics(&mut graphics);
+        assert!(
+            !graphics.volumetric_clouds,
+            "the first scene, Goodsprings, has no override"
+        );
+        let mut lamps = LightShadows::of(LightShadowMode::Off);
+        job.apply_scene(night, &mut graphics, &mut lamps);
+        assert_eq!(lamps, LightShadows::of(LightShadowMode::Performance));
+        assert!(!graphics.volumetric_clouds);
+        job.apply_scene(vista, &mut graphics, &mut lamps);
+        assert_eq!(lamps, LightShadows::of(LightShadowMode::Off));
+        assert!(graphics.volumetric_clouds);
+        job.apply_scene(day, &mut graphics, &mut lamps);
+        assert!(!graphics.volumetric_clouds);
+        // The command line's lamp shadows win on every scene.
+        job.lamp_shadows = Some(LightShadowMode::Quality);
+        job.apply_scene(night, &mut graphics, &mut lamps);
+        assert_eq!(lamps, LightShadows::of(LightShadowMode::Quality));
+        job.apply_scene(day, &mut graphics, &mut lamps);
+        assert_eq!(lamps, LightShadows::of(LightShadowMode::Quality));
+    }
+
+    #[test]
+    fn a_missing_ttw_load_order_skips_every_scene_of_the_job() {
+        let dir = std::env::temp_dir().join(format!("nvf-bench-ttw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut job = test_job("ttw", Process::Shared);
+        for scene in &mut job.scenes {
+            scene.report = dir.join(&scene.report);
+        }
+        assert!(job
+            .skip_if_missing_ttw(&["Fallout3.esm".into(), "TaleOfTwoWastelands.esm".into()])
+            .is_none());
+        assert_eq!(
+            job.skip_if_missing_ttw(&["FalloutNV.esm".into()]),
+            Some(AppExit::Success)
+        );
+        for scene in &job.scenes {
+            let skipped: Option<report::SceneReport> = report::read_json(&scene.report).unwrap();
+            assert!(skipped.is_none());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

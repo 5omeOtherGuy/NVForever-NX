@@ -113,8 +113,9 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
 // NVF_PBR_VIEW=reflection (nvf-assets authored.rs `PbrView::Reflection`): the view's cube,
-// read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one.
-@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::light_probes;
+// read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one. The
+// light probe uniform also for NVF_PBR_METAL (nif_material.rs): nvf_view_has_cube.
+@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::light_probes;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::environment_map_sampler;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && !MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
@@ -124,7 +125,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 // `view_cubemap_index` at -1 (vendor/bevy_pbr/src/light_probe/mod.rs, the view's light probe
 // uniform) [documented]. Every use of the cube on authored materials (the effective metallic,
 // the reflection weight, the metal base lift, the mirror debug view) asks this too.
-@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_view_has_cube() -> bool {
+@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_view_has_cube() -> bool {
     return light_probes.view_cubemap_index >= 0;
 }
 
@@ -134,7 +135,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 // all three channels, limited so the brightest reaches 1, so the hue is kept. The game's
 // diffuse is a painted colour far darker than a metal's reflectance; gain 1 leaves the base
 // as it is.
-@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
+@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
     let brightest = max(max(base.r, base.g), max(base.b, 1e-4));
     let lifted = base * max(min(gain, 1.0 / brightest), 1.0);
     return mix(base, lifted, metallic);
@@ -1257,10 +1258,13 @@ fn nif_fragment(
     // it at 0, so the water mirror, the scope, the minigame views and the first frames before
     // the cube shade it exactly as with the switch off. A view that has ENVIRONMENT_MAP only
     // for a light-probe volume has no cube of its own (nvf_view_has_cube) and holds it too.
-    @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && !ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 {
+    // Under Physical lighting with the switch off, NVF_PBR_METAL (nif_material.rs) keeps the
+    // hold and the metal base lift below: authored materials are metallic there too
+    // (authored.rs `authored_metallic`), and the view's cube is the sky's image-based light.
+    @if(!PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL) && !ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 {
         pbr_input.material.metallic = 0.0;
     }
-    @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 && !nvf_view_has_cube() {
+    @if(!PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 && !nvf_view_has_cube() {
         pbr_input.material.metallic = 0.0;
     }
     // A view with a cube: its reflection (bevy_pbr pbr_functions' environment blocks, compiled
@@ -1322,7 +1326,7 @@ fn nif_fragment(
     // nvf_metal_base), by the effective metallic (after the per-view hold and the terrain
     // mix); the glow above keeps the unlifted colour, alpha is unchanged. One line, so the
     // stripped-source comparison takes it out whole.
-    @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() { pbr_input.material.base_color = vec4(nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic), pbr_input.material.base_color.a); }
+    @if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() { pbr_input.material.base_color = vec4(nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic), pbr_input.material.base_color.a); }
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) if terrain_unlit { pbr_input.material.emissive = vec4(vec3(0.0), e.a); }
 
     // Kept out of the lighting sum: multiply_factor adds it in display values.

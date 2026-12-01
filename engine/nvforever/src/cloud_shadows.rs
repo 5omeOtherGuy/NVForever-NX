@@ -283,9 +283,10 @@ pub fn producer_wanted(s: Option<Res<CloudShadows>>, v: Option<Res<CloudCoverWan
 }
 
 /// Run condition of [`publish_cloud_cover`]: the volume wants the cover, or one (or the word
-/// that there is none to come) is still published.
-fn cover_in_use(wanted: Res<CloudCoverWanted>, cover: Res<CloudCoverPublished>, empty: Res<CloudCoverEmpty>) -> bool {
-    wanted.0 || cover.0.is_some() || empty.0
+/// that there is none to come, or a refusal) is still published, so the frame after the volume's
+/// switch-off clears it (#5077: a refusal left standing was read again when the row came back).
+fn cover_in_use(wanted: Res<CloudCoverWanted>, cover: Res<CloudCoverPublished>, (empty, refused): (Res<CloudCoverEmpty>, Option<Res<CloudCoverRefused>>)) -> bool {
+    wanted.0 || cover.0.is_some() || empty.0 || refused.is_some_and(|r| r.0.is_some())
 }
 
 /// Run condition of the release: either consumer's switch changed.
@@ -555,6 +556,27 @@ pub fn cover_weathers_stale(shown: bool, composed: [Option<u32>; 2], sky: [Optio
     shown && composed != sky
 }
 
+/// A fade's share of the shown weather, 0..1; one that is not a number counts as finished (1),
+/// so a NaN never passes the `<= 0.0` and `< 1.0` tests (#5077).
+fn fade_share(fade: f32) -> f32 {
+    if fade.is_finite() { fade.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+/// A layer's weight, 0..1; one that is not a number counts as none (0), so the layer is left out
+/// (#5077).
+fn layer_weight(weight: f32) -> f32 {
+    if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// A layer's shift on one axis as the texel it starts at and the fraction past it, on an image
+/// `n` texels wide (centres at integers, wrapped); a shift that is not a number counts as none
+/// (#5077: NaN made every weight NaN).
+fn texel_shift(s: f64, n: usize) -> (usize, f32) {
+    let s = if s.is_finite() { s.rem_euclid(1.0) * n as f64 } else { 0.0 };
+    let f = s.floor();
+    ((f as usize) % n, (s - f) as f32)
+}
+
 /// A cloud texture still being read after this many real seconds is named in the log once.
 const STUCK_READ_SECS: f64 = 10.0;
 
@@ -562,7 +584,7 @@ const STUCK_READ_SECS: f64 = 10.0;
 /// weights its sets: the shown weather at the fade and the one fading out at one minus it while
 /// a fade runs, the shown weather alone at 1 otherwise.
 pub fn live_weathers(sky: &crate::sky::SkyState) -> [(Option<u32>, f32); 2] {
-    let fade = if sky.fade.is_finite() { sky.fade.clamp(0.0, 1.0) } else { 1.0 };
+    let fade = fade_share(sky.fade);
     match sky.prev.as_ref().filter(|_| fade < 1.0) {
         Some(p) => [(Some(sky.weather.form_id), fade), (Some(p.form_id), 1.0 - fade)],
         None => [(Some(sky.weather.form_id), 1.0), (None, 0.0)],
@@ -842,7 +864,7 @@ pub fn active_layers_with(
     drawn: [bool; 4],
     scroll_of: impl Fn(&Weather, usize) -> f64,
 ) -> Vec<LayerInput> {
-    let fade = fade.clamp(0.0, 1.0);
+    let fade = fade_share(fade);
     let sets: [(Option<&Weather>, f32); 2] = match prev {
         None => [(Some(current), 1.0), (None, 0.0)],
         Some(p) => [(Some(current), fade), (Some(p), 1.0 - fade)],
@@ -865,7 +887,7 @@ pub fn active_layers_with(
 /// current weather, 1 the one fading out. The dome draws layer `l` of set `s` at sort rank
 /// `2 l + s` (sky.rs `setup_sky`): a higher rank in front.
 pub fn active_slots(current: &Weather, prev: Option<&Weather>, fade: f32, drawn: [bool; 4]) -> Vec<(usize, usize)> {
-    let fade = fade.clamp(0.0, 1.0);
+    let fade = fade_share(fade);
     let sets: [(Option<&Weather>, f32); 2] = match prev {
         None => [(Some(current), 1.0), (None, 0.0)],
         Some(p) => [(Some(current), fade), (Some(p), 1.0 - fade)],
@@ -966,7 +988,7 @@ pub fn compose_transmission(layers: &[ComposeLayer]) -> Vec<f32> {
     let n = MAP_SIZE;
     let mut t = vec![1.0f32; n * n];
     for l in layers {
-        let weight = l.weight.clamp(0.0, 1.0);
+        let weight = layer_weight(l.weight);
         let Some(a) = l.alpha.as_deref().filter(|a| a.len() == n * n) else { continue };
         if weight <= 0.0 {
             continue;
@@ -975,12 +997,7 @@ pub fn compose_transmission(layers: &[ComposeLayer]) -> Vec<f32> {
         // Precompute the 4 bilinear weights (with `weight / 255.0` folded in) and split
         // each row into two wrap-free contiguous spans so the inner loop has no `% n`
         // or division and auto-vectorizes cleanly [design].
-        let split = |s: f64| {
-            let s = s.rem_euclid(1.0) * n as f64;
-            let f = s.floor();
-            ((f as usize) % n, (s - f) as f32)
-        };
-        let ((ix, fx), (iy, fy)) = (split(l.shift[0]), split(l.shift[1]));
+        let ((ix, fx), (iy, fy)) = (texel_shift(l.shift[0], n), texel_shift(l.shift[1], n));
         let scale = weight * (1.0f32 / 255.0);
         let w00 = (1.0 - fx) * (1.0 - fy) * scale;
         let w01 = fx * (1.0 - fy) * scale;
@@ -1176,15 +1193,10 @@ pub fn compose_parts(layers: &[ComposeLayer], pct: Option<f32>, prev: Option<f32
 fn sampled_alpha(l: &ComposeLayer) -> Option<Vec<f32>> {
     let n = MAP_SIZE;
     let a = l.alpha.as_deref().filter(|a| a.len() == n * n)?;
-    if l.weight.clamp(0.0, 1.0) <= 0.0 {
+    if layer_weight(l.weight) <= 0.0 {
         return None;
     }
-    let split = |s: f64| {
-        let s = s.rem_euclid(1.0) * n as f64;
-        let f = s.floor();
-        ((f as usize) % n, (s - f) as f32)
-    };
-    let ((ix, fx), (iy, fy)) = (split(l.shift[0]), split(l.shift[1]));
+    let ((ix, fx), (iy, fy)) = (texel_shift(l.shift[0], n), texel_shift(l.shift[1], n));
     let inv255 = 1.0f32 / 255.0;
     let w00 = (1.0 - fx) * (1.0 - fy) * inv255;
     let w01 = fx * (1.0 - fy) * inv255;
@@ -1215,7 +1227,7 @@ fn sampled_alpha(l: &ComposeLayer) -> Option<Vec<f32>> {
 /// share: per texel its `alpha × weight` times the transmission of the layers in front of it
 /// on the dome (higher rank), as the flat layers are blended over each other.
 pub fn compose_cover(cover: &CoverInput) -> Absolute {
-    let alphas: Vec<Option<(Vec<f32>, f32)>> = cover.layers.iter().map(|l| sampled_alpha(l).map(|a| (a, l.weight.clamp(0.0, 1.0)))).collect();
+    let alphas: Vec<Option<(Vec<f32>, f32)>> = cover.layers.iter().map(|l| sampled_alpha(l).map(|a| (a, layer_weight(l.weight)))).collect();
     let all: Vec<Option<(&[f32], f32)>> = alphas.iter().map(|s| s.as_ref().map(|(a, w)| (a.as_slice(), *w))).collect();
     let (mean, visible) = cover_parts(&all, &cover.ranks);
     // Each set at full weight from its own layers.
@@ -1788,9 +1800,14 @@ fn load_alpha(data: &GameData, path: &str, volume: bool) -> Task<AlphaRead> {
             return (None, volume.then_some(false), 0.0);
         };
         // One parse for the alpha and the volume's checks.
-        let Ok(dds) = fnv_dds::Dds::parse(&bytes) else {
-            info!("cloud shadows: {path}: no alpha channel read: no cover");
-            return (None, volume.then_some(false), 0.0);
+        // A file the parser refuses (a legacy volume of several slices among them, #5132) is
+        // named as refused, not as one without alpha.
+        let dds = match fnv_dds::Dds::parse(&bytes) {
+            Ok(dds) => dds,
+            Err(e) => {
+                info!("cloud shadows: {path}: refused ({e}): no cover");
+                return (None, volume.then_some(false), 0.0);
+            }
         };
         let map = nvf_assets::texture::alpha_map_of(&dds);
         let volume = volume.then(|| volume_alpha_of(&dds, map.as_ref()));
@@ -1812,7 +1829,7 @@ pub fn produce_cloud_shadows(
     mut work: ResMut<CloudShadowWork>,
     mut published: ResMut<CloudShadowPublished>,
     mut images: ResMut<Assets<Image>>,
-    sky: Option<Res<crate::sky::SkyState>>,
+    (sky, streamer): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::world::Streamer>>),
     data: Option<Res<GameData>>,
     world: Option<Res<crate::world::WorldData>>,
     (time, real): (Res<Time>, Res<Time<Real>>),
@@ -1842,7 +1859,9 @@ pub fn produce_cloud_shadows(
     let ws = world.as_deref().map(|w| w.world);
     work.note_world(ws, &mut published, &mut images);
     work.note_weather((sky.weather.form_id, sky.prev.as_ref().map(|p| p.form_id)), &mut published, &mut images);
-    if sky.interior.is_some() {
+    // Indoors by the streamer's cell too: a cell without lighting of its own leaves the sky's
+    // interior unset (#5077, [`crate::sky::indoors`]).
+    if crate::sky::indoors(streamer.as_deref(), Some(&*sky)) {
         work.go_off("indoors", false, &mut published, &mut images);
         return;
     }
@@ -2067,7 +2086,7 @@ pub fn produce_cloud_shadows(
             };
             let task = AsyncComputeTaskPool::get().spawn(async move { compose_parts(&[], None, None, false, Some(&cover)) });
             let set_weights = match sky.prev.as_ref() {
-                Some(_) => [sky.fade.clamp(0.0, 1.0), 1.0 - sky.fade.clamp(0.0, 1.0)],
+                Some(_) => [fade_share(sky.fade), 1.0 - fade_share(sky.fade)],
                 None => [1.0, 0.0],
             };
             work.cover_job = Some(Job { task, landed: Landed { composed: want.clone(), generation: work.generation, slots, weathers, set_weights } });
@@ -2140,7 +2159,12 @@ pub fn produce_cloud_shadows(
 
 /// Switched off: drop the image, the tasks and the output. With one consumer still on, only
 /// the other's part goes: the shadows' published output (the volume keeps the producer), or
-/// the volume's absolute image (Cloud shadows keeps it).
+/// the volume's absolute image (Cloud shadows keeps it). The work state goes with its consumer
+/// (#5077): both off, the worldspace's land read in flight too (its thread finishes unheard; the
+/// heights read so far stay); the volume off, its refusal, its pending reads and its drift's
+/// phase (the producer, which no longer runs once both are off, would otherwise leave them
+/// standing); Cloud shadows off, its deck. The ground reference stays while the other consumer
+/// is on.
 pub fn release_cloud_shadows(
     shadows: Res<CloudShadows>,
     mut work: ResMut<CloudShadowWork>,
@@ -2154,6 +2178,7 @@ pub fn release_cloud_shadows(
             work.go_off("switched off", false, &mut published, &mut images);
             work.ground = None;
         }
+        work.ground_scan = None;
     } else if !shadows.enabled {
         // The volume alone: the shadows' output and their relative image go.
         if published.0.is_some() {
@@ -2167,8 +2192,15 @@ pub fn release_cloud_shadows(
         work.job = None;
         work.shown = None;
     }
+    if !shadows.enabled {
+        work.flat = None;
+    }
     if !volume {
         work.cover_empty = false;
+        work.cover_refused = None;
+        work.cover_pending = false;
+        work.pending_reads.clear();
+        work.drift_phase = None;
         for a in work.alphas.values_mut() {
             if let Alpha::Unchecked(_, task) = a {
                 *task = None;
@@ -2214,6 +2246,39 @@ mod tests {
         // A layer the dome has no shape for is not composed.
         let l = active_layers(&now, None, 1.0, [true, true, true, false]);
         assert_eq!(l.len(), 1);
+    }
+
+    /// #5077: a fade, a weight or a shift that is not a number never reaches the clamps and the
+    /// `<= 0.0` tests (a NaN passes both): a fade counts as finished, a weight as none, a shift as
+    /// none.
+    #[test]
+    fn non_finite_fade_weight_and_shift_are_guarded() {
+        let now = weather([Some("now0.dds"), None, None, None], [10, 0, 0, 0]);
+        let was = weather([None, Some("was1.dds"), None, None], [0, 30, 0, 0]);
+        let all = [true; 4];
+        for fade in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let l = active_layers(&now, Some(&was), fade, all);
+            assert_eq!(l.iter().map(|l| (l.texture.as_str(), l.weight)).collect::<Vec<_>>(), [("now0.dds", 1.0)], "{fade}");
+            assert_eq!(active_slots(&now, Some(&was), fade, all), [(0, 0)], "{fade}");
+        }
+        assert_eq!((fade_share(0.25), fade_share(-1.0), fade_share(2.0)), (0.25, 0.0, 1.0));
+        assert_eq!((layer_weight(f32::NAN), layer_weight(f32::INFINITY), layer_weight(0.5)), (0.0, 0.0, 0.5));
+        let n = MAP_SIZE;
+        assert_eq!((texel_shift(f64::NAN, n), texel_shift(f64::INFINITY, n)), ((0, 0.0), (0, 0.0)));
+        assert_eq!(texel_shift(0.25, n), (n / 4, 0.0));
+        let (i, f) = texel_shift(-1e-20, n);
+        assert!(i < n && f.is_finite());
+        // A NaN weight leaves the layer out; a NaN shift samples it unshifted.
+        let half = |weight: f32, shift: [f64; 2]| ComposeLayer { alpha: constant(128), weight, shift };
+        let t = compose_transmission(&[half(f32::NAN, [0.0; 2])]);
+        assert!(t.iter().all(|&v| v == 1.0));
+        assert!(sampled_alpha(&half(f32::NAN, [0.0; 2])).is_none());
+        let plain = compose_transmission(&[half(1.0, [0.0; 2])]);
+        for shift in [[f64::NAN, 0.0], [0.0, f64::INFINITY], [f64::NAN; 2]] {
+            assert_eq!(compose_transmission(&[half(1.0, shift)]), plain, "{shift:?}");
+            let a = sampled_alpha(&half(1.0, shift)).expect("sampled");
+            assert!(a.iter().all(|v| v.is_finite()), "{shift:?}");
+        }
     }
 
     fn constant(a: u8) -> Option<Arc<[u8]>> {
@@ -2630,6 +2695,50 @@ mod tests {
         assert!(app.world().get::<OutdoorSunLight>(sun).is_none());
     }
 
+    /// #5077: an interior cell without lighting of its own (the streamer's cell set, the sky's
+    /// interior lighting not) is indoors for the producer as for the markers: the published
+    /// output is cleared and the sun light unmarked, as through a door into a lit cell.
+    #[test]
+    fn a_lightless_interior_clears_the_cloud_shadows() {
+        use crate::sun_visibility::{mark_targets, marking_needed, OutdoorSunLight, SunVisibility};
+        let mut app = App::new();
+        app.insert_resource(CloudShadows { enabled: true, forced: false })
+            .init_resource::<CloudShadowPublished>()
+            .init_resource::<CloudShadowWork>()
+            .init_resource::<SunVisibility>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Time>()
+            .init_resource::<Time<Real>>()
+            .insert_resource(crate::sky::SkyState::default())
+            .add_systems(
+                Update,
+                (
+                    follow_switch.run_if(resource_changed::<CloudShadows>),
+                    produce_cloud_shadows.run_if(cloud_shadows_on),
+                    release_cloud_shadows.run_if(resource_changed::<CloudShadows>),
+                    publish_cloud_shadows,
+                    mark_targets.run_if(marking_needed),
+                )
+                    .chain(),
+            );
+        let sun = app.world_mut().spawn((crate::sky::Sun, DirectionalLight::default())).id();
+        app.world_mut().spawn((crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, Transform::default()));
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(new_image());
+        app.world_mut().resource_mut::<CloudShadowPublished>().0 =
+            Some(CloudShadowOutput { image, uv_scale: Vec2::splat(1.0 / REPEAT_UNITS), uv_offset: Vec2::ZERO, plane_height: PLANE_ABOVE_GROUND, strength: STRENGTH });
+        app.update();
+        app.update();
+        assert!(app.world().get::<OutdoorSunLight>(sun).is_some(), "outdoors: marked");
+
+        app.insert_resource(crate::sky::cartographer_live_tests::test_streamer(Some(0x0001_0000)));
+        app.update();
+        app.update();
+        assert!(app.world().resource::<crate::sky::SkyState>().interior.is_none(), "no cell lighting");
+        assert!(app.world().resource::<CloudShadowPublished>().0.is_none(), "the producer went off indoors");
+        assert!(app.world().resource::<SunVisibility>().cloud.is_none());
+        assert!(app.world().get::<OutdoorSunLight>(sun).is_none(), "the cell's light is not the outdoor sun");
+    }
+
     fn empty_composed() -> Composed {
         Composed { layers: Vec::new(), ref_scroll: 0.001, dir: Vec2::X, reference: None }
     }
@@ -3007,6 +3116,43 @@ mod tests {
         app.update();
         assert!(app.world().resource::<CloudCoverPublished>().0.is_some());
         assert_eq!(app.world().resource::<CloudCoverRefused>().0, None);
+    }
+
+    /// #5077: a refusal, then the volume's row off: under the plugin's run condition the publisher
+    /// runs one more frame and clears it, so the row on again later (another weather, nothing
+    /// refused) reads no stale refusal.
+    #[test]
+    fn a_refusal_goes_with_the_volume() {
+        let mut app = App::new();
+        app.insert_resource(CloudCoverWanted(true))
+            .init_resource::<CloudCoverPublished>()
+            .init_resource::<CloudCoverRefused>()
+            .init_resource::<CloudCoverEmpty>()
+            .init_resource::<CloudShadowWork>()
+            .add_systems(Update, publish_cloud_cover.run_if(cover_in_use));
+        {
+            let mut work = app.world_mut().resource_mut::<CloudShadowWork>();
+            work.absolute_shown = true;
+            work.cover_at = Some((Vec2::splat(1.0 / REPEAT_UNITS), PLANE_ABOVE_GROUND));
+            work.cover_refused = Some("sky/rgb.dds".into());
+        }
+        app.update();
+        let refused = |app: &App| app.world().resource::<CloudCoverRefused>().0.clone();
+        assert_eq!(refused(&app).as_deref(), Some("sky/rgb.dds"));
+        assert!(app.world().resource::<CloudCoverPublished>().0.is_none() && !app.world().resource::<CloudCoverEmpty>().0);
+        // Off, the work's refusal left as it was: one cleanup frame.
+        app.world_mut().resource_mut::<CloudCoverWanted>().0 = false;
+        app.update();
+        assert_eq!(refused(&app), None, "cleared in the frame after the switch-off");
+        app.update();
+        assert_eq!(refused(&app), None);
+        // On again in a weather it can read: nothing stale, the cover published.
+        app.world_mut().resource_mut::<CloudShadowWork>().cover_refused = None;
+        app.world_mut().resource_mut::<CloudCoverWanted>().0 = true;
+        assert_eq!(refused(&app), None, "no stale refusal when the row comes back");
+        app.update();
+        assert_eq!(refused(&app), None);
+        assert!(app.world().resource::<CloudCoverPublished>().0.is_some());
     }
 
     /// #2991: a cover composed for weathers the sky no longer shows (a short fade
@@ -3541,6 +3687,47 @@ mod tests {
         app.world_mut().resource_mut::<CloudShadowWork>().alphas.insert("sky/a.dds".into(), Alpha::Ready(constant(120)));
         app.update();
         assert!(app.world().resource::<CloudShadowWork>().shown.is_some(), "the read over: it lands");
+    }
+
+    /// #5077: the work state goes with its consumer. The volume off (Cloud shadows on): its refusal,
+    /// pending flag, pending reads and drift phase go, the shadows' deck, ground and land read stay.
+    /// Cloud shadows off (the volume on): the deck goes, the volume's state and the land read stay.
+    /// Both off: all of it, the land read in flight too.
+    #[test]
+    fn switching_off_clears_the_work_state() {
+        use bevy::ecs::system::RunSystemOnce;
+        let fill = |w: &mut CloudShadowWork| {
+            w.cover_refused = Some("sky/rgb.dds".into());
+            w.cover_pending = true;
+            w.pending_reads.insert("sky/a.dds".into(), (1.0, false));
+            w.drift_phase = Some([0.5, 0.25]);
+            w.flat = Some(FlatDeck { transmittance: 0.5, plane_height: 100.0 });
+            w.ground = Some((Some(0x3C), 50.0));
+            w.ground_scan = Some(GroundScan { world: 0x3C, started: std::time::Instant::now(), handle: std::thread::spawn(|| None) });
+        };
+        let release = |shadows: bool, volume: bool| {
+            let mut world = World::new();
+            world.insert_resource(CloudShadows { enabled: shadows, forced: false });
+            world.insert_resource(CloudCoverWanted(volume));
+            world.init_resource::<CloudShadowPublished>();
+            world.init_resource::<Assets<Image>>();
+            let mut work = CloudShadowWork::default();
+            fill(&mut work);
+            world.insert_resource(work);
+            world.run_system_once(release_cloud_shadows).unwrap();
+            world.remove_resource::<CloudShadowWork>().expect("the work")
+        };
+        let volume_state = |w: &CloudShadowWork| (w.cover_refused.is_some(), w.cover_pending, !w.pending_reads.is_empty(), w.drift_phase.is_some());
+        let w = release(true, false);
+        assert_eq!(volume_state(&w), (false, false, false, false), "the volume off: its state goes");
+        assert!(w.flat.is_some() && w.ground.is_some() && w.ground_scan.is_some(), "the shadows keep theirs");
+        let w = release(false, true);
+        assert_eq!(volume_state(&w), (true, true, true, true), "the volume on: its state stays");
+        assert!(w.flat.is_none(), "Cloud shadows off: its deck goes");
+        assert!(w.ground.is_some() && w.ground_scan.is_some(), "the volume keeps the ground");
+        let w = release(false, false);
+        assert_eq!(volume_state(&w), (false, false, false, false));
+        assert!(w.flat.is_none() && w.ground_scan.is_none(), "both off: the deck and the land read go");
     }
 
     /// The volume switched off while its first cover job is

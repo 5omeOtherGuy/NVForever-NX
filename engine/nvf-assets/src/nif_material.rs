@@ -406,6 +406,23 @@ pub const AMBIENT_OCCLUSION_DEF: &str = "NVF_AMBIENT_OCCLUSION";
 /// shifted ones the base colour is read at.
 pub const PARALLAX_MASK_DEF: &str = "NVF_PBR_PARALLAX_MASK";
 
+/// The shader def by which an authored material's metallic acts in the main pass where the
+/// view has a cube and is held at 0 where it has none, and its base colour takes the metal
+/// gain (nif_material.wesl `nvf_view_has_cube`, `nvf_metal_base`; docs/spec-notes/
+/// pbr-materials.md "Metal base colour"). The reflections' opt-in
+/// (`reflection_cube::REFLECT_DEF`) brings the same; this def is for Physical lighting with
+/// reflections off, where authored materials are metallic too (authored.rs
+/// `authored_metallic`) and the view's cube is the sky's image-based light, while the
+/// reflection weight on legacy materials stays the opt-in's alone, so the sky's light keeps
+/// reaching them [design, #5131].
+pub const METAL_DEF: &str = "NVF_PBR_METAL";
+
+/// The main pass's metal def ([`METAL_DEF`]): with reflections on (`reflect`, the run's
+/// `reflection_cube::enabled`) or Physical lighting (`physical`).
+fn metal_defs(reflect: bool, physical: bool) -> &'static [&'static str] {
+    if reflect || physical { &[METAL_DEF] } else { &[] }
+}
+
 /// A pipeline that must not take the ambient occlusion although bevy_pbr's rule gives it the
 /// def: its surface is not the one the depth prepass holds (water, a refracting shape), so
 /// the texels under it are another surface's (the bed's, the wall's behind), or a material
@@ -546,14 +563,17 @@ pub(crate) fn rtgi_volume_opt_out(descriptor: &mut RenderPipelineDescriptor) {
 /// batch. Without bindless the values are a uniform at binding 50 and the textures at 51
 /// to 56, Bevy's numbering for extensions.
 ///
-/// A slab holds at most 512 resources (Bevy's own limit on desktop is 2,048): a slab is
+/// Outside macOS and iOS, a slab holds at most 512 resources (Bevy's default is 2,048): a slab is
 /// sent to the GPU whole when any material in it changes, and animated or hour-driven
 /// materials change every frame, more of them at night; with the smaller slabs the render
 /// graph took 30-40 % less time and the material writes about half, on two-lap tours with
 /// the owner's settings (docs/design/streaming-hitches.md §3.1) [observed 2026-10-28].
+/// On macOS and iOS, use Bevy's default so the allocator and the base material's
+/// shared binding arrays use the same limit.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(50, NifSurfaceUniform, binding_array(101))]
-#[bindless(limit(512), index_table(range(50..57), binding(100)))]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), bindless(index_table(range(50..57), binding(100))))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), bindless(limit(512), index_table(range(50..57), binding(100))))]
 #[bind_group_data(NifSurfaceKey)]
 pub struct NifSurface {
     /// Start angle, stop angle (cosines), start opacity, stop opacity; constant opacity 1
@@ -1042,6 +1062,9 @@ impl MaterialExtension for NifSurface {
         let metallic_def: &[&str] = if crate::authored::metallic_debug() && !reflect { &["NVF_PBR_METALLIC"] } else { &[] };
         let mask_def: &[&str] = if crate::authored::parallax_mask() { &[PARALLAX_MASK_DEF] } else { &[] };
         let reflect_def: &[&str] = if reflect { &[crate::reflection_cube::REFLECT_DEF] } else { &[] };
+        // The metallic hold and the metal base lift, also under Physical lighting with
+        // reflections off (METAL_DEF).
+        let metal_def = metal_defs(reflect, crate::authored::physical_pbr());
         // Physical lighting (graphics-enhanced.md §3.25): the shade-light mix, the hot light,
         // the ambient highlight and the environment map's weight take their physical forms.
         let physical_def: &[&str] = if crate::authored::physical_pbr() { &["NVF_PHYSICAL_PBR"] } else { &[] };
@@ -1074,9 +1097,9 @@ impl MaterialExtension for NifSurface {
             &[]
         };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(physical_def).chain(sss_def).chain(outfit_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -1181,6 +1204,40 @@ pub struct MaterialOverride {
 /// worn. A replacement handle already belongs to the next plain material owner.
 pub fn plain_material<'a>(current: &'a Handle<NifMaterial>, drawing: Option<&'a MaterialOverride>) -> &'a Handle<NifMaterial> {
     drawing.filter(|d| d.copy == *current).map_or(current, |d| &d.source)
+}
+
+/// On a mesh wearing an effect shader's holed copy of its material (nvforever
+/// `effect_shaders.rs`, "Holes"): the material the copy was made from, and the copy. The copy
+/// lives only while the play does (its holes animate, its height map is off) and `source` is
+/// given back at the end; a swap, a script's material edit or a projected screen that changes
+/// the mesh's own material meanwhile reads and replaces `source` ([`unholed`]), never the
+/// copy, and the play then copies the new material [design, #5134]. Not a
+/// [`MaterialOverride`]: a holed mesh is not cloaked.
+#[derive(Component, Debug, Clone)]
+pub struct HoledCopy {
+    pub source: Handle<NifMaterial>,
+    pub copy: Handle<NifMaterial>,
+}
+
+/// [design, #5134] The material beneath an effect shader's holed copy: `resolved` (a mesh's
+/// plain or persistent material), or, when it is `holed`'s copy, the material it was made from.
+pub fn unholed<'a>(resolved: &'a Handle<NifMaterial>, holed: Option<&'a HoledCopy>) -> &'a Handle<NifMaterial> {
+    holed.filter(|h| h.copy == *resolved).map_or(resolved, |h| &h.source)
+}
+
+/// On a screen an extra camera projects onto (nvforever `extra_camera.rs`): the material the
+/// unlit projected copy was made from, and the copy. A swap or a script's material edit
+/// meanwhile replaces `source` ([`unprojected`]), and the camera projects the new one; the
+/// screen gets `source` back when the camera lets go [design, #5134].
+#[derive(Component, Debug, Clone)]
+pub struct ProjectedCopy {
+    pub source: Handle<NifMaterial>,
+    pub copy: Handle<NifMaterial>,
+}
+
+/// [design, #5134] The material beneath an extra camera's projected copy, as [`unholed`].
+pub fn unprojected<'a>(resolved: &'a Handle<NifMaterial>, projected: Option<&'a ProjectedCopy>) -> &'a Handle<NifMaterial> {
+    projected.filter(|p| p.copy == *resolved).map_or(resolved, |p| &p.source)
 }
 
 /// A NIF material from its StandardMaterial part.
@@ -1599,6 +1656,11 @@ mod tests {
     #[test]
     fn ordinary_surface_gpu_interface_matches_main() {
         use bevy::render::render_resource::BindlessResourceType as R;
+        let slab_limit = NifMaterial::bindless_slot_count().unwrap().resolve();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        assert_eq!(slab_limit, StandardMaterial::bindless_slot_count().unwrap().resolve());
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        assert_eq!(slab_limit, 512);
         assert_eq!(NifSurfaceUniform::min_size().get(), 176);
         assert_eq!(NifSurfaceUniform::from(&NifSurface::default()).size().get(), 176);
         let descriptor = NifSurface::bindless_descriptor().unwrap();
@@ -2088,11 +2150,36 @@ mod tests {
         let bindings = include_str!("nif_surface_bindings.wesl");
         let lift: Vec<&str> = shader.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains("terrain.y")).collect();
         assert_eq!(lift.len(), 1, "one reader: {lift:?}");
-        assert!(lift[0].trim_start().starts_with("@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() {"), "{}", lift[0]);
+        assert!(lift[0].trim_start().starts_with("@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() {"), "{}", lift[0]);
         assert!(lift[0].contains("nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic)"));
         assert!(!prepass.contains("terrain.y") && !bindings.contains(".terrain.y"));
         assert!(!shader.contains("NVF_PBR_METAL_LIFT"), "the experiment's defs are retired");
-        assert!(shader.contains("@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_metal_base("));
+        assert!(shader.contains("@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_metal_base("));
+    }
+
+    /// #5131: under Physical lighting with reflections off authored materials are metallic
+    /// (authored.rs `authored_metallic`), so the main pass gets the metal def: the hold in views
+    /// without a cube and the metal gain's lift compile in (nif_material.wesl), while the
+    /// reflection weight stays under the reflections' opt-in. Without either, no def.
+    #[test]
+    fn the_metal_def_follows_reflections_or_physical_lighting() {
+        assert_eq!(metal_defs(false, false), &[] as &[&str]);
+        assert_eq!(metal_defs(true, false), &[METAL_DEF]);
+        assert_eq!(metal_defs(false, true), &[METAL_DEF]);
+        assert_eq!(metal_defs(true, true), &[METAL_DEF]);
+        let shader = include_str!("nif_material.wesl");
+        for needle in [
+            "@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_view_has_cube()",
+            "@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::light_probes;",
+            "@if(!PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL) && !ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 {",
+            "@if(!PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 && !nvf_view_has_cube() {",
+        ] {
+            assert_eq!(shader.matches(needle).count(), 1, "{needle}");
+        }
+        // The reflection weight (the legacy materials' zero) is the opt-in's alone.
+        let weight = shader.lines().find(|l| l.contains("let reflect_weight = ")).expect("the reflection weight");
+        let block = shader[..shader.find(weight).unwrap()].lines().last().unwrap();
+        assert_eq!(block.trim(), "@if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) {");
     }
 
     /// CPU mirror of the shaders' edge formula (nif_material.wesl, tree.wesl).

@@ -160,7 +160,7 @@ the water surface; the first-person arms took a little occlusion from their own 
 While FSR 3.1 upscales (since 2026-11-08) the same pass runs before FSR instead, at FSR's
 render size, multiplied into the HDR picture FSR then accumulates
 ([fsr-upscaling](fsr-upscaling.md), "Ambient occlusion"); `NVF_AO_BEFORE_FSR=0` keeps it
-after tonemapping.
+after tonemapping (a developer aid since #5170, §3.23).
 
 #### 3.1.1 Ground-truth estimate (#2897 stage a)
 
@@ -214,7 +214,8 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   a blend across a silhouette, so a one-pixel leaf does not grow in the coarser levels. Its
   first level reads through `depth_at`, so the sky and first-person shapes stay out of it.
   Under an upscaler's expanded depth (`NVF_AO_BEFORE_FSR=0`, the drawn and the picture's
-  sizes differ) the full resolution is read at every step.
+  sizes differ) the full resolution is read at every step, and the pyramid's passes are
+  skipped (`ssao.rs` `AmbientOcclusion::reads_pyramid`, the shader's `use_pyramid` test).
 - **Pattern**: the slice turn from the 4 × 4 ordered pattern per half-resolution texel (as
   before), the steps' offset from the same cell's sixteen values in another order
   (i → 7i + 5 mod 16), so the denoise's 4 × 4 texels hold every turn and every offset
@@ -525,7 +526,7 @@ and the occlusion, denoise and picture passes read that with their single-sample
 one coherent read a pixel instead of 26 reads a half-resolution texel from the multisampled
 texture. The values are the same bit for bit, so the picture is too. Inside the
 `nvf_ambient_occlusion` GPU span; `NVF_AO_RESOLVE_DEPTH=0` reads the multisampled depth as
-before, for the comparison. The start says `ambient occlusion: the multisampled depth resolved
+before, for the comparison (a developer aid since #5170, §3.23). The start says `ambient occlusion: the multisampled depth resolved
 once to one sample for the passes`. Without multisampling (DLSS, FSR, TAA) nothing changes.
 Not done: replacing Bevy's 0.23 ms copy of the multisampled depth (frame-rate-audit §9) with
 this resolve. That copy is in `bevy_core_pipeline` (`prepass/node.rs`, not vendored), and the
@@ -551,8 +552,8 @@ in the open. Not the sun's or the moon's, nor the ambient highlight. Under a tem
 (TAA, FSR, DLSS) the 4 x 4 sample pattern moves a cell each frame (`ssao.wesl`
 `frame_shift`): the denoise's 4 x 4 texels still hold every turn once, so a plane's factor is
 unchanged (0.4% of pixels differ in a still), and the grain left on leaves and outlines
-becomes noise the temporal method averages. Test aids: `NVF_PLAY_DEBUG_AO_SHADOWED`,
-`NVF_PLAY_DEBUG_AO_HIGHLIGHTS`, `NVF_PLAY_DEBUG_AO_STILL`. An Ultra level (the pass at full
+becomes noise the temporal method averages. Test aids (developer aids since #5170, §3.23):
+`NVF_PLAY_DEBUG_AO_SHADOWED`, `NVF_PLAY_DEBUG_AO_HIGHLIGHTS`, `NVF_PLAY_DEBUG_AO_STILL`. An Ultra level (the pass at full
 resolution, 0.41 ms against 0.13 at 4K with DLSS Quality) was built and dropped after a play
 test: "basically not noticeable even at 4k native".
 

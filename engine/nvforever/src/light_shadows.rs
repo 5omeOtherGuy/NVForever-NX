@@ -25,7 +25,8 @@
 //!   keeps a slot while it casts, so others coming and going do not move it: a point light
 //!   a cube of the cube texture, a spot light a layer of the sun's texture past its
 //!   cascades. The pools keep room in groups of four and shrink to the peak demand in a
-//!   10-second window, compacting slots that would no longer fit ([`hysteresis_room_timed`]).
+//!   rolling 10-second window, compacting slots that would no longer fit after fades finish
+//!   ([`resize_shadow_pool`]).
 //!   The spot pool also accounts for other shadowed spot lights ([`MapTextureInputs`]).
 //!   When a texture is remade or slots move, the affected maps must be redrawn.
 //! - **Redrawn where something changed.** A face is marked when, since it was drawn, a
@@ -175,6 +176,8 @@
 //!   mesh's transform that index held by then (slabs and shards of shadow around the player
 //!   in the Primm casino, 2026-11-25).
 //!   Aid `NVF_LIGHT_SHADOW_KEEP_PHASES=0` (phases go with the views, as before).
+
+use std::collections::VecDeque;
 
 use bevy::camera::primitives::{Aabb, CubemapFrusta, Frustum, Sphere, CUBE_MAP_FACES};
 use bevy::camera::visibility::{CubemapVisibleEntities, RenderLayers, VisibilitySystems, VisibleMeshEntities};
@@ -972,14 +975,15 @@ pub fn leaving_fade(fade: f32, drawn: bool, transient: bool, alive: bool, dt: f3
 }
 
 /// Real seconds of peak demand before giving back unused room [design].
-const SHRINK_HYSTERESIS_SECS: f32 = 10.0;
+const SHRINK_HYSTERESIS_SECS: f64 = 10.0;
 /// Keep the existing allocation granularity of four lights [design].
 const POOL_ALIGN: u32 = 4;
 
 #[derive(Default)]
 struct PoolShrinkHysteresis {
-    elapsed_secs: f32,
-    peak_needed: u32,
+    elapsed_secs: Option<f64>,
+    // Aligned demands decrease from front to back, so there is at most one sample per size.
+    peaks: VecDeque<(f64, u32)>,
 }
 
 /// Grow immediately, or give back whole groups of slots after a window of lower demand.
@@ -992,18 +996,26 @@ fn hysteresis_room_timed(
 ) -> u32 {
     let needed_rounded = needed_count.div_ceil(align) * align;
     if needed_rounded > room {
-        *window = PoolShrinkHysteresis::default();
+        window.elapsed_secs = Some(0.0);
+        window.peaks.clear();
         return needed_rounded;
     }
 
-    window.peak_needed = window.peak_needed.max(needed_rounded);
-    window.elapsed_secs += dt_secs;
-    if window.elapsed_secs < SHRINK_HYSTERESIS_SECS {
+    let now = window.elapsed_secs.map_or(0.0, |elapsed| elapsed + f64::from(dt_secs));
+    window.elapsed_secs = Some(now);
+    while window.peaks.front().is_some_and(|&(time, _)| now - time >= SHRINK_HYSTERESIS_SECS) {
+        window.peaks.pop_front();
+    }
+    // An equal or larger demand supersedes earlier samples because it expires later.
+    while window.peaks.back().is_some_and(|&(_, needed)| needed <= needed_rounded) {
+        window.peaks.pop_back();
+    }
+    window.peaks.push_back((now, needed_rounded));
+    if now < SHRINK_HYSTERESIS_SECS {
         return room;
     }
 
-    let peak_needed = window.peak_needed;
-    *window = PoolShrinkHysteresis::default();
+    let peak_needed = window.peaks[0].1;
     if peak_needed == 0 || peak_needed <= room.saturating_sub(align) {
         peak_needed
     } else {
@@ -1046,14 +1058,21 @@ fn resize_shadow_pool(
     window: &mut PoolShrinkHysteresis,
 ) -> u32 {
     // Demand is the number of occupied slots, including lamps still fading out.
-    let room = hysteresis_room_timed(room, slots.len() as u32 + reserved, POOL_ALIGN, dt, window);
-    for entity in compact_slots_to_capacity(slots, room) {
+    let next_room = hysteresis_room_timed(room, slots.len() as u32 + reserved, POOL_ALIGN, dt, window);
+    // Recreating the pool discards the old maps. Keep them until its lamps finish fading.
+    if next_room < room && slots.keys().any(|entity| {
+        let lamp = &lamps[entity];
+        lamp.leaving || (!lamp.fresh && lamp.fade < 1.0)
+    }) {
+        return room;
+    }
+    for entity in compact_slots_to_capacity(slots, next_room) {
         // A moved lamp cannot sample or copy any of its previous layers [design].
         let lamp = lamps.get_mut(&entity).expect("occupied slot has a lamp");
         lamp.dirty_all_maps();
         lamp.reslot = !lamp.fresh;
     }
-    room
+    next_room
 }
 
 /// Whether a texture made anew only grew: more room (`now` over `before`) and the rest of
@@ -3185,9 +3204,8 @@ mod tests {
     #[test]
     fn a_demand_spike_grows_in_fours_and_resets_the_window() {
         let mut window = PoolShrinkHysteresis::default();
-        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 9.5, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.0, &mut window), 8);
         assert_eq!(hysteresis_room_timed(8, 9, POOL_ALIGN, 0.5, &mut window), 12);
-        assert_eq!((window.elapsed_secs, window.peak_needed), (0.0, 0));
         assert_eq!(hysteresis_room_timed(12, 5, POOL_ALIGN, 9.5, &mut window), 12);
         assert_eq!(hysteresis_room_timed(12, 1, POOL_ALIGN, 0.5, &mut window), 8);
     }
@@ -3199,17 +3217,27 @@ mod tests {
             assert_eq!(hysteresis_room_timed(8, 0, POOL_ALIGN, 9.0, &mut window), 8);
             assert_eq!(hysteresis_room_timed(8, 5, POOL_ALIGN, 0.5, &mut window), 8);
             assert_eq!(hysteresis_room_timed(8, 3, POOL_ALIGN, 0.5, &mut window), 8);
-            assert_eq!((window.elapsed_secs, window.peak_needed), (0.0, 0));
         }
     }
 
     #[test]
     fn sustained_lower_demand_shrinks_to_the_rounded_window_peak() {
         let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(hysteresis_room_timed(16, 0, POOL_ALIGN, 0.0, &mut window), 16);
         assert_eq!(hysteresis_room_timed(16, 5, POOL_ALIGN, 1.0, &mut window), 16);
         assert_eq!(hysteresis_room_timed(16, 0, POOL_ALIGN, 8.75, &mut window), 16);
         assert_eq!(hysteresis_room_timed(16, 2, POOL_ALIGN, 0.25, &mut window), 8);
-        assert_eq!(hysteresis_room_timed(8, 2, POOL_ALIGN, 10.5, &mut window), 4);
+        assert_eq!(hysteresis_room_timed(8, 2, POOL_ALIGN, 1.0, &mut window), 4);
+    }
+
+    #[test]
+    fn a_brief_peak_expires_ten_seconds_after_its_last_sample() {
+        let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.0, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 5, POOL_ALIGN, 1.0, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 9.0, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.75, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.25, &mut window), 4);
     }
 
     #[test]
@@ -3222,6 +3250,7 @@ mod tests {
             let mut lamps = entries.into_iter().map(|(e, _)| (e, test_state(false, 0))).collect::<EntityHashMap<_>>();
             lamps.get_mut(&e(9)).unwrap().pending = 1;
             let mut window = PoolShrinkHysteresis::default();
+            assert_eq!(resize_shadow_pool(12, &mut slots, &mut lamps, 1, 0.0, &mut window), 12);
             assert_eq!(resize_shadow_pool(12, &mut slots, &mut lamps, 1, 10.0, &mut window), 4);
             assert_eq!(slots, expected);
             for moved in [e(7), e(9)] {
@@ -3235,10 +3264,44 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_shrinks_only_after_its_lamps_finish_fading() {
+        let leaving = Entity::from_raw_u32(1).unwrap();
+        let staying = Entity::from_raw_u32(2).unwrap();
+        let mut slots: EntityHashMap<_> = [(leaving, 0), (staying, 7)].into_iter().collect();
+        let mut lamps: EntityHashMap<_> = [(leaving, test_state(false, 0)), (staying, test_state(false, 0))].into_iter().collect();
+        let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 0.0, &mut window), 8);
+
+        let half = FADE_SECS * 0.5;
+        let lamp = lamps.get_mut(&leaving).unwrap();
+        lamp.fade = leaving_fade(lamp.fade, true, false, true, half).unwrap();
+        lamp.leaving = true;
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 10.0, &mut window), 8);
+        assert_eq!((slots[&leaving], slots[&staying]), (0, 7));
+        assert!(!lamps[&staying].reslot);
+
+        assert_eq!(leaving_fade(lamps[&leaving].fade, true, false, true, half), None);
+        lamps.remove(&leaving);
+        slots.remove(&leaving);
+        let lamp = lamps.get_mut(&staying).unwrap();
+        lamp.fade = fade_step(0.0, true, half);
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, half, &mut window), 8);
+        assert_eq!(slots[&staying], 7);
+
+        let lamp = lamps.get_mut(&staying).unwrap();
+        lamp.fade = fade_step(lamp.fade, true, half);
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, half, &mut window), 4);
+        assert_eq!(slots[&staying], 0);
+        assert_eq!(lamps[&staying].fade, 1.0);
+        assert!(lamps[&staying].reslot);
+    }
+
+    #[test]
     fn an_empty_pool_releases_all_slots_and_can_grow_again() {
         let mut slots = EntityHashMap::default();
         let mut lamps = EntityHashMap::default();
         let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 0.0, &mut window), 8);
         assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 9.5, &mut window), 8);
         assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 0.5, &mut window), 0);
         assert!(slots.is_empty());

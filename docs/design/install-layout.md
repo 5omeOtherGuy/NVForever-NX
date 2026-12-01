@@ -16,9 +16,14 @@ The home is beside the original game's own `My Games\FalloutNV` (owner request
 2026-10-16), never inside it. The cache stays in Local AppData [our choice]: it can grow to
 gigabytes and Documents is often synced (OneDrive).
 
-The program folder is written by NVForever only on the player's Download DLSS... in the
-settings: the DLSS folder `<program>\dlss\` (or `NVF_DLSS_DIR`), through a staging folder
-beside it ([dlss-upscaling.md](dlss-upscaling.md), "Download"), never the game's folder.
+NVForever writes beside the executable only for player-requested upscaler
+downloads. **Download DLSS…** stages and installs NVIDIA's files in
+`<program>\dlss\`, or in `NVF_DLSS_DIR` if set
+([DLSS download](dlss-upscaling.md#download-2250)). The Windows launcher's
+**Download AMD FSR SDK…** stages and installs the verified Vulkan pair in
+`<program>\ffx\` after the player accepts AMD's license
+([owner decision 2026-12-01, #5046](https://github.com/LootJunkieAzza/NVForever/pull/5046)).
+Both downloads use staging beside their destinations and keep the original game's folder read-only.
 
 Never touched at all: the original game's user folder
 `%USERPROFILE%\Documents\My Games\FalloutNV` (its `Fallout.ini`, `FalloutPrefs.ini`,

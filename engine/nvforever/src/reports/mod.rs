@@ -30,6 +30,7 @@
 
 pub mod anomaly;
 pub mod asset_sources;
+pub(crate) mod bench_upload;
 pub mod snapshot;
 mod controls;
 mod delete;
@@ -304,6 +305,28 @@ fn may_send(c: SendCase) -> bool {
         return true;
     }
     c.endpoint_env || (!c.test_run && c.ini_endpoint)
+}
+
+/// Where something sent by hand goes (a hand report, form.rs; a benchmark result,
+/// bench_upload.rs), or why it cannot go (§8), from what the run was given:
+/// `NVF_REPORTS_ENDPOINT` first (a test server, even in a developer or smoke run); else
+/// nothing from a run [`forced_off`] holds back; else `[Reports] Endpoint`; else the
+/// project's server, only from an official build (or with `NVF_REPORTS_PRODUCTION=1`).
+pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&str>, ini_endpoint: Option<&str>, official: bool, production: bool) -> Result<String, String> {
+    let trimmed = |s: &str| s.trim().trim_end_matches('/').to_string();
+    if let Some(e) = endpoint_env.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if let Some(why) = forced_off {
+        return Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)"));
+    }
+    if let Some(e) = ini_endpoint.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if official || production {
+        return Ok(upload::DEFAULT_ENDPOINT.to_string());
+    }
+    Err("This build does not send reports: only official releases send to the project's server".to_string())
 }
 
 /// Made by the release workflow (`.github/workflows/release.yml` sets it at build time).

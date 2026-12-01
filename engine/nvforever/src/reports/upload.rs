@@ -11,6 +11,11 @@
 //! turned-away build (`403`, `410`) deletes it (no retry loop, §5.1); a rate limit or a
 //! server error (`429`, `5xx`) or no answer keeps it for the next start; the kill switch
 //! (`503`, or `kill` in `/v1/config`) stops sending for this run.
+//!
+//! A benchmark result an upload by hand could not send (bench_upload.rs: no answer, `429`,
+//! `5xx`, the server not taking results) waits in `pending` as `benchmark-<time>-<pid>.json`
+//! and is sent from here at a later start, after the sessions, while `/v1/config` says
+//! `benchmark: true`, only under the install ID it was written with.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -149,11 +154,17 @@ pub fn old_sent(dir: &Path, names: &[String], keep: usize) -> Vec<PathBuf> {
 pub struct ServerConfig {
     pub kill: bool,
     pub sampling: f64,
+    /// `/v1/benchmark` takes results (#5219); a server that does not say takes none.
+    pub benchmark: bool,
 }
 
 pub fn parse_config(body: &[u8]) -> Option<ServerConfig> {
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
-    Some(ServerConfig { kill: v["kill"].as_bool().unwrap_or(false), sampling: v["sampling"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) })
+    Some(ServerConfig {
+        kill: v["kill"].as_bool().unwrap_or(false),
+        sampling: v["sampling"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0),
+        benchmark: v["benchmark"].as_bool().unwrap_or(false),
+    })
 }
 
 /// Whether a clean session is sent under `sampling` (0..1): decided by its session id, so
@@ -189,7 +200,18 @@ pub fn pid_of(summary: &Path) -> Option<u32> {
 /// `unknown` then, and sending it would report that run as a native crash (#2260). It is
 /// sent at a later start, once it has ended.
 pub fn sendable(p: &Pending, own: u32, running: impl Fn(u32) -> bool) -> bool {
-    pid_of(&p.summary).is_none_or(|pid| pid != own && !running(pid))
+    sendable_file(&p.summary, own, running)
+}
+
+/// [`sendable`] for one file named `<kind>-<time>-<pid>.json` (a kept benchmark result too:
+/// the run that wrote it sends it itself while it lives).
+pub fn sendable_file(file: &Path, own: u32, running: impl Fn(u32) -> bool) -> bool {
+    pid_of(file).is_none_or(|pid| pid != own && !running(pid))
+}
+
+/// Whether a pending file is older than [`MAX_AGE`] (dropped unsent, §8).
+fn too_old(file: &Path) -> bool {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > MAX_AGE)
 }
 
 /// Whether process `pid` is an NVForever run still going (its image name starts with
@@ -243,27 +265,38 @@ fn names_in(dir: &Path) -> Vec<String> {
 
 fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
     let logs = fnv_install::EngineHome::user().map(|h| h.logs());
-    let mut uploads: Vec<Pending> = pending_in(pending, &names_in(pending)).into_iter().filter(|p| sendable(p, pid, still_running)).collect();
+    let names = names_in(pending);
+    let mut uploads: Vec<Pending> = pending_in(pending, &names).into_iter().filter(|p| sendable(p, pid, still_running)).collect();
     // Too old to send: dropped (§8).
     uploads.retain(|p| {
-        let old = std::fs::metadata(&p.summary).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > MAX_AGE);
+        let old = too_old(&p.summary);
         if old {
             p.files().for_each(|f| _ = std::fs::remove_file(f));
         }
         !old
     });
-    if uploads.is_empty() {
+    let mut results: Vec<PathBuf> = super::bench_upload::kept_in(pending, &names).into_iter().filter(|f| sendable_file(f, pid, still_running)).collect();
+    results.retain(|f| {
+        let old = too_old(f);
+        if old {
+            let _ = std::fs::remove_file(f);
+        }
+        !old
+    });
+    if uploads.is_empty() && results.is_empty() {
         return;
     }
+    let waiting = uploads.len() + results.len();
     let config = http::get(&format!("{}/v1/config", active.endpoint)).and_then(|(s, b)| (s == 200).then(|| parse_config(&b)).flatten());
     let Some(config) = config else {
-        bevy::log::info!("reports: the server could not be reached; {} report(s) wait for a later start", uploads.len());
+        bevy::log::info!("reports: the server could not be reached; {waiting} report(s) wait for a later start");
         return;
     };
     if config.kill {
-        bevy::log::info!("reports: the server is not taking reports now; {} wait", uploads.len());
+        bevy::log::info!("reports: the server is not taking reports now; {waiting} wait");
         return;
     }
+    let mut stopped = false;
     let mut sent_n = 0;
     for p in uploads.into_iter().take(MAX_PER_START) {
         let p = match &logs {
@@ -324,11 +357,21 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
             }
             Outcome::Stop => {
                 bevy::log::info!("reports: the server is not taking reports now");
+                stopped = true;
                 break;
             }
         }
     }
-    for f in old_sent(sent, &names_in(sent), KEEP_SENT) {
+    if !stopped && !results.is_empty() {
+        if config.benchmark {
+            let (id, token) = super::identity(active);
+            sent_n += super::bench_upload::resend(&active.endpoint, &id, &token, &results, sent, http::post_for);
+        } else {
+            bevy::log::info!("reports: the server is not taking benchmark results now; {} wait", results.len());
+        }
+    }
+    let sent_names = names_in(sent);
+    for f in old_sent(sent, &sent_names, KEEP_SENT).into_iter().chain(super::bench_upload::old_sent(sent, &sent_names, KEEP_SENT)) {
         let _ = std::fs::remove_file(f);
     }
     if sent_n > 0 {
@@ -497,8 +540,9 @@ mod tests {
 
     #[test]
     fn the_server_config_and_sampling() {
-        assert_eq!(parse_config(br#"{"kill":true,"sampling":0.5}"#), Some(ServerConfig { kill: true, sampling: 0.5 }));
-        assert_eq!(parse_config(br#"{}"#), Some(ServerConfig { kill: false, sampling: 1.0 }));
+        assert_eq!(parse_config(br#"{"kill":true,"sampling":0.5}"#), Some(ServerConfig { kill: true, sampling: 0.5, benchmark: false }));
+        assert_eq!(parse_config(br#"{}"#), Some(ServerConfig { kill: false, sampling: 1.0, benchmark: false }));
+        assert!(parse_config(br#"{"benchmark":true}"#).is_some_and(|c| c.benchmark), "#5219: the route's switch");
         let s = br#"{"session_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"}"#;
         assert!(sampled_in(s, 1.0));
         assert!(!sampled_in(s, 0.0));

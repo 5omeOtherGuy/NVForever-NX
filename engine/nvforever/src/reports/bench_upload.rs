@@ -1,0 +1,448 @@
+//! Sending a finished benchmark result by hand (#5090; docs/design/player-reports.md §3.4),
+//! the reports' side: who may send it and where, writing it to the reports folder, one
+//! attempt at sending it, and the results an earlier attempt kept. The payload itself is
+//! made by the benchmark (`crate::benchmark::upload`).
+//!
+//! - **Consent** [owner, #5219 answer 1]: reports must be on (`[Reports] Send=1` for the
+//!   current [`super::CONSENT_VERSION`], with an install ID and delete token): the result
+//!   carries the install ID and the server refuses one without it. `--benchmark-upload` is
+//!   the opt-in for that one result. `NVF_REPORTS=1` turns reports on without asking, as for
+//!   any run, and then sends only to `NVF_REPORTS_ENDPOINT`.
+//! - **Where it goes**: as a hand report ([`super::hand_destination`]): `NVF_REPORTS_ENDPOINT`;
+//!   nothing from a developer or test run without it; `[Reports] Endpoint`; the project's
+//!   server only from an official build. `NVF_REPORTS=0` sends nothing, endpoint or not.
+//! - **On disk first**: `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, the JSON
+//!   as it is sent (before gzip), then moved to `reports\sent\` when accepted, deleted when
+//!   refused (`400`, `403`, `410`, `413`), kept when there was no answer, a `429` or `5xx`,
+//!   or the server is not taking results (`kill`, `503`, `benchmark: false`); a kept result
+//!   is sent by the reports' own sender at a later start with reports on (upload.rs).
+//! - **The wire** (#5219, the maintainer's answer 4): `/v1/config` first; then
+//!   `POST /v1/benchmark`, multipart with one part `result` (`result.json.gz`, gzip JSON),
+//!   the headers `X-NVF-Build` and `X-NVF-Delete-Token`; `202 {id, ref}`. One attempt, with
+//!   the uploader's timeout. The result is private like every report [owner, #5219 answer 2]:
+//!   the `ref` names it for the project, it is no public page.
+
+use super::upload::{self, Outcome};
+use fnv_install::reports::Reports;
+use fnv_install::EngineHome;
+use std::path::{Path, PathBuf};
+
+/// The payload's schema (#5219).
+pub const SCHEMA: &str = "nvf-benchmark/1";
+/// The largest result sent, compressed (#5219).
+pub const MAX_COMPRESSED: usize = 256 * 1024;
+/// The route.
+pub const ROUTE: &str = "/v1/benchmark";
+/// Why nothing is sent for a player without reports on, and where to turn them on.
+pub const REPORTS_OFF: &str = "uploads need reports turned on (Settings > Gameplay > Bug Reports)";
+
+/// Who a result is sent as and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sender {
+    pub install_id: String,
+    pub delete_token: String,
+    pub endpoint: String,
+}
+
+/// What the decision reads: the INI's `[Reports]` and this run's environment.
+#[derive(Debug, Clone, Default)]
+pub struct Inputs {
+    pub send: Option<bool>,
+    pub consent_version: Option<u32>,
+    pub install_id: Option<String>,
+    pub delete_token: Option<String>,
+    /// `[Reports] Endpoint`.
+    pub ini_endpoint: Option<String>,
+    /// `NVF_REPORTS=1`.
+    pub test_on: bool,
+    /// `NVF_REPORTS=0`.
+    pub env_off: bool,
+    /// `NVF_REPORTS_ENDPOINT`.
+    pub endpoint_env: Option<String>,
+    /// Why this run holds reports back (`super::forced_off`: `--data`, a test aid, ...).
+    pub forced_off: Option<&'static str>,
+    pub official: bool,
+    /// `NVF_REPORTS_PRODUCTION=1`.
+    pub production: bool,
+}
+
+/// Whether a result may be sent and where (module notes); the reason when not, in words a
+/// line of the log can carry.
+pub fn decide(i: &Inputs) -> Result<Sender, String> {
+    if i.env_off {
+        return Err("reports are off for this run (NVF_REPORTS=0)".into());
+    }
+    if !i.test_on && (i.send != Some(true) || i.consent_version.unwrap_or(0) < super::CONSENT_VERSION) {
+        return Err(REPORTS_OFF.into());
+    }
+    let (Some(install_id), Some(delete_token)) = (&i.install_id, &i.delete_token) else {
+        return Err(format!("{REPORTS_OFF}; [Reports] has no InstallId or DeleteToken"));
+    };
+    let endpoint_env = i.endpoint_env.as_deref().filter(|e| !e.trim().is_empty());
+    if i.test_on && endpoint_env.is_none() {
+        return Err("NVF_REPORTS=1 sends only to NVF_REPORTS_ENDPOINT, never to the project's server".into());
+    }
+    let endpoint = super::hand_destination(endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), i.official, i.production)?;
+    Ok(Sender { install_id: install_id.clone(), delete_token: delete_token.clone(), endpoint })
+}
+
+/// [`decide`] for this run. `developer_data`: `--data` / `NVFOREVER_DATA` was given.
+pub fn sender(developer_data: bool) -> Result<Sender, String> {
+    if cfg!(target_os = "android") {
+        return Err("this platform sends no reports".into());
+    }
+    let home = EngineHome::user().ok_or("no engine home to read [Reports] from")?;
+    let flag = |v: &str| std::env::var("NVF_REPORTS").is_ok_and(|s| s.trim() == v);
+    let (test_on, env_off) = (flag("1"), flag("0"));
+    let endpoint_env = std::env::var("NVF_REPORTS_ENDPOINT").ok().filter(|e| !e.trim().is_empty());
+    let mut r = Reports::load(&home);
+    // As at a game's start (`super::choose`): the test switch turns reports on without
+    // asking, here only when there is a test server to send to.
+    if test_on && endpoint_env.is_some() && (r.send != Some(true) || r.install_id.is_none() || r.delete_token.is_none()) {
+        r = super::store_choice(&home, true)?;
+    }
+    decide(&Inputs {
+        send: r.send,
+        consent_version: r.consent_version,
+        install_id: r.install_id,
+        delete_token: r.delete_token,
+        ini_endpoint: r.endpoint,
+        test_on,
+        env_off,
+        endpoint_env,
+        forced_off: super::forced_off(developer_data),
+        official: super::OFFICIAL_BUILD,
+        production: super::production_allowed(),
+    })
+}
+
+/// The reports folders `pending` and `sent`, created and checked.
+pub fn folders() -> Result<(PathBuf, PathBuf), String> {
+    let home = EngineHome::user().ok_or("no engine home for the reports folder")?;
+    let root = home.reports();
+    let (pending, sent) = (root.join("pending"), root.join("sent"));
+    for d in [&pending, &sent] {
+        fnv_install::guard_write(d, None).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    Ok((pending, sent))
+}
+
+/// A result's file name: `benchmark-<UTC time>-<pid>.json`.
+pub fn file_name(unix_secs: u64, pid: u32) -> String {
+    format!("benchmark-{}-{pid}.json", crate::crash::stamp(unix_secs))
+}
+
+/// Write the result (the JSON as sent, before gzip) into `pending`, where the player can
+/// read it; its path.
+pub fn write_pending(pending: &Path, json: &[u8], unix_secs: u64, pid: u32) -> Result<PathBuf, String> {
+    let file = pending.join(file_name(unix_secs, pid));
+    fnv_install::guard_write(&file, None).map_err(|e| e.to_string())?;
+    std::fs::write(&file, json).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file)
+}
+
+/// What became of one attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub outcome: Outcome,
+    /// The status, or why nothing was posted.
+    pub why: String,
+    /// The server's name for the result (`ref` of its `202`).
+    pub reference: Option<String>,
+}
+
+/// The server's answer to a post (`None`: no answer) as an [`Attempt`].
+pub fn answer(a: Option<(u16, Vec<u8>)>) -> Attempt {
+    let status = a.as_ref().map(|(s, _)| *s);
+    let reference = a
+        .as_ref()
+        .filter(|(s, _)| (200..300).contains(s))
+        .and_then(|(_, b)| serde_json::from_slice::<serde_json::Value>(b).ok())
+        .and_then(|v| v.get("ref").and_then(|r| r.as_str()).map(str::to_string));
+    let why = status.map_or_else(|| "no answer".to_string(), |s| format!("HTTP {s}"));
+    Attempt { outcome: upload::outcome(status), why, reference }
+}
+
+/// The multipart body of a result (`gz`: the gzip JSON) and its content type.
+pub fn body(gz: &[u8]) -> (Vec<u8>, String) {
+    upload::multipart(&[("result", "result.json.gz", "application/gzip", gz)])
+}
+
+/// One attempt (module notes): `/v1/config`, then the post. `get` and `post` are the
+/// uploader's `http` calls; tests give stand-ins.
+pub fn send_with(
+    endpoint: &str,
+    delete_token: &str,
+    gz: &[u8],
+    get: impl Fn(&str) -> Option<(u16, Vec<u8>)>,
+    post: impl Fn(&str, &[u8], &str, Option<&str>) -> Option<(u16, Vec<u8>)>,
+) -> Attempt {
+    let kept = |outcome, why: &str| Attempt { outcome, why: why.to_string(), reference: None };
+    let config = get(&format!("{endpoint}/v1/config")).and_then(|(s, b)| (s == 200).then(|| upload::parse_config(&b)).flatten());
+    let Some(config) = config else { return kept(Outcome::Keep, "the server could not be reached") };
+    if config.kill {
+        return kept(Outcome::Stop, "the server is not taking reports now");
+    }
+    if !config.benchmark {
+        return kept(Outcome::Stop, "the server is not taking benchmark results now");
+    }
+    let (body, ctype) = body(gz);
+    answer(post(&format!("{endpoint}{ROUTE}"), &body, &ctype, Some(delete_token)))
+}
+
+/// [`send_with`] over the network.
+pub fn send(s: &Sender, gz: &[u8]) -> Attempt {
+    send_with(&s.endpoint, &s.delete_token, gz, upload::http::get, upload::http::post_for)
+}
+
+/// Move or delete the pending `file` after an attempt (module notes); where it is now.
+pub fn settle(file: &Path, sent: &Path, outcome: Outcome) -> Option<PathBuf> {
+    match outcome {
+        Outcome::Sent => {
+            let to = sent.join(file.file_name()?);
+            Some(if std::fs::rename(file, &to).is_ok() { to } else { file.to_path_buf() })
+        }
+        Outcome::Drop => {
+            let _ = std::fs::remove_file(file);
+            None
+        }
+        Outcome::Keep | Outcome::Stop => Some(file.to_path_buf()),
+    }
+}
+
+/// The one line an upload by hand prints about its attempt.
+pub fn line(endpoint: &str, a: &Attempt, at: Option<&Path>) -> String {
+    let at = at.map(|p| p.display().to_string()).unwrap_or_default();
+    match (a.outcome, &a.reference) {
+        (Outcome::Sent, Some(r)) => format!("benchmark upload: sent to {endpoint}, reference {r}; a copy is in {at}"),
+        (Outcome::Sent, None) => format!("benchmark upload: sent to {endpoint} (no reference in the answer); a copy is in {at}"),
+        (Outcome::Drop, _) => format!("benchmark upload: refused by {endpoint} ({}); the copy in the reports folder is deleted", a.why),
+        (Outcome::Keep | Outcome::Stop, _) => {
+            format!("benchmark upload: not sent to {endpoint} ({}); the result waits in {at} for a later start with reports on", a.why)
+        }
+    }
+}
+
+/// Kept results among `names` (a folder's file names, in `dir`), oldest first.
+pub fn kept_in(dir: &Path, names: &[String]) -> Vec<PathBuf> {
+    let mut v: Vec<&String> = names.iter().filter(|n| n.starts_with("benchmark-") && n.ends_with(".json")).collect();
+    v.sort();
+    v.into_iter().map(|n| dir.join(n)).collect()
+}
+
+/// Sent results to delete so the last `keep` remain (as the sessions, upload.rs `old_sent`).
+pub fn old_sent(dir: &Path, names: &[String], keep: usize) -> Vec<PathBuf> {
+    let all = kept_in(dir, names);
+    let n = all.len().saturating_sub(keep);
+    all.into_iter().take(n).collect()
+}
+
+/// Whether a kept result was written under `install_id`: one written before reports were
+/// turned off, or before "Delete my reports" made a new ID, is not sent under another.
+pub fn same_install(json: &[u8], install_id: &str) -> bool {
+    serde_json::from_slice::<serde_json::Value>(json).is_ok_and(|v| v["install_id"].as_str() == Some(install_id))
+}
+
+/// Send results kept by earlier attempts (upload.rs `send_all`, reports on, after the
+/// server's config said `benchmark: true`): oldest first, at most
+/// [`upload::MAX_PER_START`], stopping at the first that has to wait. How many were sent.
+pub fn resend(endpoint: &str, install_id: &str, delete_token: &str, files: &[PathBuf], sent: &Path, post: impl Fn(&str, &[u8], &str, Option<&str>) -> Option<(u16, Vec<u8>)>) -> usize {
+    let mut n = 0;
+    for file in files.iter().take(upload::MAX_PER_START) {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(json) = std::fs::read(file) else { continue };
+        if !same_install(&json, install_id) {
+            let _ = std::fs::remove_file(file);
+            bevy::log::info!("reports: {name} was written under another install ID; it is deleted unsent");
+            continue;
+        }
+        let gz = upload::gzip(&json);
+        if gz.len() > MAX_COMPRESSED {
+            let _ = std::fs::remove_file(file);
+            bevy::log::warn!("reports: {name} is over the server's cap; it is deleted unsent");
+            continue;
+        }
+        let (body, ctype) = body(&gz);
+        let a = answer(post(&format!("{endpoint}{ROUTE}"), &body, &ctype, Some(delete_token)));
+        settle(file, sent, a.outcome);
+        match a.outcome {
+            Outcome::Sent => {
+                n += 1;
+                bevy::log::info!("reports: sent {name}{}", a.reference.as_deref().map(|r| format!(", reference {r}")).unwrap_or_default());
+            }
+            Outcome::Drop => bevy::log::warn!("reports: the server refused {name} ({}); it is deleted", a.why),
+            Outcome::Keep | Outcome::Stop => {
+                bevy::log::info!("reports: {name} not sent ({}); kept for a later start", a.why);
+                break;
+            }
+        }
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn on() -> Inputs {
+        Inputs {
+            send: Some(true),
+            consent_version: Some(super::super::CONSENT_VERSION),
+            install_id: Some("id-1".into()),
+            delete_token: Some("tok-1".into()),
+            official: true,
+            ..Inputs::default()
+        }
+    }
+
+    #[test]
+    fn reports_must_be_on_and_carry_an_install_id() {
+        assert_eq!(decide(&on()).map(|s| s.endpoint), Ok(upload::DEFAULT_ENDPOINT.to_string()), "an official build with reports on");
+        for i in [
+            Inputs { send: None, ..on() },
+            Inputs { send: Some(false), ..on() },
+            Inputs { consent_version: Some(0), ..on() },
+            Inputs { install_id: None, ..on() },
+            Inputs { delete_token: None, ..on() },
+        ] {
+            let why = decide(&i).unwrap_err();
+            assert!(why.starts_with(REPORTS_OFF), "{why}");
+        }
+        assert_eq!(decide(&on()).unwrap().install_id, "id-1");
+    }
+
+    #[test]
+    fn the_gates_of_automatic_sending_hold() {
+        let local = Inputs { official: false, ..on() };
+        assert!(decide(&local).unwrap_err().contains("only official releases"), "a local build, no endpoint");
+        assert_eq!(decide(&Inputs { production: true, ..local.clone() }).unwrap().endpoint, upload::DEFAULT_ENDPOINT);
+        let env = Inputs { endpoint_env: Some("http://127.0.0.1:9/".into()), ..local.clone() };
+        assert_eq!(decide(&env).unwrap().endpoint, "http://127.0.0.1:9", "a test server");
+        assert_eq!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), ..local.clone() }).unwrap().endpoint, "https://self.example");
+        let dev = Inputs { forced_off: Some("a developer or smoke run (--data)"), ..on() };
+        assert!(decide(&dev).unwrap_err().starts_with("This run does not send reports (a developer or smoke run"), "--data, official or not");
+        assert_eq!(decide(&Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), ..dev }).unwrap().endpoint, "http://127.0.0.1:9");
+        assert!(decide(&Inputs { env_off: true, ..env }).unwrap_err().contains("NVF_REPORTS=0"), "NVF_REPORTS=0 even with a test server");
+    }
+
+    #[test]
+    fn the_test_switch_sends_only_to_a_test_server() {
+        let test = Inputs { test_on: true, send: None, consent_version: None, official: false, ..on() };
+        assert!(decide(&test).unwrap_err().contains("only to NVF_REPORTS_ENDPOINT"));
+        assert!(decide(&Inputs { official: true, ..test.clone() }).is_err(), "never the project's server");
+        let to = Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), forced_off: Some("a developer or smoke run (--data)"), ..test };
+        assert_eq!(decide(&to).unwrap().endpoint, "http://127.0.0.1:9");
+    }
+
+    /// `get` answering `config`, `post` answering `answer`, and what was posted.
+    fn attempt(config: Option<&str>, posted: Option<(u16, &str)>) -> (Attempt, Vec<(String, String, Option<String>)>) {
+        let calls = RefCell::new(Vec::new());
+        let a = send_with(
+            "http://127.0.0.1:9",
+            "tok-1",
+            b"gz",
+            |url| {
+                assert_eq!(url, "http://127.0.0.1:9/v1/config");
+                config.map(|c| (200, c.as_bytes().to_vec()))
+            },
+            |url, body, ctype, token| {
+                calls.borrow_mut().push((url.to_string(), format!("{ctype}\n{}", String::from_utf8_lossy(body)), token.map(str::to_string)));
+                posted.map(|(s, b)| (s, b.as_bytes().to_vec()))
+            },
+        );
+        (a, calls.into_inner())
+    }
+
+    #[test]
+    fn the_server_config_comes_first() {
+        let (a, posts) = attempt(None, Some((202, "{}")));
+        assert_eq!((a.outcome, posts.len()), (Outcome::Keep, 0), "no answer: kept, nothing posted");
+        let (a, posts) = attempt(Some(r#"{"kill":true,"benchmark":true}"#), Some((202, "{}")));
+        assert_eq!((a.outcome, posts.len()), (Outcome::Stop, 0), "kill");
+        let (a, posts) = attempt(Some(r#"{"kill":false}"#), Some((202, "{}")));
+        assert_eq!((a.outcome, posts.len()), (Outcome::Stop, 0), "a server that does not say it takes results");
+        let (a, posts) = attempt(Some(r#"{"benchmark":false}"#), Some((202, "{}")));
+        assert_eq!((a.outcome, posts.len()), (Outcome::Stop, 0), "benchmark: false");
+    }
+
+    #[test]
+    fn a_result_is_posted_as_one_gzip_part_with_the_token() {
+        let (a, posts) = attempt(Some(r#"{"benchmark":true}"#), Some((202, r#"{"id":"x","ref":"B-K7Q2M9TB"}"#)));
+        assert_eq!(a, Attempt { outcome: Outcome::Sent, why: "HTTP 202".into(), reference: Some("B-K7Q2M9TB".into()) });
+        let (url, body, token) = &posts[0];
+        assert_eq!(url, "http://127.0.0.1:9/v1/benchmark");
+        assert_eq!(token.as_deref(), Some("tok-1"));
+        assert!(body.starts_with("multipart/form-data; boundary="), "{body}");
+        assert!(body.contains("name=\"result\"; filename=\"result.json.gz\"\r\nContent-Type: application/gzip\r\n\r\ngz\r\n"), "{body}");
+    }
+
+    #[test]
+    fn the_answers_decide_the_file() {
+        let outcome = |s: Option<u16>| answer(s.map(|s| (s, b"{}".to_vec()))).outcome;
+        assert_eq!(outcome(Some(202)), Outcome::Sent);
+        for s in [400, 403, 410, 413] {
+            assert_eq!(outcome(Some(s)), Outcome::Drop, "{s}");
+        }
+        for s in [Some(429), Some(500), None] {
+            assert_eq!(outcome(s), Outcome::Keep, "{s:?}");
+        }
+        assert_eq!(outcome(Some(503)), Outcome::Stop);
+        assert_eq!(answer(Some((400, br#"{"ref":"no"}"#.to_vec()))).reference, None, "a refusal names nothing");
+        assert_eq!(answer(None).why, "no answer");
+    }
+
+    #[test]
+    fn a_file_is_moved_kept_or_deleted_and_kept_ones_are_resent() {
+        let dir = std::env::temp_dir().join(format!("nvf-bench-upload-{}", uuid::Uuid::new_v4()));
+        let (pending, sent) = (dir.join("pending"), dir.join("sent"));
+        std::fs::create_dir_all(&pending).unwrap();
+        std::fs::create_dir_all(&sent).unwrap();
+        let json = br#"{"schema":"nvf-benchmark/1","install_id":"id-1"}"#;
+        let a = write_pending(&pending, json, 1_700_000_000, 42).unwrap();
+        assert_eq!(a.file_name().unwrap(), "benchmark-20231114-221320-42.json");
+        assert_eq!(std::fs::read(&a).unwrap(), json, "the JSON as sent, readable");
+        assert_eq!(settle(&a, &sent, Outcome::Keep), Some(a.clone()));
+        assert!(a.exists());
+        // A later start sends the kept one (under the same ID) and drops one of another ID.
+        let b = write_pending(&pending, br#"{"install_id":"id-0"}"#, 1_600_000_000, 7).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&pending).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let kept = kept_in(&pending, &names);
+        assert_eq!(kept, [b.clone(), a.clone()], "oldest first");
+        let posts = RefCell::new(0);
+        let post = |url: &str, _: &[u8], _: &str, token: Option<&str>| {
+            assert_eq!((url, token), ("http://127.0.0.1:9/v1/benchmark", Some("tok-1")));
+            *posts.borrow_mut() += 1;
+            Some((202, br#"{"ref":"B-1"}"#.to_vec()))
+        };
+        assert_eq!(resend("http://127.0.0.1:9", "id-1", "tok-1", &kept, &sent, post), 1);
+        assert_eq!(*posts.borrow(), 1, "the other install's result is not posted");
+        assert!(!a.exists() && !b.exists());
+        assert!(sent.join(a.file_name().unwrap()).exists());
+        let c = write_pending(&pending, json, 1_800_000_000, 8).unwrap();
+        assert_eq!(settle(&c, &sent, Outcome::Drop), None);
+        assert!(!c.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_last_sent_results_are_kept() {
+        let names: Vec<String> = ["benchmark-20261201-100000-1.json", "benchmark-20261130-100000-2.json", "session-20261101-100000-3.json", "notes.txt"].map(String::from).to_vec();
+        let dir = Path::new("s");
+        assert_eq!(old_sent(dir, &names, 1), [dir.join("benchmark-20261130-100000-2.json")]);
+        assert!(old_sent(dir, &names, 5).is_empty());
+        assert!(same_install(br#"{"install_id":"a"}"#, "a") && !same_install(br#"{"install_id":"b"}"#, "a") && !same_install(b"x", "a"));
+    }
+
+    #[test]
+    fn the_line_says_what_became_of_it() {
+        let at = Path::new("home/reports/sent/benchmark-x.json");
+        let sent = Attempt { outcome: Outcome::Sent, why: "HTTP 202".into(), reference: Some("B-1".into()) };
+        assert!(line("http://e", &sent, Some(at)).starts_with("benchmark upload: sent to http://e, reference B-1; a copy is in "));
+        let kept = Attempt { outcome: Outcome::Keep, why: "the server could not be reached".into(), reference: None };
+        assert!(line("http://e", &kept, Some(at)).contains("(the server could not be reached); the result waits in "));
+        let refused = Attempt { outcome: Outcome::Drop, why: "HTTP 400".into(), reference: None };
+        assert!(line("http://e", &refused, None).contains("refused by http://e (HTTP 400)"));
+    }
+}

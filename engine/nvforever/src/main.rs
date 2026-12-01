@@ -736,6 +736,11 @@ struct Args {
     /// scenes and --benchmark-actors keep one process per scene).
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_process: Option<benchmark::Process>,
+    /// After the run, send the result to NVForever's report server (#5090): written first to
+    /// the reports folder in the engine home, sent once. Needs reports turned on (Settings >
+    /// Gameplay > Bug Reports); without them nothing is written or sent.
+    #[arg(long, requires = "benchmark")]
+    benchmark_upload: bool,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,

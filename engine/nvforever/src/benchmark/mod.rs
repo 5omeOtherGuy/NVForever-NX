@@ -67,7 +67,7 @@ struct SceneJob {
 /// process, else one each.
 fn batches(count: usize, process: Process) -> Vec<Range<usize>> {
     match process {
-        Process::Shared if count > 0 => vec![0..count],
+        Process::Shared if count > 0 => std::iter::once(0..count).collect(),
         _ => (0..count).map(|i| i..i + 1).collect(),
     }
 }
@@ -627,15 +627,17 @@ mod tests {
         );
         let shared = parse(&["--benchmark", "all", "--benchmark-process", "shared"]).unwrap();
         assert_eq!(shared.benchmark_process, Some(Process::Shared));
-        assert!(parse(&["--benchmark-process", "shared"]).is_err());
+        // Without a mode on the line (the default mode adds --play, which --benchmark conflicts
+        // with, and clap then drops the requirement), the option needs --benchmark.
+        assert!(Args::try_parse_from(["nvforever", "--benchmark-process", "shared"]).is_err());
         assert!(parse(&["--benchmark", "all", "--benchmark-process", "warm"]).is_err());
     }
 
     #[test]
     fn shared_runs_batch_a_presets_world_routes_and_scale_the_deadline() {
         assert_eq!(batches(5, Process::Fresh), [0..1, 1..2, 2..3, 3..4, 4..5]);
-        assert_eq!(batches(5, Process::Shared), [0..5]);
-        assert_eq!(batches(1, Process::Shared), [0..1]);
+        assert_eq!(batches(5, Process::Shared), [Range { start: 0, end: 5 }]);
+        assert_eq!(batches(1, Process::Shared), [Range { start: 0, end: 1 }]);
         assert!(batches(0, Process::Shared).is_empty());
         assert_eq!(process_mode(Process::Shared, false, false), Process::Shared);
         assert_eq!(process_mode(Process::Shared, true, false), Process::Fresh);

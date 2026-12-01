@@ -8064,7 +8064,10 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<LoadList>().import.status, Some(fos_import::Status::Unavailable));
 
-        app.world_mut().spawn((PointerState::Pressed, PauseButton::OpenImport));
+        let source_dir = tempfile::tempdir().unwrap();
+        let world = app.world_mut();
+        world.resource_mut::<LoadList>().import.test_scan_dir = Some(source_dir.path().to_owned());
+        world.spawn((PointerState::Pressed, PauseButton::OpenImport));
         app.update();
         assert!(app.world().resource::<LoadList>().import.originals.is_some());
         let start = std::time::Instant::now();
@@ -8073,8 +8076,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
             app.update();
         }
-        // Use a deterministic empty model for the Back transition.
-        app.world_mut().resource_mut::<LoadList>().import.originals = Some(Vec::new());
+        let import = &app.world().resource::<LoadList>().import;
+        assert!(import.originals.as_ref().is_some_and(Vec::is_empty));
+        assert_eq!(import.status, None);
         press_only(&mut app, KeyCode::Escape);
         app.update();
         assert!(matches!(*app.world().resource::<Page>(), Page::Load { .. }));

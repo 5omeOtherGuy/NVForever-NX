@@ -46,6 +46,7 @@ fn standard_dirs() -> Vec<PathBuf> {
 }
 
 /// The smoke runner supplies an isolated directory, or "off" to scan no directories.
+#[cfg(not(test))]
 fn scan_dirs() -> Vec<PathBuf> {
     match std::env::var_os("NVF_PLAY_TEST_ORIGINAL_SAVE_DIR") {
         Some(dir) if dir == "off" || dir.is_empty() => {
@@ -258,6 +259,8 @@ pub(super) struct Import {
     pub first: usize,
     pub status: Option<Status>,
     job: Option<JoinHandle<Outcome>>,
+    #[cfg(test)]
+    pub test_scan_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,7 +355,13 @@ impl Import {
         self.originals = Some(Vec::new());
         self.selected = 0;
         self.first = 0;
-        self.start(Status::Scanning, || Outcome::Scanned(scan(&scan_dirs())));
+        #[cfg(test)]
+        let source_dirs = self.test_scan_dir.iter().cloned().collect::<Vec<_>>();
+        self.start(Status::Scanning, move || {
+            #[cfg(not(test))]
+            let source_dirs = scan_dirs();
+            Outcome::Scanned(scan(&source_dirs))
+        });
     }
 
     fn close_panel(&mut self) {

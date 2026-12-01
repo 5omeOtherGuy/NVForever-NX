@@ -811,6 +811,19 @@ fn the_grazing_clamp_bounds_the_parallax_shift() {
     assert!(shader.contains(&format!("/ max(view_steepness, {PARALLAX_MIN_STEEPNESS});")), "the vendored march clamps at the same steepness");
 }
 
+/// #5134: a texel at full height is hit at the first tap, so the vendored march returns the
+/// unshifted coordinates before any step (and before the relief refinement's step back), as
+/// the terrain march does.
+#[test]
+fn the_vendored_march_returns_at_once_at_full_height() {
+    let shader = include_str!("../../../vendor/bevy_pbr/src/render/parallax_mapping.wesl");
+    let first_tap = shader.find("var texture_depth = sample_depth_map(uv, material_bind_group_slot);").expect("the first tap");
+    let guard = shader.find("if texture_depth <= 0.0 {").expect("the top guard");
+    assert!(shader[guard..].trim_start_matches("if texture_depth <= 0.0 {").trim_start().starts_with("return original_uv;"));
+    let steep = shader.find("for (var i: i32 = 0; texture_depth > current_layer_depth").expect("the steep march");
+    assert!(first_tap < guard && guard < steep, "the guard sits between the first tap and the march");
+}
+
 /// #2979 review: a material made on a copy of a drawn mesh (an actor's texture set, here one
 /// giving a normal map to a shape whose drawn mesh has no tangents) records the drawn mesh's
 /// tangents, so a later swap to a diffuse with a height map puts none on; the same material

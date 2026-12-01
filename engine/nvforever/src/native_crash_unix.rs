@@ -601,7 +601,8 @@ fn compose_thread_line(tid: libc::c_int, main: bool, name: &[u8], line: &mut Lin
         line.push(b"unknown");
     }
     for &b in name {
-        line.push(if (0x20..0x7f).contains(&b) { &[b][..] } else { b"?" });
+        let shown = if (0x20..0x7f).contains(&b) { b } else { b'?' };
+        line.push(&[shown]);
     }
     line.push(b"\n");
     line.len

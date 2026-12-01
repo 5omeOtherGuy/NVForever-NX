@@ -347,7 +347,7 @@ impl Default for DetailCapture { fn default() -> Self { Self::Colour("not-captur
 
 /// [design] A flattened LAND draw belongs to the cell across page bakes.
 pub struct CaptureMesh {
-    storage: Mutex<CaptureMeshStorage>,
+    storage: Mutex<Option<CaptureMeshStorage>>,
 }
 
 #[allow(clippy::large_enum_variant, reason = "Keep the pending mesh inline to avoid a heap allocation per capture.")]
@@ -358,22 +358,24 @@ enum CaptureMeshStorage {
 
 impl CaptureMesh {
     fn new(mesh: Mesh) -> Self {
-        Self { storage: Mutex::new(CaptureMeshStorage::Cpu(mesh)) }
+        Self { storage: Mutex::new(Some(CaptureMeshStorage::Cpu(mesh))) }
     }
 
-    fn upload(&self, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
-        let mut storage = self.storage.lock().unwrap();
-        match &mut *storage {
-            CaptureMeshStorage::Gpu(handle) => handle.clone(),
-            CaptureMeshStorage::Cpu(source) => {
-                // Move the data out while holding the lock, then replace it with the strong handle.
-                let mut source = std::mem::replace(source, Mesh::new(source.primitive_topology(), RenderAssetUsages::RENDER_WORLD));
-                source.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                let handle = meshes.add(source);
-                *storage = CaptureMeshStorage::Gpu(handle.clone());
-                handle
-            }
+    fn is_unavailable(&self) -> bool {
+        // An empty slot can only persist if the upload unwinds after taking the mesh.
+        self.storage.is_poisoned() && self.storage.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+    }
+
+    fn upload(&self, meshes: &mut Assets<Mesh>) -> Option<Handle<Mesh>> {
+        let mut storage = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(CaptureMeshStorage::Gpu(handle)) = &*storage {
+            return Some(handle.clone());
         }
+        let Some(CaptureMeshStorage::Cpu(mut source)) = storage.take() else { return None };
+        source.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        let handle = meshes.add(source);
+        *storage = Some(CaptureMeshStorage::Gpu(handle.clone()));
+        Some(handle)
     }
 }
 
@@ -1664,6 +1666,7 @@ pub fn update_cache(
             && (origin.0..origin.0 + 3).contains(&c.grid.0)
             && (origin.1..origin.1 + 3).contains(&c.grid.1)
             && c.heights.len() == layout.side() * layout.side()
+            && !c.quadrants.iter().any(|(mesh, _)| mesh.is_unavailable())
     }).collect();
     resident.sort_by_key(|(_, c)| c.grid);
     let keys: Vec<_> = resident.iter().map(|(entity, c)| {
@@ -1770,8 +1773,9 @@ pub fn update_cache(
         encode_surface_cell(layout, &mut heights, slot, cell, &slots);
         if copied.contains(&cell.grid) { continue; }
         for (mesh, draw) in &cell.quadrants {
+            let Some(handle) = mesh.upload(&mut meshes) else { continue };
             let mut entity = commands.spawn((
-                bevy::render::batching::NoAutomaticBatching, Mesh3d(mesh.upload(&mut meshes)),
+                bevy::render::batching::NoAutomaticBatching, Mesh3d(handle),
                 Transform::from_xyz(slot.0 as f32 * 4096.0, slot.1 as f32 * 4096.0, 0.0),
                 RenderLayers::layer(BAKE_LAYER), bevy::light::NotShadowCaster,
                 bevy::light::NotShadowReceiver, ChildOf(root),
@@ -1814,6 +1818,7 @@ pub fn update_cache(
         if !resident.iter().any(|(_, c)| c.grid == (x, y)) {
             let reason = if !streamer.loaded.contains_key(&(x, y)) { "not-loaded" }
                 else if cells.iter().any(|(e, c)| c.grid == (x, y) && c.world == world.world && colour_missing.contains(&e)) { "missing-colour-image" }
+                else if cells.iter().any(|(_, c)| c.grid == (x, y) && c.world == world.world && c.quadrants.iter().any(|(mesh, _)| mesh.is_unavailable())) { "missing-capture-mesh" }
                 else if cells.iter().any(|(_, c)| c.grid == (x, y) && c.world == world.world) { "invalid-prepared-heights" }
                 else { "no-prepared-LAND" };
             excluded.push(format!("({x}, {y}):{reason}"));
@@ -2433,11 +2438,11 @@ pub(crate) mod tests {
             let biases: Vec<_> = single.iter().filter(|m| m.layer).map(|m| (m.depth_bias, SurfaceCaptureKey::from(*m).raster_bias)).collect();
             assert!(biases.iter().all(|&(sort, raster)| nvf_assets::nif_material::sorts_first(sort) && raster == nvf_assets::nif_material::raster_bias(sort as i32)), "{biases:?}");
             assert!(surface.quadrants.iter().all(|(mesh, _)| match &*mesh.storage.lock().unwrap() {
-                CaptureMeshStorage::Cpu(mesh) => match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+                Some(CaptureMeshStorage::Cpu(mesh)) => match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
                     Some(VertexAttributeValues::Float32x3(p)) => p.iter().all(|v| v[2] == 0.0),
                     _ => false,
                 },
-                CaptureMeshStorage::Gpu(_) => false,
+                _ => false,
             }), "copies are flat");
 
             // The publication: the production cache update around a camera in the cell.
@@ -3076,13 +3081,48 @@ pub(crate) mod tests {
         app.world_mut().run_system_once(update_cache).unwrap();
     }
     #[test]
+    fn poisoned_capture_mesh_recovers_and_reuses_its_handle() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let source = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]]);
+        let capture = CaptureMesh::new(source);
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let _storage = capture.storage.lock().unwrap();
+            panic!("poison the capture lock before uploading");
+        }));
+        assert!(poisoned.is_err());
+        assert!(capture.storage.is_poisoned());
+        assert!(!capture.is_unavailable());
+
+        let mut meshes = Assets::default();
+        let first = capture.upload(&mut meshes).unwrap();
+        let uploaded = meshes.get(&first).unwrap();
+        assert_eq!(uploaded.count_vertices(), 1);
+        assert_eq!(uploaded.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(capture.upload(&mut meshes), Some(first));
+        assert_eq!(meshes.len(), 1);
+
+        let interrupted = CaptureMesh::new(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()));
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let mut storage = interrupted.storage.lock().unwrap();
+            assert!(storage.take().is_some());
+            panic!("interrupt the upload after taking the source mesh");
+        }));
+        assert!(poisoned.is_err());
+        assert!(interrupted.is_unavailable());
+        assert!(interrupted.upload(&mut meshes).is_none());
+        assert_eq!(meshes.len(), 1);
+    }
+
+    #[test]
     fn repeated_page_bakes_reuse_the_cell_mesh() {
         let (mut app, _files) = cache_fixture();
         let entity = app.world().resource::<Streamer>().loaded[&(0, 0)];
         let first = {
             let cell = app.world().get::<SurfaceCell>(entity).unwrap();
             let storage = cell.quadrants[0].0.storage.lock().unwrap();
-            let CaptureMeshStorage::Gpu(handle) = &*storage else {
+            let Some(CaptureMeshStorage::Gpu(handle)) = &*storage else {
                 panic!("the first bake uploads the capture");
             };
             handle.id()
@@ -3982,7 +4022,7 @@ pub(crate) mod tests {
             assert!(!captured.quadrants.is_empty());
             for (mesh, _) in &captured.quadrants {
                 let storage = mesh.storage.lock().unwrap();
-                let CaptureMeshStorage::Cpu(mesh) = &*storage else { panic!("capture has not baked"); };
+                let Some(CaptureMeshStorage::Cpu(mesh)) = &*storage else { panic!("capture has not baked"); };
                 assert_eq!(mesh.count_vertices(), QUAD_SIDE * QUAD_SIDE, "folds={folds}: a bake copy at the LAND grid's resolution");
             }
             for d in &captured.detail {

@@ -2985,7 +2985,7 @@ fn start_days(day: Option<f32>, sky_day: Option<f32>, plugins: Option<f32>) -> (
 }
 
 /// The arguments handed to the next run (handoff.rs). Drop flags chosen by the save or
-/// the window, and one-time lobby requests. An active host carries its lobby separately.
+/// the window, and one-time lobby requests (with the co-op follower). An active host carries its lobby separately.
 fn restart_args(args: &[String]) -> Vec<String> {
     const VALUED: &[&str] = &[
         "--load", "--load-refused", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather",
@@ -2998,7 +2998,8 @@ fn restart_args(args: &[String]) -> Vec<String> {
     while i < args.len() {
         let a = &args[i];
         let name = a.split('=').next().unwrap_or(a);
-        if a == "--new-game" || a == "--menu" || a == "--window-maximized" {
+        // `--pilot-follow` follows a lobby's host, so it goes with `--join` (which it needs).
+        if a == "--new-game" || a == "--menu" || a == "--window-maximized" || a == "--pilot-follow" {
             i += 1;
             continue;
         }
@@ -3549,6 +3550,12 @@ mod tests {
     fn a_restart_for_a_load_drops_what_the_save_decides() {
         let a: Vec<String> = ["--data", "D", "--cell", "Goodsprings", "--play", "--menu", "--pos=-1,2,3", "--new-game", "--hour", "9", "--preview-weather=Rain", "--no-music", "--load", "old", "--load-refused=old: why", "--size", "1600x900", "--window-at=-8,0", "--window-maximized", "--handoff", "f"].map(String::from).to_vec();
         assert_eq!(restart_args(&a), ["--data", "D", "--play", "--no-music"]);
+    }
+
+    #[test]
+    fn a_restart_drops_the_co_op_follower_with_its_lobby() {
+        let a: Vec<String> = ["--play", "--join", "127.0.0.1:47990", "--pilot-follow", "--pilot-minutes", "22"].map(String::from).to_vec();
+        assert_eq!(restart_args(&a), ["--play", "--pilot-minutes", "22"]);
     }
 
     #[test]

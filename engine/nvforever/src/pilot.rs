@@ -5482,6 +5482,12 @@ const NEVER_JOINED_SECS: f64 = 600.0;
 const FOLLOW_RETRY_SECS: f64 = 10.0;
 /// Where both players are is logged this often.
 const FOLLOW_LOG_SECS: f64 = 10.0;
+/// A follower that is apart from the host and has not moved this far in [`FOLLOW_STALL_SECS`]
+/// is caught (the walk's own stuck checks can loop: off the navmesh west of Freeside, put
+/// back on it every frame and never there, 16 minutes in bleed-me-dry, 2026-12-01
+/// [observed]): it is put by the host's player, a stand-in, and reported.
+const FOLLOW_STALL_UNITS: f32 = 100.0;
+const FOLLOW_STALL_SECS: f64 = 30.0;
 
 /// The co-op follower's state (`--pilot-follow`): a guest's pilot that keeps by the
 /// host's player, as a friend playing along does, while the host's pilot plays the
@@ -5504,6 +5510,10 @@ struct Follow {
     puts: u32,
     behind: u32,
     no_way: Vec<String>,
+    /// Where and since when the guest last moved [`FOLLOW_STALL_UNITS`] while apart, and
+    /// the times it was caught.
+    moved: Option<(f64, Space, [f32; 3])>,
+    stalls: u32,
     longest_apart: f64,
     near_secs: f64,
     total_secs: f64,
@@ -5513,7 +5523,7 @@ impl Follow {
     fn report(&self) -> Json {
         let near = if self.total_secs > 0.0 { (self.near_secs / self.total_secs * 100.0).round() / 100.0 } else { 0.0 };
         json!({
-            "puts": self.puts, "left_behind": self.behind, "no_way": self.no_way,
+            "puts": self.puts, "stalls": self.stalls, "left_behind": self.behind, "no_way": self.no_way,
             "longest_apart_s": self.longest_apart.round(), "near_share": near, "seconds_with_host": self.total_secs.round(),
         })
     }
@@ -5585,6 +5595,21 @@ fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_
     if talking {
         leave_talk(p, h, false);
         return false;
+    }
+    if same && d <= FOLLOW_FAR {
+        f.moved = None;
+    } else {
+        let (at, sp, pos) = *f.moved.get_or_insert((now, me.space, me.pos));
+        if sp != me.space || hdist(pos, me.pos) > FOLLOW_STALL_UNITS {
+            f.moved = Some((now, me.space, me.pos));
+        } else if now - at > FOLLOW_STALL_SECS {
+            f.stalls += 1;
+            f.puts += 1;
+            p.finding("follow_stuck", format!("the guest at {:?} ({:.0}, {:.0}, {:.0}) moved under {FOLLOW_STALL_UNITS:.0} units in {FOLLOW_STALL_SECS:.0} s while apart from the host at {space:?} {feet:?}: put by the host's player", me.space, me.pos[0], me.pos[1], me.pos[2]));
+            h.put(Place { space, pos: feet });
+            (f.walk, f.moved) = (None, None);
+            return false;
+        }
     }
     if let Some(mut w) = f.walk.take() {
         let moved = w.goal.space != space || hdist(w.goal.pos, feet) > FOLLOW_REPLAN;

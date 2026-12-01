@@ -46,12 +46,6 @@ ignore = [
     # ab_glyph), which Bevy 0.20 pins; look again at the next Bevy upgrade
     # (docs/design/dependencies.md).
     { id = "RUSTSEC-2026-0192", reason = "unmaintained, via winit's sctk-adwaita in Bevy 0.20; no upgrade available" },
-    # curve25519-dalek's AVX-512 backend can give wrong scalar multiplications (#5000). The
-    # engine gets 4.1.3 only through snow 0.10 (nvf-coop's Noise handshake). For 4.0.0-4.1.3
-    # the advisory's fix is "compile on stable": that backend needs nightly, and NVForever
-    # builds on stable with no backend cfg. Its suggested upgrade (>= 5.1.0) waits for snow to
-    # take curve25519-dalek 5; look again then.
-    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, which needs nightly; we build on stable (via snow 0.10, #5000)" },
 ]
 
 [bans]

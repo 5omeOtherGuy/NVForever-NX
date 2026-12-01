@@ -406,6 +406,9 @@ pub const THREAT_RANGE: f32 = 2500.0;
 pub const DEFEND_SECS: f64 = 60.0;
 
 pub struct PilotPlugin {
+    /// A co-op guest's pilot that follows the host's player instead of playing chains
+    /// (`--pilot-follow`, [`follow_host`]).
+    pub follow: bool,
     pub chains: Vec<PathBuf>,
     pub expect: Vec<PathBuf>,
     pub out: Option<PathBuf>,
@@ -428,7 +431,7 @@ impl Plugin for PilotPlugin {
     fn build(&self, app: &mut App) {
         let loaded: Result<Vec<Chain>, String> = self.chains.iter().enumerate().map(|(k, c)| Chain::load(c, self.expect.get(k).map(PathBuf::as_path)).map_err(|e| format!("{}: {e}", c.display()))).collect();
         match loaded {
-            Ok(chains) if !chains.is_empty() => {
+            Ok(chains) if !chains.is_empty() || self.follow => {
                 for c in &chains {
                     info!("pilot: chain {}: {} steps{}", c.name, c.actions.len(), if c.expect.is_empty() { "" } else { ", compared with a headless trace" });
                 }
@@ -445,6 +448,11 @@ impl Plugin for PilotPlugin {
                 pilot.set_given = self.set_given;
                 pilot.save_load = self.save_load;
                 pilot.deadline = self.minutes.map(|m| m * 60.0);
+                if self.follow {
+                    info!("pilot: a co-op follower: the player follows the host's player, through doors, and records where it falls behind (--pilot-follow)");
+                    pilot.chain = "follow".into();
+                    pilot.follow = Some(Follow::default());
+                }
                 if let Some(from) = self.from {
                     info!("pilot: the first chain begins at step {from} (--pilot-from)");
                     pilot.i = from;
@@ -456,7 +464,7 @@ impl Plugin for PilotPlugin {
                         Err(e) => error!("pilot: {}: {e}", path.display()),
                     }
                 }
-                app.insert_resource(pilot).add_systems(Update, (drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks), held, close_engine_menus, out_of_time)).add_systems(Last, report_on_exit);
+                app.insert_resource(pilot).add_systems(Update, (drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks), held, close_engine_menus, out_of_time, story_log)).add_systems(Last, report_on_exit);
             }
             Ok(_) => error!("pilot: no chain"),
             Err(e) => error!("pilot: {e}"),
@@ -857,6 +865,8 @@ struct Pilot {
     divergences: Vec<Json>,
     findings: Vec<Json>,
     done: bool,
+    /// A co-op guest following the host's player (`--pilot-follow`).
+    follow: Option<Follow>,
 }
 
 impl Pilot {
@@ -941,6 +951,7 @@ impl Pilot {
             divergences: Vec::new(),
             findings: Vec::new(),
             done: false,
+            follow: None,
         };
         p.next_chain();
         p
@@ -1055,6 +1066,7 @@ impl Pilot {
             "format": REPORT_FORMAT, "campaign": self.campaign, "chains": self.chains_done, "last_title": self.title, "seconds": self.now.round(),
             "steps": self.steps, "observations": self.observations, "divergences": self.divergences, "findings": self.findings, "softlocks": softlocks,
             "headless": self.headless, "known_differences": self.known_seen,
+            "follow": self.follow.as_ref().map(Follow::report),
         })
     }
 }
@@ -4029,6 +4041,28 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
             None
         }
+        // A script's menu the step closes (the opening's race menu at VCG01 36) is left by
+        // its Done, as a player leaves it: closed from outside, the menu's end never reached
+        // Doc Mitchell's script and VCG01 stayed at 36 (stage 45 never came, 2026-12-01
+        // [observed]). A message box, or no script menu, is closed the headless way.
+        Action::CloseMenus { .. } if p.part == 0 && h.game(|g| g.menu.is_some_and(|m| m != fnv_game::game::menus::MESSAGE)) == Some(true) => {
+            let menu = h.game(|g| g.menu).flatten();
+            let done = h.script.answer(None, "the quest pilot's Done");
+            info!("pilot: step {}: menu {menu:?} left by its Done ({})", p.i, if done { "answered" } else { "not taken" });
+            if done {
+                p.part = 1;
+                return None;
+            }
+            h.game(|g| g.close_all_menus());
+            Some(None)
+        }
+        // The Done's answer is taken once the menu is down.
+        Action::CloseMenus { .. } if p.part == 1 => {
+            if h.game(|g| g.menu.is_none()) == Some(true) || p.now - p.step_from > 5.0 {
+                return Some(None);
+            }
+            None
+        }
         Action::GetMenus { menus, label } => {
             let read = h.game(|g| menus.iter().map(|c| (format!("menu.{c}"), json!(g.menu_open(*c)))).collect::<Map<String, Json>>()).unwrap_or_default();
             p.observe(label, &read, true);
@@ -5001,7 +5035,7 @@ fn drive(
     (mut travel, mut save): (MessageWriter<TravelRequest>, MessageWriter<nvf_play::save::SaveRequest>),
     (terminal, mut terminal_input): (Res<nvf_play::terminal::TerminalScreen>, MessageWriter<nvf_play::terminal::TerminalInput>),
     (wait_menu, mut wait_open, mut wait_input): (Res<nvf_play::wait::WaitMenu>, MessageWriter<nvf_play::wait::OpenWait>, MessageWriter<nvf_play::wait::WaitInput>),
-    mut exit: MessageWriter<AppExit>,
+    (mut exit, coop): (MessageWriter<AppExit>, Option<Res<crate::coop::Coop>>),
 ) {
     let p = &mut *pilot;
     // In play, in a conversation, and in a menu the scripts opened (the opening's menus,
@@ -5099,7 +5133,7 @@ fn drive(
     // detection counts it running, and the X-13 robobrain heard the pilot at 400 units
     // (Old World Blues, round 9, 2026-11-20: "sneaking, running", sound 41.5).
     h.intent.walk = h.control.sneak;
-    if watch_stall(p, &mut h) {
+    if p.follow.is_none() && watch_stall(p, &mut h) {
         return;
     }
     // A message box no step waits for: closed as a player presses OK.
@@ -5341,6 +5375,22 @@ fn drive(
         }
         return;
     }
+    if p.follow.is_some() {
+        let host = coop.as_deref().and_then(crate::coop::Coop::host_spot);
+        if follow_host(p, &mut h, host, *state.get() == PlayState::Dialogue) {
+            p.done = true;
+            let softlocks = watch.map_or(0, |w| w.found);
+            info!("pilot: follower done: {} findings in {:.0} s", p.findings.len(), p.now);
+            if let Some(out) = &p.out {
+                match serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
+                    Ok(()) => info!("pilot: report written to {}", out.display()),
+                    Err(e) => error!("pilot: report {}: {e}", out.display()),
+                }
+            }
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
     check_ai_due(p, &mut h, false);
     // Steps that take no time follow one another within the frame.
     for _ in 0..64 {
@@ -5396,6 +5446,209 @@ fn drive(
         }
     }
     exit.write(AppExit::Success);
+}
+
+/// The co-op follower (`--pilot-follow`) stops this near the host's player.
+const FOLLOW_NEAR: f32 = 250.0;
+/// It sets off again once the host is farther than this, or in another space.
+const FOLLOW_FAR: f32 = 450.0;
+/// A walk under way is planned again when the host has moved this far from its end.
+const FOLLOW_REPLAN: f32 = 600.0;
+/// Apart (another space, or this far) for [`BEHIND_SECS`]: a `left_behind` finding.
+const BEHIND_UNITS: f32 = 3000.0;
+const BEHIND_SECS: f64 = 120.0;
+/// The host unheard this long after it was heard: the host has left, the follower ends.
+const NO_HOST_SECS: f64 = 60.0;
+/// No host heard this long from the start: the join failed (`never_joined`).
+const NEVER_JOINED_SECS: f64 = 600.0;
+/// After a walk that cannot reach the host, the next is tried this much later.
+const FOLLOW_RETRY_SECS: f64 = 10.0;
+/// Where both players are is logged this often.
+const FOLLOW_LOG_SECS: f64 = 10.0;
+
+/// The co-op follower's state (`--pilot-follow`): a guest's pilot that keeps by the
+/// host's player, as a friend playing along does, while the host's pilot plays the
+/// chains. What it finds is what a second player meets in a co-op session: a way the
+/// host took that the guest cannot (a door only the host's script opened, a gap, a
+/// travel that took only the host), and the time it spent apart [design].
+#[derive(Default)]
+struct Follow {
+    walk: Option<Walk>,
+    /// When the host was last heard, and whether it ever was.
+    heard: Option<f64>,
+    ever: bool,
+    /// Since when the players have been apart, and whether that was reported.
+    apart_since: Option<f64>,
+    told_behind: bool,
+    retry_at: f64,
+    logged: f64,
+    /// Puts (walks cut short by a stand-in), times left behind, the reasons no walk
+    /// reached the host, the longest time apart, seconds near the host and in all.
+    puts: u32,
+    behind: u32,
+    no_way: Vec<String>,
+    longest_apart: f64,
+    near_secs: f64,
+    total_secs: f64,
+}
+
+impl Follow {
+    fn report(&self) -> Json {
+        let near = if self.total_secs > 0.0 { (self.near_secs / self.total_secs * 100.0).round() / 100.0 } else { 0.0 };
+        json!({
+            "puts": self.puts, "left_behind": self.behind, "no_way": self.no_way,
+            "longest_apart_s": self.longest_apart.round(), "near_share": near, "seconds_with_host": self.total_secs.round(),
+        })
+    }
+}
+
+/// The space a co-op place names.
+fn coop_space(place: nvf_coop::net::Place) -> Space {
+    match place {
+        nvf_coop::net::Place::Interior(c) => Space::Interior(c),
+        nvf_coop::net::Place::Exterior(w) => Space::World(w),
+    }
+}
+
+/// One frame of the co-op follower. Whether it is over (the host has left).
+fn follow_host(p: &mut Pilot, h: &mut Hands, host: Option<(nvf_coop::net::Place, [f32; 3])>, talking: bool) -> bool {
+    let Some(mut f) = p.follow.take() else { return false };
+    let done = follow_frame(p, &mut f, h, host, talking);
+    p.follow = Some(f);
+    done
+}
+
+fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_coop::net::Place, [f32; 3])>, talking: bool) -> bool {
+    let now = p.now;
+    let Some((place, feet)) = host else {
+        if f.ever && now - f.heard.unwrap_or(now) > NO_HOST_SECS {
+            info!("pilot: follower: the host has not been heard for {NO_HOST_SECS:.0} s: done");
+            return true;
+        }
+        if !f.ever && now > NEVER_JOINED_SECS {
+            p.finding("never_joined", format!("no host was heard in {NEVER_JOINED_SECS:.0} s: the guest never joined"));
+            return true;
+        }
+        return false;
+    };
+    if !f.ever {
+        info!("pilot: follower: the host is heard, at {:?} {feet:?}", coop_space(place));
+    }
+    (f.ever, f.heard) = (true, Some(now));
+    let dt = f64::from(h.dt);
+    f.total_secs += dt;
+    let space = coop_space(place);
+    let me = h.here();
+    let same = me.space == space;
+    let d = if same { hdist(me.pos, feet) } else { f32::INFINITY };
+    if !same || d > BEHIND_UNITS {
+        let since = *f.apart_since.get_or_insert(now);
+        f.longest_apart = f.longest_apart.max(now - since);
+        if !f.told_behind && now - since > BEHIND_SECS {
+            f.told_behind = true;
+            f.behind += 1;
+            p.finding("left_behind", format!("apart from the host for {BEHIND_SECS:.0} s: the guest at {:?} {:?}, the host at {space:?} {feet:?}", me.space, me.pos));
+        }
+    } else if let Some(since) = f.apart_since.take() {
+        if f.told_behind {
+            info!("pilot: follower: with the host again after {:.0} s apart", now - since);
+        }
+        f.told_behind = false;
+    }
+    if same && d <= FOLLOW_FAR {
+        f.near_secs += dt;
+    }
+    if now - f.logged >= FOLLOW_LOG_SECS {
+        f.logged = now;
+        let apart = if same { format!("{d:.0} units apart") } else { "another space".to_string() };
+        info!("pilot: follower: the host at {space:?} {feet:?}, the guest at {:?} {:?} ({apart})", me.space, me.pos);
+    }
+    // A conversation that opened on the guest is left: the host's pilot talks the quests
+    // through, and the guest's own picks would be a second player's choices.
+    if talking {
+        leave_talk(p, h, false);
+        return false;
+    }
+    if let Some(mut w) = f.walk.take() {
+        let moved = w.goal.space != space || hdist(w.goal.pos, feet) > FOLLOW_REPLAN;
+        if !moved {
+            match walk(p, &mut w, h) {
+                Walked::Going => f.walk = Some(w),
+                Walked::There => {}
+                Walked::Put => {
+                    f.puts += 1;
+                    info!("pilot: follower: put by the host's player without walking (a stand-in)");
+                }
+                Walked::No(why) => {
+                    info!("pilot: follower: cannot walk to the host at {space:?} {feet:?}: {why}");
+                    if !f.no_way.contains(&why) {
+                        p.finding("cannot_follow", format!("the guest at {:?} {:?} cannot walk to the host at {space:?} {feet:?}: {why}", me.space, me.pos));
+                        f.no_way.push(why);
+                    }
+                    f.retry_at = now + FOLLOW_RETRY_SECS;
+                }
+            }
+            return false;
+        }
+    }
+    if (!same || d > FOLLOW_FAR) && now >= f.retry_at {
+        f.walk = Some(walk_to(Place { space, pos: feet }, None, FOLLOW_NEAR, now, me.pos));
+    }
+    false
+}
+
+/// The state of one quest, for [`story_log`]: stage, running, ended, the stages done.
+type QuestLook = (i32, bool, bool, Vec<i32>);
+
+/// What [`story_log`] last logged, by view.
+#[derive(Default)]
+struct StoryLogged {
+    at: f64,
+    views: std::collections::BTreeMap<&'static str, std::collections::BTreeMap<FormId, QuestLook>>,
+}
+
+/// How often [`story_log`] looks (real seconds).
+const STORY_LOG_SECS: f64 = 0.5;
+
+/// A pilot's run in a co-op lobby, host or follower: each quest's state as it changes, one
+/// line each, with the wall clock so the two games' logs line up
+/// (`tools/smoke/pilot/coop_pair.py` compares them):
+/// `coop-story: <view> <quest> stage <n> running <0|1> ended <0|1> done <stages,> unix_ms <ms>`
+/// (the guest hears the host's newest stages done, so a stage that lasted a moment counts). The
+/// views: `host` (the host's quests), `guest-heard` (the host's story as the guest's game
+/// has it, `Game::coop_host_story`) and `guest-own` (the guest's own quests).
+fn story_log(real: Res<Time<Real>>, script: Res<ScriptState>, coop: Option<Res<crate::coop::Coop>>, mut last: Local<StoryLogged>) {
+    let now = real.elapsed_secs_f64();
+    if now - last.at < STORY_LOG_SECS {
+        return;
+    }
+    last.at = now;
+    let (Some(coop), Some(rt)) = (coop, script.rt.as_ref()) else { return };
+    let g = &rt.game;
+    let own = || g.quests.iter().filter(|(_, s)| s.running || s.completed || s.failed || !s.stages_done.is_empty()).map(|(q, s)| (*q, (s.stage(), s.running, s.completed || s.failed, s.stages_done.iter().copied().collect()))).collect::<std::collections::BTreeMap<_, _>>();
+    let views: Vec<(&'static str, std::collections::BTreeMap<FormId, QuestLook>)> = if coop.is_host() {
+        vec![("host", own())]
+    } else if coop.is_guest() {
+        let heard = g.coop_host_story.quests.iter().map(|(q, s)| (*q, (s.stage, s.running, s.ended, s.done.clone()))).collect();
+        vec![("guest-heard", heard), ("guest-own", own())]
+    } else {
+        return;
+    };
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    for (view, now_map) in views {
+        let was = last.views.entry(view).or_default();
+        for (q, look) in &now_map {
+            if was.get(q) != Some(look) {
+                let (stage, running, ended, done) = look;
+                let done = done.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+                info!("coop-story: {view} {:08X} stage {stage} running {} ended {} done {done} unix_ms {ms}", q.0, u8::from(*running), u8::from(*ended));
+            }
+        }
+        for q in was.keys().filter(|q| !now_map.contains_key(q)) {
+            info!("coop-story: {view} {:08X} gone unix_ms {ms}", q.0);
+        }
+        *was = now_map;
+    }
 }
 
 #[cfg(test)]

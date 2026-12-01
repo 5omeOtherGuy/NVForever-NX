@@ -598,6 +598,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
             // On the slide marker before the camera is placed, so the frame shows its view.
             .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
+            .add_systems(Update, scene::end_own_held_idle)
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
@@ -813,6 +814,15 @@ impl Coop {
 
     pub(crate) fn is_guest(&self) -> bool {
         self.link.as_ref().is_some_and(|l| !l.is_host())
+    }
+
+    /// A guest's: where the host's player is, as last heard (the quest pilot's follower,
+    /// `pilot.rs`). None while not joined, or the host is lost.
+    pub(crate) fn host_spot(&self) -> Option<(Place, [f32; 3])> {
+        if !self.is_guest() || self.host_lost {
+            return None;
+        }
+        self.host.map(|s| (s.place, s.feet))
     }
 
     /// Open a lobby on `port` ([`connect::host_link`]) with the host's choices: an online

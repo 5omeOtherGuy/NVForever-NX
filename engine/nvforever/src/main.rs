@@ -830,7 +830,7 @@ struct Args {
     pilot_given: bool,
     /// The pilot's player can be hurt and runs out of ammunition (god mode is on for
     /// the pilot otherwise).
-    #[arg(long, requires = "pilot")]
+    #[arg(long)]
     pilot_no_god: bool,
     /// Differences from the headless runs known not to be bugs (a JSON list of
     /// `{chain, label, reason}`): reported apart, not as divergences.
@@ -841,15 +841,21 @@ struct Args {
     pilot_save_load: bool,
     /// The run ends after this many minutes of real time, with the report written (a
     /// game's own `--run-seconds` does not count time in menus and dialogue).
-    #[arg(long, requires = "pilot")]
+    #[arg(long)]
     pilot_minutes: Option<f64>,
     /// The first chain begins at this step (0-based), from the game's state as loaded: a
     /// stall replayed from a save near it (with --load).
     #[arg(long, requires = "pilot")]
     pilot_from: Option<usize>,
     /// Where the pilot writes its report (`fnv.pilot.report/1`).
-    #[arg(long, requires = "pilot")]
+    #[arg(long)]
     pilot_out: Option<PathBuf>,
+    /// With --play and --join: the quest pilot follows the co-op host's player instead of
+    /// playing a chain (pilot.rs, co-op follower): through doors, fighting what attacks it,
+    /// and records where it falls behind. It ends when the host leaves. Both games log
+    /// their quests' states (`coop-story:`) for `tools/smoke/pilot/coop_pair.py` to compare.
+    #[arg(long, requires = "join", conflicts_with = "pilot")]
+    pilot_follow: bool,
     /// Walking speed of --npc-travel NPCs, game units per second.
     #[arg(long, default_value_t = nav::WALK_SPEED)]
     npc_speed: f32,
@@ -2706,8 +2712,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_systems(Update, (furniture::seat_orders, furniture::drive_actors).chain().after(nav::drive).before(locomotion::walk_test))
             .add_systems(Last, furniture::report);
     }
-    if !args.pilot.is_empty() {
-        app.add_plugins(pilot::PilotPlugin { chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
+    if !args.pilot.is_empty() || args.pilot_follow {
+        app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
     }
     if let Some(n) = nav_state {
         let follow = n.follow;

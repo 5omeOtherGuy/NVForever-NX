@@ -4732,7 +4732,8 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   (tint, contrast, brightness) is set aside so it is not laid over linear light twice, while
   the game's image-space modifiers still apply (imagespace.rs `effective_grade_base`). The
   eye adaptation meters both ways (lifting dark scenes and darkening bright ones) with its
-  own limits (`eye_adapt.rs`), and runs with the row even when Glow is off. The view is HDR under the row.
+  own limits (`eye_adapt.rs`), and runs with the row even when Glow is off; the game's
+  settings page keeps the row live then (#5135). The view is HDR under the row.
 - *Bloom*: with Glow on, the bloom takes the HDR picture's linear light (post.rs
   `new_with_hdr_glow`).
 - *Materials* (nif_material.wesl and .rs `NVF_PHYSICAL_PBR`, terrain.wesl): the shade light

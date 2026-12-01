@@ -278,9 +278,9 @@ fn advance(world: &mut World, field: &mut ReflectField, elapsed: Duration) -> Re
             return Ok(());
         }
         let Some(data) = world.get_resource::<GameData>().cloned() else { return Ok(()) };
-        let home = std::env::var_os("NVFOREVER_HOME").ok_or("missing explicit owned NVFOREVER_HOME")?;
+        let home = super::field_home(std::env::var_os("NVFOREVER_HOME"))?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| format!("output clock: {e}"))?.as_nanos();
-        let output = new_output_in(Path::new(&home), "pbr-reflect-field-output", stamp, std::process::id()).map_err(|e| format!("fresh run output: {e}"))?;
+        let output = new_output_in(&home, "pbr-reflect-field-output", stamp, std::process::id()).map_err(|e| format!("fresh run output: {e}"))?;
         write_fixture(&output).map_err(|e| format!("generated fixture: {e}"))?;
         let local = owned_data_of(&output, data.schema.clone(), &fixture())?;
         field.on = crate::reflection_cube::enabled();

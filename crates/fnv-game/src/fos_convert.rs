@@ -2521,6 +2521,10 @@ fn apply_nvse_cosave(
             inc_skip("cosave_array", "zero array ID");
             continue;
         }
+        if arr.id == u32::MAX {
+            inc_skip("cosave_array", "array ID leaves no room for the next allocation");
+            continue;
+        }
         if let Err(why) = owning_plugin_lower(arr.owning_mod) {
             inc_skip("cosave_array", why);
             continue;

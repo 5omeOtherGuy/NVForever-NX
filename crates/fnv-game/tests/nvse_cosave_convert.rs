@@ -711,3 +711,31 @@ fn cosave_nested_values_only_point_to_imported_arrays() {
     ]);
     assert!(restored.ext.array(2).unwrap().entries.is_empty());
 }
+
+#[test]
+fn cosave_rejects_max_array_id_before_the_next_allocation() {
+    let fx = build_fixture();
+    let fos = minimal_fos_with_created_ref(0xFF00_1321);
+    let mut parent = vec![4];
+    parent.extend(u32::MAX.to_le_bytes());
+    let cosave = array_cosave(&[
+        array_chunk(0xFF, 1, true, 1, &parent),
+        array_chunk(0xFF, u32::MAX, true, 0, &[]),
+    ]);
+    let opts = ConvertOptions {
+        kind: SaveKind::Manual,
+        plugins: fx.plugin_entries.clone(),
+        include_thumbnail: false,
+        cosave_present: true,
+    };
+    let converted = convert_fos_with_cosave(&fos, Some(&cosave), &fx.data, &fx.forms, &fx.refs, &opts).unwrap();
+    assert_eq!(converted.report.skipped["cosave_array: array ID leaves no room for the next allocation"], 1);
+
+    let world = World::new(&fx.forms, &fx.refs, fnv_sim::SimConfig::default());
+    let mut restored = Game::restore(&fx.data, world, GameConfig::default(), &converted.body.game).unwrap();
+    assert!(restored.ext.array(u32::MAX).is_none());
+    assert_eq!(restored.ext.array(1).unwrap().entries, [(XKey::Num(0.0), XVal::Ref(0))]);
+    let id = restored.ext.new_array(ArrayKind::List, Vec::new());
+    assert_eq!(id, 2);
+    assert!(restored.ext.array(id).is_some());
+}

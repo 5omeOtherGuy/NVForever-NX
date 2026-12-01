@@ -925,6 +925,10 @@ struct SightsLine {
     /// how far the sights' turn of the arms is off the one they gave the held gun.
     gun_off_hold: f32,
     arms_off_hold: f32,
+    /// While such a clip is in: the most it would have brought the sights nearer the eye
+    /// than they are held, and the gun was kept out instead (`keep_sights_ahead`); logged
+    /// as the clip ends.
+    kept_out: Option<f32>,
 }
 
 /// What nodes a script put above skeleton node `c` (JIP's InsertNode, moved by
@@ -1051,6 +1055,58 @@ impl Rig {
         Some(m)
     }
 
+    /// The point the true iron sights put on the eye (a 3D scope's point behind the
+    /// eyepiece, else the sighting node), the barrel's axis, and whether they are iron
+    /// sights, in model space.
+    fn sight_point(&self) -> Option<(Vec3, Vec3, bool)> {
+        let second = nvf_play::tweaks::SECOND_SIGHT.load(std::sync::atomic::Ordering::Relaxed) && self.sighting2.is_some();
+        let sighting = if second { self.sighting2.as_deref() } else { self.sighting.as_deref() };
+        match (self.use_lens.then_some(self.scope_eye).flatten(), sighting) {
+            (Some(e), _) => {
+                let model = self.weapon_node_at(Transform::IDENTITY, &[])?;
+                Some((model.transform_point3(crate::scope_lens::eye_point(&e)), model.transform_vector3(Vec3::X), false))
+            }
+            (None, Some(path)) => {
+                let (sight, model) = (self.weapon_node_at(Transform::IDENTITY, path)?, self.weapon_node_at(Transform::IDENTITY, &path[..path.len() - 1])?);
+                Some((sight.translation.into(), model.transform_vector3(Vec3::X), true))
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// Whether an attack's, a reload's or a jam's clip is in.
+    fn clip_moves_gun(&self) -> bool {
+        self.animator.layers.iter().any(|l| ((TAG_ATTACK..TAG_ATTACK + 3).contains(&l.tag) || l.tag == TAG_RELOAD) && l.ease > 0.0)
+    }
+
+    /// Down the true iron sights, while a clip moves the gun (`clip_moves_gun`): after the
+    /// sway, move the arms' node `t` on along the view (`view`, model space) so the sights
+    /// come no nearer the eye than where they are held (the eye relief) less
+    /// [`crate::iron_sights::KICK_BACK`]. A shot's clip and the sway's recoil pull the gun
+    /// back; the Service Rifle's rear sight came through the camera with each shot (the
+    /// owner, 2026-11-30). The clip's turn and its moves up and aside still play.
+    fn keep_sights_ahead(&mut self, t: usize, view: Vec3) {
+        if !self.clip_moves_gun() {
+            if let Some(k) = self.sights_line.kept_out.take() {
+                info!("true iron sights: a clip's kick kept {k:.1} units off the eye");
+            }
+            return;
+        }
+        let (Some(camera), Some((sight, _, iron))) = (self.camera, self.sight_point()) else { return };
+        let Some(view) = view.try_normalize() else { return };
+        let a = &self.animator;
+        let eye: Vec3 = a.model_space(camera).translation.into();
+        let keep = if iron { self.sight_relief.unwrap_or(0.0) } else { 0.0 } - crate::iron_sights::KICK_BACK;
+        let short = keep - (sight - eye).dot(view);
+        if short <= 0.0 {
+            return;
+        }
+        let parent = a.skel.parents[t].map_or(Affine3A::IDENTITY, |p| a.model_space(p));
+        self.animator.locals[t].translation += parent.inverse().transform_vector3(view * short);
+        let line = &mut self.sights_line;
+        line.kept_out = Some(line.kept_out.unwrap_or(0.0).max(short));
+    }
+
     /// True iron sights (`iron_sights.rs`): turn and move the arms' node `t` (`Bip01
     /// Translate`) in the last pose so the weapon's `##SightingNode` lies a share `share`
     /// of the way onto the camera node, the barrel's axis (the weapon model's +X
@@ -1073,24 +1129,12 @@ impl Rig {
             return;
         }
         // A 3D scope: the point behind the eyepiece (`scope_lens`); else the sighting node.
-        let second = nvf_play::tweaks::SECOND_SIGHT.load(std::sync::atomic::Ordering::Relaxed) && self.sighting2.is_some();
-        let sighting = if second { self.sighting2.as_deref() } else { self.sighting.as_deref() };
-        let (sight, barrel, iron) = match (self.use_lens.then_some(self.scope_eye).flatten(), sighting) {
-            (Some(e), _) => {
-                let Some(model) = self.weapon_node_at(Transform::IDENTITY, &[]) else { return };
-                (model.transform_point3(crate::scope_lens::eye_point(&e)), model.transform_vector3(Vec3::X), false)
-            }
-            (None, Some(path)) => {
-                let (Some(sight), Some(model)) = (self.weapon_node_at(Transform::IDENTITY, path), self.weapon_node_at(Transform::IDENTITY, &path[..path.len() - 1])) else { return };
-                (sight.translation.into(), model.transform_vector3(Vec3::X), true)
-            }
-            (None, None) => return,
-        };
+        let Some((sight, barrel, iron)) = self.sight_point() else { return };
         let a = &self.animator;
         let eye: Vec3 = a.model_space(camera).translation.into();
         // Iron sights: the gun pushed on along the line of sight so the gripping hand is
         // not at the eye (`iron_sights::eye_relief`); a 3D scope keeps its own eye point.
-        let busy = a.layers.iter().any(|l| ((TAG_ATTACK..TAG_ATTACK + 3).contains(&l.tag) || l.tag == TAG_RELOAD) && l.ease > 0.0);
+        let busy = self.clip_moves_gun();
         if iron && (!busy || self.sight_relief.is_none()) {
             let grip = a.skel.by_name.get("Bip01 R Hand").map(|&h| Vec3::from(a.model_space(h).translation));
             let relief = grip.map_or(0.0, |g| crate::iron_sights::eye_relief(sight, barrel, g));
@@ -2708,7 +2752,8 @@ struct Frame {
     dirs: Option<[(Dir, f32); 2]>,
     fast: bool,
     female: bool,
-    /// A leg is crippled: standing, the body limps (`locomotion\hurt\` clips).
+    /// A leg is crippled and the weapon not drawn: standing, the body limps
+    /// (`locomotion\hurt\` clips).
     limping: bool,
     /// `SetPCToddler 1`: standing, the body plays the toddler walk animation set.
     toddler: bool,
@@ -2820,7 +2865,7 @@ const FIRST_PERSON_PISTOL_RUN_PACE: f32 = 1.144;
 /// slower or faster player (armour, a sprint) steps in proportion. `full` has to stay the
 /// player's own full speed: once `nvf_play` moves at the original's slower speeds with a
 /// weapon out, it follows them, or the bob slows with the speed. `None` elsewhere: third
-/// person, limping (whose rate already matches the original's), the toddler, sneaking,
+/// person, limping (no weapon is drawn then since #5116, so not with a pistol), the toddler, sneaking,
 /// swimming, other weapons [design: unobserved there, #4941].
 fn first_person_pace(first_person: bool, drawn: Option<&str>, stance: Stance, unhurt_adult: bool, fast: bool, speed: f32, back_share: f32) -> Option<f32> {
     if !first_person || drawn != Some("1hp") || stance != Stance::Stand || !unhurt_adult {
@@ -3469,7 +3514,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         a.locals[l].rotation = Quat::from_rotation_x(look_pitch) * bind.rotation;
     }
     // This frame's measures start at nothing; the hold lasts while the sights are up.
-    rig.sights_line = SightsLine { held: rig.sights_line.held, held_turn: rig.sights_line.held_turn, ..default() };
+    rig.sights_line = SightsLine { held: rig.sights_line.held, held_turn: rig.sights_line.held_turn, kept_out: rig.sights_line.kept_out, ..default() };
     match (sights.filter(|(s, _)| *s > 0.0), rig.translate) {
         (Some((share, view)), Some(t)) => rig.line_up_sights(t, share, view, (parents, &*transforms)),
         _ => rig.sights_line.held = None,
@@ -3483,6 +3528,11 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         a.locals[t].rotation = sway.rotation * posed.rotation;
         a.locals[t].translation = sway.rotation * posed.translation + sway.offset;
     }
+    // Fully down the sights, a shot's kick keeps the sights off the eye.
+    if let (Some((_, view)), Some(t)) = (sights.filter(|(s, _)| *s >= 1.0), rig.translate) {
+        rig.keep_sights_ahead(t, view);
+    }
+    let a = &mut rig.animator;
     a.apply(transforms);
     if let Ok(mut t) = transforms.get_mut(rig.root) {
         *t = root;
@@ -4410,7 +4460,9 @@ fn drive_body(
         dirs: direction_weights(forward, right),
         fast,
         female: body.female,
-        limping: limbs.as_deref().is_some_and(|l| l.limping()),
+        // No limp with the weapon drawn: its own walk plays (`locomotion::Locomotion::
+        // posture_set`, owner 2026-11-30; most weapon limps hold no leg tracks).
+        limping: limbs.as_deref().is_some_and(|l| l.limping()) && m.hands.phase != WeaponPhase::Drawn,
         toddler: is_toddler,
         prefix,
         grip: m.grip,
@@ -4690,10 +4742,14 @@ fn drive_body(
     if let (Some(f), Some(eye)) = (body.first.as_ref(), first_eye) {
         // Sized for the view the arms are drawn in: a wide split-screen half's
         // (`crate::split::view::HalfAspect::arms_vfov`).
+        let arms_vfov = |v: f32| first_fov.3.as_deref().map_or(v, |h| h.arms_vfov(v));
         let vfov = cams.single().ok().and_then(|p| match p {
-            Projection::Perspective(p) => Some(first_fov.3.as_deref().map_or(p.fov, |h| h.arms_vfov(p.fov))),
+            Projection::Perspective(p) => Some(arms_vfov(p.fov)),
             _ => None,
         });
+        // Down the true iron sights the gun zooms with the view (`iron_sights.rs`, the
+        // zoom): drawn as at the unzoomed view, the share of the way the sights are up.
+        let sights_zoom = sights_in.filter(|_| !lens_aim).zip(zoom.as_deref().and_then(|z| z.base())).map(|(s, base)| (s, arms_vfov(base)));
         // The arms' field of view (`viewmodel_fov`). The full Pip-Boy narrows the view onto
         // the screen; the glance widens it, the arm drawn smaller and lower with the world
         // seen past it.
@@ -4705,7 +4761,10 @@ fn drive_body(
                 let (to, ease) = if pip.on_arm() { (pip_size.as_deref().map_or(PIPBOY_FOV, |s| s.device_fov(PIPBOY_FOV)), pipboy_ease(t)) } else { (GLANCE_FOV, glance_ease(t)) };
                 normal + (arms_magnification(v, to) - normal) * ease
             }
-            (None, Some(v)) => arms_magnification(v, first_fov),
+            (None, Some(v)) => {
+                let k = arms_magnification(v, first_fov);
+                sights_zoom.map_or(k, |(s, base)| k + (arms_magnification(base, first_fov) - k) * s)
+            }
             _ => 1.0,
         };
         let forward = Vec3::from_array(nvf_play::space::look_dir(player.heading, player.pitch));

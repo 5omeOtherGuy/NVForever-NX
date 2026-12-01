@@ -352,7 +352,7 @@ mod shared_table_tests {
     /// #2991's volumetric clouds row; #3348's HDR output row; #3783's occlusion culling row;
     /// #3032's volumetric light row and its strength; #3776's world decal limit row;
     /// #3843's localized armor DT/DR row; the casino screens' poker tables and Caravan tips
-    /// rows; the physical lighting and subsurface scattering rows; the Light campfires row;
+    /// rows; the physical lighting, subsurface scattering and screen-space bounce light rows; the Light campfires row;
     /// #4690's tonemapping preset row; the Pip-Boy glance row), by the group it registers with.
     pub(super) const KNOWN: &[(&str, &str)] = &[
         ("detached-camera", "Gameplay"),
@@ -503,6 +503,7 @@ mod shared_table_tests {
         ("night-sky-detail", "Graphics"),
         ("physical-pbr", "Graphics"),
         ("subsurface-scattering", "Graphics"),
+        ("ssgi", "Graphics"),
         ("tonemap-preset", "Graphics"),
         ("distant-lights", "Graphics"),
         ("volumetric-light", "Graphics"),

@@ -9288,6 +9288,19 @@ impl Host for Exec<'_, '_> {
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
+        // JGLegacyWorldToScreen writes into locals of the calling script named by its
+        // first three arguments. The extender chain sees only the game, so this runs
+        // here where the running instance is known (#5151).
+        if name == "jglegacyworldtoscreen" {
+            let (values, on_screen) = crate::nvse_jg_nif::legacy_world_to_screen(self.game.ui.camera.view.as_ref(), args);
+            for (k, value) in values.into_iter().enumerate() {
+                let Some(fnv_script::vm::XVal::Str(var)) = args.get(k) else { continue };
+                if let Some(var) = self.local_var(var) {
+                    let _ = self.set_var(&var, Value::Num(value));
+                }
+            }
+            return Some(Ok(fnv_script::vm::XVal::Num(f64::from(u8::from(on_screen)))));
+        }
         if functions::player_source::handles(name) {
             let source_ctx = Ctx { unit: self.unit.shared_key().clone(), opcode: 0, on: None, self_ref: self.ctx.self_ref,
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };

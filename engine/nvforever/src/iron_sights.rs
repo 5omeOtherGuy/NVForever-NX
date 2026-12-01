@@ -40,7 +40,19 @@
 //!   units ahead; the Varmint Rifle's 14.8) and the forearm reached back past the camera.
 //!   The gun is then pushed on along the line of sight until the right hand is
 //!   [`MIN_GRIP_AHEAD`] ahead of the eye ([`eye_relief`]): the sights stay lined up on the
-//!   eye, a little further out.
+//!   eye, a little further out. That was 12 units at first, with the arms drawn at their
+//!   own field of view while the view zoomed; the rear sight ring then sat about 16 units
+//!   out, small in the middle of the view.
+//! - **The gun zooms with the view** [design: the owner, 2026-11-30, a screenshot of the
+//!   original's Cowboy Repeater down its sights: the rear sight ring fills about two fifths
+//!   of the view's height with the front post in it, the receiver below, no hand; camera.md
+//!   §4 "both points of view zoom" (hypothesis)]: while the sights come up the arms rig is
+//!   drawn as at the unzoomed view, the share of the way the sights are up
+//!   (`player_body.rs`, the lens), so it is magnified as the world is. The hand and
+//!   forearm, below and beside the line of sight, leave the frame, so the hand only needs
+//!   to be 3 units ahead of the eye: the Cowboy Repeater's ring then fills about a third of
+//!   the view's height (smoke `sights-cowboy-repeater`). Not with a 3D scope (its own eye
+//!   point and lens).
 //! - **During a shot** [design: #4960; the owner, 2026-11-29, the plain way, "close to
 //!   original"]: while an attack's, a reload's or a jam's clip is in, the sights line up
 //!   the gun as it was last only held ([`to_line_up`]), not the gun the clip moves. The
@@ -53,6 +65,13 @@
 //!   `sights-fire-bbgun`; animation.md §9.5]. The original is broken there in its own
 //!   way: the hand, the sleeve and the barrel pass through the camera during the stroke
 //!   [observed: the owner's recording, animation.md §9.5]. So this is not parity.
+//! - **The kick stays off the eye** [design: the owner, 2026-11-30, the Service Rifle
+//!   fired down its sights: the rear sight came through the camera on each shot (smoke
+//!   `sights-fire-service-rifle`)]: the shot's clip, played over the lined-up hold, and the
+//!   sway's recoil pull the gun straight back, past the eye. While such a clip is in, the
+//!   gun is kept out along the view so the sights come no nearer the eye than where they
+//!   are held, less [`KICK_BACK`]; the clip's turn of the gun and its moves up and aside
+//!   still play.
 //! - While the sights are on the eye (any share of the way) the crosshair is not drawn
 //!   (`nvf_play::aim_zoom::TrueSights`) [design: the owner, 2026-10-20].
 //! - A switch of the settings page's Gameplay tab, on by default
@@ -70,8 +89,15 @@ pub const SIGHTS_IN_SECONDS: f32 = 0.35;
 pub const SIGHTS_OUT_SECONDS: f32 = 0.3;
 
 /// The least the gripping hand lies ahead of the eye down the sights, units (the Varmint
-/// Rifle's own is 14.8) [design].
-pub const MIN_GRIP_AHEAD: f32 = 12.0;
+/// Rifle's own is 14.8) [design: 12 at first (2026-11-17); 3 since the arms zoom with the
+/// view (the owner, 2026-11-30: the Cowboy Repeater's sights sat too far from the eye)].
+pub const MIN_GRIP_AHEAD: f32 = 3.0;
+
+/// The most a clip's kick (an attack's, with the sway's recoil) may bring the sights nearer
+/// the eye than they are held, units; past it the gun is kept out along the view
+/// (`player_body.rs` `keep_sights_ahead`) [design: the owner, 2026-11-30, the Service
+/// Rifle's rear sight came through the camera on each shot down the sights].
+pub const KICK_BACK: f32 = 0.5;
 
 /// How far past the eye along the line of sight the sighting point `sight` goes, so the
 /// hand at `grip` lies at least [`MIN_GRIP_AHEAD`] ahead of the eye; the weapon looks

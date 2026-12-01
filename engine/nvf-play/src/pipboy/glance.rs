@@ -275,7 +275,7 @@ pub(super) fn setup(app: &mut App) {
             key: SETTING_KEY,
             group: crate::pause::GROUP_MENUS,
             label: "Pip-Boy glance",
-            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses.",
+            note: "On: Pip-Boy Glance key (bind in Controls) raises the arm as you move: live map, wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses.",
             switches: "",
             get: |w| w.resource::<Glance>().on,
             set: |w, on| w.resource_mut::<Glance>().on = on,

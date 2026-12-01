@@ -958,6 +958,55 @@ class FosFile:
                 return st - 3
         return None
 
+    def extract_player_power_armor_training(self) -> dict[str, Any] | None:
+        """Extract the player Power Armor Training byte (`SetPCCanUsePowerArmor`) from
+        `ACHR 0x14` at offset `-46` before the 11-slot `ref3 |` array.
+
+        Mirrors `crates/fnv-save/src/fos.rs::parse_player_power_armor_training`:
+        anchors on the last `AD DE AD DE |` marker and validates all 16 prefix fields
+        bounded by 17 `|` delimiter bytes (`PRE_BARS`: 1 leading `|` at `i - 60` plus
+        16 field-terminating `|` bytes at `i - 55..=i - 1`) and 11 resolvable `ref3 |`
+        slots. Fails closed (`None`) on zero/multiple matches or non-boolean flag byte.
+        """
+        rec = self.get_rec(1, 0x14)
+        if rec is None:
+            return None
+        buf: bytes = rec["data"]
+        dead_mark = b"\xad\xde\xad\xde\x7c"
+        pre_bars = (1, 6, 8, 13, 18, 23, 28, 33, 38, 43, 45, 47, 49, 51, 53, 55, 60)
+        dead = buf.rfind(dead_mark)
+        if dead < 0:
+            return None
+        start = dead + len(dead_mark)
+        if len(buf) < start + 60 + 44:
+            return None
+        found: dict[str, Any] | None = None
+        for i in range(start + 60, len(buf) - 44 + 1):
+            if not all(buf[i - b] == BAR for b in pre_bars):
+                continue
+            if not all(buf[i + j * 4 + 3] == BAR for j in range(11)):
+                continue
+            if not all(
+                buf[i + j * 4 : i + j * 4 + 3] == b"\x00\x00\x00"
+                or self.resolve(buf[i + j * 4 : i + j * 4 + 3]) is not None
+                for j in range(11)
+            ):
+                continue
+            flag = buf[i - 46]
+            if flag > 1:
+                return None
+            if found is not None:
+                return None
+            found = {
+                "value": flag,
+                "trained": flag != 0,
+                "array_offset": i,
+                "flag_offset": i - 46,
+                "relative_offset": -46,
+                "dead_offset": dead,
+            }
+        return found
+
     def _parse_player_perks(self, tail: bytes) -> list[tuple[int, int]]:
         dead_sig = b"\xad\xde\xad\xde\x7c"
         five_zeros = b"\x00\x00\x00\x00\x7c" * 5

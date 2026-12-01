@@ -276,6 +276,10 @@ pub struct Graphics {
     /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
     /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
     pub subsurface_scattering: bool,
+    /// One bounce of screen-space indirect light (ssgi.rs; off in both presets; a live
+    /// switch; `NVF_SSGI=1`/`0`/`debug` overrides it in a build with the developer aids)
+    /// [design, #3827].
+    pub ssgi: bool,
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
@@ -290,7 +294,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
 /// order of [`Graphics::describe`].
-pub const KEYS: [&str; 34] = [
+pub const KEYS: [&str; 35] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -324,6 +328,7 @@ pub const KEYS: [&str; 34] = [
     "night-sky-detail",
     "physical-pbr",
     "subsurface-scattering",
+    "ssgi",
     "distant-lights",
 ];
 
@@ -407,6 +412,7 @@ impl Graphics {
             night_sky_detail: false,
             physical_pbr: false,
             subsurface_scattering: false,
+            ssgi: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
         }
@@ -440,6 +446,7 @@ impl Graphics {
             "night-sky-detail" => &mut self.night_sky_detail,
             "physical-pbr" => &mut self.physical_pbr,
             "subsurface-scattering" => &mut self.subsurface_scattering,
+            "ssgi" => &mut self.ssgi,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
@@ -527,6 +534,7 @@ impl Graphics {
             (self.night_sky_detail, "night sky detail"),
             (self.physical_pbr, "physical PBR lighting"),
             (self.subsurface_scattering, "subsurface scattering"),
+            (self.ssgi, "screen-space global illumination"),
             (self.distant_lights, "distant lights"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
@@ -793,7 +801,7 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain())
             .add_systems(PostUpdate, log_shadow_map.before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades));
@@ -1184,7 +1192,7 @@ fn apply(
         // the glow and the upscaler say [design, #3032 decision 10]; the light in the air of
         // stage 3 likewise.
         // Physical lighting works on linear light up to the tonemapper (§3.25).
-        if temporal || g.volumetric_clouds || hdr || air || nvf_assets::authored::physical_pbr() {
+        if temporal || g.volumetric_clouds || hdr || air || nvf_assets::authored::physical_pbr() || crate::ssgi::effective_enabled(g.ssgi) {
             e.insert(bevy::camera::Hdr);
         }
         // Eye adaptation (eye_adapt.rs) and the bright pass need the HDR view; each has
@@ -1263,6 +1271,11 @@ fn apply(
             e.insert(crate::heat_haze::HeatHaze::default());
         } else {
             e.remove::<crate::heat_haze::HeatHaze>();
+        }
+        if crate::ssgi::effective_enabled(g.ssgi) {
+            e.insert(crate::ssgi::ScreenSpaceGi::default());
+        } else {
+            e.remove::<crate::ssgi::ScreenSpaceGi>();
         }
     }
     let reach = if g.fine_shadows { FINE_SHADOW_REACH } else { 1.0 };

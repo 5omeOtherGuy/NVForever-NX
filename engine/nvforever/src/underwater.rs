@@ -9,7 +9,7 @@
 //! each type's above-water deep-plane reference [hypothesis; an optional enhancement].
 
 use crate::sky::SkyState;
-use crate::water::DistantWater;
+use crate::water::near_water_surface;
 use crate::world::{Streamer, WorldData, bevy_to_game};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
@@ -38,32 +38,34 @@ impl Plugin for UnderwaterFogPlugin {
 #[derive(Default)]
 pub struct WaterTypes(HashMap<u32, Option<Water>>);
 
-/// The water surface the camera is under, with its type: outdoors the camera cell's
-/// water when the camera is below it; indoors the physics' water the camera is in (placed
-/// water volumes), coloured by that volume's own PWAT water type ([`fog_water_type`]).
+/// The water surface the camera is under, with its type: outdoors the higher of the
+/// camera cell's own water plane ([`near_water_surface`]: the plane the loaded cell draws,
+/// No LOD Water cells and worldspaces included, e.g. Zion Canyon's) and a
+/// placed water volume holding the camera, when the camera is below it; indoors the
+/// physics' water the camera is in (placed water volumes), coloured by that volume's own
+/// PWAT water type ([`fog_water_type`]). The same with and without Water effects: the
+/// cell's distant-water surface left the No LOD Water cells and the placed pools without
+/// under-water fog in the vanilla look [design, review 2026-11-30].
 /// An interior's own XCLW is not water [observed: physics.md §6.6, `swim_h2o_drops`,
 /// `sw_guardian`]: e.g. The Tops' 13th floor and presidential suite store XCLW 14,095.9,
 /// 5,000+ units above every reference in them, and reading it as a surface drew the
 /// under-water fog (WastelandNV's Potomac, −1,000..700 units) round the camera there
 /// (world.md §8 "Interior XCLW is not water"). Without physics (the viewer, no `--play`)
 /// an interior has no under-water fog.
-#[allow(clippy::too_many_arguments)]
 fn water_above(
     world: &WorldData,
     streamer: &Streamer,
-    dw: &mut DistantWater,
     phys: Option<&PhysState>,
     sim: Option<&SimState>,
     placed_types: &mut HashMap<u32, Option<u32>>,
     cam_game: Vec3,
-    enhanced: bool,
 ) -> Option<(f32, u32)> {
-    if enhanced && streamer.interior.is_none() {
+    let Some(id) = streamer.interior else {
         let ws = world.index.worldspaces.get(&world.world)?;
         let c = world.grid_cell(cell_of(cam_game.x, cam_game.y));
         // Match the near-cell plane, including No LOD Water cells. No LAND decode:
         // the opaque depth hides the part of this plane below the terrain.
-        let cell_water = c.and_then(|c| Some((c.water_surface(ws.default_water_height)?, c.water_type.or(ws.water)?)));
+        let cell_water = c.and_then(|c| near_water_surface(c, ws));
         // Exterior placed volumes already known to physics can override the cell's
         // plane, just as indoors. Do not infer a volume from interior XCLW.
         let placed_water = phys.and_then(|phys| {
@@ -76,26 +78,23 @@ fn water_above(
             Some((placed.surface, fog_water_type(wid, c.and_then(|c| c.water_type), ws.water)?))
         });
         return highest_submerged(cell_water, placed_water, cam_game.z);
-    }
-    let (h, wid) = match streamer.interior {
-        Some(id) => {
-            let c = world.index.cells.get(&id)?;
-            let ws = &world.index.worldspaces[&world.world];
-            let p = cam_game.to_array();
-            let pw = &phys?.world;
-            let h = pw.water_surface_for(p)?;
-            // The placed volume that gave the surface (the highest one holding the
-            // camera, as `water_surface_for` picks), and its base PWAT's water type.
-            let placed = pw.placed_water().filter(|w| w.holds_below(p) && w.surface == h).map(|w| w.form_id).next().and_then(|r| {
-                *placed_types.entry(r).or_insert_with(|| {
-                    let base = sim?.refs.get(FormId(r))?.base;
-                    fnv_world::sky::placeable_water_type(world.lo, world.schema, base.0)
-                })
-            });
-            (h, fog_water_type(placed, c.water_type, ws.water)?)
-        }
-        None => dw.surface(world, cell_of(cam_game.x, cam_game.y))?,
     };
+    let c = world.index.cells.get(&id)?;
+    // Started straight into an interior, the worldspace may be unknown: the placed
+    // water's type, else the cell's.
+    let ws_water = world.index.worldspaces.get(&world.world).and_then(|ws| ws.water);
+    let p = cam_game.to_array();
+    let pw = &phys?.world;
+    let h = pw.water_surface_for(p)?;
+    // The placed volume that gave the surface (the highest one holding the camera, as
+    // `water_surface_for` picks), and its base PWAT's water type.
+    let placed = pw.placed_water().filter(|w| w.holds_below(p) && w.surface == h).map(|w| w.form_id).next().and_then(|r| {
+        *placed_types.entry(r).or_insert_with(|| {
+            let base = sim?.refs.get(FormId(r))?.base;
+            fnv_world::sky::placeable_water_type(world.lo, world.schema, base.0)
+        })
+    });
+    let wid = fog_water_type(placed, c.water_type, ws_water)?;
     (cam_game.z < h).then_some((h, wid))
 }
 
@@ -149,7 +148,6 @@ pub fn fog_bytes(shallow: [u8; 3], deep: [u8; 3], depth: f32) -> [u8; 3] {
 pub fn underwater_fog(
     world: Res<WorldData>,
     streamer: Res<Streamer>,
-    mut dw: ResMut<DistantWater>,
     sky: Res<SkyState>,
     mut cam: Query<(&GlobalTransform, &mut DistanceFog), crate::fly::WorldCamera>,
     phys: Option<Res<PhysState>>,
@@ -166,7 +164,7 @@ pub fn underwater_fog(
     let Ok((gt, mut fog)) = cam.single_mut() else { return };
     let enhanced = graphics.is_some_and(|g| g.water_effects);
     let camera = bevy_to_game(gt.translation());
-    let under = water_above(&world, &streamer, &mut dw, phys.as_deref(), sim.as_deref(), &mut placed_types, camera, enhanced);
+    let under = water_above(&world, &streamer, phys.as_deref(), sim.as_deref(), &mut placed_types, camera);
     let water = under.and_then(|(_, wid)| {
         let wid = remaps.as_ref().map_or(wid, |r| r.resolve(wid));
         types.0.entry(wid).or_insert_with(|| fnv_world::sky::water(world.lo, world.schema, wid)).clone()

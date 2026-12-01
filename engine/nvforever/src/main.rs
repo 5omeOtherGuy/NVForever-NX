@@ -256,6 +256,7 @@ mod swimming;
 mod ssao;
 mod ssao_lighting;
 mod sss;
+mod ssgi;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
@@ -996,12 +997,14 @@ struct Args {
     #[arg(long, requires = "play")]
     first_person_body: bool,
     /// Weapon Inertia: the first-person arms and weapon lag behind turns and steps, bob,
-    /// breathe and recoil (view_sway.rs); off unless given (the owner, 2026-11-16: Advanced
-    /// Movement's parts off by default but Advanced Recoil); a switch of the settings page.
+    /// breathe and recoil (view_sway.rs); on by default (the owner, 2026-11-30: the bob
+    /// where the clips leave the arms still, #4682 and #4940, is this row's); given, a test
+    /// run keeps it on over a saved choice (nvf_play::settings); a switch of the settings
+    /// page.
     #[arg(long, requires = "play", conflicts_with = "no_weapon_sway")]
     weapon_sway: bool,
     /// Keep the first-person arms and weapon still while turning and moving: no sway or
-    /// bob (view_sway.rs), the default; a switch of the settings page.
+    /// bob (view_sway.rs); a switch of the settings page.
     #[arg(long, requires = "play")]
     no_weapon_sway: bool,
     /// Camera Motion: in first person the view bobs with each step, breathes and jolts when
@@ -2559,11 +2562,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creator_view::CreatorViewPlugin { light_scale: args.light_scale });
             // The Vigor Tester's machine: its camera and lights, the room behind it.
             app.add_plugins(vigor_view::VigorViewPlugin);
-            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: args.weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
+            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
             // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
-            // movement features are off by default except the improved/advanced recoil"].
+            // movement features are off by default except the improved/advanced recoil"];
+            // Weapon Inertia (`PlayerBody`, above) is on too since the owner's decision of
+            // 2026-11-30 (#4682, #4940).
             let mut inertia = nvf_play::inertia::MovementInertia::switched(args.movement_inertia);
             inertia.weapon_handling = args.weapon_handling;
             inertia.smooth = args.animation_smoothing;

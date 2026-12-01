@@ -83,9 +83,11 @@ mass chords at amount 0.05, 1.66 % at 0.3; the baseline, High's spacing, 0.41 % 
 [hypothesis: counted on a numerical mirror of the placement before the banks, not committed, and not
 repeated on the bank field]).
 
-A live change of the level is a change of the size the render world wants for the same epoch: one
-hand-back (`a new far buffer is being made`), a new image and a new history, as for a render size
-change; the old image goes when the material takes the new one. Log: `volumetric clouds: level <name>
+A live change of the level is a change of the view's key (the far buffer's scale in force is part of
+it, #5078) and of the size the render world wants: the epoch moves on the switch's own frame, which
+hands back rather than show the last buffer while the trace waits for the new size, then a new image
+and a new history, as for a render size change; the old image goes when the material takes the new
+one. Log: `volumetric clouds: level <name>
 (far buffer scale <s>, probe spacing x<f>)`.
 
 Cost of the trace on an RTX 4080 SUPER at 1080p, fair at 60:20 / Zion at 150:18, its worst view [observed,
@@ -293,7 +295,7 @@ FXAA and SMAA: after the composition, as for the sky.
 **The handover.** The flat cloud layers give way only to a buffer of the right size written
 whole by ready pipelines, the proxy's own draw pipeline among them: an epoch moves on every
 change that could make the buffer wrong (the trace asked for or not, the view's size,
-multisampling, HDR, upscaler or jitter, a new image), the render world echoes the epoch it
+multisampling, HDR, upscaler or jitter, the clouds' level, a new image), the render world echoes the epoch it
 traced for, stamped with the render frame and the view, and the proxy is drawn held (adding
 nothing) until a report of this epoch, this view and at most two frames old says the write was
 whole and the proxy's own main-pass pipeline in that view (the id bevy_pbr specialised for
@@ -820,7 +822,10 @@ froxel grids with exponential slices; our own form and code.]
   filter's (with `FILTER` on; a filter pipeline still compiling or failed marks the frame not
   drawn) and the composite's. The composite checks that the volume it reads was written this
   frame before it flips the view's target, so a frame that cannot draw passes the picture through
-  untouched.
+  untouched. Under an upscaler the composite's viewport is the main pass's rectangle (the render
+  size; the target's pixels outside it are cleared, which no upscaler reads), and with FSR it is
+  drawn onto FSR's opaque copy too (medium_air_compose.rs, fsr-upscaling.md "The reactive mask"). Its
+  bind groups are kept with the view's air, at most the ping-pong pair's two [design].
 - **Its own bind group.** The grid pass binds Bevy's public light resources in a group of its
   own: the lights uniform (`LightMeta`, with the view's dynamic offset), the directional shadow
   maps (a depth 2D array) and their comparison sampler, our uniform, the terrain map, the Cloud
@@ -935,11 +940,14 @@ and how the fog was: in display values, with the fog colour C' as the budget nea
 bounded by the share the fog gave [design].
 
 **The sunlit share** s: the share of the fog's light taken to come from the sun, `d / (d + a)`
-from consistently scaled lights as sky.rs sets them this frame: d the Rec. 709 luma of the sun
-light's displayed colour times `illuminance / (pi U)` (so the image space's sunlight dimmer, the
-screen modifiers and the horizon fade are in it), a the luma of the ambient's colour times
-`brightness / U`; the denominator taken as at least 0.001, so s falls with the direct light near
-black (medium_air.rs `scaled_share`, its module doc names sky.rs's fields) [design].
+from consistently scaled lights in display values as sky.rs gives them this frame: d the Rec. 709
+luma of the sun light's displayed colour times `illuminance / (pi U)` (so the image space's sunlight
+dimmer, the screen modifiers and the horizon fade are in it), a the luma of the ambient's colour
+times `brightness / U`; the denominator taken as at least 0.001, so s falls with the direct light
+near black (medium_air.rs `scaled_share`, its module doc names sky.rs's fields) [design]. The terms
+are the display lighting's under both lighting modes (sky.rs `DisplayLights`): under Physical
+lighting the sun light's linear colour and physical gain are left out, since the air's constants
+were fitted to the display terms (LootJunkieAzza/NVForever#5080) [design].
 `SHARE` overrides it; `a = clamp(s, 0, 1)` is the share alone. The strength k multiplies the
 whole correction: the uniform's scalar is `k x a` (medium_air.rs `applied_scale`, `phase2.z`), applied
 before the floor, so k 0 changes no pixel and the floor holds at any k.
@@ -1329,7 +1337,9 @@ reference aid's.
 - The dither is fixed: it stays with the screen while the view pans (the filter softens it; a
   temporal filter is its cure).
 - FSR's reactive mask compares the picture after the air with its opaque reference captured
-  before, so it reads the air's change as transparency on opaque terrain and sky [design; deferred].
+  before: since #5079 the composite is drawn onto that reference too, at the render size (from it into a
+  scratch target, copied back), so the masks no longer read the air as transparency; the reference has
+  no transparent draws, so blended surfaces still differ by what they drew [design].
 - The composite's ray uses the raster pixel without the upscalers' temporal jitter offset (the
   depth texel itself is the right one) [design; deferred].
 - Night without a moon is off ("The moonlight", under "The medium").

@@ -4234,6 +4234,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     5 % in one frame, the camera more than the guard band from the front's, or a sweep not drawn drop
     the front: the next level out, or the taps, take its place until a sweep finishes. A `DENSITY`,
     `SHAPE` or `EROSION` edit of any size restarts the sweeps.
+    A frame whose sweep cannot be drawn for a reason known before it is planned (the noise not on the GPU,
+    the producer compiling) is held: no work, nothing dropped (#5078). The sweep does not wait for the
+    view's own buffer, so a resize, an upscaler's quality or a cloud level switch keeps the sets.
   - *The reader* (`vc_light_handoff`, shader def `LIGHT_VOLUME`): the first two (`LIGHT_TAPS`; at least one) of
     eight intervals growing by half from the sample outward are marched through the light's field, so the
     folds right above still shadow sharply; then the near level is read at the handoff point, mixed over
@@ -4373,22 +4376,24 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     exponential. The layers' path alone, the baseline, is one read.
   - *The fragment texture budget* [design; counted in the code]: wgpu counts every sampled texture a pipeline layout shows the fragment stage,
     outside binding arrays, against `max_sampled_textures_per_shader_stage`. The fullest mesh view
-    layout of a view with the two arrays holds 10 (shadow maps 2, depth and motion prepasses 2,
-    the transmission texture every 3D camera has 1, the sun
-    visibility 2 + 2, the ambient occlusion 1; no tonemapping table, for such views are HDR), and two more
+    layout of a view with the two arrays holds 13 (shadow maps 3 with the far point maps, depth, normal
+    and motion prepasses 3, the transmission texture every 3D camera has 1, the sun
+    visibility 2 + 2, the ambient occlusion 1, the RTGI volume 1; #5077; no tonemapping table, for such
+    views are HDR; the skin colour's two are storage textures, another limit), and two more
     for a reflection cube on a device without binding arrays; the fullest material drawn holds 12 when not
     bindless (the NIF material's: StandardMaterial's 8 with `pbr_specular_textures`, its own 4; the folded
     terrain's 27 are drawn with bindless textures alone) and 10 when the
     world's materials are bindless (the sky's, which stays non-bindless). So the fullest pipeline
-    needs 24 not bindless, 20 bindless. The
+    needs 27 not bindless, 23 bindless. The
     arrays are bound only while the Volumetric clouds row is on with Cloud shadows (`volume_layout`),
     and when the fullest count (measured once, when they are first wanted, from bevy_pbr's own layout
     and the materials' derived layouts on the device) plus 4 fits the limit; otherwise the views
     take the weather-only layout (no bindings 45-46, no `NVF_CLOUD_VOLUME`: the shader compiles
     without the reader and K is the layers'), logged in one line `cloud shadows: ...`
     (sun_visibility.rs `CloudVolumeRoom`, tests `cloud_volume_room_decides_the_layout`,
-    `the_weather_only_layout_leaves_out_bindings_45_and_46`, `shader_variants_are_valid_wgsl`).
-    So the arrays need 28 not bindless, 24 bindless, the margin included; an adapter with 16 keeps the
+    `the_weather_only_layout_leaves_out_bindings_45_and_46`, `fullest_view_textures_are_the_layouts`,
+    `shader_variants_are_valid_wgsl`).
+    So the arrays need 31 not bindless, 27 bindless, the margin included; an adapter with 16 keeps the
     weather-only layout. Either row's switch asks for the other layout's pipelines, kept
     from then on, as the Cloud shadows row's switch does without the volume.
   - *K*: `1 - strength (1 - exp(-depth))` with the layers' strength (`STRENGTH`, the calibration aid
@@ -4630,7 +4635,12 @@ sun and came out grey against the sky [observed: Goodsprings at 17:30, 2026-11-2
 direct light takes the physical sun's own colour whole (`PHYSICAL_SUN_COLOUR_SHARE` 1, the
 `SUNCOLOUR` aid's value under this row), not the weather's cloud colours at its luminance,
 and their light from below is the dome's mean of overhead and horizon, not the weather's
-Ambient [design]. Volumetric light's air composite still reads the
+Ambient [design]. The haze distant clouds fade toward is that dome too, at the two elevations
+the dome mesh's rings are read at (sky.rs `physical_dome`, volumetric_clouds_air.rs), so they
+fade into the sky drawn behind them (LootJunkieAzza/NVForever#5080) [design]. Volumetric
+light's sunlit share is taken of the display lighting's sun and ambient terms, not the
+physical sun light's, since the air was fitted to them (sky.rs `DisplayLights`, #5080)
+[design]. Volumetric light's air composite still reads the
 picture as display values (medium_air_compose.wesl); how it meets linear light is open with
 its author.
 
@@ -4643,6 +4653,18 @@ surface takes the light loop's flat physical ambient in place of the sky's image
 (physical_ibl.rs makes none in such a run). Without a pack the sky's light reaches every
 surface. Two cubes at once (the sky's for all, the room's for authored materials) are a
 follow-up.
+
+The reflection cube (reflection_sky.rs) is built in display values, as in the display-value
+look: its sun lobe, its ground and its room mix the directional light with the weather's or
+the cell's ambient and the lamps. Under this row sky.rs gives the directional light a linear
+colour and the row's gain (`PHYSICAL_SUN_GAIN`, by night `PHYSICAL_MOON_GAIN`, indoors
+`PHYSICAL_INTERIOR_DIR_GAIN`), so `reflection_sky::directional` encodes the colour back to
+display values and divides that gain out (`sky::physical_directional_gain`) before the cube
+uses it (#5133) [design]. Read as display values, the sun came into the cube about 68 times
+too bright by day and the ground below the horizon was held at white [hypothesis: worked
+from the code, LootJunkieAzza/NVForever#5133; not yet seen running]. By day the round trip
+is close, not exact: the physical sun's colour is the weather's sunlight blended toward the
+atmosphere's transmittance (sky.rs `physical_sun_color`).
 
 [design, #3827] An addition of NVForever's own for the enhanced look: not a fact about the
 original game, never a parity item, and never to be used to explain a difference from the
@@ -4670,6 +4692,16 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   "Real Shading in Unreal Engine 4"; the 0.22 and 0.09 put a lamp's light at about 0.35 R
   where the display-value falloff had it in the rooms checked]. Light colours are decoded
   from sRGB to linear light (`PHYSICAL_SPECULAR_EDITS`).
+- *The flashlight on first-person shapes*: as in the display-value look (#3121, #3280), the
+  player's flashlight lights the arms, the held weapon and the Pip-Boy (`FIRST_PERSON_DEPTH`)
+  at 0.15 of its diffuse light and 0.10 of its specular light (#5133) [design]. Here a
+  light's diffuse and specular light come from Bevy as one sum, so for the flashlight on
+  those shapes the specular part is evaluated again alone and the rest taken as diffuse
+  (display_shader.rs `nvf_first_person_physical`, with the display sum's own
+  `nvf_is_flashlight` and `nvf_first_person_diffuse`); every other light, and the
+  flashlight on every other shape, is unchanged. Without it the physical falloff, which is
+  about 2.4 at the bulb against the display falloff's 1, washed the arms and weapon out when
+  aimed in [hypothesis: worked from the code, LootJunkieAzza/NVForever#5133].
 - *Sky and ambient*: Bevy's flat ambient is replaced in world views by an image-based
   light from cube maps built each time the sky changes (`physical_ibl.rs`): outdoors the
   sky dome's zenith, middle and horizon colours, a sunlit ground below and the sun's disc
@@ -4823,6 +4855,11 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   skin pixel at about its depth (sss_screen.wesl `hairline`), the strand noise widening
   each pixel's reach. It needs nothing of the hair mesh but that it is drawn, so blended
   shells and alpha-tested cards alike (§4, "Hair edges": a per-mesh rule failed).
+- **The flashlight on first-person shapes** (#5133): the skin's, foliage's, hair's and
+  cloth's terms for a point or spot light take the flashlight's first-person diffuse share
+  of §3.25 (0.15, `nvf_first_person_diffuse`), the skin's oil lobe and the sheen included,
+  so the player's arms take the share the display-value look gives them (sss/hook.rs
+  `FIRST_PERSON_SCALE`) [design].
 
 - **Outfits and armour** (under Physical lighting, without an authored set): each shape
   is sorted by its diffuse texture's path into leather, cloth or metal (`nif_spawn.rs`
@@ -4873,6 +4910,43 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 
 - **Cost**: not measured yet (to be measured as in §5: a face filling the screen in the
   Prospector Saloon, and Goodsprings by day, each part alone).
+
+### 3.27 Screen-space bounce light (`ssgi`; experimental, off in every preset, #3827)
+
+**Carried over** from #3828's branch (its split, part 4, #4264, after §3.25's part 5).
+
+[design, #3827] An addition of NVForever's own, as §3.25: not a fact about the original,
+never a parity item. **Screen-space bounce light** (`ssgi`, Graphics > Lighting and
+Effects, after Subsurface scattering; a live switch; in a build with the developer aids
+`NVF_SSGI=1` / `0` / `debug` overrides the row) adds one bounce of diffuse light from the
+lit picture onto nearby surfaces (`ssgi.rs`, `ssgi.wesl`), on the world camera after any
+temporal upscaler and before bloom and tonemapping:
+
+1. a multisampled depth is resolved once (its first sample);
+2. a half-resolution horizon march gathers the light of nearby lit surfaces [documented:
+   the horizon-based form of Jimenez et al. 2016, "Practical Real-Time Strategies for
+   Accurate Indirect Occlusion", as in §3.1.1], leaving out the sky, first-person shapes
+   and the Pip-Boy's screen;
+3. a half-resolution plane-aware bilateral denoise, as the ambient occlusion's;
+4. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
+   linear picture.
+
+The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
+Whether it should need Physical lighting (it was tuned under it) is open, and it is not to
+run together with the interior bounce light of #3009 (whichever lands second adds the
+exclusion).
+
+| Constant | Value | Tag and basis |
+|---|---|---|
+| `SSGI_RADIUS`, `SSGI_MAX_SCREEN_RADIUS` (ssgi.rs) | 900 units, 260 px | [design] |
+| `SSGI_FADE_START`, `SSGI_FADE_END` | 3,500, 6,500 units | [design] |
+| `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design] |
+| ssgi.wesl: slices, steps, horizon bias, denoise tolerances, plane weights, sparse limits, soft pull | 4, 8, 0.04, 0.03 / 0.05, 1.0 / 2.0, 3 / 8, 0.4 / 0.65 | [design] |
+
+- **Cost** [observed, 2026-11-27, #4264]: within the run-to-run noise at 1920 x 1080 on an
+  AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
+  without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
+  GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
 - **Screenshots**: before and after, for the owner, still to be taken.
 
 ## 4. Tried and dropped

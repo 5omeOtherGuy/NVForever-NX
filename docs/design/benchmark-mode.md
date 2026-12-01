@@ -142,10 +142,15 @@ are read at that point too, as in the game. The driver names the file on its out
 [design] A row the INI lacks starts where a player's game starts it when the INI is silent:
 the preset's state (vanilla unless `--benchmark-presets` or `--graphics` names another, as
 the play mode's default look is vanilla) and the command line's, with the sun's shadows on
-at Quality as `--play` starts them. With no `NVForever.ini` at all (a fresh install) the run
-is still valid: every row is that start state, the driver says `no NVForever.ini at <path>:
-graphics and display settings as a fresh install has them`, the report records
-`no_settings_file` and `benchmark.md` says the rows are a fresh install's.
+at Quality as `--play` starts them. When the INI holds none of the rows the run reads (no
+file, an empty one, or one with other keys only, such as the `[Game]` section the start's
+setup writes into a new home) the run is still valid: it is a fresh install's settings,
+every row at that start state. The driver names the file it will read and cannot tell yet
+(`graphics and display settings from <path> (read only; a fresh install's where it holds
+none)`); each process judges from the text it read, not from whether the file exists, and
+logs `a fresh install's settings: <path> holds none of the N graphics and display rows`,
+the report records `no_stored_rows` and `benchmark.md` says the rows are a fresh install's.
+Two such runs with the same rows compare, whether the file was missing or held no rows.
 
 [design] What is read: every row the settings page shows on its Graphics or Display tab
 (`nvf_settings_layout::SECTIONS`), but those listed below. The INI's text is cut to those
@@ -193,7 +198,7 @@ unattended run there does.
 keeps it (`"anti-aliasing": "Off"`), after it was applied; the process logs the same list
 once. A flags run records no `settings` (as every report written before the field), so the
 comparison never pairs a stored run with a flags run, nor two stored runs whose rows
-differ, nor a run without an INI with one that had it. `benchmark.md` says when a run
+differ, nor a fresh install's run with one that read stored rows. `benchmark.md` says when a run
 used stored rows, or a fresh install's.
 
 ## Optional suites

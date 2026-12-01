@@ -16,6 +16,7 @@
 //! / `0` / `debug`.
 
 use crate::fly::FlyCam;
+use bevy::core_pipeline::core_3d::prepare_prepass_textures;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::platform::collections::HashMap;
@@ -35,11 +36,11 @@ use bevy::render::render_resource::{
     ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureViewId, UniformBuffer,
 };
-use bevy::shader::ShaderCacheError;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::texture::{CachedTexture, TextureCache};
+use bevy::render::texture::CachedTexture;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::ShaderCacheError;
 
 const SSGI_RADIUS: f32 = 900.0;
 const SSGI_MAX_SCREEN_RADIUS: f32 = 260.0;
@@ -101,7 +102,10 @@ impl Plugin for SsgiPlugin {
         render_app
             .init_resource::<SsgiUniformBuffers>()
             .add_systems(RenderStartup, init_pipelines)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Render,
+                prepare.in_set(RenderSystems::PrepareResources).after(prepare_prepass_textures),
+            )
             .add_systems(
                 Core3d,
                 ssgi_pass
@@ -153,11 +157,25 @@ struct SsgiView {
     format: TextureFormat,
     multi: bool,
     resolve: Option<CachedTexture>,
+    // Trace and wide denoise both write to raw.
     raw: CachedTexture,
     denoised: CachedTexture,
     composite: CachedRenderPipelineId,
     uniform: Buffer,
+    resources: SsgiViewResources,
     bind_groups: SsgiBindGroupCache,
+}
+
+#[derive(PartialEq, Eq)]
+struct SsgiViewResources {
+    picture: UVec2,
+    multi: bool,
+    colors: [TextureViewId; 2],
+    depths: [Option<TextureViewId>; 2],
+    raw: TextureViewId,
+    denoised: TextureViewId,
+    resolved_depth: Option<TextureViewId>,
+    uniform: BufferId,
 }
 
 // The layouts and sampler are fixed by init_pipelines. The keys track all
@@ -317,12 +335,25 @@ fn init_pipelines(
     });
 }
 
+// These attachments belong to the view. Frame-local pool allocation would let
+// one view take another's textures when a camera becomes inactive.
+fn prepare_attachment(
+    device: &RenderDevice,
+    descriptor: TextureDescriptor<'_>,
+    existing: Option<&CachedTexture>,
+) -> CachedTexture {
+    if let Some(existing) = existing.filter(|existing| existing.texture.size() == descriptor.size) {
+        return existing.clone();
+    }
+    let texture = device.create_texture(&descriptor);
+    CachedTexture { default_view: texture.create_view(&default()), texture }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<SsgiPipelines>,
-    mut textures: ResMut<TextureCache>,
     mut uniform_buffers: ResMut<SsgiUniformBuffers>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     mut views: Query<(
@@ -330,31 +361,51 @@ fn prepare(
         &ExtractedView,
         &Msaa,
         &ScreenSpaceGi,
+        &ViewTarget,
+        &ViewPrepassTextures,
         Option<&ExtractedCamera>,
         Option<&crate::upscaler::prep::PreparedUpscale>,
         Option<&mut SsgiView>,
     )>,
-    stale: Query<Entity, (With<SsgiView>, Without<ScreenSpaceGi>)>,
+    prepared_views: Query<Entity, With<SsgiView>>,
 ) {
-    for entity in &stale {
-        commands.entity(entity).remove::<SsgiView>();
+    for entity in &prepared_views {
+        if !views.contains(entity) {
+            commands.entity(entity).remove::<SsgiView>();
+        }
     }
     uniform_buffers.0.retain(|e, _| views.contains(*e));
 
-    for (entity, view, msaa, gi, camera, upscale, existing) in &mut views {
+    for (entity, view, msaa, gi, target, prepass, camera, upscale, existing) in &mut views {
         let proj_x = view.clip_from_view.x_axis.x;
         let proj_y = view.clip_from_view.y_axis.y;
         let near = view.clip_from_view.w_axis.z;
-        if proj_x.abs() <= 1e-4 || proj_y.abs() <= 1e-4 || near <= 0.0 {
-            continue;
-        }
+        let valid_projection = [proj_x, proj_y, near].into_iter().all(f32::is_finite)
+            && proj_x.abs() > 1e-4 && proj_y.abs() > 1e-4 && near > 0.0;
         let multi = msaa.samples() > 1;
-        let resolve = camera.and_then(|c| c.physical_target_size).filter(|_| multi).map(|target| {
-            textures.get(
+        let target_size = target.main_texture().size();
+        let resolve_size = if multi {
+            camera.and_then(|c| c.physical_target_size).map(|size| size.max(UVec2::ONE))
+        } else {
+            None
+        };
+        let valid_resolve = !multi || resolve_size == Some(UVec2::new(target_size.width, target_size.height));
+        let Some(depth) = prepass.depth.as_ref().filter(|depth| {
+            valid_projection && valid_resolve
+                && depth.texture.texture.size() == target_size
+                && depth.texture.texture.sample_count() == msaa.samples()
+        }) else {
+            // Losing the required resolve target also drops every group that binds its depth.
+            commands.entity(entity).remove::<SsgiView>();
+            uniform_buffers.0.remove(&entity);
+            continue;
+        };
+        let resolve = resolve_size.map(|size| {
+            prepare_attachment(
                 &device,
                 TextureDescriptor {
                     label: Some("ssgi_resolved_depth"),
-                    size: Extent3d { width: target.x.max(1), height: target.y.max(1), depth_or_array_layers: 1 },
+                    size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
@@ -362,11 +413,9 @@ fn prepare(
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
+                existing.as_ref().and_then(|view| view.resolve.as_ref()),
             )
         });
-        if multi && resolve.is_none() {
-            continue;
-        }
 
         let format = view.target_format;
         let composite = match pipelines.composite.get(&format) {
@@ -394,8 +443,12 @@ fn prepare(
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         };
-        let raw = textures.get(&device, half_desc("ssgi_raw"));
-        let denoised = textures.get(&device, half_desc("ssgi_denoised"));
+        let raw = prepare_attachment(&device, half_desc("ssgi_raw"), existing.as_ref().map(|view| &view.raw));
+        let denoised = prepare_attachment(
+            &device,
+            half_desc("ssgi_denoised"),
+            existing.as_ref().map(|view| &view.denoised),
+        );
 
         let render_scale = match upscale {
             Some(u) if u.render_size != u.output_size => Vec4::new(
@@ -423,8 +476,30 @@ fn prepare(
             entry.0.write_buffer(&device, &queue);
             entry.1 = uniform_val;
         }
-        let Some(buffer) = entry.0.buffer() else { continue };
+        let Some(buffer) = entry.0.buffer() else {
+            commands.entity(entity).remove::<SsgiView>();
+            uniform_buffers.0.remove(&entity);
+            continue;
+        };
 
+        // Both pairs can swap active views without changing their allocations.
+        let mut colors = [target.main_texture_view().id(), target.main_texture_other_view().id()];
+        colors.sort_unstable();
+        let mut depths = [
+            Some(depth.texture.default_view.id()),
+            depth.previous_frame_texture.as_ref().map(|texture| texture.default_view.id()),
+        ];
+        depths.sort_unstable();
+        let resources = SsgiViewResources {
+            picture,
+            multi,
+            colors,
+            depths,
+            raw: raw.default_view.id(),
+            denoised: denoised.default_view.id(),
+            resolved_depth: resolve.as_ref().map(|texture| texture.default_view.id()),
+            uniform: buffer.id(),
+        };
         let mut prepared = SsgiView {
             format,
             multi,
@@ -433,12 +508,12 @@ fn prepare(
             denoised,
             composite,
             uniform: buffer.clone(),
+            resources,
             bind_groups: default(),
         };
         if let Some(mut existing) = existing {
-            prepared.bind_groups = std::mem::take(&mut existing.bind_groups);
-            if existing.multi && !multi {
-                prepared.bind_groups.resolve = default();
+            if existing.resources == prepared.resources {
+                prepared.bind_groups = std::mem::take(&mut existing.bind_groups);
             }
             *existing = prepared;
         } else {
@@ -705,6 +780,11 @@ fn ssgi_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::camera::{CameraMainTextureUsages, ClearColorConfig};
+    use bevy::ecs::schedule::ScheduleLabel;
+    use bevy::render::render_resource::BindGroupId;
+    use bevy::render::texture::{DepthStencilAttachment, TextureCache};
+    use bevy::render::view::{RetainedViewEntity, ViewTargetAttachments, prepare_view_targets};
 
     #[test]
     fn bind_group_cache_hits_and_rebuilds_when_bindings_change() {
@@ -789,20 +869,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bind_groups_follow_the_prepared_view_lifetime() {
-        use bevy::render::view::RetainedViewEntity;
-
+    fn prepare_test_views() -> (App, [Entity; 2]) {
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let device = RenderDevice::from(device);
-        let layout = device.create_bind_group_layout("ssgi test layout", &[]);
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<bevy::shader::Shader>()
             .init_resource::<FullscreenShader>()
+            .init_resource::<ClearColor>()
+            .init_resource::<ViewTargetAttachments>()
             .insert_resource(device.clone())
             .insert_resource(RenderQueue::new(queue))
-            .insert_resource(PipelineCache::new(device.clone(), true))
+            .insert_resource(PipelineCache::new(device, true))
             .init_resource::<TextureCache>()
             .init_resource::<SsgiUniformBuffers>()
             .add_systems(Startup, init_pipelines)
@@ -819,40 +897,232 @@ mod tests {
                     color_grading: default(),
                     invert_culling: false,
                 },
-                Msaa::Off,
+                ExtractedCamera {
+                    target: None,
+                    physical_viewport_size: Some(UVec2::splat(32)),
+                    physical_target_size: Some(UVec2::splat(32)),
+                    viewport: None,
+                    schedule: Core3d.intern(),
+                    order: 0,
+                    output_mode: default(),
+                    msaa_writeback: default(),
+                    clear_color: ClearColorConfig::None,
+                    sorted_camera_index_for_target: 0,
+                    exposure: 1.0,
+                    hdr: true,
+                },
+                CameraMainTextureUsages::default(),
+                Msaa::Sample4,
                 ScreenSpaceGi::default(),
             )).id()
         });
+        for entity in views {
+            set_test_prepass(app.world_mut(), entity, Msaa::Sample4, 32);
+        }
+        app.world_mut().run_system_cached(prepare_view_targets).unwrap();
         app.update();
+        (app, views)
+    }
 
-        let key = ((TextureViewId::new(), BufferId::new()), TextureViewId::new());
-        let [a, b] = views;
-        let ids = views.map(|entity| {
-            app.world_mut().get_mut::<SsgiView>(entity).unwrap().bind_groups.trace
-                .get_or_create(key, || device.create_bind_group("ssgi test group", &layout, &[]))
-                .id()
+    fn set_test_prepass(world: &mut World, entity: Entity, msaa: Msaa, width: u32) {
+        let size = Extent3d { width, height: width, depth_or_array_layers: 1 };
+        let device = world.resource::<RenderDevice>().clone();
+        let [current, previous] = ["test prepass current", "test prepass previous"].map(|label| {
+            prepare_attachment(&device, TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: msaa.samples(),
+                dimension: TextureDimension::D2,
+                format: RESOLVED_DEPTH_FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            }, None)
         });
-        assert_ne!(ids[0], ids[1]);
+        world.entity_mut(entity).insert(ViewPrepassTextures {
+            depth: Some(DepthStencilAttachment::new(current, Some(previous), Some(0.0), None)),
+            normal: None,
+            motion_vectors: None,
+            deferred: None,
+            deferred_lighting_pass_id: None,
+            size,
+        });
+    }
 
-        app.world_mut().entity_mut(a).remove::<ScreenSpaceGi>();
+    fn cached_groups(
+        world: &mut World,
+        entity: Entity,
+        mut create: impl FnMut() -> BindGroup,
+    ) -> Vec<BindGroupId> {
+        let target = world.get::<ViewTarget>(entity).unwrap();
+        let mut colors = [target.main_texture_view().id(), target.main_texture_other_view().id()];
+        colors.sort_unstable();
+        let prepass = world.get::<ViewPrepassTextures>(entity).unwrap().depth.as_ref().unwrap();
+        let mut depths = [
+            prepass.texture.default_view.id(),
+            prepass.previous_frame_texture.as_ref().unwrap().default_view.id(),
+        ];
+        depths.sort_unstable();
+
+        let mut view = world.get_mut::<SsgiView>(entity).unwrap();
+        let raw = view.raw.default_view.id();
+        let denoised = view.denoised.default_view.id();
+        let uniform = view.uniform.id();
+        let resolved = view.resolve.as_ref().map(|texture| texture.default_view.id());
+        let cache = &mut view.bind_groups;
+        let mut groups = Vec::new();
+        for depth in depths {
+            if resolved.is_some() {
+                groups.push(cache.resolve.get_or_create(depth, &mut create).id());
+            }
+            let key = (resolved.unwrap_or(depth), uniform);
+            groups.push(cache.denoise.get_or_create((key, raw), &mut create).id());
+            groups.push(cache.denoise_wide.get_or_create((key, denoised), &mut create).id());
+            for color in colors {
+                groups.push(cache.trace.get_or_create((key, color), &mut create).id());
+                groups.push(cache.composite.get_or_create((key, color, raw), &mut create).id());
+            }
+        }
+        groups
+    }
+
+    fn assert_caches_empty(view: &SsgiView) {
+        let cache = &view.bind_groups;
+        assert!(cache.resolve.0.iter().all(Option::is_none), "old resolve views retained");
+        assert!(cache.trace.0.iter().all(Option::is_none), "old trace views retained");
+        assert!(cache.denoise.0.iter().all(Option::is_none), "old denoise views retained");
+        assert!(cache.denoise_wide.0.iter().all(Option::is_none), "old wide denoise views retained");
+        assert!(cache.composite.0.iter().all(Option::is_none), "old composite views retained");
+    }
+
+    fn test_group_factory(app: &App) -> impl FnMut() -> BindGroup + use<> {
+        let device = app.world().resource::<RenderDevice>().clone();
+        let layout = device.create_bind_group_layout("ssgi test layout", &[]);
+        move || device.create_bind_group("ssgi test group", &layout, &[])
+    }
+
+    #[test]
+    fn msaa_transition_drops_every_old_bind_group() {
+        let (mut app, [entity, _]) = prepare_test_views();
+        let mut create = test_group_factory(&app);
+        let old = cached_groups(app.world_mut(), entity, &mut create);
+        assert!(app.world().get::<SsgiView>(entity).unwrap().resolve.is_some());
+
+        app.world_mut().entity_mut(entity).insert(Msaa::Off);
+        set_test_prepass(app.world_mut(), entity, Msaa::Off, 32);
+        app.world_mut().run_system_cached(prepare_view_targets).unwrap();
         app.update();
-        assert!(app.world().get::<SsgiView>(a).is_none());
+
+        let view = app.world().get::<SsgiView>(entity).unwrap();
+        assert!(view.resolve.is_none());
+        assert_caches_empty(view);
+        let new = cached_groups(app.world_mut(), entity, &mut create);
+        assert!(new.iter().all(|id| !old.contains(id)));
+    }
+
+    #[test]
+    fn resize_drops_every_old_bind_group() {
+        let (mut app, [entity, _]) = prepare_test_views();
+        let mut create = test_group_factory(&app);
+        let old = cached_groups(app.world_mut(), entity, &mut create);
+        let view = app.world().get::<SsgiView>(entity).unwrap();
+        let old_attachments = (view.resources.raw, view.resources.denoised, view.resources.resolved_depth);
+
+        app.world_mut().get_mut::<ExtractedView>(entity).unwrap().viewport = UVec4::new(0, 0, 64, 64);
+        app.world_mut().get_mut::<ExtractedCamera>(entity).unwrap().physical_target_size = Some(UVec2::splat(64));
+        set_test_prepass(app.world_mut(), entity, Msaa::Sample4, 64);
+        app.world_mut().run_system_cached(prepare_view_targets).unwrap();
+        app.update();
+
+        let view = app.world().get::<SsgiView>(entity).unwrap();
+        assert_eq!(view.resources.picture, UVec2::splat(64));
+        assert_ne!(view.resources.raw, old_attachments.0);
+        assert_ne!(view.resources.denoised, old_attachments.1);
+        assert_ne!(view.resources.resolved_depth, old_attachments.2);
+        assert_caches_empty(view);
+        let new = cached_groups(app.world_mut(), entity, &mut create);
+        assert!(new.iter().all(|id| !old.contains(id)));
+    }
+
+    #[test]
+    fn unpreparable_view_releases_its_cache_and_uniform() {
+        type Invalidate = fn(&mut World, Entity);
+        let cases: [(&str, Invalidate); 6] = [
+            ("missing view target", |world, entity| {
+                world.entity_mut(entity).remove::<ViewTarget>();
+            }),
+            ("missing prepass", |world, entity| {
+                world.entity_mut(entity).remove::<ViewPrepassTextures>();
+            }),
+            ("missing prepass depth", |world, entity| {
+                world.get_mut::<ViewPrepassTextures>(entity).unwrap().depth = None;
+            }),
+            ("invalid projection", |world, entity| {
+                world.get_mut::<ExtractedView>(entity).unwrap().clip_from_view = Mat4::ZERO;
+            }),
+            ("missing resolve size", |world, entity| {
+                world.get_mut::<ExtractedCamera>(entity).unwrap().physical_target_size = None;
+            }),
+            ("SSGI disabled", |world, entity| {
+                world.entity_mut(entity).remove::<ScreenSpaceGi>();
+            }),
+        ];
+        for (case, make_unpreparable) in cases {
+            let (mut app, [a, b]) = prepare_test_views();
+            let mut create = test_group_factory(&app);
+            let ids_a = cached_groups(app.world_mut(), a, &mut create);
+            let ids_b = cached_groups(app.world_mut(), b, &mut create);
+            assert!(ids_a.iter().all(|id| !ids_b.contains(id)));
+
+            make_unpreparable(app.world_mut(), a);
+            app.update();
+            assert!(app.world().get::<SsgiView>(a).is_none(), "{case}: SSGI view retained");
+            let uniforms = &app.world().resource::<SsgiUniformBuffers>().0;
+            assert!(!uniforms.contains_key(&a), "{case}: inactive view's uniform retained");
+            assert!(uniforms.contains_key(&b), "{case}: active view's uniform dropped");
+            assert_eq!(
+                cached_groups(app.world_mut(), b, || panic!("{case}: active view's cache invalidated")),
+                ids_b,
+            );
+
+            assert!(app.world_mut().despawn(b));
+            app.update();
+            assert!(app.world().resource::<SsgiUniformBuffers>().0.is_empty());
+        }
+    }
+
+    #[test]
+    fn same_size_depth_or_uniform_replacement_drops_old_groups() {
+        let (mut app, [entity, _]) = prepare_test_views();
+        let mut create = test_group_factory(&app);
+        cached_groups(app.world_mut(), entity, &mut create);
+        set_test_prepass(app.world_mut(), entity, Msaa::Sample4, 32);
+        app.update();
+        assert_caches_empty(app.world().get::<SsgiView>(entity).unwrap());
+
+        cached_groups(app.world_mut(), entity, &mut create);
+        app.world_mut().resource_mut::<SsgiUniformBuffers>().0.remove(&entity);
+        app.update();
+        assert_caches_empty(app.world().get::<SsgiView>(entity).unwrap());
+    }
+
+    #[test]
+    fn prepared_view_keeps_both_color_and_depth_views_when_they_swap() {
+        let (mut app, [entity, _]) = prepare_test_views();
+        let mut create = test_group_factory(&app);
+        let old = cached_groups(app.world_mut(), entity, &mut create);
+
+        app.world().get::<ViewTarget>(entity).unwrap().post_process_write();
+        let mut prepass = app.world_mut().get_mut::<ViewPrepassTextures>(entity).unwrap();
+        let depth = prepass.depth.take().unwrap();
+        prepass.depth = Some(DepthStencilAttachment::new(
+            depth.previous_frame_texture.unwrap(), Some(depth.texture), Some(0.0), None,
+        ));
+
+        app.update();
         assert_eq!(
-            app.world_mut().get_mut::<SsgiView>(b).unwrap().bind_groups.trace
-                .get_or_create(key, || panic!("another view's toggle invalidated this cache"))
-                .id(),
-            ids[1],
-        );
-
-        app.world_mut().entity_mut(a).insert(ScreenSpaceGi::default());
-        assert!(app.world_mut().despawn(b));
-        app.update();
-        assert!(app.world().get::<SsgiView>(b).is_none());
-        assert_ne!(
-            app.world_mut().get_mut::<SsgiView>(a).unwrap().bind_groups.trace
-                .get_or_create(key, || device.create_bind_group("ssgi test group", &layout, &[]))
-                .id(),
-            ids[0],
+            cached_groups(app.world_mut(), entity, || panic!("swapping live views invalidated this cache")),
+            old,
         );
     }
 

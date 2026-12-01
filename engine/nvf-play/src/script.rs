@@ -2322,7 +2322,7 @@ pub(crate) fn run_scripts(
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
-    (paused, hold): (Res<crate::pause::Paused>, Res<crate::coop_hold::CoopHold>),
+    (paused, hold): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>),
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
@@ -2331,7 +2331,7 @@ pub(crate) fn run_scripts(
     // Co-op: another player in play keeps game time and the GameMode blocks going under this
     // player's menu (`crate::coop_hold`).
     if let Some(rt) = st.rt.as_mut() {
-        rt.game.world_runs_in_menu = hold.world_runs();
+        rt.game.world_runs_in_menu = hold.as_deref().is_some_and(|h| h.world_runs());
     }
     st.used.extend(used.read().map(|u| (FormId(u.item), u.limb)));
     if st.rt.is_none() {
@@ -2511,7 +2511,7 @@ pub(crate) fn run_scripts(
             *mods_ticks = Default::default();
         }
     }
-    if (paused.0 && !hold.world_runs()) || screen.active() {
+    if (paused.0 && !hold.as_deref().is_some_and(|h| h.world_runs())) || screen.active() {
         // Under a loading screen the game is held for everyone, not only for the
         // scripts: the AI (`nvforever` residents: packages, Dialogue packages' force
         // greets, hellos, combat) reads `Game::loading` and does nothing until the

@@ -120,16 +120,18 @@ impl Game<'_> {
     /// `keyword` (case-insensitive, shared by `HasKeyword` and `HasKeywordCond`)
     /// [documented: GECK wiki HasKeyword, HasKeywordCond; observed: jip-n7].
     pub fn has_keyword(&self, form: FormId, keyword: &str) -> bool {
-        if keyword.is_empty() {
+        if keyword.is_empty() || self.jip2.keywords.is_empty() {
+            return false;
+        }
+        let b = crate::functions::base_of(self, form).unwrap_or(form);
+        let direct = self.jip2.keywords.get(&b);
+        let orig = self.unclone(b);
+        let inherited = (orig != b).then(|| self.jip2.keywords.get(&orig)).flatten();
+        if direct.is_none() && inherited.is_none() {
             return false;
         }
         let k = keyword.to_ascii_lowercase();
-        let b = crate::functions::base_of(self, form).unwrap_or(form);
-        if self.jip2.keywords.get(&b).is_some_and(|s| s.contains(&k)) {
-            return true;
-        }
-        let orig = self.unclone(b);
-        orig != b && self.jip2.keywords.get(&orig).is_some_and(|s| s.contains(&k))
+        direct.is_some_and(|s| s.contains(&k)) || inherited.is_some_and(|s| s.contains(&k))
     }
 
     /// GetActorVelocity's followed actors move on (`Game::tick`).
@@ -359,7 +361,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(f64::from(t.unwrap_or(0)))
         }
         "sethardcorestagethreshold" => {
-            if let Some(f) = form(args, 0) {
+            let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
+            if g.data.need_stages.values().flatten().any(|s| s.stage == f) {
+                // The player's next need-stage evaluation reads this override.
                 g.jip2.stage_thresholds.insert(f, num(args, 1, 0.0).max(0.0) as u32);
             }
             zero

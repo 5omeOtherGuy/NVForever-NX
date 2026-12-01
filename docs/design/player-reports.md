@@ -350,7 +350,7 @@ per unchanged lock. The detectors are registered only while reports are enabled.
 | path failure | pathfinding fails 3 times in a row for one actor |
 | script loop | one script runs > 5 ms in a frame, or the same script errors 100 times |
 | hitch | a frame > 250 ms outside a load; frames with the game away (window unfocused, covered or minimised, app suspended, the second after each, or a frame of 30 s or more: the machine slept) count neither as hitches nor in the places' frame times [design, #3043] |
-| slow load | a load > 20 s; it says where the time went: each wait's end, the longest frame, the files read and the time in the reads (docs/design/loading-screen.md §1 step 7, #2407) |
+| slow load | a load longer than 20 s. For the initial new game or save load, time before the window opens counts toward the limit. Those reports include `before_window` (startup phase timings in milliseconds) and `total_ms` (the combined pre-window and loading-screen time in milliseconds). Reports also describe each wait's end, the longest frame, the files read and the time in the reads (docs/design/loading-screen.md §1 step 7, #2407) |
 | memory | RAM or VRAM within 10 % of the budget, once a game is loaded (not at the start, when the RAM in use is other programs') |
 | missing asset | the first failure of each path. For a model or an actor file that a plugin's record names, the event says the `plugin` (the winning record's; a mod's over the game's own when both name it). A file the base game's or an add-on's own record names and no archive has is not reported: it is the data's own dangling name (`meshes\creatures\ghoul\mmm_ghoulvariant_v1.nif`, in FalloutNV.esm creatures' model lists, 11 of 49 installs of build 0.8.0) [observed, #3045; `reports/asset_sources.rs`]. A file of the game's that is there and does not read is still reported. Textures and particles have no record of their own and are reported as before |
 | save trouble | a save that fails to write, or a load that falls back (#1360) |
@@ -512,7 +512,9 @@ register the version (build string → commit) through an authenticated admin en
   Access) can see logs, dumps, screenshots and saves. Aggregates may be made public
   later (owner's call).
 - Deletion: "Delete my reports" calls `DELETE /v1/install/{id}`; the Worker removes rows
-  and R2 objects for that install within 7 days and the client then makes new IDs.
+  and R2 objects for that install within 7 days and the client then makes new IDs. A report
+  not sent yet that cannot be deleted (another program holds it open) or read stays on disk:
+  the row and the log say how many and in which folder.
 - GDPR: lawful basis is consent; the popup is the consent; the install ID is
   pseudonymous; the delete button covers erasure. A save attached by hand can hold a
   character name the player chose: the form says so.

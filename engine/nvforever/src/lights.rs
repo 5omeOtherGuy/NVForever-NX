@@ -970,6 +970,10 @@ mod tests {
         assert!(!physical_functions.contains("nvf_point_display"));
         assert!(!physical_functions.contains("fn nvf_srgb_to_linear_hdr(") && !physical_functions.contains("fn nvf_display_to_linear("), "no copy of the decode");
         assert!(physical_functions.contains("lighting::nvf_srgb_to_linear_hdr("));
+        // The fog's `scattering` argument carries the desert haze's share (haze.rs, fog.rs
+        // `GAME_FOG`): physical lighting writes nothing into it, or a view toward the sun with
+        // the haze off is veiled in fog colour at every distance.
+        assert_eq!(physical_functions.matches("scattering = ").count(), functions_src.matches("scattering = ").count(), "apply_fog's scattering left alone");
         let sun_patched = crate::sun_visibility::hook_patched(&physical_functions).expect("sun_visibility hook applies after physical_patched");
         // Authored reflections under physical lighting: the reflection gate goes in after them.
         assert!(reflection_gate::gate_patched(&sun_patched).is_some(), "the reflection gate applies after physical_patched");

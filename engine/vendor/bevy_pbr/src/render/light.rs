@@ -2511,29 +2511,30 @@ pub fn prepare_lights(
 
             let mut flags = DirectionalLightFlags::NONE;
 
-            // Lights are sorted, volumetric and shadow enabled lights are first
-            if light.volumetric
-                && light.shadow_maps_enabled
-                && (index < directional_volumetric_enabled_count)
-            {
-                flags |= DirectionalLightFlags::VOLUMETRIC;
-            }
-
-            // Shadow enabled lights are second
+            // NVForever (#4931): a camera can opt out of directional cascades without
+            // leaving the light's render layers. Only shadow views actually built for
+            // this camera get a GPU shadow flag and texture layers.
             let mut num_cascades = 0;
             if light.shadow_maps_enabled {
                 let cascades = light
-                    .cascade_shadow_config
-                    .bounds
-                    .len()
+                    .cascades
+                    .get(&entity)
+                    .zip(light.frusta.get(&entity))
+                    .map_or(0, |(c, f)| c.len().min(f.len()))
+                    .min(light.cascade_shadow_config.bounds.len())
                     .min(MAX_CASCADES_PER_LIGHT);
 
-                if num_directional_cascades_enabled_for_this_view + cascades
-                    <= max_texture_array_layers
+                if cascades > 0
+                    && num_directional_cascades_enabled_for_this_view + cascades
+                        <= max_texture_array_layers
                 {
                     flags |= DirectionalLightFlags::SHADOW_MAPS_ENABLED;
-                    num_cascades += cascades;
+                    num_cascades = cascades;
                 }
+            }
+
+            if light.volumetric && num_cascades > 0 && index < directional_volumetric_enabled_count {
+                flags |= DirectionalLightFlags::VOLUMETRIC;
             }
 
             if light.contact_shadows_enabled {
@@ -2654,18 +2655,9 @@ pub fn prepare_lights(
                 continue;
             }
 
-            let cascades = light
-                .cascades
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
-            let frusta = light
-                .frusta
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
+            let num_cascades = gpu_light.num_cascades as usize;
+            let cascades = light.cascades[&entity].iter().take(num_cascades);
+            let frusta = light.frusta[&entity].iter().take(num_cascades);
 
             let iter = cascades
                 .zip(frusta)
@@ -3296,7 +3288,9 @@ pub(crate) fn specialize_shadows(
             // NOTE: Lights with shadow mapping disabled will have no visible entities
             // so no meshes will be queued
 
-            let Some(visible_entities) = visible_entities.get::<Mesh3d>() else {
+            // (NVForever point and spot lists missing: a light without its lists this
+            // frame, as one with no visible meshes.)
+            let Some(visible_entities) = visible_entities.and_then(|v| v.get::<Mesh3d>()) else {
                 continue;
             };
 
@@ -3597,7 +3591,8 @@ pub fn queue_shadows(
             extracted_view_light,
         );
 
-        let Some(visible_entities) = visible_entities.get::<Mesh3d>() else {
+        // (NVForever point and spot lists missing: as a light with no visible meshes.)
+        let Some(visible_entities) = visible_entities.and_then(|v| v.get::<Mesh3d>()) else {
             continue;
         };
 
@@ -4930,21 +4925,33 @@ fn point_or_spot_light_to_clusterable(point_light: &ExtractedPointLight) -> Clus
 
 /// Returns the [`RenderShadowMapVisibleEntities`] table corresponding to the
 /// given [`LightEntity`].
+///
+/// NVForever point and spot lists missing (2026-11-30, LootJunkieAzza/NVForever#5049):
+/// `None` for a point or spot light's view whose light has no visible-entity lists this
+/// frame, where upstream panics ("Failed to get point light visible entities"). With the
+/// kept shadow phases on, a cell change (the Vault 21 Gift Shop's lamps going, Vault 21's
+/// coming) gave `prepare_lights` views of a light whose lists `extract_lights` had just
+/// removed; the callers treat it as a light with no visible meshes this frame (its views'
+/// queues are kept, nothing new is queued) and the lists come back with its next
+/// extraction. Directional lights keep upstream's `expect`.
 fn get_shadow_map_visible_entities<'w, 's: 'w>(
     shadow_map_visible_entities_query: &'w Query<'w, 's, &'_ RenderShadowMapVisibleEntities>,
     light_entity: &'_ LightEntity,
     extracted_view_light: &'_ ExtractedView,
-) -> &'w RenderVisibleEntities {
+) -> Option<&'w RenderVisibleEntities> {
+    let missing = |kind: &str| {
+        bevy_log::warn_once!("{kind} light shadow view without its light's visible-entity lists this frame: skipped (NVForever point and spot lists missing)");
+    };
     match light_entity {
         LightEntity::Directional { light_entity, .. } => {
             let retained_view_entity = extracted_view_light.retained_view_entity;
-            &shadow_map_visible_entities_query
+            Some(&shadow_map_visible_entities_query
                 .get(*light_entity)
                 .expect("Failed to get directional light visible entities")
                 .subviews
                 .get(&retained_view_entity)
                 .expect("Failed to get directional light visible entities for cascade")
-                .1
+                .1)
         }
         LightEntity::Point {
             light_entity,
@@ -4958,13 +4965,15 @@ fn get_shadow_map_visible_entities<'w, 's: 'w>(
                 auxiliary_entity: None,
                 subview_index: *face_index as u32,
             };
-            &shadow_map_visible_entities_query
+            let found = shadow_map_visible_entities_query
                 .get(*light_entity)
-                .expect("Failed to get point light visible entities")
-                .subviews
-                .get(&retained_view_entity)
-                .expect("Failed to get point light visible entity for face")
-                .1
+                .ok()
+                .and_then(|lists| lists.subviews.get(&retained_view_entity))
+                .map(|(_, entities)| entities);
+            if found.is_none() {
+                missing("point");
+            }
+            found
         }
         LightEntity::Spot { light_entity } => {
             // We replace the auxiliary entity with `None`
@@ -4975,13 +4984,15 @@ fn get_shadow_map_visible_entities<'w, 's: 'w>(
                 auxiliary_entity: None,
                 subview_index: 0,
             };
-            &shadow_map_visible_entities_query
+            let found = shadow_map_visible_entities_query
                 .get(*light_entity)
-                .expect("Failed to get spot light visible entities")
-                .subviews
-                .get(&retained_view_entity)
-                .expect("Failed to get spot light visible entity for view")
-                .1
+                .ok()
+                .and_then(|lists| lists.subviews.get(&retained_view_entity))
+                .map(|(_, entities)| entities);
+            if found.is_none() {
+                missing("spot");
+            }
+            found
         }
     }
 }

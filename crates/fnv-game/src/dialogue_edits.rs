@@ -18,6 +18,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "said_history_tests.rs"]
+mod said_history_tests;
+
 /// The edited copies and what follows from them.
 #[derive(Debug, Clone, Default)]
 pub struct Edited {
@@ -247,7 +251,7 @@ impl<'a> Game<'a> {
     /// Whether the line has been said, for its Say Once flag: a value a script set first,
     /// else whether any actor said it.
     pub fn said_once(&self, info: FormId) -> bool {
-        self.dialogue_edits.said_once.get(&info).copied().unwrap_or_else(|| self.said.iter().any(|&(_, i)| i == info))
+        self.dialogue_edits.said_once.get(&info).copied().unwrap_or_else(|| self.said.contains_info(info))
     }
 
     /// Set the line's said-once value: `bake` writes it into the said lines the save
@@ -259,7 +263,7 @@ impl<'a> Game<'a> {
             if said {
                 self.said.insert((FormId(0), info));
             } else {
-                self.said.retain(|&(_, i)| i != info);
+                self.said.remove_info(info);
             }
         } else {
             self.dialogue_edits.said_once.insert(info, said);

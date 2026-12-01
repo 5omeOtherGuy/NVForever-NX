@@ -54,7 +54,7 @@ mod graph;
 #[cfg(target_os = "linux")]
 mod nvml;
 mod readings;
-mod split;
+pub(crate) mod split;
 mod usage;
 
 use std::sync::atomic::Ordering;
@@ -155,12 +155,12 @@ impl Plugin for PerfOverlayPlugin {
 
 /// A change of the switches: a new showing starts from the waiting text, not the last
 /// showing's reading; a hidden overlay stops the sampler, a hidden split row its spans.
-fn switch(counter: Res<FpsCounter>, mut overlay: ResMut<Overlay>, clock: Res<split::SplitClock>, mut was: Local<Option<bool>>, mut split_was: Local<bool>) {
+fn switch(counter: Res<FpsCounter>, mut overlay: ResMut<Overlay>, clock: Res<split::SplitClock>, benchmark: Option<Res<crate::benchmark::Runtime>>, mut was: Local<Option<bool>>, mut split_was: Local<bool>) {
     if !counter.is_changed() {
         return;
     }
     let split_on = counter.show && counter.rows.split;
-    clock.0.set_on(split_on);
+    clock.0.set_on(split_on || benchmark.is_some());
     // A new showing of the split row starts empty, not from the last showing's figures,
     // even when the overlay itself stayed shown [design].
     if split_on && !*split_was {
@@ -279,7 +279,7 @@ fn sample(
     }
     let frame = overlay.frames.take();
     let got = u.read();
-    let split = rows.split.then(|| timing.read()).flatten();
+    let split = (rows.split && !timing.for_benchmark()).then(|| timing.read()).flatten();
     let loaded = rows.loaded.then(|| counts.read());
     let vram_mb = budget.as_ref().and_then(|b| b.vram_use_mb);
     let ram_share = budget.as_ref().and_then(|b| b.ram_share);

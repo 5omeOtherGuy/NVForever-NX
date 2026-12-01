@@ -14,11 +14,20 @@ fn esm_schema() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/fnv")
 }
 
-fn fresh(tag: &str) -> PathBuf {
+/// A test's temporary folder, removed when the test ends.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fresh(tag: &str) -> Temp {
     let root = std::env::temp_dir().join(format!("nvf-fnvtool-survey-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    root
+    Temp(root)
 }
 
 fn put(dir: &Path, rel: &str, bytes: &[u8]) {
@@ -57,6 +66,13 @@ fn legacy(fourcc: &[u8; 4], w: u32, h: u32, payload: &[u8]) -> Vec<u8> {
     b[84..88].copy_from_slice(fourcc);
     b.extend_from_slice(payload);
     b
+}
+
+/// A DXT1 cube map of 4×4 faces (DDS caps2 0xFE00: six faces).
+fn cube() -> Vec<u8> {
+    let mut c = legacy(b"DXT1", 4, 4, &[0x55; 6 * 8]);
+    c[112..116].copy_from_slice(&0xFE00u32.to_le_bytes());
+    c
 }
 
 /// An opaque DXT1 of 4×4 (colour 0 above colour 1).
@@ -241,14 +257,25 @@ fn model(flags: u32, slots: &[&str], extra: &[(&'static str, Vec<u8>)], uv: bool
 
 const PARALLAX: u32 = 1 << 11;
 
+/// A model whose one shape names only `diffuse` in slot 0 (no slot 3).
+fn plain(diffuse: &str) -> Vec<u8> {
+    model(0, &[diffuse, "", "", ""], &[], true, true)
+}
+
 /// The fixture pack, its archive, and a Data folder with one archive of "game" files.
-fn fixture(tag: &str) -> (PathBuf, PathBuf) {
+fn fixture(tag: &str) -> (Temp, PathBuf, PathBuf) {
     let root = fresh(tag);
-    let (pack, data) = (root.join("pack"), root.join("Data"));
+    let (pack, data) = (root.0.join("pack"), root.0.join("Data"));
+    fixture_in(&pack, &data);
+    (root, pack, data)
+}
+
+/// The fixture's files written into `pack` and `data` (which may be one folder).
+fn fixture_in(pack: &Path, data: &Path) {
     let slots = |d: &str, h: &str| [format!(r"textures\t\{d}.dds"), format!(r"textures\t\{d}_n.dds"), String::new(), h.to_string()];
     let m = |name: &str, flags: u32, s: [String; 4], extra: &[(&'static str, Vec<u8>)], uv: bool, normals: bool| {
         let refs: Vec<&str> = s.iter().map(String::as_str).collect();
-        put(&pack, &format!("meshes/t/{name}.nif"), &model(flags, &refs, extra, uv, normals));
+        put(pack, &format!("meshes/t/{name}.nif"), &model(flags, &refs, extra, uv, normals));
     };
     let p = r"textures\t\rock_p.dds";
     m("opaque", PARALLAX, slots("rock", p), &[], true, true);
@@ -265,30 +292,36 @@ fn fixture(tag: &str) -> (PathBuf, PathBuf) {
     m("noflag", 0, slots("rock", r"textures\t\noflag_p.dds"), &[], true, true);
     m("gameheight", PARALLAX, slots("rock", r"textures\t\vanilla_p.dds"), &[], true, true);
     m("rubble", 0, [r"textures\landscape\rubble01.dds".into(), String::new(), String::new(), String::new()], &[], true, true);
+    // A slot-3 path ending in a newline: found by neither the engine nor the survey.
+    m("newline", PARALLAX, slots("rock", "textures\\t\\rock_p.dds\n"), &[], true, true);
+    // A one-channel file and a cube map named as diffuses: refused in that role.
+    put(pack, "meshes/t/bc4diffuse.nif", &plain(r"textures\t\onechannel.dds"));
+    put(pack, "meshes/t/cubediffuse.nif", &plain(r"textures\t\cube.dds"));
 
-    put(&pack, "textures/t/rock.dds", &dxt1());
-    put(&pack, "textures/t/rock_n.dds", &dx10_dds(BC5_UNORM, 4, 4, 3, 0));
-    put(&pack, "textures/t/rock_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
-    put(&pack, "textures/t/glass.dds", &dxt5(0, 0));
-    put(&pack, "textures/t/cut_p.dds", &dx10_dds(BC4_UNORM, 8, 8, 4, -16));
-    put(&pack, "textures/t/noflag_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
-    put(&pack, "textures/t/loose_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
-    put(&pack, "textures/t/metal_rmaos.dds", &dxt1());
-    put(&pack, "textures/t/onechannel.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
-    put(&pack, "textures/landscape/sand01.dds", &dxt5(200, 255));
-    put(&pack, "textures/landscape/gravel01.dds", &dxt5(200, 205));
-    put(&pack, "textures/landscape/dirt01.dds", &dxt1());
-    put(&pack, "textures/landscape/dirt01_n.dds", &dxt1());
-    put(&pack, "textures/landscape/rubble01.dds", &dxt1());
-    put(&pack, "textures/landscape/stone01.dds", &dxt5(0, 255));
-    put(&pack, "textures/landscape/lod/far01.dds", &dxt1());
-    put(&pack, "textures/pbr/landscape/stone01_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
-    put(&pack, "textures/pbr/t/crate_orm.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
-    put(&pack, "textures/pbr/t/lonely_n.dds", &dx10_dds(BC5_UNORM, 4, 4, 3, 0));
-    archive(&pack, "Pack - Textures.bsa", &[(r"textures\t\fromarchive.dds", dxt1())]);
+    put(pack, "textures/t/rock.dds", &dxt1());
+    put(pack, "textures/t/rock_n.dds", &dx10_dds(BC5_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/t/rock_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/t/glass.dds", &dxt5(0, 0));
+    put(pack, "textures/t/cut_p.dds", &dx10_dds(BC4_UNORM, 8, 8, 4, -16));
+    put(pack, "textures/t/noflag_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/t/loose_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/t/metal_rmaos.dds", &dxt1());
+    put(pack, "textures/t/onechannel.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/t/bc4loose.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/t/cube.dds", &cube());
+    put(pack, "textures/landscape/sand01.dds", &dxt5(200, 255));
+    put(pack, "textures/landscape/gravel01.dds", &dxt5(200, 205));
+    put(pack, "textures/landscape/dirt01.dds", &dxt1());
+    put(pack, "textures/landscape/dirt01_n.dds", &dxt1());
+    put(pack, "textures/landscape/rubble01.dds", &dxt1());
+    put(pack, "textures/landscape/stone01.dds", &dxt5(0, 255));
+    put(pack, "textures/landscape/lod/far01.dds", &dxt1());
+    put(pack, "textures/pbr/landscape/stone01_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/pbr/t/crate_orm.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(pack, "textures/pbr/t/lonely_n.dds", &dx10_dds(BC5_UNORM, 4, 4, 3, 0));
+    archive(pack, "Pack - Textures.bsa", &[(r"textures\t\fromarchive.dds", dxt1())]);
 
-    archive(&data, "Fallout - Textures.bsa", &[(r"textures\t\rock.dds", dxt1()), (r"textures\t\vanilla_p.dds", dx10_dds(BC4_UNORM, 4, 4, 3, 0))]);
-    (pack, data)
+    archive(data, "Fallout - Textures.bsa", &[(r"textures\t\rock.dds", dxt1()), (r"textures\t\vanilla_p.dds", dx10_dds(BC4_UNORM, 4, 4, 3, 0))]);
 }
 
 fn reasons(v: &Value, nif: &str) -> (String, String) {
@@ -298,12 +331,13 @@ fn reasons(v: &Value, nif: &str) -> (String, String) {
 
 #[test]
 fn a_fixture_pack_reports_every_group() {
-    let (pack, data) = fixture("all");
+    let (_temp, pack, data) = fixture("all");
     let m = mount(std::slice::from_ref(&pack), Some(&data), Some(&esm_schema())).unwrap();
     let s = survey(&m, &schema());
     let v = s.json();
     assert_eq!(v["schema"], SCHEMA);
-    assert_eq!(v["nifs"]["total"], 14);
+    assert_eq!(v["warnings"], json!([]));
+    assert_eq!(v["nifs"]["total"], 17);
     assert_eq!(v["nifs"]["unreadable"], 0, "{}", v["nifs"]["errors"]);
 
     // 2. Game height maps: one reason per fixture shape.
@@ -316,18 +350,22 @@ fn a_fixture_pack_reports_every_group() {
         ("twosided", "flat", "double-sided"),
         ("decal", "flat", "decal"),
         ("refract", "flat", "other"),
-        ("nonormals", "flat", "no-tangents"),
+        // No stored normals: the engine computes them, so tangents can be made.
+        ("nonormals", "drawn", "drawn"),
         ("nouv", "flat", "no-texture-coordinates"),
         ("gone", "not-loaded", "missing"),
         ("cut", "not-loaded", "does-not-load"),
         ("noflag", "not-asked", "no-parallax-flag"),
         ("gameheight", "drawn", "drawn"),
+        ("newline", "not-loaded", "missing"),
     ] {
         assert_eq!(reasons(&v, nif), (result.to_string(), reason.to_string()), "{nif}");
     }
     let gh = &v["game_heights"];
-    assert_eq!(gh["shapes"], 13);
-    assert_eq!(gh["drawn"], 3);
+    assert_eq!(gh["shapes"], 14);
+    assert_eq!(gh["drawn"], 4);
+    let newline = gh["shapes_list"].as_array().unwrap().iter().find(|s| s["nif"] == r"meshes\t\newline.nif").unwrap();
+    assert_eq!(newline["detail"], "the slot's path ends in a control or space character");
     assert_eq!(gh["not_asked"], 1);
     assert_eq!(gh["flat"]["blended"], 1);
 
@@ -341,7 +379,14 @@ fn a_fixture_pack_reports_every_group() {
     assert_eq!(file(r"textures\t\fromarchive.dds")["loads"], true);
     assert_eq!(file(r"textures\t\fromarchive.dds")["in_game"], false);
     assert_eq!(file(r"textures\t\rock_n.dds")["loads"], true, "BC5 as a normal map");
-    assert_eq!(file(r"textures\t\onechannel.dds")["loads"], false, "BC4 as a colour");
+    assert_eq!(file(r"textures\t\rock_n.dds")["roles"], json!(["normal"]), "the role of the slot that names it");
+    assert_eq!(file(r"textures\t\onechannel.dds")["loads"], false, "BC4 named as a diffuse");
+    assert!(file(r"textures\t\onechannel.dds")["why"].as_str().unwrap().starts_with("as colour: BC4"));
+    assert_eq!(file(r"textures\t\cube.dds")["loads"], false, "a cube map in a flat slot");
+    assert_eq!(file(r"textures\t\bc4loose.dds")["loads"], Value::Null, "BC4 that no NIF names: depends on the slot");
+    assert_eq!(file(r"textures\t\bc4loose.dds")["roles_from"], "none");
+    assert_eq!(file(r"textures\t\loose_p.dds")["roles_from"], "name");
+    assert_eq!(file(r"textures\t\loose_p.dds")["loads"], true, "BC4 named `_p`: linear");
     assert_eq!(file(r"textures\t\cut_p.dds")["loads"], false, "truncated");
 
     // 3. Ground: the alpha read where it varies; the rubble texture a NIF names is not ground;
@@ -382,8 +427,9 @@ fn a_fixture_pack_reports_every_group() {
         assert!(!all.contains(&read.to_string()), "{read} is read");
     }
 
-    // The text report names each group.
+    // The text report names each group, and shows a stray newline escaped.
     let text = s.text();
+    assert!(text.contains(r"rock_p.dds\n"), "{text}");
     for group in ["1. Textures", "2. Game height maps", "3. Ground packs", "4. Authored sets", "5. Files nothing reads"] {
         assert!(text.contains(group), "{group}\n{text}");
     }
@@ -393,7 +439,7 @@ fn a_fixture_pack_reports_every_group() {
 /// files that may be the game's are counted as unread (the report says so).
 #[test]
 fn without_game_data_the_game_files_are_unknown() {
-    let (pack, _) = fixture("nodata");
+    let (_temp, pack, _) = fixture("nodata");
     let m = mount(&[pack], None, None).unwrap();
     let v = survey(&m, &schema()).json();
     assert_eq!(v["data"], Value::Null);
@@ -407,7 +453,7 @@ fn without_game_data_the_game_files_are_unknown() {
 #[test]
 fn later_folders_win() {
     let root = fresh("layers");
-    let (a, b) = (root.join("a"), root.join("b"));
+    let (a, b) = (root.0.join("a"), root.0.join("b"));
     put(&a, "textures/t/x.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
     put(&b, "textures/t/x.dds", &dxt1());
     let m = mount(&[a, b], None, None).unwrap();
@@ -424,25 +470,51 @@ fn suffixes_count_map_names_only() {
     assert_eq!(suffix_of(r"textures\a\_p.dds"), "(none)", "no name before the suffix");
     assert_eq!(suffix_of(r"textures\a\long_toolong.dds"), "(none)");
     assert_eq!(suffix_of(r"textures\a\notes.txt"), ".txt");
-    assert_eq!(Role::of(r"textures\a\rock_n.dds"), Role::Normal);
-    assert_eq!(Role::of(r"textures\a\rock_m.dds"), Role::Linear);
-    assert_eq!(Role::of(r"textures\a\rock_g.dds"), Role::Colour);
+    assert_eq!(Role::by_name(r"textures\a\rock_n.dds"), Some(Role::Normal));
+    assert_eq!(Role::by_name(r"textures\a\rock_m.dds"), Some(Role::Linear));
+    assert_eq!(Role::by_name(r"textures\a\rock_g.dds"), None);
+    assert_eq!((Role::of_slot(0), Role::of_slot(1), Role::of_slot(3), Role::of_slot(4), Role::of_slot(5)), (Role::Colour, Role::Normal, Role::Linear, Role::Cube, Role::Linear));
 }
 
 #[test]
 fn the_load_check_follows_the_loader() {
-    let ok = |b: &[u8], role| load_check(b, b.len() as u64, role);
-    assert!(ok(&dxt1(), Role::Colour).is_ok());
-    assert!(ok(&dx10_dds(BC4_UNORM, 4, 4, 3, 0), Role::Linear).is_ok());
-    assert!(ok(&dx10_dds(BC4_UNORM, 4, 4, 3, 0), Role::Normal).is_err());
-    assert!(ok(&dx10_dds(BC5_UNORM, 4, 4, 3, 0), Role::Colour).is_err());
-    assert!(ok(&dx10_dds(98, 6, 6, 1, 0), Role::Colour).unwrap_err().contains("BC7"), "BC7 off the block grid");
+    let check = |b: &[u8], roles: &[Role]| load_check(b, b.len() as u64, roles).1;
+    assert_eq!(check(&dxt1(), &[Role::Colour]), Loads::Yes);
+    assert_eq!(check(&dx10_dds(BC4_UNORM, 4, 4, 3, 0), &[Role::Linear]), Loads::Yes);
+    assert!(matches!(check(&dx10_dds(BC4_UNORM, 4, 4, 3, 0), &[Role::Normal]), Loads::No(_)));
+    assert!(matches!(check(&dx10_dds(BC5_UNORM, 4, 4, 3, 0), &[Role::Colour]), Loads::No(_)));
+    assert_eq!(check(&dx10_dds(BC5_UNORM, 4, 4, 3, 0), &[Role::Normal]), Loads::Yes);
+    // Every role a file is named in is judged.
+    assert!(matches!(check(&dx10_dds(BC5_UNORM, 4, 4, 3, 0), &[Role::Normal, Role::Colour]), Loads::No(_)));
+    assert_eq!(check(&dx10_dds(BC4_UNORM, 4, 4, 3, 0), &[]), Loads::DependsOnSlot);
+    assert_eq!(check(&dxt1(), &[]), Loads::Yes);
+    match check(&dx10_dds(98, 6, 6, 1, 0), &[]) {
+        Loads::No(why) => assert!(why.contains("BC7"), "BC7 off the block grid: refused in every role"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(check(&cube(), &[Role::Colour]), Loads::No(_)));
+    assert_eq!(check(&cube(), &[Role::Cube]), Loads::Yes);
     // The head alone and the length judge as the whole file would.
     let truncated = dx10_dds(BC4_UNORM, 8, 8, 4, -16);
-    assert!(load_check(&truncated[..148], truncated.len() as u64, Role::Linear).is_err());
+    assert!(matches!(load_check(&truncated[..148], truncated.len() as u64, &[Role::Linear]).1, Loads::No(_)));
     let whole = dx10_dds(BC4_UNORM, 8, 8, 4, 0);
-    assert!(load_check(&whole[..148], whole.len() as u64, Role::Linear).is_ok());
-    assert!(load_check(b"not a dds", 9, Role::Colour).is_err());
+    assert_eq!(load_check(&whole[..148], whole.len() as u64, &[Role::Linear]).1, Loads::Yes);
+    assert!(matches!(load_check(b"not a dds", 9, &[Role::Colour]).1, Loads::No(_)));
+}
+
+/// A pack installed loose into Data (the surveyed folder is the Data folder): replacers are
+/// the files in the game's archives only, the report warns, and the unread group still shows.
+#[test]
+fn a_pack_inside_data_is_judged_by_the_archives() {
+    let root = fresh("inside");
+    let data = root.0.join("Data");
+    fixture_in(&data, &data);
+    let m = mount(std::slice::from_ref(&data), Some(&data), None).unwrap();
+    let v = survey(&m, &schema()).json();
+    assert!(v["warnings"][0].as_str().unwrap().contains("inside the Data folder"), "{}", v["warnings"]);
+    // rock.dds, and vanilla_p.dds read through the archive the folder also holds.
+    assert_eq!(v["textures"]["replacers"], 2);
+    assert!(v["unread"]["by_suffix"]["_p"]["count"].as_u64().unwrap() >= 1);
 }
 
 /// A master written here holding one TXST (`TX00` = `diffuse`) and one LTEX naming it
@@ -468,7 +540,7 @@ fn master_with_ltex(dir: &Path, diffuse: &str) {
 /// default ground texture), not every file in the landscape folder.
 #[test]
 fn ltex_records_tell_the_ground_diffuses() {
-    let (pack, data) = fixture("ltex");
+    let (_temp, pack, data) = fixture("ltex");
     master_with_ltex(&data, r"landscape\sand01.dds");
     let m = mount(std::slice::from_ref(&pack), Some(&data), Some(&esm_schema())).unwrap();
     assert_eq!(m.plugins, ["FalloutNV.esm"]);

@@ -1201,14 +1201,18 @@ and the verdict on their alpha; the sets under `textures\pbr\` (`pbr check`
 summarised, plus the `_orm` files the engine refuses); and the files nothing reads, counted
 by name suffix (`_p`, `_m`, `_rmaos`...).
 
-The survey and the engine share the decisions, so they cannot drift: the height gate
-(`fnv_pbr::height::height_gate`, which nvf-assets `authored::height_gate` and the material
-build's early test ask), the NiAlphaProperty blend mode and the shader-flag readers
-(`fnv_pbr::shape`), the ground-alpha verdict (`fnv_pbr::ground::ground_alpha`) and the `_orm`
-format rule (`fnv_pbr::orm_refusal`). What the engine decides on its own types (the walk of
-a model's properties, the alpha mode's later adjustments, whether tangents can be made, the
-texture loader's role rules) the survey follows in `crates/fnvtool/src/pbr_survey.rs`, each
-place naming the engine function it mirrors. Its counts are per NIF shape; the engine's exit
-summary ("game height maps: N material builds draw a NIF's own height map") counts material
-builds, one per shape each time a model is built, so the two differ in size but not in which
-shapes draw.
+The survey and the engine share most decisions, and the shared ones cannot drift: the
+height gate (`fnv_pbr::height::height_gate`, which nvf-assets `authored::height_gate` and the
+material build's early test ask), the alpha rules and the shader-flag readers
+(`fnv_pbr::shape`: the NiAlphaProperty mode and the LOD rule, the vertex-alpha cut, the
+opaque-blend rule, slot 3, the glow slot), the texture loader's rules by shape, format and
+role (fnv-dds `flat_shape_refusal`, `loader_refusal`), the ground-alpha verdict
+(`fnv_pbr::ground::ground_alpha`) and the `_orm` format rule (`fnv_pbr::orm_refusal`). What the
+engine decides on its own types (the walk of a model's properties, the mesh facts, the order
+in which a shape's height map is built, which slots a material reads) the survey follows in
+`crates/fnvtool/src/pbr_survey.rs`, each place naming the engine function it mirrors; those
+copies can drift, and the survey's limits (docs/cli-contract.md) name what it does not see,
+such as a model's clips driving a material's alpha. Its counts are per NIF shape; the
+engine's exit summary ("game height maps: N material builds draw a NIF's own height map")
+counts material builds, one per shape each time a model is built, so the two differ in
+size.

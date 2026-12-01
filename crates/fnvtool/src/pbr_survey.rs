@@ -7,8 +7,8 @@
 //! files over archives, as the engine layers mods). The survey reports five groups:
 //!
 //! 1. **textures**: every texture outside `textures\pbr\`, whether it replaces one of the
-//!    game's (with `--data`: its path is among the game's files) and whether the engine's
-//!    texture loader takes it ([`load_check`]);
+//!    game's (with `--data`: its path is in the game's archives) and whether the engine's
+//!    texture loader takes it in the roles the pack's NIFs give it ([`load_check`]);
 //! 2. **game heights**: every shape of a pack NIF with a slot-3 texture: drawn, flat (and
 //!    why) or not loaded, as the engine decides when it builds the shape's material;
 //! 3. **ground**: landscape diffuses, whether their alpha becomes terrain heights (#3829);
@@ -17,27 +17,29 @@
 //! 5. **unread**: files nothing reads, counted by name suffix.
 //!
 //! The decisions are the engine's own where they are pure and shared: fnv-pbr
-//! `height::height_gate`, `shape::{nif_alpha, game_height_slot, parallax_flag, is_decal,
-//! refracts, stencil_double_sided}`, `ground::ground_alpha`, `orm_refusal`, `PbrIndex`;
-//! fnv-dds `DdsHeader::check_layout` (the checks of `Dds::parse`) and `alpha_all_opaque`.
-//! Where the engine's code is tied to its own types (Bevy's meshes and materials, its
-//! `Props`), the survey follows the same documented rules here, each place naming the engine
-//! function it mirrors ("Mirrors ..."). Memory stays bounded: NIFs are read one at a time per
-//! worker, textures by their headers, and a texture whose pixels a rule needs (a ground
-//! diffuse's alpha, a blended shape's diffuse) is read whole, alone, and let go.
+//! `height::height_gate`, `shape` (the NiAlphaProperty mode and the LOD rule, the
+//! vertex-alpha cut, the opaque-blend rule, the shader-flag readers, slot 3, the glow slot),
+//! `ground::ground_alpha`, `orm_refusal`, `PbrIndex`; fnv-dds `DdsHeader::check_layout` (the
+//! checks of `Dds::parse`), `flat_shape_refusal` and `loader_refusal` (the texture loader's
+//! rules), `alpha_all_opaque`; fnv-world `land::ltex_diffuses`. Where the engine's code is tied
+//! to its own types (Bevy's meshes, its `Props`), the survey follows the same documented rules
+//! here, each place naming the engine function it mirrors ("Mirrors ..."). Memory stays
+//! bounded: NIFs are read one at a time per worker; a texture's head is read alone from a
+//! loose file and whole (then cut) from an archive; a texture whose pixels a rule needs (a
+//! ground diffuse's alpha, a blended shape's diffuse) is read whole, alone, and let go.
 
 use crate::pbr_check;
-use fnv_dds::{DdsHeader, Format};
-use fnv_nif::scene::{scene_objects, Decoded, SceneObject};
+use fnv_dds::{DdsHeader, Usage};
+use fnv_nif::scene::{mesh_data, scene_objects, Decoded, SceneObject};
 use fnv_nif::{NifFile, Schema, Struct};
 use fnv_pbr::ground::{ground_alpha, GroundAlpha};
 use fnv_pbr::height::{height_gate, HeightInputs};
-use fnv_pbr::shape::{game_height_slot, nif_alpha, NifAlpha};
+use fnv_pbr::shape::{base_alpha, blend_cut, blend_is_opaque, game_height_slot, NifAlpha, Thinning};
 use fnv_pbr::{classify, Member, PbrIndex, SetState, PBR_DIR};
 use fnv_vfs::Vfs;
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The schema name of the JSON document.
@@ -59,19 +61,25 @@ const LANDSCAPE_LOD_DIR: &str = "textures\\landscape\\lod\\";
 /// for files a rule must read.
 pub struct Mounts {
     pub pack: Vfs,
+    /// The game's archives and Data's loose files: where a game file a rule reads is found.
     pub game: Option<Vfs>,
+    /// The paths in the game's archives (not Data's loose files): what a replacer replaces.
+    pub game_archived: Option<HashSet<String>>,
     /// The pack folders as given.
     pub folders: Vec<PathBuf>,
     /// The archives mounted, as (display name, file).
     pub archives: Vec<(String, PathBuf)>,
     /// The landscape layers' diffuses (`fnv_vfs::texture_path` form) the LTEX records of the
     /// game's masters and the pack's own plugins name, and the default ground texture
-    /// ([`ltex_diffuses`]); `None` without `--data`, without a master in it or without the
-    /// ESM schema: the ground diffuses are then told by their folder.
+    /// ([`ltex_diffuses`]); `None` without `--data`, without a master in it or when the ESM
+    /// schema cannot be read: the ground diffuses are then told by their folder.
     pub ground_list: Option<BTreeSet<String>>,
     /// Plugins read for the LTEX list (file names), and those left out with why.
     pub plugins: Vec<String>,
     pub plugins_dropped: Vec<String>,
+    /// What the report must say about its inputs (a pack folder inside `--data`, an ESM
+    /// schema that could not be read).
+    pub warnings: Vec<String>,
 }
 
 /// Mount the pack folders: every `.bsa` at the top of each (folder order, then name order)
@@ -82,6 +90,7 @@ pub struct Mounts {
 pub fn mount(folders: &[PathBuf], data: Option<&Path>, esm_schema: Option<&Path>) -> anyhow::Result<Mounts> {
     anyhow::ensure!(!folders.is_empty(), "no pack folder given");
     let mut archives = Vec::new();
+    let mut warnings = Vec::new();
     for f in folders {
         anyhow::ensure!(f.is_dir(), "{}: not a folder", f.display());
         let mut names: Vec<String> = std::fs::read_dir(f)?
@@ -94,13 +103,21 @@ pub fn mount(folders: &[PathBuf], data: Option<&Path>, esm_schema: Option<&Path>
         for n in names {
             archives.push((n.clone(), f.join(&n)));
         }
+        if let (Some(d), Ok(fc)) = (data, f.canonicalize()) {
+            if d.canonicalize().is_ok_and(|dc| fc.starts_with(dc)) {
+                warnings.push(format!(
+                    "{} is inside the Data folder: replacers are told by the game's archives only, but a game file a rule reads may be the pack's own loose copy",
+                    f.display()
+                ));
+            }
+        }
     }
     let mut pack = Vfs::open_files(&folders[0], &archives)?;
     for f in &folders[1..] {
         pack.add_loose_root(f);
     }
-    let game = match data {
-        None => None,
+    let (game, game_archived) = match data {
+        None => (None, None),
         Some(d) => {
             anyhow::ensure!(d.is_dir(), "{}: not a folder", d.display());
             let masters: Vec<&str> = fnv_vfs::DEFAULT_PLUGINS.iter().copied().filter(|p| d.join(p).is_file()).collect();
@@ -112,14 +129,27 @@ pub fn mount(folders: &[PathBuf], data: Option<&Path>, esm_schema: Option<&Path>
                 })
                 .filter(|(_, p)| p.is_file())
                 .collect();
-            Some(Vfs::open_files(d, &files)?)
+            let mut archived = HashSet::new();
+            for (n, p) in &files {
+                match fnv_bsa::Archive::open(p) {
+                    Ok(a) => archived.extend(a.entries().map(|e| fnv_vfs::normalize(&e.path()))),
+                    Err(e) => warnings.push(format!("game archive {n} not read: {e}")),
+                }
+            }
+            (Some(Vfs::open_files(d, &files)?), Some(archived))
         }
     };
     let (ground_list, plugins, plugins_dropped) = match (data, esm_schema) {
-        (Some(d), Some(schema)) => ltex_diffuses(d, folders, schema)?,
+        (Some(d), Some(schema)) => match ltex_diffuses(d, folders, schema) {
+            Ok(t) => t,
+            Err(e) => {
+                warnings.push(format!("the LTEX records were not read ({e:#}); ground diffuses are told by their folder"));
+                (None, Vec::new(), Vec::new())
+            }
+        },
         _ => (None, Vec::new(), Vec::new()),
     };
-    Ok(Mounts { pack, game, folders: folders.to_vec(), archives, ground_list, plugins, plugins_dropped })
+    Ok(Mounts { pack, game, game_archived, folders: folders.to_vec(), archives, ground_list, plugins, plugins_dropped, warnings })
 }
 
 /// The landscape layers' diffuses: the TX00 of every LTEX record (`fnv_world::land::ltex_diffuses`,
@@ -141,6 +171,7 @@ fn ltex_diffuses(data: &Path, folders: &[PathBuf], esm_schema: &Path) -> anyhow:
     if opened.is_empty() {
         return Ok((None, Vec::new(), Vec::new()));
     }
+    let schema = fnv_esm::Schema::load_dir(esm_schema).with_context(|| format!("{}: the ESM schema folder (--esm-schema)", esm_schema.display()))?;
     let mut dropped = Vec::new();
     for f in folders {
         let mut names: Vec<PathBuf> = std::fs::read_dir(f)?
@@ -158,7 +189,6 @@ fn ltex_diffuses(data: &Path, folders: &[PathBuf], esm_schema: &Path) -> anyhow:
     }
     let (kept, refused) = fnv_esm::loadorder::drop_unloadable(opened);
     dropped.extend(refused.into_iter().map(|d| format!("{}: {}", d.plugin, d.reason)));
-    let schema = fnv_esm::Schema::load_dir(esm_schema).with_context(|| format!("{}: the ESM schema folder (--esm-schema)", esm_schema.display()))?;
     let lo = fnv_esm::LoadOrder::new(&kept).map_err(|e| anyhow::anyhow!("{e}"))?;
     let list = fnv_world::land::ltex_diffuses(&lo, &schema).into_iter().flatten().chain([fnv_world::land::DEFAULT_DIFFUSE.to_string()]).map(|d| fnv_vfs::texture_path(&d)).collect();
     Ok((Some(list), kept.iter().map(|p| p.name.clone()).collect(), dropped))
@@ -200,32 +230,63 @@ pub fn suffix_of(path: &str) -> String {
     }
 }
 
-/// The role a texture is loaded in, which decides the formats the loader takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The role a texture is loaded in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Role {
-    /// A colour (sRGB) texture: diffuse, glow.
+    /// A flat texture loaded as a colour (slots 0 and 2, an unlit shader's file).
     Colour,
-    /// A game normal map (`_n`).
+    /// A game normal map (slot 1).
     Normal,
-    /// Linear data: a height map (`_p`), an environment mask (`_m`).
+    /// Linear data (slot 3, the height map; slot 5, the environment mask).
     Linear,
+    /// A cube map (slot 4, the environment cube): judged by its layout only.
+    Cube,
 }
 
 impl Role {
-    /// The role by name: `_n` normal, `_p` and `_m` linear, everything else colour (the slots
-    /// that name such files: 1, 3 and 5; nvf-assets `nif_spawn::shape_material_inner`).
-    pub fn of(path: &str) -> Role {
-        match suffix_of(path).as_str() {
-            "_n" => Role::Normal,
-            "_p" | "_m" => Role::Linear,
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Colour => "colour",
+            Role::Normal => "normal",
+            Role::Linear => "linear",
+            Role::Cube => "cube",
+        }
+    }
+
+    /// The role of a texture-set slot, as the engine's loaders take it (nvf-assets
+    /// `nif_spawn::shape_material_inner`: slots 0 and 2 `texture(_, true)`, slot 1 `normal`,
+    /// slots 3 and 5 `texture(_, false)`, slot 4 `cube_path`).
+    pub fn of_slot(slot: usize) -> Role {
+        match slot {
+            1 => Role::Normal,
+            3 | 5 => Role::Linear,
+            4 => Role::Cube,
             _ => Role::Colour,
+        }
+    }
+
+    /// The role of a file no pack NIF names, by its name: `_n` normal, `_p` and `_m` linear;
+    /// `None` otherwise (the slot that names it decides).
+    pub fn by_name(path: &str) -> Option<Role> {
+        match suffix_of(path).as_str() {
+            "_n" => Some(Role::Normal),
+            "_p" | "_m" => Some(Role::Linear),
+            _ => None,
+        }
+    }
+
+    fn usage(self) -> Usage {
+        match self {
+            Role::Colour => Usage::Color,
+            Role::Normal => Usage::Normal,
+            Role::Linear | Role::Cube => Usage::Linear,
         }
     }
 }
 
-/// What the header of a texture says, when the loader takes it.
+/// What the header of a texture says.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Loaded {
+pub struct Header {
     pub format: String,
     pub width: u32,
     pub height: u32,
@@ -233,35 +294,58 @@ pub struct Loaded {
     pub cube: bool,
 }
 
-/// Whether the engine's texture loader takes a DDS file in `role`, from its head (at least the
-/// 148 bytes of the headers, or the whole file when shorter) and its length: the layout checks
-/// of `fnv_dds::Dds::parse` (`DdsHeader::check_layout`, shared), then the loader's own rules
-/// for a flat texture. Mirrors nvf-assets `texture.rs` `dds_image_unguarded` and
-/// `colour_shape_ok` (no cube map; no more mip levels than the size allows; BC7 only on the
-/// 4-texel grid, as it is not decoded on the CPU; BC4 only as linear data; BC5 never as a
-/// colour), for a GPU that samples BC formats. A cube map is judged by the layout only (the
-/// cube loader, `dds_cube_image`, is not mirrored).
-pub fn load_check(head: &[u8], len: u64, role: Role) -> Result<Loaded, String> {
-    let h = DdsHeader::parse(head).map_err(|e| e.to_string())?;
+/// Whether the engine's loader takes a texture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Loads {
+    /// Taken in every role judged.
+    Yes,
+    /// Refused, with the reason (and the role, when one was judged).
+    No(String),
+    /// A format whose loading depends on the slot (BC4 only as linear data, BC5 never as a
+    /// colour) in a file no NIF of the pack names and whose name says no role.
+    DependsOnSlot,
+}
+
+/// Whether the engine's texture loader takes a DDS file in `roles` (empty: no role known),
+/// from its head (at least the 148 bytes of the headers, or the whole file when shorter) and
+/// its length: the layout checks of `fnv_dds::Dds::parse` (`DdsHeader::check_layout`), then
+/// per role the loader's own rules, shared with the engine: `fnv_dds::flat_shape_refusal` (no
+/// cube map in a flat slot, sides and levels in range) and `loader_refusal` (BC7 on the
+/// 4-texel grid, BC4 only as linear data, BC5 never as a colour), for a GPU that samples BC
+/// formats. A cube slot is judged by the layout only (the cube loader is not shared).
+pub fn load_check(head: &[u8], len: u64, roles: &[Role]) -> (Option<Header>, Loads) {
+    let h = match DdsHeader::parse(head) {
+        Ok(h) => h,
+        Err(e) => return (None, Loads::No(e.to_string())),
+    };
     let payload = len.saturating_sub(h.data_offset() as u64);
-    let format = h.check_layout(payload).map_err(|e| e.to_string())?;
-    let name = h.format_name().map_or_else(|d| d, str::to_string);
-    let (w, ht, levels) = (h.width, h.height, h.levels());
-    let loaded = Loaded { format: name, width: w, height: ht, levels, cube: h.is_cubemap() };
-    if loaded.cube {
-        return Ok(loaded);
+    let header = Header { format: h.format_name().map_or_else(|d| d, str::to_string), width: h.width, height: h.height, levels: h.levels(), cube: h.is_cubemap() };
+    let format = match h.check_layout(payload) {
+        Ok(f) => f,
+        Err(e) => return (Some(header), Loads::No(e.to_string())),
+    };
+    let judge = |role: Role| -> Option<String> {
+        if role == Role::Cube {
+            return None;
+        }
+        fnv_dds::flat_shape_refusal(&h, h.levels()).or_else(|| fnv_dds::loader_refusal(&h, format, role.usage(), true))
+    };
+    if roles.is_empty() {
+        // No role known: a refusal that holds in every flat role is one; one that depends on
+        // the role is not.
+        let refusals: Vec<Option<String>> = [Role::Colour, Role::Normal, Role::Linear].into_iter().map(judge).collect();
+        return match &refusals[..] {
+            [Some(why), Some(_), Some(_)] => (Some(header), Loads::No(why.clone())),
+            _ if refusals.iter().any(Option::is_some) => (Some(header), Loads::DependsOnSlot),
+            _ => (Some(header), Loads::Yes),
+        };
     }
-    let most = 32 - w.max(ht).leading_zeros();
-    if levels > most {
-        return Err(format!("{levels} mip levels for a {w}x{ht} texture (at most {most})"));
+    for &role in roles {
+        if let Some(why) = judge(role) {
+            return (Some(header), Loads::No(format!("as {}: {why}", role.name())));
+        }
     }
-    let aligned = w.is_multiple_of(4) && ht.is_multiple_of(4);
-    match format {
-        Format::Bc7 if !aligned => Err(format!("BC7 needs sides that are multiples of 4 ({w}x{ht}); it is not decoded on the CPU")),
-        Format::Bc4U | Format::Bc4S if role != Role::Linear => Err("BC4 has one channel; it loads only as linear data (a height or a mask)".into()),
-        Format::Bc5U | Format::Bc5S if role == Role::Colour => Err("BC5 has no sRGB colour layout; it loads only as a normal map or linear data".into()),
-        _ => Ok(loaded),
-    }
+    (Some(header), Loads::Yes)
 }
 
 /// The properties of a shape the survey reads, accumulated from its ancestors' and its own
@@ -280,29 +364,31 @@ pub struct ShapeProps {
     /// NiAlphaProperty flags and threshold.
     pub alpha: Option<(i64, i64)>,
     pub material_alpha: Option<f32>,
-    /// The material property carries an NiAlphaController.
-    pub alpha_controlled: bool,
     pub double_sided: bool,
     pub decal: bool,
     pub refract: bool,
     pub hair: bool,
+    pub eye: bool,
     pub vertex_alpha: bool,
     pub lod_building: bool,
-    /// A lit shader's Environment_Mapping flag (bit 7): slots 4 and 5 are read.
-    pub env: bool,
+    /// The glow map a lit shader reads from slot 2 (`fnv_pbr::shape::glow_map`).
+    pub glow: Option<String>,
+    /// A lit shader's Environment_Mapping flag (bit 7) and its scale.
+    pub env: Option<f32>,
     /// ... with Window_Environment_Mapping (bit 21).
     pub env_window: bool,
 }
 
-/// One shape of a pack NIF.
+/// One shape of a pack NIF, as the engine builds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     /// The shape's name, or `#<block>` without one.
     pub name: String,
     pub props: ShapeProps,
+    /// The first UV set has a coordinate per vertex (the mesh gets `UV_0`; nvf-assets
+    /// `nif_spawn::build_mesh`).
     pub has_uv: bool,
-    pub has_normals: bool,
-    /// Some stored vertex alpha is below 1.
+    /// The colours are one per vertex and some alpha is below 1.
     pub vertex_alpha_below_one: bool,
 }
 
@@ -317,20 +403,16 @@ fn text_list(s: &Struct, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether NiMaterialProperty block `r` has an NiAlphaController in its controller chain.
-/// Mirrors nvf-assets `nif_spawn::material_alpha_controlled`; the engine also counts a model's
-/// own clips that drive the alpha (`model.rs`, `animated_alpha`), which the survey does not
-/// read.
-fn alpha_controller(file: &NifFile, dec: &Decoded, r: i32) -> bool {
-    let mut c = dec.get(r).and_then(|m| m.block_ref("controller"));
-    for _ in 0..64 {
-        let Some(cr) = c.filter(|&x| x >= 0) else { return false };
-        if file.blocks.get(cr as usize).is_some_and(|b| b.type_name == "NiAlphaController") {
-            return true;
-        }
-        c = dec.get(cr).and_then(|b| b.block_ref("next_controller"));
-    }
-    false
+/// Whether shader flags or texture paths identify an eye shape. Mirrors nvf-assets
+/// `nif_spawn::is_eye_shape` (bit 17, `eyecubemap` or `characters/eyes/` in slot 0 or 4).
+fn is_eye_shape(shader_flags: i64, textures: &[String]) -> bool {
+    shader_flags & (1 << 17) != 0
+        || [0, 4].iter().any(|&slot| {
+            textures.get(slot).is_some_and(|t| {
+                let norm = t.replace('\\', "/").to_ascii_lowercase();
+                norm.contains("characters/eyes/") || norm.contains("eyecubemap")
+            })
+        })
 }
 
 /// Mirrors nvf-assets `nif_spawn::apply_property` for the fields of [`ShapeProps`].
@@ -340,17 +422,25 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut ShapeProps) {
     if let Some(ts) = s.block_ref("texture_set").and_then(|t| dec.get(t)) {
         p.textures = text_list(ts, "textures");
     }
-    if dec.is_a(r as usize, "BSShaderProperty") {
+    let shader = dec.is_a(r as usize, "BSShaderProperty");
+    if shader || ty == "NiTexturingProperty" {
+        p.glow = None;
+    }
+    if shader {
         let flags = s.int("shader_flags").unwrap_or(0);
         p.vertex_alpha = flags & (1 << 3) != 0 || (ty == "BSShaderNoLightingProperty" && flags & (1 << 19) != 0);
         p.hair = flags & (1 << 18) != 0;
+        p.eye = is_eye_shape(flags, &p.textures);
         p.decal = fnv_pbr::shape::is_decal(flags);
         p.refract = fnv_pbr::shape::refracts(flags);
         p.lod_building = s.int("shader_flags_2").unwrap_or(0) & (1 << 2) != 0;
         let lit = dec.is_a(r as usize, "BSShaderPPLightingProperty");
         p.parallax = lit && fnv_pbr::shape::parallax_flag(flags);
-        p.env = lit && flags & (1 << 7) != 0;
-        p.env_window = p.env && flags & (1 << 21) != 0;
+        p.env = (lit && fnv_pbr::shape::env_flags(flags)).then(|| s.float("environment_map_scale").unwrap_or(1.0));
+        p.env_window = p.env.is_some() && fnv_pbr::shape::window_env_flags(flags);
+        if lit {
+            p.glow = fnv_pbr::shape::glow_map(flags, &p.textures);
+        }
     }
     match ty {
         "BSShaderNoLightingProperty" => {
@@ -365,13 +455,11 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut ShapeProps) {
             let src = s.strukt("base_texture").and_then(|b| b.block_ref("source")).and_then(|r| dec.get(r));
             if let Some(f) = src.and_then(|t| t.text("file_name")) {
                 p.textures = vec![f.to_string()];
+                p.eye |= is_eye_shape(0, &p.textures);
             }
         }
         "NiAlphaProperty" => p.alpha = Some((s.int("flags").unwrap_or(0), s.int("threshold").unwrap_or(128))),
-        "NiMaterialProperty" => {
-            p.material_alpha = s.float("alpha");
-            p.alpha_controlled = alpha_controller(file, dec, r);
-        }
+        "NiMaterialProperty" => p.material_alpha = s.float("alpha"),
         "NiStencilProperty" => {
             let mode = s.int("draw_mode").or_else(|| s.int("flags").map(|f| (f >> 10) & 3)).unwrap_or(0);
             p.double_sided = fnv_pbr::shape::stencil_double_sided(mode);
@@ -381,7 +469,8 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut ShapeProps) {
 }
 
 /// The shapes of a NIF file with their properties and the mesh facts the height rules ask.
-/// Shapes without a data block are left out, as the engine draws none.
+/// Shapes the engine builds no mesh for (no data block, no vertices or no triangles: nvf-assets
+/// `nif_spawn::build_mesh`) are left out.
 pub fn nif_shapes(bytes: &[u8], schema: &Schema) -> Result<Vec<Shape>, String> {
     let file = NifFile::parse(bytes, Some(schema)).map_err(|e| e.to_string())?;
     let dec = Decoded::new(&file, bytes, schema);
@@ -391,6 +480,11 @@ pub fn nif_shapes(bytes: &[u8], schema: &Schema) -> Result<Vec<Shape>, String> {
     for o in objects.iter().filter(|o| !o.is_node) {
         let Ok(shape) = &dec.blocks[o.block] else { continue };
         let Some(data) = shape.block_ref("data").and_then(|r| dec.get(r)) else { continue };
+        let md = mesh_data(data);
+        if md.positions.is_empty() || md.triangles.is_empty() {
+            continue;
+        }
+        let n = md.positions.len();
         let mut chain = vec![o.block];
         let mut cur = o.parent;
         while let Some(p) = cur {
@@ -408,62 +502,61 @@ pub fn nif_shapes(bytes: &[u8], schema: &Schema) -> Result<Vec<Shape>, String> {
                 }
             }
         }
-        let summary = fnv_nif::scene::shape_summary(o.block, &file.blocks[o.block].type_name, data);
-        let below_one = data.floats("vertex_colors").is_some_and(|f| f.as_chunks::<4>().0.iter().any(|c| c[3].is_finite() && c[3] < 1.0));
         out.push(Shape {
             name: o.name.clone().unwrap_or_else(|| format!("#{}", o.block)),
             props,
-            has_uv: summary.uv_sets > 0,
-            has_normals: summary.has_normals,
-            vertex_alpha_below_one: below_one,
+            has_uv: md.uv_sets.first().is_some_and(|u| u.len() == n),
+            vertex_alpha_below_one: md.colors.len() == n && md.colors.iter().any(|c| c[3] < 1.0),
         });
     }
     Ok(out)
 }
 
-/// The texture paths (as the engine looks them up: `fnv_vfs::texture_path`) a shape's material
-/// reads: the diffuse, normal and glow slots (0 to 2), slot 3 when it is the shape's own height
-/// map ([`game_height_slot`]), slots 4 and 5 under the environment flag; an unlit shader's file.
-pub fn shape_reads(p: &ShapeProps) -> Vec<String> {
+/// The textures (as the engine looks them up: `fnv_vfs::texture_path`) a shape's material
+/// reads, each with its role: an unlit shader's file or a texturing property's base (colour);
+/// a lit shader's diffuse (slot 0) and normal map (slot 1), its glow map (slot 2 without the
+/// face-gen or hair flag), its own height map (slot 3 with the parallax flag), the
+/// environment cube and mask (slots 4 and 5) as nvf-assets `nif_spawn::shape_env` reads them
+/// (the flag, a scale above 0, not an eye, and for a non-window map not object LOD geometry).
+pub fn shape_reads(p: &ShapeProps) -> Vec<(String, Role)> {
     let t = &p.textures;
-    let mut out: Vec<&str> = t.iter().take(3).map(String::as_str).collect();
-    if let Some(h) = game_height_slot(t, p.parallax, p.unlit) {
-        out.push(h);
+    let slot = |i: usize| t.get(i).filter(|s| !s.is_empty()).map(String::as_str);
+    let mut out: Vec<(&str, usize)> = Vec::new();
+    out.extend(slot(0).map(|s| (s, 0)));
+    if !p.unlit {
+        out.extend(slot(1).map(|s| (s, 1)));
+        out.extend(p.glow.as_deref().map(|s| (s, 2)));
+        out.extend(game_height_slot(t, p.parallax, p.unlit).map(|s| (s, 3)));
+        if p.env.is_some_and(|scale| scale > 0.0) && !p.eye && (p.env_window || !p.lod_building) {
+            out.extend(slot(4).map(|s| (s, 4)));
+            out.extend(slot(5).map(|s| (s, 5)));
+        }
     }
-    if p.env {
-        out.extend(t.iter().skip(4).take(2).map(String::as_str));
-    }
-    out.into_iter().filter(|s| !s.is_empty()).map(fnv_vfs::texture_path).collect()
+    out.into_iter().map(|(s, i)| (fnv_vfs::texture_path(s), Role::of_slot(i))).collect()
 }
 
-/// The alpha a lit shape is drawn with, as far as the height gate asks. Mirrors nvf-assets
-/// `nif_spawn::shape_alpha_mode` (the NiAlphaProperty by [`nif_alpha`], else object LOD
-/// geometry tested, else opaque; its unlit branches do not reach a lit shape), `blend_cut` (a
-/// tested blend whose vertex alpha falls below 1 blends) and `blend_is_opaque` (a SRC_ALPHA /
-/// INV_SRC_ALPHA blend nothing thins, over a diffuse whose every texel is opaque, is drawn
-/// opaque: `diffuse_opaque` is asked last, and only then).
+/// The alpha a lit shape is drawn with, as far as the height gate asks: the shared rules of
+/// fnv-pbr `shape` in the engine's order (nvf-assets `nif_spawn::shape_material_inner`):
+/// [`base_alpha`] (its unlit branches do not reach a lit shape), [`blend_cut`], then
+/// [`blend_is_opaque`] (`diffuse_opaque` is asked last, and only then). A model's own clips
+/// driving the material's alpha are not read: taken as none.
 pub fn shape_alpha(s: &Shape, diffuse_opaque: impl FnOnce() -> bool) -> NifAlpha {
     let p = &s.props;
-    let mode = match p.alpha {
-        Some((flags, threshold)) => nif_alpha(flags, threshold),
-        None if p.lod_building => NifAlpha::Mask(128.5 / 255.0),
-        None => NifAlpha::Opaque,
+    let cut = blend_cut(p.alpha, p.vertex_alpha, || s.vertex_alpha_below_one);
+    let mode = if cut.is_some() { NifAlpha::Blend } else { base_alpha(p.alpha, p.lod_building, None) };
+    let thinning = Thinning {
+        cut: cut.is_some(),
+        vertex_alpha: p.vertex_alpha,
+        material_alpha: p.material_alpha.unwrap_or(1.0),
+        animated_alpha: false,
+        falloff: false,
+        unlit: p.unlit,
+        decal: p.decal,
+        refract: p.refract,
+        hair: p.hair,
+        window_env: p.env_window,
     };
-    let Some((flags, _)) = p.alpha else { return mode };
-    let cut = flags & 1 != 0 && p.vertex_alpha && matches!(mode, NifAlpha::Mask(_)) && s.vertex_alpha_below_one;
-    if cut {
-        return NifAlpha::Blend;
-    }
-    let source_over = (flags >> 1) & 0xF == 6 && (flags >> 5) & 0xF == 7;
-    let nothing_thins_it = !p.vertex_alpha
-        && p.material_alpha.unwrap_or(1.0) >= 1.0
-        && !p.alpha_controlled
-        && !p.unlit
-        && !p.decal
-        && !p.refract
-        && !p.hair
-        && !p.env_window;
-    if mode == NifAlpha::Blend && source_over && nothing_thins_it && diffuse_opaque() {
+    if blend_is_opaque(p.alpha, mode == NifAlpha::Blend, &thinning, diffuse_opaque) {
         NifAlpha::Opaque
     } else {
         mode
@@ -504,10 +597,10 @@ impl GameHeight {
     }
 }
 
-/// The gate's inputs for a lit shape drawn with `alpha`: tangents can be made where the mesh
-/// has texture coordinates and normals (Bevy's tangent generation needs both; nvf-assets
-/// `tangents.rs`), the alpha-tested switch off (its default), no holes (a NIF's material has
-/// none when built).
+/// The gate's inputs for a lit shape drawn with `alpha`: tangents can be made wherever the mesh
+/// has texture coordinates (the engine computes normals for a mesh without them, nvf-assets
+/// `nif_spawn::build_mesh`, and the shape has triangles, or it is not built), the alpha-tested
+/// switch off (its default), no holes (a NIF's material has none when built).
 pub fn gate_inputs(s: &Shape, alpha: NifAlpha) -> HeightInputs {
     HeightInputs {
         unlit: s.props.unlit,
@@ -517,7 +610,7 @@ pub fn gate_inputs(s: &Shape, alpha: NifAlpha) -> HeightInputs {
         mask_switch: false,
         double_sided: s.props.double_sided,
         decal: s.props.decal,
-        tangents: s.has_uv && s.has_normals,
+        tangents: s.has_uv,
     }
 }
 
@@ -527,9 +620,7 @@ pub fn gate_inputs(s: &Shape, alpha: NifAlpha) -> HeightInputs {
 /// `nif_spawn::shape_material_inner` (the slot, texture coordinates, the gate before tangents,
 /// then the gate with them) and `authored::apply_game_height` (drawn, flat, not loaded).
 pub fn game_height(s: &Shape, alpha: impl FnOnce() -> NifAlpha, file: impl FnOnce() -> Option<Result<(), String>>) -> GameHeight {
-    if game_height_slot(&s.props.textures, s.props.parallax, s.props.unlit).is_none() {
-        return GameHeight::NotAsked;
-    }
+    let Some(slot) = game_height_slot(&s.props.textures, s.props.parallax, s.props.unlit) else { return GameHeight::NotAsked };
     if !s.has_uv {
         return GameHeight::Flat("no-texture-coordinates");
     }
@@ -537,6 +628,7 @@ pub fn game_height(s: &Shape, alpha: impl FnOnce() -> NifAlpha, file: impl FnOnc
         return GameHeight::Flat(why.name());
     }
     match file() {
+        None if slot.ends_with(|c: char| c.is_control() || c.is_whitespace()) => GameHeight::NotLoaded("missing", Some("the slot's path ends in a control or space character".into())),
         None => GameHeight::NotLoaded("missing", None),
         Some(Err(why)) => GameHeight::NotLoaded("does-not-load", Some(why)),
         Some(Ok(())) => GameHeight::Drawn,
@@ -547,10 +639,14 @@ pub fn game_height(s: &Shape, alpha: impl FnOnce() -> NifAlpha, file: impl FnOnc
 #[derive(Clone, Debug)]
 struct TextureRow {
     path: String,
-    /// With `--data`: among the game's files.
+    /// With `--data`: in the game's archives.
     in_game: Option<bool>,
-    role: Role,
-    loads: Result<Loaded, String>,
+    /// The roles judged: those the pack's NIFs give it, else its name's.
+    roles: Vec<Role>,
+    /// The roles came from the pack's NIFs.
+    named: bool,
+    header: Option<Header>,
+    loads: Loads,
 }
 
 /// One shape with slot 3 set.
@@ -578,6 +674,7 @@ pub struct Survey {
     folders: Vec<String>,
     archives: Vec<String>,
     broken_archives: Vec<String>,
+    warnings: Vec<String>,
     data: Option<String>,
     nifs: usize,
     nif_errors: Vec<(String, String)>,
@@ -601,7 +698,7 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
     let all = pack.paths(|k| k.starts_with("textures\\") || k.starts_with("meshes\\"));
     let nif_paths: Vec<&String> = all.iter().filter(|k| k.starts_with("meshes\\") && k.ends_with(".nif")).collect();
     let texture_paths: Vec<&String> = all.iter().filter(|k| k.starts_with("textures\\")).collect();
-    let in_game = |p: &str| game.map(|g| g.exists(p));
+    let in_game = |p: &str| m.game_archived.as_ref().map(|g| g.contains(p));
     let exists = |p: &str| pack.exists(p) || game.is_some_and(|g| g.exists(p));
 
     // The NIFs, one at a time per worker; only their shapes are kept.
@@ -616,7 +713,8 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         })
         .collect();
     let mut nif_errors = Vec::new();
-    let mut refs: BTreeSet<String> = BTreeSet::new();
+    // Every texture a pack NIF reads, with the roles it is read in.
+    let mut refs: BTreeMap<String, BTreeSet<Role>> = BTreeMap::new();
     let mut shapes = 0;
     let mut heights = Vec::new();
     // Per diffuse: every texel opaque (asked for blended shapes only); per height file: loads.
@@ -632,7 +730,9 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         };
         for s in list {
             shapes += 1;
-            refs.extend(shape_reads(&s.props));
+            for (path, role) in shape_reads(&s.props) {
+                refs.entry(path).or_default().insert(role);
+            }
             let Some(slot3) = s.props.textures.get(3).filter(|t| !t.is_empty()) else { continue };
             let height = fnv_vfs::texture_path(slot3);
             let diffuse = s.props.textures.first().filter(|t| !t.is_empty()).map(|d| fnv_vfs::texture_path(d)).unwrap_or_default();
@@ -651,7 +751,13 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
                         .entry(height.clone())
                         .or_insert_with(|| {
                             if pack.exists(&height) {
-                                Some(head(pack, &height, pbr_check::DDS_HEAD_LEN).ok_or_else(|| "cannot be read".to_string()).and_then(|(h, len)| load_check(&h, len, Role::Linear).map(|_| ())))
+                                Some(match head(pack, &height, pbr_check::DDS_HEAD_LEN) {
+                                    None => Err("cannot be read".to_string()),
+                                    Some((h, len)) => match load_check(&h, len, &[Role::Linear]).1 {
+                                        Loads::No(why) => Err(why),
+                                        _ => Ok(()),
+                                    },
+                                })
                             } else {
                                 // A game file is taken to load: the game's own do.
                                 exists(&height).then_some(Ok(()))
@@ -672,14 +778,14 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         let inputs: Vec<(String, Vec<u8>, u64)> = pbr_paths
             .iter()
             .map(|p| {
-                let n = pbr_check::head_len(p);
-                let (h, len) = match n {
-                    Some(0) => (Vec::new(), head(pack, p, 0).map_or(0, |(_, l)| l)),
+                let (h, len) = match pbr_check::head_len(p) {
                     Some(n) => head(pack, p, n).unwrap_or_default(),
-                    None => whole(pack, p).map(|b| {
-                        let l = b.len() as u64;
-                        (b, l)
-                    }).unwrap_or_default(),
+                    None => whole(pack, p)
+                        .map(|b| {
+                            let l = b.len() as u64;
+                            (b, l)
+                        })
+                        .unwrap_or_default(),
                 };
                 if classify(p).is_some_and(|(_, m)| m == Member::Orm) {
                     if let Some(why) = DdsHeader::parse(&h).ok().and_then(|hd| hd.format().ok()).and_then(fnv_pbr::orm_refusal) {
@@ -695,50 +801,59 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
     // Landscape diffuses: those the LTEX records name, when they were read; else by folder:
     // under textures\landscape\ (not its LOD folder), no map suffix, named by no pack NIF
     // (those are object textures: rocks, rubble).
-    let mut ground = Vec::new();
-    let mut ground_set = BTreeSet::new();
-    for p in &texture_paths {
-        let is_ground = match &m.ground_list {
+    let ground_paths: Vec<&String> = texture_paths
+        .iter()
+        .copied()
+        .filter(|p| match &m.ground_list {
             Some(list) => list.contains(p.as_str()),
-            None => p.starts_with(LANDSCAPE_DIR) && !p.starts_with(LANDSCAPE_LOD_DIR) && suffix_of(p) == "(none)" && !refs.contains(p.as_str()),
-        };
-        if !is_ground {
-            continue;
-        }
-        ground_set.insert((*p).clone());
-        let (verdict, detail) = if index.lookup(p).is_some() {
-            ("authored-set".to_string(), Some("an authored set covers this layer, so its alpha is not read".to_string()))
-        } else {
-            match whole(pack, p).map(|b| ground_alpha(&b)) {
-                None => ("unreadable".to_string(), Some("cannot be read".to_string())),
-                Some(g) => {
-                    let detail = match &g {
-                        GroundAlpha::Height { least, most, level } => Some(format!("alpha {least}..{most} on level {level}")),
-                        GroundAlpha::Flat { least, most } => Some(format!("alpha {least}..{most}, less than {} apart", fnv_pbr::ground::ALPHA_HEIGHT_RANGE)),
-                        GroundAlpha::Refused(why) => Some(why.clone()),
-                        _ => None,
-                    };
-                    (g.name().to_string(), detail)
+            None => p.starts_with(LANDSCAPE_DIR) && !p.starts_with(LANDSCAPE_LOD_DIR) && suffix_of(p) == "(none)" && !refs.contains_key(p.as_str()),
+        })
+        .collect();
+    let ground_set: BTreeSet<String> = ground_paths.iter().map(|p| (*p).clone()).collect();
+    let ground: Vec<GroundRow> = ground_paths
+        .par_iter()
+        .map(|p| {
+            let (verdict, detail) = if index.lookup(p).is_some() {
+                ("authored-set".to_string(), Some("an authored set covers this layer, so its alpha is not read".to_string()))
+            } else {
+                match whole(pack, p).map(|b| ground_alpha(&b)) {
+                    None => ("unreadable".to_string(), Some("cannot be read".to_string())),
+                    Some(g) => {
+                        let detail = match &g {
+                            GroundAlpha::Height { least, most, level } => Some(format!("alpha {least}..{most} on level {level}")),
+                            GroundAlpha::Flat { least, most } => Some(format!("alpha {least}..{most}, less than {} apart", fnv_pbr::ground::ALPHA_HEIGHT_RANGE)),
+                            GroundAlpha::Refused(why) => Some(why.clone()),
+                            _ => None,
+                        };
+                        (g.name().to_string(), detail)
+                    }
                 }
-            }
-        };
-        ground.push(GroundRow { path: (*p).clone(), in_game: in_game(p), verdict, detail });
-    }
+            };
+            GroundRow { path: (*p).clone(), in_game: in_game(p), verdict, detail }
+        })
+        .collect();
 
-    // Every texture outside textures\pbr\: its role and whether it loads.
-    let mut textures = Vec::new();
-    for p in &texture_paths {
-        if p.starts_with(PBR_DIR) {
-            continue;
-        }
-        let role = Role::of(p);
-        let loads = if p.ends_with(".dds") {
-            head(pack, p, pbr_check::DDS_HEAD_LEN).ok_or_else(|| "cannot be read".to_string()).and_then(|(h, len)| load_check(&h, len, role))
-        } else {
-            Err("not a DDS file (the engine loads DDS textures only)".to_string())
-        };
-        textures.push(TextureRow { path: (*p).clone(), in_game: in_game(p), role, loads });
-    }
+    // Every texture outside textures\pbr\: its roles and whether it loads in them.
+    let textures: Vec<TextureRow> = texture_paths
+        .par_iter()
+        .filter(|p| !p.starts_with(PBR_DIR))
+        .map(|p| {
+            let named = refs.get(p.as_str());
+            let mut roles: Vec<Role> = named.map(|r| r.iter().copied().collect()).unwrap_or_else(|| Role::by_name(p).into_iter().collect());
+            if named.is_none() && ground_set.contains(p.as_str()) {
+                roles = vec![Role::Colour];
+            }
+            let (header, loads) = if p.ends_with(".dds") {
+                match head(pack, p, pbr_check::DDS_HEAD_LEN) {
+                    Some((h, len)) => load_check(&h, len, &roles),
+                    None => (None, Loads::No("cannot be read".to_string())),
+                }
+            } else {
+                (None, Loads::No("not a DDS file (the engine loads DDS textures only)".to_string()))
+            };
+            TextureRow { path: (*p).clone(), in_game: in_game(p), roles, named: named.is_some(), header, loads }
+        })
+        .collect();
 
     // Files nothing reads.
     let mut unread: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -749,7 +864,7 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
                 Some((stem, _)) => index.get(&stem).is_some_and(|s| s.state() != SetState::Incomplete),
             }
         } else {
-            refs.contains(p.as_str()) || in_game(p) == Some(true) || ground_set.contains(p.as_str())
+            refs.contains_key(p.as_str()) || in_game(p) == Some(true) || ground_set.contains(p.as_str())
         };
         if !read {
             unread.entry(suffix_of(p)).or_default().push((*p).clone());
@@ -760,6 +875,7 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         folders: m.folders.iter().map(|f| f.display().to_string()).collect(),
         archives: m.archives.iter().map(|(_, p)| p.display().to_string()).collect(),
         broken_archives: pack.broken_archives().iter().map(|(n, why)| format!("{n}: {why}")).collect(),
+        warnings: m.warnings.clone(),
         data: game.map(|g| g.data_dir().display().to_string()),
         nifs: nif_paths.len(),
         nif_errors,
@@ -791,28 +907,58 @@ fn counts_json(v: &[(&str, usize)]) -> Value {
     Value::Object(v.iter().map(|(k, n)| (k.to_string(), json!(n))).collect::<Map<String, Value>>())
 }
 
+/// A path for the text report: its control characters escaped (a newline as `\n`), so a stray
+/// one shows; backslashes stay as they are.
+fn shown(p: &str) -> String {
+    p.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
+impl TextureRow {
+    fn loads_json(&self) -> Value {
+        match self.loads {
+            Loads::Yes => json!(true),
+            Loads::No(_) => json!(false),
+            Loads::DependsOnSlot => Value::Null,
+        }
+    }
+
+    fn why(&self) -> Option<&str> {
+        match &self.loads {
+            Loads::No(why) => Some(why),
+            Loads::DependsOnSlot => Some("depends on the slot: BC4 loads only as linear data, BC5 never as a colour"),
+            Loads::Yes => None,
+        }
+    }
+}
+
 impl Survey {
     fn replacers(&self) -> impl Iterator<Item = &TextureRow> {
         self.textures.iter().filter(|t| t.in_game == Some(true))
     }
 
+    fn refused(&self) -> impl Iterator<Item = &TextureRow> {
+        self.textures.iter().filter(|t| matches!(t.loads, Loads::No(_)))
+    }
+
     /// The `fnv.pbr.survey/1` document.
     pub fn json(&self) -> Value {
         let texture = |t: &TextureRow| {
-            let l = t.loads.as_ref().ok();
+            let h = t.header.as_ref();
             json!({
                 "path": t.path,
                 "in_game": t.in_game,
-                "role": match t.role { Role::Colour => "colour", Role::Normal => "normal", Role::Linear => "linear" },
-                "loads": t.loads.is_ok(),
-                "why": t.loads.as_ref().err(),
-                "format": l.map(|l| l.format.clone()),
-                "width": l.map(|l| l.width),
-                "height": l.map(|l| l.height),
-                "levels": l.map(|l| l.levels),
+                "roles": t.roles.iter().map(|r| r.name()).collect::<Vec<_>>(),
+                "roles_from": if t.named { "nif" } else if t.roles.is_empty() { "none" } else { "name" },
+                "loads": t.loads_json(),
+                "why": t.why(),
+                "format": h.map(|h| h.format.clone()),
+                "width": h.map(|h| h.width),
+                "height": h.map(|h| h.height),
+                "levels": h.map(|h| h.levels),
+                "cube": h.map(|h| h.cube),
             })
         };
-        let refused: Vec<&str> = self.textures.iter().filter_map(|t| t.loads.as_ref().err().map(String::as_str)).collect();
+        let refused: Vec<&str> = self.refused().filter_map(TextureRow::why).collect();
         let heights: Vec<Value> = self
             .heights
             .iter()
@@ -846,14 +992,16 @@ impl Survey {
             "packs": self.folders,
             "archives": self.archives,
             "broken_archives": self.broken_archives,
+            "warnings": self.warnings,
             "data": self.data,
             "nifs": {"total": self.nifs, "unreadable": self.nif_errors.len(), "errors": self.nif_errors.iter().map(|(p, e)| json!({"path": p, "error": e})).collect::<Vec<_>>(), "shapes": self.shapes},
             "textures": {
                 "total": self.textures.len(),
                 "replacers": self.data.as_ref().map(|_| self.replacers().count()),
-                "replacers_refused": self.data.as_ref().map(|_| self.replacers().filter(|t| t.loads.is_err()).count()),
-                "loads": self.textures.iter().filter(|t| t.loads.is_ok()).count(),
+                "replacers_refused": self.data.as_ref().map(|_| self.replacers().filter(|t| matches!(t.loads, Loads::No(_))).count()),
+                "loads": self.textures.iter().filter(|t| t.loads == Loads::Yes).count(),
                 "refused": refused.len(),
+                "depends_on_slot": self.textures.iter().filter(|t| t.loads == Loads::DependsOnSlot).count(),
                 "refused_by_reason": counts_json(&ranked(refused.into_iter())),
                 "files": self.textures.iter().map(texture).collect::<Vec<_>>(),
             },
@@ -881,29 +1029,33 @@ impl Survey {
         })
     }
 
-    /// The text report: one block per group.
+    /// The text report: one block per group. Control characters in paths are escaped ([`shown`]).
     pub fn text(&self) -> String {
         use std::fmt::Write;
         let mut o = String::new();
         let examples = |v: &mut dyn Iterator<Item = String>| v.take(TEXT_EXAMPLES).collect::<Vec<_>>().join(", ");
         let _ = writeln!(o, "pbr survey: {} pack folder(s), {} archive(s); {} NIFs ({} unreadable), {} shapes; {} textures", self.folders.len(), self.archives.len(), self.nifs, self.nif_errors.len(), self.shapes, self.textures.len() + self.authored.as_ref().map_or(0, |(p, _)| p.files.len()));
         let _ = writeln!(o, "game data: {}", self.data.as_deref().unwrap_or("not given (--data): replacers and game files are not told apart"));
+        for w in &self.warnings {
+            let _ = writeln!(o, "warning: {w}");
+        }
         for b in &self.broken_archives {
             let _ = writeln!(o, "warning: damaged archive (the engine refuses to start with it): {b}");
         }
         for (p, e) in self.nif_errors.iter().take(TEXT_EXAMPLES) {
-            let _ = writeln!(o, "warning: NIF not read: {p}: {e}");
+            let _ = writeln!(o, "warning: NIF not read: {}: {e}", shown(p));
         }
 
-        let _ = writeln!(o, "\n1. Textures outside textures\\pbr\\ (does the engine's loader take them)");
-        let loads = self.textures.iter().filter(|t| t.loads.is_ok()).count();
+        let _ = writeln!(o, "\n1. Textures outside textures\\pbr\\ (does the engine's loader take them, in the roles the pack's NIFs give them)");
+        let loads = self.textures.iter().filter(|t| t.loads == Loads::Yes).count();
+        let depends = self.textures.iter().filter(|t| t.loads == Loads::DependsOnSlot).count();
         if self.data.is_some() {
             let r: Vec<&TextureRow> = self.replacers().collect();
-            let _ = writeln!(o, "   replacers of the game's textures: {} ({} load, {} refused); new paths: {}", r.len(), r.iter().filter(|t| t.loads.is_ok()).count(), r.iter().filter(|t| t.loads.is_err()).count(), self.textures.len() - r.len());
+            let _ = writeln!(o, "   replacers of the game's textures (in its archives): {} ({} load, {} refused); new paths: {}", r.len(), r.iter().filter(|t| t.loads == Loads::Yes).count(), r.iter().filter(|t| matches!(t.loads, Loads::No(_))).count(), self.textures.len() - r.len());
         }
-        let _ = writeln!(o, "   all: {} ({loads} load, {} refused)", self.textures.len(), self.textures.len() - loads);
-        for (why, n) in ranked(self.textures.iter().filter_map(|t| t.loads.as_ref().err().map(String::as_str))) {
-            let ex = examples(&mut self.textures.iter().filter(|t| t.loads.as_ref().err().is_some_and(|e| e == why)).map(|t| t.path.clone()));
+        let _ = writeln!(o, "   all: {} ({loads} load, {} refused, {depends} depend on the slot that names them)", self.textures.len(), self.refused().count());
+        for (why, n) in ranked(self.refused().filter_map(TextureRow::why)) {
+            let ex = examples(&mut self.refused().filter(|t| t.why() == Some(why)).map(|t| shown(&t.path)));
             let _ = writeln!(o, "   refused {n:>5}  {why}  e.g. {ex}");
         }
 
@@ -913,7 +1065,10 @@ impl Survey {
         let _ = writeln!(o, "   shapes with slot 3: {}; drawn {drawn} (in {nifs_drawing} NIFs)", self.heights.len());
         for r in ["flat", "not-loaded", "not-asked"] {
             for (why, n) in ranked(self.heights.iter().filter(|h| h.verdict.result() == r).map(|h| h.verdict.reason())) {
-                let ex = examples(&mut self.heights.iter().filter(|h| h.verdict.result() == r && h.verdict.reason() == why).map(|h| format!("{} [{}]", h.nif, h.shape)));
+                let ex = examples(&mut self.heights.iter().filter(|h| h.verdict.result() == r && h.verdict.reason() == why).map(|h| match &h.verdict {
+                    GameHeight::NotLoaded(..) => format!("{} [{}] {}", shown(&h.nif), shown(&h.shape), shown(&h.height)),
+                    _ => format!("{} [{}]", shown(&h.nif), shown(&h.shape)),
+                }));
                 let _ = writeln!(o, "   {r:<10} {n:>5}  {why}  e.g. {ex}");
             }
         }
@@ -929,9 +1084,9 @@ impl Survey {
         for d in self.plugins_dropped.iter().take(TEXT_EXAMPLES) {
             let _ = writeln!(o, "   plugin left out: {d}");
         }
-        let _ = writeln!(o, "   diffuses: {}; alpha read as terrain height: {}", self.ground.len(), self.ground.iter().filter(|g| g.verdict == "height").count());
+        let _ = writeln!(o, "   diffuses: {}; alpha read as terrain height (Terrain parallax and Authored materials on): {}", self.ground.len(), self.ground.iter().filter(|g| g.verdict == "height").count());
         for (v, n) in ranked(self.ground.iter().map(|g| g.verdict.as_str())) {
-            let ex = examples(&mut self.ground.iter().filter(|g| g.verdict == v).map(|g| g.path.clone()));
+            let ex = examples(&mut self.ground.iter().filter(|g| g.verdict == v).map(|g| shown(&g.path)));
             let _ = writeln!(o, "   {v:<16} {n:>5}  e.g. {ex}");
         }
 
@@ -944,22 +1099,22 @@ impl Survey {
                 let c = pack.index.counts();
                 let _ = writeln!(o, "   sets: {} ({} authored, {} height only, {} incomplete); files {}; pbr check: {} errors, {} warnings", c.sets, c.authored, c.height_only, c.incomplete, pack.files.len(), pack.errors(), pack.warnings());
                 for (code, n) in ranked(pack.findings().iter().map(|f| f.code)) {
-                    let ex = examples(&mut pack.findings().iter().filter(|f| f.code == code).map(|f| f.path.clone()));
+                    let ex = examples(&mut pack.findings().iter().filter(|f| f.code == code).map(|f| shown(&f.path)));
                     let _ = writeln!(o, "   {code:<26} {n:>5}  e.g. {ex}");
                 }
                 if !orm.is_empty() {
-                    let _ = writeln!(o, "   _orm the engine refuses: {}  e.g. {}", orm.len(), examples(&mut orm.iter().map(|(p, w)| format!("{p} {w}"))));
+                    let _ = writeln!(o, "   _orm the engine refuses: {}  e.g. {}", orm.len(), examples(&mut orm.iter().map(|(p, w)| format!("{} {w}", shown(p)))));
                 }
             }
         }
 
-        let _ = writeln!(o, "\n5. Files nothing reads (no pack NIF names them{}; not a ground diffuse; not a member of an active set)", if self.data.is_some() { ", not a game texture path" } else { "" });
+        let _ = writeln!(o, "\n5. Files nothing reads (no pack NIF names them{}; not a ground diffuse; not a member of an active set)", if self.data.is_some() { ", not in the game's archives" } else { "" });
         let total: usize = self.unread.values().map(Vec::len).sum();
         let _ = writeln!(o, "   files: {total}");
         let mut by: Vec<(&String, &Vec<String>)> = self.unread.iter().collect();
         by.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
         for (suffix, v) in by {
-            let _ = writeln!(o, "   {suffix:<16} {:>5}  e.g. {}", v.len(), examples(&mut v.iter().cloned()));
+            let _ = writeln!(o, "   {suffix:<16} {:>5}  e.g. {}", v.len(), examples(&mut v.iter().map(|p| shown(p))));
         }
         o
     }

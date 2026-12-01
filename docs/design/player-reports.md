@@ -36,7 +36,8 @@ What exists already and is reused, not rewritten:
   (§3.2), "Delete my reports" (§6), `[Log]` levels and folded repeats
   (§4.1), the structured events file (§4.1, local only, not sent), the flight recorder
   (§4.2, log events only), the world snapshot (§4.3) and the anomaly detectors in
-  `anomaly.rs` (§4.4), and the hand report form (§3.3, #2151).
+  `anomaly.rs` (§4.4), and the hand report form (§3.3, #2151). The game's half of a
+  benchmark result sent by hand (§3.4, #5090); the server's route is #5219.
 - Not yet:
   - the settings page's "Open reports folder" button and last-sent line (§1 point 3, §2.2:
     the Reports rows are only Send reports and Delete my reports);
@@ -281,6 +282,65 @@ is PNG, at most 1280 wide and halved until under 1.5 MiB; the save is written fo
 report under `<home>\reports\form\` and deleted once sent. Bevy's font draws the form
 [our choice: the player's text may be in any script].
 
+### 3.4 Benchmark result (by hand, reports on)
+
+[design, #5090; the maintainer's decisions on #5219, 2026-12-01] A finished benchmark run
+(docs/design/benchmark-mode.md) can send its result, once, when the player asks for it on
+the command line: `--benchmark-upload`. Nothing else offers it (no menu or launcher entry
+yet, #5086).
+
+- **Consent** [owner, #5219 answer 1]: reports must be on (§2.2: `Send=1` for the current
+  consent version, with an install ID and delete token). The result carries the install
+  ID, and the server refuses one without it. With reports off (or no install ID) the run
+  still completes and prints one line, `benchmark upload: not sent: uploads need reports
+  turned on (Settings > Gameplay > Bug Reports)`; nothing is written to the reports folder
+  and nothing is sent. The flag is the consent for that one result; `Send` stays as it is.
+  `NVF_REPORTS=1` turns reports on without asking, as for any run, and then sends only to
+  `NVF_REPORTS_ENDPOINT`; `NVF_REPORTS=0` sends nothing.
+- **Private** [owner, #5219 answer 2]: like every report. The server's `ref` names a
+  result for the project (an issue, a Discord thread); there is no public page behind it.
+- **Where it goes**: as a hand report (§3.3, §8): `NVF_REPORTS_ENDPOINT` (a test server,
+  even in a developer or smoke run); nothing from a developer or test run without it;
+  `[Reports] Endpoint`; the project's server only from an official build (or with
+  `NVF_REPORTS_PRODUCTION=1`). Modified builds are to be accepted and marked [owner,
+  #5219 answer 3]: the result says `build.official`; whether a modified build may send to
+  the project's server at all is still the official-build rule above, a question for the
+  maintainer.
+- **What is sent**, `nvf-benchmark/1` [documented: `engine/nvforever/src/benchmark/upload.rs`,
+  `payload`], made from the run's `benchmark.json`: `schema`, `install_id`; `build`
+  (`version`, `revision`, `official`); `run` (`report_schema`, `route` builtin or custom,
+  `actors`, `weather_seed`, `skipped`); `presets`, each with its `name`, pooled `overall`
+  statistics and `scenes`: the scene `id`, its `conditions` and `stats` as the report has
+  them, `load_s`, `warmup_s`, a frame-time `histogram` in §3.1's `perf` buckets, the median
+  GPU wall time `gpu_wall_ms` and the median of each GPU pass `gpu_passes_ms`, and a
+  procedural scene's `workload`. Not the per-frame list, the raw GPU samples or the
+  route's camera keys. The conditions are hardware, driver and setting names, numbers and
+  plugin file names (sent as the summary sends them, §3.1 `load_order`); no path or name.
+  The text goes through the reports' redaction all the same.
+- **The cap** [#5219]: 256 KiB compressed. A result over it leaves out the per-pass GPU
+  medians first (listed in a `cut` field); still over, it is not sent and the line says
+  so. The largest suite's result (2 presets of 32 scenes) is some tens of KiB.
+- **On disk first**: after `benchmark complete`, the result (the JSON as sent, before gzip)
+  is written to `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, then sent: accepted
+  moves it to `reports\sent\` (the last 20 results kept beside the sessions); refused
+  (`400`, `413`, `403`, `410`) deletes it; no answer, `429`, a `5xx`, `kill`, `503` or
+  `benchmark: false` keeps it, and the reports' sender (§8) sends it at a later start with
+  reports on, after the sessions, only under the install ID it was written with (one from
+  before reports were turned off, or before "Delete my reports", is deleted unsent) and
+  within the 14 days pending files are kept. The run's own `benchmark.json` stays where
+  the benchmark wrote it. One line says what became of the result, with the server's
+  `ref` when it gave one.
+- **The wire** [#5219, answer 4]: `GET /v1/config` first; then `POST /v1/benchmark`,
+  multipart like `/v1/crash`, one part `result` (`result.json.gz`, gzip JSON), the headers
+  `X-NVF-Build` and `X-NVF-Delete-Token`; one attempt with the uploader's 10 s timeout,
+  after the measurement, never during it.
+
+[built, #5090] `engine/nvforever/src/benchmark/upload.rs` (the payload, the cap, the
+driver's step after `benchmark complete`) and `engine/nvforever/src/reports/bench_upload.rs`
+(the decision, the file, the attempt, the kept results). The decision is made in the
+benchmark's driver process, which never starts the reports (its scene processes run with
+`NVF_REPORTS=0`), from `[Reports]` and the driver's own environment.
+
 ## 4. Extending the logger for bug hunting
 
 [design] Owner (2026-11-10): capture as much as helps us find bugs, and extend the logger
@@ -455,8 +515,9 @@ are bounded by the caps below.
 POST /v1/session      body: nvf-session/1 JSON (gzip)            → 202 {id}
 POST /v1/crash        multipart: summary JSON + log + dump       → 202 {id}
 POST /v1/report       multipart: form fields + attachments      → 202 {id, ref}
+POST /v1/benchmark    multipart: result.json.gz (§3.4, #5219)   → 202 {id, ref}
 DELETE /v1/install/{install_id}   header X-NVF-Delete-Token      → 202
-GET  /v1/config       → {min_build, sampling, kill: bool, consent_version}
+GET  /v1/config       → {min_build, sampling, kill: bool, consent_version, benchmark: bool}
 ```
 
 - Validation: JSON schema check, size caps per part (summary 64 KiB, log 2 MiB, dump

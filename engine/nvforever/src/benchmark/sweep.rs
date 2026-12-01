@@ -90,7 +90,10 @@ const SWEPT_TAB: &str = "Graphics";
 /// is left out as undecided, and a test fails on it.
 pub(crate) const DISPLAY_HEADINGS: &[(&str, Option<&str>)] = &[
     ("Screen", Some("the window is the benchmark's own (--size)")),
-    ("Frame Rate", Some("every benchmark presents its frames uncapped")),
+    (
+        "Frame Rate",
+        Some("a benchmark paces its own frames, uncapped, and runs none of the play mode's physics"),
+    ),
     ("Upscaling and Anti-Aliasing", None),
     (
         "Frame Generation and Latency",
@@ -181,8 +184,13 @@ pub(crate) struct Row {
     pub kind: Kind,
     /// Its state the variants change from.
     pub baseline: Value,
-    /// Why it is greyed now (`Settings::disabled_status`), its NEEDS rules included: the plan
-    /// reads it only when those rules hold at the baseline, so it is the run's own reason.
+    /// Its module's own reason it is greyed now (`Settings::own_status`), apart from its
+    /// rules' words. It may depend on the row it needs (the DLSS model row is greyed while DLSS
+    /// does not draw), so where a rule does not hold at the baseline the plan keeps the row and
+    /// says it was greyed ([`Variant::greyed_now`]).
+    pub own_status: Option<String>,
+    /// Why it is greyed now, everything included (`Settings::disabled_status`: its own reason,
+    /// then the game's answer to its rules, then the rules' words): read where its rules hold.
     pub status: Option<String>,
     /// Read once at the start (`set_applies_at_start`).
     pub at_start: bool,
@@ -213,6 +221,9 @@ pub(crate) struct Variant {
     pub fresh_process: bool,
     /// Only the reference of the rows that need it, not a row's own variant.
     pub reference_only: bool,
+    /// The measured row's own greyed reason at the baseline, while a row it needs was not set
+    /// there: whether it still holds once that row is set is for the run to see.
+    pub greyed_now: Option<String>,
 }
 
 impl Variant {
@@ -238,6 +249,8 @@ pub(crate) struct Plan {
     pub skipped: Vec<Skipped>,
     /// The Display headings left out, and why.
     pub headings: Vec<(&'static str, String)>,
+    /// The list choices between the first and the last the short run leaves to the long run.
+    pub left_to_long: usize,
 }
 
 /// Why the sweep leaves row `key` as it is, when it does: its own table, then the
@@ -259,7 +272,7 @@ fn fresh_reason(key: &str) -> Option<&'static str> {
 /// and of the Display headings [`DISPLAY_HEADINGS`] sweeps, in the page's order, each either
 /// planned or left out with its reason.
 pub(crate) fn plan(sections: &[Section], rows: &[Row], mode: Mode) -> Plan {
-    let mut plan = Plan { mode, variants: Vec::new(), skipped: Vec::new(), headings: Vec::new() };
+    let mut plan = Plan { mode, variants: Vec::new(), skipped: Vec::new(), headings: Vec::new(), left_to_long: 0 };
     for section in sections {
         let placement = &section.placement;
         if placement.tab == "Display" {
@@ -303,7 +316,8 @@ impl Plan {
         }
         // The rows it needs, set where the baseline does not have them.
         let mut needed = Vec::new();
-        let mut fresh = row.at_start || fresh_reason(key).is_some();
+        let own_fresh = row.at_start || fresh_reason(key).is_some();
+        let mut fresh_parent = None;
         for rule in &row.needs {
             let Some(parent) = rows.iter().find(|r| r.key == rule.parent) else {
                 return self.skip(key, None, format!("needs {}, which this run does not register", rule.parent));
@@ -314,10 +328,15 @@ impl Plan {
             if left_out(parent.key).is_some() {
                 return self.skip(key, None, format!("needs {}, which the sweep leaves as it is", parent.label));
             }
+            if let Some(why) = blocked(parent, rows) {
+                return self.skip(key, None, format!("needs {}, {why}", parent.label));
+            }
             let Some(value) = fix(parent, rule) else {
                 return self.skip(key, None, format!("needs {} on {}, out of reach here", parent.label, rule.choices.join(" or ")));
             };
-            fresh |= parent.at_start || fresh_reason(parent.key).is_some();
+            if fresh_parent.is_none() && (parent.at_start || fresh_reason(parent.key).is_some()) {
+                fresh_parent = Some(parent.label);
+            }
             needed.push(change(parent, value));
         }
         if needed.is_empty() {
@@ -325,8 +344,13 @@ impl Plan {
                 return self.skip(key, None, format!("greyed in this run: {status}"));
             }
         }
+        let fresh = own_fresh || fresh_parent.is_some();
         if fresh && self.mode == Mode::Short {
-            return self.skip(key, None, fresh_reason(key).unwrap_or(RESTART));
+            let why = match (own_fresh, fresh_parent) {
+                (false, Some(parent)) => format!("needs {parent}, which needs a restart; measured in the long run"),
+                _ => fresh_reason(key).unwrap_or(RESTART).to_string(),
+            };
+            return self.skip(key, None, why);
         }
         if let Kind::List { choices, .. } = &row.kind {
             for c in choices {
@@ -337,26 +361,48 @@ impl Plan {
                 }
             }
         }
-        let values = values(row, self.mode);
+        let (values, left) = values(row, self.mode);
+        self.left_to_long += left;
         if values.is_empty() {
             return self.skip(key, None, "no other value in reach here");
         }
         let reference = (!needed.is_empty()).then(|| self.reference_for(&needed, fresh));
+        let greyed_now = if needed.is_empty() { None } else { row.own_status.clone() };
         for value in values {
             let mut changes = needed.clone();
             changes.push(change(row, value));
-            self.variants.push(Variant { changes, reference, fresh_process: fresh, reference_only: false });
+            // A reference planned earlier for a row that needs this one, with the same change
+            // measured the same way: one measurement serves both.
+            if let Some(i) = self.find(&changes, fresh) {
+                let v = &mut self.variants[i];
+                if v.reference_only {
+                    v.reference_only = false;
+                    v.reference = reference;
+                    v.greyed_now.clone_from(&greyed_now);
+                    continue;
+                }
+            }
+            self.variants.push(Variant { changes, reference, fresh_process: fresh, reference_only: false, greyed_now: greyed_now.clone() });
         }
     }
 
-    /// The variant with exactly `needed` changed: one planned already (the needed row's own),
-    /// else a new one planned for this.
+    /// The variant with exactly `changes` (by row and value), measured the same way (`fresh`).
+    fn find(&self, changes: &[Change], fresh: bool) -> Option<usize> {
+        self.variants.iter().position(|v| {
+            v.fresh_process == fresh
+                && v.changes.len() == changes.len()
+                && v.changes.iter().zip(changes).all(|(a, b)| a.key == b.key && a.value == b.value)
+        })
+    }
+
+    /// The variant with exactly `needed` changed, measured the same way (`fresh`): one planned
+    /// already (the needed row's own), else a new one planned for this, which the needed row's
+    /// own variant later on the page then becomes.
     fn reference_for(&mut self, needed: &[Change], fresh: bool) -> usize {
-        let same = |v: &Variant| v.changes.len() == needed.len() && v.changes.iter().zip(needed).all(|(a, b)| a.key == b.key && a.value == b.value);
-        if let Some(i) = self.variants.iter().position(same) {
+        if let Some(i) = self.find(needed, fresh) {
             return i;
         }
-        self.variants.push(Variant { changes: needed.to_vec(), reference: None, fresh_process: fresh, reference_only: true });
+        self.variants.push(Variant { changes: needed.to_vec(), reference: None, fresh_process: fresh, reference_only: true, greyed_now: None });
         self.variants.len() - 1
     }
 
@@ -394,6 +440,9 @@ impl Plan {
             if v.reference_only {
                 out.push_str(" (a reference for the rows that need it)");
             }
+            if let Some(greyed) = &v.greyed_now {
+                let _ = write!(out, "; greyed at the baseline ({greyed}): checked once the rows it needs are set");
+            }
             out.push('\n');
         }
         for s in &self.skipped {
@@ -414,6 +463,9 @@ impl Plan {
             self.skipped.len(),
             self.headings.len()
         );
+        if self.mode == Mode::Short {
+            let _ = writeln!(out, "sweep plan: {} list choices between the first and the last are left to the long run", self.left_to_long);
+        }
         let (per, baselines, total) = self.measurements();
         let _ = writeln!(
             out,
@@ -454,6 +506,22 @@ fn holds(parent: &Row, rule: &Rule) -> bool {
     }
 }
 
+/// Why `parent`, which a row needs set, cannot be set by the sweep, when so: it asks to be
+/// kept, a row it needs itself does not hold at the baseline, or it is greyed here.
+fn blocked(parent: &Row, rows: &[Row]) -> Option<String> {
+    if let Kind::List { ask_keep: true, .. } = parent.kind {
+        return Some("which asks to be kept".into());
+    }
+    for rule in &parent.needs {
+        match rows.iter().find(|r| r.key == rule.parent) {
+            Some(grand) if holds(grand, rule) => {}
+            Some(grand) => return Some(format!("which itself needs {}", grand.label)),
+            None => return Some(format!("which itself needs {}, not registered in this run", rule.parent)),
+        }
+    }
+    parent.status.as_ref().map(|status| format!("which is greyed here: {status}"))
+}
+
 /// The value that makes `parent` meet `rule`: a switch on (or the named state), a list's last
 /// choice in reach past its first (or the first named one in reach), a slider's top.
 fn fix(parent: &Row, rule: &Rule) -> Option<Value> {
@@ -488,15 +556,22 @@ fn fit(v: f32, min: f32, step: f32) -> f32 {
 
 /// The values a row's own variants take, in order: a switch flipped; a list's other choices in
 /// reach (short: the first and the last of them); a slider's ends (long: five points across its
-/// range), each without the baseline.
-fn values(row: &Row, mode: Mode) -> Vec<Value> {
+/// range), each without the baseline. With them, how many list choices the short run leaves
+/// to the long run.
+fn values(row: &Row, mode: Mode) -> (Vec<Value>, usize) {
+    if let (Kind::List { choices, .. }, baseline) = (&row.kind, &row.baseline) {
+        let open: Vec<&Choice> = choices.iter().filter(|c| c.in_reach() && !matches!(baseline, Value::Choice(b) if *b == c.name)).collect();
+        let left = if mode == Mode::Short { open.len().saturating_sub(2) } else { 0 };
+        let picked = if left > 0 { vec![open[0], open[open.len() - 1]] } else { open };
+        return (picked.into_iter().map(|c| Value::Choice(c.name.clone())).collect(), left);
+    }
+    (point_values(row, mode), 0)
+}
+
+/// [`values`] for a switch or a slider.
+fn point_values(row: &Row, mode: Mode) -> Vec<Value> {
     match (&row.kind, &row.baseline) {
         (Kind::Switch, Value::Switch(on)) => vec![Value::Switch(!*on)],
-        (Kind::List { choices, .. }, baseline) => {
-            let open: Vec<&Choice> = choices.iter().filter(|c| c.in_reach() && !matches!(baseline, Value::Choice(b) if *b == c.name)).collect();
-            let picked = if mode == Mode::Short && open.len() > 2 { vec![open[0], open[open.len() - 1]] } else { open };
-            picked.into_iter().map(|c| Value::Choice(c.name.clone())).collect()
-        }
         (Kind::Slider { min, step, .. }, Value::Part(baseline)) => {
             let points: Vec<f32> = match mode {
                 Mode::Short => vec![*min, 1.0],
@@ -549,6 +624,7 @@ pub(crate) fn describe(world: &World) -> Vec<Row> {
                 label: s.label,
                 kind,
                 baseline,
+                own_status: settings.own_status(world, i).map(str::to_owned),
                 status: settings.disabled_status(world, i).map(str::to_owned),
                 at_start: settings.applies_at_start(s.key),
                 needs: layout::needs(s.key).into_iter().chain(layout::shown_with(s.key)).collect(),
@@ -629,7 +705,7 @@ mod tests {
     }
 
     fn row(key: &'static str, kind: Kind, baseline: Value) -> Row {
-        Row { key, label: key, kind, baseline, status: None, at_start: false, needs: Vec::new() }
+        Row { key, label: key, kind, baseline, own_status: None, status: None, at_start: false, needs: Vec::new() }
     }
 
     /// One row of each kind the plan meets (none of them the game's own keys but `quality`).
@@ -731,13 +807,17 @@ mod tests {
         // In the short run both are left out as needing a restart.
         let short = super::plan(&sections, &rows, Mode::Short);
         assert_eq!(reason(&short, "t-switch", None), Some(RESTART));
-        assert_eq!(reason(&short, "t-child", None), Some(RESTART));
+        assert_eq!(
+            reason(&short, "t-child", None),
+            Some("needs t-switch, which needs a restart; measured in the long run"),
+            "live itself: the restart is its parent's"
+        );
         let (per, _, total) = plan.measurements();
         assert_eq!(total, per * 4 * 2, "four scenes, two passes");
     }
 
     #[test]
-    fn a_needed_row_not_swept_on_its_own_gets_a_reference_and_an_out_of_reach_need_skips() {
+    fn a_reference_planned_before_its_row_becomes_that_rows_own_variant() {
         let mut list = row("t-up", Kind::List { choices: choices(&["Off", "A", "B"]), ask_keep: false }, Value::Choice("Off".into()));
         if let Kind::List { choices, .. } = &mut list.kind {
             choices[2].unavailable = Some("No B here".into());
@@ -753,9 +833,104 @@ mod tests {
         assert_eq!(reason(&plan, "t-needs-b", None), Some("needs t-up on B, out of reach here"));
         let a = plan.variants.iter().find(|v| v.row().key == "t-needs-a").unwrap();
         let reference = &plan.variants[a.reference.unwrap()];
-        assert!(reference.reference_only && reference.row().text == "A");
-        // The needed row's own variant later is a separate measurement of the same change.
+        assert_eq!((reference.row().key, reference.row().text.as_str()), ("t-up", "A"));
+        assert!(!reference.reference_only, "t-up's own variant, planned once, serves as the reference");
         assert_eq!(planned(&plan, "t-up"), ["A"]);
+        assert_eq!(plan.variants.iter().filter(|v| v.row().key == "t-up").count(), 1, "no second measurement of the same change");
+    }
+
+    #[test]
+    fn a_needed_row_that_cannot_be_set_makes_its_dependant_a_skip_with_the_reason() {
+        let mut greyed = row("t-greyed-parent", Kind::Switch, Value::Switch(false));
+        greyed.own_status = Some("Not on this GPU".into());
+        greyed.status = Some("Not on this GPU".into());
+        let mut kept = row("t-kept-parent", Kind::List { choices: choices(&["Off", "On"]), ask_keep: true }, Value::Choice("Off".into()));
+        kept.label = "Kept";
+        let grand = row("t-grand", Kind::Switch, Value::Switch(false));
+        let mut needy = row("t-needy-parent", Kind::Switch, Value::Switch(false));
+        needy.needs = vec![Rule { parent: "t-grand", choices: &[], why: "" }];
+        let child = |key: &'static str, parent: &'static str| {
+            let mut r = row(key, Kind::Switch, Value::Switch(false));
+            r.needs = vec![Rule { parent, choices: &[], why: "" }];
+            r
+        };
+        let rows = [
+            greyed,
+            kept,
+            grand,
+            needy,
+            child("t-on-greyed", "t-greyed-parent"),
+            child("t-on-kept", "t-kept-parent"),
+            child("t-on-needy", "t-needy-parent"),
+        ];
+        static KEYS: [&str; 3] = ["t-on-greyed", "t-on-kept", "t-on-needy"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let plan = plan(&sections, &rows, Mode::Long);
+        assert_eq!(reason(&plan, "t-on-greyed", None), Some("needs t-greyed-parent, which is greyed here: Not on this GPU"));
+        assert_eq!(reason(&plan, "t-on-kept", None), Some("needs Kept, which asks to be kept"));
+        assert_eq!(reason(&plan, "t-on-needy", None), Some("needs t-needy-parent, which itself needs t-grand"));
+        assert!(plan.variants.is_empty());
+    }
+
+    #[test]
+    fn a_rows_own_greyed_reason_is_kept_apart_from_its_rules() {
+        let parent = row("t-parent", Kind::Switch, Value::Switch(false));
+        // Greyed by its own module while the row it needs is off (as the DLSS model row while
+        // DLSS does not draw): planned with the parent set, the reason said.
+        let mut by_parent = row("t-by-parent", Kind::Switch, Value::Switch(false));
+        by_parent.needs = vec![Rule { parent: "t-parent", choices: &[], why: "" }];
+        by_parent.own_status = Some("Parent only".into());
+        by_parent.status = Some("Parent only".into());
+        // Greyed by its own module with its rules holding: left out.
+        let mut on = row("t-on", Kind::Switch, Value::Switch(true));
+        on.label = "On parent";
+        let mut held = row("t-held", Kind::Switch, Value::Switch(false));
+        held.needs = vec![Rule { parent: "t-on", choices: &[], why: "" }];
+        held.own_status = Some("Built-in (NVF_FFX_API=0)".into());
+        held.status = Some("Built-in (NVF_FFX_API=0)".into());
+        static KEYS: [&str; 2] = ["t-by-parent", "t-held"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let plan = plan(&sections, &[parent, by_parent, on, held], Mode::Short);
+        let v = plan.variants.iter().find(|v| v.row().key == "t-by-parent").unwrap();
+        assert_eq!(v.greyed_now.as_deref(), Some("Parent only"));
+        assert!(plan.text().contains("; greyed at the baseline (Parent only): checked once the rows it needs are set"));
+        assert_eq!(reason(&plan, "t-held", None), Some("greyed in this run: Built-in (NVF_FFX_API=0)"));
+    }
+
+    #[test]
+    fn a_reference_is_measured_the_way_its_dependant_is() {
+        let parent = row("t-parent", Kind::Switch, Value::Switch(false));
+        let mut live = row("t-live", Kind::Switch, Value::Switch(false));
+        live.needs = vec![Rule { parent: "t-parent", choices: &[], why: "" }];
+        let mut restart = row("t-restart-child", Kind::Switch, Value::Switch(false));
+        restart.needs = vec![Rule { parent: "t-parent", choices: &[], why: "" }];
+        restart.at_start = true;
+        static KEYS: [&str; 3] = ["t-parent", "t-live", "t-restart-child"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let plan = plan(&sections, &[parent, live, restart], Mode::Long);
+        fn reference_of<'a>(plan: &'a Plan, key: &str) -> &'a Variant {
+            let v = plan.variants.iter().find(|v| v.row().key == key && v.changes.len() == 2).unwrap();
+            &plan.variants[v.reference.unwrap()]
+        }
+        let shared = reference_of(&plan, "t-live");
+        assert!(!shared.fresh_process && !shared.reference_only, "the parent's own shared variant");
+        let fresh = reference_of(&plan, "t-restart-child");
+        assert!(fresh.fresh_process && fresh.reference_only, "its own process, as its dependant");
+        assert_eq!(plan.variants.iter().filter(|v| v.changes.len() == 1 && v.row().key == "t-parent").count(), 2);
+    }
+
+    #[test]
+    fn the_short_plan_says_how_many_list_choices_it_leaves_to_the_long_run() {
+        let wide = row("t-wide", Kind::List { choices: choices(&["Off", "1", "2", "3", "4"]), ask_keep: false }, Value::Choice("Off".into()));
+        static KEYS: [&str; 1] = ["t-wide"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let short = plan(&sections, std::slice::from_ref(&wide), Mode::Short);
+        assert_eq!(planned(&short, "t-wide"), ["1", "4"]);
+        assert_eq!(short.left_to_long, 2);
+        assert!(short.text().contains("sweep plan: 2 list choices between the first and the last are left to the long run\n"));
+        let long = plan(&sections, std::slice::from_ref(&wide), Mode::Long);
+        assert_eq!(long.left_to_long, 0);
+        assert!(!long.text().contains("left to the long run"));
     }
 
     #[test]
@@ -776,6 +951,12 @@ mod tests {
         assert!(parse(&["--benchmark-sweep", "medium"]).is_err());
         assert!(parse(&["--benchmark-sweep", "--benchmark-sweep-baseline", "ini"]).is_err());
         assert!(parse(&["--benchmark-sweep", "--play"]).is_err());
+        // What --benchmark refuses is refused here, by the option typed, not in the child.
+        for given in [&["--cell", "Goodsprings"][..], &["--world", "WastelandNV"], &["--hour", "12"], &["--run-seconds", "20"], &["--weather", "NVWastelandClear"]] {
+            let line: Vec<&str> = ["--benchmark-sweep", "--benchmark-sweep-plan"].into_iter().chain(given.iter().copied()).collect();
+            let refused = parse(&line).err().unwrap_or_else(|| panic!("{given:?} taken with the sweep"));
+            assert_eq!(refused.kind(), clap::error::ErrorKind::ArgumentConflict, "{given:?}");
+        }
         // Without a mode on the line the default mode's --play makes clap drop `requires`
         // (main.rs refuses them itself); on the bare line clap's own rule holds.
         assert!(crate::Args::try_parse_from(["nvforever", "--benchmark-sweep-plan"]).is_err());

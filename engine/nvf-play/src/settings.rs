@@ -601,8 +601,21 @@ impl Settings {
         by_choice.chain(by_module).collect()
     }
 
+    /// Row `i`'s own greyed reason, as its module gives it ([`set_disabled_status`]), apart
+    /// from the words of its NEEDS rules and of [`set_needs_in_game`]: the first thing
+    /// [`Settings::disabled_status`] looks at. It may still depend on another row's state
+    /// (nvforever's DLSS model row is greyed while DLSS is not what draws).
+    pub fn own_status(&self, world: &World, i: usize) -> Option<&'static str> {
+        let key = self.0.get(i)?.key;
+        self.2.iter().find(|(k, _)| *k == key).and_then(|(_, f)| f(world))
+    }
+
     /// Whether row `key` is read once when the game starts, so a change takes effect at the
-    /// next start ([`set_applies_at_start`]).
+    /// next start ([`set_applies_at_start`]). Marked so far: nvforever's renderer rows read
+    /// at the start (checked against their notes by its benchmark tests), the HUD and menu
+    /// scale rows (checked by `interface`'s tests) and the reports' Send row (marked, not
+    /// under a test: its registry needs the reports plugin). A row of another module that
+    /// takes effect at the next start and is not marked reads false here.
     pub fn applies_at_start(&self, key: &str) -> bool {
         self.11.contains(&key)
     }

@@ -379,7 +379,8 @@ nvforever --benchmark-sweep long --benchmark-sweep-plan --benchmark-sweep-baseli
 ```
 
 [design] `--benchmark-sweep` is a mode of its own (`short` when given bare, or `long`) and
-picks its own scenes, so it refuses `--benchmark`. The short run is one scene,
+picks its own scenes, so it refuses `--benchmark`, and what `--benchmark` refuses (`--cell`,
+`--world`, `--hour`, `--run-seconds` and the rest), by the option typed. The short run is one scene,
 `goodsprings-day`, one pass; the long run four, `goodsprings-day`, `strip-night`,
 `saloon-interior` and `hoover-vista` (day, night, an interior and water), two passes.
 `--benchmark-sweep-plan` starts one engine process on the run's first scene, as a
@@ -392,14 +393,17 @@ or out of reach (DLSS, SGSR 2, latency reduction) is the renderer's answer on th
 `defaults` (the default), a fresh install's (the preset, vanilla unless `--graphics` names
 another, and the command line; no INI is read), so that tables from several machines
 compare (#5197); or `stored`, the player's `NVForever.ini` rows, only read, as a stored run
-reads them, for a player's own question. A sweep of the defaults reads nothing of the INI,
-not even the rows decided before the renderer exists.
+reads them, for a player's own question. A sweep of the defaults reads no settings row of
+the INI, not even those decided before the renderer exists. What every benchmark reads
+there still is read: with `NVFOREVER_HOME` set the CPU placement row
+([Stored settings](#stored-settings)), and without `--data` the game folder.
 
 [design] What is swept: every row of the Graphics tab, and of the Display tab only the
 Upscaling and Anti-Aliasing heading (`nvf_settings_layout::SECTIONS`; the upscaler and
 anti-aliasing rows register in the Graphics group, but the page shows them there), in the
-page's order. A row added to the Graphics tab is swept with no change to the sweep. Each
-row's own values:
+page's order. A row added to the Graphics tab is swept by default, with no change to the
+sweep and no test failing; it is left out only by adding it to a table below. Each row's own
+values:
 
 | Row | Short run | Long run |
 | --- | --- | --- |
@@ -407,21 +411,36 @@ row's own values:
 | List | The first and the last of its other choices in reach | Every other choice in reach |
 | Slider | Its two ends | Five points across its range, on its steps |
 
+The short run's plan says how many list choices between the ends it leaves to the long run.
+
 The baseline's own value is never a variant. A row that needs another (`NEEDS`,
 `NEEDS_CHOICE`, or shown only with another row's choice, `SHOWN_WITH`) and whose baseline
 does not have it is planned with the needed row set (a switch on, a list's last choice in
 reach or the named one, a slider's top), and compared not with the baseline but with a
-variant that changes only the needed row: that row's own variant where it has the same
-change, else one planned for it, marked as a reference. Its greyed status counts only when
-its rules hold at the baseline, so it is this run's own reason and not its parent's.
+variant that changes only the needed row, measured the same way (in a process of its own
+for a row that needs one): that row's own variant where it has the same change; else one
+planned for it, which the needed row's own variant, later on the page, becomes, so the
+change is measured once. The needed row must be one the sweep can set: one left out, one
+that asks to be kept, one greyed here or one whose own rules do not hold at the baseline
+makes its dependant a skip that says so. Where a row's rules hold at the baseline, its
+greyed status (its module's reason, then the game's answer to its rules) leaves it out.
+Where they do not, the status at the baseline may be the needed row's doing (the DLSS model
+row is greyed while DLSS does not draw, the FSR library while FSR does not, anti-aliasing
+while an upscaler does), so the row is planned and its line says
+`greyed at the baseline (<reason>): checked once the rows it needs are set`; a reason of its
+own that survives the change (the FSR library with `NVF_FFX_API=0`) shows only when the
+measuring run sets it.
 
 [design] Rows read once at the start (`nvf_play::settings::set_applies_at_start`): Smooth
 terrain, Authored materials, Reflections on authored materials, Physical lighting,
-Subsurface scattering and Occlusion culling. A test fails while a row's note says it takes
-effect at the next start (or after a restart) and the row is not marked, and the reverse.
-The short run lists them as `needs a restart; measured in the long run`; the long run plans
-them, and every row that needs one of them, in a process of its own, against a baseline
-measured the same way. Anisotropic filtering counts as one too: it applies to the textures
+Subsurface scattering and Occlusion culling (the HUD and menu scale rows and the reports'
+Send row, which the sweep does not take, are marked too). A test fails while a row's note
+says it takes effect at the next start (or after a restart) and the row is not marked, and
+the reverse: over the benchmark's rows, and over the scale rows in nvf-play; the reports' row
+is marked but under no test. The short run lists these rows as `needs a restart; measured in
+the long run`, and a live row that needs one of them as `needs <row>, which needs a restart;
+measured in the long run`; the long run plans them, and every row that needs one of them, in
+a process of its own, against a baseline measured the same way. Anisotropic filtering counts as one too: it applies to the textures
 loaded after the change, so a process that switches it measures the ones it loaded before.
 
 | Left out | Why |
@@ -434,13 +453,22 @@ loaded after the change, so a process that switches it measures the ones it load
 | A row greyed in this run, a choice out of reach | The registry's reason |
 | A choice that is an action (Download DLSS…) | An action, not a setting |
 | A row the layout names that no module registers in the run | Said so |
-| Display: Screen, Frame Rate | The window and its pacing are the benchmark's own |
+| Display: Screen | The window is the benchmark's own (`--size`) |
+| Display: Frame Rate | A benchmark paces its own frames, uncapped, and runs none of the play mode's physics |
 | Display: Frame Generation and Latency | No generated frames; latency reduction changes when input shows, which a sweep does not measure |
 | Display: Interface, Colours, Performance Overlay | What a benchmark does not draw |
 
 The table is `benchmark/sweep.rs` (`SWEEP_ABSENT`, `SWEEP_FRESH`, `DISPLAY_HEADINGS`) over
-settings.rs `BENCHMARK_ABSENT`; a test keeps every Graphics row and every Display heading
-either swept or left out with its reason, in both runs.
+settings.rs `BENCHMARK_ABSENT`. A test keeps every row the sweep takes in the plan exactly
+once, swept or left out with one reason, in both runs; it fails for a Display heading with no
+decision, a stale `DISPLAY_HEADINGS` entry or a layout row no benchmark registers, not for a
+new Graphics row, which is swept. Another keeps each key of `SWEEP_ABSENT` and `SWEEP_FRESH`
+a row the sweep takes.
+
+[design] Known gap for the slice that measures: the Upscaler row's DLSS choice counts as in
+reach while Streamline is not loaded, when picking it waits for a restart
+(`upscaler::UpscalerStatus::restart_pending`, the row's `DLSS (restart)`); the registry says
+so only once it is picked, so the plan cannot tell it from a live choice.
 
 [design] The plan prints each variant in order (`variant 3: bloom = On (Bloom; baseline
 Off), against the baseline`, with the needed rows, the variant it is compared with and

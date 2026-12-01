@@ -4364,11 +4364,14 @@ mod benchmark_tests {
         assert_eq!(benchmark_texts(app.world()).len(), registered.len());
     }
 
-    /// Every row of the Graphics tab and of the Display headings a settings sweep takes is
-    /// swept or left out with its reason, and every Display heading is swept or left out with
-    /// its reason (benchmark/sweep.rs), so a new row or heading forces a decision.
+    /// Every row the settings sweep takes (the Graphics tab, Display's swept headings) ends in
+    /// the plan exactly once, swept or left out with one reason (benchmark/sweep.rs). A new
+    /// Graphics row is swept by default, so this test does not fail for one; what it guards:
+    /// a new Display heading without a decision in `DISPLAY_HEADINGS`, a stale entry there, a
+    /// layout row that no benchmark registers (other than the plugin's), a row both swept and
+    /// left out.
     #[test]
-    fn every_graphics_row_and_display_heading_is_swept_or_left_out_for_a_reason() {
+    fn every_sweep_row_ends_in_the_plan_once_and_every_display_heading_is_decided() {
         use crate::benchmark::sweep;
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
         let app = explorer_app();
@@ -4408,8 +4411,35 @@ mod benchmark_tests {
         assert!(long.variants.iter().any(|v| v.row().key == "authored-materials" && v.fresh_process));
     }
 
+    /// The sweep's own tables name rows that exist where the sweep looks: each key of
+    /// `SWEEP_ABSENT` and `SWEEP_FRESH` is a row of a swept tab or heading, registered in a
+    /// benchmark or left out of one by `BENCHMARK_ABSENT`, so a renamed row cannot slip out of
+    /// them unnoticed.
+    #[test]
+    fn the_sweeps_own_tables_name_rows_it_takes() {
+        use crate::benchmark::sweep;
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let registered = keys(&app);
+        let swept_display = |heading: Option<&str>| sweep::DISPLAY_HEADINGS.iter().any(|entry| Some(entry.0) == heading && entry.1.is_none());
+        let in_scope: Vec<&str> = nvf_play::settings_layout::SECTIONS
+            .iter()
+            .filter(|s| s.placement.tab == "Graphics" || (s.placement.tab == "Display" && swept_display(s.placement.heading)))
+            .flat_map(|s| s.keys.iter().copied())
+            .collect();
+        for (key, why) in sweep::SWEEP_ABSENT.iter().chain(sweep::SWEEP_FRESH) {
+            assert!(!why.is_empty(), "{key}: no reason");
+            assert!(in_scope.contains(key), "{key}: in the sweep's tables, but on no tab or heading it sweeps");
+            let absent = BENCHMARK_ABSENT.iter().any(|(k, _)| k == key);
+            assert!(registered.contains(key) || absent, "{key}: in the sweep's tables, but no benchmark registers it");
+        }
+    }
+
     /// A row whose note says it takes effect at the next start (or after a restart) is marked
-    /// so in the registry (`set_applies_at_start`), and a marked row's note says so.
+    /// so in the registry (`set_applies_at_start`), and a marked row's note says so: for the
+    /// rows a benchmark registers. The HUD and menu scale rows are checked by nvf-play's
+    /// interface tests; the reports' Send row is marked but checked by none (its registry
+    /// needs the reports plugin).
     #[test]
     fn rows_that_apply_at_the_next_start_are_marked_and_say_so() {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));

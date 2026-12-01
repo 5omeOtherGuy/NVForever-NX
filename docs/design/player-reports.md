@@ -327,7 +327,11 @@ yet, #5086).
 - **On disk first**: after `benchmark complete`, the result (the JSON as sent, before gzip)
   is written to `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, then sent.
   Accepted moves it to `reports\sent\` (the last 20 results kept beside the sessions); if
-  the move fails it is deleted from `pending`, so it is never sent twice. Refused (`400`,
+  the move fails it is deleted from `pending`; if that fails too, the file naming its server
+  is deleted or emptied, so no later start sends it (and if even that fails, the line says
+  a later start may send it again and to delete both by hand). This holds within one
+  process: two starts at once can both send the same kept result, as two starts can a
+  session today. Refused (`400`,
   `413`, `403`, `410`) deletes it. No answer, `429`, a `5xx`, `kill`, `503` or
   `benchmark: false` keeps it for a later start, with the server it was made for in
   `benchmark-<UTC time>-<pid>.endpoint` beside it (not sent) — except a result whose server
@@ -335,9 +339,13 @@ yet, #5086).
   test aid, split screen's player 2): that one is deleted, so a developer's run never
   reaches the project's server at a later start (§8). At a later start with reports on,
   before the server is asked anything, the reports' sender (§8) deletes kept results older
-  than 14 days, written under another install ID or made for another server, then sends
-  the rest to the same server after the sessions, when `/v1/config` says `benchmark: true`
-  and no session had to wait or was stopped. Turning reports off and "Delete my reports"
+  than 14 days, written under another install ID or with no server recorded (or an empty
+  one), and files naming a server whose result is gone. A result made for another server
+  than this start's (compared trimmed and without a trailing `/`, nothing looser) is left
+  as it is, unsent, for a start on its own server or the age limit. The rest go to the
+  same server after the sessions, when `/v1/config` says `benchmark: true`, no session had
+  to wait or was stopped, and within the posts of the start's 5 the sessions did not make.
+  Turning reports off and "Delete my reports"
   (§6) delete kept results too. The run's own `benchmark.json` stays where the benchmark
   wrote it. One line says what became of the result, with the server's `ref` when it gave
   one.
@@ -621,7 +629,7 @@ login, allow-list).
   engine already counts (the stress sampler's phases, the perf overlay, `crash.rs`'s
   place) rather than adding new timing.
 - Sending: at start, after the main menu shows, a background thread sends each file in
-  `reports\pending\` (oldest first, at most 5 per start: sessions first, then kept
+  `reports\pending\` (oldest first, at most 5 posts per start: sessions first, then kept
   benchmark results, §3.4, one budget), moves sent ones to
   `reports\sent\` (last 20 kept for the player to see), drops files older than 14 days.
   HTTP with `ureq` or `reqwest` (blocking, rustls), 10 s timeout, no retries in the same

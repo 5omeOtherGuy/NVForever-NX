@@ -7,14 +7,19 @@
 //! conditions and statistics as `benchmark.json` has them, the load and warm-up times, a
 //! frame-time histogram in the session summary's buckets (`reports::summary::BUCKETS_MS`)
 //! and the median of each GPU pass. Not the per-frame list or the raw GPU samples, nor the
-//! route's camera keys. None of it is a path or a name (the conditions are hardware, driver
-//! and setting names, numbers and plugin file names, sent as the session summary sends
-//! them); the whole text still goes through the reports' redaction.
+//! route's camera keys. The conditions are hardware, driver and setting names and numbers,
+//! and the plugins, each cut to its file name (a `--plugins` given with a path sends only
+//! the name). A custom route's scene ids are the player's own text, limited by
+//! `Scene::validate` to 1-48 characters of `a-z`, `0-9` and `-`. The whole text then goes
+//! through the reports' redaction with the folders a session hides (the home folder, the
+//! Data, game and NVForever folders, the `--mo2` folders: `reports::hide_folders`, set by
+//! [`after_run`]).
 
 use super::report::{Report, SceneReport};
 use crate::reports::{bench_upload, summary};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// What [`encode`] leaves out, in order, when a result is over the cap: the per-pass GPU
 /// medians (the wall median stays). Nothing else is cut: the scenes of a run share one load
@@ -80,10 +85,18 @@ fn scene(s: &SceneReport) -> Value {
         "gpu_wall_ms": median(s.gpu_samples.iter().filter_map(|g| g.wall_ms).collect()),
         "gpu_passes_ms": passes,
     });
+    // A plugin given with a path (`--plugins`) is sent by its file name, as the summary's
+    // load order names plugins.
+    v["conditions"]["plugins"] = json!(s.conditions.plugins.iter().map(|p| file_name(p)).collect::<Vec<_>>());
     if let Some(w) = &s.workload {
         v["workload"] = json!(w);
     }
     v
+}
+
+/// The last part of a path, `\` and `/` alike (a Windows path read on any platform).
+fn file_name(p: &str) -> &str {
+    p.rsplit(['/', '\\']).next().unwrap_or(p)
 }
 
 /// The median of finite values: the middle one, or the mean of the two middle ones.
@@ -147,8 +160,11 @@ pub(super) fn encode(mut v: Value, cap: usize, redact: impl Fn(&str) -> String) 
 }
 
 /// `--benchmark-upload` after the report is written (module notes). `developer_data`:
-/// `--data` / `NVFOREVER_DATA` was given.
-pub(super) fn after_run(report: &Report, developer_data: bool) {
+/// `--data` / `NVFOREVER_DATA` was given; `data`: the run's Data folder and `mo2` its Mod
+/// Organizer 2 folders, hidden in the result as a session summary hides them (the driver
+/// never builds the reports' plugin, which sets them in a game).
+pub(super) fn after_run(report: &Report, developer_data: bool, data: &Path, mo2: &[(PathBuf, &'static str)]) {
+    crate::reports::hide_folders(data, mo2);
     eprintln!("{}", upload(report, developer_data));
 }
 
@@ -170,13 +186,14 @@ fn upload(report: &Report, developer_data: bool) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let file = match bench_upload::write_pending(&pending, &encoded.json, now, std::process::id()) {
+    let keep_to = sender.keep_for_later.then_some(sender.endpoint.as_str());
+    let file = match bench_upload::write_pending(&pending, &encoded.json, now, std::process::id(), keep_to) {
         Ok(f) => f,
         Err(why) => return not_sent(format!("the result could not be written: {why}")),
     };
     let attempt = bench_upload::send(&sender, &encoded.gz);
-    let at = bench_upload::settle(&file, &sent, attempt.outcome);
-    let line = bench_upload::line(&sender.endpoint, &attempt, at.as_deref());
+    let place = bench_upload::settle(&file, &sent, attempt.outcome, sender.keep_for_later);
+    let line = bench_upload::line(&sender.endpoint, &attempt, &place);
     if encoded.cut.is_empty() {
         line
     } else {
@@ -320,11 +337,26 @@ mod tests {
     }
 
     #[test]
-    fn the_text_is_redacted() {
-        let r = report(vec![scene_report(&FRAMES, vec![r"C:\Users\Alex\mods\x.esp".into()])]);
-        let e = encode(payload(&r, "id-1", true), bench_upload::MAX_COMPRESSED, |t| t.replace(r"C:\\Users\\Alex", "%USERPROFILE%")).unwrap();
+    fn the_text_is_redacted_as_a_session_is() {
+        // The reports' own redaction with the folders a session hides (review round 1,
+        // point 1), on a game folder outside the home folder.
+        let data = PathBuf::from(if cfg!(windows) { r"Z:\NVF Games\Fallout New Vegas\Data" } else { "/opt/nvf-games/Fallout New Vegas/Data" });
+        let folders = crate::reports::folders_to_hide(&data, None, &[]);
+        let mut r = report(vec![scene_report(&FRAMES, Vec::new())]);
+        r.skipped.push(format!("custom — {}", data.join("Custom.esp").display()));
+        let e = encode(payload(&r, "id-1", true), bench_upload::MAX_COMPRESSED, |t| crate::reports::redact_with(t, &folders)).unwrap();
         let text = String::from_utf8(e.json).unwrap();
-        assert!(!text.contains("Alex") && text.contains("%USERPROFILE%"), "{text}");
+        assert!(!text.contains("NVF Games") && !text.contains("nvf-games"), "{text}");
+        assert!(text.contains("<Data>"), "{text}");
+    }
+
+    #[test]
+    fn a_plugin_given_with_a_path_is_sent_by_its_file_name() {
+        let plugins = vec![r"C:\Users\Alex\mods\Mine.esp".to_string(), "/home/alex/mods/Other.esm".into(), "FalloutNV.esm".into()];
+        let v = payload(&report(vec![scene_report(&FRAMES, plugins)]), "id-1", true);
+        assert_eq!(v["presets"][0]["scenes"][0]["conditions"]["plugins"], json!(["Mine.esp", "Other.esm", "FalloutNV.esm"]));
+        let text = v.to_string();
+        assert!(!text.contains("Alex") && !text.contains("/home/alex"), "{text}");
     }
 
     #[test]

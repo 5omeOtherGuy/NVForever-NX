@@ -1,6 +1,7 @@
 //! Sending reports (player-reports.md §8): at a start, after the main menu shows, a thread
 //! of its own sends what is waiting in `<home>\reports\pending\`, oldest first, at most
-//! [`MAX_PER_START`], and moves what was sent to `reports\sent\` (the last [`KEEP_SENT`]
+//! [`MAX_PER_START`] files (sessions first, then kept benchmark results: one budget), and
+//! moves what was sent to `reports\sent\` (the last [`KEEP_SENT`]
 //! kept for the player to see). Nothing here blocks a frame, a load or the exit: the
 //! thread is never joined, every request has a [`TIMEOUT`], nothing is retried in the same
 //! run, and being offline is normal and silent (one `info!` line).
@@ -14,8 +15,10 @@
 //!
 //! A benchmark result an upload by hand could not send (bench_upload.rs: no answer, `429`,
 //! `5xx`, the server not taking results) waits in `pending` as `benchmark-<time>-<pid>.json`
-//! and is sent from here at a later start, after the sessions, while `/v1/config` says
-//! `benchmark: true`, only under the install ID it was written with.
+//! with the server it was made for beside it (`.endpoint`). Before the server is asked
+//! anything, kept results too old, written under another install ID or made for another
+//! server are deleted (bench_upload.rs `prune_kept`); the rest are sent after the sessions,
+//! when `/v1/config` says `benchmark: true` and no session had to wait or was stopped.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -275,14 +278,8 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
         }
         !old
     });
-    let mut results: Vec<PathBuf> = super::bench_upload::kept_in(pending, &names).into_iter().filter(|f| sendable_file(f, pid, still_running)).collect();
-    results.retain(|f| {
-        let old = too_old(f);
-        if old {
-            let _ = std::fs::remove_file(f);
-        }
-        !old
-    });
+    let (install_id, token) = super::identity(active);
+    let results = super::bench_upload::prune_kept(pending, &names, pid, still_running, too_old, &install_id, &active.endpoint);
     if uploads.is_empty() && results.is_empty() {
         return;
     }
@@ -298,6 +295,8 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
     }
     let mut stopped = false;
     let mut sent_n = 0;
+    // One budget for the start: what the sessions leave goes to the kept results.
+    let budget = MAX_PER_START.saturating_sub(uploads.len());
     for p in uploads.into_iter().take(MAX_PER_START) {
         let p = match &logs {
             Some(l) => super::finish_earlier(&p.summary, l).unwrap_or(p),
@@ -334,7 +333,6 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
         }
         let (body, ctype) = multipart(&parts);
         let path = if is_crash(&end) { "/v1/crash" } else { "/v1/session" };
-        let (_, token) = super::identity(active);
         let status = http::post(&format!("{}{path}", active.endpoint), &body, &ctype, &token);
         let name = p.summary.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         match outcome(status) {
@@ -353,6 +351,7 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
             }
             Outcome::Keep => {
                 bevy::log::info!("reports: {name} not sent ({}); kept for a later start", status.map_or("no answer".to_string(), |s| s.to_string()));
+                stopped = true;
                 break;
             }
             Outcome::Stop => {
@@ -362,12 +361,11 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
             }
         }
     }
-    if !stopped && !results.is_empty() {
-        if config.benchmark {
-            let (id, token) = super::identity(active);
-            sent_n += super::bench_upload::resend(&active.endpoint, &id, &token, &results, sent, http::post_for);
+    if !results.is_empty() {
+        if results_go(&config, stopped) {
+            sent_n += super::bench_upload::resend(&active.endpoint, &token, &results, sent, budget, http::post_for);
         } else {
-            bevy::log::info!("reports: the server is not taking benchmark results now; {} wait", results.len());
+            bevy::log::info!("reports: {} benchmark result(s) wait for a later start", results.len());
         }
     }
     let sent_names = names_in(sent);
@@ -377,6 +375,13 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
     if sent_n > 0 {
         bevy::log::info!("reports: {sent_n} report(s) sent");
     }
+}
+
+/// Whether kept benchmark results are sent at this start: the server takes them
+/// (`benchmark: true`, no `kill`) and no session had to wait or was stopped (a `429`, no
+/// answer, a `503`: the results would meet the same).
+pub fn results_go(config: &ServerConfig, sessions_stopped: bool) -> bool {
+    !sessions_stopped && !config.kill && config.benchmark
 }
 
 /// HTTP through the system's TLS and certificates (Windows: SChannel; elsewhere the
@@ -547,6 +552,17 @@ mod tests {
         assert!(sampled_in(s, 1.0));
         assert!(!sampled_in(s, 0.0));
         assert_eq!(sampled_in(s, 0.5), sampled_in(s, 0.5), "the same answer every time");
+    }
+
+    /// #5090: kept benchmark results go only when the server takes them and the sessions
+    /// went through.
+    #[test]
+    fn kept_results_go_only_when_the_server_takes_them() {
+        let takes = ServerConfig { kill: false, sampling: 1.0, benchmark: true };
+        assert!(results_go(&takes, false));
+        assert!(!results_go(&takes, true), "a session had to wait or was stopped");
+        assert!(!results_go(&ServerConfig { benchmark: false, ..takes }, false), "benchmark: false");
+        assert!(!results_go(&ServerConfig { kill: true, ..takes }, false), "kill");
     }
 
     #[test]

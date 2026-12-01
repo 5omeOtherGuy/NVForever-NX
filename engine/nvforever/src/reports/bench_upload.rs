@@ -12,15 +12,21 @@
 //!   nothing from a developer or test run without it; `[Reports] Endpoint`; the project's
 //!   server only from an official build. `NVF_REPORTS=0` sends nothing, endpoint or not.
 //! - **On disk first**: `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, the JSON
-//!   as it is sent (before gzip), then moved to `reports\sent\` when accepted, deleted when
-//!   refused (`400`, `403`, `410`, `413`), kept when there was no answer, a `429` or `5xx`,
-//!   or the server is not taking results (`kill`, `503`, `benchmark: false`); a kept result
-//!   is sent by the reports' own sender at a later start with reports on (upload.rs).
-//! - **The wire** (#5219, the maintainer's answer 4): `/v1/config` first; then
+//!   as it is sent (before gzip). Accepted: moved to `reports\sent\` (deleted from `pending`
+//!   when the move fails, so it is never sent twice). Refused (`400`, `403`, `410`, `413`):
+//!   deleted. No answer, `429`, `5xx`, or the server not taking results (`kill`, `503`,
+//!   `benchmark: false`): kept for a later start, with the server it was made for beside it
+//!   (`benchmark-<time>-<pid>.endpoint`, not sent) — unless that server came from
+//!   `NVF_REPORTS_ENDPOINT` or the run is one that never sends on its own (`--data`, a test
+//!   aid, split screen's player 2): such a result is deleted, so a developer's run never
+//!   reaches the project's server at a later start (§8). The reports' sender sends a kept
+//!   result at a later start with reports on, only to the same server and under the same
+//!   install ID (upload.rs); turning reports off or "Delete my reports" deletes it.
+//! - **The wire** (#5219, the maintainer's answer 4): `GET /v1/config` first; then
 //!   `POST /v1/benchmark`, multipart with one part `result` (`result.json.gz`, gzip JSON),
-//!   the headers `X-NVF-Build` and `X-NVF-Delete-Token`; `202 {id, ref}`. One attempt, with
-//!   the uploader's timeout. The result is private like every report [owner, #5219 answer 2]:
-//!   the `ref` names it for the project, it is no public page.
+//!   the headers `X-NVF-Build` and `X-NVF-Delete-Token`; `202 {id, ref}`. One attempt: the
+//!   two requests each have the uploader's timeout. The result is private like every report
+//!   [owner, #5219 answer 2]: the `ref` names it for the project, it is no public page.
 
 use super::upload::{self, Outcome};
 use fnv_install::reports::Reports;
@@ -35,6 +41,8 @@ pub const MAX_COMPRESSED: usize = 256 * 1024;
 pub const ROUTE: &str = "/v1/benchmark";
 /// Why nothing is sent for a player without reports on, and where to turn them on.
 pub const REPORTS_OFF: &str = "uploads need reports turned on (Settings > Gameplay > Bug Reports)";
+/// The extension of the file beside a kept result that names its server.
+pub const ENDPOINT_EXT: &str = "endpoint";
 
 /// Who a result is sent as and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +50,9 @@ pub struct Sender {
     pub install_id: String,
     pub delete_token: String,
     pub endpoint: String,
+    /// A result the server did not take may wait for a later start: false when the server
+    /// came from `NVF_REPORTS_ENDPOINT` or the run never sends on its own (module notes).
+    pub keep_for_later: bool,
 }
 
 /// What the decision reads: the INI's `[Reports]` and this run's environment.
@@ -83,7 +94,12 @@ pub fn decide(i: &Inputs) -> Result<Sender, String> {
         return Err("NVF_REPORTS=1 sends only to NVF_REPORTS_ENDPOINT, never to the project's server".into());
     }
     let endpoint = super::hand_destination(endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), i.official, i.production)?;
-    Ok(Sender { install_id: install_id.clone(), delete_token: delete_token.clone(), endpoint })
+    Ok(Sender {
+        install_id: install_id.clone(),
+        delete_token: delete_token.clone(),
+        endpoint,
+        keep_for_later: endpoint_env.is_none() && i.forced_off.is_none() && !i.test_on,
+    })
 }
 
 /// [`decide`] for this run. `developer_data`: `--data` / `NVFOREVER_DATA` was given.
@@ -133,12 +149,31 @@ pub fn file_name(unix_secs: u64, pid: u32) -> String {
     format!("benchmark-{}-{pid}.json", crate::crash::stamp(unix_secs))
 }
 
+/// The file beside a result that names the server it was made for.
+pub fn endpoint_file(result: &Path) -> PathBuf {
+    result.with_extension(ENDPOINT_EXT)
+}
+
+/// Delete a result and the file beside it.
+fn remove(result: &Path) {
+    let _ = std::fs::remove_file(endpoint_file(result));
+    let _ = std::fs::remove_file(result);
+}
+
 /// Write the result (the JSON as sent, before gzip) into `pending`, where the player can
-/// read it; its path.
-pub fn write_pending(pending: &Path, json: &[u8], unix_secs: u64, pid: u32) -> Result<PathBuf, String> {
+/// read it, and with `keep_to` the server it may wait for; the result's path.
+pub fn write_pending(pending: &Path, json: &[u8], unix_secs: u64, pid: u32, keep_to: Option<&str>) -> Result<PathBuf, String> {
     let file = pending.join(file_name(unix_secs, pid));
     fnv_install::guard_write(&file, None).map_err(|e| e.to_string())?;
     std::fs::write(&file, json).map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(endpoint) = keep_to {
+        let side = endpoint_file(&file);
+        if let Err(e) = std::fs::write(&side, endpoint) {
+            // Without it the result could never be sent later: not written at all.
+            let _ = std::fs::remove_file(&file);
+            return Err(format!("{}: {e}", side.display()));
+        }
+    }
     Ok(file)
 }
 
@@ -196,31 +231,67 @@ pub fn send(s: &Sender, gz: &[u8]) -> Attempt {
     send_with(&s.endpoint, &s.delete_token, gz, upload::http::get, upload::http::post_for)
 }
 
-/// Move or delete the pending `file` after an attempt (module notes); where it is now.
-pub fn settle(file: &Path, sent: &Path, outcome: Outcome) -> Option<PathBuf> {
+/// Where a result is after an attempt ([`settle`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// Accepted; the copy is in `sent`.
+    Sent(PathBuf),
+    /// Accepted; the copy could not be moved to `sent`, so it was deleted.
+    SentDeleted,
+    /// Accepted; the copy could be neither moved nor deleted. The file naming its server is
+    /// gone, so it is never sent again ([`prune_kept`] deletes it).
+    SentStuck(PathBuf),
+    /// Refused: deleted.
+    Deleted,
+    /// Not taken: waits for a later start.
+    Kept(PathBuf),
+    /// Not taken, and not kept (a test server, or a run that never sends on its own): deleted.
+    NotKept,
+}
+
+/// Move, keep or delete the pending `file` after an attempt (module notes).
+pub fn settle(file: &Path, sent: &Path, outcome: Outcome, keep_for_later: bool) -> Place {
     match outcome {
         Outcome::Sent => {
-            let to = sent.join(file.file_name()?);
-            Some(if std::fs::rename(file, &to).is_ok() { to } else { file.to_path_buf() })
+            // First, so a copy that cannot be moved or deleted is never eligible again.
+            let _ = std::fs::remove_file(endpoint_file(file));
+            if let Some(to) = file.file_name().map(|n| sent.join(n)) {
+                if std::fs::rename(file, &to).is_ok() {
+                    return Place::Sent(to);
+                }
+            }
+            if std::fs::remove_file(file).is_ok() || !file.exists() {
+                Place::SentDeleted
+            } else {
+                Place::SentStuck(file.to_path_buf())
+            }
         }
         Outcome::Drop => {
-            let _ = std::fs::remove_file(file);
-            None
+            remove(file);
+            Place::Deleted
         }
-        Outcome::Keep | Outcome::Stop => Some(file.to_path_buf()),
+        Outcome::Keep | Outcome::Stop if keep_for_later => Place::Kept(file.to_path_buf()),
+        Outcome::Keep | Outcome::Stop => {
+            remove(file);
+            Place::NotKept
+        }
     }
 }
 
 /// The one line an upload by hand prints about its attempt.
-pub fn line(endpoint: &str, a: &Attempt, at: Option<&Path>) -> String {
-    let at = at.map(|p| p.display().to_string()).unwrap_or_default();
-    match (a.outcome, &a.reference) {
-        (Outcome::Sent, Some(r)) => format!("benchmark upload: sent to {endpoint}, reference {r}; a copy is in {at}"),
-        (Outcome::Sent, None) => format!("benchmark upload: sent to {endpoint} (no reference in the answer); a copy is in {at}"),
-        (Outcome::Drop, _) => format!("benchmark upload: refused by {endpoint} ({}); the copy in the reports folder is deleted", a.why),
-        (Outcome::Keep | Outcome::Stop, _) => {
-            format!("benchmark upload: not sent to {endpoint} ({}); the result waits in {at} for a later start with reports on", a.why)
-        }
+pub fn line(endpoint: &str, a: &Attempt, place: &Place) -> String {
+    let sent = match &a.reference {
+        Some(r) => format!("benchmark upload: sent to {endpoint}, reference {r}"),
+        None => format!("benchmark upload: sent to {endpoint} (no reference in the answer)"),
+    };
+    let not_sent = format!("benchmark upload: not sent to {endpoint} ({})", a.why);
+    match place {
+        Place::Sent(p) => format!("{sent}; a copy is in {}", p.display()),
+        Place::SentDeleted => format!("{sent}; the copy could not be moved to the sent folder and was deleted"),
+        Place::SentStuck(p) => format!("{sent}; the copy in {} could be neither moved nor deleted (it is not sent again; delete it by hand)", p.display()),
+        Place::Deleted => format!("benchmark upload: refused by {endpoint} ({}); the copy in the reports folder is deleted", a.why),
+        Place::Kept(p) => format!("{not_sent}; the result waits in {} for a later start with reports on, to the same server", p.display()),
+        Place::NotKept => format!("{not_sent}; not kept for a later start (a test server, or a developer or test run): deleted from the reports folder"),
     }
 }
 
@@ -238,38 +309,92 @@ pub fn old_sent(dir: &Path, names: &[String], keep: usize) -> Vec<PathBuf> {
     all.into_iter().take(n).collect()
 }
 
+/// Delete every kept result in `pending` and the files beside them (reports turned off:
+/// they were sent under the ID just retired and would never go); how many results went.
+pub fn drop_kept(pending: &Path) -> usize {
+    let names: Vec<String> = std::fs::read_dir(pending).map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+    let mut n = 0;
+    for f in kept_in(pending, &names) {
+        remove(&f);
+        n += usize::from(!f.exists());
+    }
+    for side in names.iter().filter(|name| name.starts_with("benchmark-") && name.ends_with(&format!(".{ENDPOINT_EXT}"))) {
+        let _ = std::fs::remove_file(pending.join(side));
+    }
+    n
+}
+
 /// Whether a kept result was written under `install_id`: one written before reports were
 /// turned off, or before "Delete my reports" made a new ID, is not sent under another.
 pub fn same_install(json: &[u8], install_id: &str) -> bool {
     serde_json::from_slice::<serde_json::Value>(json).is_ok_and(|v| v["install_id"].as_str() == Some(install_id))
 }
 
-/// Send results kept by earlier attempts (upload.rs `send_all`, reports on, after the
-/// server's config said `benchmark: true`): oldest first, at most
-/// [`upload::MAX_PER_START`], stopping at the first that has to wait. How many were sent.
-pub fn resend(endpoint: &str, install_id: &str, delete_token: &str, files: &[PathBuf], sent: &Path, post: impl Fn(&str, &[u8], &str, Option<&str>) -> Option<(u16, Vec<u8>)>) -> usize {
-    let mut n = 0;
-    for file in files.iter().take(upload::MAX_PER_START) {
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let Ok(json) = std::fs::read(file) else { continue };
-        if !same_install(&json, install_id) {
-            let _ = std::fs::remove_file(file);
-            bevy::log::info!("reports: {name} was written under another install ID; it is deleted unsent");
+/// Why a kept result may not go to `endpoint` under `install_id`, if it may not.
+pub fn ineligible(file: &Path, install_id: &str, endpoint: &str) -> Option<&'static str> {
+    let Ok(json) = std::fs::read(file) else { return Some("it cannot be read") };
+    if !same_install(&json, install_id) {
+        return Some("it was written under another install ID");
+    }
+    match std::fs::read_to_string(endpoint_file(file)) {
+        Ok(e) if e.trim().trim_end_matches('/') == endpoint.trim_end_matches('/') => None,
+        Ok(_) => Some("it was made for another server"),
+        Err(_) => Some("no server is recorded for it"),
+    }
+}
+
+/// The kept results a start may send (upload.rs `send_all`), before it asks the server
+/// anything: oldest first; those of a run still going (`running`, by the pid in the name,
+/// not this run `own`) wait; those `too_old`, written under another install ID, made for
+/// another server or with no server recorded are deleted unsent.
+pub fn prune_kept(
+    dir: &Path,
+    names: &[String],
+    own: u32,
+    running: impl Fn(u32) -> bool,
+    too_old: impl Fn(&Path) -> bool,
+    install_id: &str,
+    endpoint: &str,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for f in kept_in(dir, names) {
+        if !upload::sendable_file(&f, own, &running) {
             continue;
         }
+        let why = if too_old(&f) { Some("it is older than 14 days") } else { ineligible(&f, install_id, endpoint) };
+        match why {
+            Some(why) => {
+                remove(&f);
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                bevy::log::info!("reports: {name} deleted unsent: {why}");
+            }
+            None => out.push(f),
+        }
+    }
+    out
+}
+
+/// Send kept results ([`prune_kept`]'s, after the server's config said `benchmark: true`):
+/// oldest first, at most `limit`, stopping at the first that has to wait. How many were sent.
+pub fn resend(endpoint: &str, delete_token: &str, files: &[PathBuf], sent: &Path, limit: usize, post: impl Fn(&str, &[u8], &str, Option<&str>) -> Option<(u16, Vec<u8>)>) -> usize {
+    let mut n = 0;
+    for file in files.iter().take(limit) {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(json) = std::fs::read(file) else { continue };
         let gz = upload::gzip(&json);
         if gz.len() > MAX_COMPRESSED {
-            let _ = std::fs::remove_file(file);
+            remove(file);
             bevy::log::warn!("reports: {name} is over the server's cap; it is deleted unsent");
             continue;
         }
         let (body, ctype) = body(&gz);
         let a = answer(post(&format!("{endpoint}{ROUTE}"), &body, &ctype, Some(delete_token)));
-        settle(file, sent, a.outcome);
+        let place = settle(file, sent, a.outcome, true);
         match a.outcome {
             Outcome::Sent => {
                 n += 1;
-                bevy::log::info!("reports: sent {name}{}", a.reference.as_deref().map(|r| format!(", reference {r}")).unwrap_or_default());
+                let stuck = if matches!(place, Place::SentStuck(_)) { "; its copy could be neither moved nor deleted" } else { "" };
+                bevy::log::info!("reports: sent {name}{}{stuck}", a.reference.as_deref().map(|r| format!(", reference {r}")).unwrap_or_default());
             }
             Outcome::Drop => bevy::log::warn!("reports: the server refused {name} ({}); it is deleted", a.why),
             Outcome::Keep | Outcome::Stop => {
@@ -295,6 +420,18 @@ mod tests {
             official: true,
             ..Inputs::default()
         }
+    }
+
+    fn temp(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nvf-bench-upload-{name}-{}", uuid::Uuid::new_v4()));
+        let (pending, sent) = (dir.join("pending"), dir.join("sent"));
+        std::fs::create_dir_all(&pending).unwrap();
+        std::fs::create_dir_all(&sent).unwrap();
+        (dir, pending, sent)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
     }
 
     #[test]
@@ -325,6 +462,19 @@ mod tests {
         assert!(decide(&dev).unwrap_err().starts_with("This run does not send reports (a developer or smoke run"), "--data, official or not");
         assert_eq!(decide(&Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), ..dev }).unwrap().endpoint, "http://127.0.0.1:9");
         assert!(decide(&Inputs { env_off: true, ..env }).unwrap_err().contains("NVF_REPORTS=0"), "NVF_REPORTS=0 even with a test server");
+    }
+
+    /// Review round 1, point 2: only a player's own run to its own server keeps a result.
+    #[test]
+    fn only_a_players_run_to_its_configured_server_keeps_a_result() {
+        assert!(decide(&on()).unwrap().keep_for_later, "official, reports on, the project's server");
+        assert!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), official: false, ..on() }).unwrap().keep_for_later);
+        let env = decide(&Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), ..on() }).unwrap();
+        assert!(!env.keep_for_later, "NVF_REPORTS_ENDPOINT");
+        let dev = Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), forced_off: Some("a developer or smoke run (--data)"), ..on() };
+        assert!(!decide(&dev).unwrap().keep_for_later, "--data");
+        let test = Inputs { test_on: true, ..dev };
+        assert!(!decide(&test).unwrap().keep_for_later, "NVF_REPORTS=1");
     }
 
     #[test]
@@ -393,36 +543,69 @@ mod tests {
         assert_eq!(answer(None).why, "no answer");
     }
 
+    const JSON: &[u8] = br#"{"schema":"nvf-benchmark/1","install_id":"id-1"}"#;
+
     #[test]
-    fn a_file_is_moved_kept_or_deleted_and_kept_ones_are_resent() {
-        let dir = std::env::temp_dir().join(format!("nvf-bench-upload-{}", uuid::Uuid::new_v4()));
-        let (pending, sent) = (dir.join("pending"), dir.join("sent"));
-        std::fs::create_dir_all(&pending).unwrap();
-        std::fs::create_dir_all(&sent).unwrap();
-        let json = br#"{"schema":"nvf-benchmark/1","install_id":"id-1"}"#;
-        let a = write_pending(&pending, json, 1_700_000_000, 42).unwrap();
+    fn a_result_is_written_with_its_server_and_moved_kept_or_deleted() {
+        let (dir, pending, sent) = temp("settle");
+        let a = write_pending(&pending, JSON, 1_700_000_000, 42, Some("https://e")).unwrap();
         assert_eq!(a.file_name().unwrap(), "benchmark-20231114-221320-42.json");
-        assert_eq!(std::fs::read(&a).unwrap(), json, "the JSON as sent, readable");
-        assert_eq!(settle(&a, &sent, Outcome::Keep), Some(a.clone()));
-        assert!(a.exists());
-        // A later start sends the kept one (under the same ID) and drops one of another ID.
-        let b = write_pending(&pending, br#"{"install_id":"id-0"}"#, 1_600_000_000, 7).unwrap();
-        let names: Vec<String> = std::fs::read_dir(&pending).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        let kept = kept_in(&pending, &names);
-        assert_eq!(kept, [b.clone(), a.clone()], "oldest first");
+        assert_eq!(std::fs::read(&a).unwrap(), JSON, "the JSON as sent, readable");
+        assert_eq!(std::fs::read_to_string(endpoint_file(&a)).unwrap(), "https://e");
+        assert_eq!(settle(&a, &sent, Outcome::Keep, true), Place::Kept(a.clone()));
+        assert!(a.exists() && endpoint_file(&a).exists());
+        assert_eq!(settle(&a, &sent, Outcome::Sent, true), Place::Sent(sent.join(a.file_name().unwrap())));
+        assert!(!a.exists() && !endpoint_file(&a).exists(), "nothing of it left in pending");
+        // Not to be kept: a test server's, or a developer run's.
+        let b = write_pending(&pending, JSON, 1_700_000_100, 43, None).unwrap();
+        assert!(!endpoint_file(&b).exists());
+        assert_eq!(settle(&b, &sent, Outcome::Stop, false), Place::NotKept);
+        assert!(!b.exists());
+        let c = write_pending(&pending, JSON, 1_700_000_200, 44, Some("https://e")).unwrap();
+        assert_eq!(settle(&c, &sent, Outcome::Drop, true), Place::Deleted);
+        assert!(names(&pending).is_empty(), "{:?}", names(&pending));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Review round 1, point 4: an accepted result whose copy cannot go to `sent` leaves
+    /// `pending` (here `sent` is missing, so the move fails).
+    #[test]
+    fn an_accepted_result_is_never_eligible_again() {
+        let (dir, pending, _) = temp("accepted");
+        let a = write_pending(&pending, JSON, 1_700_000_000, 42, Some("https://e")).unwrap();
+        assert_eq!(settle(&a, &dir.join("no-such-folder"), Outcome::Sent, true), Place::SentDeleted);
+        assert!(names(&pending).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn kept_results_are_pruned_before_the_server_is_asked() {
+        let (dir, pending, sent) = temp("prune");
+        let w = |t: u64, pid: u32, id: &str, to: Option<&str>| write_pending(&pending, format!(r#"{{"install_id":"{id}"}}"#).as_bytes(), t, pid, to).unwrap();
+        let good = w(1_700_000_000, 1, "id-1", Some("https://e/"));
+        let running = w(1_700_000_100, 2, "id-1", Some("https://e"));
+        let other_id = w(1_700_000_200, 3, "id-0", Some("https://e"));
+        let other_server = w(1_700_000_300, 4, "id-1", Some("http://127.0.0.1:9"));
+        let no_server = w(1_700_000_400, 5, "id-1", None);
+        let old = w(1_700_000_500, 6, "id-1", Some("https://e"));
+        let got = prune_kept(&pending, &names(&pending), 99, |pid| pid == 2, |f: &Path| *f == old, "id-1", "https://e");
+        assert_eq!(got, [good.clone()]);
+        assert!(running.exists() && endpoint_file(&running).exists(), "a run still going keeps its result");
+        for gone in [&other_id, &other_server, &no_server, &old] {
+            assert!(!gone.exists() && !endpoint_file(gone).exists(), "{}", gone.display());
+        }
         let posts = RefCell::new(0);
         let post = |url: &str, _: &[u8], _: &str, token: Option<&str>| {
-            assert_eq!((url, token), ("http://127.0.0.1:9/v1/benchmark", Some("tok-1")));
+            assert_eq!((url, token), ("https://e/v1/benchmark", Some("tok-1")));
             *posts.borrow_mut() += 1;
             Some((202, br#"{"ref":"B-1"}"#.to_vec()))
         };
-        assert_eq!(resend("http://127.0.0.1:9", "id-1", "tok-1", &kept, &sent, post), 1);
-        assert_eq!(*posts.borrow(), 1, "the other install's result is not posted");
-        assert!(!a.exists() && !b.exists());
-        assert!(sent.join(a.file_name().unwrap()).exists());
-        let c = write_pending(&pending, json, 1_800_000_000, 8).unwrap();
-        assert_eq!(settle(&c, &sent, Outcome::Drop), None);
-        assert!(!c.exists());
+        assert_eq!(resend("https://e", "tok-1", &got, &sent, 0, post), 0, "no budget left");
+        assert_eq!(resend("https://e", "tok-1", &got, &sent, 5, post), 1);
+        assert_eq!(*posts.borrow(), 1);
+        assert!(sent.join(good.file_name().unwrap()).exists() && !good.exists());
+        assert_eq!(drop_kept(&pending), 1, "reports turned off: the one left goes");
+        assert!(names(&pending).is_empty(), "{:?}", names(&pending));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -437,12 +620,14 @@ mod tests {
 
     #[test]
     fn the_line_says_what_became_of_it() {
-        let at = Path::new("home/reports/sent/benchmark-x.json");
+        let at = PathBuf::from("home/reports/sent/benchmark-x.json");
         let sent = Attempt { outcome: Outcome::Sent, why: "HTTP 202".into(), reference: Some("B-1".into()) };
-        assert!(line("http://e", &sent, Some(at)).starts_with("benchmark upload: sent to http://e, reference B-1; a copy is in "));
+        assert!(line("http://e", &sent, &Place::Sent(at.clone())).starts_with("benchmark upload: sent to http://e, reference B-1; a copy is in "));
+        assert!(line("http://e", &sent, &Place::SentDeleted).contains("could not be moved to the sent folder and was deleted"));
         let kept = Attempt { outcome: Outcome::Keep, why: "the server could not be reached".into(), reference: None };
-        assert!(line("http://e", &kept, Some(at)).contains("(the server could not be reached); the result waits in "));
+        assert!(line("http://e", &kept, &Place::Kept(at)).contains("(the server could not be reached); the result waits in "));
+        assert!(line("http://e", &kept, &Place::NotKept).contains("); not kept for a later start"));
         let refused = Attempt { outcome: Outcome::Drop, why: "HTTP 400".into(), reference: None };
-        assert!(line("http://e", &refused, None).contains("refused by http://e (HTTP 400)"));
+        assert!(line("http://e", &refused, &Place::Deleted).contains("refused by http://e (HTTP 400)"));
     }
 }

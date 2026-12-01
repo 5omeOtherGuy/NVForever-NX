@@ -300,7 +300,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     // Only now, with every scene measured and the report written; the children never send
     // (NVF_REPORTS=0 above), and the decision reads this, the parent's, environment.
     if args.benchmark_upload {
-        upload::after_run(&report, args.data.is_some());
+        upload::after_run(&report, args.data.is_some(), &install.data, &crate::report_mo2_folders(args));
     }
     Ok(())
 }

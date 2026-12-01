@@ -371,7 +371,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         | "setlevelupmenupoints" | "getnoequipshowoff" | "setnoequipshowoff" | "getliveeffectbasetrait" | "setliveeffectmagnitudemodifier"
         | "showingoffdisable" | "showingoffenable" | "setfactioncombatreactiontemp" | "getniftypebyid"
         | "supgetconditionvarfloat" | "hudbargetpos" | "getcalculatedposframe" | "getnifblocktranslationtovars" | "topicreplacetopicinfo"
-        | "getpackedplayerfov" | "jglegacyworldtoscreen" | "setblocktransform" | "setdialogresponseoverridevalues" => XVal::Num(0.0),
+        | "getpackedplayerfov" | "setblocktransform" | "setdialogresponseoverridevalues" => XVal::Num(0.0),
         "messageexaltshowoff" => {
             // Returns 0 and increments the queued corner message count [observed:
             // w6d13_10_corner_messages_queue_clear_and_message_traits, q(0,1,2,so=0:3,clr=0)].

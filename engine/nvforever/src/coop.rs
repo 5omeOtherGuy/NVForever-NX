@@ -3109,6 +3109,13 @@ fn follow_npcs(
     }
     if let (Some(out), Some(link)) = (stats.relay.as_mut(), coop.link.as_ref()) {
         for h in out.drain(..) {
+            // A shot that struck scenery is no hit on anyone: sent as one, the host refused
+            // it as a hit on a thing that takes no hits (the Ultra-Luxe's bar counter, 47
+            // times in one Beyond the Beef run, 2026-12-01 [observed]).
+            let scenery = h.location != HitView::OBJECT && !is_puppet(h.target.0) && sim.as_deref().is_some_and(|s| !s.is_actor(h.target.0));
+            if scenery {
+                continue;
+            }
             info!("co-op: the host gets this game's hit on {} for {:.1}", h.target, h.dealt);
             link.send_hit(hit_view(&h));
         }

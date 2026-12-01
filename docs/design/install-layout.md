@@ -20,16 +20,16 @@ The program folder is written by NVForever only on the player's Download DLSS...
 settings: the DLSS folder `<program>\dlss\` (or `NVF_DLSS_DIR`), through a staging folder
 beside it ([dlss-upscaling.md](dlss-upscaling.md), "Download"), never the game's folder.
 
-Read-only: the original game's user folder
-`%USERPROFILE%\Documents\My Games\FalloutNV` (its `Fallout.ini`, `FalloutPrefs.ini`,
-`FalloutCustom.ini` and saves) and its plugin list `%LOCALAPPDATA%\FalloutNV\plugins.txt`
-[observed: there, not in `My Games`, on the owner's PC]. NVForever keeps its own settings,
-saves and load order, so playing either game never changes the other.
+The original game's user folder
+`%USERPROFILE%\Documents\My Games\FalloutNV` (its INIs and saves) and its plugin list
+`%LOCALAPPDATA%\FalloutNV\plugins.txt` are protected from writes. NVForever keeps its own
+settings, saves and load order, so playing either game never changes the other.
 
-Load Game reads original save headers and source saves on explicit import actions only
-([save and load](save-load.md#62-import-original-game-saves)). A start from Mod Organizer 2
-reads that `plugins.txt` path, where MO2's hook shows the program its profile's list instead
-of the game's file (next section).
+Original saves are read on explicit import only, never written
+([owner decision 2026-12-01, #4984](https://github.com/LootJunkieAzza/NVForever/pull/4984)
+and [save and load](save-load.md#62-import-original-game-saves)). NVForever leaves the
+original INIs alone. A start from Mod Organizer 2 reads the original `plugins.txt` path,
+where MO2's hook shows the program its profile's list (next section).
 
 ## First start (`engine/nvforever/src/setup.rs`)
 

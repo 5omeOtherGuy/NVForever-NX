@@ -12700,7 +12700,7 @@ expect = [
 
 [[scenario]]
 name = "main-menu"
-source = "owner 2026-10-15: the main menu (engine/nvf-play/src/main_menu.rs): loading screens behind it, its theme, Continue greyed without saves, Settings, New Game starts the opening. [design, #4974] Load opens the save list even without saves"
+source = "owner 2026-10-15: the main menu (engine/nvf-play/src/main_menu.rs): loading screens behind it, its theme, Continue greyed without saves, Settings, New Game starts the opening. Owner decision 2026-12-01 (#4984): Load opens the save list even without saves to allow explicit import."
 areas = ["main-menu", "save"]
 paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/start_menu.rs", "engine/nvf-play/src/cursor.rs", "engine/nvf-play/src/intro.rs", "engine/nvf-play/src/game_start.rs"]
 env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "4.5:down,5:shot,6:continue,6.5:load,8:settings,11:new", NVF_PLAY_TEST_PAUSE_MENU = "7:back,8.5:shot,9:back", NVF_PLAY_TEST_INTRO_SHOT = "6", NVF_PLAY_TEST_INTRO_SKIP = "8" }
@@ -12734,16 +12734,17 @@ order = [["main menu: Settings", "main menu: New Game", "pointer: hidden (the in
 
 [[scenario]]
 name = "load-original-save-browser"
-source = "[design, #4974] docs/design/save-load.md §6.2. The main menu opens Load Game with an empty NVForever saves folder. Explicit Import scans original headers and Back returns to Load Game."
+source = "[design, #4974] docs/design/save-load.md §6.2. The main menu opens Load Game with an empty NVForever saves folder. Explicit Import uses the empty test-aid scan and Back returns to Load Game."
 areas = ["main-menu", "save"]
 paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/pause/fos_import.rs", "crates/fnv-save/src/fos.rs"]
-env = { NVFOREVER_HOME = "original-save-browser-home", NVF_PLAY_TEST_MAIN_MENU = "4:load", NVF_PLAY_TEST_PAUSE_MENU = "6:import,9:shot,10:back" }
+env = { NVFOREVER_HOME = "original-save-browser-home", NVF_PLAY_TEST_ORIGINAL_SAVE_DIR = "off", NVF_PLAY_TEST_MAIN_MENU = "4:load", NVF_PLAY_TEST_PAUSE_MENU = "6:import,9:shot,10:back" }
 args = ["--play", "--menu"]
 run_seconds = 12
 expect = [
   "pause menu: load page: 0 save(s)",
   "save import: opened",
-  { re = 'save import: (no original saves found|[0-9]+ original save\(s\) found)' },
+  "save import: test aid disabled directory scanning",
+  "save import: no original saves found",
   "pause menu: screenshot main_menu_pause_import.png",
   "save import: back to Load Game",
 ]
@@ -34452,7 +34453,7 @@ forbid = [{ text = "Caught rendering error", label = "a rendering error" }, { te
 
 [[scenario]]
 name = "main-menu-disabled-glyphs"
-source = "[design, #2247] main_menu::show_entries must reach glyphs under the line anchor (docs/spec-notes/fonts.md section 3.2), using the existing start_menu::color shades"
+source = "[design, #2247] main_menu::show_entries must reach glyphs under the line anchor (docs/spec-notes/fonts.md section 3.2), using the existing start_menu::color shades. Owner decision 2026-12-01 (#4984): Load Game stays Bright for explicit import."
 areas = ["main-menu", "save"]
 paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/start_menu.rs"]
 env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }

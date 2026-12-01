@@ -13,6 +13,7 @@ use super::{
 };
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+#[cfg(windows)]
 use bevy::window::{PrimaryWindow, RawHandleWrapper};
 
 use fnv_game::fos_convert::{convert_fos, ConvertOptions};
@@ -42,6 +43,18 @@ fn standard_dirs() -> Vec<PathBuf> {
         let wine = std::env::var_os("WINEPREFIX").map(PathBuf::from);
         unix_dirs(home, documents, wine.as_deref())
     })
+}
+
+/// The smoke runner supplies an isolated directory, or "off" to scan no directories.
+fn scan_dirs() -> Vec<PathBuf> {
+    match std::env::var_os("NVF_PLAY_TEST_ORIGINAL_SAVE_DIR") {
+        Some(dir) if dir == "off" || dir.is_empty() => {
+            info!("save import: test aid disabled directory scanning");
+            Vec::new()
+        }
+        Some(dir) => vec![PathBuf::from(dir)],
+        None => standard_dirs(),
+    }
 }
 
 fn unix_dirs(home: &Path, documents: Option<&Path>, wine: Option<&Path>) -> Vec<PathBuf> {
@@ -250,6 +263,7 @@ pub(super) struct Import {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Status {
     Scanning,
+    #[cfg(windows)]
     Picking,
     Converting,
     Unavailable,
@@ -266,6 +280,7 @@ impl Status {
     fn lines(&self) -> Vec<String> {
         let line = match self {
             Self::Scanning => tr("Looking for original saves…"),
+            #[cfg(windows)]
             Self::Picking => tr("Waiting for file selection…"),
             Self::Converting => tr("Importing save…"),
             Self::Unavailable => tr("The file picker is unavailable in this session."),
@@ -309,6 +324,7 @@ impl Status {
 
 enum Outcome {
     Scanned(Vec<Original>),
+    #[cfg(any(windows, test))]
     Picked(Option<PathBuf>),
     Converted(Imported),
     Failed,
@@ -336,7 +352,7 @@ impl Import {
         self.originals = Some(Vec::new());
         self.selected = 0;
         self.first = 0;
-        self.start(Status::Scanning, || Outcome::Scanned(scan(&standard_dirs())));
+        self.start(Status::Scanning, || Outcome::Scanned(scan(&scan_dirs())));
     }
 
     fn close_panel(&mut self) {
@@ -344,12 +360,30 @@ impl Import {
         self.status = None;
     }
 
-    fn browse(&mut self, has_window: bool) {
-        if cfg!(windows) && has_window {
-            self.start(Status::Picking, || Outcome::Picked(pick_file()));
-        } else {
+    #[cfg(windows)]
+    fn browse(&mut self, window: Option<&RawHandleWrapper>) {
+        let Some(window) = window.cloned() else {
             self.status = Some(Status::Unavailable);
-        }
+            return;
+        };
+        self.start(Status::Picking, move || {
+            // Win32 accepts an owner HWND from another thread. Keep Bevy's window
+            // reference alive until the modal dialog has closed.
+            let owner = unsafe { window.get_handle() };
+            let mut dialog = rfd::FileDialog::new()
+                .set_parent(&owner)
+                .set_title(tr("Browse for save file..."))
+                .add_filter(tr("Fallout: New Vegas Save"), &["fos"]);
+            if let Some(dir) = std::env::var_os("NVF_PLAY_TEST_ORIGINAL_SAVE_DIR").filter(|dir| dir != "off" && !dir.is_empty()) {
+                dialog = dialog.set_directory(dir);
+            }
+            Outcome::Picked(dialog.pick_file())
+        });
+    }
+
+    #[cfg(not(windows))]
+    fn browse(&mut self) {
+        self.status = Some(Status::Unavailable);
     }
 
     fn convert(&mut self, source: PathBuf, dir: Option<PathBuf>, context: Option<Context>) {
@@ -374,25 +408,13 @@ impl Import {
     }
 }
 
-#[cfg(windows)]
-fn pick_file() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title(tr("Browse for save file..."))
-        .add_filter(tr("Fallout: New Vegas Save"), &["fos"])
-        .pick_file()
-}
-
-#[cfg(not(windows))]
-fn pick_file() -> Option<PathBuf> {
-    None
-}
-
 const ROWS: usize = 8;
 const ROW_HEIGHT: f32 = 84.0;
 const ACTION_TOP: f32 = 28.0;
 
 #[derive(SystemParam)]
 pub(super) struct Inputs<'w, 's> {
+    #[cfg(windows)]
     windows: Query<'w, 's, &'static RawHandleWrapper, With<PrimaryWindow>>,
     play: Option<Res<'w, crate::PlayWorld>>,
     sim: Option<Res<'w, crate::sim::SimState>>,
@@ -419,7 +441,7 @@ fn finish(
     selected: &mut usize,
     outcome: Outcome,
     dir: Option<&Path>,
-    context: impl FnOnce() -> Option<Context>,
+    _context: impl FnOnce() -> Option<Context>,
 ) -> bool {
     match outcome {
         Outcome::Scanned(saves) => {
@@ -431,7 +453,9 @@ fn finish(
             list.import.originals = Some(saves);
             list.import.status = None;
         }
-        Outcome::Picked(Some(source)) => list.import.convert(source, dir.map(Path::to_owned), context()),
+        #[cfg(any(windows, test))]
+        Outcome::Picked(Some(source)) => list.import.convert(source, dir.map(Path::to_owned), _context()),
+        #[cfg(any(windows, test))]
         Outcome::Picked(None) => list.import.status = None,
         Outcome::Failed => list.import.status = Some(Status::Failed),
         Outcome::Converted(result) => {
@@ -486,7 +510,10 @@ pub(super) fn choose(
         return true;
     }
     if clicked == Some(PauseButton::BrowseImport) {
-        import.browse(!inputs.windows.is_empty());
+        #[cfg(windows)]
+        import.browse(inputs.windows.single().ok());
+        #[cfg(not(windows))]
+        import.browse();
     } else if clicked == Some(PauseButton::OpenImport) || (import.originals.is_none() && act("import")) {
         import.open();
         info!("save import: opened");

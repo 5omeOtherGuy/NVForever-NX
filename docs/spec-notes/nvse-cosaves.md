@@ -325,7 +325,7 @@ original-game constraints):
    highest imported ID) with `refs = ref_mods.len().max(1)` so saved script variables
    holding those array IDs stay valid without being swept prematurely; arrays owned by an
    unloaded plugin (`owning_mod < 0xFF`) are skipped, as are IDs of zero and `u32::MAX`.
-   Rejecting the maximum ID leaves room for the next allocation. A list retains a zero reference
+   New array allocations wrap past the maximum ID, skipping zero and all live IDs. A list retains a zero reference
    at each unimportable value's index. Maps omit those entries. A nested array value
    points only to an imported array ID.
 4. **`JPSV` 8-byte union classification:** Non-zero `low32` with `high32 == 0` is

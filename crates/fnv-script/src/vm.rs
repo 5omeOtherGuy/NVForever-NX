@@ -1143,8 +1143,12 @@ impl ExtStore {
     /// A new array no variable holds yet; it is freed at the end of the statement unless
     /// something keeps it ([`ExtStore::sweep`]).
     pub fn new_array(&mut self, kind: ArrayKind, entries: Vec<(XKey, XVal)>) -> u32 {
-        self.next += 1;
-        let id = self.next;
+        // Imported IDs can leave the cursor at the end of the nonzero range.
+        let mut id = self.next.wrapping_add(1).max(1);
+        while self.arrays.contains_key(&id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        self.next = id;
         for (_, v) in &entries {
             if let XVal::Array(c) = v {
                 if let Some(a) = self.arrays.get_mut(c) {

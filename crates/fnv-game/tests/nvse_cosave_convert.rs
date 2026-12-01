@@ -739,3 +739,33 @@ fn cosave_rejects_max_array_id_before_the_next_allocation() {
     assert_eq!(id, 2);
     assert!(restored.ext.array(id).is_some());
 }
+
+#[test]
+fn cosave_array_allocation_wraps_past_live_imported_ids() {
+    let fx = build_fixture();
+    let fos = minimal_fos_with_created_ref(0xFF00_1321);
+    let high = u32::MAX - 1;
+    let mut entry = vec![1];
+    entry.extend(17.0f64.to_le_bytes());
+    let cosave = array_cosave(&[
+        array_chunk(0xFF, 1, true, 1, &entry),
+        array_chunk(0xFF, high, true, 1, &entry),
+    ]);
+    let opts = ConvertOptions {
+        kind: SaveKind::Manual,
+        plugins: fx.plugin_entries.clone(),
+        include_thumbnail: false,
+        cosave_present: true,
+    };
+    let converted = convert_fos_with_cosave(&fos, Some(&cosave), &fx.data, &fx.forms, &fx.refs, &opts).unwrap();
+    let world = World::new(&fx.forms, &fx.refs, fnv_sim::SimConfig::default());
+    let mut restored = Game::restore(&fx.data, world, GameConfig::default(), &converted.body.game).unwrap();
+
+    let ids: [u32; 3] = std::array::from_fn(|_| restored.ext.new_array(ArrayKind::List, Vec::new()));
+    assert_eq!(ids, [u32::MAX, 2, 3]);
+    assert!(restored.ext.array(0).is_none());
+    for id in [1, high] {
+        assert_eq!(restored.ext.array(id).unwrap().entries, [(XKey::Num(0.0), XVal::Num(17.0))]);
+    }
+    assert!(ids.into_iter().all(|id| restored.ext.array(id).is_some()));
+}

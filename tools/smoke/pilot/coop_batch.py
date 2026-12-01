@@ -16,6 +16,7 @@ Player reports stay off: every run passes `--data`. [design]
 """
 
 from __future__ import annotations
+import shlex
 
 import argparse
 import concurrent.futures
@@ -57,6 +58,7 @@ def main() -> int:
     ap.add_argument("--minutes", type=float, default=20.0)
     ap.add_argument("--only", nargs="*", default=[])
     ap.add_argument("--redo", action="store_true", help="run chains that have a summary again")
+    ap.add_argument("--pair-args", default="", help='more coop_pair.py options for every pair, one string: --pair-args="--low-load --low-render --fast-voice --speed 2"')
     a = ap.parse_args()
     out = Path(a.out)
     todo = [c for c in chains(a.only) if a.redo or not (out / c / "summary.json").exists()]
@@ -73,7 +75,7 @@ def main() -> int:
             h, g, port = SLOTS[slot]
             coop_pair.main(["--exe", a.exe, "--data", a.data, "--out", str(out / chain), "--chains", chain, "--given",
                             "--start-save", a.start_save, "--minutes", str(a.minutes), "--port", str(port),
-                            "--size", "960x540", "--host-at", h, "--guest-at", g])
+                            "--size", "960x540", "--host-at", h, "--guest-at", g, *shlex.split(a.pair_args)])
             print(f"done: {chain}", flush=True)
         except Exception as e:  # one chain's trouble does not stop the sweep
             print(f"failed: {chain}: {e}", flush=True)

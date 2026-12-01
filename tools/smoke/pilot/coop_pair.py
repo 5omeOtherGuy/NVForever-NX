@@ -152,6 +152,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--start-save", default="", help="a .nvfsave both games start from (copied into each home): the batch's pilot-after-intro")
     ap.add_argument("--given", action="store_true", help="each chain from its own given state (--pilot-given), as the batch runs them: no campaign from the opening")
     ap.add_argument("--compare-only", action="store_true", help="compare the logs of an earlier run in --out")
+    # The quest pilot's speed aids (#5165), for both games: they need an engine that has them.
+    ap.add_argument("--low-load", action="store_true", help="vanilla graphics, no shadows, grass or LOD, a 60 FPS cap, lower process priority")
+    ap.add_argument("--low-render", action="store_true", help="--pilot-low-render: at most 15 drawn frames a second")
+    ap.add_argument("--fast-voice", action="store_true", help="--pilot-fast-voice: silent responses last 50 ms")
+    ap.add_argument("--speed", type=float, default=None, help="--pilot-speed N for both games (1 to 12)")
     a = ap.parse_args(argv)
 
     out = Path(a.out)
@@ -167,6 +172,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"no chain {c}", file=sys.stderr)
                 return 2
         base = [a.exe, "--data", a.data, "--play", "--no-voice", "--no-music", "--size", a.size, "--run-seconds", str(int(a.minutes * 60) + 120)]
+        # Each game's own speed aids, after its pilot flags (they need --pilot or --pilot-follow).
+        aids = [*(["--pilot-low-render"] if a.low_render else []), *(["--pilot-fast-voice"] if a.fast_voice else []), *(["--pilot-speed", str(a.speed)] if a.speed else [])]
+        if a.low_load:
+            base += ["--graphics", "vanilla", "--no-sun-shadows", "--no-grass", "--no-lod"]
+            fast = a.speed is not None and a.speed > 1
+            ini = ["[Settings]", "anti-aliasing=Off", "sun-shadows=Off", "light-shadows=Off", "ambient-occlusion=Off", "bloom=0", "glow=0",
+                   "volumetric-clouds=Off", "upscaler=Off", "frame-generation=Off", "voice=0", "frame-cap=60", *(["display-sync=off"] if fast else [])]
+            for h in (host_home, guest_home):
+                (h / "NVForever.ini").write_text("".join(f"{line}\n" for line in ini), encoding="utf-8")
         guest_start = ["--new-game"]
         if a.start_save:
             src = Path(a.start_save)
@@ -183,10 +197,11 @@ def main(argv: list[str] | None = None) -> int:
         known = Path(__file__).with_name("known-differences.json")
         if known.exists():
             host_cmd += ["--pilot-known", str(known)]
+        host_cmd += aids
         # The host lets the guest in when it asks (join approval), for the first minutes.
         admits = ",".join(f"{t}:admit" for t in range(10, 600, 4))
         host_env = dict(os.environ, NVFOREVER_HOME=str(host_home), NVF_PLAY_TEST_LOBBY=admits, **AIDS)
-        guest_cmd = base + [f"--window-at={a.guest_at}", *guest_start, "--join", f"127.0.0.1:{a.port}", "--pilot-follow", "--pilot-out", str(guest_rep), "--pilot-minutes", str(a.minutes + 2)]
+        guest_cmd = base + [f"--window-at={a.guest_at}", *guest_start, "--join", f"127.0.0.1:{a.port}", "--pilot-follow", "--pilot-out", str(guest_rep), "--pilot-minutes", str(a.minutes + 2), *aids]
         guest_env = dict(os.environ, NVFOREVER_HOME=str(guest_home), NVF_COOP_JOINT="1", **AIDS)
         for env in (host_env, guest_env):
             env.pop("NVF_REPORTS", None)

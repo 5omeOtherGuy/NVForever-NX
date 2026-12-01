@@ -312,6 +312,8 @@ extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut li
     let name_len = read_comm(tid, &mut name);
     // SAFETY: getpid(2) is async-signal-safe and needs no state.
     let main = tid == unsafe { libc::getpid() };
+    // SAFETY: the line buffer is process-lifetime memory of LINE_BYTES, and only this handler
+    // writes it (`CRASHING_TID` lets one thread in); the signal line's slice is no longer used.
     let mut line = Line::new(unsafe { std::slice::from_raw_parts_mut(LINE_BUF.load(Ordering::SeqCst) as *mut u8, LINE_BYTES) });
     let len = compose_thread_line(tid, main, &name[..name_len], &mut line);
     let len = redact_in_place(line.bytes, len, &hide());
@@ -320,6 +322,7 @@ extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut li
     let frame_count = unwind(&mut frames);
     // SAFETY: alarm(0) cancels the watchdog above.
     unsafe { libc::alarm(0) };
+    // SAFETY: as above: the handler's own buffer, the thread line's slice no longer used.
     let mut line = Line::new(unsafe { std::slice::from_raw_parts_mut(LINE_BUF.load(Ordering::SeqCst) as *mut u8, LINE_BYTES) });
     let len = compose_frames(&frames[..frame_count], maps, &mut line);
     let len = redact_in_place(line.bytes, len, &hide());

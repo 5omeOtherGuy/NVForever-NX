@@ -6,8 +6,10 @@
 //! gets one and writes its content.
 //!
 //! - **Whether** ([`decide`]): the run's Reflections on authored materials row on, the
-//!   Authored materials row on, the mount holding at least one authored set
-//!   (nvf_assets `authored::mount_has_sets`) and the reflection gate installed in
+//!   Authored materials row on, the mount holding at least one authored set, one with an
+//!   `_orm`, the only kind a NIF reads the cube through (nvf_assets
+//!   `authored::mount_has_reflecting_sets`; a height-only or a landscape layer's set makes
+//!   no reader), and the reflection gate installed in
 //!   `pbr_functions` (nvforever lights.rs). Then one cube is made for the world camera and no
 //!   other; slice 1's rule stays: Bevy's `EnvironmentMapLight` goes on only once the first
 //!   fill is on the GPU (`reflection_cube::attach_lights`). Otherwise no cube is allocated.
@@ -1000,6 +1002,24 @@ pub enum Decision {
     Allocate,
 }
 
+/// The run's state of reflections on authored materials (nvf_assets
+/// `reflection_cube::set_enabled`), fixed in main.rs before the first shader patch and NIF
+/// pipeline from `row` (Reflections on authored materials), `authored` (Authored materials),
+/// `physical` (Physical lighting) and `has_sets` (whether the mount has an authored set,
+/// nvf_assets `authored::mount_has_reflecting_sets`, the predicate [`decide`] asks too;
+/// asked only under Physical lighting with both rows on). With the display-value lighting it
+/// is the two rows: the reflection gate is in `pbr_functions` in every run, and the opt-in
+/// def changes nothing in a view without a cube. Under Physical lighting the state also
+/// decides who has the world views' environment map (graphics-enhanced.md §3.25): on, the
+/// reflection cube ([`decide`] then makes it) with the gate after the physical light loop
+/// and no sky image-based light (physical_ibl.rs); off, the sky's image-based light on every
+/// surface. So there it is on only where the mount has an authored set, the one case in
+/// which [`decide`] makes a cube: without one, the run lights as with the row off (#5131)
+/// [design].
+pub fn run_switch(row: bool, authored: bool, physical: bool, has_sets: impl FnOnce() -> bool) -> bool {
+    row && authored && (!physical || has_sets())
+}
+
 /// The attach conditions (module notes, "Whether"): `row` the run's Reflections on authored
 /// materials, `authored` its Authored materials, `has_sets` whether the mount has an authored
 /// set (asked only when both rows are on), `gate` the reflection gate's state, `camera`
@@ -1275,7 +1295,7 @@ pub fn produce(
     let camera = cams.single_mut();
     if state.phase == Phase::Waiting {
         let (row, authored) = (state.row, state.authored);
-        match decide(row, authored, || data.as_deref().is_some_and(nvf_assets::authored::mount_has_sets), reflection_cube::gate_state(), camera.is_ok()) {
+        match decide(row, authored, || data.as_deref().is_some_and(nvf_assets::authored::mount_has_reflecting_sets), reflection_cube::gate_state(), camera.is_ok()) {
             Decision::Wait => return,
             Decision::Off(reason) => {
                 state.phase = Phase::Off(reason);

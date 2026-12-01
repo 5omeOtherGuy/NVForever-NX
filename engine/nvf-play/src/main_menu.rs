@@ -1,7 +1,7 @@
 //! The main menu (nvforever `--menu`): what the game opens on. Continue loads the newest
 //! save, New Game starts the opening in Doc Mitchell's house, Load Game shows the saves,
-//! Settings the switches, Quit ends the program. Continue and Load Game are greyed while
-//! there is no save.
+//! Settings the switches, Quit ends the program. Continue is greyed while
+//! there is no save. Load Game also offers original save import.
 //!
 //! From the original [observed: its main menu file `menus\options\start_menu.xml` and the
 //! owner's screenshot of its main menu, both in C:\fnv-private]: the entries in a column
@@ -148,7 +148,7 @@ impl Entry {
 
     /// Whether it can be taken with `saves` saves in the folder and the Co-op switch `coop`.
     pub fn enabled(self, saves: usize, coop: bool) -> bool {
-        self.shown(coop) && (!matches!(self, Entry::Continue | Entry::Load | Entry::Split) || saves > 0)
+        self.shown(coop) && (!matches!(self, Entry::Continue | Entry::Split) || saves > 0)
     }
 }
 
@@ -286,6 +286,11 @@ impl Plugin for MainMenuPlugin {
 }
 
 impl MainMenu {
+    pub(crate) fn update_saves(&mut self, list: &[(PathBuf, fnv_save::SaveHeader)]) {
+        self.saves = list.len();
+        self.newest = list.first().map(|(path, _)| path.clone());
+    }
+
     /// The newest save in the folder (what Continue loads).
     pub fn newest(&self) -> Option<&std::path::Path> {
         self.newest.as_deref()
@@ -334,8 +339,7 @@ fn open_at_start(
     }
     commands.remove_resource::<MainMenuStart>();
     let list = cfg.dir.as_deref().map(fnv_save::list).unwrap_or_default();
-    menu.saves = list.len();
-    menu.newest = list.first().map(|(p, _)| p.clone());
+    menu.update_saves(&list);
     // Player 2's game in split screen: a black screen, under the Load Game page.
     if bare.is_some() {
         menu.open = true;
@@ -1096,16 +1100,16 @@ mod tests {
     }
 
     #[test]
-    fn without_saves_continue_and_load_are_skipped() {
+    fn without_saves_load_stays_available_for_import() {
         // Co-op off: Join Lobby is not shown, so it is skipped too.
-        assert!(!Entry::Continue.enabled(0, false) && !Entry::Load.enabled(0, false));
+        assert!(!Entry::Continue.enabled(0, false) && Entry::Load.enabled(0, false));
         assert!(Entry::New.enabled(0, false) && Entry::Continue.enabled(1, false));
-        // New Game (1) down: Load is greyed, so Settings (3); up from New: round to Quit.
-        assert_eq!(step(1, 1, 0, false), 3);
+        // New Game (1) down goes to Load (2); up from New goes to Quit.
+        assert_eq!(step(1, 1, 0, false), 2);
         assert_eq!(step(1, -1, 0, false), 6);
         assert_eq!(step(1, -1, 2, false), 0);
         assert_eq!(step(6, 1, 0, false), 1);
-        // Co-op on: Split Screen loads a save, so it is skipped with Load while there is none.
+        // Co-op on: Split Screen loads a save, so it is skipped while there are none.
         assert!(!Entry::Split.enabled(0, true) && Entry::Split.enabled(1, true));
         assert_eq!(step(4, 1, 0, true), 6);
         assert_eq!(step(4, 1, 1, true), 5);

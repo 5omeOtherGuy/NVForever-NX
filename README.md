@@ -116,7 +116,7 @@ More: [docs/development.md](docs/development.md) (build, test, options, tools) Â
 
 ## Community
 
-Chat, questions and playtesting: [Discord](https://discord.gg/3HsVrsXSb).
+Chat, questions and playtesting: [Discord](https://discord.gg/ECAY3KHFq).
 
 ## Bugs
 

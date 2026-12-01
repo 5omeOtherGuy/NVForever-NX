@@ -281,9 +281,9 @@ fn advance(world: &mut World, field: &mut Field, elapsed: Duration) -> Result<()
     check_layer(world)?;
     if field.scene.is_none() {
         let Some(data) = world.get_resource::<GameData>().cloned() else { return Ok(()) };
-        let home = std::env::var_os("NVFOREVER_HOME").ok_or("missing explicit owned NVFOREVER_HOME")?;
+        let home = field_home(std::env::var_os("NVFOREVER_HOME"))?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| format!("output clock: {e}"))?.as_nanos();
-        let output = new_output(Path::new(&home), stamp, std::process::id()).map_err(|e| format!("fresh run output: {e}"))?;
+        let output = new_output(&home, stamp, std::process::id()).map_err(|e| format!("fresh run output: {e}"))?;
         write_fixture(&output).map_err(|e| format!("generated fixture: {e}"))?;
         let local = owned_data(&output, data.schema.clone())?;
         field.on = crate::authored::enabled();
@@ -934,6 +934,14 @@ fn write_fixture(out: &Path) -> std::io::Result<()> {
         create_file(&out.join(rel), &bytes)?;
     }
     create_file(&out.join("scene.txt"), format!("{PANELS} panels ({}), each a 2x2 quad with normal (0,0,1) and UVs; one directional light from {LIGHT_FROM:?} (normalised), illuminance 4; ambient white, brightness 1; exposure ev100 0; no tonemapping; then the height panels (height, height-control), the same quad tilted {TILT_DEGREES} degrees about Y, a stripe diffuse; height has a height-only set (_p high above, low below, depth {HEIGHT_DEPTH})\n", NAMES.join(", ")).as_bytes())
+}
+
+/// The home a field writes its evidence under: `NVFOREVER_HOME` when it is set and not
+/// empty, else a refusal. `fnv_install` takes an empty value for unset (the player's default
+/// home), and an empty path would put the output in the working folder [design, #5135; as
+/// `ground::ground_pack_home`].
+fn field_home(value: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from).ok_or_else(|| "missing explicit owned NVFOREVER_HOME".to_string())
 }
 
 #[cfg(test)]

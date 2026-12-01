@@ -45,10 +45,7 @@ fn every_world_material_compiles_with_physical_pbr() {
         ("bevy_pbr/render/pbr.wesl", &[][..]),
     ] {
         for env_map in [false, true] {
-            // The ambient occlusion's hook into the physical light loop comes with #3828's
-            // split part 2 (#4287), which makes this a loop over `[false, true]` again.
-            #[allow(clippy::single_element_loop)]
-            for on in [false] {
+            for on in [false, true] {
                 let mut defs = extra.to_vec();
                 defs.push("DISTANCE_FOG");
                 if env_map {
@@ -193,6 +190,73 @@ fn the_gated_physical_light_loop_compiles_with_and_without_the_opt_in() {
                 "{defs:?}: a fragment entry point"
             );
         }
+    }
+}
+
+/// #5131: Physical lighting with the reflection cube on the view (the gate after the physical
+/// light loop). The cube's diffuse light is black, so every fragment keeps the flat ambient:
+/// a NIF fragment with the opt-in (every NIF main pass has NVF_PBR_REFLECT in such a run,
+/// authored or not; authoredness is a uniform) as well as one without it and terrain, with
+/// and without ENVIRONMENT_MAP. The ambient call's display-ambient ratio (`nvf_ambient_ratio`,
+/// called only from the flat ambient path) is in the composed module in every case, and in
+/// the patched source the display weights' flat diffuse ambient is under no environment-map
+/// condition.
+#[test]
+fn the_gated_physical_light_loop_keeps_the_flat_ambient_for_every_fragment() {
+    let mut compiler = Compiler::with_physical_pbr_and_gate();
+    for (shader, extra) in [
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT"][..]),
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_PBR_METAL"][..]),
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
+    ] {
+        for env_map in [false, true] {
+            let mut defs = extra.to_vec();
+            defs.push("DISTANCE_FOG");
+            if env_map {
+                defs.push("ENVIRONMENT_MAP");
+            }
+            let compiled = compiler.compile(shader, &defs);
+            assert!(
+                has_fn(&compiled, "nvf_ambient_ratio"),
+                "{shader} {defs:?}: the flat ambient path (nvf_ambient_ratio) is compiled in"
+            );
+        }
+    }
+
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl");
+    let source = support::production_display_shader::unix_lines(&std::fs::read_to_string(path).expect("pbr_functions.wesl"));
+    let physical = support::production_display_shader::physical_patched(&source).expect("physical patch");
+    let gated = support::production_reflection_gate::gate_patched(&physical).expect("gate after the physical patch");
+    let body = &gated[gated.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
+    let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+    assert!(!body.contains("@if(ENVIRONMENT_MAP)") && !body.contains("@if(!ENVIRONMENT_MAP"), "no ambient path depends on the environment map");
+    assert_eq!(body.matches("// nvf_physical_fallback_ambient").count(), 1, "the flat diffuse ambient, once");
+}
+
+/// #5131: Physical lighting with reflections off (no gate, the sky's image-based light on the
+/// view): an authored metal is metallic (nvf-assets authored.rs `authored_metallic`), so the
+/// NIF main pass's metal def (`NVF_PBR_METAL`, nif_material.rs `METAL_DEF`) compiles the
+/// own-cube test and the metal gain's lift (`nvf_view_has_cube`, `nvf_metal_base`) in a view
+/// with an environment map, and the hold alone without one; without the def neither.
+#[test]
+fn physical_lighting_without_reflections_keeps_the_metal_gain() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for (extra, wanted) in [
+        (&["NVF_PHYSICAL_PBR", "NVF_PBR_METAL", "ENVIRONMENT_MAP"][..], true),
+        (&["NVF_PHYSICAL_PBR", "NVF_PBR_METAL", "ENVIRONMENT_MAP", "FIRST_PERSON_DEPTH", "SHADE_LIGHT"][..], true),
+        (&["NVF_PHYSICAL_PBR", "NVF_PBR_METAL"][..], false),
+        (&["NVF_PHYSICAL_PBR", "ENVIRONMENT_MAP"][..], false),
+    ] {
+        let mut defs = extra.to_vec();
+        defs.push("DISTANCE_FOG");
+        let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
+        assert!(
+            compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+            "{defs:?}: a fragment entry point"
+        );
+        assert_eq!(has_fn(&compiled, "nvf_metal_base"), wanted, "{defs:?}: the metal gain's lift");
+        assert_eq!(has_fn(&compiled, "nvf_view_has_cube"), wanted, "{defs:?}: the own-cube test");
     }
 }
 

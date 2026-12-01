@@ -5133,6 +5133,7 @@ dependencies = [
  "arboard",
  "bevy",
  "bevy_winit",
+ "directories",
  "fnv-actor",
  "fnv-collide",
  "fnv-combat",
@@ -5159,10 +5160,12 @@ dependencies = [
  "proptest",
  "rand_chacha",
  "rand_core 0.9.5",
+ "rfd",
  "rodio",
  "serde",
  "serde_json",
  "swash",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

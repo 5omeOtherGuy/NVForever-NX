@@ -1438,8 +1438,9 @@ below cover them all.
   start: the row changes the next start's lighting. Off by default and in every preset;
   the original's display-value lighting stays the default look. The volumetric clouds and
   Volumetric light run with it, lit by the same sun and sky. With a material pack and
-  Reflections on authored materials, the pack's materials keep their reflections and other
-  surfaces take flat ambient light in place of the sky's.
+  Reflections on authored materials, the pack's materials keep their reflections and every
+  surface takes flat ambient light in place of the sky's; without a pack the sky's light
+  reaches every surface.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
@@ -1507,7 +1508,12 @@ below cover them all.
 ### `eye-adaptation`: Eye adaptation
 
 - On the page: On: dark views brighten after a moment, as the eye gets used to the dark, by
-  the place's image space. Needs the light glow.
+  the place's image space. Needs the light glow or Physical lighting.
+- In full: [design, #5135] As on the page. It runs with Light glow on, or with Physical
+  lighting as the game was started with (the view is HDR then); in the game the row is
+  greyed only while neither holds. Known limit of the launcher: it greys the row whenever
+  Light glow is off, Physical lighting or not (its shared rules cannot say "or"); the
+  game's page is right.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
@@ -1682,21 +1688,22 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `terrain-parallax`: Terrain parallax
 
-- On the page: On: ground textures a texture pack gives height maps for (textures\pbr\)
-  show depth near you, for some GPU time. Without such a pack nothing changes.
+- On the page: On: ground with height maps (textures\pbr\ sets or a ground pack's diffuse
+  alpha) shows depth near you, for some GPU time. Not with anti-tiling.
 - In full: [design, #3322] On: where a texture pack gives a landscape layer's texture a
   height map (`_p` in its set under `textures\pbr\`, the format of
   docs/spec-notes/pbr-materials.md), the ground near the camera shows that relief: one
   march over the layers' heights, blended as the layers are, moves the texture coordinate
   every ground texture is read at, fading out by 2048 units; each layer moves as far as its
   own set's depth asks, and so does the base texture of a quadrant (#3846). A base or layer
-  without a height map counts as flat. Not drawn while Terrain anti-tiling is on. The shadows, the depth prepass, the
+  without a height map counts as flat. Not drawn while Terrain anti-tiling is on, so the
+  row is greyed then, in the game and in the launcher (#5135). The shadows, the depth prepass, the
   collision, the mesh terrain blend and the distant landscape keep the plain surface, and
   so do layers drawn on their own (GPUs without bindless textures; a texture repeat that
   does not divide the cell). A layer or base whose texture has no set takes the height from its
   diffuse's alpha where that is a varying DXT5 alpha, as the ground packs for the original's
-  terrain parallax shaders have it (depth 0.03; read only while the switch is on, over some
-  frames when it is switched on in a game). Needs
+  terrain parallax shaders have it (depth 0.03; read only while the switch is on and
+  anti-tiling is off, over some frames when either is switched in a game). Needs
   Authored materials: in the game, as this run has it
   (greyed until a restart when it was off at the start; still available after turning it
   off for the next start); in the launcher, as saved. The original draws no relief on its

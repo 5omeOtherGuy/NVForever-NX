@@ -23,6 +23,7 @@ const CELL: u32 = 0x200;
 const CELL_UNVISITED: u32 = 0x201;
 const ARMOR_A: u32 = 0x800;
 const ARMOR_B: u32 = 0x801;
+const ARMOR_C: u32 = 0x806;
 const HAT: u32 = 0x802;
 const GLASSES: u32 = 0x803;
 const REPAIR_ITEM_A: u32 = 0x804;
@@ -104,13 +105,19 @@ fn npc_with_items(fid: u32, edid: &str, items: &[u32]) -> Vec<u8> {
 
 fn placed_npc(fid: FormId, base: u32) -> Vec<u8> {
     let data = [100.0f32, 0.0, 0.0, 0.0, 0.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-    record(b"ACHR", 0, fid.0, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)])
+    record(
+        b"ACHR",
+        0,
+        fid.0,
+        &[sub(b"EDID", z("TestOutfitNpcRef")), sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)],
+    )
 }
 
 fn plugin_bytes() -> Vec<u8> {
     let armors = [
         armo(ARMOR_A, "TestArmorA", SLOT_UPPER_BODY, 0, 10.0, 100, 500, 6.0, Some(REPAIR_LIST_A)),
         armo(ARMOR_B, "TestArmorB", SLOT_UPPER_BODY, 0, 12.0, 100, 0, 10.0, None),
+        armo(ARMOR_C, "TestArmorC", SLOT_UPPER_BODY, 0, 14.0, 100, 0, 15.0, None),
         armo(HAT, "TestHat", SLOT_HAT, 0, 1.0, 50, 0, 1.0, None),
         armo(GLASSES, "TestGlasses", SLOT_HAT, 0, 0.5, 50, 0, 1.0, None),
         armo(REPAIR_ITEM_A, "TestRepairPartA", SLOT_UPPER_BODY, 0, 5.0, 50, 0, 2.0, None),
@@ -382,4 +389,72 @@ fn temp_clone_form_armo_is_isolated_in_both_directions_and_equippable() {
         &format!("ref rClone\nlet rClone := AuxVarGetRef \"*test_armo_clone\" 0 Player\nplayer.UnequipItem TestArmorA\nSetEquipmentSlotsMask {SLOT_UPPER_BODY} rClone"),
     );
     assert_eq!(g.body_armor(FormId::PLAYER_REF), Some((2.0, ArmorClass::Heavy)), "detection::body_armor reads cloned torso armor overrides");
+}
+
+#[test]
+fn npc_default_choice_skips_broken_zero_condition_armor() {
+    let f = fixture();
+    let mut g = game(&f);
+    let npc = NPC_REF;
+    // Clear existing ARMOR_B and add a 0%-condition copy: NPC must pick intact ARMOR_A (DT 6) over broken ARMOR_B (DT 10).
+    let cur_b = g.world.item_count(npc, FormId(ARMOR_B)).unwrap();
+    if cur_b > 0 {
+        g.world.remove_item(npc, FormId(ARMOR_B), cur_b).unwrap();
+    }
+    if g.world.item_count(npc, FormId(ARMOR_A)).unwrap() == 0 {
+        g.world.add_item(npc, FormId(ARMOR_A), 1).unwrap();
+    }
+    g.world.add_item_at_condition(npc, FormId(ARMOR_B), 1, Some(0.0)).unwrap();
+    let eq = g.world.equipment(npc).unwrap();
+    assert!(eq.contains(&FormId(ARMOR_A)), "intact armor selected");
+    assert!(!eq.contains(&FormId(ARMOR_B)), "0%-condition armor skipped");
+}
+
+#[test]
+fn npc_add_item_reviews_an_existing_outfit_and_skips_broken_armor() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.cfg.strict = true;
+    g.world.remove_item(NPC_REF, FormId(ARMOR_B), 1).unwrap();
+    g.set_loaded([FormId(CELL_UNVISITED)].into());
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorA"), 1.0);
+
+    q(&mut g, "TestOutfitNpcRef.AddItem TestArmorB 1");
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorA"), 0.0);
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorB"), 1.0);
+
+    // AddItem reviews the inventory again with higher-DT broken armor already carried.
+    q(&mut g, "TestOutfitNpcRef.AddItemHealthPercent TestArmorC 1 0.0");
+    q(&mut g, "TestOutfitNpcRef.AddItem TestHat 1");
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestHat"), 1.0);
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetItemCount TestArmorC"), 1.0);
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorC"), 0.0);
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorB"), 1.0);
+}
+
+#[test]
+fn scripted_equip_item_continues_after_power_armor_refusal() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.cfg.strict = true;
+    q(&mut g, "SetIsPowerArmor 1 TestArmorA\nSetPCCanUsePowerArmor 0\nplayer.AddItem TestArmorA 1");
+
+    let equip = "int s\nlet s := 1\nplayer.EquipItem TestArmorA 0 1\nlet s := 2\nSetFunctionValue s";
+    assert_eq!(q(&mut g, equip), XVal::Num(2.0));
+    assert_eq!(num(&mut g, "player.GetEquipped TestArmorA"), 0.0);
+
+    q(&mut g, "SetPCCanUsePowerArmor 1");
+    assert_eq!(q(&mut g, equip), XVal::Num(2.0));
+    assert_eq!(num(&mut g, "player.GetEquipped TestArmorA"), 1.0);
+}
+
+#[test]
+fn armor_with_zero_equipment_slots_mask_cannot_be_equipped() {
+    let f = fixture();
+    let mut g = game(&f);
+    let p = FormId::PLAYER_REF;
+    g.world.add_item(p, FormId(ARMOR_A), 1).unwrap();
+    q(&mut g, "SetEquipmentSlotsMask 0 TestArmorA");
+    assert!(matches!(g.world.equip(p, FormId(ARMOR_A)), Err(fnv_sim::world::SimError::NotEquippable(_))));
+    assert!(!g.world.peek(p).unwrap().inventory.as_ref().unwrap().is_equipped(FormId(ARMOR_A)));
 }

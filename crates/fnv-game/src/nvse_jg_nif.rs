@@ -143,6 +143,24 @@ pub fn world_to_screen(v: &CameraView, p: [f32; 3], handle: i64) -> (f64, f64, f
     (f64::from((nx + 1.0) / 2.0), f64::from((1.0 - ny) / 2.0), z_ndc, on)
 }
 
+/// `JGLegacyWorldToScreen`: the projection of `WorldToScreen` for the point in `args`
+/// 3-5, with `mode` 6 as its handle type, and whether the point is on screen. The caller
+/// writes the three locals the first three arguments name; no camera gives zeros and 0,
+/// as `WorldToScreen` does [observed: Darts Minigame 3's `Camera.txt` calls it with three
+/// names, a world point and mode 2; hypothesis: the projection, the mode mapping and the
+/// return value (#5151); observed: the `w6d13_34` probe's `leg=10`,
+/// docs/spec-notes/ext-jg-nif-camera.md §2].
+pub(crate) fn legacy_world_to_screen(view: Option<&CameraView>, args: &[XVal]) -> ([f64; 3], bool) {
+    let p = [num(args, 3, 0.0) as f32, num(args, 4, 0.0) as f32, num(args, 5, 0.0) as f32];
+    match view {
+        Some(v) => {
+            let (x, y, z, on) = world_to_screen(v, p, num(args, 6, 0.0) as i64);
+            ([x, y, z], on)
+        }
+        None => ([0.0; 3], false),
+    }
+}
+
 impl Game<'_> {
     /// The engine tells where a hit on `target` struck, in the world (a shot's or a blow's
     /// point of impact), for Get3DDistanceFromHitToNiNode.

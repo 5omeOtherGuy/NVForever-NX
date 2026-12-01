@@ -590,6 +590,24 @@ fn a_mount_has_sets_only_with_the_setting_on_and_an_active_set() {
     let _ = std::fs::remove_dir_all(&heights);
 }
 
+/// The reflection cube's reader (#5131): only a set with an `_orm` puts the authored mark on a
+/// material, so a mount of height-only sets has none, and the setting off asks nothing.
+#[test]
+fn a_mount_has_reflecting_sets_only_with_an_orm_set() {
+    let pack = Pack::new();
+    assert!(!mount_has_reflecting_sets_when(&pack.data, false));
+    assert!(!pack.data.pbr_index_built(), "off asks nothing of the index");
+    assert!(pack.data.pbr_index().counts().authored > 0, "the pack has an ORM set");
+    assert!(mount_has_reflecting_sets_when(&pack.data, true));
+    let heights = std::env::temp_dir().join(format!("nvf-authored-reflect-heights-{}", std::process::id()));
+    std::fs::create_dir_all(heights.join("textures/pbr/landscape")).unwrap();
+    std::fs::write(heights.join("textures/pbr/landscape/dirt02_p.dds"), legacy(b"BC4U", 4, 4, &[0; 8])).unwrap();
+    let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(&heights, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
+    assert!(mount_has_sets_when(&data, true), "an active set for the role pass");
+    assert!(!mount_has_reflecting_sets_when(&data, true), "height-only sets put no mark on a material");
+    let _ = std::fs::remove_dir_all(&heights);
+}
+
 /// The swap rule with height maps (#2981 stage 4): authored with `_p` → height only → none
 /// → authored without `_p`, each from the legacy look, the old overlay taken off first; on a
 /// drawn mesh without tangents no height map goes on; a blended copy takes none.
@@ -791,6 +809,19 @@ fn the_grazing_clamp_bounds_the_parallax_shift() {
     }
     let shader = include_str!("../../../vendor/bevy_pbr/src/render/parallax_mapping.wesl");
     assert!(shader.contains(&format!("/ max(view_steepness, {PARALLAX_MIN_STEEPNESS});")), "the vendored march clamps at the same steepness");
+}
+
+/// #5134: a texel at full height is hit at the first tap, so the vendored march returns the
+/// unshifted coordinates before any step (and before the relief refinement's step back), as
+/// the terrain march does.
+#[test]
+fn the_vendored_march_returns_at_once_at_full_height() {
+    let shader = include_str!("../../../vendor/bevy_pbr/src/render/parallax_mapping.wesl");
+    let first_tap = shader.find("var texture_depth = sample_depth_map(uv, material_bind_group_slot);").expect("the first tap");
+    let guard = shader.find("if texture_depth <= 0.0 {").expect("the top guard");
+    assert!(shader[guard..].trim_start_matches("if texture_depth <= 0.0 {").trim_start().starts_with("return original_uv;"));
+    let steep = shader.find("for (var i: i32 = 0; texture_depth > current_layer_depth").expect("the steep march");
+    assert!(first_tap < guard && guard < steep, "the guard sits between the first tap and the march");
 }
 
 /// #2979 review: a material made on a copy of a drawn mesh (an actor's texture set, here one

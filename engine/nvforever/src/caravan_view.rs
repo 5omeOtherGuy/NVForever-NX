@@ -669,12 +669,20 @@ fn two_sided(models: &mut ModelCtx, cache: &mut HashMap<String, Handle<NifMateri
     if let Some(h) = cache.get(&key) {
         return h.clone();
     }
-    let Some(mut both) = models.materials.get(m).cloned() else { return m.clone() };
-    both.base.cull_mode = None;
-    both.base.double_sided = true;
+    let Some(both) = models.materials.get(m).map(two_sided_copy) else { return m.clone() };
     let h = models.materials.add(both);
     cache.insert(key, h.clone());
     h
+}
+
+/// A copy of `m` drawn from both sides; a double-sided shape takes no height map
+/// (`authored::recheck_height`).
+fn two_sided_copy(m: &NifMaterial) -> NifMaterial {
+    let mut both = m.clone();
+    both.base.cull_mode = None;
+    both.base.double_sided = true;
+    nvf_assets::authored::recheck_height(&mut both);
+    both
 }
 
 fn money_material(models: &mut ModelCtx, cache: &mut HashMap<String, Handle<NifMaterial>>, path: &str) -> Option<Handle<NifMaterial>> {
@@ -991,6 +999,19 @@ fn build(commands: &mut Commands, models: &mut ModelCtx, window: Option<&Window>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A coin's two-sided copy drops a height map it carried (#5134): the march takes the
+    /// tangent frame without turning it for back faces.
+    #[test]
+    fn a_two_sided_copy_takes_no_height_map() {
+        let mut images = Assets::<Image>::default();
+        let mut m = NifMaterial::default();
+        nvf_assets::authored::Parallax::height(images.add(Image::default()), 0.015).put(&mut m.base);
+        let both = two_sided_copy(&m);
+        assert!(both.base.double_sided && both.base.cull_mode.is_none());
+        assert!(both.base.depth_map.is_none());
+        assert!(m.base.depth_map.is_some(), "the source keeps its own");
+    }
 
     #[test]
     fn a_cards_turn_is_small_and_fixed_by_its_key() {

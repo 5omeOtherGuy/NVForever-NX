@@ -250,6 +250,26 @@ fn perk_ranks_and_entries() {
 }
 
 #[test]
+fn set_perk_rank_stops_at_the_lower_session_cap() {
+    let f = fixture();
+    let mut g = game(&f);
+    let perk = FormId(PERK);
+    q(&mut g, "PlayerREF.SetPerkRank TestPerk 2");
+    assert_eq!(n(&mut g, "PlayerREF.GetPerkRank TestPerk"), 2.0);
+
+    // The request admits authored rank 3, but gain_rank uses the session cap of 2.
+    let mut session_perk = g.data.perks[&perk].clone();
+    assert_eq!(session_perk.ranks, 3);
+    session_perk.ranks = 2;
+    g.lu3.perk_edits.insert(perk, session_perk);
+
+    assert_eq!(
+        q(&mut g, "PlayerREF.SetPerkRank TestPerk 3\nSetFunctionValue (PlayerREF.GetPerkRank TestPerk)"),
+        XVal::Num(2.0),
+    );
+}
+
+#[test]
 fn world_and_deprecated() {
     let f = fixture();
     let mut g = game(&f);

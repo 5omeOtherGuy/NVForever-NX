@@ -677,8 +677,8 @@ struct Args {
     dlss_model: Option<upscaler::DlssModel>,
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
-    /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, and
-    /// mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
+    /// subsurface-scattering, ssgi, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal), for comparing them one at a time.
@@ -731,6 +731,11 @@ struct Args {
     /// Save one screenshot per scene and preset after the measured path.
     #[arg(long, requires = "benchmark")]
     benchmark_screenshots: bool,
+    /// fresh (default): one engine process per scene. shared: one per preset, which runs
+    /// the preset's world routes in order behind a black cover between scenes (torture
+    /// scenes and --benchmark-actors keep one process per scene).
+    #[arg(long, value_enum, requires = "benchmark")]
+    benchmark_process: Option<benchmark::Process>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1334,7 +1339,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if !args.benchmark_compare.is_empty() {
         return benchmark::exit_status(benchmark::compare(&args.benchmark_compare));
     }
-    let benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
+    let mut benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
         (Some(selection), false) => return benchmark::exit_status(benchmark::run(&args, selection, &line)),
         (Some(_), true) => match benchmark::Job::receive(&mut args) {
             Ok(job) => Some(job),
@@ -1771,7 +1776,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Interior mode when --cell names an interior cell.
     let interior = world.index.cell_by_name(&args.cell).filter(|c| c.world.is_none()).map(|c| c.form_id);
     if let Some(job) = &benchmark {
-        if let Err(e) = job.validate_world(&world, interior.is_some()) {
+        if let Err(e) = job.validate_world(&mut world) {
             return fail(e);
         }
     }
@@ -2034,7 +2039,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         },
         None => graphics::Graphics::preset(graphics_preset(&args)),
     };
-    if let Some(job) = &benchmark {
+    if let Some(job) = &mut benchmark {
         job.apply_graphics(&mut graphics);
     }
     // The requested upscaler: the command line's (upscaler.rs `command_line_choice`).
@@ -2116,16 +2121,31 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
     // before the first NIF pipeline (the opt-in def and the metallic factor); the world
     // camera's cube is made later, only where the mount has authored sets
-    // (reflection_sky.rs).
+    // (reflection_sky.rs). Under Physical lighting the state also says who has the world
+    // views' environment map, the reflection cube or the sky's image-based light, so there it
+    // is on only where the mount has an authored set with an `_orm`, a reader of the cube
+    // (reflection_sky.rs `run_switch`, the predicate its `decide` asks too; #5131).
+    // The mount's set index is then built here, before the log is set up, so its line is
+    // logged at the start in its place.
     let reflections = settings::reflections_after_ini(graphics.authored_reflections, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
-    nvf_assets::reflection_cube::set_enabled(reflections && authored);
-    if physical_pbr && reflections && authored {
-        app.add_systems(Startup, || info!("physical PBR: authored reflections keep the view's environment map; the sky's image-based light is off and other surfaces take flat ambient"));
+    let mut index_line = None;
+    let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
+        index_line = Some(game.pbr_index().summary());
+        nvf_assets::authored::mount_has_reflecting_sets(&game)
+    });
+    nvf_assets::reflection_cube::set_enabled(reflection_run);
+    if let Some(line) = index_line {
+        app.add_systems(Startup, move || info!("{line}"));
     }
+    // Under Physical lighting the line says which of the two has the environment map: the cube
+    // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
+    // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
+                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube once the reflection gate is in; under Physical lighting the cube then takes the sky's image-based light's place and every surface takes flat ambient)",
+                (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",
                 _ => "off (setting)",
@@ -3411,6 +3431,19 @@ mod tests {
     fn parse(a: &[&str]) -> Args {
         let line: Vec<String> = std::iter::once("nvforever").chain(a.iter().copied()).map(String::from).collect();
         Args::try_parse_from(with_default_mode(line)).unwrap()
+    }
+
+    /// #5135: `--graphics-only`'s help names every key it takes (graphics.rs `KEYS`).
+    #[test]
+    fn graphics_only_help_names_every_key() {
+        use clap::CommandFactory;
+        let command = Args::command();
+        let arg = command.get_arguments().find(|a| a.get_id() == "graphics_only").expect("--graphics-only");
+        let help = arg.get_long_help().or(arg.get_help()).expect("its help").to_string();
+        let words: Vec<&str> = help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).collect();
+        for key in crate::graphics::KEYS {
+            assert!(words.contains(&key), "{key} is not in --graphics-only's help: {help}");
+        }
     }
 
     #[test]

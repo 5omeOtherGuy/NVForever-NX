@@ -387,6 +387,34 @@ fn fit_of(
     Some(Fit { parent: holder, centres, radius: DRUM_R * 1.01, width: DRUM_W, hide: Vec::new(), arm: None, how: "the cabinet's reel places (static model)" })
 }
 
+/// A reel face's material: a copy of `template` (the reel model's symbol material, or the
+/// cabinet's) wearing the picture at `path`, its set taken from the legacy look as every
+/// swapped copy's is (`authored::retexture`, #5134: none of the template's set carries over).
+/// Without `keep_maps` (no tangents on the face) the normal map, the specular mask and any
+/// height map are cleared after that, `retexture` having put the legacy look's back.
+fn reel_face_material(
+    template: Option<&NifMaterial>,
+    path: &str,
+    keep_maps: bool,
+    textures: &mut nvf_assets::TextureCache,
+    data: &nvf_assets::GameData,
+    images: &mut Assets<Image>,
+    formats: Option<&bevy::image::CompressedImageFormatSupport>,
+) -> NifMaterial {
+    let tex = textures.get(path, true, data, images, formats);
+    let mut mat = template.cloned().unwrap_or_else(|| nvf_assets::nif_material::nif_material(StandardMaterial::default()));
+    mat.base.base_color_texture = tex;
+    nvf_assets::authored::retexture(&mut mat, path, textures, data, images, formats);
+    if !keep_maps {
+        mat.base.normal_map_texture = None;
+        mat.base.specular_texture = None;
+        nvf_assets::authored::Parallax::default().put(&mut mat.base);
+        mat.extension.height_overlay = false;
+    }
+    mat.base.emissive_texture = None;
+    mat
+}
+
 /// Build a machine's drums and payline marks under `fit.parent`.
 fn build(commands: &mut Commands, fit: &Fit, spin: &MachineSpin, models: &mut ModelCtx, base_material: Option<Handle<NifMaterial>>, reel: Option<&ReelModel>) -> (Entity, [Entity; REELS]) {
     let holder = commands.spawn((Name::new("Slot machine drums"), Transform::IDENTITY, Visibility::Inherited, ChildOf(fit.parent))).id();
@@ -427,14 +455,7 @@ fn build(commands: &mut Commands, fit: &Fit, spin: &MachineSpin, models: &mut Mo
     let template = reel.map(|r| r.symbol.clone()).or(base_material).and_then(|h| models.materials.get(&h).cloned());
     let keep_maps = reel.is_some() && symbol_tangents;
     let mut material_of = |path: &str| -> Handle<NifMaterial> {
-        let tex = models.textures.get(path, true, &models.data, &mut models.images, models.formats.as_deref());
-        let mut mat = template.clone().unwrap_or_else(|| nvf_assets::nif_material::nif_material(StandardMaterial::default()));
-        mat.base.base_color_texture = tex;
-        if !keep_maps {
-            mat.base.normal_map_texture = None;
-            mat.base.specular_texture = None;
-        }
-        mat.base.emissive_texture = None;
+        let mat = reel_face_material(template.as_ref(), path, keep_maps, &mut models.textures, &models.data, &mut models.images, models.formats.as_deref());
         models.materials.add(mat)
     };
     let pictures: Vec<Handle<NifMaterial>> = (0..spin.symbols.len()).map(|i| material_of(&format!("textures\\{}", spin.symbols[i]))).collect();
@@ -706,6 +727,52 @@ fn report(mut exit: MessageReader<AppExit>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A template wearing an authored set (ORM in both slots, mark, metal gain, a set's height
+    /// map) with no pack mounted: the reel face takes the legacy look, with or without
+    /// tangents (#5134).
+    #[test]
+    fn a_reel_face_drops_the_templates_set() {
+        use nvf_assets::authored::{is_authored, LegacyLook, Parallax, AUTHORED_MARK};
+        let dir = std::env::temp_dir().join(format!("nvf-slots-face-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = nvf_assets::GameData::new(std::sync::Arc::new(fnv_vfs::Vfs::open(&dir, &[]).unwrap()), std::sync::Arc::new(fnv_nif::Schema::default()));
+        let mut textures = nvf_assets::TextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let game_n = images.add(Image::default());
+        let orm = images.add(Image::default());
+        let set_n = images.add(Image::default());
+        let mut template = NifMaterial::default();
+        template.base.normal_map_texture = Some(set_n);
+        template.base.metallic_roughness_texture = Some(orm.clone());
+        template.base.occlusion_texture = Some(orm);
+        Parallax::height(images.add(Image::default()), 0.03).put(&mut template.base);
+        template.extension.height_overlay = true;
+        template.extension.emissive_rule.w = AUTHORED_MARK;
+        template.extension.metal_gain = 12.0;
+        template.extension.legacy = Some(LegacyLook {
+            normal: Some(game_n.clone()),
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: Parallax::default(),
+            scripted_tint: None,
+        });
+        let path = r"textures\slots\cherry.dds";
+        let kept = reel_face_material(Some(&template), path, true, &mut textures, &data, &mut images, None);
+        assert!(!is_authored(&kept));
+        assert!(kept.base.metallic_roughness_texture.is_none() && kept.base.occlusion_texture.is_none());
+        assert_eq!(kept.extension.metal_gain, 0.0);
+        assert_eq!(kept.base.depth_map, None, "the legacy look's parallax");
+        assert_eq!(kept.base.normal_map_texture.as_ref().map(Handle::id), Some(game_n.id()), "the game's normal map back");
+        let flat = reel_face_material(Some(&template), path, false, &mut textures, &data, &mut images, None);
+        assert!(!is_authored(&flat));
+        assert!(flat.base.normal_map_texture.is_none() && flat.base.specular_texture.is_none() && flat.base.depth_map.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_payline_faces_the_window() {

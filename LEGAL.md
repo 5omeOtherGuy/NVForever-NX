@@ -175,6 +175,13 @@ release (Download DLSS…, [docs/dlss.md](docs/dlss.md)). NVForever ships no NVI
 the files come from NVIDIA's release on the player's request, and nothing of them is hosted,
 mirrored or bundled by the project.
 
+The Windows launcher offers two AMD FidelityFX SDK 2.4.0 Vulkan upscaling DLLs on the
+player's explicit acceptance ([owner decision 2026-12-01, #5046](https://github.com/LootJunkieAzza/NVForever/pull/5046)). AMD lists both signed files under the MIT
+exception in its [v2.4.0 licence](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/docs/license.md).
+The launcher shows AMD's applicable text verbatim from
+`crates/nvf-dlss-files/src/ffx/amd-fidelityfx.license.txt`. The files come from AMD's
+own release repository on the player's request. NVForever ships no AMD DLLs.
+
 The capture plugin `nvf_capture` is a separate program that runs inside the original
 game. It is under the same licence with an additional permission under GPLv3 section 7
 to be combined with the game and the xNVSE script extender

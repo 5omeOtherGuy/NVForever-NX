@@ -391,7 +391,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   original draws them this way (`authored::GAME_PARALLAX_DEPTH`, switch
   `NVF_GAME_PARALLAX_DEPTH=<0..0.08>`, 0 draws none and loads none). It takes the same
   shapes as a set's height map (the gate above: by default **opaque only**; alpha-tested
-  shapes only under `NVF_PBR_PARALLAX_MASK=1`), with tangents on the **drawn** mesh: a copy
+  shapes only under `NVF_PBR_PARALLAX_MASK=1`), but never skin, eyes or hair, whose shading
+  reads its maps at the unshifted coordinates (#5134), with tangents on the **drawn** mesh: a copy
   made from an actor part's kept mesh for a texture swap or a record's texture set
   (`Tangents::Keep`) takes a height map, the game's or a set's, only when that mesh already
   has tangents, since the actor draws the original mesh and tangents made on the copy never
@@ -417,8 +418,10 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   drawn; taking a set off (a swap's `retexture`, `restore`, `make_legacy`) puts it back.
   Later copies that stop qualifying (fades, cloaks, and any copy with an effect shader's
   holes set-up for its whole life, 255 included, since the holes then open by animation
-  alone) drop it as they drop an overlay (`recheck_height` acts on any depth map;
-  `height_gate`); unlit copies clear it. The format is not judged: the maps are read as they
+  alone; a script's live alpha or stencil edit and the caravan table's two-sided coins,
+  #5134) drop it as they drop an overlay (`recheck_height` acts on any depth map;
+  `height_gate`); unlit copies clear it (`clear_for_unlit_copy`: the Pip-Boy's and
+  terminal's copies, projected extra-camera screens and the Vigor Tester's glows, #5134). The format is not judged: the maps are read as they
   load, red channel [hypothesis: the shipped maps are grey DXT1]. `NVF_PBR_VIEW=height`
   shows them like a set's. The exit line `game height maps summary: ...` (printed whatever
   the setting) gives the depth or "off", then the builds that still draw the game's map,
@@ -597,6 +600,18 @@ What holds for a texture swap and overlapping fades (#3105):
   shapes alike, including two ends in one update and either command-flush ordering) restore
   the mesh's own or swapped material opaque [documented: tests in `fade.rs`,
   `texture_swap.rs`, `effect_shaders.rs`, `nif_mirror.rs`].
+- **Effect shader holes with swaps, edits, projected screens and fades (#5134).** A holes
+  play's temporary copy is marked (`nvf_assets::nif_material::HoledCopy`, source and copy),
+  and `persistent_material` and the extra camera's own-material lookup see through it, so a
+  swap, a script's material edit or a projected screen changes the material beneath it and
+  the play copies the new one (dropping its old copy); the play's end gives back that
+  material, unholed and with its height map. A projected extra-camera screen is marked the
+  same way (`ProjectedCopy`): a swap or an edit on it is projected at the next bind and the
+  detach gives it back lit. Beneath a marked copy a swap or an edit only changes the mark's
+  source (`nvf_play::fade::put_own_material`), so no frame shows it bare. Under a fade or `SetActorAlpha` the holed copy
+  is the fade's original (`queue_retarget`), the play never puts it on over the fade's
+  see-through copy, and that copy's holes open with the play; either may end first
+  [documented: tests in `effect_shaders.rs` and `nif_mirror.rs`, not run on a game yet].
 
 ## Reflections on authored materials
 
@@ -623,10 +638,16 @@ it acts only with Authored materials on, and changes no picture without a pack.
   and reads no cube (`nif_material.wesl`). If the patch cannot be made, no cube is ever
   attached (a log line says so).
 - **Which view.** [design] Only the world camera has a cube, and only when the setting and Authored
-  materials are on, the mount has at least one authored set (`authored::mount_has_sets`)
-  and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
+  materials are on, the mount has at least one authored set with an `_orm`, the only kind
+  that puts the authored mark on a material (`authored::mount_has_reflecting_sets`; a
+  height-only set makes no reader) and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
   component goes on once the first fill is on the GPU. The water mirror, the scope, the
-  minigame views and the terminal have none.
+  minigame views and the terminal have none. Under Physical lighting the run's state itself
+  is on only where the mount has such a set (`engine/nvforever/src/reflection_sky.rs`
+  `run_switch`), since there the cube takes the world camera's environment map from the
+  sky's image-based light: every surface, authored or not, then takes the flat ambient and
+  authored materials alone the cube's reflection; without a pack the sky's light reaches
+  every surface (`docs/design/graphics-enhanced.md` §3.25, #5131).
 - **Metallic.** [design] With the setting on, authored materials are built with metallic 1, so the
   ORM's blue acts, but the NIF fragment holds it at 0 in any view without a cube of its own
   on the GPU: the shader def `ENVIRONMENT_MAP` that Bevy sets from the view, and the view's
@@ -754,7 +775,10 @@ at `8a9abf4a9`, then with the experiment's gains at `8e1f196c6`].
   channel reaches 1, so the hue is kept (`nif_material.wesl` `nvf_metal_base`; its CPU
   mirror `authored.rs` `lifted_base`). The glow keeps the unlifted colour, alpha is
   unchanged, and a dielectric (metallic 0) is untouched. Views without a cube, and the
-  setting Reflections on authored materials off, draw the base colour as it is.
+  setting Reflections on authored materials off, draw the base colour as it is, except under
+  Physical lighting: there authored materials are metallic with the setting off too, the
+  view's cube is the sky's image-based light, and the hold and the gain act as with the
+  setting on (the NIF main pass's def `NVF_PBR_METAL`, `nif_material.rs` `METAL_DEF`; #5131).
 - **Per set.** The gain is the scalar file's `metal_gain` (1 to 40), by default 12
   [design, owner 2026-11-21, #3237: the maintainer accepted 12 as a design value]. That
   default was chosen from pictures of **one steel
@@ -1038,7 +1062,9 @@ and is off by default and in both presets [design].
   parallax (its pipeline key leaves it off): anti-tiling reads every texture at two or three
   offset and turned places taken from the world, and a march at the plain coordinate would
   measure other texels than the ones drawn. Sharing the taps would multiply every march
-  step's reads by the taps' count; left for a later stage.
+  step's reads by the taps' count; left for a later stage. So the Terrain parallax row is
+  greyed while anti-tiling is on, in the game and in the launcher, and no height is read
+  from a diffuse's alpha meanwhile (#5135; below).
 - [design] **The switch.** Settings row Terrain parallax (`terrain-parallax`, Graphics ›
   Detail and Distance), off by default and in both presets until its cost is measured
   (whether a look turns it on is the maintainer's call). In the game its availability follows
@@ -1082,11 +1108,14 @@ and is off by default and in both presets [design].
     that means something else would be read wrongly [hypothesis: none seen]. The verdict is
     `fnv_pbr::ground::ground_alpha`, which the engine and `fnvtool pbr survey` ("Surveying a
     pack" below) share.
-  - *Only while Terrain parallax is on* (and the run's Authored materials state is): the
-    textures are made when the switch is on, so a player who leaves it off pays nothing. Switched
-    on in a game, the loaded materials take theirs over some frames
+  - *Only while Terrain parallax is on* (and the run's Authored materials state is), and
+    anti-tiling does not apply (on, with a texture repeat that places its reads: the march
+    never runs then; #5135): the textures are made when both hold, so a player who leaves
+    parallax off, or anti-tiling on, pays nothing. Switched on (or anti-tiling off) in a
+    game, the loaded materials take theirs over some frames
     (`terrain::sync_alpha_heights`: each file is read on the main thread, a few a frame);
-    switched off, they let go at once and the images leave graphics memory with the texture
+    switched off (or anti-tiling on), they let go at once, keeping the parallax switch's
+    own state so they march again when anti-tiling goes off, and the images leave graphics memory with the texture
     cache's usual grace (five minutes, sooner when memory runs short). On, each such layer
     costs half a byte a texel of graphics memory and a third more for the mips (a 2048 square
     one 2.7 MiB), and its file is read once more (not when it was read ahead).

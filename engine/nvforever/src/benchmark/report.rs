@@ -87,10 +87,10 @@ pub struct Conditions {
     /// line alone (`flags`, as every report written before the field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<BTreeMap<String, String>>,
-    /// With stored settings: there was no `NVForever.ini`, so `settings` are the rows as a
-    /// fresh install has them.
+    /// With stored settings: `NVForever.ini` held none of the rows (no file, an empty one, one
+    /// without them), so `settings` are the rows as a fresh install has them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub no_settings_file: bool,
+    pub no_stored_rows: bool,
 }
 
 /// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
@@ -340,7 +340,7 @@ impl Report {
                 c.height_px,
                 escape(&c.present_mode)
             );
-            match (&c.settings, c.no_settings_file) {
+            match (&c.settings, c.no_stored_rows) {
                 (Some(rows), false) => {
                     let _ = writeln!(
                         out,
@@ -351,7 +351,7 @@ impl Report {
                 (Some(rows), true) => {
                     let _ = writeln!(
                         out,
-                        "\nSettings: no NVForever.ini; {} graphics and display rows as a fresh install has them (listed in benchmark.json)",
+                        "\nSettings: a fresh install's: NVForever.ini holds none of the {} graphics and display rows (listed in benchmark.json)",
                         rows.len()
                     );
                 }
@@ -495,7 +495,7 @@ mod tests {
                                 process: Process::Fresh,
                                 ordinal: 0,
                                 settings: None,
-                                no_settings_file: false,
+                                no_stored_rows: false,
                             },
                             stats: Stats::from_frames([duration_ns]),
                             frames: vec![Frame {
@@ -641,17 +641,23 @@ mod tests {
         let mut same = fixture(&["vanilla"], 20_000_000);
         same.presets[0].scenes[0].conditions.settings = Some(rows.clone());
         assert!(stored.compare(&same).is_ok());
-        // No INI: the rows are a fresh install's, said so, and never compared with a file's.
-        assert!(!serde_json::to_string(&stored).unwrap().contains("no_settings_file"));
-        let mut fresh = fixture(&["vanilla"], 10_000_000);
-        fresh.presets[0].scenes[0].conditions.settings = Some(rows);
-        fresh.presets[0].scenes[0].conditions.no_settings_file = true;
+        // No stored rows: a fresh install's, said so, and never compared with stored ones.
+        assert!(!serde_json::to_string(&stored).unwrap().contains("no_stored_rows"));
+        let fresh_install = |duration_ns| {
+            let mut report = fixture(&["vanilla"], duration_ns);
+            report.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+            report.presets[0].scenes[0].conditions.no_stored_rows = true;
+            report
+        };
+        let fresh = fresh_install(10_000_000);
         assert!(serde_json::to_string(&fresh)
             .unwrap()
-            .contains("\"no_settings_file\":true"));
+            .contains("\"no_stored_rows\":true"));
         assert!(fresh.markdown().contains(
-            "Settings: no NVForever.ini; 2 graphics and display rows as a fresh install has them"
+            "Settings: a fresh install's: NVForever.ini holds none of the 2 graphics and display rows"
         ));
         assert!(stored.compare(&fresh).is_err());
+        // A missing file and one without the rows give the same conditions: they compare.
+        assert!(fresh.compare(&fresh_install(20_000_000)).is_ok());
     }
 }

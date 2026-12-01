@@ -90,22 +90,38 @@ fn pipelines_ready(frames: u32, since: u32, busy: u32) -> bool {
 pub(super) struct Captured(Option<Result<(), String>>);
 
 /// With `--benchmark-settings stored`: the rows the run read, as the INI keeps them, once
-/// read ([`record_settings`]), and whether there was no INI to read (the rows are then a
-/// fresh install's); every scene's conditions list them.
+/// read ([`record_settings`]), and whether the INI held none of them (no file, an empty one,
+/// one without them: the rows are then a fresh install's); every scene's conditions list
+/// them.
 #[derive(Resource)]
 pub(super) struct StoredSettings(std::collections::BTreeMap<String, String>, bool);
 
 /// Note the rows a benchmark with stored settings read (settings.rs `benchmark_texts`), once
-/// `nvf_play::settings::apply_stored` has set them, and log them.
+/// `nvf_play::settings::apply_stored` has set them, and log them. Whether the INI held any
+/// of them is judged from its text, not from whether the file exists: the start's setup
+/// can write an INI without them into a new home (fnv_install `adopt_legacy`).
 pub(super) fn record_settings(world: &mut World) {
     let rows = crate::settings::benchmark_texts(world);
     let listed: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let file = nvf_play::settings::SettingsFile::for_run(false).0;
-    let missing = !file.as_deref().is_some_and(std::path::Path::is_file);
-    if missing {
+    let text = file
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let none = crate::settings::benchmark_rows_stored(&text) == 0;
+    if none {
         info!(
-            "benchmark: no NVForever.ini{}: {} graphics and display rows as a fresh install has them: {}",
-            file.map_or_else(String::new, |p| format!(" at {}", p.display())),
+            "benchmark: a fresh install's settings: {} holds none of the {} graphics and display rows: {}",
+            file.map_or_else(
+                || "NVForever.ini (no engine home)".to_owned(),
+                |p| {
+                    if p.is_file() {
+                        p.display().to_string()
+                    } else {
+                        format!("{} (no such file)", p.display())
+                    }
+                }
+            ),
             rows.len(),
             listed.join(", ")
         );
@@ -116,7 +132,7 @@ pub(super) fn record_settings(world: &mut World) {
             listed.join(", ")
         );
     }
-    world.insert_resource(StoredSettings(rows, missing));
+    world.insert_resource(StoredSettings(rows, none));
 }
 
 impl Runtime {
@@ -297,7 +313,7 @@ impl Inputs<'_, '_> {
             process,
             ordinal,
             settings: self.stored.as_ref().map(|s| s.0.clone()),
-            no_settings_file: self.stored.as_ref().is_some_and(|s| s.1),
+            no_stored_rows: self.stored.as_ref().is_some_and(|s| s.1),
         })
     }
 }

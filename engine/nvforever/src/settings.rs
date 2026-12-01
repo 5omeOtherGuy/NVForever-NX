@@ -985,6 +985,12 @@ pub(crate) fn benchmark_reads(key: &str) -> bool {
     matches!(tab, Some("Graphics" | "Display")) && !BENCHMARK_ABSENT.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
 }
 
+/// How many of the rows a benchmark run reads ([`benchmark_rows_only`]'s lines) `text` holds:
+/// 0 for no file (empty text), an empty one, or one without them, as a fresh install's.
+pub(crate) fn benchmark_rows_stored(text: &str) -> usize {
+    fnv_install::ini_pairs(&benchmark_rows_only(text), nvf_play::settings::SECTION).len()
+}
+
 /// The INI's text as a benchmark run reads it (an INI migration, run before the rows read
 /// it): `[Settings]`'s lines of the rows it reads ([`benchmark_reads`]) and of the Upscaler
 /// row's older key, in the file's order; nothing else, so no other row registered in the
@@ -4281,6 +4287,15 @@ mod benchmark_tests {
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from
     /// the INI: not the reports' rows, HDR output, the frame rate limit or frame generation.
+    #[test]
+    fn a_fresh_installs_ini_holds_none_of_the_benchmarks_rows() {
+        for text in ["", "[Game]\nPath=\nFirstStart=0\n", "[Settings]\n", "[Settings]\nsend-reports=1\nfps-counter=1\n"] {
+            assert_eq!(benchmark_rows_stored(text), 0, "{text:?}");
+        }
+        assert_eq!(benchmark_rows_stored("[Settings]\nbloom=1\n"), 1);
+        assert_eq!(benchmark_rows_stored("[Settings]\nfsr-upscaling=Quality\nhdr-output=On\n"), 1, "the Upscaler row's older key counts");
+    }
+
     #[test]
     fn the_ini_is_read_for_the_benchmarks_rows_only() {
         let text = "[Game]

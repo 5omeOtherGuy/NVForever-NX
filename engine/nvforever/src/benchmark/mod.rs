@@ -209,13 +209,11 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
     }
     if stored {
+        // Whether the file holds any of the rows is known once a process has read it: the
+        // process's log and the report say so (runtime.rs `record_settings`).
         match nvf_play::settings::SettingsFile::for_run(false).0 {
-            Some(path) if path.is_file() => eprintln!(
-                "benchmark: graphics and display settings from {} (read only)",
-                path.display()
-            ),
             Some(path) => eprintln!(
-                "benchmark: no NVForever.ini at {}: graphics and display settings as a fresh install has them",
+                "benchmark: graphics and display settings from {} (read only; a fresh install's where it holds none)",
                 path.display()
             ),
             None => eprintln!(
@@ -780,18 +778,26 @@ mod tests {
     /// the INI has no Sun shadows row a stored run draws what the player's game draws.
     #[test]
     fn sun_shadows_start_as_in_the_play_mode() {
+        use crate::shadow_rate::sun_shadows_start;
         use crate::shadow_rate::SunShadowMode::{Performance, Quality};
-        for no in [false, true] {
-            for given in [None, Some(Performance), Some(Quality)] {
-                let play_on = given.is_some() || !no;
-                let play_performance = given == Some(Performance);
-                let start = sun_shadows_at_start(no, given);
-                assert_eq!(
-                    (start.is_some(), start == Some(Performance)),
-                    (play_on, play_performance),
-                    "--no-sun-shadows {no}, --sun-shadows {given:?}"
-                );
-            }
+        // `--no-sun-shadows` with `--sun-shadows` is refused by the command line
+        // (`conflicts_with`), so that pair is left out.
+        for (no, given) in [
+            (false, None),
+            (false, Some(Performance)),
+            (false, Some(Quality)),
+            (true, None),
+        ] {
+            let start = sun_shadows_at_start(no, given);
+            // A benchmark is not a --play run: its start goes through the mode alone, and
+            // must come out as a --play run's with the same switches (main.rs's rule).
+            assert_eq!(
+                sun_shadows_start(start.is_some(), false, no),
+                sun_shadows_start(given.is_some(), true, no),
+                "--no-sun-shadows {no}, --sun-shadows {given:?}"
+            );
+            // Performance only when asked for, as main.rs's `performance_shadows`.
+            assert_eq!(start == Some(Performance), given == Some(Performance));
         }
         assert_eq!(sun_shadows_at_start(false, None), Some(Quality));
     }

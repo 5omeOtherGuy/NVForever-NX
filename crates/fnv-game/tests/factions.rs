@@ -796,6 +796,35 @@ fn an_actor_that_starts_fighting_alarms_its_allies_near_it() {
 }
 
 #[test]
+fn a_kinsman_that_never_fights_and_helps_nobody_takes_no_alarm() {
+    // #5018: Vault 3's caged captives (Unaggressive, Helps Nobody) share FiendFriendFaction
+    // with the Fiends, so they were kin, took the Fiends' alarms and were drawn into the
+    // fight. The helper is Own's kin; Own starts fighting the player. Unaggressive and
+    // Helps Nobody, the helper takes no alarm; made Aggressive (still Helps Nobody), its
+    // own kind's alarm reaches it as before.
+    const SET_AV: u16 = 0x100F;
+    use fnv_game::awareness::Change;
+    let (own, helper, player) = (FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    for (aggression, alarmed) in [(0.0, false), (1.0, true)] {
+        let f = fixture();
+        let mut g = game(&f);
+        only_near(&mut g, &[OWN_REF, HELPER_REF]);
+        assert!(g.kin(helper, own), "kin");
+        call(&mut g, SET_AV, HELPER_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(aggression))]);
+        call(&mut g, SET_AV, HELPER_REF, &[ArgValue::Enum(av::ASSISTANCE), ArgValue::Value(Value::Num(0.0))]);
+        assert!(!g.would_attack(helper, player), "neutral to the player");
+        assert!(g.attacked_by(own, player));
+        fighting(&mut g, OWN_REF, PLAYER);
+        let now = g.time;
+        g.awareness.changes.push(Change { actor: own, from: State::Normal, to: State::Combat, time: now, about: Some(player), cause: None, at: Some([500.0, 0.0, 0.0]), value: Some(5.0) });
+        let near: std::collections::BTreeMap<FormId, [f32; 3]> = [(own, [0.0, 0.0, 0.0]), (helper, [800.0, 0.0, 0.0]), (player, [500.0, 0.0, 0.0])].into_iter().collect();
+        assert_eq!(g.raise_alarms(&near), usize::from(alarmed), "aggression {aggression}");
+        assert_eq!(g.awareness.get(helper).is_some_and(|a| a.alarms.iter().any(|x| x.owner == player)), alarmed, "aggression {aggression}");
+        assert_eq!(g.provocations.holds(helper, player), alarmed, "aggression {aggression}: its grudge");
+    }
+}
+
+#[test]
 fn an_ally_on_a_package_without_observe_combat_takes_no_alarm() {
     // HELIOS One's stasis protectrons (#1977, observed 2026-11-10): on ProtectronNotActive,
     // which skips Fallout behaviour with Observe Combat Behavior clear, four stayed on

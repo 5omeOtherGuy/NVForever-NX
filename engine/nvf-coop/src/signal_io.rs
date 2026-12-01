@@ -437,6 +437,7 @@ mod tests {
     /// A socket with nothing to send pings the service after the keepalive, and frames still
     /// pass both ways.
     #[test]
+    #[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
     fn an_idle_socket_pings_the_service() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = listener.local_addr().unwrap();

@@ -172,6 +172,20 @@ fn the_body_pose_gives_back_the_reference_pose() {
     assert!(max_diff(&ref_rotation(ref_angles(&rot)), &pose.rotation) < 1e-5);
 }
 
+#[test]
+fn the_reference_pose_gives_back_the_body_pose() {
+    let mut w = PhysWorld::new(PhysParams::default());
+    let pose = RefPose { form_id: DROPPED, position: [10.0, 20.0, 30.0], rotation: ref_rotation([0.3, -0.2, 1.0]), scale: 1.5 };
+    let local = Iso { translation: [1.0, 2.0, 3.0], rotation: axis(2, 0.5) };
+    w.add_ref(&pose, &[object(Motion::Static, 2.0, local)]);
+    let b = w.ref_bodies(DROPPED)[0];
+    let (t, r) = body_pose_from_ref(pose.position, &pose.rotation, &local, pose.scale);
+    for i in 0..3 {
+        assert!((t[i] - b.translation[i]).abs() < 1e-3, "{t:?} {b:?}");
+    }
+    assert!(max_diff(&r, &b.rotation) < 1e-5);
+}
+
 /// A world holding one created reference (as a snapshot would restore it).
 fn world_with(s: RefState) -> World<'static> {
     let forms: &'static FormStore = Box::leak(Box::default());
@@ -386,4 +400,19 @@ fn temporary_scene_models_resolve_overrides_and_inherited_paths_consistently() {
         assert_eq!(created_model_path(&play, &sim.world, alias, 0).as_deref(), expected);
         assert_eq!(created_draws_model(&play, &sim.world, alias, 0), drawn);
     }
+}
+
+#[test]
+fn pending_spawn_keeps_dropped_sync_cache_open_until_model_loads() {
+    let key_before_spawn = DroppedSyncKey { epoch: 1, non_actor_gen: 7, cell_count: 1, cell_sig: 0x1234, drawn_len: 0 };
+    // Model still loading or missing during spawn: cache must stay None so the next frame retries.
+    let last_sync = next_sync_key(true, key_before_spawn);
+    assert_eq!(last_sync, None);
+    assert_ne!(last_sync, Some(key_before_spawn));
+
+    // Once the model becomes available and spawns (drawn_len increments, pending_spawn = false),
+    // the key is recorded and subsequent unchanged frames hit the cache.
+    let key_after_spawn = DroppedSyncKey { drawn_len: 1, ..key_before_spawn };
+    let cached = next_sync_key(false, key_after_spawn);
+    assert_eq!(cached, Some(key_after_spawn));
 }

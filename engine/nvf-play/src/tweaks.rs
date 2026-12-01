@@ -1290,7 +1290,7 @@ impl Plugin for TweaksPlugin {
                 key: "npc-weapon-mods",
                 group: crate::pause::GROUP_MENUS,
                 label: "NPC weapon mods",
-                note: "On: NPCs have a level-scaled chance (10%-60%, +2%/level) for their main weapon to spawn with random weapon mods. Off: NPC weapons have no extra mods, as in the original.",
+                note: "On: NPCs' main weapons can spawn with random mods, a level-scaled chance (10%-60%, +2%/level). Off: none, as in the original.",
                 switches: "",
                 get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.game.npc_weapon_mods),
                 set: |w, on| {

@@ -656,7 +656,9 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
         with serving(launch_serve(launch)) as served:
             # `{repo}` in an argument: the repository (a fixture's path).
             args = [a.replace("{repo}", str(env.repo)) for a in launch.args]
-            cmd = [str(env.exe), "--data", str(env.data), *args, "--run-seconds", fmt(launch.run_seconds)]
+            cmd = [str(env.exe), "--data", str(env.data), *args]
+            if not any(a == "--benchmark" or a.startswith("--benchmark=") for a in args):
+                cmd.extend(["--run-seconds", fmt(launch.run_seconds)])
             # Environment values stay scalar: filenames, XML and script source are not
             # tool arguments, so they must not be split or globbed by expand().
             if served:

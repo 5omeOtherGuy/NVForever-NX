@@ -848,6 +848,117 @@ fn a_door_that_opens_in_place_and_is_not_in_the_world_bars_nothing() {
     assert_eq!(island.doors_closing(from, Place { space: W, pos: [1050.0, 50.0, 0.0] }, &PathParams::default()), None);
 }
 
+/// #2870: a goal on an island nothing joins is proved unreachable by a small backwards
+/// search once A* has expanded a while, instead of flooding to its 400,000 limit.
+#[test]
+fn an_unreachable_goal_is_proved_by_a_backwards_search() {
+    let far = 1_000_000.0_f32;
+    let g = graph(&[
+        (grid(1, [0.0, 0.0], 100, 100, 100.0, &[], flat), W),
+        (grid(2, [far, 0.0], 2, 1, 100.0, &[], flat), W),
+    ]);
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let to = Place { space: W, pos: [far + 50.0, 50.0, 0.0] };
+    // Ledges route everything in one A* (the safe-drop route the slow searches use).
+    let p = PathParams { ledges: true, ..Default::default() };
+    match g.find_path(from, to, &p) {
+        Err(PathError::Unreachable { expanded }) => {
+            assert!(expanded >= 512, "A* ran before the check: {expanded}");
+            assert!(expanded < 600, "the small-island check stopped it early: {expanded}");
+        }
+        other => panic!("a goal on an island: {other:?}"),
+    }
+}
+
+/// #2870: the backwards search walks the edges A* walks, so a goal an open door reaches is
+/// still found: the existing door tests cover that path, and this one keeps the two spaces
+/// apart so the check itself runs.
+#[test]
+fn a_goal_behind_a_closed_door_is_proved_unreachable() {
+    let (a, b) = (Space::Interior(0xA), Space::Interior(0xB));
+    let mut m = grid(1, [0.0, 0.0], 100, 100, 100.0, &[], flat);
+    let mut g2 = grid(2, [1000.0, 0.0], 2, 1, 100.0, &[], flat);
+    m.door_links.push(DoorLink { door: 0xD1, triangle: 0 });
+    g2.door_links.push(DoorLink { door: 0xD2, triangle: 0 });
+    let meshes = [(m, a), (g2, b)];
+    let input: Vec<_> = meshes.iter().map(|(mesh, s)| (mesh, Some(0), Some(*s))).collect();
+    let mut g = NavGraph::assemble(&input);
+    g.join_doors(&input, |door| match door {
+        0xD1 => Some((0xD2, [1050.0, 50.0, 0.0], 0.0, b)),
+        0xD2 => Some((0xD1, [50.0, 50.0, 0.0], 0.0, a)),
+        _ => None,
+    });
+    let from = Place { space: a, pos: [50.0, 50.0, 0.0] };
+    let to = Place { space: b, pos: [1050.0, 50.0, 0.0] };
+    let open = PathParams { ledges: true, ..Default::default() };
+    assert!(g.find_path(from, to, &open).is_ok());
+    // Directly: via the door the goal's region reaches the start; refused, it does not.
+    let (s, t) = (g.locate(a, from.pos, 1.0).unwrap(), g.locate(b, to.pos, 1.0).unwrap());
+    assert!(!g.cannot_reach_from_behind(s, t, &open, true, &[], 4_096), "an open door is a way in");
+    let refused = PathParams { ledges: true, refused_doors: vec![0xD1, 0xD2], ..Default::default() };
+    assert!(g.cannot_reach_from_behind(s, t, &refused, true, &[], 4_096), "a refused door is not");
+    // A* walks the start (20,000 triangles) until its first check, then proves it.
+    match g.find_path(from, to, &refused) {
+        Err(PathError::Unreachable { expanded }) => assert!((512..600).contains(&expanded), "{expanded}"),
+        other => panic!("a refused door: {other:?}"),
+    }
+}
+
+/// #2870: the backwards search walks one-way links too. A `LedgeDown` whose landing
+/// triangle does not point back at its takeoff is still a way in, so the search must not
+/// call that takeoff unreachable.
+#[test]
+fn a_one_way_ledge_is_not_called_unreachable_from_behind() {
+    let mut upper = grid(1, [0.0, 0.0], 4, 4, 100.0, &[], |_, _| 200.0);
+    let lower = grid(2, [0.0, 0.0], 4, 4, 100.0, &[], flat);
+    link(&mut upper, 0, 0, lower.form_id, 0, link_kind::LEDGE_DOWN);
+    let g = graph(&[(upper, W), (lower, W)]);
+    let p = PathParams { ledges: true, ..Default::default() };
+    let from = Place { space: W, pos: [50.0, 50.0, 200.0] };
+    let to = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    assert!(g.find_path(from, to, &p).is_ok(), "the drop is a way down");
+    let (u, l) = (g.locate(W, from.pos, 1.0).unwrap(), g.locate(W, to.pos, 1.0).unwrap());
+    assert!(!g.cannot_reach_from_behind(u, l, &p, true, &[], 4_096), "a one-way drop is still a way in");
+}
+
+/// #2870 (found in review): a triangle can point at the same one twice, e.g. a drop and a
+/// walkable portal. The backwards scan must accept any edge A* may take, not the first.
+#[test]
+fn a_second_edge_to_the_same_triangle_is_not_missed_from_behind() {
+    let mut upper = grid(1, [0.0, 0.0], 4, 4, 100.0, &[], |_, _| 200.0);
+    let mut lower = grid(2, [0.0, 0.0], 4, 4, 100.0, &[], flat);
+    link(&mut upper, 0, 0, lower.form_id, 0, link_kind::LEDGE_DOWN);
+    link(&mut upper, 0, 1, lower.form_id, 0, link_kind::PORTAL);
+    // The lower triangle points back, so `links_into` stays empty and the reciprocal scan
+    // is what has to find the upper triangle.
+    link(&mut lower, 0, 0, upper.form_id, 0, link_kind::PORTAL);
+    let g = graph(&[(upper, W), (lower, W)]);
+    let p = PathParams { ledges: false, ..Default::default() };
+    let (u, l) = (g.locate(W, [50.0, 50.0, 200.0], 1.0).unwrap(), g.locate(W, [50.0, 50.0, 0.0], 1.0).unwrap());
+    // Ledges off closes the drop, not the portal: the upper triangle is still a way in.
+    assert!(!g.cannot_reach_from_behind(u, l, &p, false, &[], 4_096));
+}
+
+/// #2870 (found in review): a caller's expansion budget is spent before the backwards
+/// search, so a search cut by `max_expanded` says so instead of reporting unreachable.
+#[test]
+fn a_search_budget_stops_before_the_large_backwards_check() {
+    let far = 1_000_000.0_f32;
+    let g = graph(&[
+        (grid(1, [0.0, 0.0], 100, 100, 100.0, &[], flat), W),
+        // Larger than the first check's 64-triangle cap, so only the 10,000-expansion check
+        // could decide it.
+        (grid(2, [far, 0.0], 20, 20, 100.0, &[], flat), W),
+    ]);
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let to = Place { space: W, pos: [far + 50.0, 50.0, 0.0] };
+    let p = PathParams { ledges: true, max_expanded: 9_999, ..Default::default() };
+    match g.find_path(from, to, &p) {
+        Err(PathError::TooFar { .. }) => {}
+        other => panic!("a budget below the second check: {other:?}"),
+    }
+}
+
 #[test]
 fn locked_door_overlap_allows_only_endpoints_outside_its_footprint() {
     // [design, #2716] Synthetic rotated door: model y is game -x. The goal's

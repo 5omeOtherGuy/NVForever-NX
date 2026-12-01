@@ -364,6 +364,21 @@ after the chain, 0x01013559, is the only one offering Topic002, whose last line 
 the Sink's Central Intelligence chip (the start of All My Friends Have Off Switches).
 Taking the first line would make the Sink unreachable.
 
+A follow-up that repeats its leader. Of the 2,477 follow-up links of FalloutNV.esm two
+lead to a line whose response says, word for word, a response of the line before it
+[observed: `fnvtool dialogue lines --all --text`, 2026-11-30]: Ranger Ghost's first
+greeting 0x0015E605 ("Heard your footsteps…" 1, "You a Courier? …" 2) leads to
+0x0015E608, which holds her choices and end script and only that second response again
+(numbered 2, with its own voice file); the sneaking greeting 0x0015E606 leads there too
+without saying it. Joana's Goodbye 0x0012589A ("Follow me, hon.") leads to the Goodbye
+line 0x001263FA of the same words. In 11 more links the follow-up's response numbers
+overlap its leader's, but the words differ (Colonel Moore, House, the Legate, Yes Man)
+and all are said. Runtime: a follow-up's first responses that only repeat a response
+the line before it said are passed over; with none left the follow-up is said silently
+(its scripts run, it counts as said, the conversation goes on from it) [design, issue
+#5120: the owner heard Ghost say it twice and she is to say it once; what the original
+does is not checked].
+
 ### 3.5 Link From (TCLF)
 
 The wiki: "This can be used to allow many topics to link to this topic" [documented:
@@ -497,7 +512,8 @@ A speaker **can say** a line when:
   grows by the fraction of the day (simulation.md §5b); that the timer runs on game time
   at all is [hypothesis];
 - it is the line's fixed speaker, if the line has one [documented: Category:Dialogue] —
-  unless the line has its own GetIsID condition on the speaker, which then decides
+  unless the line, or the quest the line belongs to, has a condition on the speaker
+  naming who says it, which then decides
   [observed 2026-10-31: the Lucky 38 elevator Victor said 0x00165102, whose fixed
   speaker is the entrance Victor and whose condition is GetIsID the elevator Victor;
   observer check 29]. A condition on the speaker naming a group (GetInFaction,
@@ -509,6 +525,15 @@ A speaker **can say** a line when:
   FalloutNV.esm have a fixed speaker and such a condition without GetIsID [observed]:
   the Cottonwood Cove explorer lines (7), the Tops' random bartender (3) and the
   Strip's Securitron messenger (9 with VVictorFaction, said by the messenger itself).
+  The quest's condition on the speaker counts too, since the quest's conditions gate
+  every line of the quest and are checked before the line's own [documented: Quest Data
+  Tab]: a line of a quest that names its speakers by condition is said by them even when
+  its fixed speaker is someone else [observed: ED-E's log and radio lines 0x00157F17
+  (EDELog1), 0x00158829 (EDELog2), 0x0015FF67 and 0x0015FF65 name the recorded voices
+  VHDMikeLawson, HVKnightEDE and VFSEDEScientist with no condition of their own; their
+  quest vDialogueEDE has GetIsID on the three ED-Es, so its ED-E says them — its Dialogue
+  packages EDEDialoguePackage02 and 03 started no conversation before, so the logs never
+  played; checks: `fnvtool dialogue talk` with the package, the companion-ede walkthrough].
   Such a line said by another actor plays the fixed speaker's voice file when the
   actor's own voice has none (voice.rs, as for a GetIsID line);
   - **a script's Say or SayTo** whose topic has no line passing this check, judged from

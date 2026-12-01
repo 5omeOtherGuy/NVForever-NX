@@ -94,7 +94,6 @@ use nvf_play::save::{LoadRequest, Restoring, SaveWrites};
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::Child;
-#[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 #[cfg(any(not(target_os = "android"), test))]

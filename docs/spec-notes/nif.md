@@ -428,6 +428,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   Whether the game writes depth for blended shapes is open; within one blended mesh
   the triangles are drawn in their stored order.
 
+  Solid shapes that blend (#4290). The Goodsprings water tank and its hatch are one shape
+  (`nv_watertank.nif`, `DieselTankNV:2`): flags 4333 (blend, no test), BSShaderFlags2 bit 0
+  ZBuffer_Write set [documented: nif.xml for the names; observed: the values and the stored order, `fnvtool nif decode`], the hatch's side wall
+  last in the stored order, so here it was drawn over the tank's end. In the original the tank hides it from the end, and
+  from three other sides the hatch shows where it should; two lanterns of the Gomorrah (`spherelight.nif`, `moroccanlanternorange.nif`) hide
+  their own far side and the antique Mr Handy's saw blades do not cover their hubs [observed, captured 2026-11-25, the pictures private].
+  That the original writes depth there is a [hypothesis]. The game's renderer draws a placed shape of that kind (blended, lit, ZBuffer_Write,
+  nine tenths of its texture's texels solid, no environment map) a second time as its solid core, which
+  holds the depth [engineering choice; docs/design/volumetric-medium.md, "Solid cores of blended shapes"]. Other blended
+  shapes still write no depth (some have such a core while the light in the air is drawn).
+
   One kind of shape is cut by alpha without a NiAlphaProperty: object LOD blocks, whose
   shader sets BSShaderFlags2 bit 2 "LOD_Building" [documented: nif.xml]. The renderers
   alpha-test those at alpha above 128 [hypothesis; evidence in world.md §7 "Objects"].
@@ -1709,7 +1720,15 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     alone, as the lit surfaces do. Window shapes keep #2462's unscaled term by default
     (`NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW=scene` scales them too). Views without the world
     view's display-value lights (the minigame views) keep the term unscaled.
-  - No slot-5 mask: full strength [hypothesis; observer check 272].
+  - No slot-5 mask: masked by the normal map's alpha (full strength when the normal map
+    has no alpha channel) [hypothesis; observer check 272]. At full strength the Throwing
+    Spear (`weapons\1handgrenadethrow\spear.nif`, `chrome_e.dds`, scale 1, no mask) drew
+    grey chrome over its wooden shaft and grip wrap; the original shows the wrap's own
+    colour with highlights on its ridges and no grey sheen [observed: capture job
+    spear_4783 against NVForever's three variants at the same place, #4783]. The spear's
+    normal-map alpha is mid-grey on its metal parts and near black on the wood
+    [observed: the texture]. Window shapes keep full strength (#2462's rule;
+    `NVF_PLAY_DEBUG_ENV_NO_MASK_WINDOW`).
   - Cube orientation: the game-space reflection (x, y, z) as it is; window shapes take it as
     (x, z, y) [hypothesis: #4392, "The lookup" above; the wiki says the two differ by a flip;
     observer check 273].

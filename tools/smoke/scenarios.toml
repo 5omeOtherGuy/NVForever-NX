@@ -644,7 +644,7 @@ args = ["--play", "--pos=56992,37536,2745", "--hour", "12", "--no-voice", "--no-
 run_seconds = 24
 expect = [
   "water reflection: on (the water of cell 13,9 on screen)",
-  "water reflection: off (no water on screen for 1 s; ",
+  "water reflection: off (out of view for 1 s)",
 ]
 
 [[scenario]]
@@ -673,7 +673,7 @@ run_seconds = 16
 order = [[
   "water reflection: on (the water of cell",
   { text = "console: Water off", label = "water hidden" },
-  { text = "water reflection: off (no water on screen for 1 s; ", label = "camera off after the water is hidden (the line goes on with the reason: #3396)" },
+  { text = "water reflection: off (water hidden)", label = "camera off after the water is hidden (the reason since #2999)" },
 ]]
 
 [[scenario]]
@@ -1946,15 +1946,19 @@ expect = [
 ]
 
 [[scenario]]
-name = "first-person-pistol-step-rate-limping"
-source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace): the pistol's pace leaves limping alone; with the left leg crippled the hurt clips keep the ground-speed match, about 2.2 a second walking (the original 2.01-2.12)"
+name = "first-person-pistol-crippled-leg-no-limp"
+source = "#5116, owner 2026-11-30 (engine/nvforever/src/player_body.rs, limping.rs; docs/spec-notes/actors.md §8.11): no limping clips while a weapon is drawn; with the left leg crippled and the 9mm Pistol out the first-person arms play the pistol's own walk at the pistol's pace, slowed by the leg (1.94 a second x 0.85, about 1.65). Before #5116 the hurt clips played here at about 2.2 a second (#4941; the original 2.01-2.12)"
 areas = ["player-body"]
-paths = ["engine/nvforever/src/player_body.rs"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/limping.rs"]
 env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:0:0" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--no-movement-inertia"]
 run_seconds = 18
 expect = [
-  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [2.05, 2.35], label = "limping with the pistol keeps the hurt clips' ground-speed pace" },
+  { re = 'player First rig: Move\(Stand, .*Forward, Some\("1hp"\), false, false\) plays ', label = "the pistol's own walk plays with the leg crippled" },
+  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [1.57, 1.73], label = "the pistol's pace slowed by the crippled leg, about 1.65 a second" },
+]
+forbid = [
+  { re = 'player First rig: limping Move\(', label = "no limping move clip with the pistol drawn" },
 ]
 
 [[scenario]]
@@ -2194,6 +2198,20 @@ expect = [
 ]
 
 [[scenario]]
+name = "sights-fire-bbgun"
+source = "issue #4960 (the CG02 BB gun's fire clip down the sights, 2hrattackrightis.kf, works the lever by turning the gun up to 78 degrees off the sights hold; the true iron sights kept the gun on the eye and turned the whole arms rig the other way, so the right forearm and sleeve hung into the view): the BB gun 0x000C0327 drawn, down the sights and fired three times 1.5 s apart, the view level; stills 0.1/0.35/0.6/0.8/1.0 s after the second shot (the original throws the hand, the sleeve and the barrel through the camera there: docs/spec-notes/animation.md section 9.5)"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_MOTION_TRACE = "sights-fire-bbgun.csv", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "5:0:-5,6.4:0:-5,7.9:0:-5,9.4:0:-5", NVF_PLAY_TEST_CONTROL = "3:equip=000C0327,3.5:weapon,5.5:aim,6.5:fire,6.6:fire,8:fire,8.1:fire,9.5:fire,9.6:fire", NVF_PLAY_TEST_SHOTS = "8.1:sights_fire_bbgun_a.png,8.35:sights_fire_bbgun_b.png,8.6:sights_fire_bbgun_c.png,8.8:sights_fire_bbgun_d.png,9.0:sights_fire_bbgun_e.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1280x720"]
+run_seconds = 12
+expect = [
+  { text = "true iron sights: the sights are on the eye", label = "the BB gun is down its sights for the shots" },
+  { re = 'while a clip moved the gun down the sights it turned it up to (\d+\.\d) degrees off its hold', range = [30, 180], label = "the BB gun's fire clip turns the gun far off its hold (the lever stroke)" },
+  { re = 'and the sights turned the arms up to (\d+\.\d) degrees off the held gun', range = [0, 3], label = "the sights leave the arms where they line up the held gun while the shot's clip plays" },
+]
+
+[[scenario]]
 name = "movement-inertia-trace-run-jump"
 source = "owner 2026-11-17 (\"when holding W - moving forward and jumping, the landing animation has a lag/hitch\"; engine/nvforever/src/player_body.rs MotionTrace): a frame-by-frame trace of jumps while running east down Goodsprings' main street with the rifle out (10/12.5/15 s) and back west with it put away (23/25.5/28 s), the street clear ahead both ways (the cell's start ran into a house), for finding a hitch at the landing (tools/smoke/motion_trace.py reads it)"
 areas = ["player-body"]
@@ -2417,7 +2435,7 @@ expect = [
 
 [[scenario]]
 name = "advanced-movement-defaults"
-source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle and Advanced Recoil are on and Movement Inertia, Weapon Handling, Animation Smoothing, Weapon Inertia and Camera Motion are off: no glide, no eased crouch, the original's draw pace, no sway, no head bob"
+source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"), and 2026-11-30 (Weapon Inertia on by default, #4682 and #4940; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle, Advanced Recoil and Weapon Inertia are on and Movement Inertia, Weapon Handling, Animation Smoothing and Camera Motion are off: no glide, no eased crouch, the original's draw pace, the arms' sway, no head bob"
 areas = ["player-body", "settings"]
 paths = ["engine/nvforever/src/main.rs", "engine/nvf-play/src/inertia.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_MOVE = "5:1:0,8:0:0", NVF_PLAY_TEST_CONTROL = "10:sneak,12:sneak" }
@@ -2428,7 +2446,7 @@ expect = [
   { re = 'weapon handling: draws at x1\.00 before perks.*Weapon Handling off', label = "the original's draw pace at Agility 5" },
   { re = 'movement inertia: (up to|glided)', count = 0, label = "by default no start or glide under inertia" },
   { re = 'eased crouch', count = 0, label = "by default the crouch follows the clips" },
-  { re = 'player body summary: weapon sway off', label = "Weapon Inertia off" },
+  { re = 'player body summary: weapon sway on', label = "Weapon Inertia on (the owner, 2026-11-30)" },
   { re = 'player body summary: head bob off', label = "Camera Motion off" },
 ]
 
@@ -3167,6 +3185,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the shadow filter changes under the volume" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the shadow filter changes" },
   { text = "failed to process shader", label = "a shader that does not build while the shadow filter changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a view change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]
@@ -3197,6 +3216,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the level changes" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the level changes" },
   { text = "failed to process shader", label = "a shader that does not build while the level changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a level change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]
@@ -8732,6 +8752,18 @@ expect = [
 ]
 
 [[scenario]]
+name = "underwater-fog-no-lod-water-cell"
+source = "[design, review 2026-11-30] the vanilla look's under-water fog takes the camera cell's own water plane (engine/nvforever/src/water.rs near_water_surface), as a loaded cell draws it, also in cells flagged No LOD Water, which have no distant water; before, the camera under Zion Canyon's water kept the weather's fog (engine/nvforever/src/underwater.rs water_above)"
+note = "[observed, 2026-11-30: a read of HonestHearts.esm's CELL and LAND records] Zion Canyon cell (7,-4) is flagged No LOD Water and has the worldspace's 5000 default water over a dip of its land, lowest 4856 at (31360,-12544); the viewer's camera stands 40 units over 4860, 100 units under the surface, in the vanilla look (Water effects off)"
+areas = ["water", "render"]
+paths = ["engine/nvforever/src/underwater.rs", "engine/nvforever/src/water.rs"]
+args = ["--world", "NVDLC02ZionCanyon", "--pos=31360,-12600,4860", "--eye-height=40", "--hour", "12", "--graphics", "vanilla"]
+run_seconds = 8
+expect = [
+  { re = 'underwater: the camera is under water \(surface 5000\.0\), the water.s under-water fog: colour \(\d+, \d+, \d+\) 100 units down', label = "the No LOD Water cell's own plane gives the under-water fog" },
+]
+
+[[scenario]]
 name = "hello-shared-quest-order"
 source = "[hypothesis] #1895: Info Index places shared lines within the listing quest (docs/spec-notes/dialogue.md section 1.2); [design] crates/fnv-game/src/data.rs shared_lines preserves the Powder Ganger Random pool"
 note = "[design] Only issue-listed actor 000F0AF8 is handed to residents. Detection is disabled before approaching; the player alternates between offsets 900 and 100 units from that actor to rearm hellos (crates/fnv-ai/src/social.rs HELLO_DISTANCE / HELLO_REARM), the approaches 65 s apart since #2156: an actor that said an idle line says no other for 60 s (IDLE_LINE_AGAIN). Four approaches must choose eligible Random lines, never the later plain line; a line said in the last 180 s is not said again, so the four are the pool's four lines. Seeded variation is checked in dialogue_data.rs; this scenario does not require distinct picks. The ganger is restrained at 1 s (#2011): it stays where it stands and keeps its package, so each approach finds it standing; before #2011 it stood through a seatless meal from about 12:09, now it goes on wandering, and an actor on its way does not say hello (crates/fnv-ai/src/social.rs)"
@@ -13248,17 +13280,18 @@ expect = [
 
 [[scenario]]
 name = "impact-decals-cap"
-source = "owner 2026-10-20: scorch marks and bullet holes must not be persistent (\"i dont want to jam up the engine remembering all these\"): a small fixed cap, a limited life, gone with their cell (docs/spec-notes/impact-decals.md §3)"
-note = "the minigun (20 shots a second) held for 10 s by the Prospector Saloon while the view sweeps round in 7-degree steps every 0.1 s, pitch -20 and -35 in turn, so the bullets keep landing more than the placement radius (16) from the live holes: more holes are placed than the cap (64) allows alive, and the oldest go"
+source = "owner 2026-10-20 & #3776: world decals stay until more than the limit (default 100, uMaxDecals) are alive, then the oldest count down 10 s and fade out, with a hard ceiling (132 at default 100) bounding bursts (docs/spec-notes/impact-decals.md §3)"
+note = "the minigun (20 shots a second) held for 10 s by the Prospector Saloon while the view sweeps round in 7-degree steps every 0.1 s, pitch -20 and -35 in turn, so more than 100 holes are placed: bursts stay within the hard ceiling (132), excess oldest decals fade out over 10 s after firing ends (t=16 s), and the 100 newest world decals remain alive at t=29 s (13 s after firing)"
 areas = ["combat", "effects"]
 paths = ["engine/nvforever/src/decals.rs"]
 env = { NVF_PLAY_TEST_EQUIP = "0000433F", NVF_PLAY_TEST_GIVE = "0006B53D:600", NVF_PLAY_TEST_LOOK = "2:0:-20,6.0:0:-20,6.1:7:-35,6.2:14:-20,6.3:21:-35,6.4:28:-20,6.5:35:-35,6.6:42:-20,6.7:49:-35,6.8:56:-20,6.9:63:-35,7.0:70:-20,7.1:77:-35,7.2:84:-20,7.3:91:-35,7.4:98:-20,7.5:105:-35,7.6:112:-20,7.7:119:-35,7.8:126:-20,7.9:133:-35,8.0:140:-20,8.1:147:-35,8.2:154:-20,8.3:161:-35,8.4:168:-20,8.5:175:-35,8.6:182:-20,8.7:189:-35,8.8:196:-20,8.9:203:-35,9.0:210:-20,9.1:217:-35,9.2:224:-20,9.3:231:-35,9.4:238:-20,9.5:245:-35,9.6:252:-20,9.7:259:-35,9.8:266:-20,9.9:273:-35,10.0:280:-20,10.1:287:-35,10.2:294:-20,10.3:301:-35,10.4:308:-20,10.5:315:-35,10.6:322:-20,10.7:329:-35,10.8:336:-20,10.9:343:-35,11.0:350:-20,11.1:357:-35,11.2:4:-20,11.3:11:-35,11.4:18:-20,11.5:25:-35,11.6:32:-20,11.7:39:-35,11.8:46:-20,11.9:53:-35,12.0:60:-20,12.1:67:-35,12.2:74:-20,12.3:81:-35,12.4:88:-20,12.5:95:-35,12.6:102:-20,12.7:109:-35,12.8:116:-20,12.9:123:-35,13.0:130:-20,13.1:137:-35,13.2:144:-20,13.3:151:-35,13.4:158:-20,13.5:165:-35,13.6:172:-20,13.7:179:-35,13.8:186:-20,13.9:193:-35,14.0:200:-20,14.1:207:-35,14.2:214:-20,14.3:221:-35,14.4:228:-20,14.5:235:-35,14.6:242:-20,14.7:249:-35,14.8:256:-20,14.9:263:-35,15.0:270:-20,15.1:277:-35,15.2:284:-20,15.3:291:-35,15.4:298:-20,15.5:305:-35,15.6:312:-20,15.7:319:-35,15.8:326:-20,15.9:333:-35", NVF_PLAY_TEST_CONTROL = "3:weapon,5.9:fire,16:fire" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--pos=-67900,1400,8500", "--hour", "12"]
-run_seconds = 19
+run_seconds = 29
 expect = [
-  { re = 'decals summary: (?P<n>\d+) placed', range = [65, 100000], label = "more holes placed than the cap" },
-  { re = 'decals summary: .* at most (?P<n>\d+) alive \(cap 64\)', range = [1, 64], label = "never more than 64 alive" },
-  { re = 'decals summary: .* (?P<n>\d+) removed at the cap', range = [1, 100000], label = "the oldest go at the cap" },
+  { re = 'decals summary: (?P<n>\d+) placed', range = [101, 100000], label = "more holes placed than the 100 world limit" },
+  { re = 'decals summary: .* at most (?P<n>\d+) alive \(limit 100, ceiling 132\)', range = [1, 132], label = "never more than the hard ceiling (132) alive" },
+  { re = 'decals summary: .* (?P<n>\d+) still alive;', range = [100, 100], label = "the 100 newest world decals stay alive well past 10 s" },
+  { re = 'decals summary: .* (?P<n>\d+) faded out after 10 s', range = [1, 100000], label = "excess oldest world decals count down 10 s and fade out" },
 ]
 
 [[scenario]]
@@ -14190,6 +14223,36 @@ expect = [
   { re = 'limping: GSChetRef 0x00104C79 moves at 85% of its speed', label = "Chet slows on a crippled leg (fMoveOneCrippledLegSpeedMult, crippled-limbs.md §4)" },
   { re = 'limping: GSChetRef 0x00104C79 moves at 100% of its speed', label = "... and is quick again once healed" },
   { re = "movement: the player's legs allow 85% of the speed", label = "the player slows on a crippled leg" },
+]
+
+[[scenario]]
+name = "first-person-limp-bob"
+source = "issue #4940: a crippled leg stopped the first-person weapon's bob; the original keeps bobbing it. The owner's decision of 2026-11-30 (#4954, #4682): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
+note = "the issue's repro with no switch given, so Weapon Inertia is on by default: the pistol 000E3778 equipped from the start and drawn at 4 s, the console crippling the player's left leg at 3 s, then the player walking at 9 s, running at 16 s and stopping at 20 s. The first-person hurt clips (locomotion/hurt/1hp*_hurt.kf) move the root only (animation.md §9.5), so the arms' bob is Weapon Inertia's. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body", "combat"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:1:0,20:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 23
+expect = [
+  "combat: player's left leg crippled",
+  { re = "movement: the player's legs allow 85% of the speed", label = "the player slows on a crippled leg before the walk" },
+  { re = 'player First rig: limping Move\(Stand, \w+, false, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpforward_hurt\.kf', label = "the arms rig limps walking on the pistol's hurt clip (root-only)" },
+  { re = 'player First rig: limping Move\(Stand, \w+, true, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpfastforward_hurt\.kf', label = "... and running on the hurt fast clip" },
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the limping arms, within the 0.9 unit dip" },
+]
+
+[[scenario]]
+name = "first-person-rifle-bob"
+source = "issue #4682: with no tweak the Varmint Rifle's first-person arms stood still walking and running (the first-person folder has no 2hr movement clips, only mt ones that move the root). The owner's decision of 2026-11-30 (#4954): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
+note = "no switch given, so Weapon Inertia is on by default: the Varmint Rifle 0007EA24 equipped and drawn at 4 s, then the player walking at 9 s, running at 14 s and stopping at 18 s. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_MOVE = "9:1:0:walk,14:1:0,18:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 21
+expect = [
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the rifle's arms, within the 0.9 unit dip" },
 ]
 
 [[scenario]]
@@ -15592,6 +15655,7 @@ run_seconds = 20
 expect = [
   { re = 'scope: WeapSniperRifle \(\S+\) up: interface.HUD.mildotscope\.NIF, sight FOV (?P<n>[\d.]+)°, a plain scope', range = [1, 74.9], label = "aimed, the sniper rifle's scope comes up at its sight FOV" },
   { re = 'scope view: meshes.interface.HUD.mildotscope\.NIF drawn \((?P<n>\d+) shapes\), 920 units high', range = [3, 8], label = "the MOD3 picture is drawn" },
+  { re = 'scope view: picture drawn in (?P<n>\d+) frames; its \d+ camera\(s\) and shapes are gone, the picture kept', range = [1, 600], label = "the picture's cameras render it once and go (#4781: its window-sized targets are not held while the scope is up)" },
   { re = 'scope sway: PSp [\d.]+, radius [\d.]+°', label = "the view sways through the scope" },
   { re = 'scope: down', label = "letting go of Block takes the scope down" },
   { re = 'scope: night vision', count = 0, label = "a plain scope gives no night vision" },
@@ -20119,10 +20183,12 @@ areas = ["combat", "render"]
 paths = ["engine/nvforever/src/decals.rs", "engine/nvf-play/src/combat.rs", "engine/nvforever/src/shot_fx.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:20", NVF_PLAY_TEST_CONTROL = "10:weapon,14:aimnpc=0.6,14.1:fire,14.5:aimnpc=0.6,14.6:fire,15:aimnpc=0.6,15.1:fire,15.4:aimnpc=0.6,15.5:fire", NVF_PLAY_TEST_SHOTS = "15.8:decals_blood.png" }
 args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
-run_seconds = 20
+run_seconds = 30
 expect = [
   { re = 'decals: \w+ leaves \w+ \(\S+\) on actor [0-9A-F]{8}', label = "a shot leaves blood on Pete" },
   { re = 'decals summary: \d+ placed \((?P<n>\d+) on actors\)', range = [1, 3], label = "no more than three on him" },
+  { re = 'decals summary: .* (?P<n>\d+) still alive;', range = [1, 100], label = "world blood splatters stay alive well after 10 s while under the limit (#3776)" },
+  { re = 'decals summary: .* (?P<n>\d+) faded out after 10 s', range = [1, 100], label = "body decals on Chet still count down 10 s and fade out (#3776)" },
   { re = 'combat: blood on the world behind shot actors: chance \d', label = "the first shot on Chet rolls for blood on the world (the chance and fCombatEnvironmentBloodChance logged)" },
   { re = 'decals: \w+ splatters blood \(\w+\) on the world behind a shot actor at', label = "a shot on Chet splatters blood on the counter, wall or floor behind or below him" },
   { re = 'combat summary: blood on the world behind 00104C79: (?P<n>\d+) splatters from', range = [1, 4], label = "one splatter at most a shot on Chet (the player's four; his return fire on the player splatters on its own)" },
@@ -35241,6 +35307,27 @@ expect = [
 ]
 
 [[scenario]]
+name = "strip-north-gate-tourist"
+source = "Issue #4990 and docs/spec-notes/actor-behaviour.md: the Strip North Gate's vanilla trigger sends the Securitrons after VFSVaporizedTouristREF."
+note = "Arrive outside the kill zone in FreesideWorld. Enable the initially disabled tourist at his editor location at 6 s. His vanilla package walks him into the kill zone at about 15 s. The gate's OnTrigger starts combat and the Securitrons must shoot and kill him before the run ends."
+areas = ["combat", "alert", "scripts"]
+paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/combat_group.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvf-play/src/script_trigger.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "6:enable:VFSVaporizedTouristREF" }
+args = ["--play", "--plugins", "FalloutNV.esm", "--world", "FreesideWorld", "--pos=-6850,-10120,1040", "--heading", "40", "--hour", "13", "--no-voice", "--no-messages", "--size", "1280x720"]
+run_seconds = 24
+order = [[
+  { text = "script: VFSVaporizedTouristREF entered trigger VFSVegasAnnihilationVolumeREF", label = "the tourist walks into the gate's kill zone" },
+  { re = 'npc combat: VFSSecuritron(?:Greeter|[1-4])REF .* opens fire on VFSVaporizedTouristREF', label = "a gate Securitron fires at the tourist" },
+  { re = 'battle: VFSVaporizedTouristREF 0x00169CC2 killed by VFSSecuritron(?:Greeter|[1-4])REF', label = "a Securitron kills the tourist before the run ends" },
+]]
+expect = [
+  { gap = ["script: VFSVaporizedTouristREF entered trigger VFSVegasAnnihilationVolumeREF", { re = 'battle: VFSVaporizedTouristREF 0x00169CC2 killed by VFSSecuritron(?:Greeter|[1-4])REF' }], range = [0, 7], label = "the tourist dies within seven seconds of entering" },
+]
+forbid = [
+  { text = "script: player entered trigger VFSVegasAnnihilationVolumeREF", label = "the observing player stays outside the kill zone" },
+]
+
+[[scenario]]
 name = "turret-base-stays"
 source = "#2561 (owner's screenshots 2026-11-14, engine/nvforever/src/turret_aim.rs): a floor turret turned its whole model to the player, base and feet included; the skeleton hangs Bip01 Yaw from the base by a hinge, so the base stays as placed and the yaw bone carries the turn"
 note = "a Mark VI floor turret (SVFloorTurret, sentryturret skeleton) placed at the player (GOD) at 3 s and set on the player; the player is put 300 units east of it at 6 s, a quarter turn from the heading it was placed with. The log line measures both bones on the drawn skeleton: their world rotations against those they had before the turn"
@@ -35321,6 +35408,24 @@ expect = [
   { re = 'lip: skipped \S*0013ca2a_1\.lip: speaker VHDIntakeTowerCenturionREF has no face rig', count = 0, label = "his first line is not left without lip sync" },
 ]
 order = [["dialogue: conversation with VHDIntakeTowerCenturionREF started", "dialogue look: VHDIntakeTowerCenturionREF faces the player"]]
+
+[[scenario]]
+name = "ghost-courier-once"
+kind = "tool"
+source = "issue #5120: Ranger Ghost said \"You a Courier?\" twice in her first greeting. Her GREETING line 0x0015E605 says it as response 2, and its follow-up 0x0015E608 (her choices and end script) has that one response again; a follow-up's first responses that repeat its leader's word for word are passed over (Game::speak_from, repeated_responses)"
+note = "a headless new game talks to vMORangerGhostREF at once: the map marker of Nipton is not seen yet, so 0x0015E605 greets"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/dialogue.rs"]
+commands = [
+  ["dialogue", "talk", "--schema", "schemas/fnv", "--actions", "tools/smoke/actions/ghost-first-greeting.actions.json", "{data}", "FalloutNV.esm"],
+]
+expect = [
+  { json = "events.?kind=line_started.info", equals = "0x0015E605", count = 1, label = "she greets with 0x0015E605" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E605", count = 2, label = "both its responses are said (footsteps, then You a Courier?)" },
+  { json = "events.?kind=line_started.info", equals = "0x0015E608", count = 1, label = "its follow-up 0x0015E608 starts" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E608", count = 0, label = "the follow-up does not say You a Courier? again" },
+  { json = "events.?kind=choices_offered.choices.*.topic_edid", equals = "vMojaveGhostvMORangerGhostTopic005", min = 1, label = "her choices follow (Depends on the work.)" },
+]
 
 [[scenario]]
 name = "anders-free-after-diane"
@@ -36955,7 +37060,7 @@ run_seconds = 14
 manual = "env_saloon.png, env_saloon_b.png: the two bottles on the floor ahead and the pistol in hand show grey-white reflection streaks that move between the two angles; the whiskey bottle (no mask) reflects over its whole surface, the Sarsaparilla bottle and the pistol only where their masks allow"
 expect = [
   { re = '(?i)ssbottle02\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinybright_e\.dds, scale 1\.20, masked, ', label = "the Sarsaparilla bottle reflects, masked, at its scale" },
-  { re = '(?i)whiskeybottle01empty\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinydull_e\.dds, scale 1\.00, no mask, ', label = "the whiskey bottle reflects at full strength (no slot-5 mask)" },
+  { re = '(?i)whiskeybottle01empty\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinydull_e\.dds, scale 1\.00, normal-map alpha as mask, ', label = "the whiskey bottle reflects by its normal map's alpha (no slot-5 mask, #4783)" },
   { re = '(?i)10mmpistol\.nif: \d+ shape\(s\) with an environment map, no window flag: .*, masked, ', label = "the pistol's masked shapes reflect" },
   { re = 'test aid: screenshot .*env_saloon\.png', label = "the frame is saved" },
   { re = 'test aid: screenshot .*env_saloon_b\.png', label = "the second angle is saved" },
@@ -37442,7 +37547,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-light-solid-cores"
-source = "[design, #3032 stage 3] docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none: volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
+source = "[design, #3032 stage 3] docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none but those of nearly whole textures (solid-shapes-tank): volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
 areas = ["renderer", "graphics", "models"]
 paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvforever/src/medium_air_compose*", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_material*", "engine/nvf-assets/src/nif_prepass.wesl"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_LOOK = "1:176:0" }
@@ -37467,7 +37572,7 @@ forbid = [
 
 [[scenario]]
 name = "volumetric-light-solid-cores-tank"
-source = "[design, #3032 stage 3] volumetric-light-solid-cores with the aid that names the tank's own cores: docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none: volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
+source = "[design, #3032 stage 3] volumetric-light-solid-cores with the aid that names the tank's own cores: docs/design/volumetric-medium.md (Solid cores of blended shapes), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/nif_spawn.rs (solid_core_rules, solid_core) and texture.rs (alpha_solidity): the light in the air by its row, by the Goodsprings water tank (reference 00106B5E at -68245,591,8183 [documented: FalloutNV.esm REFR DATA], about 1,540 units off at heading 176; nv_watertank.nif, NiAlphaProperty flags 4333: blend on, no test) at 07:00 under NVWastelandHazy: the loaded cells' blended shapes with solid texels get their core draws, so they are in the depth the composite reads, and the light is composed, without a shader, pipeline or rendering error. With the light off there is none but those of nearly whole textures (solid-shapes-tank): volumetric-light-off. Smoke cannot read the depth at a pixel: that the tank is solid in it is checked by hand in pictures of the light alone (NVF_PLAY_DEBUG_SOLID_CORES=off for the pair)"
 areas = ["renderer", "graphics", "models"]
 paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvforever/src/medium_air_compose*", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_material*", "engine/nvf-assets/src/nif_prepass.wesl"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_LOOK = "1:176:0", NVF_PLAY_DEBUG_SOLID_CORES = "ref:00106B5E" }
@@ -37633,12 +37738,32 @@ expect = [
   { text = "test aid NVF_PLAY_TEST_PIPELINE_LOG: each pipeline logged", label = "the pipeline log is on, so an asked pipeline of the light would show" },
 ]
 forbid = [
-  { text = "solid cores:", label = "off means off: no solid core is made, and no line of them (solid_cores.rs)" },
+  { text = "solid cores:", label = "off means off: no line of the light's solid cores (solid_cores.rs; those always drawn log 'solid shapes:', #4290; that none of the light's is drawn is unit-tested)" },
   { text = "light in the air", label = "off means off: no line of the light at all" },
   { re = 'pipeline \d+ asked: medium_air_', label = "off means off: no pipeline of the light is asked for" },
   { re = '(?i)validation error|wgpu error', label = "a wgpu validation error" },
   { text = "Caught rendering error", label = "a rendering (validation) error" },
   { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "solid-shapes-tank"
+source = "[observed for the look, design for the means; #4290] docs/spec-notes/nif.md (Solid shapes that blend), engine/nvforever/src/solid_cores.rs, engine/nvf-assets/src/texture.rs (SolidTexels::Whole): with the light in the air off the Goodsprings water tank (reference 00106B5E, nv_watertank.nif, flags 4333) has its solid core, so its end hides the hatch (the count line does not name the tank: the frame tells), without a shader, pipeline or rendering error. Smoke cannot read which surface won a pixel: the frame is for the eye"
+areas = ["renderer", "models"]
+paths = ["engine/nvforever/src/solid_cores.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/texture.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_LOOK = "1:180:12", NVF_PLAY_TEST_SHOTS = "14:solid_shapes_tank.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-68245,1900,8230", "--hour", "12", "--weather", "NVWastelandClear", "--msaa", "4", "--graphics", "vanilla"]
+run_seconds = 18
+manual = "solid_shapes_tank.png: the tank's end from below; the hatch on top shows only above the tank's outline, not in front of it"
+expect = [
+  { re = 'solid shapes: [1-9]\d* \(draws of [1-9]\d* materials whose texture is nearly all solid\)', label = "the tank's kind has its core with the light off" },
+]
+forbid = [
+  { text = "solid cores:", label = "no line of the light's cores" },
+  { re = '(?i)validation error|wgpu error', label = "a wgpu validation error with the solid shapes" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the solid shapes" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good with the solid shapes" },
+  { text = "panicked", label = "a panic with the solid shapes" },
 ]
 
 [[scenario]]
@@ -38077,6 +38202,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "ssgi"
+source = "[design, #3827 part 4] engine/nvforever/src/ssgi.rs: with --graphics-only ssgi at Goodsprings at noon, the graphics line names the screen-space global illumination and its pipelines are made, without a pipeline or rendering error. The look and the cost are checked in pictures and GPU spans by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssgi.rs", "engine/nvforever/src/ssgi.wesl"]
+env = { NVF_PLAY_TEST_PIPELINE_LOG = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "ssgi"]
+run_seconds = 20
+expect = [
+  { re = 'graphics: .*screen-space global illumination', label = "the graphics line names the SSGI" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the SSGI shader does not compile)" },
+  { text = "DeviceLost", label = "the GPU device was lost" },
+]
+note = "Written 2026-11-25 without a run (the split of #3828; smoke runs to follow)."
+
+[[scenario]]
 name = "dawn-leaves-night-before-sunrise"
 source = "[hypothesis, fitted] docs/spec-notes/world.md §6 'Night key beyond sunrise and sunset' (#2916): the night key lies a third of the transition before sunrise begins (5:20 for the Mojave's 6:00-8:00), so at 06:00 the grade is already part of the way to the sunrise adapter (saturation under the night's and the day's 1.10), as the original's picture under Lake Mead is at 06:00 (observer job o35_uw_dawn)"
 areas = ["renderer", "sky"]
@@ -38115,6 +38258,25 @@ forbid = [
   { text = "co-op test guest: SmokeGuest failed to join", label = "the guest is not refused (the password matches)" },
   { text = "co-op: the lobby browser:", label = "the Browse request does not fail" },
 ]
+[[scenario]]
+name = "coop-browse-location-outdoors"
+source = "[design] docs/design/coop-lobby-browser.md (the Browse table's Location column): a host outdoors lists the place as the Pip-Boy names it, Goodsprings's map region (#5002 test 5: a host in Goodsprings listed none)"
+note = "Hosts a public lobby outdoors in Goodsprings with the matchmaking service in the game (NVF_COOP_SIGNAL=local); the listing's place is logged when it changes, and the Browse tab lists the lobby"
+areas = ["coop", "menus"]
+paths = ["engine/nvforever/src/coop/browse.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/data/read.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Outdoor lobby", NVF_PLAY_TEST_LOBBY = "30:browse,34:row=0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice"]
+run_seconds = 40
+expect = [
+  { re = 'co-op: hosting on UDP port 27993 \(encrypted', label = "the lobby opens" },
+  { text = "co-op: the lobby listing's place: Goodsprings", label = "a host outdoors lists Goodsprings" },
+  { re = 'lobby: Browse row 0: Outdoor lobby \(\w{3}-\w{3}\)', label = "the Browse tab lists the lobby" },
+]
+forbid = [
+  { text = "co-op: the lobby listing's place: (none)", label = "never no place" },
+  { text = "panicked", label = "no panic" },
+]
+
 [[scenario]]
 name = "barter-owned-loose-items"
 source = "#3350 (observer check 256 and its follow-up, 2026-11-28; docs/spec-notes/barter-menu.md §5.1): a merchant's barter menu offers the items it owns lying loose in its cell, as well as its stock; Blake at the Crimson Caravan sells the two medical books Bitter Springs Infirmary Blues asks for, which lie owned by him on the ground and are in no container"
@@ -38261,4 +38423,119 @@ run_seconds = 40
 expect = [
   { text = "dialogue: 0x0014F408 EvaluatePackage drops its pending StartConversation walk-up (#4919)", label = "explorer 01's evp drops his walk-up" },
   { re = 'actors in the player.s way: .*the nearest, 0014F408 .* is (?P<n>[\d.]+) units from touching the player', range = [900, 1400], label = "he is still about 1,200 units off at the end (the original: nobody came in 200 s)" },
+]
+
+[[scenario]]
+name = "automated-fps-benchmark"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "saloon-interior", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames for the requested scene" },
+]
+
+[[scenario]]
+name = "benchmark-ttw-missing"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "ttw", "--plugins", "FalloutNV.esm"]
+run_seconds = 10
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: ttw-.* skipped\.', count = 3, label = "each TTW scene skips on the stock load order" },
+]
+
+[[scenario]]
+name = "benchmark-procedural-physics"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "physics"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "torture-physics", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| torture-physics \| 0 \| 0 \| 0 \| 0 \| 0 \| 1152 \| [0-9.]', label = "report contains the procedural body population and a solver time" },
+]
+
+[[scenario]]
+name = "vault3-captives-out-of-the-fight"
+source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
+note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"
+areas = ["followers", "combat"]
+paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/provocation.rs", "crates/fnv-game/src/combat_group.rs"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:400", NVF_PLAY_TEST_SCRIPT = "1:moveto:0x00096BCE:player:0:-120:0,2:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONTROL = "5:weapon,6:aimactor,6.1:fire,20:fire,21:aimactor,21.1:fire,40:fire,41:aimactor,41.1:fire,60:fire,61:aimactor,61.1:fire,80:fire,81:aimactor,81.1:fire,100:fire" }
+args = ["--cell", "Vault3b", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 150
+expect = [
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "Boone hired: his Follow package" },
+  { re = 'npc combat: CraigBooneREF \S+ fights (?!the player)', label = "Boone joins the fight" },
+]
+forbid = [
+  { re = 'npc combat: CraigBooneREF \S+ fights V3Prisoner', label = "Boone fights a captive" },
+  { re = 'npc combat: V3Prisoner\S* \S+ fights', label = "a captive fights" },
+  { re = 'combat group: \S+ \S+ alarms V3Prisoner', label = "a Fiend's alarm reaches a captive (Unaggressive, Helps Nobody, kin by FiendFriendFaction)" },
+  { re = 'alert: Vault3Prisoner\S* \S+ Normal → Alert: saw an ally fight', label = "a captive takes up a Fiend's fight" },
+]
+
+[[scenario]]
+name = "main-menu-coop-at-start"
+source = "tester report #5136: with Co-op on in the settings, a fresh start's main menu shows Join Lobby and Split Screen without flipping the switch (engine/nvf-play/src/main_menu.rs follow_coop before open_at_start, redraw_needed)"
+areas = ["main-menu", "coop"]
+paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/lobby.rs"]
+env = { NVFOREVER_HOME = "coop-menu-home", NVF_PLAY_TEST_COOP = "on", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--play", "--menu"]
+run_seconds = 10
+expect = [
+  "test aid NVF_PLAY_TEST_COOP: co-op on",
+  { re = 'main menu: open \(\d+ loading screens, 0 saves\)', label = "the menu opens" },
+  { re = 'main menu: entries .*Settings, Join Lobby, ', count = 1, label = "the column is drawn once, with Join Lobby, at start" },
+]
+forbid = [
+  { text = "main menu: entries Continue, New Game, Load Game, Settings, Quit", label = "the column drawn as if Co-op were off" },
+]
+
+[[scenario]]
+name = "sights-cowboy-repeater"
+source = "owner 2026-11-30 (screenshot of the original's Cowboy Repeater down its sights: the rear sight ring about two fifths of the view's height with the front post in it, no hand): the arms rig zooms with the view down the true iron sights and the hand only needs to be 3 units ahead of the eye (engine/nvforever/src/iron_sights.rs MIN_GRIP_AHEAD, player_body.rs lens)"
+note = "Advanced Movement's parts on as in the report; the Cowboy Repeater equipped at 2.5 s, drawn at 4 s, Block held from 8 s; screenshots at 6 s from the hip and at 10 s down the sights (the ring large in the middle, the hand out of the frame)"
+areas = ["combat", "camera"]
+paths = ["engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVCowboyRepeater:1,2:call:player:AddItem:Ammo357Magnum:60,2.5:call:player:EquipItem:WeapNVCowboyRepeater", NVF_PLAY_TEST_CONTROL = "4:weapon,8:aim", NVF_PLAY_TEST_SHOTS = "6:cowboy_hip.png,10:cowboy_sights.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--movement-inertia", "--weapon-handling", "--animation-smoothing", "--weapon-sway", "--head-bob", "--first-person-body"]
+run_seconds = 12
+expect = [
+  { re = 'aim zoom: WeapNVCowboyRepeater \S+ sight FOV', label = "aiming the Cowboy Repeater zooms in" },
+  { re = 'true iron sights: the sights are on the eye', label = "aimed, the Cowboy Repeater's sights come onto the eye" },
+]
+
+[[scenario]]
+name = "sights-trail-carbine"
+source = "owner 2026-11-17 (video of the Trail Carbine down its true iron sights: the right forearm filled the bottom of the view) and 2026-11-30 (the gun closer to the eye, MIN_GRIP_AHEAD 12 -> 3 with the arms zooming with the view): the screenshot is for checking that the forearm stays out of the view (engine/nvforever/src/iron_sights.rs)"
+note = "the Trail Carbine equipped at 2.5 s, drawn at 4 s, Block held from 8 s; screenshot at 10 s down the sights"
+areas = ["combat", "camera"]
+paths = ["engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVTrailCarbine:1,2:call:player:AddItem:Ammo44Magnum:60,2.5:call:player:EquipItem:WeapNVTrailCarbine", NVF_PLAY_TEST_CONTROL = "4:weapon,8:aim", NVF_PLAY_TEST_SHOTS = "10:trail_sights.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--first-person-body"]
+run_seconds = 12
+expect = [
+  { re = 'true iron sights: the sights are on the eye', label = "aimed, the Trail Carbine's sights come onto the eye" },
+]
+
+[[scenario]]
+name = "sights-fire-service-rifle"
+source = "owner 2026-11-30: the Service Rifle fired down its sights clips into the camera on each shot's recoil; screenshots through a shot's kick for checking that the gun stays in front of the camera (engine/nvforever/src/iron_sights.rs, player_body.rs line_up_sights)"
+note = "Advanced Movement's parts on; the Service Rifle equipped at 2.5 s, drawn at 4 s, Block held from 8 s, shots at 10 and 12 s; screenshots at 9.8 s (before), 10.05, 10.12, 10.2 and 10.35 s (the kick)"
+areas = ["combat", "camera"]
+paths = ["engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVServiceRifle:1,2:call:player:AddItem:Ammo556mm:60,2.5:call:player:EquipItem:WeapNVServiceRifle", NVF_PLAY_TEST_CONTROL = "4:weapon,8:aim,10:fire,10.05:fire,12:fire,12.05:fire", NVF_PLAY_TEST_SHOTS = "9.8:service_aimed.png,10.05:service_kick_a.png,10.12:service_kick_b.png,10.2:service_kick_c.png,10.35:service_kick_d.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--movement-inertia", "--weapon-handling", "--animation-smoothing", "--weapon-sway", "--head-bob", "--first-person-body"]
+run_seconds = 14
+expect = [
+  { re = 'combat: kick: shot', label = "the Service Rifle fired" },
+  { re = 'true iron sights: the sights are on the eye', label = "aimed, the Service Rifle's sights come onto the eye" },
+  { re = "true iron sights: a clip's kick kept [0-9]+[.][0-9] units off the eye", label = "the shot's kick is kept off the eye" },
 ]

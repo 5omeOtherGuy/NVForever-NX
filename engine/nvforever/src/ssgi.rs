@@ -27,13 +27,13 @@ use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId,
     CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction,
     DepthStencilState, Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
     ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, UniformBuffer,
+    TextureUsages, TextureViewId, UniformBuffer,
 };
 use bevy::shader::ShaderCacheError;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -157,6 +157,45 @@ struct SsgiView {
     denoised: CachedTexture,
     composite: CachedRenderPipelineId,
     uniform: Buffer,
+    bind_groups: SsgiBindGroupCache,
+}
+
+// The layouts and sampler are fixed by init_pipelines. The keys track all
+// per-view bindings, including the buffer identity rather than its contents.
+type DepthUniformKey = (TextureViewId, BufferId);
+
+#[derive(Default)]
+struct SsgiBindGroupCache {
+    resolve: BindGroupCache<TextureViewId, 2>,
+    // A double-buffered prepass can alternate depth independently of the
+    // two ViewTarget color sources.
+    trace: BindGroupCache<(DepthUniformKey, TextureViewId), 4>,
+    denoise: BindGroupCache<(DepthUniformKey, TextureViewId), 2>,
+    denoise_wide: BindGroupCache<(DepthUniformKey, TextureViewId), 2>,
+    composite: BindGroupCache<(DepthUniformKey, TextureViewId, TextureViewId), 4>,
+}
+
+struct BindGroupCache<K, const N: usize>([Option<(K, BindGroup)>; N]);
+
+impl<K, const N: usize> Default for BindGroupCache<K, N> {
+    fn default() -> Self {
+        Self([const { None }; N])
+    }
+}
+
+impl<K: Eq, const N: usize> BindGroupCache<K, N> {
+    fn get_or_create(&mut self, key: K, create: impl FnOnce() -> BindGroup) -> &BindGroup {
+        // Keep the most recently used entry at the front.
+        if let Some(index) = self.0.iter().position(|entry| {
+            entry.as_ref().is_some_and(|(cached, _)| *cached == key)
+        }) {
+            self.0[..=index].rotate_right(1);
+        } else {
+            self.0.rotate_right(1);
+            self.0[0] = Some((key, create()));
+        }
+        &self.0[0].as_ref().unwrap().1
+    }
 }
 
 fn init_pipelines(
@@ -286,13 +325,14 @@ fn prepare(
     mut textures: ResMut<TextureCache>,
     mut uniform_buffers: ResMut<SsgiUniformBuffers>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
-    views: Query<(
+    mut views: Query<(
         Entity,
         &ExtractedView,
         &Msaa,
         &ScreenSpaceGi,
         Option<&ExtractedCamera>,
         Option<&crate::upscaler::prep::PreparedUpscale>,
+        Option<&mut SsgiView>,
     )>,
     stale: Query<Entity, (With<SsgiView>, Without<ScreenSpaceGi>)>,
 ) {
@@ -301,7 +341,7 @@ fn prepare(
     }
     uniform_buffers.0.retain(|e, _| views.contains(*e));
 
-    for (entity, view, msaa, gi, camera, upscale) in &views {
+    for (entity, view, msaa, gi, camera, upscale, existing) in &mut views {
         let proj_x = view.clip_from_view.x_axis.x;
         let proj_y = view.clip_from_view.y_axis.y;
         let near = view.clip_from_view.w_axis.z;
@@ -385,7 +425,7 @@ fn prepare(
         }
         let Some(buffer) = entry.0.buffer() else { continue };
 
-        commands.entity(entity).insert(SsgiView {
+        let mut prepared = SsgiView {
             format,
             multi,
             resolve,
@@ -393,13 +433,23 @@ fn prepare(
             denoised,
             composite,
             uniform: buffer.clone(),
-        });
+            bind_groups: default(),
+        };
+        if let Some(mut existing) = existing {
+            prepared.bind_groups = std::mem::take(&mut existing.bind_groups);
+            if existing.multi && !multi {
+                prepared.bind_groups.resolve = default();
+            }
+            *existing = prepared;
+        } else {
+            commands.entity(entity).insert(prepared);
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn ssgi_pass(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &SsgiView)>,
+    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &mut SsgiView)>,
     pipelines: Res<SsgiPipelines>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
@@ -407,7 +457,8 @@ fn ssgi_pass(
     mut active_logged: Local<bool>,
     mut error_logged: Local<bool>,
 ) {
-    let (target, prepass, ssgi) = view.into_inner();
+    let (target, prepass, mut ssgi) = view.into_inner();
+    let ssgi = &mut *ssgi;
     if !crate::ssao::format_matches(target, ssgi.format)
         || crate::ssao::depth_multisampled(prepass) != Some(ssgi.multi)
     {
@@ -467,7 +518,10 @@ fn ssgi_pass(
         None
     };
 
-    let Some(prepass_depth_view) = prepass.depth_only_view() else { return };
+    // Core3d's Depth32Float prepass texture has only a depth aspect.
+    // Its cached default view is stable, while DepthStencilAttachment
+    // creates an equivalent depth-only view each frame.
+    let prepass_depth_view = &depth_tex.texture.default_view;
     if !*active_logged {
         info!(
             "ssgi: active (1-bounce HDR half-res trace + plane-aware denoise, {})",
@@ -481,12 +535,14 @@ fn ssgi_pass(
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_ssgi");
 
     let depth_view = if let Some((resolved, resolve_pipeline)) = resolve_pipe {
-        let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
-        let group = device.create_bind_group(
-            "ssgi_resolve_depth_group",
-            &layout,
-            &BindGroupEntries::sequential((prepass_depth_view,)),
-        );
+        let group = ssgi.bind_groups.resolve.get_or_create(prepass_depth_view.id(), || {
+            let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
+            device.create_bind_group(
+                "ssgi_resolve_depth_group",
+                &layout,
+                &BindGroupEntries::sequential((prepass_depth_view,)),
+            )
+        });
         let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("ssgi_resolve_depth_pass"),
@@ -501,7 +557,7 @@ fn ssgi_pass(
             multiview_mask: None,
         });
         pass.set_pipeline(resolve_pipeline);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         &resolved.default_view
@@ -510,14 +566,21 @@ fn ssgi_pass(
     };
 
     let post = target.post_process_write();
-    let uniform_binding = ssgi.uniform.as_entire_binding();
+    let depth_uniform = (depth_view.id(), ssgi.uniform.id());
 
-    let trace_layout = cache.get_bind_group_layout(&pipelines.trace_layout);
-    let trace_group = device.create_bind_group(
-        "ssgi_trace_group",
-        &trace_layout,
-        &BindGroupEntries::sequential((depth_view, uniform_binding.clone(), post.source, &pipelines.sampler)),
-    );
+    let trace_group = ssgi.bind_groups.trace.get_or_create((depth_uniform, post.source.id()), || {
+        let layout = cache.get_bind_group_layout(&pipelines.trace_layout);
+        device.create_bind_group(
+            "ssgi_trace_group",
+            &layout,
+            &BindGroupEntries::sequential((
+                depth_view,
+                ssgi.uniform.as_entire_binding(),
+                post.source,
+                &pipelines.sampler,
+            )),
+        )
+    });
     let mut trace_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_trace_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -532,19 +595,24 @@ fn ssgi_pass(
         multiview_mask: None,
     });
     trace_pass.set_pipeline(trace_pipe);
-    trace_pass.set_bind_group(0, &trace_group, &[]);
+    trace_pass.set_bind_group(0, trace_group, &[]);
     trace_pass.draw(0..3, 0..1);
     drop(trace_pass);
 
-    let denoise_layout = cache.get_bind_group_layout(&pipelines.denoise_layout);
-    let denoise_group = device.create_bind_group(
-        "ssgi_denoise_group",
-        &denoise_layout,
-        &BindGroupEntries::with_indices((
-            (0, depth_view),
-            (1, uniform_binding.clone()),
-            (4, &ssgi.raw.default_view),
-        )),
+    let denoise_group = ssgi.bind_groups.denoise.get_or_create(
+        (depth_uniform, ssgi.raw.default_view.id()),
+        || {
+            let layout = cache.get_bind_group_layout(&pipelines.denoise_layout);
+            device.create_bind_group(
+                "ssgi_denoise_group",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (0, depth_view),
+                    (1, ssgi.uniform.as_entire_binding()),
+                    (4, &ssgi.raw.default_view),
+                )),
+            )
+        },
     );
     let mut denoise_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_denoise_pass"),
@@ -560,18 +628,24 @@ fn ssgi_pass(
         multiview_mask: None,
     });
     denoise_pass.set_pipeline(denoise_pipe);
-    denoise_pass.set_bind_group(0, &denoise_group, &[]);
+    denoise_pass.set_bind_group(0, denoise_group, &[]);
     denoise_pass.draw(0..3, 0..1);
     drop(denoise_pass);
 
-    let denoise_wide_group = device.create_bind_group(
-        "ssgi_denoise_wide_group",
-        &denoise_layout,
-        &BindGroupEntries::with_indices((
-            (0, depth_view),
-            (1, uniform_binding.clone()),
-            (4, &ssgi.denoised.default_view),
-        )),
+    let denoise_wide_group = ssgi.bind_groups.denoise_wide.get_or_create(
+        (depth_uniform, ssgi.denoised.default_view.id()),
+        || {
+            let layout = cache.get_bind_group_layout(&pipelines.denoise_layout);
+            device.create_bind_group(
+                "ssgi_denoise_wide_group",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (0, depth_view),
+                    (1, ssgi.uniform.as_entire_binding()),
+                    (4, &ssgi.denoised.default_view),
+                )),
+            )
+        },
     );
     let mut denoise_wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_denoise_wide_pass"),
@@ -587,20 +661,25 @@ fn ssgi_pass(
         multiview_mask: None,
     });
     denoise_wide_pass.set_pipeline(denoise_wide_pipe);
-    denoise_wide_pass.set_bind_group(0, &denoise_wide_group, &[]);
+    denoise_wide_pass.set_bind_group(0, denoise_wide_group, &[]);
     denoise_wide_pass.draw(0..3, 0..1);
     drop(denoise_wide_pass);
 
-    let composite_layout = cache.get_bind_group_layout(&pipelines.composite_layout);
-    let composite_group = device.create_bind_group(
-        "ssgi_composite_group",
-        &composite_layout,
-        &BindGroupEntries::with_indices((
-            (0, depth_view),
-            (1, uniform_binding),
-            (2, post.source),
-            (4, &ssgi.raw.default_view),
-        )),
+    let composite_group = ssgi.bind_groups.composite.get_or_create(
+        (depth_uniform, post.source.id(), ssgi.raw.default_view.id()),
+        || {
+            let layout = cache.get_bind_group_layout(&pipelines.composite_layout);
+            device.create_bind_group(
+                "ssgi_composite_group",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (0, depth_view),
+                    (1, ssgi.uniform.as_entire_binding()),
+                    (2, post.source),
+                    (4, &ssgi.raw.default_view),
+                )),
+            )
+        },
     );
     let mut composite_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_composite_pass"),
@@ -616,7 +695,7 @@ fn ssgi_pass(
         multiview_mask: None,
     });
     composite_pass.set_pipeline(composite_pipe);
-    composite_pass.set_bind_group(0, &composite_group, &[]);
+    composite_pass.set_bind_group(0, composite_group, &[]);
     composite_pass.draw(0..3, 0..1);
     drop(composite_pass);
 
@@ -626,6 +705,156 @@ fn ssgi_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bind_group_cache_hits_and_rebuilds_when_bindings_change() {
+        let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let layout = device.create_bind_group_layout("ssgi test layout", &[]);
+        let mut cache = BindGroupCache::<_, 1>::default();
+        let mut builds = 0;
+        let mut create = || {
+            builds += 1;
+            device.create_bind_group("ssgi test group", &layout, &[])
+        };
+        let depth = TextureViewId::new();
+        let raw = TextureViewId::new();
+        let uniform = BufferId::new();
+        let key = ((depth, uniform), raw);
+        let original = cache.get_or_create(key, &mut create).id();
+        assert_eq!(cache.get_or_create(key, &mut create).id(), original);
+
+        let resized_depth = TextureViewId::new();
+        let resized_raw = TextureViewId::new();
+        let resized = ((resized_depth, uniform), resized_raw);
+        let after_resize = cache.get_or_create(resized, &mut create).id();
+        assert_ne!(after_resize, original);
+        let new_uniform = ((resized_depth, BufferId::new()), resized_raw);
+        let after_buffer_change = cache.get_or_create(new_uniform, &mut create).id();
+        assert_ne!(after_buffer_change, after_resize);
+        assert_eq!(cache.get_or_create(new_uniform, &mut create).id(), after_buffer_change);
+        assert_eq!(builds, 3);
+    }
+
+    #[test]
+    fn bind_group_cache_reuses_both_ping_pong_sources() {
+        let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let layout = device.create_bind_group_layout("ssgi test layout", &[]);
+        let mut cache = BindGroupCache::<_, 2>::default();
+        let mut builds = 0;
+        let mut create = || {
+            builds += 1;
+            device.create_bind_group("ssgi test group", &layout, &[])
+        };
+        let depth_uniform = (TextureViewId::new(), BufferId::new());
+        let a = (depth_uniform, TextureViewId::new());
+        let b = (depth_uniform, TextureViewId::new());
+        let a_id = cache.get_or_create(a, &mut create).id();
+        let b_id = cache.get_or_create(b, &mut create).id();
+        assert_ne!(a_id, b_id);
+        for (key, id) in [(a, a_id), (b, b_id)].into_iter().cycle().take(16) {
+            assert_eq!(cache.get_or_create(key, &mut create).id(), id);
+        }
+        assert_eq!(builds, 2);
+
+        let c = (depth_uniform, TextureViewId::new());
+        cache.get_or_create(c, || device.create_bind_group("ssgi test group", &layout, &[]));
+        assert_eq!(cache.get_or_create(b, || panic!("evicted most recently used source")).id(), b_id);
+        assert_ne!(
+            cache.get_or_create(a, || device.create_bind_group("ssgi test group", &layout, &[])).id(),
+            a_id,
+        );
+    }
+
+    #[test]
+    fn trace_cache_covers_independent_depth_and_color_pairs() {
+        let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let layout = device.create_bind_group_layout("ssgi test layout", &[]);
+        let mut cache = SsgiBindGroupCache::default();
+        let uniform = BufferId::new();
+        let [depth_a, depth_b, color_a, color_b] = [(); 4].map(|()| TextureViewId::new());
+        let keys = [
+            ((depth_a, uniform), color_a),
+            ((depth_b, uniform), color_b),
+            ((depth_a, uniform), color_b),
+            ((depth_b, uniform), color_a),
+        ];
+        let ids = keys.map(|key| {
+            cache.trace.get_or_create(key, || device.create_bind_group("ssgi test group", &layout, &[])).id()
+        });
+        for (key, id) in keys.into_iter().zip(ids).cycle().take(16) {
+            assert_eq!(cache.trace.get_or_create(key, || panic!("evicted a live depth/color pair")).id(), id);
+        }
+    }
+
+    #[test]
+    fn bind_groups_follow_the_prepared_view_lifetime() {
+        use bevy::render::view::RetainedViewEntity;
+
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let layout = device.create_bind_group_layout("ssgi test layout", &[]);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy::shader::Shader>()
+            .init_resource::<FullscreenShader>()
+            .insert_resource(device.clone())
+            .insert_resource(RenderQueue::new(queue))
+            .insert_resource(PipelineCache::new(device.clone(), true))
+            .init_resource::<TextureCache>()
+            .init_resource::<SsgiUniformBuffers>()
+            .add_systems(Startup, init_pipelines)
+            .add_systems(Update, prepare);
+        let views = [(); 2].map(|()| {
+            app.world_mut().spawn((
+                ExtractedView {
+                    retained_view_entity: RetainedViewEntity::new(Entity::PLACEHOLDER.into(), None, 0),
+                    clip_from_view: bevy::camera::CameraProjection::get_clip_from_view(&PerspectiveProjection::default()),
+                    world_from_view: default(),
+                    clip_from_world: None,
+                    target_format: SSGI_FORMAT,
+                    viewport: UVec4::new(0, 0, 32, 32),
+                    color_grading: default(),
+                    invert_culling: false,
+                },
+                Msaa::Off,
+                ScreenSpaceGi::default(),
+            )).id()
+        });
+        app.update();
+
+        let key = ((TextureViewId::new(), BufferId::new()), TextureViewId::new());
+        let [a, b] = views;
+        let ids = views.map(|entity| {
+            app.world_mut().get_mut::<SsgiView>(entity).unwrap().bind_groups.trace
+                .get_or_create(key, || device.create_bind_group("ssgi test group", &layout, &[]))
+                .id()
+        });
+        assert_ne!(ids[0], ids[1]);
+
+        app.world_mut().entity_mut(a).remove::<ScreenSpaceGi>();
+        app.update();
+        assert!(app.world().get::<SsgiView>(a).is_none());
+        assert_eq!(
+            app.world_mut().get_mut::<SsgiView>(b).unwrap().bind_groups.trace
+                .get_or_create(key, || panic!("another view's toggle invalidated this cache"))
+                .id(),
+            ids[1],
+        );
+
+        app.world_mut().entity_mut(a).insert(ScreenSpaceGi::default());
+        assert!(app.world_mut().despawn(b));
+        app.update();
+        assert!(app.world().get::<SsgiView>(b).is_none());
+        assert_ne!(
+            app.world_mut().get_mut::<SsgiView>(a).unwrap().bind_groups.trace
+                .get_or_create(key, || device.create_bind_group("ssgi test group", &layout, &[]))
+                .id(),
+            ids[0],
+        );
+    }
 
     fn resolved_shader(multisampled: bool) -> String {
         let source = include_str!("ssgi.wesl").replace("\r\n", "\n");

@@ -216,6 +216,13 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   Under an upscaler's expanded depth (`NVF_AO_BEFORE_FSR=0`, the drawn and the picture's
   sizes differ) the full resolution is read at every step, and the pyramid's passes are
   skipped (`ssao.rs` `AmbientOcclusion::reads_pyramid`, the shader's `use_pyramid` test).
+  Physical lighting's macro horizon (§3.25, `macro_sky_visibility`) takes the pyramid by the
+  same rule and condition. Where a step reads the pyramid, the Physical erosion's two diagonal
+  taps (`horizon_sample` 2 texels out, `macro_horizon_sample` 3) are the pyramid level's own
+  texels one out on the diagonal (`pyramid_depth_checked`): 2 pixels at the first level, 4
+  and 8 at the coarser ones, whose texels already dropped a lone nearest depth [design:
+  engineering choice, #5170]. The sun's contact-shadow march (at most 24 pixels) keeps the
+  full resolution.
 - **Pattern**: the slice turn from the 4 × 4 ordered pattern per half-resolution texel (as
   before), the steps' offset from the same cell's sixteen values in another order
   (i → 7i + 5 mod 16), so the denoise's 4 × 4 texels hold every turn and every offset
@@ -309,10 +316,12 @@ lighting it can be kept to the light that a crease really loses.
 **Frame order.** `ao_lighting_pass` runs in `Core3d` after the depth prepass is complete and
 before the main pass (where Bevy's own SSAO runs): the occlusion pass as before, then a
 half-resolution `denoise` pass (`ssao.wesl` `denoise`) that writes, per texel q, the factor of
-full pixel 2q through the apply pass's own filter (`openness_at`, the old estimate and the
-remedies included) with that pixel's distance, into a second two-channel texture. The main
+full pixel 2q through the apply pass's own filter (`openness_at`, the remedies included; the
+old estimate too until #5170) with that pixel's distance, into a second two-channel texture. The main
 pass reads it. Under Physical lighting the textures have four channels and a second, wide
-denoise stage follows (`denoise_wide`, §3.25). Under FSR or DLSS the passes run at the render size, the size the main pass
+denoise stage follows (`denoise_wide`, §3.25). Both stages, the occlusion pass and the
+depth pyramid's passes write every texel of their targets and skip the load (`LoadOp::DontCare`,
+ssao.rs `overwrite_ops`, #5170). Under FSR or DLSS the passes run at the render size, the size the main pass
 draws at (`upscaler/prep.rs`), whatever `NVF_AO_BEFORE_FSR` says. Whenever the passes cannot run
 (a pipeline still compiling, the depth's sample count changing for a frame, no uniform) the
 texture is cleared to "open", so the main pass never reads stale or undefined data. Texel q
@@ -4842,7 +4851,9 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   samples follow §3.1's since #5168: the view-ray bias, and no decay of a horizon from a
   sample off the screen, on the sky, on a first-person shape or in front beyond the radius;
   every depth read leaves first-person shapes out (first-person-depth.md §3), the contact
-  shadow's march included [design]. The lighting reads them inside the physical light
+  shadow's march included [design]. Since #5170 the macro horizon's steps from 8 pixels out
+  read §3.1's depth pyramid, by `gtao_visibility`'s rule, and the wide stage skips its
+  target's load as the other passes do (§3.1.2, "Frame order"). The lighting reads them inside the physical light
   loop (ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl
   `nvf_physical_occlusion`):
   - a 3 × 3 depth-aware tent upsample of the texture, with a near and a soft depth
@@ -4877,6 +4888,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `PHYSICAL_LIFT_SLOPE`, `PHYSICAL_MAX_LIFT`, `PHYSICAL_DARKEN_SLOPE`, `PHYSICAL_MAX_DARKEN` | 0.68, 2.6, 0.45, 1.4 | [design] |
 | `PHYSICAL_METER_FILTER` | 10-98 % | [design] the display-value meter's 10-100 % (eye_adapt.rs `METER_FILTER`) less the brightest 2 % |
 | `MACRO_RADIUS`, `MACRO_STEPS` (ssao.wesl) | 220 units, 8 | [design] about 3 m of architecture |
+| the macro horizon's far steps | §3.1's depth pyramid from 8 pixels out (mip ⌊log₂(reach / 4)⌋), its erosion taps one pyramid texel out on the diagonal | [design: engineering choice, #5170] |
 | `MACRO_FALLOFF_START`, `MACRO_THIN_RISE`, `MACRO_THIN_DECAY` | 0.35, 0.22, 0.55 | [design] |
 | the macro horizon's bias | §3.1's view-ray `DEPTH_BIAS` (0.15 % of the distance), at most 5 % of `MACRO_RADIUS` | [design] since #5168, in place of `MACRO_HORIZON_BIAS` (a cosine bias of 0.04) |
 | `MACRO_FADE_START`, `MACRO_FADE_END` | 3,200, 6,500 units | [design] |
@@ -5390,7 +5402,9 @@ factor each fragment took; on the picture, `post` runs the ground-truth estimate
 factor alone as a grey picture. Anything else is unknown (a warning; the default runs). Since
 #5170 only `post` is read in every build (smoke scenarios run the picture placement with it);
 `view-lighting`, `view` and the aids below are developer aids (builds with `dev-aids`, §3.23),
-and the old estimate (`old`, `view-old`) is gone.
+and the old estimate (`old`, `view-old`) is gone. Physical lighting's occlusion (#4287,
+§3.25: sky visibility, contact shadow, the wide denoise) reads no environment variable of
+its own, so there was nothing of it to put behind `dev-aids`.
 `NVF_PLAY_DEBUG_AO_STRENGTH=<number>` (read once at the start) replaces the ground-truth
 estimate's strength (0.92 in the lighting, `LIGHTING_STRENGTH`; 0.46 on the picture,
 `GTAO_STRENGTH`), held to 0..1; the log line then names it

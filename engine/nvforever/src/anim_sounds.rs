@@ -610,11 +610,6 @@ fn run_script_lines(
 
 fn execute_script_lines(game: &mut fnv_game::Game<'_>, queued: Vec<(FormId, String)>, failed: &mut HashSet<String>) {
     for (actor, cmd) in queued {
-        // `%r` in a key is a line break: the keys of the B42 Interact animations hold two
-        // lines (`DispatchEventAlt "B42Rx"%rprint "..."`) [observed: the keys' bytes in the
-        // `.kf` files].
-        let cmd = cmd.replace("%r", "
-");
         let Err(err) = game.run_anim_script_line(actor, &cmd) else { continue };
         if remember_script_failure(failed, &cmd) {
             debug!("anim scriptline failed on {:08X}: {cmd:?}: {err}", actor.0);

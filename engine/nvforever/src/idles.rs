@@ -465,19 +465,6 @@ fn camera_idle_holds(section: u8) -> bool {
     section != 1 // IDLE Animation Group Section: Movement (fnv_actor::idle::SECTIONS).
 }
 
-/// Whether a first-person idle with a camera node takes the player: look and movement held, the
-/// view the idle's. An activation's idle never does (#2349) and a Movement overlay never does
-/// (`camera_idle_holds`). A script's idle (`ForcePlayIdle`, as Hit - B42 Inject and Interact play
-/// theirs) does only while the script has the movement controls off (`DisablePlayerControls`: the
-/// opening's wake-up, a cutscene): the mods turn them off themselves when they want the player
-/// still (Inject's Hardcore setting, Interact's flagged sequences), so with them on the player
-/// walks and looks on while the idle plays, the camera node moving the view about the player's own
-/// [design, #5023; documented: the mods' scripts read as data, Inject calls
-/// `DisablePlayerControls 0 1 ...` only under `*InC` (its Hardcore setting)].
-pub fn player_idle_holds(source: IdleSource, section: u8, controls_locked: bool) -> bool {
-    source != IdleSource::Activate && camera_idle_holds(section) && (source != IdleSource::Script || controls_locked)
-}
-
 impl PlayerIdles {
     pub fn holds_camera(&self) -> bool {
         self.first.playing().is_some_and(|p| p.holds)
@@ -977,9 +964,6 @@ pub fn drive(
     let dt = time.delta_secs().min(0.1);
     let st = &mut *st;
     let pi = &mut *player_idles;
-    // A script has the movement controls off (`DisablePlayerControls`): a script's idle then holds the player.
-    // Without a script runtime nothing says the controls are on: as before, the idle holds.
-    let locked_now = script.as_deref().is_none_or(|s| s.locks().movement);
     let standing: HashMap<u32, Option<FormId>> = residents.as_deref().map(|r| r.standing().map(|s| (s.actor, s.marker)).collect()).unwrap_or_default();
     // The game state: the game being played, else the residents' own.
     let (game, played) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
@@ -1681,7 +1665,7 @@ pub fn drive(
                 // observer check 131; documented: `_1stperson\skeleton.nif`]. A first-person
                 // arm-only idle (`ForcePlayIdle idle 2`) without `Camera1st` likewise keeps
                 // look and movement free [design].
-                let holds = first && drives_camera && player_idle_holds(source, game.idle_def(idle).map_or(0, |d| d.section), locked_now);
+                let holds = first && drives_camera && source != IdleSource::Activate && camera_idle_holds(game.idle_def(idle).map_or(0, |d| d.section));
                 if holds && pi.held.is_none() {
                     pi.held = player.as_deref().map(|p| Held { feet: p.placed.unwrap_or(p.feet), free: p.feet, heading: p.heading, pitch: p.pitch });
                 }
@@ -2021,20 +2005,6 @@ pub fn report(mut exit: MessageReader<AppExit>, st: Res<Idles>) {
 
 #[cfg(test)]
 mod tests {
-    /// A script's first-person camera idle holds the player only while the script has the movement
-    /// controls off; an activation's never does; a Movement overlay never does.
-    #[test]
-    fn a_scripts_camera_idle_holds_the_player_only_while_controls_are_off() {
-        // Section 0 (Idle), 7 (SpecialIdle), 1 (Movement).
-        for section in [0, 7] {
-            assert!(!player_idle_holds(IdleSource::Script, section, false), "a mod's idle with the controls on lets the player walk and look");
-            assert!(player_idle_holds(IdleSource::Script, section, true), "a cutscene's idle, controls off, holds");
-            assert!(!player_idle_holds(IdleSource::Activate, section, true), "an activation's never does (#2349)");
-            assert!(player_idle_holds(IdleSource::Picked, section, false), "other sources are as they were");
-        }
-        assert!(!player_idle_holds(IdleSource::Script, 1, true), "a Movement overlay never does");
-    }
-
     use super::*;
 
     #[test]

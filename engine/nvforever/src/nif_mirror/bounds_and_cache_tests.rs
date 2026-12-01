@@ -328,3 +328,68 @@ fn mirror_published_cache_clears_stale_emitter_when_placed_particles_disappear()
     assert!(node_without.info.as_ref().and_then(|i| i.emitter).is_none());
     assert!(app.world().resource::<CacheTestMemory>().0.published_models.contains_key(&(R, ModelView::Reference)));
 }
+
+#[test]
+fn startup_player_watch_does_not_mirror_created_actors_until_script_nif_activity() {
+    const CREATED_ACTOR: u32 = 0xFF00_0001;
+    let mut app = App::new();
+    app.init_resource::<Assets<NifMaterial>>();
+    app.init_resource::<Assets<Mesh>>();
+
+    let forms = Box::leak(Box::<fnv_sim::FormStore>::default());
+    let refs = Box::leak(Box::<fnv_sim::RefTable>::default());
+    let mut game = crate::outfits::tests::game(fnv_sim::World::new(forms, refs, Default::default()));
+    // Engine startup (`script.rs`) watches `PLAYER_REF` before any script uses NIF functions.
+    game.scene.watch(FormId::PLAYER_REF);
+
+    let player_root = app
+        .world_mut()
+        .spawn((RefVisual(FormId::PLAYER_REF.0), Name::new("PlayerRoot"), Transform::IDENTITY, GlobalTransform::IDENTITY))
+        .id();
+    let _player_child = app
+        .world_mut()
+        .spawn((Name::new("Head"), Transform::IDENTITY, GlobalTransform::IDENTITY, ChildOf(player_root)))
+        .id();
+
+    let created_root = app
+        .world_mut()
+        .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+        .id();
+    let created_bone = app
+        .world_mut()
+        .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY, ChildOf(created_root)))
+        .id();
+    let skel = nvf_assets::actor::PreparedSkeleton {
+        names: vec![Some("Scene Root".into()), Some("Bip01 Head".into())],
+        parents: vec![None, Some(0)],
+        locals: vec![Transform::IDENTITY, Transform::IDENTITY],
+        ..Default::default()
+    };
+    app.world_mut().entity_mut(created_root).insert(ActorRig {
+        reference: CREATED_ACTOR,
+        base: 0x0010_0001,
+        body: 0x0010_0001,
+        skeleton: "test.nif".into(),
+        skel: std::sync::Arc::new(skel),
+        nodes: vec![created_root, created_bone],
+        base_scale: 1.0,
+    });
+
+    app.insert_resource(CacheTestGame(game))
+        .insert_resource(CacheTestMemory::default())
+        .add_systems(Update, produce_with_cache);
+
+    // Frame 1: only PLAYER_REF was watched at startup; the 0xFF created actor is NOT mirrored.
+    app.update();
+    assert!(app.world().resource::<CacheTestGame>().0.scene.is_watched(FormId::PLAYER_REF));
+    assert!(!app.world().resource::<CacheTestGame>().0.scene.has_script_nif_activity());
+    assert!(!app.world().resource::<CacheTestGame>().0.scene.has_tree(FormId(CREATED_ACTOR), ModelView::Reference));
+    assert!(!app.world().resource::<CacheTestMemory>().0.published_models.contains_key(&(CREATED_ACTOR, ModelView::Reference)));
+
+    // Frame 2: once a script actually queries a NIF tree, #2133 auto-watching activates for 0xFF actors.
+    let _ = app.world_mut().resource_mut::<CacheTestGame>().0.scene.node_for_model(FormId::PLAYER_REF, ModelView::ThirdPerson, "Head");
+    assert!(app.world().resource::<CacheTestGame>().0.scene.has_script_nif_activity());
+    app.update();
+    assert!(app.world().resource::<CacheTestGame>().0.scene.has_tree(FormId(CREATED_ACTOR), ModelView::Reference));
+    assert!(app.world().resource::<CacheTestMemory>().0.published_models.contains_key(&(CREATED_ACTOR, ModelView::Reference)));
+}

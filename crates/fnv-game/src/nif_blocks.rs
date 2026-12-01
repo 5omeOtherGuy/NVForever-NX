@@ -167,6 +167,9 @@ pub struct SceneMirror {
     trees: HashMap<(FormId, ModelView), Vec<SceneNode>>,
     player_view: ModelView,
     watched: HashSet<FormId>,
+    /// True once a script has actually queried or edited a NIF tree (as opposed to engine
+    /// startup calling [`SceneMirror::watch`] for the player's first-person model).
+    script_used: bool,
     edits: Vec<TargetedSceneEdit>,
     attachment_changes: Vec<AttachmentChange>,
     attachment_session: std::sync::Arc<()>,
@@ -225,6 +228,7 @@ impl SceneMirror {
             reference: r, view: self.resolve_view(r, view), target: target.into(), model: model.into(), mode, captured,
         });
         self.watched.insert(r);
+        self.script_used = true;
     }
 
     /// The references whose trees the engine should tell.
@@ -235,6 +239,12 @@ impl SceneMirror {
     /// Whether `r` is currently watched by scripts (O(1) fast-path check).
     pub fn is_watched(&self, r: FormId) -> bool {
         self.watched.contains(&r)
+    }
+
+    /// Whether any script has queried or modified a NIF tree (#2133, #5247). Engine
+    /// startup watching `PLAYER_REF` via [`SceneMirror::watch`] does not set this flag.
+    pub fn has_script_nif_activity(&self) -> bool {
+        self.script_used
     }
 
     /// Have the engine tell `r`'s trees from now on, before any script asks (the player:
@@ -363,6 +373,7 @@ impl SceneMirror {
 
     fn tree_for(&mut self, r: FormId, view: ModelView) -> Option<&mut Vec<SceneNode>> {
         self.watched.insert(r);
+        self.script_used = true;
         let view = self.resolve_view(r, view);
         self.trees.get_mut(&(r, view))
     }
@@ -411,6 +422,7 @@ impl SceneMirror {
     /// `target`.
     pub(crate) fn insert_node(&mut self, r: FormId, target: &str, name: &str, as_parent: bool) -> bool {
         self.watched.insert(r);
+        self.script_used = true;
         let mut views: Vec<ModelView> = self.trees.keys().filter(|(t, _)| *t == r).map(|(_, v)| *v).collect();
         views.sort_by_key(|v| *v as u8);
         let mut any = false;
@@ -464,6 +476,7 @@ impl SceneMirror {
     /// A translation, rotation or scale for the engine, shown in the mirror at once as
     /// the NIF block setters' (SUP's interpolations, `crate::nvse_sup7`).
     pub fn push_edit(&mut self, e: SceneEdit) {
+        self.script_used = true;
         let (view, e) = e.into_model();
         let (r, node) = match &e {
             SceneEdit::Translation { r, node, .. } | SceneEdit::Rotation { r, node, .. } | SceneEdit::Scale { r, node, .. } => (*r, node.clone()),
@@ -491,6 +504,7 @@ impl SceneMirror {
         let key = (r, node.to_ascii_lowercase());
         let v = self.verts.get(&key).cloned();
         self.vert_wanted.insert(key);
+        self.script_used = true;
         v
     }
 

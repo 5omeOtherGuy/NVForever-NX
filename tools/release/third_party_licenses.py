@@ -74,6 +74,14 @@ NOTICES = (
         source="https://github.com/SnapdragonGameStudios/snapdragon-gsr/tree/d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e/sgsr/v2",
         file=REPO / "engine" / "vendor" / "sgsr2" / "LICENSE",
     ),
+    Notice(
+        name="Microsoft mimalloc",
+        what="C allocator library statically built into desktop nvforever via libmimalloc-sys "
+             "(c_src/mimalloc/*/LICENSE; libmimalloc-sys's top-level LICENSE.txt covers only the Rust bindings).",
+        licence="MIT",
+        source="https://github.com/microsoft/mimalloc",
+        file=REPO / "engine" / "nvforever" / "src" / "mimalloc-LICENSE",
+    ),
 )
 
 

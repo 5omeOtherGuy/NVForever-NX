@@ -9,7 +9,7 @@ use crate::graph::{area2, DoorEdge, EdgeKind, NavGraph, Space, NONE};
 use crate::record::tri_flags;
 use serde::Serialize;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Path searches ([`NavGraph::find_path`]) since [`probe::enable`], for attributing
 /// their cost (diagnostics only: never read by the searches; a reader takes differences
@@ -227,6 +227,19 @@ pub const SNAP_RADIUS: f32 = 512.0;
 /// A path search this slow, milliseconds, is said at debug level ([`NavGraph::find_path`],
 /// #3785) [design: a frame's budget].
 const SLOW_SEARCH_MS: f64 = 16.0;
+
+/// A* expands this many triangles before the first, cheap backwards search: a goal on a
+/// small island is decided long before the search spends its 10,000 expansions.
+const REVERSE_PRE_AFTER: usize = 512;
+/// The most triangles that first backwards search visits; small islands are smaller.
+const REVERSE_PRE_CAP: usize = 64;
+/// A* expands this many triangles before the second backwards search, for larger enclosed
+/// pockets. The check costs about 0.5 ms at its cap, which is why it waits this long
+/// (measured: long reachable paths in the battle scenes expand 4,000 to 6,000 triangles,
+/// so they are not touched).
+const REVERSE_CHECK_AFTER: usize = 10_000;
+/// The most triangles that second backwards search visits before it gives up and A* goes on.
+const REVERSE_CHECK_CAP: usize = 4_096;
 
 /// How far a point may be above or below a triangle's surface and still be on it, for
 /// straight-line walks ([`NavGraph::walkable_line`]): less than the gap between levels
@@ -688,6 +701,76 @@ impl NavGraph {
         Ok(Path { legs, length, expanded, start_snap: dist(from.pos, s_at), goal_snap: dist(to.pos, g_at) })
     }
 
+    /// Whether `goal` provably cannot be reached from `start`: a backwards search from
+    /// `goal` over the edges a forward walk could take (reciprocal triangle edges, one-way
+    /// links through [`NavGraph::links_into`], and open doors through
+    /// [`NavGraph::doors_into`]) explored the goal's whole region without meeting `start`.
+    /// `false` when it met the start or the region was larger than `cap`, so A* goes on as
+    /// before. A few thousand triangles here stand in for A*'s 400,000 when the goal sits on
+    /// an island (#2870).
+    pub(crate) fn cannot_reach_from_behind(&self, start: u32, goal: u32, p: &PathParams, doors: bool, door_endpoints: &[u32], cap: usize) -> bool {
+        let mut seen: HashSet<u32> = HashSet::with_capacity(cap.min(4_096));
+        let mut queue: Vec<u32> = Vec::with_capacity(cap.min(4_096));
+        seen.insert(goal);
+        queue.push(goal);
+        let mut at = 0;
+        while at < queue.len() {
+            let v = queue[at];
+            at += 1;
+            if v == start {
+                return false;
+            }
+            // Already-seen triangles are skipped before any edge work: most neighbours of
+            // a triangle are seen, and `back_step` is the expensive part.
+            let push = |u: u32, seen: &mut HashSet<u32>, queue: &mut Vec<u32>| {
+                if !seen.contains(&u) && seen.len() < cap && seen.insert(u) {
+                    queue.push(u);
+                }
+            };
+            for e in 0..3 {
+                let u = self.tris[v as usize].next[e];
+                if u == NONE || seen.contains(&u) {
+                    continue;
+                }
+                // A triangle can point at the same one twice (an internal edge and a ledge,
+                // say): any of its edges that A* may take is enough.
+                if (0..3).any(|k| self.tris[u as usize].next[k] == v && self.back_step(u, k, v, goal, p, door_endpoints)) {
+                    push(u, &mut seen, &mut queue);
+                }
+            }
+            for &(u, ue) in self.links_into.get(&v).map_or(&[][..], Vec::as_slice) {
+                if !seen.contains(&u) && self.back_step(u, ue as usize, v, goal, p, door_endpoints) {
+                    push(u, &mut seen, &mut queue);
+                }
+            }
+            if doors {
+                for &(u, i) in self.doors_into.get(&v).map_or(&[][..], Vec::as_slice) {
+                    if !seen.contains(&u) && self.door_open(&self.doors[&u][i], p) {
+                        push(u, &mut seen, &mut queue);
+                    }
+                }
+            }
+            if seen.len() >= cap {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the forward step `u` along edge `ue` onto `v` is one A* may take: passable,
+    /// and not an edge narrower than the actor between two outline vertices (A* exempts the
+    /// goal, so this does too).
+    fn back_step(&self, u: u32, ue: usize, v: u32, goal: u32, p: &PathParams, door_endpoints: &[u32]) -> bool {
+        if self.passable_for_path(u, ue, p, door_endpoints).is_none() {
+            return false;
+        }
+        let (l, r) = self.portal(u, ue);
+        let tri = &self.tris[u as usize];
+        let tight = self.boundary_vertex[tri.v[ue] as usize] && self.boundary_vertex[tri.v[(ue + 1) % 3] as usize];
+        // The same narrow-edge rule `search` applies to each edge it takes.
+        !(tight && dist(l, r) < p.radius && v != goal)
+    }
+
     /// A* from triangle `start` (entered at `s_at`) to `goal` (`g_at`, in `goal_space`):
     /// the triangles and how each was entered, and how many were expanded.
     #[allow(clippy::too_many_arguments)]
@@ -705,6 +788,8 @@ impl NavGraph {
         nodes.insert(start, Node { g: 0.0, via: Via::Start, at: s_at, closed: false });
         open.push(Open(h(start, s_at), start));
         let mut expanded = 0usize;
+        let mut pre_checked = false;
+        let mut reverse_checked = false;
         let mut found = false;
         while let Some(Open(_, t)) = open.pop() {
             let node = nodes[&t];
@@ -720,6 +805,18 @@ impl NavGraph {
             if expanded > p.max_expanded {
                 return Err(PathError::TooFar { expanded });
             }
+            if !pre_checked && expanded >= REVERSE_PRE_AFTER {
+                pre_checked = true;
+                if self.cannot_reach_from_behind(start, goal, p, doors, door_endpoints, REVERSE_PRE_CAP) {
+                    return Err(PathError::Unreachable { expanded });
+                }
+            }
+            if !reverse_checked && expanded >= REVERSE_CHECK_AFTER {
+                reverse_checked = true;
+                if self.cannot_reach_from_behind(start, goal, p, doors, door_endpoints, REVERSE_CHECK_CAP) {
+                    return Err(PathError::Unreachable { expanded });
+                }
+            }
             let factor = self.cost_factor(t, p);
             let mut relax = |n: u32, via: Via, at: [f32; 3], step: f32, nodes: &mut HashMap<u32, Node>| {
                 let g = node.g + step;
@@ -733,7 +830,8 @@ impl NavGraph {
                 let Some(n) = self.passable_for_path(t, e, p, door_endpoints) else { continue };
                 let (l, r) = self.portal(t, e);
                 // Too narrow for the actor: an edge between two outline vertices that is
-                // narrower than the actor's clearance radius.
+                // narrower than the actor's clearance radius. The backwards search applies
+                // the same rule (`back_step`).
                 let tri = &self.tris[t as usize];
                 let width = dist(l, r);
                 let tight = self.boundary_vertex[tri.v[e] as usize] && self.boundary_vertex[tri.v[(e + 1) % 3] as usize];

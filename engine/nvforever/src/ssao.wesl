@@ -1,21 +1,22 @@
 // Screen-space ambient occlusion from the depth prepass (ssao.rs; enhanced graphics,
-// docs/design/graphics-enhanced.md §3.1). Entry `occlusion` runs at half resolution: for
-// each 2 x 2 block of the picture it works out how open the block's top-left pixel is
-// (1 open, 0 closed) and writes that with the pixel's distance into a texture of its own;
-// entry `apply` denoises that over the 4 x 4 texels its sample pattern repeats over, keeping
-// to texels on this pixel's surface (so nothing bleeds across a depth edge), and
-// multiplies the picture by it. Under FSR the passes run at the render size before FSR
-// instead, and entry `multiply` gives the factor to a blend (ssao.rs `ao_before_fsr`). In
-// the lighting (ssao.rs `ao_lighting_pass`) entry `denoise` writes the denoised factor per
-// half-resolution texel for the lighting to read instead. An engineering choice, not the
-// original game's.
+// docs/design/graphics-enhanced.md §3.1): ground-truth ambient occlusion (Jimenez, Wu,
+// Pesce, Jarabo, "Practical Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH
+// 2016 course; `gtao_visibility`).
 //
-// Two estimates of the openness [engineering choice, #2897]: ground-truth ambient occlusion
-// (`gtao_visibility`, the default) and the older count of buried samples on a spiral
-// (`old_openness`, kept as the fallback: `NVF_PLAY_DEBUG_AO=old`, ssao.rs).
+// Passes:
+// - `resolve_depth` (MSAA only): copies sample 0 to a single-sampled depth target.
+// - `downsample_depth_0` / `downsample_depth_mip`: builds a 3-mip half/quarter/eighth-res
+//   reverse-Z depth pyramid (`R32Float`) using the 2nd-smallest depth in each 2 x 2 block so
+//   outer horizon steps stay cache-friendly without dilating thin 1-pixel foliage into dark
+//   halos or inventing phantom mid-air depths across edges.
+// - `occlusion` (half resolution): evaluates GTAO at pixel 2q using full-res depth for inner
+//   contact steps (< 8 px) and pyramid mips for outer steps, writing (openness, min(dist, SKY)).
+// - `denoise` (half resolution, lighting placement): symmetric plane/distance-aware filter
+//   centred on 2q that preserves exact 4 x 4 Bayer phase cancellation.
+// - `apply` / `multiply` (picture placement fallback): full-resolution denoise + multiply.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import nvf_assets::first_person_depth::{FIRST_PERSON_DEPTH_SHARE, unsqueeze};
+import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 
 struct Ao {
     // x: radius (game units), y: strength, z: the projection's near plane, w: the
@@ -25,22 +26,16 @@ struct Ao {
     // largest radius on the screen (a share of the height); w: the distance where the fade starts.
     proj: vec4<f32>,
     // x, y: the size the depth prepass was drawn at; z, w: the picture's size. They differ
-    // under FSR's upscaling (fsr.rs `prepare`), whose depth is expanded to the picture's
-    // size by nearest texels (fsr_depth.wgsl `expand_depth`); all 1 otherwise.
+    // under an upscaler's expanded depth (`NVF_AO_BEFORE_FSR=0`); all 1 otherwise.
     render_scale: vec4<f32>,
     // x, y: the size of the picture the passes cover, from the top left of the depth
-    // texture: FSR's render size while the occlusion is applied before FSR (entry
-    // `multiply`, ssao.rs `ao_before_fsr`); 0 for the depth texture's whole size.
+    // texture: the render size under a temporal upscaler; 0 for the depth texture's whole size.
     area: vec4<f32>,
-    // x: 1 for the old estimate, 0 for ground-truth ambient occlusion; y: 1 to show the
-    // factor alone as a grey picture (debug switch NVF_PLAY_DEBUG_AO, ssao.rs `AoDebug`);
-    // z: 1 when the occlusion is asked for in the lighting (ssao.rs; not read here); w unused.
+    // x: unused (0); y: 1 to show the factor alone as grey (debug switch NVF_PLAY_DEBUG_AO);
+    // z: 1 when the occlusion is asked for in the lighting (ssao.rs; not read here); w: level.
     mode: vec4<f32>,
-    // The candidate remedies for the ground-truth estimate's shimmer on plants (debug aid
-    // NVF_PLAY_DEBUG_AO_VARIANT, ssao.rs `AoVariant`), all 0 for the estimate as shipped:
-    // x slice directions (0: SLICES), y depth samples on each side of a slice (0: STEPS),
-    // z the VARIANT_* flags, w 0 for the sample pattern as it lies, else 1 + the frame's
-    // number in 0..15 (`frame_shift`: while the camera jitters).
+    // x: slice directions (0: SLICES), y: depth samples on each side of a slice (0: STEPS),
+    // z: VARIANT_* flags (VARIANT_SOFT, VARIANT_THIN), w: 0 for the static pattern, else 1 + frame in 0..15.
     variant: vec4<f32>,
     // View-space world-up direction (xyz) and macro sky-visibility strength (w: 0 off).
     up_view: vec4<f32>,
@@ -56,10 +51,10 @@ struct Ao {
 @group(0) @binding(3) var screen_sampler: sampler;
 // Half resolution: r how open, g the distance (game units).
 @group(0) @binding(4) var openness: texture_2d<f32>;
+// Half/quarter/eighth-resolution reverse-Z depth pyramid (`R32Float`), used by
+// `occlusion` (all mips) and `downsample_depth_mip` (source mip view).
+@group(0) @binding(5) var depth_pyramid: texture_2d<f32>;
 
-const SAMPLES: i32 = 12;
-// Turns of the sample spiral.
-const TURNS: f32 = 3.0;
 // The distance written for depth 0, and the most any texel holds: half floats end at
 // 65,504, and the sky dome lies in the depth prepass at 175,000 units or more. Far beyond
 // the fade, so nothing compares against it but other far texels.
@@ -70,18 +65,13 @@ const SKY: f32 = 60000.0;
 fn texel(open: f32, dist: f32) -> vec4<f32> {
     return vec4(open, min(dist, SKY), 1.0, 1.0);
 }
-// Below this cosine between the normal and a sample a surface does not occlude itself.
-const BIAS: f32 = 0.12;
-const TAU: f32 = 6.2831853;
+
 const PI: f32 = 3.14159265;
 const HALF_PI: f32 = 1.57079633;
 
-// Ground-truth ambient occlusion, the constants of the shader side (the strength and the
-// radius are ssao.rs's; ssao.rs `GTAO_SLICES`/`GTAO_STEPS` mirror the first two, a test
-// keeps them the same) [engineering choice: to be traded against the cost once measured].
-// Slice directions per pixel (each a line through the pixel, both sides marched).
+// Ground-truth ambient occlusion constants (ssao.rs `GTAO_SLICES`/`GTAO_STEPS` mirror the
+// first two; a test keeps them the same).
 const SLICES: i32 = 2;
-// Depth samples on each side of a slice.
 const STEPS: i32 = 4;
 // Depth bias along the view vector (share of view distance, capped at a share of the
 // occlusion radius): keeps a flat surface from occluding itself without capping sample
@@ -96,65 +86,37 @@ const FIRST_PERSON_THRESHOLD: f32 = 1.0 - FIRST_PERSON_DEPTH_SHARE;
 // not the pixel's surface (`normal_at`, `depth_gradient`) [design: engineering choice].
 const STEP_REJECT_RATIO: f32 = 0.2;
 // An occluder counts fully within this share of the squared radius (half the radius) and
-// not at all at the radius: the falloff by distance that keeps a thin thing far in front
-// of a surface (a post before a wall) from hiding the surface's whole sky.
+// not at all at the radius [engineering choice].
 const FALLOFF_START: f32 = 0.25;
 // The denoise keeps texels within this share of the distance (plus one unit) of the
-// distance this pixel's plane has at them.
+// distance this pixel's plane has at them [engineering choice].
 const DENOISE_TOLERANCE: f32 = 0.03;
-// Where the plane-aware weights of the 16 texels add up to less than PLANE_WEIGHT_FEW
-// (depth with no plane: alpha-tested plants, grass, a bush's leaves) the denoise weighs
-// the texels by their gap to this pixel's own distance alone, within FALLBACK_TOLERANCE of
-// it (plus one unit: the old blur's weight); above PLANE_WEIGHT_FEW + PLANE_WEIGHT_BLEND
-// by the plane alone; smoothly between, so no edge is drawn where it changes. Without it a
-// bush kept its own texel and one or two others, and the 4 x 4 turns showed as a grain
-// [observed, 2026-11-18, main session's runs: the occlusion-alone pictures at Goodsprings]
-// [engineering choice: the values, to be confirmed in pictures].
+// Where the plane-aware weights sum below PLANE_WEIGHT_FEW (depth with no plane: bushes,
+// grass) the denoise blends smoothly to the tighter distance-only fallback
+// (`FALLBACK_TOLERANCE`) [engineering choice].
 const PLANE_WEIGHT_FEW: f32 = 1.0;
 const PLANE_WEIGHT_BLEND: f32 = 2.0;
 const FALLBACK_TOLERANCE: f32 = 0.05;
 
-// The candidate remedies for the shimmer on plants (`Ao.variant.z`; ssao.rs `AoVariant`
-// mirrors the values, a test keeps them the same) [engineering choice: experiments, to be
-// measured; the one kept gets its own constants and the others go].
-// `wide` and `wide6`: where few texels lie on the pixel's plane (`sparse` below), the denoise
-// also reads the ring of texels around its 4 x 4, out to 8 x 8 (`wide`) or 6 x 6 (`wide6`).
-const VARIANT_WIDE: u32 = 1u;
-const VARIANT_WIDE6: u32 = 2u;
 // `soft`: where few texels lie on the pixel's plane, the result is pulled towards the plain
 // mean of the texels within SOFT_TOLERANCE of the pixel's distance (every turn of the 4 x 4
-// pattern once, at whatever depth), by up to SOFT_PULL.
+// pattern once, at whatever depth), by up to SOFT_PULL. Part of the lighting's default
+// (ssao.rs `LIGHTING_VARIANT`; ssao.rs mirrors this value).
 const VARIANT_SOFT: u32 = 4u;
-// `thin`: a sample below the horizon found so far lowers it by THIN_DECAY of the way down
-// to that sample (never below the hemisphere's edge), so a single leaf in front no longer
-// stands for a wall behind it.
-const VARIANT_THIN: u32 = 8u;
-// `nearest`: under multisampling every depth read takes the nearest of the pixel's samples
-// instead of sample 0. The prepass writes a cut-out's soft edge as a sample mask whose first
-// sample changes from pixel to pixel (nvf_assets coverage.wesl `sample_mask`, start
-// (x + 2y) mod n), so sample 0 holds the leaf from a share of the pixel that changes from
-// pixel to pixel too (4x: 1/8, 7/8, 5/8, 3/8): on every leaf's edge band the depth this pass
-// read was an ordered dither of leaf and background, which moves as the leaves sway. The
-// nearest sample holds the leaf wherever any sample does, the same share everywhere; on a
-// plane it is the same corner of every pixel, so the neighbouring depths stay a plane.
-const VARIANT_NEAREST: u32 = 16u;
 // How plane-less the neighbourhood is, from the plane-aware weights of the 16 texels: 1 at
-// or below SPARSE_FULL (where today's weights have gone over to the distance's fallback
+// or below SPARSE_FULL (where the weights have gone over to the distance's fallback
 // wholly), 0 from SPARSE_NONE (half the texels on the plane). A leaf card is a plane of
-// its own, so a pixel on one often has three to six texels on its plane: the filter was
-// planar there yet averaged only those few of the sixteen turns.
+// its own, so a pixel on one often has three to six texels on its plane.
 const SPARSE_FULL: f32 = 3.0;
 const SPARSE_NONE: f32 = 8.0;
 const SOFT_TOLERANCE: f32 = 0.5;
 const SOFT_PULL: f32 = 0.75;
+// `thin` occluder flag (`Ao.variant.z`; ssao.rs mirrors this value).
+const VARIANT_THIN: u32 = 8u;
 const THIN_DECAY: f32 = 0.25;
 
-// Where the 4 x 4 sample pattern lies this frame: moved by a cell of its own grid each
-// frame while the camera jitters (TAA, FSR, DLSS; ssao.rs `follow_projection`), through
-// all sixteen. The denoise's 4 x 4 texels still hold every turn once, so a plane's factor
-// does not change; where few texels share a pixel's surface (leaves, silhouettes) the
-// grain that was fixed on the screen, which no temporal method could average, becomes
-// noise that one does.
+// Where the 4 x 4 sample pattern lies this frame: shifted each frame while a temporal
+// anti-aliasing method or upscaler is actively jittering (`ssao.rs` / `upscaler/prep.rs`).
 fn frame_shift() -> vec2<i32> {
     let f = i32(ao.variant.w);
     if f == 0 {
@@ -171,8 +133,7 @@ fn dims() -> vec2<i32> {
     return vec2<i32>(textureDimensions(depth));
 }
 
-// Whether a raw reverse-Z depth value belongs to a squeezed first-person shape
-// (arms, weapon, Pip-Boy; nvf_assets first_person_depth.wesl).
+// Whether a raw reverse-Z depth value belongs to a squeezed first-person shape.
 fn is_first_person_depth(raw: f32) -> bool {
     return raw > FIRST_PERSON_THRESHOLD;
 }
@@ -181,9 +142,6 @@ fn is_first_person_depth(raw: f32) -> bool {
 // First-person shapes (squeezed into [1 - FIRST_PERSON_DEPTH_SHARE, 1]) are excluded
 // (returned as 0) so the player's weapon and arms neither receive nor cast world AO.
 fn depth_at(p: vec2<i32>) -> f32 {
-    if (u32(ao.variant.z) & VARIANT_NEAREST) != 0u {
-        return nearest_depth_at(p);
-    }
     let raw = textureLoad(depth, clamp(p, vec2(0), dims() - 1), 0);
     if raw <= 0.0 || is_first_person_depth(raw) {
         return 0.0;
@@ -191,22 +149,49 @@ fn depth_at(p: vec2<i32>) -> f32 {
     return raw;
 }
 
-// Variant `nearest`: the nearest (largest, reverse z) non-first-person sample at pixel `p`.
-fn nearest_depth_at(p: vec2<i32>) -> f32 {
-    let q = clamp(p, vec2(0), dims() - 1);
-    var d = 0.0;
-    for (var s = 0; s < depth_samples(); s++) {
-        let raw = textureLoad(depth, q, s);
-        if raw > 0.0 && !is_first_person_depth(raw) {
-            d = max(d, raw);
-        }
-    }
-    return d;
+// Second-smallest of four values (branchless 4-element sorting network) [engineering
+// choice, #5170]: in reverse-Z, selects an actual surface depth from the 2 x 2 block
+// (avoiding mid-air depth averages across silhouettes) while dropping any single nearest
+// 1-pixel outlier so thin foliage does not dilate into coarser pyramid mips.
+fn second_smallest(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    let lo0 = min(a, b);
+    let hi0 = max(a, b);
+    let lo1 = min(c, d);
+    let hi1 = max(c, d);
+    return min(max(lo0, lo1), min(hi0, hi1));
 }
 
-// The depth texture's samples a pixel (1 without multisampling).
-@if(MULTISAMPLED) fn depth_samples() -> i32 { return i32(textureNumSamples(depth)); }
-@if(!MULTISAMPLED) fn depth_samples() -> i32 { return 1; }
+// Mip 0 of `depth_pyramid` (half resolution): downsamples the full-resolution depth prepass.
+@fragment
+fn downsample_depth_0(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(in.position.xy)) * 2;
+    let d00 = depth_at(p);
+    let d10 = depth_at(p + vec2(1, 0));
+    let d01 = depth_at(p + vec2(0, 1));
+    let d11 = depth_at(p + vec2(1, 1));
+    return vec4(second_smallest(d00, d10, d01, d11), 0.0, 0.0, 0.0);
+}
+
+// Coarser mips of `depth_pyramid` (quarter, eighth resolution): downsamples the previous mip.
+@fragment
+fn downsample_depth_mip(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let src_max = vec2<i32>(textureDimensions(depth_pyramid, 0)) - 1;
+    let p = vec2<i32>(floor(in.position.xy)) * 2;
+    let d00 = textureLoad(depth_pyramid, clamp(p, vec2(0), src_max), 0).r;
+    let d10 = textureLoad(depth_pyramid, clamp(p + vec2(1, 0), vec2(0), src_max), 0).r;
+    let d01 = textureLoad(depth_pyramid, clamp(p + vec2(0, 1), vec2(0), src_max), 0).r;
+    let d11 = textureLoad(depth_pyramid, clamp(p + vec2(1, 1), vec2(0), src_max), 0).r;
+    return vec4(second_smallest(d00, d10, d01, d11), 0.0, 0.0, 0.0);
+}
+
+// The depth value at texel `t` of pyramid level `level`, or 0 when `t` lies outside it.
+fn pyramid_depth_checked(t: vec2<i32>, level: i32) -> f32 {
+    let level_size = vec2<i32>(textureDimensions(depth_pyramid, level));
+    if any(t < vec2(0)) || any(t >= level_size) {
+        return 0.0;
+    }
+    return textureLoad(depth_pyramid, t, level).r;
+}
 
 // Project a view-space position back to screen pixels (y down).
 fn project_view(v: vec3<f32>, size: vec2<f32>) -> vec2<f32> {
@@ -222,7 +207,7 @@ fn pattern_2x2(p: vec2<i32>) -> f32 {
 }
 
 // The view-space position of pixel `p` at depth value `d` (reverse infinite z:
-// distance = near / d), looking down −z.
+// distance = near / d), looking down -z.
 fn view_pos(p: vec2<f32>, d: f32) -> vec3<f32> {
     let size = vec2<f32>(dims());
     let ndc = vec2(p.x / size.x * 2.0 - 1.0, 1.0 - p.y / size.y * 2.0);
@@ -230,8 +215,8 @@ fn view_pos(p: vec2<f32>, d: f32) -> vec3<f32> {
     return vec3(ndc.x * z / ao.proj.x, ndc.y * z / ao.proj.y, -z);
 }
 
-// The texel of the depth as drawn that the pixel centred at `p` shows, as fsr_depth.wgsl
-// `expand_depth` picks it; without upscaling, the pixel itself.
+// The texel of the depth as drawn that the pixel centred at `p` shows; without expanded
+// upscaled depth, the pixel itself.
 fn drawn_texel(p: vec2<f32>) -> vec2<f32> {
     return floor(p * ao.render_scale.xy / ao.render_scale.zw);
 }
@@ -259,11 +244,9 @@ fn texel_depth_checked(t: vec2<f32>, max_t: vec2<f32>) -> f32 {
     return texel_depth(t);
 }
 
-// The view-space normal at pixel `px`, whose depth is `d`: from the neighbouring texels of
-// the depth as drawn, on each axis the valid in-bounds side with the smaller reverse-Z step
-// (planes are linear in reverse-Z `d = near / z`), so edges and viewport borders do not bend
-// it. Thin 1-pixel foliage flanked by sky or depth jumps on both sides falls back to facing
-// the camera (`v`).
+// The view-space normal at pixel `px`, whose depth is `d`: from the valid in-bounds
+// neighbouring texels on the side with the smaller reverse-Z step, falling back to facing
+// the camera (`v`) on 1-pixel foliage flanked by sky or depth discontinuities.
 fn normal_at(px: vec2<i32>, d: f32) -> vec3<f32> {
     let t = drawn_texel(vec2<f32>(px) + 0.5);
     let max_t = drawn_max();
@@ -304,17 +287,15 @@ fn normal_at(px: vec2<i32>, d: f32) -> vec3<f32> {
     return n;
 }
 
-// The 4 x 4 ordered pattern that turns each pixel's spiral (0..1).
+// The 4 x 4 ordered pattern that turns each pixel's slices (0..1).
 fn pattern(p: vec2<i32>) -> f32 {
     var b = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
     let i = (p.y & 3) * 4 + (p.x & 3);
     return (b[i] + 0.5) / 16.0;
 }
 
-// The offset of the first step along each side of a slice (0..1), from the same 4 x 4
-// cell as `pattern` but its sixteen values in another order (i -> 7i + 5 mod 16, a
-// permutation), so within the denoise's 4 x 4 texels every turn and every offset occurs
-// once and the two do not run together.
+// The offset of the first step along each side of a slice (0..1), a permutation of `pattern`
+// so turns and step offsets do not correlate within the denoise footprint.
 fn step_offset(p: vec2<i32>) -> f32 {
     let k = i32(pattern(p) * 16.0);
     return (f32((k * 7 + 5) & 15) + 0.5) / 16.0;
@@ -338,23 +319,12 @@ fn occlusion(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let n = normal_at(px, d);
     let radius = ao.params.x;
     let size = vec2<f32>(dims());
-    // The largest radius on the screen is a share of the picture's height (ssao.rs
-    // `MAX_SCREEN_RADIUS`), so every size shades as far.
     let on_screen = min(radius * ao.proj.y * 0.5 * size.y / dist, ao.proj.z * size.y);
     if on_screen < 1.0 {
         return texel(1.0, dist);
     }
-    var open = 1.0;
     let centre = view_pos(texel_centre(drawn_texel(c)), d);
-    if ao.mode.x > 0.5 {
-        open = old_openness(half, c, p, n, on_screen);
-    } else {
-        // The centre at the centre of the drawn texel the pixel shows (as `normal_at` and
-        // `horizon_sample` take positions): under an upscaler's expanded depth
-        // (NVF_AO_BEFORE_FSR=0) a display pixel's centre with its texel's depth lies off the
-        // surface and occluded itself; without upscaling it is the pixel's centre.
-        open = 1.0 - ao.params.y * (1.0 - gtao_visibility(half, c, centre, n, on_screen));
-    }
+    let open = 1.0 - ao.params.y * (1.0 - gtao_visibility(half, c, centre, n, on_screen));
     // Never NaN nor outside 0..1 (comparisons with NaN are false).
     let safe = select(1.0, clamp(open, 0.0, 1.0), open >= 0.0);
     let local_ao = mix(1.0, safe, fade);
@@ -364,59 +334,21 @@ fn occlusion(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var sky_vis = 1.0;
     var contact = 1.0;
     // A first-person pixel never gets here: `depth_at` reads it as the sky.
-    if ao.mode.x <= 0.5 {
-        if ao.up_view.w > 0.001 {
-            sky_vis = macro_sky_visibility(half, c, centre, n, dist);
-        }
-        if ao.sun_view.w > 0.001 {
-            contact = sun_contact_shadow(half, centre, n, dist);
-        }
+    if ao.up_view.w > 0.001 {
+        sky_vis = macro_sky_visibility(half, c, centre, n, dist);
+    }
+    if ao.sun_view.w > 0.001 {
+        contact = sun_contact_shadow(half, centre, n, dist);
     }
     let sky_safe = select(1.0, clamp(sky_vis, 0.0, 1.0), sky_vis >= 0.0);
     let contact_safe = select(1.0, clamp(contact, 0.0, 1.0), contact >= 0.0);
     return vec4(local_ao, min(dist, SKY), sky_safe, contact_safe);
 }
 
-// The old estimate: 12 samples on a 3-turn spiral, each occluding by its cosine to the
-// normal above BIAS, fading out between half and the whole radius; the strength applied.
-fn old_openness(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on_screen: f32) -> f32 {
-    let radius = ao.params.x;
-    // Turned by the half-resolution texel, so the 4 x 4 blur in `apply` sees every turn.
-    let turn = pattern(half + frame_shift()) * TAU;
-    var sum = 0.0;
-    for (var i = 0; i < SAMPLES; i++) {
-        let a = (f32(i) + 0.5) / f32(SAMPLES);
-        let angle = a * TURNS * TAU + turn;
-        let q = c + vec2(cos(angle), sin(angle)) * a * on_screen;
-        let qd = depth_at(vec2<i32>(floor(q)));
-        if qd <= 0.0 {
-            continue;
-        }
-        let v = view_pos(floor(q) + 0.5, qd) - p;
-        let vv = dot(v, v);
-        let cosine = dot(v, n) * inverseSqrt(max(vv, 1e-4));
-        // Nothing from beyond the radius, full weight within half of it.
-        let range = 1.0 - smoothstep(0.25, 1.0, vv / (radius * radius));
-        sum += max(cosine - BIAS, 0.0) * range;
-    }
-    return 1.0 - ao.params.y * sum / f32(SAMPLES) * 2.0;
-}
-
 // Ground-truth ambient occlusion [documented: Jimenez, Wu, Pesce, Jarabo, "Practical
-// Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course, the
-// horizon-based visibility integral; written from the paper's maths, no code copied]: the
-// cosine-weighted share of the hemisphere above pixel `c` (view-space position `p`,
-// normal `n`) that the depth leaves open, 1 open, 0 closed. Per slice (a direction on
-// the screen through the pixel and the view vector) the depth is marched outwards on both
-// sides for the highest horizon, and the visible arc between the two horizons integrated
-// analytically against the normal projected into the slice.
-//
-// [engineering choice, own maths] The slices' sum is divided by the same slices' integral
-// with nothing in the way, not by their count: with a few slices the plain mean is 1 for
-// open ground only on average over the directions (for a surface tilted by a from the
-// view a slice gives between cos a and cos a + a sin a), which the pattern would show as
-// a grain on open ground. The ratio is exactly 1 there with any slice count and tends to
-// the same integral as the slices increase.
+// Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course]: cosine-
+// weighted visible share of the hemisphere above `p`, normalized by the slices' unblocked
+// integral so flat planes stay exactly 1 at any slice count.
 fn gtao_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on_screen: f32) -> f32 {
     let size = vec2<f32>(dims());
     let radius = ao.params.x;
@@ -427,39 +359,30 @@ fn gtao_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on
     let offset = step_offset(half + frame_shift());
     var visible = 0.0;
     var unblocked = 0.0;
-    // The variants' slice and step counts (NVF_PLAY_DEBUG_AO_VARIANT); SLICES and STEPS
-    // otherwise. The slices stay evenly spread over the half turn: slice k of n at
-    // (k + turn) pi / n, the sixteen turns between them.
     let slices = select(SLICES, i32(ao.variant.x), ao.variant.x > 0.5);
     let steps = select(STEPS, i32(ao.variant.y), ao.variant.y > 0.5);
     let thin = (u32(ao.variant.z) & VARIANT_THIN) != 0u;
+    let use_pyramid = ao.render_scale.x == ao.render_scale.z;
+    let pyramid_mips = i32(textureNumLevels(depth_pyramid));
     for (var k = 0; k < slices; k++) {
         let phi = (f32(k) + turn) * PI / f32(slices);
-        // The slice's direction on the screen (pixels, y down) and in view space (y up).
         let dir = vec2(cos(phi), sin(phi));
         let along = vec3(dir.x, -dir.y, 0.0);
-        // The slice's tangent: in the slice, perpendicular to the view vector, towards `dir`.
         let tangent = normalize(along - v * dot(along, v));
-        // The normal projected into the slice: its length and its angle from the view
-        // vector, positive towards `dir`.
         let nt = dot(n, tangent);
         let nv = dot(n, v);
         let np_len = length(vec2(nt, nv));
         let gamma = select(0.0, atan2(nt, nv), np_len > 1e-6);
         let sin_g = sin(gamma);
         let cos_g = cos(gamma);
-        // The highest horizon on each side as its cosine from the view vector, starting at
-        // the edge of the normal's hemisphere (angle gamma + pi/2 towards `dir`, gamma - pi/2
-        // away from it).
         var c_pos = -sin_g;
         var c_neg = sin_g;
         for (var j = 0; j < steps; j++) {
             let f = (f32(j) + offset) / f32(steps);
-            // From a pixel away out to the radius on the screen, closer together near the
-            // pixel, where the contact shadows are [engineering choice].
             let reach = 1.0 + f * f * (on_screen - 1.0);
-            let s_pos = horizon_sample(c + dir * reach, p, v, bias, -sin_g, size, radius);
-            let s_neg = horizon_sample(c - dir * reach, p, v, bias, sin_g, size, radius);
+            let mip = select(0, clamp(i32(floor(log2(max(reach * 0.25, 1.0)))), 0, pyramid_mips), use_pyramid);
+            let s_pos = horizon_sample(c + dir * reach, p, v, bias, -sin_g, size, radius, mip);
+            let s_neg = horizon_sample(c - dir * reach, p, v, bias, sin_g, size, radius, mip);
             if thin {
                 c_pos = thin_horizon(c_pos, s_pos, -sin_g);
                 c_neg = thin_horizon(c_neg, s_neg, sin_g);
@@ -471,7 +394,6 @@ fn gtao_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on
         let h_neg = max(-acos(clamp(c_neg, -1.0, 1.0)), gamma - HALF_PI);
         let h_pos = min(acos(clamp(c_pos, -1.0, 1.0)), gamma + HALF_PI);
         visible += np_len * (visible_arc(h_neg, gamma, cos_g, sin_g) + visible_arc(h_pos, gamma, cos_g, sin_g));
-        // The same with nothing in the way (h = gamma -/+ pi/2): cos g + g sin g.
         unblocked += np_len * (cos_g + gamma * sin_g);
     }
     if unblocked <= 1e-5 {
@@ -498,37 +420,57 @@ fn thin_horizon(h: f32, sample: vec2<f32>, lowest: f32) -> f32 {
     return select(mix(h, max(sample.x, lowest), sample.y), sample.x, sample.x > h);
 }
 
-// The integral of cos(t - gamma) |sin t| from the view vector (t = 0) to the horizon at
-// angle `h` in the slice [documented: the paper's closed form,
-// 1/4 (-cos(2h - gamma) + cos(gamma) + 2 h sin(gamma)), the same for either side].
+// Closed-form integral of cos(t - gamma) |sin t| from 0 to `h`.
 fn visible_arc(h: f32, gamma: f32, cos_g: f32, sin_g: f32) -> f32 {
     return 0.25 * (cos_g - cos(2.0 * h - gamma) + 2.0 * h * sin_g);
 }
 
 // Horizon sample at screen position `q`: returns (horizon cosine, thin-occluder decay weight).
-// Off-screen, sky, first-person, and out-of-radius foreground samples return (lowest, 0.0)
-// so they neither raise the horizon nor decay an already-established horizon.
-fn horizon_sample(q: vec2<f32>, p: vec3<f32>, v: vec3<f32>, bias: f32, lowest: f32, size: vec2<f32>, radius: f32) -> vec2<f32> {
+// Inner steps (`mip == 0`) read full-resolution depth; outer steps (`mip > 0`) read the
+// half/quarter/eighth-resolution depth pyramid [engineering choice, #5170: bounds outer-step
+// cache footprint while keeping contact steps at full resolution].
+fn horizon_sample(q: vec2<f32>, p: vec3<f32>, v: vec3<f32>, bias: f32, lowest: f32, size: vec2<f32>, radius: f32, mip: i32) -> vec2<f32> {
     if any(q < vec2(0.0)) || any(q >= size) {
         return vec2(lowest, 0.0);
     }
-    // The position at the centre of the drawn texel `q` shows (without upscaling, the
-    // pixel's centre).
-    let dq = drawn_texel(q);
-    let st = texel_centre(dq);
-    let qd = depth_at(vec2<i32>(floor(st)));
+    var st: vec2<f32>;
+    var qd: f32;
+    var dq = vec2(0.0);
+    var mp = vec2(0);
+    let level = mip - 1;
+    if mip > 0 {
+        let mip_size = vec2<i32>(textureDimensions(depth_pyramid, level));
+        let scale = f32(1u << u32(mip));
+        mp = clamp(vec2<i32>(floor(q / scale)), vec2(0), mip_size - 1);
+        qd = textureLoad(depth_pyramid, mp, level).r;
+        st = (vec2<f32>(mp) + 0.5) * scale;
+    } else {
+        dq = drawn_texel(q);
+        st = texel_centre(dq);
+        qd = depth_at(vec2<i32>(floor(st)));
+    }
     if qd <= 0.0 {
         return vec2(lowest, 0.0);
     }
     let physical = ao.up_view.w > 0.001 || ao.sun_view.w > 0.001;
     // Under Physical lighting (#4287) the farther of the sample and two diagonal neighbours
     // two texels away, so a twig or blade a texel or two wide does not stand for a wall;
-    // neighbours outside the drawn viewport are skipped, as in `normal_at`.
+    // neighbours outside the drawn viewport are skipped, as in `normal_at`. From the depth
+    // pyramid the neighbours are its own texels one away on the diagonal (two pixels at its
+    // first level, as at full resolution; farther at the coarser ones, whose texels already
+    // dropped a lone nearest depth, `second_smallest`) [engineering choice, #5170].
     var eff_d = qd;
     if physical {
-        let max_t = drawn_max();
-        let d_p = texel_depth_checked(dq + vec2(2.0, 2.0), max_t);
-        let d_n = texel_depth_checked(dq - vec2(2.0, 2.0), max_t);
+        var d_p: f32;
+        var d_n: f32;
+        if mip > 0 {
+            d_p = pyramid_depth_checked(mp + vec2(1, 1), level);
+            d_n = pyramid_depth_checked(mp - vec2(1, 1), level);
+        } else {
+            let max_t = drawn_max();
+            d_p = texel_depth_checked(dq + vec2(2.0, 2.0), max_t);
+            d_n = texel_depth_checked(dq - vec2(2.0, 2.0), max_t);
+        }
         if d_p > 0.0 {
             eff_d = min(eff_d, d_p);
         }
@@ -538,8 +480,6 @@ fn horizon_sample(q: vec2<f32>, p: vec3<f32>, v: vec3<f32>, bias: f32, lowest: f
     }
     let raw_delta = view_pos(st, eff_d) - p;
     let raw_dd = dot(raw_delta, raw_delta);
-    // The pixel's own drawn texel again (an upscaled depth, a step shorter than a texel):
-    // no horizon and no decay from it.
     if raw_dd < 1e-8 {
         return vec2(lowest, 0.0);
     }
@@ -762,13 +702,10 @@ fn apply(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return select(src, vec4(1.0, 1.0, 1.0, src.a), shown);
     }
     let open = openness_at(px, d);
-    // The factor alone as grey (NVF_PLAY_DEBUG_AO=view, view-old).
     return select(vec4(src.rgb * open, src.a), vec4(open, open, open, src.a), shown);
 }
 
-// Before FSR: the factor the picture is multiplied by, through the pipeline's blend (the
-// render-size rectangle of the HDR picture and of FSR's opaque copy, ssao.rs `ao_before_fsr`).
-// With the grey view the pipeline's blend replaces the colour instead (ssao.rs).
+// Before FSR/DLSS/SGSR2 (picture placement fallback): multiplies the render-size HDR target.
 @fragment
 fn multiply(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let px = vec2<i32>(floor(in.position.xy));
@@ -776,45 +713,21 @@ fn multiply(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if d <= 0.0 || ao.params.z / d >= ao.params.w {
         return vec4(1.0);
     }
-    // Never a value outside 0..1 nor NaN (comparisons with NaN are false): FSR's exposure
-    // averages the whole HDR picture, so one NaN pixel would blacken the frame.
     let open = openness_at(px, d);
     let safe = select(1.0, min(open, 1.0), open >= 0.0);
     return vec4(safe, safe, safe, 1.0);
 }
 
-// Under multisampling (ssao.rs `resolve_depth`): the depth prepass resolved once to one
-// sample, written as depth into a single-sampled texture of the prepass's format, which the
-// passes then read with their single-sampled pipelines. The value is sample 0 as it is, so
-// every pass reads what it read from the multisampled depth, bit for bit; with variant
-// `nearest` the sample whose unsqueezed depth is the nearest, as `nearest_depth_at` takes it
-// (the first such sample, as its `max` keeps it). Without multisampling it is not run (its
-// layout takes only the multisampled depth); it is written for either depth so the shader's
-// test resolves one source.
+// Under multisampling (ssao.rs `resolve_depth`): copies sample 0 to a single-sampled depth
+// texture once per frame so all subsequent AO passes read single-sampled texels.
 @fragment
 fn resolve_depth(in: FullscreenVertexOutput) -> @builtin(frag_depth) f32 {
     let p = vec2<i32>(floor(in.position.xy));
-    var raw = textureLoad(depth, p, 0);
-    if (u32(ao.variant.z) & VARIANT_NEAREST) != 0u {
-        var best = unsqueeze(raw);
-        for (var s = 1; s < depth_samples(); s++) {
-            let r = textureLoad(depth, p, s);
-            let u = unsqueeze(r);
-            if u > best {
-                best = u;
-                raw = r;
-            }
-        }
-    }
-    return raw;
+    return textureLoad(depth, p, 0);
 }
 
-// In the lighting (ssao.rs `ao_lighting_pass`, ssao_lighting.rs): for each half-resolution
-// texel q the factor of the full pixel 2q, denoised by the same filter `apply` and
-// `multiply` use (`openness_at`, the old estimate's or a variant's included), with that
-// pixel's distance, so the lighting can take each fragment's factor from the texels of its
-// own surface (ssao_lighting.wesl `nvf_ambient_visibility`). The sky and pixels beyond the
-// fade hold 1.
+// In the lighting (ssao.rs `ao_lighting_pass`): denoises full pixel 2q with the symmetric
+// plane/distance-aware filter and stores (openness, min(dist, SKY)).
 @fragment
 fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let px = vec2<i32>(floor(in.position.xy)) * 2;
@@ -827,7 +740,6 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return texel(1.0, dist);
     }
     let open = openness_at(px, d);
-    // Never NaN nor outside 0..1 (comparisons with NaN are false).
     let safe = select(1.0, clamp(open, 0.0, 1.0), open >= 0.0);
     if ao.up_view.w > 0.001 || ao.sun_view.w > 0.001 {
         let phys = denoise_physical_channels(px, d, safe);
@@ -991,34 +903,22 @@ fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
 // How open pixel `px` (depth value `d`, not the sky) is, from the half-resolution texels.
 fn openness_at(px: vec2<i32>, d: f32) -> f32 {
-    if ao.mode.x > 0.5 {
-        return old_openness_at(px, d);
-    }
     let near = ao.params.z;
     let z = near / d;
     let grad = depth_gradient(px, d);
     let size = vec2<i32>(textureDimensions(openness));
     let half = px >> vec2(1u);
     let odd = px & vec2(1);
-    let first = half - 2 + odd;
     var total = 0.0;
     var weight = 0.0;
-    // The same texels weighed by the gap to this pixel's own distance alone (the fallback
-    // where few lie on its plane, PLANE_WEIGHT_FEW).
     var dist_total = 0.0;
     var dist_weight = 0.0;
-    // The texel nearest this pixel's distance, for a pixel no texel shares a surface with
-    // (a pole or a grass blade a pixel wide, a silhouette pixel in an odd row or column).
     var nearest = 1.0;
     var nearest_gap = 3.4e38;
     // Variant `soft`: the plain sum and count of the texels within SOFT_TOLERANCE of this
     // pixel's distance.
     var soft_total = 0.0;
     var soft_count = 0.0;
-    // Symmetric kernel centred on `px` whose 4 x 4 Bayer phase sums equal 1 on a flat plane:
-    // for even axes (`odd == 0`, including all of `denoise`), offsets -2..=2 take weights
-    // [0.5, 1, 1, 1, 0.5] (centroid 0, total 4); for odd axes (`odd == 1`), offsets -1..=2
-    // take [0, 1, 1, 1, 1] (centroid 0, total 4). Total flat-plane weight stays 16.
     for (var dy = -2; dy <= 2; dy++) {
         let sy = select(select(1.0, 0.5, dy == -2 || dy == 2), select(1.0, 0.0, dy == -2), odd.y == 1);
         if sy <= 0.0 {
@@ -1032,10 +932,6 @@ fn openness_at(px: vec2<i32>, d: f32) -> f32 {
             let spatial = sx * sy;
             let q = clamp(half + vec2(dx, dy), vec2(0), size - 1);
             let t = textureLoad(openness, q, 0);
-            // The depth value this pixel's plane has at the texel's pixel: under the reverse
-            // infinite projection a plane's depth values are affine in the screen position
-            // (depth = near / distance), so the plane is followed exactly, a slope seen at a
-            // grazing angle too, and a texel off it (across a depth edge) is left out.
             let expected = d + dot(grad, vec2<f32>(q * 2 - px));
             let plane = near / max(expected, 1e-7);
             let gap = select(3.4e38, abs(t.g - plane), expected > 0.0);
@@ -1056,81 +952,22 @@ fn openness_at(px: vec2<i32>, d: f32) -> f32 {
             }
         }
     }
-    // The plane's weights where enough texels lie on it, the distance's where few do.
     let planar = smoothstep(PLANE_WEIGHT_FEW, PLANE_WEIGHT_FEW + PLANE_WEIGHT_BLEND, weight);
     let sum = mix(dist_total, total, planar);
     let sum_weight = mix(dist_weight, weight, planar);
     let open = select(nearest, sum / sum_weight, sum_weight > 0.0);
-    // The candidate remedies for plants (NVF_PLAY_DEBUG_AO_VARIANT); none by default.
-    let flags = u32(ao.variant.z);
-    if (flags & (VARIANT_WIDE | VARIANT_WIDE6 | VARIANT_SOFT)) == 0u {
+    if (u32(ao.variant.z) & VARIANT_SOFT) == 0u || soft_count <= 0.0 {
         return open;
     }
     let sparse = 1.0 - smoothstep(SPARSE_FULL, SPARSE_NONE, weight);
-    if sparse <= 0.0 {
-        return open;
-    }
-    var result = open;
-    if (flags & (VARIANT_WIDE | VARIANT_WIDE6)) != 0u {
-        // The ring around the 4 x 4 texels out to n x n, weighed as they are, then the same
-        // choice between the plane's weights and the distance's over all n x n (its
-        // thresholds scaled by the texel count), blended in by how sparse the plane is.
-        let n = select(6i, 8i, (flags & VARIANT_WIDE) != 0u);
-        let border = (n - 4) / 2;
-        var wide_total = total;
-        var wide_weight = weight;
-        var wide_dist_total = dist_total;
-        var wide_dist_weight = dist_weight;
-        for (var y = 0; y < n; y++) {
-            for (var x = 0; x < n; x++) {
-                if x >= border && x < border + 4 && y >= border && y < border + 4 {
-                    continue;
-                }
-                let q = clamp(first - border + vec2(x, y), vec2(0), size - 1);
-                let t = textureLoad(openness, q, 0);
-                let w = plane_weight(t.g, q, px, d, grad, near);
-                wide_total += t.r * w;
-                wide_weight += w;
-                let own_gap = abs(t.g - z);
-                let wd = max(1.0 - own_gap / (FALLBACK_TOLERANCE * z + 1.0), 0.0);
-                wide_dist_total += t.r * wd;
-                wide_dist_weight += wd;
-                if own_gap <= SOFT_TOLERANCE * z + 1.0 {
-                    soft_total += t.r;
-                    soft_count += 1.0;
-                }
-            }
-        }
-        let scale = f32(n * n) / 16.0;
-        let wide_planar = smoothstep(PLANE_WEIGHT_FEW * scale, (PLANE_WEIGHT_FEW + PLANE_WEIGHT_BLEND) * scale, wide_weight);
-        let wide_sum = mix(wide_dist_total, wide_total, wide_planar);
-        let wide_sum_weight = mix(wide_dist_weight, wide_weight, wide_planar);
-        result = mix(open, select(open, wide_sum / wide_sum_weight, wide_sum_weight > 0.0), sparse);
-    }
-    if (flags & VARIANT_SOFT) != 0u && soft_count > 0.0 {
-        result = mix(result, soft_total / soft_count, SOFT_PULL * sparse);
-    }
-    return result;
+    return mix(open, soft_total / soft_count, SOFT_PULL * sparse);
 }
 
-// The plane-aware weight of the texel at half-resolution `q` holding distance `dist`, for
-// pixel `px` (depth value `d`, depth gradient `grad`): as the 4 x 4 loop of `openness_at`
-// weighs its texels (written out again there so the estimate as shipped is untouched).
-fn plane_weight(dist: f32, q: vec2<i32>, px: vec2<i32>, d: f32, grad: vec2<f32>, near: f32) -> f32 {
-    let expected = d + dot(grad, vec2<f32>(q * 2 - px));
-    let plane = near / max(expected, 1e-7);
-    let gap = select(3.4e38, abs(dist - plane), expected > 0.0);
-    return max(1.0 - gap / (DENOISE_TOLERANCE * plane + 1.0), 0.0);
-}
-
-// How the depth value changes per pixel at pixel `px` (depth value `d`): on each axis from
-// the valid in-bounds neighbouring texel of the depth as drawn on the side with the smaller
-// reverse-Z step, as `normal_at` takes it, so depth edges and viewport borders do not tilt
-// its plane.
+// How the depth value changes per pixel at pixel `px` (depth value `d`): valid in-bounds
+// reverse-Z difference on each axis, guarding viewport borders and depth jumps.
 fn depth_gradient(px: vec2<i32>, d: f32) -> vec2<f32> {
     let t = drawn_texel(vec2<f32>(px) + 0.5);
     let max_t = drawn_max();
-    // Pixels from one drawn texel's centre to the next (1 without upscaling).
     let pitch = ao.render_scale.zw / ao.render_scale.xy;
     let dl = texel_depth_checked(t - vec2(1.0, 0.0), max_t);
     let dr = texel_depth_checked(t + vec2(1.0, 0.0), max_t);
@@ -1144,34 +981,4 @@ fn depth_gradient(px: vec2<i32>, d: f32) -> vec2<f32> {
     let gx = select(0.0, select(d - dl, dr - d, er < el), min(el, er) <= max_step);
     let gy = select(0.0, select(d - du, db - d, eb < eu), min(eu, eb) <= max_step);
     return vec2(gx, gy) / pitch;
-}
-
-// The old estimate's blur: the same 4 x 4 texels, kept to texels within about 5 % of this
-// pixel's distance.
-fn old_openness_at(px: vec2<i32>, d: f32) -> f32 {
-    let z = ao.params.z / d;
-    let size = vec2<i32>(textureDimensions(openness));
-    // The 4 x 4 texels around this pixel: texel q stands for full pixel 2q.
-    let first = (px >> vec2(1u)) - 2 + (px & vec2(1));
-    var total = 0.0;
-    var weight = 0.0;
-    // The texel nearest this pixel's distance, for a pixel no texel shares it with (a
-    // pole or a grass blade a pixel wide, a silhouette pixel in an odd row or column).
-    var nearest = 1.0;
-    var nearest_gap = 3.4e38;
-    for (var y = 0; y < 4; y++) {
-        for (var x = 0; x < 4; x++) {
-            let t = textureLoad(openness, clamp(first + vec2(x, y), vec2(0), size - 1), 0);
-            let gap = abs(t.g - z);
-            // Only texels within a few per cent of this pixel's distance.
-            let w = max(1.0 - gap / (0.05 * z + 1.0), 0.0);
-            total += t.r * w;
-            weight += w;
-            if gap < nearest_gap {
-                nearest_gap = gap;
-                nearest = t.r;
-            }
-        }
-    }
-    return select(nearest, total / weight, weight > 0.0);
 }

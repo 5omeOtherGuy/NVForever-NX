@@ -2,28 +2,21 @@
 //! docs/design/graphics-enhanced.md §3.1): creases, corners and the ground under things
 //! are darkened by how much of the space around them the depth prepass shows filled.
 //!
-//! Since #2897 the estimate is ground-truth ambient occlusion (Jimenez, Wu, Pesce, Jarabo,
+//! The estimate is ground-truth ambient occlusion (Jimenez, Wu, Pesce, Jarabo,
 //! "Practical Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course;
 //! ssao.wesl `gtao_visibility`): per pixel a few slices through the view vector, the depth
-//! marched on both sides of each for the highest horizon, the cosine-weighted visible arc
-//! integrated, then a denoise that keeps to the pixel's own plane. The older estimate
-//! described below (a spiral of samples) stays as the fallback until the new one is
-//! measured: debug switch `NVF_PLAY_DEBUG_AO` ([`AoDebug`]).
+//! marched on both sides of each for the highest horizon (inner steps at full resolution,
+//! outer steps from a 3-mip half/quarter/eighth-res `R32Float` reverse-Z depth pyramid),
+//! the cosine-weighted visible arc integrated, then a symmetric denoise that keeps to the
+//! pixel's own plane.
 //!
 //! Bevy's own SSAO needs a normal prepass and a view without multisampling; the game's
 //! views are multisampled (alpha-tested plants are smoothed with it) and the NIF, grass,
 //! tree and water prepasses write depth only. So this pass works from the depth alone:
-//! normals from the neighbouring depths, a 12-sample spiral turned by a 4 x 4 pattern,
-//! worked out at half resolution (one pixel of each 2 x 2 block, a quarter of the
-//! work: about 1.0-1.25 ms a frame at 1920x1080 at full resolution, #1370), the result
-//! blurred over those 4 x 4 texels at about the same distance and multiplied
-//! into the picture after tonemapping, before the image-space grade and its blur
-//! (imagespace.rs). It darkens all light, not only the ambient light as the lighting
-//! itself could [engineering choice: the strength is kept low for that]. While a temporal
-//! upscaler (FSR, DLSS) upscales it runs at the render size on the HDR picture before the
-//! upscaler instead ([`ao_before_fsr`]; the names say FSR, the first to use it). That is the
-//! picture placement, since #2897 stage two the fallback (`NVF_PLAY_DEBUG_AO=post`, and what
-//! runs while the lighting hook is not in place).
+//! normals from the neighbouring depths, evaluated at half resolution (one pixel of each
+//! 2 x 2 block, a quarter of the work), denoised over 4 x 4 half-resolution texels and
+//! applied in the lighting (or, with `NVF_PLAY_DEBUG_AO=post`, multiplied into the picture
+//! after tonemapping or before FSR/DLSS via [`ao_before_fsr`]).
 //!
 //! On the main camera only, while it carries [`AmbientOcclusion`], at the Ambient occlusion
 //! row's level ([`AoLevel`]: Performance marches one slice direction a pixel instead of
@@ -65,7 +58,7 @@ use bevy::render::render_resource::{
     BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState, Extent3d, FilterMode, FragmentState, LoadOp,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
     Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
@@ -76,28 +69,21 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 /// Radius of the occlusion around a point, in game units (about 0.9 m) [engineering
 /// choice: the size of a doorstep or a crate's foot; larger darkened whole walls].
 const RADIUS: f32 = 64.0;
-/// How strongly a fully closed point is darkened (0..1), the old estimate [engineering
-/// choice, by eye].
-const STRENGTH: f32 = 0.55;
 /// How much of the ground-truth estimate's darkening reaches the picture: factor
 /// = 1 - strength x (1 - visibility). Open flat ground has visibility 1 (ssao.wesl
 /// `gtao_visibility` divides by the slices' open integral), so it stays as bright as with the
 /// switch off; a floor point at the foot of a wall has 0.5 (the wall hides half the
-/// cosine-weighted hemisphere), which this darkens to 0.77 (0.8 until 2026-11-25), about what the old estimate gave
-/// in such a crease [engineering choice, from that estimate, not yet from pictures: the
-/// factor still multiplies all light, so it is kept low as the old one was]. The picture
-/// placement's (`NVF_PLAY_DEBUG_AO=post`, and the fallback while the lighting hook is not in
-/// place): stage one's 0.4, raised with the lighting placement's ([`LIGHTING_STRENGTH`]).
+/// cosine-weighted hemisphere), which this darkens to 0.77 (0.8 until 2026-11-25)
+/// [engineering choice: the factor still multiplies all light in the picture placement, so
+/// it is kept low]. The picture placement's (`NVF_PLAY_DEBUG_AO=post`, and the fallback
+/// while the lighting hook is not in place).
 const GTAO_STRENGTH: f32 = 0.46;
 /// The ground-truth estimate's strength in the lighting placement (the default): there the
 /// factor reaches only the ambient light and the lamps that cast no shadow, never the sun,
-/// the moon or highlights, so the reason for keeping the picture placement's low is gone
-/// [engineering choice, the player's: at exponent 1 and lamps 1, indoors 0.4 and 0.8 looked
-/// about the same and neither too dark, and outdoors 0.8 with `thin+soft` "feels about right"
-/// (observed 2026-11-18, the player's play test)]. 0.92 since 2026-11-25, 0.8 until then
-/// [design, set by eye: the factor darkens the ambient light, and once the display sum
-/// showed its dark values as they are (lights/display_shader.rs `nvf_display_to_linear`)
-/// the creases at 0.8 read as too light; both placements' strengths went up by 15%].
+/// the moon or highlights [engineering choice, the player's: at exponent 1 and lamps 1,
+/// indoors 0.4 and 0.8 looked about the same and neither too dark, and outdoors 0.8 "feels
+/// about right" (observed 2026-11-18, the player's play test); raised from 0.8 to 0.92 on
+/// 2026-11-25 by eye once `nvf_display_to_linear` showed dark values as they are].
 const LIGHTING_STRENGTH: f32 = 0.92;
 /// The remedies for the shimmer on plants in the lighting placement: `thin` and `soft`
 /// ([`AoVariant`]). Measured on the occlusion alone at the Goodsprings street, two bush crops
@@ -110,33 +96,27 @@ const LIGHTING_STRENGTH: f32 = 0.92;
 /// shimmers more in the lighting's factor (1.07 / 2.60 against `thin+soft`'s 0.93 / 2.05)
 /// [observed 2026-12-01, graphics-enhanced.md §3.1.2], so `soft` stays. The picture placement
 /// keeps none.
-const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, wide: None, soft: true, thin: true, nearest: false };
+const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, soft: true, thin: true };
 /// Slice directions per pixel and depth samples on each side of a slice: the shader's
-/// `SLICES` and `STEPS` (ssao.wesl; a test keeps them the same), for the log line. Two by
-/// four at half resolution, about the old pass's twelve samples in cost [engineering choice:
-/// to be traded once measured].
+/// `SLICES` and `STEPS` (ssao.wesl; a test keeps them the same), for the log line
+/// [engineering choice: two by four at half resolution].
 const GTAO_SLICES: u32 = 2;
 const GTAO_STEPS: u32 = 4;
 /// Slice directions per pixel at Performance ([`AoLevel`]): one, its sixteen turns over the
 /// half circle across the denoise's 4 x 4 texels instead of Quality's thirty-two. Halves the
-/// horizon march, the pass's scattered depth reads (16 to 8 a half-resolution texel) and most
-/// of its arithmetic; the steps a side, the denoise and the remedies stay Quality's, so the
-/// look stays close: the same contact shadows, a little more grain where the 4 x 4 texels
-/// lie on different surfaces [engineering choice, from the shader's reads: ssao.wesl].
+/// horizon march and its scattered depth reads (16 to 8 per half-res texel) [engineering
+/// choice, from the shader's reads: ssao.wesl].
 const PERFORMANCE_SLICES: u32 = 1;
-/// Largest radius on the screen, as a share of the picture's height (near things, e.g. the
-/// player's arms): 80 pixels of 1080. Until 2026-11-24 it was 80 pixels at any size, so at
-/// 4K half as far as at 1080p: the radius was held to about 5% of a point's distance there,
-/// 12 units (17 cm) at 3 m against the 64 meant, and a room's creases were barely shaded
-/// [observed 2026-11-24, an audit of the pass against the lamp shadows' rewrite]. Under an
-/// upscaler the share is of the render size's height, which the pass runs at.
+/// Largest radius on the screen, as a share of the picture's height (80 pixels of 1080)
+/// [engineering choice, 2026-11-24: at 4K native the earlier fixed 80-pixel cap fell short
+/// of the 64-unit world radius on close surfaces; scaling with height keeps the same world
+/// coverage across resolutions].
 const MAX_SCREEN_RADIUS: f32 = 80.0 / 1080.0;
 
-/// [`MAX_SCREEN_RADIUS`], or `NVF_PLAY_DEBUG_AO_SCREEN=<share of the height>` (a test aid,
-/// for comparing: 0.037 is what 4K had).
+/// [`MAX_SCREEN_RADIUS`], or `NVF_PLAY_DEBUG_AO_SCREEN=<share of the height>` (dev-aids).
 fn max_screen_radius() -> f32 {
     static SHARE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *SHARE.get_or_init(|| match std::env::var("NVF_PLAY_DEBUG_AO_SCREEN").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0) {
+    *SHARE.get_or_init(|| match crate::dev_aids::var("NVF_PLAY_DEBUG_AO_SCREEN").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0) {
         Some(v) => {
             info!("ambient occlusion: NVF_PLAY_DEBUG_AO_SCREEN={v}");
             v
@@ -197,9 +177,9 @@ pub struct AmbientOcclusion {
     /// size (x, y), the part of the depth prepass drawn, and z 1. Set in the render world by
     /// `upscaler/prep.rs` `prepare`; 0 otherwise (the extraction puts 0 back every frame).
     pub area: Vec4,
-    /// x 1 for the old estimate, y 1 for the factor shown alone as grey, z 1 for the
-    /// occlusion asked for in the lighting ([`AoDebug`]), w 1 at Performance ([`AoLevel`];
-    /// not read by the shaders: the level reaches them through `variant`).
+    /// x unused (0), y 1 for the factor shown alone as grey, z 1 for the occlusion asked for
+    /// in the lighting ([`AoDebug`]), w 1 at Performance ([`AoLevel`]; not read by the
+    /// shaders: the level reaches them through `variant`).
     pub mode: Vec4,
     /// The candidate remedy for the shimmer on plants ([`AoVariant::uniform`]); all 0 for
     /// the estimate as shipped.
@@ -268,119 +248,74 @@ impl AmbientOcclusion {
         self.area.z > 0.5
     }
 
-    /// The occlusion is asked for in the lighting (the default; not `post`, `old`, `view`
-    /// or `view-old`); whether it goes there also takes the lighting hook
-    /// ([`extract_lighting`]).
+    /// The occlusion is asked for in the lighting (the default; not `post` or `view`);
+    /// whether it goes there also takes the lighting hook ([`extract_lighting`]).
     pub(crate) fn wants_lighting(&self) -> bool {
         self.mode.z > 0.5
     }
 }
 
 /// Whether the occlusion is applied before FSR while FSR upscales ([`ao_before_fsr`]);
-/// `NVF_AO_BEFORE_FSR=0` applies it after tonemapping, at the display size, as without FSR
-/// (the way of builds before 2026-11-08), for comparisons. The picture placement only: in the
-/// lighting it always runs at the render size (upscaler/prep.rs).
+/// `NVF_AO_BEFORE_FSR=0` (dev-aids) applies it after tonemapping at the display size instead.
+/// The picture placement only: in the lighting it always runs at the render size.
 pub(crate) static AO_BEFORE_FSR: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| !std::env::var("NVF_AO_BEFORE_FSR").is_ok_and(|v| v.trim() == "0"));
+    std::sync::LazyLock::new(|| !crate::dev_aids::var("NVF_AO_BEFORE_FSR").is_some_and(|v| v.trim() == "0"));
 
 /// Whether a multisampled depth prepass is resolved once to one sample for the occlusion
-/// ([`resolve_depth`]); `NVF_AO_RESOLVE_DEPTH=0` reads the multisampled depth in every pass
-/// instead (the way of builds before 2026-11-19), for cost comparisons. The picture is the same
-/// either way.
+/// ([`resolve_depth`]); `NVF_AO_RESOLVE_DEPTH=0` (dev-aids) reads the multisampled depth in
+/// every pass instead.
 pub(crate) static AO_RESOLVE_DEPTH: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| !std::env::var("NVF_AO_RESOLVE_DEPTH").is_ok_and(|v| v.trim() == "0"));
+    std::sync::LazyLock::new(|| !crate::dev_aids::var("NVF_AO_RESOLVE_DEPTH").is_some_and(|v| v.trim() == "0"));
 
-/// Debug switch `NVF_PLAY_DEBUG_AO` (read once at the start; a development aid for
-/// before/after pictures and cost runs, not a setting). Unset, empty, `0`, `off` or `false`:
-/// the ground-truth estimate on the ambient light and the lamps inside the lighting
-/// (ssao_lighting.rs; #2897 stage two), the placement the switch has by default.
-/// `view-lighting`: the same, the factor each surface took drawn in place of its colour. On
-/// the picture (stage one's placement, also what runs while the lighting hook is not in
-/// place): `post` the ground-truth estimate multiplied into the picture, `old` the old
-/// estimate (the spiral of samples and its blur), `view` the ground-truth estimate's factor
-/// alone as a grey picture, `view-old` the old one's. Anything else (the stage's earlier
-/// `lighting` among them) is unknown: a warning, and the default runs.
-///
-/// The remaining aids (each read once too) replace one default of the placement that runs:
-///
-/// - `NVF_PLAY_DEBUG_AO_STRENGTH=<number>`, held to 0..1: the ground-truth estimate's strength
-///   ([`LIGHTING_STRENGTH`] in the lighting, [`GTAO_STRENGTH`] on the picture); the old
-///   estimate keeps its own.
-/// - `NVF_PLAY_DEBUG_AO_VARIANT=<names>`: the candidate remedies for the shimmer on plants
-///   ([`AoVariant`]); unset or empty, [`LIGHTING_VARIANT`] in the lighting and none on the
-///   picture; `none` (or `0`, `off`) the plain estimate in either; the old estimate ignores it.
-/// - `NVF_PLAY_DEBUG_AO_LAMPS=<number>`, held to 0..1, the lighting only: how much of the
-///   factor reaches the light of lamps that cast no shadow at the surface
-///   (ssao_lighting.rs `LAMPS`; 0 puts the occlusion on the ambient light alone).
-/// - `NVF_PLAY_DEBUG_AO_EXPONENT=<number>`, held to 0.1..2, the lighting only: the exponent
-///   the factor is raised to before it scales the display-value sum (ssao_lighting.rs
-///   `EXPONENT`).
-/// - `NVF_PLAY_DEBUG_AO_MULTIBOUNCE=0` (or `1`), the lighting only: the ambient's factor
-///   without (with) the multi-bounce fit by the surface's colour (ssao_lighting.rs
-///   `MULTIBOUNCE`).
+/// Debug switch `NVF_PLAY_DEBUG_AO` (`post` stays available for fallback smoke runs; tuning
+/// aids and debug views read through `dev_aids::var`):
+/// - Unset, empty, `0`, `off` or `false`: GTAO in the lighting (default).
+/// - `post`: GTAO on the picture (stage-one fallback).
+/// - `view-lighting` / `view` (dev-aids): factor alone as grey.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct AoDebug {
-    /// The old estimate instead of ground-truth ambient occlusion (always on the picture).
-    old: bool,
-    /// The factor alone instead of the lit picture: as grey on the picture (`view`,
-    /// `view-old`), or drawn by the lighting (`view-lighting`).
+    /// The factor alone instead of the lit picture (`view` on the picture, `view-lighting` in the lighting).
     view: bool,
     /// On the picture (stage one's placement) instead of in the lighting.
     post: bool,
-    /// The ground-truth estimate's strength from `NVF_PLAY_DEBUG_AO_STRENGTH`.
+    /// The ground-truth estimate's strength from `NVF_PLAY_DEBUG_AO_STRENGTH` (dev-aids).
     gtao_strength: Option<f32>,
-    /// The lamps' weight from `NVF_PLAY_DEBUG_AO_LAMPS` (the lighting only).
+    /// The lamps' weight from `NVF_PLAY_DEBUG_AO_LAMPS` (dev-aids, lighting only).
     lamps: Option<f32>,
-    /// The exponent from `NVF_PLAY_DEBUG_AO_EXPONENT` (the lighting only).
+    /// The exponent from `NVF_PLAY_DEBUG_AO_EXPONENT` (dev-aids, lighting only).
     exponent: Option<f32>,
-    /// The multi-bounce fit from `NVF_PLAY_DEBUG_AO_MULTIBOUNCE` (the lighting only).
+    /// The multi-bounce fit from `NVF_PLAY_DEBUG_AO_MULTIBOUNCE` (dev-aids, lighting only).
     multibounce: Option<bool>,
-    /// The candidate remedies from `NVF_PLAY_DEBUG_AO_VARIANT`; `None` when unset or empty
-    /// (the placement's default).
+    /// Variant override from `NVF_PLAY_DEBUG_AO_VARIANT` (dev-aids); `None` uses the placement's default.
     variant: Option<AoVariant>,
 }
 
-/// Debug aid `NVF_PLAY_DEBUG_AO_VARIANT` (#2897): candidate remedies for the ground-truth
-/// estimate's shimmer on swaying alpha-tested plants, measured against each other in one
-/// build (docs/design/graphics-enhanced.md §3.1.2); `thin+soft` is the lighting placement's
-/// default ([`LIGHTING_VARIANT`]), the others stay for comparisons [engineering choice].
-/// Names joined by `+`, any order, case ignored: `slices3` / `slices4` (3 or 4 slice
-/// directions a texel instead of 2), `steps8` (8 depth samples a side instead of 4), `wide` /
-/// `wide6` (where few texels lie on the pixel's plane, the denoise widens from 4 x 4 texels to
-/// 8 x 8 / 6 x 6), `soft` (there, the result pulled towards the plain mean of the nearby
-/// texels), `thin` (a lower sample lets the horizon sink: thin occluders), `nearest` (under
-/// multisampling, every depth read takes the nearest of the pixel's samples instead of sample
-/// 0, whose share of a leaf's soft edge changes from pixel to pixel). `0`, `off` or `none`:
-/// the plain estimate, bit for bit.
+/// Active GTAO options (`NVF_PLAY_DEBUG_AO_VARIANT`, dev-aids): `slices3`/`slices4`, `steps8`,
+/// `soft`, `thin`, or `none`/`off`/`0`. Retired experiment flags (`wide`, `wide6`, `nearest`)
+/// were removed from production `ssao.wesl` (#5170); `soft` stays, part of the lighting's
+/// default ([`LIGHTING_VARIANT`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AoVariant {
     /// Slice directions per texel (3 or 4) instead of [`GTAO_SLICES`].
     slices: Option<u32>,
     /// Depth samples on each side of a slice (8) instead of [`GTAO_STEPS`].
     steps: Option<u32>,
-    /// The widened denoise's footprint in texels a side (8 or 6).
-    wide: Option<u32>,
-    /// The pull towards the plain local mean where the plane is sparse.
+    /// Where few texels lie on the pixel's plane, the denoise's result pulled towards the
+    /// plain mean of the texels near the pixel's distance (ssao.wesl `VARIANT_SOFT`).
     soft: bool,
-    /// The thin-occluder horizon.
+    /// The thin-occluder horizon decay.
     thin: bool,
-    /// The nearest of the depth's samples instead of sample 0.
-    nearest: bool,
 }
 
-/// ssao.wesl's `VARIANT_*` flags (`Ao.variant.z`; a test keeps them the same).
-const VARIANT_WIDE: u32 = 1;
-const VARIANT_WIDE6: u32 = 2;
+/// ssao.wesl's `VARIANT_SOFT` and `VARIANT_THIN` flags (`Ao.variant.z`; a test keeps them the same).
 const VARIANT_SOFT: u32 = 4;
 const VARIANT_THIN: u32 = 8;
-const VARIANT_NEAREST: u32 = 16;
 
 impl AoVariant {
     /// The names the aid takes, in the order [`AoVariant::name`] writes them.
-    const NAMES: [&'static str; 8] = ["slices3", "slices4", "steps8", "wide", "wide6", "soft", "thin", "nearest"];
+    const NAMES: [&'static str; 5] = ["slices3", "slices4", "steps8", "soft", "thin"];
 
-    /// The aid's value: `Err` with the value for a name it does not know, a name given twice
-    /// or two that exclude each other (`slices3` and `slices4`, `wide` and `wide6`).
+    /// The aid's value: `Err` with the value for an unknown name, duplicate, or `slices3+slices4`.
     fn parse(value: Option<&str>) -> Result<AoVariant, String> {
         let v = value.map(str::trim).unwrap_or("");
         let lower = v.to_ascii_lowercase();
@@ -392,10 +327,8 @@ impl AoVariant {
             let taken = match name {
                 "slices3" | "slices4" => out.slices.replace(if name == "slices3" { 3 } else { 4 }).is_some(),
                 "steps8" => out.steps.replace(8).is_some(),
-                "wide" | "wide6" => out.wide.replace(if name == "wide" { 8 } else { 6 }).is_some(),
                 "soft" => std::mem::replace(&mut out.soft, true),
                 "thin" => std::mem::replace(&mut out.thin, true),
-                "nearest" => std::mem::replace(&mut out.nearest, true),
                 _ => return Err(v.to_string()),
             };
             if taken {
@@ -405,8 +338,7 @@ impl AoVariant {
         Ok(out)
     }
 
-    /// The aid as set: `None` unset or empty (the placement's default), else as
-    /// [`AoVariant::parse`] takes it.
+    /// The aid as set: `None` unset or empty (the placement's default), else as [`AoVariant::parse`].
     fn parse_aid(value: Option<&str>) -> Result<Option<AoVariant>, String> {
         match value.map(str::trim) {
             None | Some("") => Ok(None),
@@ -418,30 +350,15 @@ impl AoVariant {
         self != AoVariant::default()
     }
 
-    /// The uniform's `variant` (ssao.wesl `Ao.variant`): slices, steps (0 for the shader's
-    /// own), the flags.
+    /// The uniform's `variant` (ssao.wesl `Ao.variant`): slices, steps (0 for default), flags.
     fn uniform(self) -> Vec4 {
-        let mut flags = 0;
-        match self.wide {
-            Some(8) => flags |= VARIANT_WIDE,
-            Some(_) => flags |= VARIANT_WIDE6,
-            None => {}
-        }
-        if self.soft {
-            flags |= VARIANT_SOFT;
-        }
-        if self.thin {
-            flags |= VARIANT_THIN;
-        }
-        if self.nearest {
-            flags |= VARIANT_NEAREST;
-        }
+        let flags = if self.soft { VARIANT_SOFT } else { 0 } | if self.thin { VARIANT_THIN } else { 0 };
         Vec4::new(self.slices.unwrap_or(0) as f32, self.steps.unwrap_or(0) as f32, flags as f32, 0.0)
     }
 
     /// The names set, joined by `+` in the order of [`AoVariant::NAMES`].
     fn name(self) -> String {
-        let set = [self.slices == Some(3), self.slices == Some(4), self.steps.is_some(), self.wide == Some(8), self.wide == Some(6), self.soft, self.thin, self.nearest];
+        let set = [self.slices == Some(3), self.slices == Some(4), self.steps.is_some(), self.soft, self.thin];
         AoVariant::NAMES.iter().zip(set).filter(|(_, on)| *on).map(|(n, _)| *n).collect::<Vec<_>>().join("+")
     }
 }
@@ -454,9 +371,7 @@ impl AoDebug {
             "" | "0" | "off" | "false" => Ok(AoDebug::default()),
             "view-lighting" => Ok(AoDebug { view: true, ..AoDebug::default() }),
             "post" => Ok(AoDebug { post: true, ..AoDebug::default() }),
-            "old" => Ok(AoDebug { old: true, post: true, ..AoDebug::default() }),
             "view" => Ok(AoDebug { view: true, post: true, ..AoDebug::default() }),
-            "view-old" => Ok(AoDebug { old: true, view: true, post: true, ..AoDebug::default() }),
             _ => Err(v.to_string()),
         }
     }
@@ -497,31 +412,28 @@ impl AoDebug {
 
     /// The strength in the placement that runs (`lighting`).
     fn strength(self, lighting: bool) -> f32 {
-        match (self.old, self.gtao_strength) {
-            (true, _) => STRENGTH,
-            (false, Some(s)) => s,
-            (false, None) if lighting => LIGHTING_STRENGTH,
-            (false, None) => GTAO_STRENGTH,
+        match self.gtao_strength {
+            Some(s) => s,
+            None if lighting => LIGHTING_STRENGTH,
+            None => GTAO_STRENGTH,
         }
     }
 
-    /// The remedies in the placement that runs (`lighting`): the aid's, or the placement's
-    /// default; none for the old estimate.
+    /// The remedies in the placement that runs (`lighting`).
     fn variant_for(self, lighting: bool) -> AoVariant {
-        match (self.old, self.variant) {
-            (true, _) => AoVariant::default(),
-            (false, Some(v)) => v,
-            (false, None) if lighting => LIGHTING_VARIANT,
-            (false, None) => AoVariant::default(),
+        match self.variant {
+            Some(v) => v,
+            None if lighting => LIGHTING_VARIANT,
+            None => AoVariant::default(),
         }
     }
 
     /// The remedies and slice count at `level`: Performance takes [`PERFORMANCE_SLICES`]
-    /// unless the aid set a slice count; the old estimate has no slices.
+    /// unless the aid set a slice count.
     fn variant_at(self, lighting: bool, level: AoLevel) -> AoVariant {
         let variant = self.variant_for(lighting);
         match level {
-            AoLevel::Performance if !self.old && variant.slices.is_none() => AoVariant { slices: Some(PERFORMANCE_SLICES), ..variant },
+            AoLevel::Performance if variant.slices.is_none() => AoVariant { slices: Some(PERFORMANCE_SLICES), ..variant },
             _ => variant,
         }
     }
@@ -556,12 +468,10 @@ impl AoDebug {
     /// The uniform's `mode` (ssao.wesl `Ao.mode`).
     fn mode(self) -> Vec4 {
         let on = |b: bool| if b { 1.0 } else { 0.0 };
-        Vec4::new(on(self.old), on(self.view), on(self.lighting()), 0.0)
+        Vec4::new(0.0, on(self.view), on(self.lighting()), 0.0)
     }
 
-    /// The lighting's uniform for an occlusion of `settings` (ssao_lighting.rs): the
-    /// exponent, its fade end and strength, the lamps' weight, the debug view with
-    /// `view-lighting`.
+    /// The lighting's uniform for an occlusion of `settings` (ssao_lighting.rs).
     fn lighting_uniform(self, settings: &AmbientOcclusion) -> AmbientOcclusionLightingUniform {
         AmbientOcclusionLightingUniform::new(self.exponent(), settings.params.w, settings.params.y, self.lamps(), self.multibounce(), self.view && self.lighting())
             .with_physical(nvf_assets::authored::physical_pbr())
@@ -573,38 +483,25 @@ impl AoDebug {
         self.describe_with(lighting, None)
     }
 
-    /// The log line for the placement that runs (`lighting`) at `level`: the estimate, the
-    /// remedies and the strength actually used, where it goes, then the level (`level
-    /// Performance`; the old estimate has none); an aid's value is named after it. `None`:
-    /// Quality's line without the level.
+    /// The log line for the placement that runs (`lighting`) at `level`.
     fn describe_with(self, lighting: bool, level: Option<AoLevel>) -> String {
         let aid = |set: bool, name: &str| if set { format!(" ({name})") } else { String::new() };
-        let estimate = if self.old {
-            let variant = match self.variant {
-                Some(v) if v.is_set() => format!(", variant {} ignored (NVF_PLAY_DEBUG_AO_VARIANT)", v.name()),
-                _ => String::new(),
-            };
-            format!("old estimate (12-sample spiral, NVF_PLAY_DEBUG_AO){variant}")
-        } else {
-            let variant = self.variant_for(lighting);
-            let slices = self.variant_at(lighting, level.unwrap_or_default()).slices.unwrap_or(GTAO_SLICES);
-            let steps = variant.steps.unwrap_or(GTAO_STEPS);
-            let slice_word = if slices == 1 { "slice" } else { "slices" };
-            let remedies = match (variant.is_set(), lighting) {
-                (true, _) => format!(", variant {}{}", variant.name(), aid(self.variant.is_some(), "NVF_PLAY_DEBUG_AO_VARIANT")),
-                // The plain estimate in the lighting only by the aid's `none`.
-                (false, true) => format!(", variant none{}", aid(self.variant.is_some(), "NVF_PLAY_DEBUG_AO_VARIANT")),
-                // On the picture the plain estimate is the default: stage one's line.
-                (false, false) if self.variant.is_some() => ", variant none (NVF_PLAY_DEBUG_AO_VARIANT)".to_string(),
-                (false, false) => String::new(),
-            };
-            let strength = match (self.gtao_strength, lighting) {
-                (Some(s), _) => format!(", strength {s} (NVF_PLAY_DEBUG_AO_STRENGTH)"),
-                (None, true) => format!(", strength {LIGHTING_STRENGTH}"),
-                (None, false) => String::new(),
-            };
-            format!("ground-truth estimate (GTAO), {slices} {slice_word} x {steps} steps a side at half resolution, depth-aware denoise{remedies}{strength}")
+        let variant = self.variant_for(lighting);
+        let slices = self.variant_at(lighting, level.unwrap_or_default()).slices.unwrap_or(GTAO_SLICES);
+        let steps = variant.steps.unwrap_or(GTAO_STEPS);
+        let slice_word = if slices == 1 { "slice" } else { "slices" };
+        let remedies = match (variant.is_set(), lighting) {
+            (true, _) => format!(", variant {}{}", variant.name(), aid(self.variant.is_some(), "NVF_PLAY_DEBUG_AO_VARIANT")),
+            (false, true) => format!(", variant none{}", aid(self.variant.is_some(), "NVF_PLAY_DEBUG_AO_VARIANT")),
+            (false, false) if self.variant.is_some() => ", variant none (NVF_PLAY_DEBUG_AO_VARIANT)".to_string(),
+            (false, false) => String::new(),
         };
+        let strength = match (self.gtao_strength, lighting) {
+            (Some(s), _) => format!(", strength {s} (NVF_PLAY_DEBUG_AO_STRENGTH)"),
+            (None, true) => format!(", strength {LIGHTING_STRENGTH}"),
+            (None, false) => String::new(),
+        };
+        let estimate = format!("ground-truth estimate (GTAO), {slices} {slice_word} x {steps} steps a side at half resolution, depth-aware denoise{remedies}{strength}");
         let placement = if lighting {
             let lamps = self.lamps();
             let reach = if lamps > 0.0 { format!("on the ambient light and on lamps without a shadow by {lamps}") } else { "on the ambient light alone".to_string() };
@@ -619,7 +516,7 @@ impl AoDebug {
             )
         } else {
             let view = if self.view { ", factor shown alone as grey (NVF_PLAY_DEBUG_AO)" } else { "" };
-            let post = if self.post && !self.old && !self.view { ", on the picture (NVF_PLAY_DEBUG_AO=post)" } else { "" };
+            let post = if self.post && !self.view { ", on the picture (NVF_PLAY_DEBUG_AO=post)" } else { "" };
             let ignored = match (self.lamps.is_some() || self.exponent.is_some(), self.lighting()) {
                 (true, false) => ", lamps and exponent ignored on the picture (NVF_PLAY_DEBUG_AO_LAMPS, NVF_PLAY_DEBUG_AO_EXPONENT)",
                 _ => "",
@@ -627,54 +524,61 @@ impl AoDebug {
             format!("{view}{post}{ignored}")
         };
         let level = match level {
-            Some(level) if !self.old => format!(", level {}", level.name()),
-            _ => String::new(),
+            Some(level) => format!(", level {}", level.name()),
+            None => String::new(),
         };
         format!("ambient occlusion: {estimate}{placement}{level}")
     }
 }
 
 static AO_DEBUG: std::sync::LazyLock<AoDebug> = std::sync::LazyLock::new(|| {
-    let mut debug = match AoDebug::parse(std::env::var("NVF_PLAY_DEBUG_AO").ok().as_deref()) {
+    // `NVF_PLAY_DEBUG_AO=post` stays readable in release builds for fallback smoke scenarios;
+    // visual debug views and all tuning overrides are gated behind `dev_aids`.
+    let raw_mode = if crate::dev_aids::ON {
+        std::env::var("NVF_PLAY_DEBUG_AO").ok()
+    } else {
+        std::env::var("NVF_PLAY_DEBUG_AO").ok().filter(|v| v.trim().eq_ignore_ascii_case("post"))
+    };
+    let mut debug = match AoDebug::parse(raw_mode.as_deref()) {
         Ok(debug) => debug,
         Err(v) => {
-            warn!("debug switch NVF_PLAY_DEBUG_AO={v}: expected post, view-lighting, old, view or view-old; the default (in the lighting) runs");
+            warn!("debug switch NVF_PLAY_DEBUG_AO={v}: expected post, view-lighting or view; the default (in the lighting) runs");
             AoDebug::default()
         }
     };
-    debug.gtao_strength = match AoDebug::parse_strength(std::env::var("NVF_PLAY_DEBUG_AO_STRENGTH").ok().as_deref()) {
+    debug.gtao_strength = match AoDebug::parse_strength(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_STRENGTH").as_deref()) {
         Ok(s) => s,
         Err(v) => {
             warn!("debug switch NVF_PLAY_DEBUG_AO_STRENGTH={v}: expected a number from 0 to 1; the placement's own strength");
             None
         }
     };
-    debug.lamps = match AoDebug::parse_strength(std::env::var("NVF_PLAY_DEBUG_AO_LAMPS").ok().as_deref()) {
+    debug.lamps = match AoDebug::parse_strength(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_LAMPS").as_deref()) {
         Ok(w) => w,
         Err(v) => {
             warn!("debug switch NVF_PLAY_DEBUG_AO_LAMPS={v}: expected a number from 0 to 1; lamps {}", crate::ssao_lighting::LAMPS);
             None
         }
     };
-    debug.exponent = match AoDebug::parse_exponent(std::env::var("NVF_PLAY_DEBUG_AO_EXPONENT").ok().as_deref()) {
+    debug.exponent = match AoDebug::parse_exponent(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_EXPONENT").as_deref()) {
         Ok(e) => e,
         Err(v) => {
             warn!("debug switch NVF_PLAY_DEBUG_AO_EXPONENT={v}: expected a number from 0.1 to 2; exponent {}", crate::ssao_lighting::EXPONENT);
             None
         }
     };
-    debug.multibounce = match AoDebug::parse_switch(std::env::var("NVF_PLAY_DEBUG_AO_MULTIBOUNCE").ok().as_deref()) {
+    debug.multibounce = match AoDebug::parse_switch(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_MULTIBOUNCE").as_deref()) {
         Ok(m) => m,
         Err(v) => {
             warn!("debug switch NVF_PLAY_DEBUG_AO_MULTIBOUNCE={v}: expected 0 or 1; multi-bounce {}", crate::ssao_lighting::MULTIBOUNCE);
             None
         }
     };
-    debug.variant = match AoVariant::parse_aid(std::env::var("NVF_PLAY_DEBUG_AO_VARIANT").ok().as_deref()) {
+    debug.variant = match AoVariant::parse_aid(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_VARIANT").as_deref()) {
         Ok(variant) => variant,
         Err(v) => {
             warn!(
-                "debug aid NVF_PLAY_DEBUG_AO_VARIANT={v}: expected names from {} joined by + (each once; not slices3 with slices4 nor wide with wide6), or none; the placement's default runs",
+                "debug aid NVF_PLAY_DEBUG_AO_VARIANT={v}: expected names from {} joined by + (each once; not slices3 with slices4), or none; the placement's default runs",
                 AoVariant::NAMES.join(", ")
             );
             None
@@ -741,7 +645,7 @@ fn physical_occlusion_vectors(
 fn moving_pattern() -> bool {
     static MOVING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MOVING.get_or_init(|| {
-        let still = std::env::var("NVF_PLAY_DEBUG_AO_STILL").is_ok_and(|v| v.trim() == "1");
+        let still = crate::dev_aids::var("NVF_PLAY_DEBUG_AO_STILL").is_some_and(|v| v.trim() == "1");
         if still {
             info!("ambient occlusion: NVF_PLAY_DEBUG_AO_STILL=1, the sample pattern does not move with the frame");
         }
@@ -805,7 +709,8 @@ fn log_estimate(cams: Query<&AmbientOcclusion, With<FlyCam>>, mut was: Local<Opt
 
 #[derive(Resource)]
 pub(crate) struct AoPipelines {
-    /// The occlusion pass's layouts with a single-sampled and a multisampled depth.
+    /// The occlusion pass's layouts with a single-sampled and a multisampled depth (plus the
+    /// depth pyramid at binding 5).
     occlusion_layouts: [BindGroupLayoutDescriptor; 2],
     /// The apply pass's.
     apply_layouts: [BindGroupLayoutDescriptor; 2],
@@ -830,20 +735,34 @@ pub(crate) struct AoPipelines {
     denoise_wide_base: RenderPipelineDescriptor,
     denoise_wide: HashMap<bool, CachedRenderPipelineId>,
     /// Under multisampling: the resolve of the depth to one sample ([`resolve_depth`]), its
-    /// layout (the multisampled depth and the uniform) and pipeline (queued the first time a
-    /// view needs it).
+    /// layout (the multisampled depth alone) and pipeline (queued the first time a view needs
+    /// it).
     resolve_layout: BindGroupLayoutDescriptor,
     resolve_base: RenderPipelineDescriptor,
     resolve: Option<CachedRenderPipelineId>,
+    /// Depth pyramid mip 0 (`downsample_depth_0`): single-sampled or multisampled full-res
+    /// depth + AO uniform -> half-res `R32Float`.
+    downsample0_layouts: [BindGroupLayoutDescriptor; 2],
+    downsample0_base: RenderPipelineDescriptor,
+    downsample0: HashMap<bool, CachedRenderPipelineId>,
+    /// Depth pyramid coarser mips (`downsample_depth_mip`): previous mip view at binding 5 ->
+    /// next mip `R32Float`.
+    downsample_mip_layout: BindGroupLayoutDescriptor,
+    downsample_mip_base: RenderPipelineDescriptor,
+    downsample_mip: Option<CachedRenderPipelineId>,
 }
 
-/// A view's pipelines, whether its depth is multisampled, and its occlusion texture.
+/// A view's pipelines, whether its depth is multisampled, its depth pyramid, and its
+/// occlusion texture.
 #[derive(Component)]
 pub(crate) struct AoView {
-    /// The occlusion, apply and denoise pipelines read the depth the passes are given: the
-    /// single-sampled resolve while [`AoView::resolve`] is set, else the prepass's own.
+    /// The occlusion, apply, denoise and depth-downsample pipelines read the depth the passes
+    /// are given: the single-sampled resolve while [`AoView::resolve`] is set, else the
+    /// prepass's own.
     occlusion: CachedRenderPipelineId,
     apply: CachedRenderPipelineId,
+    downsample0: CachedRenderPipelineId,
+    downsample_mip: CachedRenderPipelineId,
     /// The view's depth prepass is multisampled.
     multi: bool,
     /// Under multisampling, the depth resolved once to one sample for the passes
@@ -852,6 +771,10 @@ pub(crate) struct AoView {
     /// The picture's format the apply pipeline was built for.
     format: TextureFormat,
     texture: CachedTexture,
+    /// Half/quarter/eighth-resolution reverse-Z depth pyramid (`PYRAMID_FORMAT`), sampled by
+    /// `occlusion` for outer horizon steps; `pyramid_views` holds one single-mip view per mip.
+    pyramid: CachedTexture,
+    pyramid_views: Vec<TextureView>,
     /// Applied before FSR this frame ([`ao_before_fsr`]), not after tonemapping.
     before_fsr: bool,
     /// In the lighting this frame (the view has `NvfAmbientOcclusionBindings`): the denoise
@@ -888,6 +811,14 @@ pub(crate) struct AoLighting {
 /// What [`ao_lighting_pass`] clears the denoised texture to when it cannot run: open (factor
 /// 1) at the farthest distance (ssao.wesl `SKY`), with sky-vis 1 and sun-contact 1.
 const OPEN_TEXEL: wgpu::Color = wgpu::Color { r: 1.0, g: 60000.0, b: 1.0, a: 1.0 };
+
+/// Render-pass operations for fullscreen passes that unconditionally overwrite every texel of
+/// their attachment [engineering choice, #5170: skips redundant tile/attachment clears].
+fn overwrite_ops<V>() -> Operations<V> {
+    // SAFETY: Every pass using `overwrite_ops` draws a fullscreen triangle covering 100% of
+    // the render target with blend disabled and no fragment discard, overwriting every texel.
+    Operations { load: LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }), store: StoreOp::Store }
+}
 
 /// Render world: the lighting's uniform buffer (made the first time a view goes into the
 /// lighting, then kept) and the value last written to it.
@@ -1031,11 +962,40 @@ fn occlusion_format() -> TextureFormat {
 /// prepass.
 const RESOLVED_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
+/// Depth pyramid format [engineering choice, #5170: 32-bit float keeps full reverse-Z depth
+/// precision across pyramid mips without 16-bit quantisation bands].
+const PYRAMID_FORMAT: TextureFormat = TextureFormat::R32Float;
+
+/// Maximum mip levels in the depth pyramid: half (mip 0), quarter (mip 1), eighth (mip 2)
+/// [engineering choice, #5170].
+const PYRAMID_MAX_MIPS: u32 = 3;
+
 fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
     let occlusion_layout = |multi: bool| {
         let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
-        BindGroupLayoutDescriptor::new("ssao_occlusion_layout", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (depth, uniform_buffer::<AmbientOcclusion>(true))))
+        BindGroupLayoutDescriptor::new(
+            "ssao_occlusion_layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                (
+                    (0, depth),
+                    (1, uniform_buffer::<AmbientOcclusion>(true)),
+                    (5, texture_2d(TextureSampleType::Float { filterable: false })),
+                ),
+            ),
+        )
     };
+    let downsample0_layout = |multi: bool| {
+        let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
+        BindGroupLayoutDescriptor::new(
+            "ssao_downsample0_layout",
+            &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (depth, uniform_buffer::<AmbientOcclusion>(true))),
+        )
+    };
+    let downsample_mip_layout = BindGroupLayoutDescriptor::new(
+        "ssao_downsample_mip_layout",
+        &BindGroupLayoutEntries::with_indices(ShaderStages::FRAGMENT, ((5, texture_2d(TextureSampleType::Float { filterable: false })),)),
+    );
     let apply_layout = |multi: bool| {
         let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
         BindGroupLayoutDescriptor::new(
@@ -1071,10 +1031,10 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
             ),
         )
     };
-    // Under multisampling: the resolve's (the multisampled depth and the uniform, ssao.wesl).
+    // Under multisampling: the resolve reads only sample 0 of the multisampled depth.
     let resolve_layout = BindGroupLayoutDescriptor::new(
         "ssao_resolve_layout",
-        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_depth_2d_multisampled(), uniform_buffer::<AmbientOcclusion>(true))),
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_depth_2d_multisampled(),)),
     );
     let shader = assets.load("embedded://nvforever/ssao.wesl");
     let base = |label: &'static str, entry: &'static str| RenderPipelineDescriptor {
@@ -1112,6 +1072,11 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     if let Some(f) = resolve_base.fragment.as_mut() {
         f.shader_defs.push("MULTISAMPLED".into());
     }
+    let mut downsample_mip_base = base("ssao_downsample_mip_pipeline", "downsample_depth_mip");
+    downsample_mip_base.layout = vec![downsample_mip_layout.clone()];
+    if let Some(f) = downsample_mip_base.fragment.as_mut() {
+        f.targets = vec![Some(ColorTargetState { format: PYRAMID_FORMAT, blend: None, write_mask: ColorWrites::ALL })];
+    }
     let sampler = device.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() });
     commands.insert_resource(AoPipelines {
         occlusion_layouts: [occlusion_layout(false), occlusion_layout(true)],
@@ -1132,16 +1097,22 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         resolve_layout,
         resolve_base,
         resolve: None,
+        downsample0_layouts: [downsample0_layout(false), downsample0_layout(true)],
+        downsample0_base: base("ssao_downsample0_pipeline", "downsample_depth_0"),
+        downsample0: HashMap::default(),
+        downsample_mip_layout,
+        downsample_mip_base,
+        downsample_mip: None,
     });
 }
 
-/// A pipeline of `base` drawing into an [`occlusion_format`] texture, with `layout` and the
-/// `MULTISAMPLED` def for a multisampled depth.
-fn occlusion_format_pipeline(base: &RenderPipelineDescriptor, layout: &BindGroupLayoutDescriptor, multi: bool) -> RenderPipelineDescriptor {
+/// A pipeline of `base` drawing into `format`, with `layout` and the `MULTISAMPLED` def for
+/// a multisampled depth.
+fn depth_pass_pipeline(base: &RenderPipelineDescriptor, layout: &BindGroupLayoutDescriptor, format: TextureFormat, multi: bool) -> RenderPipelineDescriptor {
     let mut d = base.clone();
     d.layout = vec![layout.clone()];
     if let Some(f) = d.fragment.as_mut() {
-        f.targets = vec![Some(ColorTargetState { format: occlusion_format(), blend: None, write_mask: ColorWrites::ALL })];
+        f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
         if multi {
             f.shader_defs.push("MULTISAMPLED".into());
         }
@@ -1222,23 +1193,46 @@ fn prepare(
         let occlusion = match pipelines.occlusion.get(&reads_multi) {
             Some(id) => *id,
             None => {
-                let id = cache.queue_render_pipeline(occlusion_format_pipeline(&pipelines.occlusion_base, &pipelines.occlusion_layouts[reads_multi as usize], reads_multi));
+                let id = cache.queue_render_pipeline(depth_pass_pipeline(
+                    &pipelines.occlusion_base,
+                    &pipelines.occlusion_layouts[reads_multi as usize],
+                    occlusion_format(),
+                    reads_multi,
+                ));
                 pipelines.occlusion.insert(reads_multi, id);
+                id
+            }
+        };
+        let downsample0 = match pipelines.downsample0.get(&reads_multi) {
+            Some(id) => *id,
+            None => {
+                let id = cache.queue_render_pipeline(depth_pass_pipeline(
+                    &pipelines.downsample0_base,
+                    &pipelines.downsample0_layouts[reads_multi as usize],
+                    PYRAMID_FORMAT,
+                    reads_multi,
+                ));
+                pipelines.downsample0.insert(reads_multi, id);
+                id
+            }
+        };
+        let downsample_mip = match pipelines.downsample_mip {
+            Some(id) => id,
+            None => {
+                let id = cache.queue_render_pipeline(pipelines.downsample_mip_base.clone());
+                pipelines.downsample_mip = Some(id);
                 id
             }
         };
         let apply = match pipelines.apply.get(&(format, reads_multi)) {
             Some(id) => *id,
             None => {
-                let mut d = pipelines.apply_base.clone();
-                d.layout = vec![pipelines.apply_layouts[reads_multi as usize].clone()];
-                if let Some(f) = d.fragment.as_mut() {
-                    f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
-                    if reads_multi {
-                        f.shader_defs.push("MULTISAMPLED".into());
-                    }
-                }
-                let id = cache.queue_render_pipeline(d);
+                let id = cache.queue_render_pipeline(depth_pass_pipeline(
+                    &pipelines.apply_base,
+                    &pipelines.apply_layouts[reads_multi as usize],
+                    format,
+                    reads_multi,
+                ));
                 pipelines.apply.insert((format, reads_multi), id);
                 id
             }
@@ -1258,13 +1252,44 @@ fn prepare(
             view_formats: &[],
         };
         let texture = textures.get(&device, half("ssao_openness"));
+        let pyramid_mips = (size.x.max(size.y).ilog2() + 1).min(PYRAMID_MAX_MIPS);
+        let pyramid = textures.get(
+            &device,
+            TextureDescriptor {
+                label: Some("ssao_depth_pyramid"),
+                size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+                mip_level_count: pyramid_mips,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: PYRAMID_FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        );
+        let pyramid_views: Vec<TextureView> = AoBindGroupCache::get_or_replace(&mut bg_cache.pyramid_views, pyramid.texture.id(), || {
+            (0..pyramid_mips)
+                .map(|mip| {
+                    pyramid.texture.create_view(&TextureViewDescriptor {
+                        label: Some("ssao_depth_pyramid_mip"),
+                        base_mip_level: mip,
+                        mip_level_count: Some(1),
+                        ..default()
+                    })
+                })
+                .collect()
+        });
         // In the lighting: the denoised texture, bound for this frame's main pass (before
         // RenderSystems::PrepareBindGroups, as bevy_pbr allows), and the uniform.
         let lighting = bindings.map(|mut b| {
             let denoise = match pipelines.denoise.get(&reads_multi) {
                 Some(id) => *id,
                 None => {
-                    let id = cache.queue_render_pipeline(occlusion_format_pipeline(&pipelines.denoise_base, &pipelines.denoise_layouts[reads_multi as usize], reads_multi));
+                    let id = cache.queue_render_pipeline(depth_pass_pipeline(
+                        &pipelines.denoise_base,
+                        &pipelines.denoise_layouts[reads_multi as usize],
+                        occlusion_format(),
+                        reads_multi,
+                    ));
                     pipelines.denoise.insert(reads_multi, id);
                     id
                 }
@@ -1272,7 +1297,7 @@ fn prepare(
             let wide = nvf_assets::authored::physical_pbr().then(|| {
                 let p = &mut *pipelines;
                 let id = *p.denoise_wide.entry(reads_multi).or_insert_with(|| {
-                    cache.queue_render_pipeline(occlusion_format_pipeline(&p.denoise_wide_base, &p.denoise_layouts[reads_multi as usize], reads_multi))
+                    cache.queue_render_pipeline(depth_pass_pipeline(&p.denoise_wide_base, &p.denoise_layouts[reads_multi as usize], occlusion_format(), reads_multi))
                 });
                 (id, textures.get(&device, half("ssao_mid")))
             });
@@ -1303,7 +1328,20 @@ fn prepare(
             }
             *resolving = Some(resolve.is_some());
         }
-        commands.entity(entity).insert(AoView { occlusion, apply, multi, resolve, format, texture, before_fsr, lighting });
+        commands.entity(entity).insert(AoView {
+            occlusion,
+            apply,
+            downsample0,
+            downsample_mip,
+            multi,
+            resolve,
+            format,
+            texture,
+            pyramid,
+            pyramid_views,
+            before_fsr,
+            lighting,
+        });
     }
 }
 
@@ -1327,11 +1365,10 @@ pub(crate) fn depth_multisampled(prepass: &ViewPrepassTextures) -> Option<bool> 
 /// while the view resolves it ([`AoView::resolve`]), the prepass's multisampled depth
 /// resolved here to one sample, sample 0 as every pass read it (ssao.wesl `resolve_depth`).
 /// The passes then read single-sampled texels close together in memory instead of sample 0
-/// of the multisampled texture at each of their 26 reads a half-resolution texel
-/// (docs/design/frame-rate-audit.md §9: 0.3 of AO's 0.6 ms at 1440p 4x) [engineering
-/// choice]. Checked against the prepass texture itself: in the frame the multisampling or
-/// the window's size changes the view's settings and its textures can disagree.
-#[allow(clippy::too_many_arguments)]
+/// of the multisampled texture at each depth read (docs/design/frame-rate-audit.md §9: 0.3 of
+/// AO's 0.6 ms at 1440p 4x) [engineering choice]. Checked against the prepass texture itself:
+/// in the frame the multisampling or the window's size changes the view's settings and its
+/// textures can disagree.
 fn resolve_depth<'a>(
     ctx: &mut RenderContext,
     device: &RenderDevice,
@@ -1339,8 +1376,6 @@ fn resolve_depth<'a>(
     cache: &PipelineCache,
     ao: &'a AoView,
     prepass: &'a ViewPrepassTextures,
-    binding: BindingResource<'_>,
-    index: u32,
 ) -> Option<&'a TextureView> {
     let Some(resolve) = ao.resolve.as_ref() else {
         return prepass.depth_only_view().filter(|_| depth_multisampled(prepass) == Some(ao.multi));
@@ -1352,8 +1387,8 @@ fn resolve_depth<'a>(
     let depth = prepass.depth_only_view()?;
     let pipeline = cache.get_render_pipeline(resolve.pipeline)?;
     let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
-    let bind_group = device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((depth, binding)));
-    let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
+    let bind_group = device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((depth,)));
+    let ops = overwrite_ops();
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_resolve_depth_pass"),
         color_attachments: &[],
@@ -1363,10 +1398,90 @@ fn resolve_depth<'a>(
         multiview_mask: None,
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[index]);
+    pass.set_bind_group(0, &bind_group, &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
     Some(&resolve.texture.default_view)
+}
+
+/// Build the half/quarter/eighth-resolution `R32Float` reverse-Z depth pyramid
+/// (`downsample_depth_0` + `downsample_depth_mip`) so outer GTAO horizon steps stay
+/// cache-friendly without dilating thin foliage.
+#[allow(clippy::too_many_arguments)]
+fn build_depth_pyramid(
+    ctx: &mut RenderContext,
+    device: &RenderDevice,
+    pipelines: &AoPipelines,
+    cache: &PipelineCache,
+    downsample0: &RenderPipeline,
+    downsample_mip: &RenderPipeline,
+    depth: &TextureView,
+    binding: BindingResource<'_>,
+    index: u32,
+    ao: &AoView,
+    reads_multi: bool,
+    mut cached_ds0: Option<(&mut AoBindGroupCache, bevy::render::render_resource::BufferId)>,
+) {
+    let Some(mip0_view) = ao.pyramid_views.first() else { return };
+    let ds0_layout = cache.get_bind_group_layout(&pipelines.downsample0_layouts[reads_multi as usize]);
+    let ds0_bg = match cached_ds0.as_mut() {
+        Some((bg_cache, buf_id)) => AoBindGroupCache::get_or_replace(&mut bg_cache.downsample0, (depth.id(), *buf_id, reads_multi), || {
+            device.create_bind_group("ssao_downsample0_bind_group", &ds0_layout, &BindGroupEntries::sequential((depth, binding.clone())))
+        }),
+        None => device.create_bind_group("ssao_downsample0_bind_group", &ds0_layout, &BindGroupEntries::sequential((depth, binding))),
+    };
+    {
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("ssao_downsample_depth_0_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: mip0_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(downsample0);
+        pass.set_bind_group(0, &ds0_bg, &[index]);
+        pass.draw(0..3, 0..1);
+    }
+    if ao.pyramid_views.len() <= 1 {
+        return;
+    }
+    let mip_layout = cache.get_bind_group_layout(&pipelines.downsample_mip_layout);
+    let cached_mip_bgs = cached_ds0.map(|(bg_cache, _)| {
+        AoBindGroupCache::get_or_replace(&mut bg_cache.downsample_mip, ao.pyramid.texture.id(), || {
+            (1..ao.pyramid_views.len())
+                .map(|mip| {
+                    device.create_bind_group(
+                        "ssao_downsample_mip_bind_group",
+                        &mip_layout,
+                        &BindGroupEntries::with_indices(((5, &ao.pyramid_views[mip - 1]),)),
+                    )
+                })
+                .collect()
+        })
+    });
+    for mip in 1..ao.pyramid_views.len() {
+        let dst_view = &ao.pyramid_views[mip];
+        let bg = match cached_mip_bgs.as_ref() {
+            Some(bgs) => bgs[mip - 1].clone(),
+            None => device.create_bind_group(
+                "ssao_downsample_mip_bind_group",
+                &mip_layout,
+                &BindGroupEntries::with_indices(((5, &ao.pyramid_views[mip - 1]),)),
+            ),
+        };
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("ssao_downsample_depth_mip_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: dst_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(downsample_mip);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 /// The occlusion into the view's texture.
@@ -1381,10 +1496,14 @@ fn occlusion_pass(
     index: u32,
     ao: &AoView,
 ) {
-    let bind_group = device.create_bind_group("ssao_occlusion_bind_group", layout, &BindGroupEntries::sequential((depth, binding)));
+    let bind_group = device.create_bind_group(
+        "ssao_occlusion_bind_group",
+        layout,
+        &BindGroupEntries::with_indices(((0, depth), (1, binding), (5, &ao.pyramid.default_view))),
+    );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_occlusion_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: &ao.texture.default_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        color_attachments: &[Some(RenderPassColorAttachment { view: &ao.texture.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -1421,10 +1540,13 @@ pub(crate) fn ao_before_fsr(
     let Some(depth) = prepass.depth_only_view() else { return };
     let Some(multiply) = pipelines.multiply.and_then(|id| cache.get_render_pipeline(id)) else { return };
     let Some(occlusion) = cache.get_render_pipeline(ao.occlusion) else { return };
+    let Some(downsample0) = cache.get_render_pipeline(ao.downsample0) else { return };
+    let Some(downsample_mip) = cache.get_render_pipeline(ao.downsample_mip) else { return };
     let Some(binding) = uniforms.uniforms().binding() else { return };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_ambient_occlusion");
+    build_depth_pyramid(&mut ctx, &device, &pipelines, &cache, downsample0, downsample_mip, depth, binding.clone(), index.index(), ao, false, None);
     let layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[0]);
     occlusion_pass(&mut ctx, &device, &layout, occlusion, depth, binding.clone(), index.index(), ao);
     let layout = cache.get_bind_group_layout(&pipelines.multiply_layout);
@@ -1472,20 +1594,29 @@ pub(crate) fn ao_pass(
     if !format_matches(target, ao.format) {
         return;
     }
-    let (Some(occlusion), Some(apply)) = (cache.get_render_pipeline(ao.occlusion), cache.get_render_pipeline(ao.apply)) else { return };
+    let (Some(occlusion), Some(apply), Some(downsample0), Some(downsample_mip)) = (
+        cache.get_render_pipeline(ao.occlusion),
+        cache.get_render_pipeline(ao.apply),
+        cache.get_render_pipeline(ao.downsample0),
+        cache.get_render_pipeline(ao.downsample_mip),
+    ) else {
+        return;
+    };
     let Some(binding) = uniforms.uniforms().binding() else { return };
     // GPU time of the pass (recorded with --log-frame-times, graphics.rs).
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_ambient_occlusion");
-    let Some(depth) = resolve_depth(&mut ctx, &device, &pipelines, &cache, ao, prepass, binding.clone(), index.index()) else {
+    let Some(depth) = resolve_depth(&mut ctx, &device, &pipelines, &cache, ao, prepass) else {
         span.end(ctx.command_encoder());
         return;
     };
-    let layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[ao.reads_multi() as usize]);
+    let reads_multi = ao.reads_multi();
+    build_depth_pyramid(&mut ctx, &device, &pipelines, &cache, downsample0, downsample_mip, depth, binding.clone(), index.index(), ao, reads_multi, None);
+    let layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[reads_multi as usize]);
     occlusion_pass(&mut ctx, &device, &layout, occlusion, depth, binding.clone(), index.index(), ao);
     let post = target.post_process_write();
-    let layout = cache.get_bind_group_layout(&pipelines.apply_layouts[ao.reads_multi() as usize]);
+    let layout = cache.get_bind_group_layout(&pipelines.apply_layouts[reads_multi as usize]);
     let bind_group = device.create_bind_group(
         "ssao_apply_bind_group",
         &layout,
@@ -1493,7 +1624,7 @@ pub(crate) fn ao_pass(
     );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_apply_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: overwrite_ops() })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -1513,19 +1644,27 @@ pub(crate) fn ao_pass(
 /// in VRAM.
 #[derive(Resource, Default)]
 pub(crate) struct AoBindGroupCache {
-    resolve: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
-    occlusion: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>,
-    denoise: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
+    resolve: Option<(bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BindGroup)>,
+    downsample0: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>,
+    downsample_mip: Option<(bevy::render::render_resource::TextureId, Vec<bevy::render::render_resource::BindGroup>)>,
+    pyramid_views: Option<(bevy::render::render_resource::TextureId, Vec<TextureView>)>,
+    occlusion: Option<(
+        (bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool),
+        bevy::render::render_resource::BindGroup,
+    )>,
+    denoise: Option<(
+        (bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool),
+        bevy::render::render_resource::BindGroup,
+    )>,
     /// The wide stage's (#4287, under Physical lighting): the first stage's output in place of the occlusion.
-    denoise_wide: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
+    denoise_wide: Option<(
+        (bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool),
+        bevy::render::render_resource::BindGroup,
+    )>,
 }
 
 impl AoBindGroupCache {
-    fn get_or_replace<K: PartialEq, V: Clone>(
-        slot: &mut Option<(K, V)>,
-        key: K,
-        create: impl FnOnce() -> V,
-    ) -> V {
+    fn get_or_replace<K: PartialEq, V: Clone>(slot: &mut Option<(K, V)>, key: K, create: impl FnOnce() -> V) -> V {
         if let Some((cached_key, val)) = slot.as_ref() {
             if *cached_key == key {
                 return val.clone();
@@ -1538,20 +1677,22 @@ impl AoBindGroupCache {
 
     fn clear(&mut self) {
         self.resolve = None;
+        self.downsample0 = None;
+        self.downsample_mip = None;
+        self.pyramid_views = None;
         self.occlusion = None;
         self.denoise = None;
         self.denoise_wide = None;
     }
 }
 
-/// In the lighting: between the depth prepass and the main pass, the occlusion into the
-/// view's texture, then the denoised factor per half-resolution texel with its distance
-/// (ssao.wesl `denoise`) into the texture the view's mesh bind group holds at binding 44.
-/// Every frame the view is in the lighting that texture is written whole: by the passes, or,
-/// when they cannot run (a pipeline still compiling, the depth's sample count changing for a
-/// frame, no uniform), cleared to open, so the main pass never reads a stale or undefined
-/// texture. The settings' uniform offset and the prepass textures are optional here for that
-/// reason: the view is never left out of this system while its bindings point at the texture.
+/// In the lighting: between the depth prepass and the main pass, builds the 3-mip depth
+/// pyramid, computes GTAO into the view's texture, then writes the denoised factor per
+/// half-resolution texel with its distance (ssao.wesl `denoise`) into the texture the view's
+/// mesh bind group holds at binding 44. Every frame the view is in the lighting that texture
+/// is written whole: by the passes, or, when they cannot run (a pipeline still compiling, the
+/// depth's sample count changing for a frame, no uniform), cleared to open, so the main pass
+/// never reads a stale or undefined texture.
 #[allow(clippy::type_complexity)]
 pub(crate) fn ao_lighting_pass(
     view: ViewQuery<(&AoView, Option<&DynamicUniformIndex<AmbientOcclusion>>, Option<&ViewPrepassTextures>)>,
@@ -1582,12 +1723,14 @@ pub(crate) fn ao_lighting_pass(
                 Some((id, mid)) => Some((cache.get_render_pipeline(*id)?, mid)),
                 None => None,
             },
+            cache.get_render_pipeline(ao.downsample0)?,
+            cache.get_render_pipeline(ao.downsample_mip)?,
             uniforms.uniforms().binding()?,
             uniforms.uniforms().buffer()?.id(),
             index?.index(),
         ))
     });
-    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, binding, buf_id, index)| {
+    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, downsample0, downsample_mip, binding, buf_id, index)| {
         let depth = if let Some(resolve) = ao.resolve.as_ref() {
             let source = p.depth.as_ref()?;
             if source.texture.texture.sample_count() <= 1 || source.texture.texture.size() != resolve.texture.texture.size() {
@@ -1596,10 +1739,10 @@ pub(crate) fn ao_lighting_pass(
             let src_depth = p.depth_only_view()?;
             let pipeline = cache.get_render_pipeline(resolve.pipeline)?;
             let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
-            let bind_group = AoBindGroupCache::get_or_replace(&mut bg_cache.resolve, (src_depth.id(), buf_id), || {
-                device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((src_depth, binding.clone())))
+            let bind_group = AoBindGroupCache::get_or_replace(&mut bg_cache.resolve, src_depth.id(), || {
+                device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((src_depth,)))
             });
-            let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
+            let ops = overwrite_ops();
             let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
                 label: Some("ssao_resolve_depth_pass"),
                 color_attachments: &[],
@@ -1609,7 +1752,7 @@ pub(crate) fn ao_lighting_pass(
                 multiview_mask: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[index]);
+            pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
             drop(pass);
             &resolve.texture.default_view
@@ -1617,23 +1760,45 @@ pub(crate) fn ao_lighting_pass(
             bg_cache.resolve = None;
             p.depth_only_view().filter(|_| depth_multisampled(p) == Some(ao.multi))?
         };
-        Some((depth, occlusion, denoise, denoise_wide, binding, buf_id, index))
+        Some((depth, occlusion, denoise, denoise_wide, downsample0, downsample_mip, binding, buf_id, index))
     });
-    let Some((depth, occlusion, denoise, denoise_wide, binding, buf_id, index)) = ready else {
+    let Some((depth, occlusion, denoise, denoise_wide, downsample0, downsample_mip, binding, buf_id, index)) = ready else {
         bg_cache.clear();
         clear_open(&mut ctx, &lighting.denoised);
         span.end(ctx.command_encoder());
         return;
     };
     let reads_multi = ao.reads_multi();
+    build_depth_pyramid(
+        &mut ctx,
+        &device,
+        &pipelines,
+        &cache,
+        downsample0,
+        downsample_mip,
+        depth,
+        binding.clone(),
+        index,
+        ao,
+        reads_multi,
+        Some((&mut bg_cache, buf_id)),
+    );
     let occ_layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[reads_multi as usize]);
-    let occ_bg = AoBindGroupCache::get_or_replace(&mut bg_cache.occlusion, (depth.id(), buf_id, reads_multi), || {
-        device.create_bind_group("ssao_occlusion_bind_group", &occ_layout, &BindGroupEntries::sequential((depth, binding.clone())))
-    });
+    let occ_bg = AoBindGroupCache::get_or_replace(
+        &mut bg_cache.occlusion,
+        (depth.id(), buf_id, ao.pyramid.default_view.id(), reads_multi),
+        || {
+            device.create_bind_group(
+                "ssao_occlusion_bind_group",
+                &occ_layout,
+                &BindGroupEntries::with_indices(((0, depth), (1, binding.clone()), (5, &ao.pyramid.default_view))),
+            )
+        },
+    );
     {
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("ssao_occlusion_pass"),
-            color_attachments: &[Some(RenderPassColorAttachment { view: &ao.texture.default_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            color_attachments: &[Some(RenderPassColorAttachment { view: &ao.texture.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -1651,7 +1816,7 @@ pub(crate) fn ao_lighting_pass(
     );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: denoise_wide.map_or(&lighting.denoised.default_view, |(_, mid)| &mid.default_view), depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        color_attachments: &[Some(RenderPassColorAttachment { view: denoise_wide.map_or(&lighting.denoised.default_view, |(_, mid)| &mid.default_view), depth_slice: None, resolve_target: None, ops: overwrite_ops() })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -1706,13 +1871,17 @@ mod tests {
     use super::*;
 
     /// ssao.wesl as the game's WESL loader would hand it to naga for one value of the
-    /// `MULTISAMPLED` condition: the imports replaced by stand-ins of the same signature
-    /// (Bevy's fullscreen vertex output; nvf_assets' `unsqueeze`, its body left out, and its
-    /// `FIRST_PERSON_DEPTH_SHARE`), the conditional bindings resolved.
+    /// `MULTISAMPLED` condition: the import replaced by a stand-in of the same signature
+    /// (Bevy's fullscreen vertex output) and nvf_assets' `FIRST_PERSON_DEPTH_SHARE` given its
+    /// value, the conditional bindings resolved.
     fn resolved_shader(multisampled: bool) -> String {
-        let source = include_str!("ssao.wesl").replace("\r\n", "\n");
+        let source = include_str!("ssao.wesl").replace("
+", "
+");
         let mut out = format!(
-            "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, }};\nfn unsqueeze(d: f32) -> f32 {{ return d; }}\nconst FIRST_PERSON_DEPTH_SHARE: f32 = {:?};\n",
+            "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, }};
+const FIRST_PERSON_DEPTH_SHARE: f32 = {:?};
+",
             nvf_assets::nif_material::FIRST_PERSON_DEPTH_SHARE
         );
         for line in source.lines() {
@@ -1748,7 +1917,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("multisampled {multisampled}: {e:?}"));
-            for entry in ["occlusion", "apply", "multiply", "denoise", "denoise_wide", "resolve_depth"] {
+            for entry in ["downsample_depth_0", "downsample_depth_mip", "occlusion", "apply", "multiply", "denoise", "denoise_wide", "resolve_depth"] {
                 assert!(module.entry_points.iter().any(|e| e.name == entry), "entry point {entry}");
             }
         }
@@ -1775,8 +1944,7 @@ mod tests {
         assert!(at.windows(2).all(|w| w[0] < w[1]), "the uniform's fields in the Rust order");
         assert_eq!(<AmbientOcclusion as ShaderType>::min_size().get(), 8 * 16, "eight vec4 fields, nothing else");
         // The variant flags.
-        for (name, value) in [("VARIANT_WIDE", VARIANT_WIDE), ("VARIANT_WIDE6", VARIANT_WIDE6), ("VARIANT_SOFT", VARIANT_SOFT), ("VARIANT_THIN", VARIANT_THIN), ("VARIANT_NEAREST", VARIANT_NEAREST)] {
-            let line = format!("const {name}: u32 = {value}u;");
+        for line in [format!("const VARIANT_SOFT: u32 = {VARIANT_SOFT}u;"), format!("const VARIANT_THIN: u32 = {VARIANT_THIN}u;")] {
             assert!(source.contains(&line), "ssao.wesl must declare `{line}` (ssao.rs mirrors it)");
         }
     }
@@ -1790,20 +1958,17 @@ mod tests {
         assert_eq!(one("slices3"), AoVariant { slices: Some(3), ..AoVariant::default() });
         assert_eq!(one("slices4"), AoVariant { slices: Some(4), ..AoVariant::default() });
         assert_eq!(one("steps8"), AoVariant { steps: Some(8), ..AoVariant::default() });
-        assert_eq!(one("wide"), AoVariant { wide: Some(8), ..AoVariant::default() });
-        assert_eq!(one("wide6"), AoVariant { wide: Some(6), ..AoVariant::default() });
         assert_eq!(one("soft"), AoVariant { soft: true, ..AoVariant::default() });
         assert_eq!(one("thin"), AoVariant { thin: true, ..AoVariant::default() });
-        assert_eq!(one("nearest"), AoVariant { nearest: true, ..AoVariant::default() });
-        let all = AoVariant { slices: Some(4), steps: Some(8), wide: Some(8), soft: true, thin: true, nearest: true };
-        assert_eq!(one(" Thin + WIDE+soft+nearest+steps8+slices4 "), all);
+        let all = AoVariant { slices: Some(4), steps: Some(8), soft: true, thin: true };
+        assert_eq!(one(" Thin + SOFT+steps8+slices4 "), all);
         // Each name written back as it is taken, in one order.
         for name in AoVariant::NAMES {
             assert_eq!(one(name).name(), name);
         }
-        assert_eq!(all.name(), "slices4+steps8+wide+soft+thin+nearest");
-        assert_eq!(one("soft+slices3").name(), "slices3+soft");
-        for bad in ["slices5", "wide+wide", "slices3+slices4", "wide+wide6", "soft+", "+thin", "soft thin", "old", "nearest+nearest"] {
+        assert_eq!(all.name(), "slices4+steps8+soft+thin");
+        assert_eq!(one("thin+slices3").name(), "slices3+thin");
+        for bad in ["slices5", "slices3+slices4", "wide", "wide6", "soft+soft", "nearest", "thin+", "+thin", "thin slices3", "old"] {
             assert_eq!(AoVariant::parse(Some(bad)), Err(bad.to_string()), "{bad}");
         }
     }
@@ -1836,31 +2001,24 @@ mod tests {
         let picture = |d: AoDebug| AmbientOcclusion::with_debug(d, false);
         assert_eq!(picture(with("slices3")).variant, Vec4::new(3.0, 0.0, 0.0, 0.0));
         assert_eq!(picture(with("slices4+steps8")).variant, Vec4::new(4.0, 8.0, 0.0, 0.0));
-        assert_eq!(picture(with("wide")).variant, Vec4::new(0.0, 0.0, VARIANT_WIDE as f32, 0.0));
-        assert_eq!(picture(with("wide6")).variant, Vec4::new(0.0, 0.0, VARIANT_WIDE6 as f32, 0.0));
-        assert_eq!(picture(with("wide+soft+thin")).variant.z, (VARIANT_WIDE | VARIANT_SOFT | VARIANT_THIN) as f32);
-        assert_eq!(picture(with("nearest+wide6")).variant.z, (VARIANT_NEAREST | VARIANT_WIDE6) as f32);
-        // `none` in the lighting: the plain estimate there too; a name: that one, not thin+soft.
+        assert_eq!(picture(with("thin")).variant, Vec4::new(0.0, 0.0, VARIANT_THIN as f32, 0.0));
+        // `none` in the lighting: the plain estimate there too; a name: that one.
         let none = AoDebug { variant: Some(AoVariant::default()), ..AoDebug::default() };
         assert_eq!(AmbientOcclusion::with_debug(none, true).variant, Vec4::ZERO);
-        assert_eq!(AmbientOcclusion::with_debug(AoDebug { variant: Some(AoVariant::parse(Some("wide")).unwrap()), ..AoDebug::default() }, true).variant.z, VARIANT_WIDE as f32);
-        // The old estimate gets none of it.
-        assert_eq!(picture(AoDebug { old: true, ..with("nearest+slices4") }).variant, Vec4::ZERO);
-        assert_eq!(picture(AoDebug { old: true, ..post }).variant, Vec4::ZERO);
-        // Nothing else moves with it.
-        let soft = picture(with("soft"));
-        assert_eq!((soft.params, soft.proj, soft.mode), (shipped.params, shipped.proj, shipped.mode));
         assert_eq!(
-            with("slices4+wide").describe(false),
-            "ambient occlusion: ground-truth estimate (GTAO), 4 slices x 4 steps a side at half resolution, depth-aware denoise, variant slices4+wide (NVF_PLAY_DEBUG_AO_VARIANT), on the picture (NVF_PLAY_DEBUG_AO=post)"
+            AmbientOcclusion::with_debug(AoDebug { variant: Some(AoVariant::parse(Some("slices3")).unwrap()), ..AoDebug::default() }, true).variant,
+            Vec4::new(3.0, 0.0, 0.0, 0.0)
+        );
+        // Nothing else moves with it.
+        let thin = picture(with("thin"));
+        assert_eq!((thin.params, thin.proj, thin.mode), (shipped.params, shipped.proj, shipped.mode));
+        assert_eq!(
+            with("slices4+thin").describe(false),
+            "ambient occlusion: ground-truth estimate (GTAO), 4 slices x 4 steps a side at half resolution, depth-aware denoise, variant slices4+thin (NVF_PLAY_DEBUG_AO_VARIANT), on the picture (NVF_PLAY_DEBUG_AO=post)"
         );
         assert!(with("steps8").describe(false).contains("2 slices x 8 steps a side"));
-        let strong = AoDebug { gtao_strength: Some(0.6), ..with("soft") };
-        assert!(strong.describe(false).ends_with("denoise, variant soft (NVF_PLAY_DEBUG_AO_VARIANT), strength 0.6 (NVF_PLAY_DEBUG_AO_STRENGTH), on the picture (NVF_PLAY_DEBUG_AO=post)"));
-        assert_eq!(
-            AoDebug { old: true, ..with("thin") }.describe(false),
-            "ambient occlusion: old estimate (12-sample spiral, NVF_PLAY_DEBUG_AO), variant thin ignored (NVF_PLAY_DEBUG_AO_VARIANT)"
-        );
+        let strong = AoDebug { gtao_strength: Some(0.6), ..with("thin") };
+        assert!(strong.describe(false).ends_with("denoise, variant thin (NVF_PLAY_DEBUG_AO_VARIANT), strength 0.6 (NVF_PLAY_DEBUG_AO_STRENGTH), on the picture (NVF_PLAY_DEBUG_AO=post)"));
         // The lighting's line names the remedies that run: the default without the aid's
         // name, `none` and a chosen one with it.
         assert!(AoDebug::default().describe(true).contains("depth-aware denoise, variant soft+thin, strength 0.92, in the lighting"));
@@ -2022,16 +2180,14 @@ mod tests {
         }
         assert!(AoDebug::default().lighting());
         assert_eq!(AoDebug::parse(Some("view-lighting")), Ok(AoDebug { view: true, ..AoDebug::default() }));
-        // On the picture: post, and the old estimate and the grey views as before.
+        // On the picture: post and grey view.
         assert_eq!(AoDebug::parse(Some("post")), Ok(AoDebug { post: true, ..AoDebug::default() }));
-        assert_eq!(AoDebug::parse(Some("old")), Ok(AoDebug { old: true, post: true, ..AoDebug::default() }));
         assert_eq!(AoDebug::parse(Some("view")), Ok(AoDebug { view: true, post: true, ..AoDebug::default() }));
-        assert_eq!(AoDebug::parse(Some("View-Old")), Ok(AoDebug { old: true, view: true, post: true, ..AoDebug::default() }));
-        for picture in ["post", "old", "view", "view-old"] {
+        for picture in ["post", "view"] {
             assert!(!AoDebug::parse(Some(picture)).unwrap().lighting(), "{picture}");
         }
-        // The stage's temporary `lighting` is gone: unknown, as anything else.
-        for bad in ["gtao", "lighting", "old-lighting"] {
+        // Retired or unknown modes are rejected.
+        for bad in ["gtao", "lighting", "old", "view-old", "old-lighting"] {
             assert_eq!(AoDebug::parse(Some(bad)), Err(bad.to_string()), "{bad}");
         }
     }
@@ -2163,15 +2319,12 @@ mod tests {
             assert_eq!(AoDebug::parse_strength(Some(bad)), Err(bad.to_string()));
             assert_eq!(AoDebug::parse_exponent(Some(bad)), Err(bad.to_string()));
         }
-        // Only the ground-truth estimate takes the strength, in either placement.
+        // The ground-truth estimate takes the strength in either placement.
         let set = AoDebug { gtao_strength: Some(0.6), ..AoDebug::default() };
         assert_eq!(AmbientOcclusion::with_debug(set, true).params.y, 0.6);
         assert_eq!(AmbientOcclusion::with_debug(set, false).params.y, 0.6);
-        let old = AoDebug { old: true, post: true, ..set };
-        assert_eq!(AmbientOcclusion::with_debug(old, false).params.y, STRENGTH);
         let post = AoDebug { post: true, ..set };
         assert!(post.describe(false).ends_with("depth-aware denoise, strength 0.6 (NVF_PLAY_DEBUG_AO_STRENGTH), on the picture (NVF_PLAY_DEBUG_AO=post)"));
-        assert!(!old.describe(false).contains("STRENGTH"));
     }
 
     #[test]
@@ -2179,15 +2332,12 @@ mod tests {
         let new = AmbientOcclusion::with_debug(AoDebug { post: true, ..AoDebug::default() }, false);
         assert_eq!(new.params.y, GTAO_STRENGTH);
         assert_eq!(new.mode, Vec4::ZERO);
-        let old = AmbientOcclusion::with_debug(AoDebug { old: true, post: true, ..AoDebug::default() }, false);
-        assert_eq!(old.params.y, STRENGTH);
-        assert_eq!(old.mode, Vec4::new(1.0, 0.0, 0.0, 0.0));
         let view = AmbientOcclusion::with_debug(AoDebug { view: true, post: true, ..AoDebug::default() }, false);
         assert_eq!(view.mode, Vec4::new(0.0, 1.0, 0.0, 0.0));
         let lighting = AmbientOcclusion::with_debug(AoDebug::default(), true);
         assert_eq!((lighting.params.y, lighting.mode), (LIGHTING_STRENGTH, Vec4::new(0.0, 0.0, 1.0, 0.0)));
         // Everything else as before the change.
-        for ao in [new, old, view, lighting] {
+        for ao in [new, view, lighting] {
             assert_eq!((ao.params.x, ao.params.w, ao.proj.z, ao.proj.w), (RADIUS, FADE_END, MAX_SCREEN_RADIUS, FADE_START));
             assert_eq!((ao.render_scale, ao.area), (Vec4::ONE, Vec4::ZERO));
         }
@@ -2195,9 +2345,9 @@ mod tests {
 
     /// The log line says what runs. The default, in the lighting: the remedies, the strength,
     /// the lamps and the exponent built in. On the picture the line is stage one's with the
-    /// placement named; the old estimate's and the grey view's as before. The smoke scenarios
-    /// match the common start, "ambient occlusion: ground-truth estimate (GTAO), 2 slices x 4
-    /// steps a side at half resolution, depth-aware denoise".
+    /// placement named. The smoke scenarios match the common start, "ambient occlusion:
+    /// ground-truth estimate (GTAO), 2 slices x 4 steps a side at half resolution,
+    /// depth-aware denoise".
     #[test]
     fn the_log_line_names_the_estimate_and_the_placement() {
         let start = "ambient occlusion: ground-truth estimate (GTAO), 2 slices x 4 steps a side at half resolution, depth-aware denoise";
@@ -2206,7 +2356,6 @@ mod tests {
         assert_eq!(post.describe(false), format!("{start}, on the picture (NVF_PLAY_DEBUG_AO=post)"));
         // The default asked for, on the picture while the hook is not in place: stage one's.
         assert_eq!(AoDebug::default().describe(false), start);
-        assert_eq!(AoDebug { old: true, post: true, ..AoDebug::default() }.describe(false), "ambient occlusion: old estimate (12-sample spiral, NVF_PLAY_DEBUG_AO)");
         assert!(AoDebug { view: true, post: true, ..AoDebug::default() }.describe(false).ends_with("depth-aware denoise, factor shown alone as grey (NVF_PLAY_DEBUG_AO)"));
         assert!(AoDebug { view: true, ..AoDebug::default() }
             .describe(true)
@@ -2295,8 +2444,6 @@ mod tests {
         }
         let slices4 = AoDebug { variant: Some(AoVariant::parse(Some("slices4")).unwrap()), ..AoDebug::default() };
         assert_eq!(AmbientOcclusion::with_debug_at(slices4, true, AoLevel::Performance).variant.x, 4.0, "the aid's count wins");
-        let old = AoDebug { old: true, post: true, ..AoDebug::default() };
-        assert_eq!(AmbientOcclusion::with_debug_at(old, false, AoLevel::Performance).variant, Vec4::ZERO, "the old estimate has no slices");
         let line = AoDebug::default().describe_with(true, Some(AoLevel::Performance));
         assert_eq!(
             line,
@@ -2306,19 +2453,16 @@ mod tests {
         // The aid's `none` at Performance: one slice, no remedies named.
         let none = AoDebug { variant: Some(AoVariant::default()), ..AoDebug::default() };
         assert!(none.describe_with(true, Some(AoLevel::Performance)).contains("1 slice x 4 steps a side at half resolution, depth-aware denoise, variant none (NVF_PLAY_DEBUG_AO_VARIANT), strength 0.92"));
-        assert!(!old.describe_with(false, Some(AoLevel::Performance)).contains("level"), "the old estimate has no level");
         assert_eq!(AO_CHOICES, ["Off", AoLevel::Performance.name(), AoLevel::Quality.name()]);
     }
 
-    /// The resolve returns sample 0 as it is (no unsqueeze: the passes unsqueeze what they
-    /// read), the nearest sample only for variant `nearest`, and writes the depth itself.
+    /// The resolve returns sample 0 as it is and writes the depth itself.
     #[test]
     fn the_resolve_keeps_sample_zero_as_it_is() {
         let source = include_str!("ssao.wesl").replace("\r\n", "\n");
         let at = source.find("fn resolve_depth(in: FullscreenVertexOutput) -> @builtin(frag_depth) f32 {").expect("resolve entry");
         let body = &source[at..at + source[at..].find("\n}\n").expect("its end")];
-        assert!(body.contains("var raw = textureLoad(depth, p, 0);") && body.trim_end().ends_with("return raw;"));
-        assert!(body.contains("if (u32(ao.variant.z) & VARIANT_NEAREST) != 0u {"));
+        assert!(body.contains("return textureLoad(depth, p, 0);"));
         assert_eq!(RESOLVED_DEPTH_FORMAT, bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT, "the prepass's format, bit for bit");
     }
 
@@ -2373,7 +2517,7 @@ mod tests {
     #[test]
     fn first_person_squeezed_depth_is_excluded() {
         let source = include_str!("ssao.wesl");
-        assert!(source.contains("import nvf_assets::first_person_depth::{FIRST_PERSON_DEPTH_SHARE, unsqueeze};"));
+        assert!(source.contains("import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;"));
         assert!(source.contains("const FIRST_PERSON_THRESHOLD: f32 = 1.0 - FIRST_PERSON_DEPTH_SHARE;"));
         assert!(source.contains("if raw <= 0.0 || is_first_person_depth(raw) {"));
     }
@@ -2493,5 +2637,57 @@ mod tests {
             let source = compose(&modules, "embedded://nvforever/ssao.wesl", &defs);
             assert!(source.contains("macro_sky_visibility") && source.contains("sun_contact_shadow"), "multi {multi}");
         }
+    }
+
+    /// Mirror of `ssao.wesl` `second_smallest`: returns the exact 2nd-smallest of 4 values
+    /// across every permutation, never blending across depth edges and dropping a single
+    /// nearest 1-pixel foliage outlier in reverse-Z.
+    #[test]
+    fn second_smallest_drops_single_nearest_outlier_and_picks_real_depth() {
+        let second_smallest = |a: f32, b: f32, c: f32, d: f32| {
+            let (lo0, hi0) = (a.min(b), a.max(b));
+            let (lo1, hi1) = (c.min(d), c.max(d));
+            lo0.max(lo1).min(hi0.min(hi1))
+        };
+        let vals = [0.01f32, 0.05, 0.25, 0.8];
+        // Check all 24 permutations of 4 distinct depths.
+        for i in 0..4 {
+            for j in 0..4 {
+                if j == i {
+                    continue;
+                }
+                for k in 0..4 {
+                    if k == i || k == j {
+                        continue;
+                    }
+                    let l = 6 - i - j - k;
+                    let got = second_smallest(vals[i], vals[j], vals[k], vals[l]);
+                    assert_eq!(got, 0.05, "perm [{i},{j},{k},{l}] -> {got}");
+                }
+            }
+        }
+        // In reverse-Z: 1 foreground leaf (0.5) + 3 background wall pixels (0.02) -> wall (0.02),
+        // never dilating the leaf or averaging to a phantom mid-air depth.
+        assert_eq!(second_smallest(0.5, 0.02, 0.02, 0.02), 0.02);
+        // 3 foreground wall pixels (0.5) + 1 background sky pixel (0.0) -> foreground wall (0.5).
+        assert_eq!(second_smallest(0.0, 0.5, 0.5, 0.5), 0.5);
+    }
+
+    /// Depth-pyramid mip selection in `ssao.wesl`: inner contact steps (< 8 px) always sample
+    /// full-resolution depth (`mip == 0`); outer steps march half (`mip 1`), quarter (`mip 2`)
+    /// and eighth (`mip 3`) resolution, clamped to `pyramid_mips`.
+    #[test]
+    fn depth_pyramid_mip_selection_keeps_inner_steps_full_res_and_clamps() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let mip = select(0, clamp(i32(floor(log2(max(reach * 0.25, 1.0)))), 0, pyramid_mips), use_pyramid);"));
+        let select_mip = |reach: f32, pyramid_mips: i32| ((reach * 0.25).max(1.0).log2().floor() as i32).clamp(0, pyramid_mips);
+        assert_eq!(select_mip(1.0, 3), 0);
+        assert_eq!(select_mip(7.9, 3), 0);
+        assert_eq!(select_mip(8.0, 3), 1);
+        assert_eq!(select_mip(15.9, 3), 1);
+        assert_eq!(select_mip(16.0, 3), 2);
+        assert_eq!(select_mip(32.0, 3), 3);
+        assert_eq!(select_mip(128.0, 3), 3);
+        assert_eq!(select_mip(128.0, 1), 1);
     }
 }

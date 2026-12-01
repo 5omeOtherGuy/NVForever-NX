@@ -621,10 +621,4 @@ fn the_engine_gate_and_the_shared_gate_agree() {
             assert_eq!(m.base.depth_map.is_some(), shared.is_ok(), "{why}: the game's height map is drawn where the shared gate passes");
         }
     }
-    // The alpha mode the engine draws and the class the survey takes agree on every flag form.
-    for flags in [0i64, 0x10ED, 0x12EC, 0x12ED, 0x0001, 0x000D, 0x0003 | 2 << 5, 0x0009, 0x0200] {
-        for threshold in [0, 63, 64, 128, 255] {
-            assert_eq!(crate::authored::alpha_class(alpha_mode(flags, threshold)), fnv_pbr::shape::nif_alpha(flags, threshold).class(), "{flags:#x} {threshold}");
-        }
-    }
 }

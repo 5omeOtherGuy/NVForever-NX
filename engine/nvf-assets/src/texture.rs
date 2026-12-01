@@ -46,6 +46,18 @@ impl TextureUsage {
     fn from_srgb(srgb: bool) -> Self {
         if srgb { Self::Color } else { Self::Linear }
     }
+
+    /// The role fnv-dds' `loader_refusal` judges. [`TextureUsage::AlphaHeight`] never decodes a
+    /// picture here (alpha heights read their file on their own); were it asked, it is judged
+    /// as before the rule moved: neither colour nor linear data.
+    fn loader_usage(self) -> fnv_dds::Usage {
+        match self {
+            Self::Color => fnv_dds::Usage::Color,
+            Self::Linear => fnv_dds::Usage::Linear,
+            Self::Normal | Self::AlphaHeight => fnv_dds::Usage::Normal,
+            Self::NormalTwoChannel => fnv_dds::Usage::NormalTwoChannel,
+        }
+    }
 }
 
 /// The roles a file is read ahead for ([`TextureCache::offer`]; an alpha height reads its own).
@@ -313,6 +325,11 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
     let dds = Dds::parse(bytes).map_err(|e| e.to_string())?;
     let levels = if top_only { &dds.levels[0][..1] } else { &dds.levels[0][..] };
     colour_shape_ok(&dds, levels.len() as u32)?;
+    // The refusals by format and role: fnv-dds `loader_refusal`, shared with `fnvtool pbr
+    // survey`. What follows decodes only what it lets through.
+    if let Some(why) = fnv_dds::loader_refusal(&dds.header, dds.format, usage.loader_usage(), bc_supported) {
+        return Err(why);
+    }
     let (w, h) = (dds.header.width, dds.header.height);
     // The GPU takes block formats only when the top level's sides are multiples of 4.
     let aligned = w % 4 == 0 && h % 4 == 0;
@@ -342,21 +359,13 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
                 (f, levels.concat())
             }
         }
-        // BC7 has no CPU decoder in the tree: it goes to the GPU as it is or not at all.
+        // BC7 has no CPU decoder in the tree: it goes to the GPU as it is or not at all (off
+        // the grid or without BC support it was refused above).
         Format::Bc7 => {
-            if !aligned {
-                return Err(format!("BC7 needs sides that are multiples of 4 ({w}x{h}); it is not decoded on the CPU"));
-            }
-            if !bc_supported {
-                return Err("GPU lacks BC texture support (BC7 is not decoded on the CPU)".into());
-            }
             (if srgb { TextureFormat::Bc7RgbaUnormSrgb } else { TextureFormat::Bc7RgbaUnorm }, levels.concat())
         }
         // One channel: linear data only (a height or a mask), never a colour or a normal.
         Format::Bc4U | Format::Bc4S => {
-            if usage != TextureUsage::Linear {
-                return Err(format!("BC4 has one channel and no {} layout; request linear data", if srgb { "sRGB color" } else { "normal-map" }));
-            }
             let signed = dds.format == Format::Bc4S;
             if bc_supported && aligned {
                 (if signed { TextureFormat::Bc4RSnorm } else { TextureFormat::Bc4RUnorm }, levels.concat())
@@ -375,9 +384,6 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
             }
         }
         Format::Bc5U | Format::Bc5S => {
-            if srgb {
-                return Err("BC5 has no sRGB color layout; request linear data or a normal map".into());
-            }
             let signed = dds.format == Format::Bc5S;
             if usage == TextureUsage::NormalTwoChannel {
                 if !signed && bc_supported && aligned {
@@ -454,18 +460,10 @@ fn normal_byte(value: f32) -> u8 {
 /// sides within [`MAX_TEXTURE_SIDE`]; no more of its `mips` levels than its size allows (as
 /// [`checked_image`] checks them, before anything is decoded).
 pub fn colour_shape_ok(dds: &Dds, mips: u32) -> Result<(), String> {
-    if dds.header.is_cubemap() {
-        return Err("cube map (not used by the viewer)".into());
-    }
-    let (w, h) = (dds.header.width, dds.header.height);
-    if w == 0 || h == 0 || w > MAX_TEXTURE_SIDE || h > MAX_TEXTURE_SIDE {
-        return Err(format!("size {w}x{h} out of range (1 to {MAX_TEXTURE_SIDE})"));
-    }
-    let most = 32 - w.max(h).leading_zeros();
-    if mips == 0 || mips > most {
-        return Err(format!("{mips} mip levels for a {w}x{h} texture (at most {most})"));
-    }
-    Ok(())
+    // fnv-dds `flat_shape_refusal`, shared with `fnvtool pbr survey`; its side limit is this
+    // loader's.
+    const _: () = assert!(MAX_TEXTURE_SIDE == fnv_dds::MAX_SIDE);
+    fnv_dds::flat_shape_refusal(&dds.header, mips).map_or(Ok(()), Err)
 }
 
 /// The end of a texture path that asks for the file as a cube map ([`cube_path`]): the

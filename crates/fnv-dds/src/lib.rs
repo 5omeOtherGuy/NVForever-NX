@@ -608,6 +608,59 @@ fn append_rgba8(format: Format, src: &[u8], out: &mut Vec<u8>) -> bool {
     true
 }
 
+/// The role a flat texture is loaded in, as far as [`loader_refusal`] asks (the engine's
+/// `nvf_assets::texture::TextureUsage` without its cache-only roles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Usage {
+    /// A colour (sRGB): a diffuse, a glow map.
+    Color,
+    /// Linear data: a height map, a mask.
+    Linear,
+    /// A game normal map (three channels; BC5 expanded).
+    Normal,
+    /// An authored set's two-channel `_n`.
+    NormalTwoChannel,
+}
+
+/// Why the engine's flat-texture loader refuses a file by its shape, before any role: a cube
+/// map (which only the cube loader takes), a side of 0 or above [`MAX_SIDE`], no levels or
+/// more of the `mips` loaded than a chain down to 1x1 has. The engine's `colour_shape_ok`
+/// (nvf-assets `texture.rs`) is this rule; `fnvtool pbr survey` asks it too.
+pub fn flat_shape_refusal(header: &DdsHeader, mips: u32) -> Option<String> {
+    if header.is_cubemap() {
+        return Some("cube map (not used by the viewer)".into());
+    }
+    let (w, h) = (header.width, header.height);
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return Some(format!("size {w}x{h} out of range (1 to {MAX_SIDE})"));
+    }
+    let most = 32 - w.max(h).leading_zeros();
+    if mips == 0 || mips > most {
+        return Some(format!("{mips} mip levels for a {w}x{h} texture (at most {most})"));
+    }
+    None
+}
+
+/// Why the engine's flat-texture loader refuses a file of `format` with this header in
+/// `usage`, by the format alone (after [`flat_shape_refusal`]): BC7 is not decoded on the CPU,
+/// so it needs sides in multiples of 4 and a GPU that samples BC formats (`bc_supported`);
+/// BC4 has one channel and loads only as linear data; BC5 has no sRGB colour layout. Every
+/// other format loads in every role (DXT1/3/5 decoded on the CPU where the GPU cannot take
+/// them). The engine's `dds_image_unguarded` (nvf-assets `texture.rs`) asks this; `fnvtool pbr
+/// survey` too.
+pub fn loader_refusal(header: &DdsHeader, format: Format, usage: Usage, bc_supported: bool) -> Option<String> {
+    let (w, h) = (header.width, header.height);
+    match format {
+        Format::Bc7 if !(w % 4 == 0 && h % 4 == 0) => Some(format!("BC7 needs sides that are multiples of 4 ({w}x{h}); it is not decoded on the CPU")),
+        Format::Bc7 if !bc_supported => Some("GPU lacks BC texture support (BC7 is not decoded on the CPU)".into()),
+        Format::Bc4U | Format::Bc4S if usage != Usage::Linear => {
+            Some(format!("BC4 has one channel and no {} layout; request linear data", if usage == Usage::Color { "sRGB color" } else { "normal-map" }))
+        }
+        Format::Bc5U | Format::Bc5S if usage == Usage::Color => Some("BC5 has no sRGB color layout; request linear data or a normal map".into()),
+        _ => None,
+    }
+}
+
 /// The 16 alphas of one DXT1, DXT3 or DXT5 block (`b`: the block's 8 or 16 bytes), in
 /// texel order (row by row) [documented: Microsoft, "Block Compression (Direct3D 10)",
 /// BC1 to BC3]. DXT1: 0 where colour 0 is not above colour 1 and the index is 3 (the
@@ -971,6 +1024,30 @@ mod tests {
         assert_eq!(t.levels[0].iter().map(|l| l.len()).collect::<Vec<_>>(), [16, 8, 8, 8]);
         let short = build(8, 4, 4, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 39);
         assert_eq!(Dds::parse(&short).unwrap_err(), DdsError::SizeMismatch { expected: 40, actual: 39 });
+    }
+
+    /// The loader's rules by shape and by format and role (`flat_shape_refusal`,
+    /// `loader_refusal`), and `check_layout` judging a header and a length as the parse does.
+    #[test]
+    fn loader_rules_by_shape_format_and_role() {
+        let dxt1 = build(8, 4, 4, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 40);
+        let h = DdsHeader::parse(&dxt1).unwrap();
+        assert_eq!(h.check_layout(40), Ok(Format::Dxt1));
+        assert!(matches!(h.check_layout(39), Err(DdsError::SizeMismatch { .. })));
+        assert_eq!(flat_shape_refusal(&h, 4), None);
+        assert!(flat_shape_refusal(&h, 5).is_some_and(|w| w.contains("mip levels")), "more levels than an 8x4 chain");
+        assert!(flat_shape_refusal(&h, 0).is_some());
+        let cube = build(4, 4, 1, PF_FOURCC, b"DXT1", 0, [0; 4], 0xFE00, 48);
+        assert!(flat_shape_refusal(&DdsHeader::parse(&cube).unwrap(), 1).is_some_and(|w| w.contains("cube")));
+        for usage in [Usage::Color, Usage::Linear, Usage::Normal, Usage::NormalTwoChannel] {
+            assert_eq!(loader_refusal(&h, Format::Dxt1, usage, false), None, "{usage:?}");
+            assert_eq!(loader_refusal(&h, Format::Bc4U, usage, true).is_none(), usage == Usage::Linear, "BC4 {usage:?}");
+            assert_eq!(loader_refusal(&h, Format::Bc5S, usage, true).is_none(), usage != Usage::Color, "BC5 {usage:?}");
+            assert!(loader_refusal(&h, Format::Bc7, usage, false).is_some(), "BC7 without BC support");
+        }
+        let odd = DdsHeader::parse(&build(6, 6, 1, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 32)).unwrap();
+        assert!(loader_refusal(&odd, Format::Bc7, Usage::Color, true).is_some_and(|w| w.contains("multiples of 4")));
+        assert_eq!(loader_refusal(&odd, Format::Dxt1, Usage::Color, true), None, "DXT is decoded on the CPU off the grid");
     }
 
     /// A legacy volume (`DDSCAPS2_VOLUME`, no DX10 header) of two or more slices is refused,

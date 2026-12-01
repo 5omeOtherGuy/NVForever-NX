@@ -301,12 +301,10 @@ pub(crate) fn text_list(s: &Struct, name: &str) -> Vec<String> {
 
 /// The glow map of a BSShaderPPLightingProperty: texture-set slot 2, unless the face-gen
 /// (bit 10) or hair (bit 18) shader flag is set [documented: nif.xml BSShaderFlags,
-/// BSShaderTextureSet], in which case slot 2 holds skin or hair maps.
+/// BSShaderTextureSet], in which case slot 2 holds skin or hair maps
+/// ([`fnv_pbr::shape::glow_map`], shared with `fnvtool pbr survey`).
 fn glow_map(shader_flags: i64, textures: &[String]) -> Option<String> {
-    if shader_flags & (1 << 10 | 1 << 18) != 0 {
-        return None;
-    }
-    textures.get(2).filter(|t| !t.is_empty()).cloned()
+    fnv_pbr::shape::glow_map(shader_flags, textures)
 }
 
 /// Whether a BSShaderPPLightingProperty's flags ask for parallax: BSShaderFlags bit 11
@@ -387,9 +385,9 @@ pub(crate) fn uses_falloff(shader_flags: i64) -> bool {
 /// apart from [`env_flags`]: the GECK wiki says the window flag only flips the cube's
 /// orientation in this game [documented: GECK wiki "NIF Shader Properties"], so the two
 /// sets can be drawn with different orientations (`env_map::EnvAids::axes_for`), and
-/// window shapes keep #2669's blend rule.
+/// window shapes keep #2669's blend rule. The bit test is [`fnv_pbr::shape::window_env_flags`].
 pub(crate) fn window_env_flags(shader_flags: i64) -> bool {
-    shader_flags & (1 << 7) != 0 && shader_flags & (1 << 21) != 0
+    fnv_pbr::shape::window_env_flags(shader_flags)
 }
 
 /// Whether shader flags or texture paths identify an eye shape (`Eye_Environment_Mapping`
@@ -411,9 +409,9 @@ pub(crate) fn is_eye_shape(shader_flags: i64, textures: &[String]) -> bool {
 /// "Environment_Mapping" [documented: nif.xml flag names; GECK wiki "NIF Shader
 /// Properties": "Enables environment mapping on the object"], with or without the window
 /// flag ([`window_env_flags`]); docs/spec-notes/nif.md §6 "Environment maps on other
-/// shapes" (#2841).
+/// shapes" (#2841). The bit test is [`fnv_pbr::shape::env_flags`].
 pub(crate) fn env_flags(shader_flags: i64) -> bool {
-    shader_flags & (1 << 7) != 0
+    fnv_pbr::shape::env_flags(shader_flags)
 }
 
 /// A shape's environment map ([`env_flags`]): the environment cube (texture set slot 4),
@@ -575,8 +573,13 @@ pub fn is_editor_marker(name: Option<&str>) -> bool {
 pub(crate) const BLEND_TEST_CUT: i64 = fnv_pbr::shape::BLEND_TEST_CUT;
 
 pub fn alpha_mode(flags: i64, threshold: i64) -> AlphaMode {
+    bevy_alpha(fnv_pbr::shape::nif_alpha(flags, threshold))
+}
+
+/// Bevy's alpha mode for a shared one, one for one.
+fn bevy_alpha(a: fnv_pbr::shape::NifAlpha) -> AlphaMode {
     use fnv_pbr::shape::NifAlpha;
-    match fnv_pbr::shape::nif_alpha(flags, threshold) {
+    match a {
         NifAlpha::Opaque => AlphaMode::Opaque,
         NifAlpha::Mask(cutoff) => AlphaMode::Mask(cutoff),
         NifAlpha::Blend => AlphaMode::Blend,
@@ -625,14 +628,8 @@ pub(crate) fn adds_whole(props: &Props) -> bool {
     props.alpha.is_some_and(|(flags, _)| flags & 1 != 0 && (flags >> 1) & 0xF == 0 && (flags >> 5) & 0xF == 0)
 }
 
-/// Alpha cutoff for object LOD geometry: alpha above 128 is drawn [hypothesis: the game's
-/// value is not known; 128 with TEST_GREATER is the most common setting of the
-/// alpha-tested `*_lod.nif` meshes, 45 of 128 shapes, and `watertower01_lod.nif` has 127;
-/// observed: `crates/fnv-nif/examples/lod_alpha_survey.rs`].
-pub(crate) const LOD_BUILDING_CUT: f32 = 128.5 / 255.0;
-
 /// How a shape's alpha is drawn: by its NiAlphaProperty when it has one. Without one,
-/// shapes whose shader sets "LOD_Building" are alpha-tested at [`LOD_BUILDING_CUT`]
+/// shapes whose shader sets "LOD_Building" are alpha-tested at [`fnv_pbr::shape::LOD_BUILDING_CUT`] (alpha above 128)
 /// [hypothesis, docs/spec-notes/world.md §7 "Objects": all 355 object LOD block shapes
 /// in `Fallout - Meshes.bsa` set the flag (no other shape does) and none has a
 /// NiAlphaProperty, yet their atlases carry cut-outs in alpha (trees, pylons, the water
@@ -662,16 +659,21 @@ pub(crate) const LOD_BUILDING_CUT: f32 = 128.5 / 255.0;
 /// draws the rest by depth, as the clips' alphas of 0 and 1 suggest; blending is not
 /// needed for them]. An unlit shape whose only picture is its vertex alpha ([`fades_by_vertex_alpha`]:
 /// the cone of light at the end of Lonesome Road's silo lift, #3443) is blended by it.
-/// Everything else without the property is opaque.
+/// Everything else without the property is opaque. The property's mode and the LOD rule are
+/// [`fnv_pbr::shape::base_alpha`], shared with `fnvtool pbr survey`; the unlit rules (which
+/// read the model's clips) stay here.
 pub(crate) fn shape_alpha_mode(props: &Props) -> AlphaMode {
-    match props.alpha {
-        Some((flags, threshold)) => alpha_mode(flags, threshold),
-        None if props.lod_building => AlphaMode::Mask(LOD_BUILDING_CUT),
-        None if props.unlit && props.dynamic_alpha && props.animated_alpha => AlphaMode::Blend,
-        None if props.unlit && props.dynamic_alpha && props.alpha_gated => AlphaMode::Mask(0.5),
-        None if fades_by_vertex_alpha(props) => AlphaMode::Blend,
-        None => AlphaMode::Opaque,
-    }
+    use fnv_pbr::shape::NifAlpha;
+    let unlit_branch = if props.unlit && props.dynamic_alpha && props.animated_alpha {
+        Some(NifAlpha::Blend)
+    } else if props.unlit && props.dynamic_alpha && props.alpha_gated {
+        Some(NifAlpha::Mask(0.5))
+    } else if fades_by_vertex_alpha(props) {
+        Some(NifAlpha::Blend)
+    } else {
+        None
+    };
+    bevy_alpha(fnv_pbr::shape::base_alpha(props.alpha, props.lod_building, unlit_branch))
 }
 
 /// Whether a shape is an unlit one whose only picture is its vertex alpha: a
@@ -734,14 +736,11 @@ pub(crate) fn material_alpha_controlled(file: &NifFile, dec: &Decoded, shape: us
 /// "blend and test" itself [documented: nif.xml AlphaFlags; hypothesis that the game
 /// tests the vertex alpha: docs/spec-notes/nif.md §6 "Alpha", "Vertex alpha and the
 /// test"]. `mesh` must have been through [`fix_vertex_colors`].
+/// The decision is [`fnv_pbr::shape::blend_cut`], shared with `fnvtool pbr survey`.
 pub(crate) fn blend_cut(props: &Props, mesh: &Mesh) -> Option<f32> {
-    let (flags, threshold) = props.alpha?;
-    if flags & 1 == 0 || !props.vertex_alpha {
-        return None;
-    }
-    let AlphaMode::Mask(cutoff) = alpha_mode(flags, threshold) else { return None };
-    let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { return None };
-    colors.iter().any(|c| c[3] < 1.0).then_some(cutoff)
+    fnv_pbr::shape::blend_cut(props.alpha, props.vertex_alpha, || {
+        matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR), Some(VertexAttributeValues::Float32x4(colors)) if colors.iter().any(|c| c[3] < 1.0))
+    })
 }
 
 /// Properties of a shape: its ancestors' first, then its own.
@@ -1280,18 +1279,19 @@ pub(crate) fn blended_cutout(props: &Props, cut: Option<f32>, alpha_mode: AlphaM
 /// something to see through [observed: player report R-C66YZC4D, #3230; fnvtool nif
 /// decode]. In a plain scene it drew solid either way [observed: a placed ArmorPowerT45d
 /// on the Searchlight Airport runway, 2026-11-21].
+///
+/// The decision is [`fnv_pbr::shape::blend_is_opaque`], shared with `fnvtool pbr survey`.
 pub(crate) fn blend_is_opaque(props: &Props, cut: Option<f32>, alpha_mode: AlphaMode, opaque_texture: impl FnOnce() -> bool) -> bool {
-    let Some((flags, _)) = props.alpha else { return false };
-    let source_over = (flags >> 1) & 0xF == 6 && (flags >> 5) & 0xF == 7;
-    let nothing_thins_it = cut.is_none()
-        && !props.vertex_alpha
-        && props.material_alpha.unwrap_or(1.0) >= 1.0
-        && !props.animated_alpha
-        && props.falloff.is_none()
-        && !props.unlit
-        && !props.decal
-        && props.refraction.is_none()
-        && !props.hair
+    let thinning = fnv_pbr::shape::Thinning {
+        cut: cut.is_some(),
+        vertex_alpha: props.vertex_alpha,
+        material_alpha: props.material_alpha.unwrap_or(1.0),
+        animated_alpha: props.animated_alpha,
+        falloff: props.falloff.is_some(),
+        unlit: props.unlit,
+        decal: props.decal,
+        refract: props.refraction.is_some(),
+        hair: props.hair,
         // A shape with a window environment map (`shape_env` with the window flag) keeps
         // its blend: blended, its reflection is added over it (`premultiply` below), and
         // that path is left as it is [design, #3230]. (The drinking glass, the glass pitcher and the NCR
@@ -1299,8 +1299,9 @@ pub(crate) fn blend_is_opaque(props: &Props, cut: Option<f32>, alpha_mode: Alpha
         // material alpha 1 and an opaque texture, so the rule takes them too; they drew
         // at alpha 1 before as well [observed: fnvtool nif decode of
         // `clutter\cafeteria\drinkingglass01.nif`; the smoke runs' summary lines].)
-        && !props.env.is_some_and(|e| e.window);
-    matches!(alpha_mode, AlphaMode::Blend) && source_over && nothing_thins_it && opaque_texture()
+        window_env: props.env.is_some_and(|e| e.window),
+    };
+    fnv_pbr::shape::blend_is_opaque(props.alpha, matches!(alpha_mode, AlphaMode::Blend), &thinning, opaque_texture)
 }
 
 /// One shape of a survey of [`blend_is_opaque`] over whole archives

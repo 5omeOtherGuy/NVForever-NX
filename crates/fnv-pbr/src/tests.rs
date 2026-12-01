@@ -423,3 +423,39 @@ fn ground_alpha_reads_a_varying_dxt5_alpha_only() {
     assert!(matches!(ground_alpha(&legacy_dds(b"DXT5", 6, 4, &[0; 32])), GroundAlpha::Refused(_)), "sides off the 4-texel grid");
     assert_eq!(ground_alpha(b"not a dds"), GroundAlpha::Unreadable);
 }
+
+#[test]
+fn shape_alpha_rules() {
+    use crate::shape::{base_alpha, blend_cut, blend_is_opaque, glow_map, Thinning, LOD_BUILDING_CUT};
+    // The property wins; object LOD without one is tested; else the unlit branch, or opaque.
+    assert_eq!(base_alpha(Some((0x10ED, 0)), true, None), NifAlpha::Blend);
+    assert_eq!(base_alpha(None, true, Some(NifAlpha::Blend)), NifAlpha::Mask(LOD_BUILDING_CUT));
+    assert_eq!(base_alpha(None, false, Some(NifAlpha::Blend)), NifAlpha::Blend);
+    assert_eq!(base_alpha(None, false, None), NifAlpha::Opaque);
+    // Blend and test from the cut up, vertex alpha, some vertex below 1: the cut.
+    assert_eq!(blend_cut(Some((0x12ED, 128)), true, || true), Some(128.5 / 255.0));
+    assert_eq!(blend_cut(Some((0x12ED, 128)), true, || false), None);
+    assert_eq!(blend_cut(Some((0x12ED, 128)), false, || true), None);
+    assert_eq!(blend_cut(Some((0x12EC, 128)), true, || true), None, "not blended");
+    assert_eq!(blend_cut(Some((0x10ED, 0)), true, || true), None, "blended, not tested");
+    // SRC_ALPHA / INV_SRC_ALPHA, nothing thinning it, an opaque texture: opaque.
+    let clean = Thinning { material_alpha: 1.0, ..Thinning::default() };
+    assert!(blend_is_opaque(Some((0x10ED, 0)), true, &clean, || true));
+    assert!(!blend_is_opaque(Some((0x10ED, 0)), true, &clean, || false));
+    assert!(!blend_is_opaque(Some((0x10ED, 0)), false, &clean, || true));
+    assert!(!blend_is_opaque(Some((0x000D, 0)), true, &clean, || true), "additive");
+    for t in [
+        Thinning { cut: true, ..clean },
+        Thinning { vertex_alpha: true, ..clean },
+        Thinning { material_alpha: 0.5, ..clean },
+        Thinning { animated_alpha: true, ..clean },
+        Thinning { window_env: true, ..clean },
+        Thinning { hair: true, ..clean },
+    ] {
+        assert!(!blend_is_opaque(Some((0x10ED, 0)), true, &t, || true), "{t:?}");
+    }
+    let slots: Vec<String> = ["d.dds", "d_n.dds", "d_g.dds"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(glow_map(0, &slots).as_deref(), Some("d_g.dds"));
+    assert_eq!(glow_map(1 << 10, &slots), None);
+    assert_eq!(glow_map(1 << 18, &slots), None);
+}

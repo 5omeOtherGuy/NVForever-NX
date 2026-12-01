@@ -99,3 +99,92 @@ pub fn nif_alpha(flags: i64, threshold: i64) -> NifAlpha {
 pub fn stencil_double_sided(draw_mode: i64) -> bool {
     draw_mode & 3 == 3
 }
+
+/// Alpha cutoff for object LOD geometry without an NiAlphaProperty: alpha above 128 is drawn
+/// [hypothesis: the game's value is not known; 128 with TEST_GREATER is the most common
+/// setting of the alpha-tested `*_lod.nif` meshes, observed in
+/// `crates/fnv-nif/examples/lod_alpha_survey.rs`; docs/spec-notes/world.md §7 "Objects"].
+pub const LOD_BUILDING_CUT: f32 = 128.5 / 255.0;
+
+/// How a shape's alpha is drawn before the vertex-alpha cut and the opaque-blend rule: its
+/// NiAlphaProperty's mode (`alpha`: flags and threshold, [`nif_alpha`]); without one, object
+/// LOD geometry (`lod_building`, BSShaderFlags2 bit 2) is tested at [`LOD_BUILDING_CUT`];
+/// otherwise `unlit_branch` (the engine's rules for unlit shapes without the property, which
+/// read a model's clips: nvf-assets `nif_spawn::shape_alpha_mode`), or opaque.
+pub fn base_alpha(alpha: Option<(i64, i64)>, lod_building: bool, unlit_branch: Option<NifAlpha>) -> NifAlpha {
+    match alpha {
+        Some((flags, threshold)) => nif_alpha(flags, threshold),
+        None if lod_building => NifAlpha::Mask(LOD_BUILDING_CUT),
+        None => unlit_branch.unwrap_or(NifAlpha::Opaque),
+    }
+}
+
+/// The cut of a shape drawn blended although its NiAlphaProperty would make it alpha-tested:
+/// blend and test both set with a threshold from [`BLEND_TEST_CUT`] up, a shader that uses
+/// vertex alpha (`vertex_alpha`), and some vertex alpha below 1 (`alpha_below_one`, asked
+/// last). Its cutoff, or `None` for every other shape (docs/spec-notes/nif.md §6 "Vertex alpha
+/// and the test"; nvf-assets `nif_spawn::blend_cut`).
+pub fn blend_cut(alpha: Option<(i64, i64)>, vertex_alpha: bool, alpha_below_one: impl FnOnce() -> bool) -> Option<f32> {
+    let (flags, threshold) = alpha?;
+    if flags & 1 == 0 || !vertex_alpha {
+        return None;
+    }
+    let NifAlpha::Mask(cutoff) = nif_alpha(flags, threshold) else { return None };
+    alpha_below_one().then_some(cutoff)
+}
+
+/// What could give a blended shape an alpha below 1 besides its texture ([`blend_is_opaque`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Thinning {
+    /// A vertex-alpha cut ([`blend_cut`]) applies.
+    pub cut: bool,
+    /// The shader takes the vertex alpha.
+    pub vertex_alpha: bool,
+    /// The NiMaterialProperty's alpha (1 without one).
+    pub material_alpha: f32,
+    /// A clip of the model drives the material's alpha.
+    pub animated_alpha: bool,
+    /// A view-angle falloff (unlit shapes).
+    pub falloff: bool,
+    pub unlit: bool,
+    pub decal: bool,
+    pub refract: bool,
+    pub hair: bool,
+    /// A window environment map (lit shader with bits 7 and 21).
+    pub window_env: bool,
+}
+
+/// Whether nothing but its texture can give a shape an alpha below 1.
+pub fn nothing_thins_it(t: &Thinning) -> bool {
+    !t.cut && !t.vertex_alpha && t.material_alpha >= 1.0 && !t.animated_alpha && !t.falloff && !t.unlit && !t.decal && !t.refract && !t.hair && !t.window_env
+}
+
+/// Whether a shape that asks to be blended draws as an opaque one (#3230): it is drawn
+/// blended (`blended`), its NiAlphaProperty (`alpha`) blends SRC_ALPHA / INV_SRC_ALPHA,
+/// nothing thins it ([`nothing_thins_it`]) and every texel of its base texture is opaque
+/// (`opaque_texture`, asked last) (nvf-assets `nif_spawn::blend_is_opaque`).
+pub fn blend_is_opaque(alpha: Option<(i64, i64)>, blended: bool, thinning: &Thinning, opaque_texture: impl FnOnce() -> bool) -> bool {
+    let Some((flags, _)) = alpha else { return false };
+    let source_over = (flags >> 1) & 0xF == 6 && (flags >> 5) & 0xF == 7;
+    blended && source_over && nothing_thins_it(thinning) && opaque_texture()
+}
+
+/// The glow map of a BSShaderPPLightingProperty: texture-set slot 2, unless the face-gen
+/// (bit 10) or hair (bit 18) shader flag is set [documented: nif.xml BSShaderFlags,
+/// BSShaderTextureSet], in which case slot 2 holds skin or hair maps.
+pub fn glow_map(shader_flags: i64, textures: &[String]) -> Option<String> {
+    if shader_flags & (1 << 10 | 1 << 18) != 0 {
+        return None;
+    }
+    textures.get(2).filter(|t| !t.is_empty()).cloned()
+}
+
+/// BSShaderFlags bit 7 "Environment_Mapping" [documented: nif.xml].
+pub fn env_flags(shader_flags: i64) -> bool {
+    shader_flags & (1 << 7) != 0
+}
+
+/// Bits 7 and 21 "Environment_Mapping" and "Window_Environment_Mapping" [documented: nif.xml].
+pub fn window_env_flags(shader_flags: i64) -> bool {
+    shader_flags & (1 << 7) != 0 && shader_flags & (1 << 21) != 0
+}

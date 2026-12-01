@@ -206,6 +206,7 @@ pub fn view_name(view: AirView) -> &'static str {
         4 => "delta",
         5 => "off",
         6 => "lit",
+        7 => "rays",
         _ => "other",
     }
 }
@@ -733,9 +734,12 @@ pub(crate) fn follow_air(
     let outdoors = sky.as_ref().is_some_and(|s| s.interior.is_none()) && !submerged.is_some_and(|s| s.0);
     let sun = suns.iter().next();
     let to_light = sun.map_or(Vec3::ZERO, |t| t.back().as_vec3());
-    // The share and the gate are medium_air_light.rs's (it runs after this): kept as it left them.
-    let (share, draws) = was.map_or((0.0, false), |w| (w.share, w.draws));
-    let next = AirCamera { grid, tune: aids.tune, fog: air_fog, fog_colour, display_blend, to_light, has_light: sun.is_some() && outdoors, outdoors, share, draws };
+    // The grid, the tune, the share and the gate are medium_air_light.rs's (`follow_light` runs
+    // after this and makes the tune and the grid again every frame): kept as it left them, the
+    // aids' values taken by the first insert only. So a frame where nothing this system owns
+    // changed inserts nothing.
+    let (grid, tune, share, draws) = was.map_or((grid, aids.tune, 0.0, false), |w| (w.grid, w.tune, w.share, w.draws));
+    let next = AirCamera { grid, tune, fog: air_fog, fog_colour, display_blend, to_light, has_light: sun.is_some() && outdoors, outdoors, share, draws };
     if was != Some(&next) {
         commands.entity(entity).try_insert(next);
     }
@@ -986,6 +990,9 @@ pub(crate) struct AirViewGpu {
     pub(crate) terrain_view: Option<TextureView>,
     /// The Cloud shadows image's view while published and on the GPU; else the stand-in.
     pub(crate) cloud_view: Option<TextureView>,
+    /// What the composite keeps between frames (its bind groups, FSR's scratch target), here so
+    /// it goes with the rest of the view's air (medium_air_compose.rs `ComposeKept`).
+    pub(crate) compose_kept: std::sync::Mutex<crate::medium_air_compose::ComposeKept>,
 }
 
 /// A composite pipeline with what it was made for.
@@ -1388,7 +1395,7 @@ fn prepare_air(
                 let mut buffer = UniformBuffer::from(uniform);
                 buffer.set_label(Some("medium_air_uniform"));
                 buffer.write_buffer(&device, &queue);
-                commands.entity(entity).try_insert(AirViewGpu { grid, _volumes: (volume, filtered), grid_view, filter_target, volume_view, uniform: buffer, view: cam.tune.view, compose: compose_id, terrain_view, cloud_view });
+                commands.entity(entity).try_insert(AirViewGpu { grid, _volumes: (volume, filtered), grid_view, filter_target, volume_view, uniform: buffer, view: cam.tune.view, compose: compose_id, terrain_view, cloud_view, compose_kept: default() });
             }
         }
         state.held = true;
@@ -3482,6 +3489,51 @@ pub(crate) mod tests {
         app.world_mut().insert_resource(AirWanted(false));
         app.update();
         assert!(app.world().get::<AirCamera>(cam).is_none() && !gate.is_open());
+    }
+
+    /// `follow_air` keeps what `follow_light` owns (the tune and the grid, besides the share and
+    /// the gate) and inserts nothing on a frame where nothing it owns changed: the component is
+    /// not marked changed again; a change of its own (the fog) still reaches the camera.
+    #[test]
+    fn follow_air_inserts_nothing_when_nothing_changed() {
+        let mut app = App::new();
+        add_main_world(&mut app);
+        let cam = app.world_mut().spawn((FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, Projection::default(), GlobalTransform::default())).id();
+        app.update();
+        app.world_mut().insert_resource(AirWanted(true));
+        app.update();
+        // As follow_light would leave it: its own tune and grid, share and gate.
+        let first = *app.world().get::<AirCamera>(cam).expect("marked");
+        let light = AirCamera {
+            tune: AirTune { strength: first.tune.strength * 0.5 + 0.125, ..first.tune },
+            grid: AirGrid::for_view(2.0, Some([32, 16, 32]), None),
+            share: 0.4,
+            draws: true,
+            ..first
+        };
+        assert_ne!(light, first);
+        *app.world_mut().get_mut::<AirCamera>(cam).expect("marked") = light;
+        let changed = app.world().entity(cam).get_ref::<AirCamera>().expect("marked").last_changed();
+        for frame in 0..3 {
+            app.update();
+            let now = app.world().entity(cam).get_ref::<AirCamera>().expect("marked");
+            assert_eq!(*now, light, "frame {frame}: follow_light's fields kept");
+            assert_eq!(now.last_changed(), changed, "frame {frame}: not inserted again");
+        }
+        // Its own field changed: the camera takes it, follow_light's fields still kept.
+        app.world_mut().entity_mut(cam).insert(DistanceFog::default());
+        app.update();
+        let now = *app.world().get::<AirCamera>(cam).expect("marked");
+        assert_ne!(now.fog, light.fog);
+        assert_eq!((now.tune, now.grid, now.share, now.draws), (light.tune, light.grid, light.share, light.draws));
+    }
+
+    /// The log's view names are the views' own, every one of them.
+    #[test]
+    fn every_view_has_its_name_in_the_log() {
+        for view in [AirView::None, AirView::Visibility, AirView::Slice, AirView::Share, AirView::Delta, AirView::Off, AirView::Lit, AirView::Rays] {
+            assert_eq!(view_name(view), view.name(), "{view:?}");
+        }
     }
 
     /// The camera selector takes only a perspective `FlyCam`: an orthographic one loses the

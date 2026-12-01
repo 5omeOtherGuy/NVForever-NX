@@ -1,4 +1,4 @@
-//! The full-detail scenery ring (#2701, Stage 1; docs/design/graphics-enhanced.md §3.20):
+//! The full-detail scenery ring (#2701; docs/design/graphics-enhanced.md §3.20):
 //! with the settings page's Full-detail scenery row at 7 x 7 or 9 x 9, the full models of
 //! static scenery are drawn in the cells just beyond the loaded 5 x 5, out to 3 or 4 grid
 //! steps from the camera's cell, where the distant LOD blocks would stand in for them.
@@ -499,10 +499,11 @@ pub fn fades_out(steps: i32, ring: i32, shrank: bool) -> bool {
     ring == 0 || steps > ring + 1 || (shrank && steps > ring)
 }
 
-/// Whether a cell whose references the size cut left out should get them now: it is no
-/// longer in the ring's outermost step.
-pub fn small_due(steps: i32, ring: i32, left_out: usize) -> bool {
-    left_out > 0 && steps < ring
+/// Whether a cell whose references the size cut left out should get them now: it is
+/// strictly inside the ring (no longer outermost, not yet inside the loaded radius) and
+/// not already standing by under a loaded cell (#5047).
+pub fn small_due(steps: i32, loaded: i32, ring: i32, under: bool, left_out: usize) -> bool {
+    !under && left_out > 0 && steps > loaded && steps < ring
 }
 
 /// What the ring does with a reference ([`ring_choice`]).
@@ -668,8 +669,9 @@ pub fn stream(
             ring.spawning.insert(c, sp);
         }
     }
-    // Drawn cells no longer outermost get what the size cut left out of them.
-    let mut due: Vec<Grid> = ring.cells.iter().filter(|(c, s)| !s.leaving && small_due(steps(**c, centre), outer, s.small.len())).map(|(c, _)| *c).collect();
+    // Drawn cells no longer outermost (and not entering/under a loaded cell) get what the
+    // size cut left out of them.
+    let mut due: Vec<Grid> = ring.cells.iter().filter(|(c, s)| !s.leaving && small_due(steps(**c, centre), loaded, outer, s.under, s.small.len())).map(|(c, _)| *c).collect();
     due.sort_by_key(|&c| order_key(c, centre));
     for c in due {
         if Instant::now() >= deadline {
@@ -721,7 +723,7 @@ pub fn stream(
         && !ring.ahead.busy()
         && ring_cells(centre, loaded, outer).iter().all(|c| ring.cells.contains_key(c))
         && covers_at_rest(ring.cells.keys(), |c| streamer.fades.contains_key(c))
-        && ring.cells.iter().all(|(c, s)| !s.leaving && (s.under || s.level >= 1.0) && !small_due(steps(*c, centre), outer, s.small.len()));
+        && ring.cells.iter().all(|(c, s)| !s.leaving && (s.under || s.level >= 1.0) && !small_due(steps(*c, centre), loaded, outer, s.under, s.small.len()));
     ring.quiet = rests.then_some(key);
     ring.stats.ms += ms(started);
 }
@@ -907,7 +909,7 @@ fn spawn_ring_ref(commands: &mut Commands, ctx: &RefCtx, sp: Target, kept: &mut 
             return Spawned::Later;
         }
         if sp.outer && !flag && SIZE_CUT > 0.0 {
-            let radius = models.model_swapped(&path, false, &base.world_alt_textures).and_then(|m| m.bounds).map(|(lo, hi)| (hi - lo).length() * 0.5 * p.scale);
+            let radius = models.model_swapped(&path, false, &base.world_alt_textures).and_then(|m| m.bounds).map(|(lo, hi)| (hi - lo).length() * 0.5 * p.scale.abs());
             let centre = Vec2::new((ctx.centre.0 as f32 + 0.5) * CELL_SIZE, (ctx.centre.1 as f32 + 0.5) * CELL_SIZE);
             let distance = Vec2::new(p.position[0], p.position[1]).distance(centre);
             if radius.is_some_and(|radius| radius < SIZE_CUT * distance) {
@@ -1160,7 +1162,7 @@ pub struct FullDetailPlugin;
 impl Plugin for FullDetailPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FullDetailRing>()
-            .add_systems(Update, (stream.run_if(world::world_not_held), fade_ring).chain().after(world::stream).before(fade::fade_cells))
+            .add_systems(Update, (stream.run_if(world::world_not_held).before(nvf_play::PlaySet::Sync), fade_ring).chain().after(world::stream).before(fade::fade_cells))
             .add_systems(Last, report);
     }
 }
@@ -1211,14 +1213,18 @@ mod tests {
     }
 
     /// The size cut never goes stale: references it left out of an outermost cell are due
-    /// once the cell is nearer, never while it is outermost.
+    /// once the cell moves into an inner ring step, never while it is outermost, inside the
+    /// loaded radius, or already covered by a loaded cell (#5047).
     #[test]
     fn left_out_references_come_back_when_the_cell_is_nearer() {
-        assert!(!small_due(4, 4, 12), "still outermost");
-        assert!(small_due(3, 4, 12), "now in the inner ring step");
-        assert!(!small_due(3, 4, 0), "nothing left out");
-        assert!(small_due(3, 4, 1));
-        assert!(!small_due(3, 3, 5) && small_due(2, 3, 5), "7 x 7: outermost is 3");
+        let loaded = 2;
+        assert!(!small_due(4, loaded, 4, false, 12), "still outermost");
+        assert!(small_due(3, loaded, 4, false, 12), "now in the inner ring step");
+        assert!(!small_due(3, loaded, 4, true, 12), "standing by under a loaded cell: no backfill");
+        assert!(!small_due(3, loaded, 4, false, 0), "nothing left out");
+        assert!(small_due(3, loaded, 4, false, 1));
+        assert!(!small_due(2, loaded, 4, false, 12), "inside loaded radius: replaced by loaded cell");
+        assert!(!small_due(3, loaded, 3, false, 5) && !small_due(2, loaded, 3, false, 5), "7 x 7 has no inner ring step to backfill");
     }
 
     /// CPU mirror of Bevy's `get_visibility_range_dither_level` and `visibility_range_dither`

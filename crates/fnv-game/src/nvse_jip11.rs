@@ -113,6 +113,10 @@ fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+#[path = "w6d12_getactiveeffects_tests.rs"]
+mod w6d12_getactiveeffects_tests;
+
 impl Game<'_> {
     /// SetConditionDamagePenalty's multiplier, else the hard-coded 0.67 [documented].
     pub fn condition_damage_penalty(&self) -> f32 {
@@ -134,12 +138,18 @@ impl Game<'_> {
         (1.0 - (threshold - condition.clamp(0.0, 1.0)).max(0.0) * self.condition_damage_penalty().max(0.0)).max(0.0)
     }
 
-    /// A hit on `target`: whether its damage before armour got past the target's DT
-    /// (GetArmourPenetrated) [documented: "had penetrated the actor's DT, or was
-    /// fully-absorbed by it"]. The engine tells it before the hit is dealt, so the hit's
-    /// OnHit block reads it.
+    /// A hit on `target`: whether post-DT/DR damage exceeded the 20% armour floor
+    /// (`GetArmourPenetrated`) [observed: w6d6_02_pure_dr_85_floor_and_armour_penetrated,
+    /// w6d6p2_02_ap_floor_threshold]. The engine tells it before the hit is dealt, so
+    /// the hit's OnHit block reads it.
+    pub fn note_armour_penetrated(&mut self, target: FormId, penetrated: bool) {
+        self.other.jip11.penetrated.insert(target, penetrated);
+    }
+
+    /// Compatibility wrapper comparing `(raw - dt)` against `0.2 * raw` when no DR is
+    /// supplied (`GetArmourPenetrated`).
     pub fn note_armour_hit(&mut self, target: FormId, raw: f64, dt: f64) {
-        self.other.jip11.penetrated.insert(target, raw > dt);
+        self.note_armour_penetrated(target, (raw - dt) > raw * 0.2);
     }
 
     /// The player's breath for GetActorDiveBreath: the seconds left, and whether under
@@ -306,17 +316,19 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             refs(g, targets)
         }
         // The actors it detects: the detection rounds' pairs in the Detected band, as
-        // GetDetected [documented; hypothesis: the same test].
+        // GetDetected [documented; observed: w6d8p2_42_detection_level_and_dead_detector,
+        // dead detector returns ar_Null (-1)].
         "getdetectedactors" => {
-            let Some(r) = subject else { return Some(Ok(XVal::Array(0))) };
+            let Some(r) = subject.filter(|&r| !g.is_dead(r)) else { return Some(Ok(XVal::Array(0))) };
             let seen: Vec<FormId> = g.detection.pairs.iter().filter(|(&(d, t), (x, _))| d == r && t != r && x.band == crate::detection::Band::Detected).map(|(&(_, t), _)| t).collect();
             refs(g, seen)
         }
         // The latest detection value of the target by the calling actor, a whole number
-        // [documented: int]; -100 for a pair not measured [documented: the value a left
-        // cell sets; hypothesis: the same for one never measured].
+        // [documented: int]; -100 for a pair not measured or a dead detector [documented:
+        // the value a left cell sets; observed: jip_33_detection_value_unmeasured and
+        // w6d8p2_42_detection_level_and_dead_detector (dVal=-100)].
         "getdetectionvalue" => {
-            let (Some(r), Some(t)) = (subject, form(args, 0)) else { return Some(Ok(XVal::Num(-100.0))) };
+            let (Some(r), Some(t)) = (subject.filter(|&r| !g.is_dead(r)), form(args, 0)) else { return Some(Ok(XVal::Num(-100.0))) };
             XVal::Num(g.detection.get(r, t).map_or(-100.0, |d| d.value.round()))
         }
         // `[value] [asModifier]`: none or 0 gives the detection back to the rules
@@ -507,11 +519,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // [hypothesis: the elements are the items, not their base effects].
         "getactiveeffects" => {
             let Some(r) = subject else { return Some(Ok(XVal::Array(0))) };
-            let filter = num(args, 0).map_or(7, |f| f as i64).max(0);
-            let filter = if filter == 0 { 7 } else { filter };
+            let filter = num(args, 0).map_or(7i64, |f| f as i64);
             let mut out: Vec<FormId> = Vec::new();
             for e in g.effects.iter().filter(|e| e.target == r && !e.inactive) {
-                let kind = match g.data.sig(e.source).as_ref() {
+                let kind = match g.data.sig(g.unclone(e.source)).as_ref() {
                     Some(b"ENCH") => 1,
                     Some(b"SPEL") => 2,
                     Some(b"ALCH" | b"INGR") => 4,
@@ -546,7 +557,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // `index` into GetTempEffects' list: that effect is dispelled [documented].
         "removenthtempeffect" => {
             let (Some(r), Some(i)) = (subject, num(args, 0)) else { return Some(Ok(zero)) };
-            let temp: Vec<u32> = g.effects.iter().filter(|e| e.target == r && !e.permanent && e.duration > 0.0).map(|e| e.id).collect();
+            let temp: Vec<u32> = g.effects.iter().filter(|e| e.target == r && !e.permanent && !e.inactive && e.duration > 0.0 && e.effect != crate::aid::USAGE_MONITOR).map(|e| e.id).collect();
             let Some(&id) = usize::try_from(i as i64).ok().and_then(|i| temp.get(i)) else { return Some(Ok(zero)) };
             yes(g.dispel(r, None, |e| e.id == id) > 0)
         }
@@ -687,3 +698,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
     };
     Some(Ok(v))
 }
+
+#[cfg(test)]
+#[path = "w6d8_dead_detector_tests.rs"]
+mod w6d8_dead_detector_tests;

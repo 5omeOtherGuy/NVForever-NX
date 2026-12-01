@@ -761,6 +761,21 @@ struct Args {
     /// Deck's first start also takes SMAA, which no switch here sets; --msaa sets multisampling).
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_quality: Option<benchmark::QualityArg>,
+    /// A settings sweep: a baseline, then each Graphics row (and Display's upscaling and
+    /// anti-aliasing rows) changed alone. short (the default): the list and slider ends at
+    /// one scene; long: every choice, restart rows in processes of their own. Only the plan
+    /// exists so far: give --benchmark-sweep-plan.
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "short", value_name = "short|long", conflicts_with_all = ["play", "explore", "benchmark_compare"])]
+    benchmark_sweep: Option<benchmark::SweepMode>,
+    /// With --benchmark-sweep: print the sweep's plan (the variants in order, the rows left
+    /// out and why, the number of measurements) and exit without measuring.
+    #[arg(long, requires = "benchmark_sweep")]
+    benchmark_sweep_plan: bool,
+    /// With --benchmark-sweep: the rows' values the variants change from. defaults (the
+    /// default): a fresh install's, comparable across machines; stored: NVForever.ini's
+    /// Graphics and Display rows (only read), as --benchmark-settings stored reads them.
+    #[arg(long, value_enum, requires = "benchmark_sweep")]
+    benchmark_sweep_baseline: Option<benchmark::SweepBaseline>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1230,10 +1245,11 @@ fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
 
 /// Arguments that choose a world or a mode. A command line with none of them is the game
 /// on its main menu (`with_default_mode`); with any of them it means what it did before.
-const MODE_ARGS: [&str; 25] = [
+const MODE_ARGS: [&str; 26] = [
     "--play", "--explore", "--menu", "--new-game", "--load", "--handoff", "--cell", "--pos", "--world", "--screenshot", "--frame-json",
     "--timelapse", "--time-scale", "--auto-fly", "--npc-travel", "--npc-sit", "--npc-packages", "--follow-npc", "--head-track-camera",
     "--actor-walk-test", "--actor-turn-test", "--actor-weapon-test", "--show-navmesh", "--benchmark", "--benchmark-compare",
+    "--benchmark-sweep",
 ];
 
 /// The command line (program name first) with `--play --menu` added when none of its
@@ -1370,6 +1386,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if !args.benchmark_compare.is_empty() {
         return benchmark::exit_status(benchmark::compare(&args.benchmark_compare));
     }
+    // The settings sweep's driver; its engine process is a benchmark job (`--benchmark-job`).
+    // Its options without it are refused here too: with no mode on the line the default mode's
+    // `--play` makes clap drop their `requires`.
+    if args.benchmark_sweep.is_none() && (args.benchmark_sweep_plan || args.benchmark_sweep_baseline.is_some()) {
+        return benchmark::exit_status(Err("--benchmark-sweep-plan and --benchmark-sweep-baseline need --benchmark-sweep".into()));
+    }
+    if args.benchmark_sweep.is_some() && !args.benchmark_job {
+        return benchmark::exit_status(benchmark::sweep::run(&args, &line));
+    }
     let mut benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
         (Some(selection), false) => return benchmark::exit_status(benchmark::run(&args, selection, &line)),
         (Some(_), true) => match benchmark::Job::receive(&mut args) {
@@ -1388,6 +1413,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // `--benchmark-quality`: the same rows with no INI, the quality preset over them
     // (settings.rs `register_for_benchmark_quality`, benchmark `apply_quality`).
     let quality_benchmark = benchmark.as_ref().is_some_and(|job| job.quality().is_some());
+    // Whether those rows take the INI's values: not for a settings sweep from a fresh
+    // install's (`--benchmark-sweep-baseline defaults`), which registers them only.
+    let benchmark_reads_ini = benchmark.as_ref().is_some_and(benchmark::Job::reads_ini);
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -2142,13 +2170,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The switches the renderer's start-time rows weigh against the INI: a --play run's, or a
     // benchmark's with stored settings (which then reads the INI as a --play run does); `None`:
     // no settings rows, the INI is not read.
-    if stored_benchmark {
+    if benchmark_reads_ini {
         settings::read_ini_in_benchmark();
     }
     let start_given = if play.is_some() {
         Some(settings::given_switches(&args, &command_line()))
     } else {
-        stored_benchmark.then(|| settings::benchmark_given(&args, &command_line()))
+        benchmark_reads_ini.then(|| settings::benchmark_given(&args, &command_line()))
     };
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
@@ -2345,7 +2373,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(blit_warm::BlitWarmPlugin)
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
-    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() || stored_benchmark })
+    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() || benchmark_reads_ini })
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
     .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
@@ -2930,7 +2958,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {
-        settings::register_for_benchmark(&mut app);
+        settings::register_for_benchmark(&mut app, benchmark_reads_ini);
     }
     if quality_benchmark {
         settings::register_for_benchmark_quality(&mut app);

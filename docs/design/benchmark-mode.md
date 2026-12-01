@@ -269,6 +269,9 @@ and `--graphics enhanced` over every row a look sets (`--benchmark-presets` is n
 The list is `settings.rs` `BENCHMARK_ABSENT`; a test keeps every Graphics and Display row
 either read or on it with its reason.
 
+[design, #5229] A settings sweep reads the same rows, from the same table
+([Settings sweep](#settings-sweep)).
+
 [design] What stays forced in both modes: uncapped presentation, no frame generation,
 no sound, music or voice, the path's hour, weather, day and weather seed, the
 performance overlay's frame rate row and graph (unless `--benchmark-overlay off`) and
@@ -360,6 +363,94 @@ row kept from the command line). `benchmark.md` gets a line `Quality: Low (the q
 preset's 10 rows over the look, listed in benchmark.json)`. The upload sends `quality` with
 the other conditions, with no code of its own. The launcher's Benchmark page does not offer
 the choice yet: it comes with the page (#5388) in a later change.
+
+## Settings sweep
+
+[design, #5229] A settings sweep measures what each graphics row costs on the machine it runs
+on: a baseline, then each row changed alone. **So far only its plan exists**: which rows are
+changed, to which values, in what order, and which are left out and why. Nothing applies a
+row or measures a frame yet, and `--benchmark-sweep` without `--benchmark-sweep-plan` fails
+with `not implemented yet: only --benchmark-sweep-plan`, so an unmeasured run is never
+taken for a sweep.
+
+```text
+nvforever --benchmark-sweep --benchmark-sweep-plan
+nvforever --benchmark-sweep long --benchmark-sweep-plan --benchmark-sweep-baseline stored
+```
+
+[design] `--benchmark-sweep` is a mode of its own (`short` when given bare, or `long`) and
+picks its own scenes, so it refuses `--benchmark`. The short run is one scene,
+`goodsprings-day`, one pass; the long run four, `goodsprings-day`, `strip-night`,
+`saloon-interior` and `hoover-vista` (day, night, an interior and water), two passes.
+`--benchmark-sweep-plan` starts one engine process on the run's first scene, as a
+benchmark job: it registers the rows (as `--benchmark-settings stored` does), prints the
+plan once they are read (`PostStartup`, after `apply_stored`) and exits before warm-up. The
+plan is made in that process, not in the driver, because which rows and choices are greyed
+or out of reach (DLSS, SGSR 2, latency reduction) is the renderer's answer on this machine.
+
+[design] `--benchmark-sweep-baseline` names the values the variants change from:
+`defaults` (the default), a fresh install's (the preset, vanilla unless `--graphics` names
+another, and the command line; no INI is read), so that tables from several machines
+compare (#5197); or `stored`, the player's `NVForever.ini` rows, only read, as a stored run
+reads them, for a player's own question. A sweep of the defaults reads nothing of the INI,
+not even the rows decided before the renderer exists.
+
+[design] What is swept: every row of the Graphics tab, and of the Display tab only the
+Upscaling and Anti-Aliasing heading (`nvf_settings_layout::SECTIONS`; the upscaler and
+anti-aliasing rows register in the Graphics group, but the page shows them there), in the
+page's order. A row added to the Graphics tab is swept with no change to the sweep. Each
+row's own values:
+
+| Row | Short run | Long run |
+| --- | --- | --- |
+| Switch | Flipped | Flipped |
+| List | The first and the last of its other choices in reach | Every other choice in reach |
+| Slider | Its two ends | Five points across its range, on its steps |
+
+The baseline's own value is never a variant. A row that needs another (`NEEDS`,
+`NEEDS_CHOICE`, or shown only with another row's choice, `SHOWN_WITH`) and whose baseline
+does not have it is planned with the needed row set (a switch on, a list's last choice in
+reach or the named one, a slider's top), and compared not with the baseline but with a
+variant that changes only the needed row: that row's own variant where it has the same
+change, else one planned for it, marked as a reference. Its greyed status counts only when
+its rules hold at the baseline, so it is this run's own reason and not its parent's.
+
+[design] Rows read once at the start (`nvf_play::settings::set_applies_at_start`): Smooth
+terrain, Authored materials, Reflections on authored materials, Physical lighting,
+Subsurface scattering and Occlusion culling. A test fails while a row's note says it takes
+effect at the next start (or after a restart) and the row is not marked, and the reverse.
+The short run lists them as `needs a restart; measured in the long run`; the long run plans
+them, and every row that needs one of them, in a process of its own, against a baseline
+measured the same way. Anisotropic filtering counts as one too: it applies to the textures
+loaded after the change, so a process that switches it measures the ones it loaded before.
+
+| Left out | Why |
+| --- | --- |
+| Quality preset | It sets other rows |
+| World decal limit | Decals come from shots and blasts, and a benchmark fires none |
+| Actor distance | A sweep's scenes draw no actors |
+| The rows `BENCHMARK_ABSENT` lists (head tracking, feet follow the ground, the sky clock) | Their reasons there ([Stored settings](#stored-settings)) |
+| A list that asks to be kept | It changes the window |
+| A row greyed in this run, a choice out of reach | The registry's reason |
+| A choice that is an action (Download DLSS…) | An action, not a setting |
+| A row the layout names that no module registers in the run | Said so |
+| Display: Screen, Frame Rate | The window and its pacing are the benchmark's own |
+| Display: Frame Generation and Latency | No generated frames; latency reduction changes when input shows, which a sweep does not measure |
+| Display: Interface, Colours, Performance Overlay | What a benchmark does not draw |
+
+The table is `benchmark/sweep.rs` (`SWEEP_ABSENT`, `SWEEP_FRESH`, `DISPLAY_HEADINGS`) over
+settings.rs `BENCHMARK_ABSENT`; a test keeps every Graphics row and every Display heading
+either swept or left out with its reason, in both runs.
+
+[design] The plan prints each variant in order (`variant 3: bloom = On (Bloom; baseline
+Off), against the baseline`, with the needed rows, the variant it is compared with and
+`in a process of its own` where so), then each row or choice left out with its reason, each
+Display heading left out, a counts line (`sweep plan: N variants (R references, F in a
+process of their own), …`) and an estimate: per scene and pass its variants and the
+baselines between them, a baseline at the start and after every four variants (and as many
+again for the variants in processes of their own), times the scenes and passes. The
+estimate counts measurements, not minutes; the short run's measured length is for the
+slice that measures.
 
 ## Optional suites
 

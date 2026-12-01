@@ -454,6 +454,9 @@ pub struct Settings(
     Vec<(&'static str, NoteNow)>,
     /// Rows whose shared NEEDS rules the game answers itself ([`set_needs_in_game`]).
     Vec<(&'static str, DisabledStatus)>,
+    /// Rows read once when the game starts, whose change takes effect at the next start
+    /// ([`set_applies_at_start`]).
+    Vec<&'static str>,
 );
 
 /// Whether a row is shown now ([`set_shown_when`]).
@@ -598,6 +601,12 @@ impl Settings {
         by_choice.chain(by_module).collect()
     }
 
+    /// Whether row `key` is read once when the game starts, so a change takes effect at the
+    /// next start ([`set_applies_at_start`]).
+    pub fn applies_at_start(&self, key: &str) -> bool {
+        self.11.contains(&key)
+    }
+
     /// Every row's state as a number: [`Setting::value`], a list's chosen index (-1: not
     /// listed).
     pub fn values(&self, world: &World) -> Vec<f32> {
@@ -644,6 +653,25 @@ pub fn wait_for_pipelines(app: &mut App, key: &'static str) {
     if !settings.3.contains(&key) {
         settings.3.push(key);
     }
+}
+
+/// Mark a row that is read once when the game starts: a change takes effect at the next
+/// start, as its note says ([`note_says_next_start`]). The benchmark's settings sweep
+/// measures such a row in a process of its own (nvforever `benchmark/sweep.rs`) [design,
+/// #5229].
+pub fn set_applies_at_start(app: &mut App, key: &'static str) {
+    app.init_resource::<Settings>();
+    let mut settings = app.world_mut().resource_mut::<Settings>();
+    if !settings.11.contains(&key) {
+        settings.11.push(key);
+    }
+}
+
+/// Whether a row's note says its change takes effect only at the next start or after a
+/// restart: the words the rows marked by [`set_applies_at_start`] use.
+pub fn note_says_next_start(note: &str) -> bool {
+    let note = note.to_ascii_lowercase();
+    note.contains("next start") || note.contains("restart")
 }
 
 fn pipeline_change(world: &mut World, key: &str, changed: bool) {

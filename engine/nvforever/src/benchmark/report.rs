@@ -82,6 +82,11 @@ pub struct Conditions {
     /// The scene's place among the scenes its process ran (0: the first).
     #[serde(default)]
     pub ordinal: usize,
+    /// With `--benchmark-settings stored`: every Graphics and Display row the run read from
+    /// `NVForever.ini`, as the INI keeps it (key, text). Absent: the presets and the command
+    /// line alone (`flags`, as every report written before the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BTreeMap<String, String>>,
 }
 
 /// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
@@ -331,6 +336,13 @@ impl Report {
                 c.height_px,
                 escape(&c.present_mode)
             );
+            if let Some(rows) = &c.settings {
+                let _ = writeln!(
+                    out,
+                    "\nSettings: {} stored graphics and display rows of NVForever.ini (listed in benchmark.json)",
+                    rows.len()
+                );
+            }
         }
         out
     }
@@ -468,6 +480,7 @@ mod tests {
                                 plugins: vec!["FalloutNV.esm".into()],
                                 process: Process::Fresh,
                                 ordinal: 0,
+                                settings: None,
                             },
                             stats: Stats::from_frames([duration_ns]),
                             frames: vec![Frame {
@@ -574,5 +587,44 @@ mod tests {
         let mut later = fixture(&["vanilla"], 10_000_000);
         later.presets[0].scenes[0].conditions.ordinal = 1;
         assert!(fresh.compare(&later).is_err());
+    }
+
+    #[test]
+    fn stored_settings_round_trip_old_reports_load_without_and_never_compare_with_flags() {
+        let flags = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&flags).unwrap();
+        assert!(!json.contains("\"settings\""), "a flags run's report is as before");
+        let mut stored = fixture(&["vanilla"], 10_000_000);
+        let rows: BTreeMap<String, String> = [("anti-aliasing", "Off"), ("bloom", "1")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        stored.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(json.contains("\"settings\":{\"anti-aliasing\":\"Off\",\"bloom\":\"1\"}"));
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.presets[0].scenes[0].conditions.settings.as_ref(),
+            Some(&rows)
+        );
+        assert!(stored
+            .markdown()
+            .contains("Settings: 2 stored graphics and display rows"));
+        assert!(!flags.markdown().contains("Settings:"));
+        // A report written before the field loads as a flags run.
+        let old: Report = serde_json::from_str(&serde_json::to_string(&flags).unwrap()).unwrap();
+        assert_eq!(old.presets[0].scenes[0].conditions.settings, None);
+        assert!(flags
+            .compare(&stored)
+            .unwrap_err()
+            .contains("different paths or conditions"));
+        let mut other = fixture(&["vanilla"], 10_000_000);
+        let mut changed = rows.clone();
+        changed.insert("anti-aliasing".into(), "4x".into());
+        other.presets[0].scenes[0].conditions.settings = Some(changed);
+        assert!(stored.compare(&other).is_err(), "different stored rows");
+        let mut same = fixture(&["vanilla"], 20_000_000);
+        same.presets[0].scenes[0].conditions.settings = Some(rows);
+        assert!(stored.compare(&same).is_ok());
     }
 }

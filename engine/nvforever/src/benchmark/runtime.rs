@@ -89,6 +89,24 @@ fn pipelines_ready(frames: u32, since: u32, busy: u32) -> bool {
 #[derive(Resource, Default)]
 pub(super) struct Captured(Option<Result<(), String>>);
 
+/// With `--benchmark-settings stored`: the rows the run read, as the INI keeps them, once
+/// read ([`record_settings`]); every scene's conditions list them.
+#[derive(Resource)]
+pub(super) struct StoredSettings(std::collections::BTreeMap<String, String>);
+
+/// Note the rows a benchmark with stored settings read (settings.rs `benchmark_texts`), once
+/// `nvf_play::settings::apply_stored` has set them, and log them.
+pub(super) fn record_settings(world: &mut World) {
+    let rows = crate::settings::benchmark_texts(world);
+    let listed: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    info!(
+        "benchmark: {} stored graphics and display rows: {}",
+        rows.len(),
+        listed.join(", ")
+    );
+    world.insert_resource(StoredSettings(rows));
+}
+
 impl Runtime {
     pub(super) fn measuring(&self) -> bool {
         matches!(self.phase, Phase::Measuring { .. })
@@ -225,6 +243,7 @@ pub(super) struct Inputs<'w, 's> {
     lod: Res<'w, crate::lod::LodState>,
     pipelines: Res<'w, crate::pipeline_gate::PipelineGate>,
     simulation: Option<Res<'w, super::torture::Simulation>>,
+    stored: Option<Res<'w, StoredSettings>>,
 }
 
 impl Inputs<'_, '_> {
@@ -265,6 +284,7 @@ impl Inputs<'_, '_> {
             plugins: self.args.plugins.clone(),
             process,
             ordinal,
+            settings: self.stored.as_ref().map(|s| s.0.clone()),
         })
     }
 }
@@ -317,7 +337,17 @@ pub(super) fn tick(
                 {
                     let (_, _, msaa) = camera.single().map_err(|e| e.to_string())?;
                     let (process, ordinal) = (run.job.process, run.index);
-                    run.conditions = Some(inputs.conditions(msaa.samples(), process, ordinal)?);
+                    let conditions = inputs.conditions(msaa.samples(), process, ordinal)?;
+                    info!(
+                        "benchmark {}: multisampling {}x, settings {}",
+                        run.scene().id,
+                        conditions.msaa_samples,
+                        conditions.settings.as_ref().map_or_else(
+                            || "from the command line".to_owned(),
+                            |rows| format!("stored ({} rows)", rows.len())
+                        )
+                    );
+                    run.conditions = Some(conditions);
                     let start = Instant::now();
                     run.warmup_s = (start - began).as_secs_f64();
                     info!(

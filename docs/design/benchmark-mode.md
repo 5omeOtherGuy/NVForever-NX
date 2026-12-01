@@ -65,13 +65,18 @@ runs all of the preset's world routes in order (stock, TTW or a custom file). To
 scenes and `--benchmark-actors` keep one process per scene: torture switches world
 streaming off and installs its own rigs, and actors build the start worldspace's
 residents and navmesh once. The driver says so on its output when it falls back.
+Before the window opens, the process checks every scene it will run: worldspace, start
+cell, exterior keys and the sky its hour and weather make, so a bad later route fails
+the run before anything is measured. A sky or generated-terrain job that still cannot be
+built when a later scene goes in fails the run, as it fails a fresh process's start.
 
 [design] Between two scenes a black full-window cover goes up and stays for two drawn
 frames, as the play mode's loading screen does before a door travel. The next scene then
 goes in through door travel's reset (`worldspace::switch_to`, then `world::travel`),
 also when it is in the same worldspace. The cover comes down when the scene's cells are
 loaded, before warm-up, so warm-up shows the scene as a fresh process does and no
-measured frame contains the cover.
+measured frame contains the cover. Warm-up waits for two render frames of the scene
+itself, counted from its travel, before the pipeline gate can end it.
 
 | State | Between scenes |
 | --- | --- |
@@ -85,16 +90,17 @@ measured frame contains the cover.
 | The Strip's lamp shadows, Hoover Vista's clouds | Set for the scene and undone for the next |
 | Camera | Posed at the scene's first key |
 | Frames, GPU samples, conditions | Started afresh |
-| Render pipelines | Kept; warm-up still waits for the pipeline gate |
+| Render pipelines | Kept; warm-up still waits for the pipeline gate, over the scene's own frames |
 | Model, texture and terrain caches, read-ahead | Kept |
 
 [design] Kept caches are what makes a shared run differ from a fresh one: later scenes
 can find assets of earlier ones already loaded, GPU and process memory are higher, and
 on a card near its memory budget that can change what is drawn. Scene order matters for
 the same reason. Each scene's conditions record `process` (`fresh` or `shared`) and
-`ordinal`, its place among the scenes its process ran (always 0 when fresh). The
-comparison accepts only equal conditions, so a shared run never compares against a fresh
-one. For scenes after the first, `load_s` runs from the travel to the settled streamer
+`ordinal`, its place among the scenes its process ran (always 0 when fresh). A shared
+run of one scene runs as a fresh one does and is recorded as `fresh`. The comparison
+accepts only equal conditions, so a shared run of several scenes never compares against
+a fresh one. For scenes after the first, `load_s` runs from the travel to the settled streamer
 and finished terrain job, not from process start. Fresh stays the default until a
 measured run puts shared scenes inside the spread of two fresh runs.
 

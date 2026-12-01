@@ -83,6 +83,15 @@ fn process_mode(requested: Process, torture: bool, actors: bool) -> Process {
     }
 }
 
+/// The mode a batch records: one scene alone in its process runs as a fresh one does.
+fn batch_process(process: Process, scenes: usize) -> Process {
+    if scenes > 1 {
+        process
+    } else {
+        Process::Fresh
+    }
+}
+
 /// How long one process may take: 900 s for each of its scenes.
 fn deadline(scenes: usize) -> Duration {
     Duration::from_secs(900 * scenes.max(1) as u64)
@@ -184,7 +193,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 preset: name.to_owned(),
                 builtin,
                 ttw,
-                process,
+                process: batch_process(process, batch.len()),
                 torture: torture::selection(selection)
                     .then(|| torture::Workload::named(&batch[0].id))
                     .flatten(),
@@ -461,7 +470,22 @@ impl Job {
             if to != world.world {
                 world.set_world(to);
             }
-            validate_scene(world, scene)
+            validate_scene(world, scene)?;
+            // The sky the scene starts with, as the start and a shared process's travel
+            // build it: a weather the load order lacks fails here, not mid-run.
+            crate::sky::SkyState::new(world, Some(&scene.weather), None, scene.hour, WEATHER_SEED)
+                .or_else(|e| {
+                    crate::sky::SkyState::fallback(
+                        world,
+                        Some(&scene.weather),
+                        None,
+                        scene.hour,
+                        WEATHER_SEED,
+                    )
+                    .map_err(|_| e)
+                })
+                .map(drop)
+                .map_err(|e| format!("{}: sky: {e}", scene.id))
         });
         if world.world != drawn {
             world.set_world(drawn);
@@ -522,7 +546,8 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
             (runtime::enter_scene, crate::world::travel)
                 .chain()
                 .after(runtime::tick)
-                .before(crate::fly::fly),
+                .before(crate::fly::fly)
+                .before(crate::world::stream),
         );
     }
 }
@@ -616,6 +641,9 @@ mod tests {
         assert_eq!(process_mode(Process::Shared, true, false), Process::Fresh);
         assert_eq!(process_mode(Process::Shared, false, true), Process::Fresh);
         assert_eq!(process_mode(Process::Fresh, false, false), Process::Fresh);
+        assert_eq!(batch_process(Process::Shared, 5), Process::Shared);
+        assert_eq!(batch_process(Process::Shared, 1), Process::Fresh);
+        assert_eq!(batch_process(Process::Fresh, 1), Process::Fresh);
         assert_eq!(deadline(1), Duration::from_secs(900));
         assert_eq!(deadline(5), Duration::from_secs(4500));
         // One process takes the whole stock suite through the job's payload.
@@ -646,7 +674,10 @@ mod tests {
         let mut graphics = crate::graphics::Graphics::preset(Preset::Enhanced);
         graphics.volumetric_clouds = false;
         job.apply_graphics(&mut graphics);
-        assert_eq!(graphics.volumetric_clouds, job.clouds_for(0));
+        assert!(
+            !graphics.volumetric_clouds,
+            "the first scene, Goodsprings, has no override"
+        );
         let mut lamps = LightShadows::of(LightShadowMode::Off);
         job.apply_scene(night, &mut graphics, &mut lamps);
         assert_eq!(lamps, LightShadows::of(LightShadowMode::Performance));

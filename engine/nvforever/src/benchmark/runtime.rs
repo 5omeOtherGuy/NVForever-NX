@@ -36,6 +36,8 @@ pub(crate) struct Runtime {
     last_gpu_import: Option<Instant>,
     /// The full-window black cover between the scenes of a shared process.
     cover: Option<Entity>,
+    /// The pipeline gate's render frames when the scene began loading.
+    gate_frames: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +79,12 @@ fn cover_up(phase: Phase, index: usize) -> bool {
     }
 }
 
+/// Warm-up may end once two render frames of this scene have reported their pipelines
+/// (`since`: the gate's count when the scene began loading) and none is still busy.
+fn pipelines_ready(frames: u32, since: u32, busy: u32) -> bool {
+    frames.saturating_sub(since) >= 2 && busy == 0
+}
+
 /// A screenshot's outcome, for [`tick`] to read.
 #[derive(Resource, Default)]
 pub(super) struct Captured(Option<Result<(), String>>);
@@ -99,6 +107,7 @@ impl Runtime {
             gpu_samples: Vec::new(),
             last_gpu_import: None,
             cover: None,
+            gate_frames: 0,
         }
     }
 
@@ -106,10 +115,12 @@ impl Runtime {
         &self.job.scenes[self.index].scene
     }
 
-    /// Go on to the next scene: its keys, a new load clock and nothing measured yet.
-    fn next_scene(&mut self, now: Instant) {
+    /// Go on to the next scene: its keys, a new load clock and nothing measured yet;
+    /// `gate_frames` is the pipeline gate's render frame count now.
+    fn next_scene(&mut self, now: Instant, gate_frames: u32) {
         self.index += 1;
         self.launched = now;
+        self.gate_frames = gate_frames;
         self.phase = Phase::Loading;
         self.load_s = 0.0;
         self.warmup_s = 0.0;
@@ -298,8 +309,11 @@ pub(super) fn tick(
                     return Err("benchmark render pipeline warmup timed out".into());
                 }
                 if elapsed >= warmup
-                    && inputs.pipelines.frames() >= 2
-                    && inputs.pipelines.busy() == 0
+                    && pipelines_ready(
+                        inputs.pipelines.frames(),
+                        run.gate_frames,
+                        inputs.pipelines.busy(),
+                    )
                 {
                     let (_, _, msaa) = camera.single().map_err(|e| e.to_string())?;
                     let (process, ordinal) = (run.job.process, run.index);
@@ -449,6 +463,7 @@ pub(super) struct SceneReset<'w, 's> {
     graphics: ResMut<'w, crate::graphics::Graphics>,
     lamps: ResMut<'w, crate::light_shadows::LightShadows>,
     travel: MessageWriter<'w, nvf_play::Travel>,
+    pipelines: Res<'w, crate::pipeline_gate::PipelineGate>,
 }
 
 /// Take a shared process into its next scene behind the cover, through door travel's
@@ -465,7 +480,7 @@ pub(super) fn enter_scene(
         return;
     }
     let result = (|| -> Result<(), String> {
-        run.next_scene(Instant::now());
+        run.next_scene(Instant::now(), reset.pipelines.frames());
         let index = run.index;
         let scene = run.scene().clone();
         info!(
@@ -498,8 +513,10 @@ pub(super) fn enter_scene(
             &r.sky_entities,
             &r.game,
             &r.args,
+            true,
             |world, old| scene_sky(world, old, &scene, start.as_deref(), sky_day),
-        );
+        )
+        .map_err(|e| format!("{}: {e}", scene.id))?;
         run.job.apply_scene(index, &mut r.graphics, &mut r.lamps);
         let key = scene.waypoints[0];
         let (mut transform, mut cam) = camera.single_mut().map_err(|e| e.to_string())?;
@@ -610,10 +627,10 @@ mod tests {
         });
         run.last_gpu_import = Some(launched);
         let later = launched + Duration::from_secs(30);
-        run.next_scene(later);
+        run.next_scene(later, 900);
         assert_eq!(
-            (run.index, run.phase, run.launched),
-            (1, Phase::Loading, later)
+            (run.index, run.phase, run.launched, run.gate_frames),
+            (1, Phase::Loading, later, 900)
         );
         assert_eq!(run.scene().id, run.job.scenes[1].scene.id);
         assert!(run.frames.is_empty() && run.gpu_samples.is_empty());
@@ -622,5 +639,18 @@ mod tests {
         assert!(cover_up(run.phase, run.index));
         // Loading done: the cover comes down before warm-up.
         assert!(!cover_up(Phase::Warmup(later), run.index));
+    }
+
+    #[test]
+    fn warmup_counts_render_frames_from_the_scenes_own_start() {
+        // The first scene: frames since process start, as before.
+        assert!(!pipelines_ready(1, 0, 0));
+        assert!(pipelines_ready(2, 0, 0));
+        assert!(!pipelines_ready(2, 0, 1));
+        // A later scene: the process's earlier frames do not count.
+        assert!(!pipelines_ready(900, 900, 0));
+        assert!(!pipelines_ready(901, 900, 0));
+        assert!(pipelines_ready(902, 900, 0));
+        assert!(!pipelines_ready(902, 900, 3));
     }
 }

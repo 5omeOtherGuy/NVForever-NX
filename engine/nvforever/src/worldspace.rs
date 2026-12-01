@@ -157,7 +157,8 @@ pub fn switch(
         return;
     }
     let pinned = args.weather.as_deref();
-    switch_to(&mut commands, to, &mut world, &mut sky, &mut lod, &mut water, &sky_entities, &game, &args, |world, sky| {
+    // Not strict: a door keeps the previous sky or goes on without generated LOD.
+    let _ = switch_to(&mut commands, to, &mut world, &mut sky, &mut lod, &mut water, &sky_entities, &game, &args, false, |world, sky| {
         let mut s = SkyState::new(world, pinned, None, sky.hour, sky.rng)?;
         carry_sky(sky, &mut s);
         Ok(s)
@@ -166,8 +167,10 @@ pub fn switch(
 
 /// Draw worldspace `to` (which must be in the world index), even when it is the one drawn:
 /// its persistent references, the sky `make_sky` builds from the world and the sky it
-/// replaces (on an error the previous sky stays), a fresh distant LOD state and no distant
-/// water. `world::travel`, run after it, drops the loaded cells.
+/// replaces, a fresh distant LOD state and no distant water. `world::travel`, run after it,
+/// drops the loaded cells. A sky or generated-LOD error is a warning (the previous sky
+/// stays, the LOD goes without generated terrain) unless `strict`, where it is returned at
+/// once, as the start fails on it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn switch_to(
     commands: &mut Commands,
@@ -179,8 +182,9 @@ pub(crate) fn switch_to(
     sky_entities: &Query<Entity, SkyEntity>,
     game: &GameData,
     args: &Args,
+    strict: bool,
     make_sky: impl FnOnce(&WorldData, &SkyState) -> Result<SkyState, String>,
-) {
+) -> Result<(), String> {
     let name = world.index.worldspaces.get(&to).and_then(|ws| ws.edid.clone()).unwrap_or_default();
     info!("render: worldspace {:08X} -> {to:08X} ({name})", world.world);
     world.set_world(to);
@@ -194,6 +198,7 @@ pub(crate) fn switch_to(
             }
             commands.run_system_cached(sky::setup_sky);
         }
+        Err(e) if strict => return Err(format!("sky of {name}: {e}")),
         Err(e) => warn!("render: sky of {name}: {e}; keeping the previous worldspace's sky"),
     }
 
@@ -204,6 +209,7 @@ pub(crate) fn switch_to(
     } else {
         match crate::lodgen_job(args, world, game) {
             Ok(job) => Some(GenState::new(job, args.lodgen_radius.max(0))),
+            Err(e) if strict => return Err(format!("generated LOD for {name}: {e}")),
             Err(e) => {
                 warn!("render: generated LOD for {name}: {e}");
                 None
@@ -213,4 +219,5 @@ pub(crate) fn switch_to(
     *lod = LodState::new(world, crate::lod_settings(args), !args.no_lod, gen).with_origin(crate::lod::grid_origin(game, world));
 
     water.clear(commands);
+    Ok(())
 }

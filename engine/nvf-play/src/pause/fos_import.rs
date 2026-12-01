@@ -425,6 +425,8 @@ const ACTION_TOP: f32 = 28.0;
 pub(super) struct Inputs<'w, 's> {
     #[cfg(windows)]
     windows: Query<'w, 's, &'static RawHandleWrapper, With<PrimaryWindow>>,
+    #[cfg(not(windows))]
+    _state: std::marker::PhantomData<&'s ()>,
     play: Option<Res<'w, crate::PlayWorld>>,
     sim: Option<Res<'w, crate::sim::SimState>>,
     scripts: Option<Res<'w, crate::script::ScriptState>>,

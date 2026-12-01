@@ -13,11 +13,14 @@
 //! original compressed bytes to stay byte-identical.
 
 use flate2::{Decompress, FlushDecompress, Status};
+use std::io::{self, Read};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InflateError {
     #[error("compressed stream is truncated")]
     Truncated,
+    #[error("I/O error reading compressed stream: {0}")]
+    Io(io::ErrorKind),
     #[error("invalid zlib header")]
     BadZlibHeader,
     #[error("zlib preset dictionaries are not supported")]
@@ -122,14 +125,7 @@ pub fn zlib_decompress_ex(input: &[u8], expected_len: Option<usize>) -> Result<(
     if input.len() < 3 {
         return Err(InflateError::Truncated);
     }
-    let cmf = input[0];
-    let flg = input[1];
-    if cmf & 0x0F != 8 || (cmf >> 4) > 7 || !((cmf as u16) << 8 | flg as u16).is_multiple_of(31) {
-        return Err(InflateError::BadZlibHeader);
-    }
-    if flg & 0x20 != 0 {
-        return Err(InflateError::PresetDictionary);
-    }
+    check_zlib_header([input[0], input[1]])?;
     let limit = expected_len.unwrap_or(1 << 31);
     let (out, used) = inflate_raw(&input[2..], expected_len.unwrap_or(input.len() * 4), limit)?;
     if let Some(e) = expected_len {
@@ -158,6 +154,60 @@ pub fn zlib_decompress_ex(input: &[u8], expected_len: Option<usize>) -> Result<(
     }
 }
 
+fn check_zlib_header([cmf, flg]: [u8; 2]) -> Result<(), InflateError> {
+    if cmf & 0x0F != 8 || (cmf >> 4) > 7 || !u16::from_be_bytes([cmf, flg]).is_multiple_of(31) {
+        return Err(InflateError::BadZlibHeader);
+    }
+    if flg & 0x20 != 0 {
+        return Err(InflateError::PresetDictionary);
+    }
+    Ok(())
+}
+
+/// Fill `out` with the first decoded bytes, without reading ahead or checking the
+/// remaining stream or its checksum. A short or invalid prefix is an error. An
+/// empty `out` succeeds without reading anything.
+pub fn zlib_prefix(reader: &mut impl Read, out: &mut [u8]) -> Result<(), InflateError> {
+    if out.is_empty() {
+        return Ok(());
+    }
+    let mut read = |buf: &mut [u8]| {
+        reader.read_exact(buf).map_err(|err| match err.kind() {
+            io::ErrorKind::UnexpectedEof => InflateError::Truncated,
+            kind => InflateError::Io(kind),
+        })
+    };
+    let mut header = [0; 2];
+    read(&mut header)?;
+    check_zlib_header(header)?;
+
+    let mut decoder = Decompress::new(false);
+    let mut byte = [0];
+    let mut pending = false;
+    loop {
+        let (before_in, before_out) = (decoder.total_in(), decoder.total_out());
+        let input = if pending { &byte[..] } else { &[] };
+        let status = decoder.decompress(input, &mut out[before_out as usize..], FlushDecompress::None).map_err(corrupt)?;
+        if decoder.total_out() == out.len() as u64 {
+            return Ok(());
+        }
+        if status == Status::StreamEnd {
+            return Err(InflateError::SizeMismatch { expected: out.len(), actual: decoder.total_out() as usize });
+        }
+        if decoder.total_in() != before_in {
+            pending = false;
+        } else if decoder.total_out() == before_out {
+            if pending {
+                return Err(InflateError::Truncated);
+            }
+            // Drain any pending output before fetching another byte. The caller's
+            // reader need not buffer or rewind the stream.
+            read(&mut byte)?;
+            pending = true;
+        }
+    }
+}
+
 /// Encode `data` as a zlib stream using stored (uncompressed) deflate blocks.
 pub fn zlib_store(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + data.len() / 65535 * 5 + 11);
@@ -182,6 +232,46 @@ pub fn zlib_store(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefix_leaves_the_rest_of_a_compressed_stream_unread() {
+        use std::io::Write;
+
+        let data: Vec<_> = (0u32..256 * 1024).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&data).unwrap();
+        let stream = encoder.finish().unwrap();
+        let full = zlib_decompress(&stream, Some(data.len())).unwrap();
+        for len in [0, 1, 20, 148, 4096, full.len()] {
+            let mut reader = stream.as_slice();
+            let mut prefix = vec![0; len];
+            zlib_prefix(&mut reader, &mut prefix).unwrap();
+            assert_eq!(prefix, full[..len]);
+            if len == 0 {
+                assert_eq!(reader.len(), stream.len());
+            } else if len < full.len() {
+                assert!(reader.len() > stream.len() / 2);
+            }
+        }
+
+        let stored = zlib_store(&data);
+        let mut reader = stored.as_slice();
+        zlib_prefix(&mut reader, &mut [0; 20]).unwrap();
+        assert_eq!(stored.len() - reader.len(), 2 + 5 + 20);
+    }
+
+    #[test]
+    fn prefix_reports_errors_before_the_requested_bytes_are_available() {
+        let mut out = [0; 20];
+        let z = zlib_store(b"short");
+        for end in [0, 1, 2, 8] {
+            assert_eq!(zlib_prefix(&mut &z[..end], &mut out), Err(InflateError::Truncated));
+        }
+        assert_eq!(zlib_prefix(&mut z.as_slice(), &mut out), Err(InflateError::SizeMismatch { expected: 20, actual: 5 }));
+        assert_eq!(zlib_prefix(&mut &[0x78, 0][..], &mut out), Err(InflateError::BadZlibHeader));
+        assert_eq!(zlib_prefix(&mut &[0x78, 0x20][..], &mut out), Err(InflateError::PresetDictionary));
+        assert!(matches!(zlib_prefix(&mut &[0x78, 0x01, 0x03, 0x02, 0, 0][..], &mut out), Err(InflateError::Corrupt(_))));
+    }
 
     #[test]
     fn bytes_after_the_checksum_are_reported_and_accepted() {

@@ -1822,7 +1822,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
             glass(p, -110.0, -80.0, PANEL_W + 220.0, height + 160.0);
             let mut y = PAD;
             c.text_in(p, FontKind::Title, "PHOTO MODE", PAD, y - 4.0, false, bright);
-            c.text_in(p, FontKind::Body, if photo.coop { "Co-op: the world goes on" } else { "Paused" }, PAD, y + title_h - 14.0, false, dim);
+            c.text_in(p, FontKind::Body, if f.coop { "Co-op: the world goes on" } else { "Paused" }, PAD, y + title_h - 14.0, false, dim);
             y += title_h + 30.0;
             // The tabs: the one shown bright and underlined.
             // Spread by their text's widths with even gaps, so four tabs never run together

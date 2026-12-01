@@ -15,7 +15,7 @@
 // (`old_openness`, kept as the fallback: `NVF_PLAY_DEBUG_AO=old`, ssao.rs).
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import nvf_assets::first_person_depth::unsqueeze;
+import nvf_assets::first_person_depth::{FIRST_PERSON_DEPTH_SHARE, unsqueeze};
 
 struct Ao {
     // x: radius (game units), y: strength, z: the projection's near plane, w: the
@@ -80,12 +80,16 @@ const SLICES: i32 = 2;
 const STEPS: i32 = 4;
 // Depth bias along the view vector (share of view distance, capped at a share of the
 // occlusion radius): keeps a flat surface from occluding itself without capping sample
-// cosines at 1 - bias, which blinded near-side occlusion on grazing floors below 14 deg.
+// cosines at 1 - bias, which blinded near-side occlusion on grazing floors below 14 deg
+// [design: engineering choice, both values].
 const DEPTH_BIAS: f32 = 0.0015;
 const DEPTH_BIAS_MAX_RATIO: f32 = 0.05;
 // Reverse-Z threshold above which depth holds squeezed first-person shapes
-// (nvf_assets first_person_depth.wesl `FIRST_PERSON_DEPTH_SHARE = 0.015625`).
-const FIRST_PERSON_THRESHOLD: f32 = 1.0 - 0.015625;
+// (nvf_assets first_person_depth.wesl).
+const FIRST_PERSON_THRESHOLD: f32 = 1.0 - FIRST_PERSON_DEPTH_SHARE;
+// A neighbouring depth further than this share of the pixel's own depth is a depth edge,
+// not the pixel's surface (`normal_at`, `depth_gradient`) [design: engineering choice].
+const STEP_REJECT_RATIO: f32 = 0.2;
 // An occluder counts fully within this share of the squared radius (half the radius) and
 // not at all at the radius: the falloff by distance that keeps a thin thing far in front
 // of a surface (a post before a wall) from hiding the surface's whole sky.
@@ -256,7 +260,7 @@ fn normal_at(px: vec2<i32>, d: f32) -> vec3<f32> {
     let eu = select(3.4e38, abs(d - du), du > 0.0);
     let eb = select(3.4e38, abs(db - d), db > 0.0);
     // Reject if both neighbours on either axis are out of bounds, sky, or a large jump.
-    let max_step = max(d * 0.2, 1e-6);
+    let max_step = max(d * STEP_REJECT_RATIO, 1e-6);
     if min(el, er) > max_step || min(eu, eb) > max_step {
         return v;
     }
@@ -722,7 +726,7 @@ fn depth_gradient(px: vec2<i32>, d: f32) -> vec2<f32> {
     let er = select(3.4e38, abs(dr - d), dr > 0.0);
     let eu = select(3.4e38, abs(d - du), du > 0.0);
     let eb = select(3.4e38, abs(db - d), db > 0.0);
-    let max_step = max(d * 0.2, 1e-6);
+    let max_step = max(d * STEP_REJECT_RATIO, 1e-6);
     let gx = select(0.0, select(d - dl, dr - d, er < el), min(el, er) <= max_step);
     let gy = select(0.0, select(d - du, db - d, eb < eu), min(eu, eb) <= max_step);
     return vec2(gx, gy) / pitch;

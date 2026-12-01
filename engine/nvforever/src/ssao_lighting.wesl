@@ -55,6 +55,8 @@ fn nvf_ao_debug() -> bool {
 // and by how near each texel's distance is to `dist`, so even pixels whose sample-0 texel
 // belongs to the other side of an MSAA cut-out edge still match surrounding same-surface
 // texels without bleeding across depth edges. 1 beyond the fade, and where no texel matches.
+// The 3 x 3 footprint and the Gaussian weight exp2(-2 |offset|^2) in texels are
+// [design: engineering choice].
 fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     // `dist > 0.0` is false for NaN too.
     if !(dist > 0.0) || dist >= nvf_ao.params.z {

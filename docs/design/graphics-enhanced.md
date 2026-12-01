@@ -154,7 +154,8 @@ fog takes over). The sky is left alone: the dome is opaque and in the depth prep
 Known limits of the picture placement (stage b's lighting placement removes the first two,
 §3.1.2): it darkens sunlit creases too (a post-process cannot tell ambient from direct
 light); water is not in the depth prepass, so the lake bed's occlusion shows faintly through
-the water surface; the first-person arms take a little occlusion from their own folds.
+the water surface; the first-person arms took a little occlusion from their own folds (until
+#5168, which leaves their depth out of the estimate, §3.1.2 "Who reads it").
 
 While FSR 3.1 upscales (since 2026-11-08) the same pass runs before FSR instead, at FSR's
 render size, multiplied into the HDR picture FSR then accumulates
@@ -197,9 +198,13 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   half the radius (`FALLOFF_START`, a quarter of the squared radius) to the radius, the
   same falloff curve as the old estimate's. So a thin post far in front of a wall does not
   hide the wall's sky. A sample off the screen or on the sky raises nothing.
-- **Bias**: a sample's cosine is lowered by 0.03 (`HORIZON_BIAS`) before it may raise a
-  horizon, so a sample on the pixel's own plane (depth rounding, the normal from
-  neighbouring depths) does not occlude it.
+- **Bias** [design: engineering choice, #5168]: a sample's offset from the pixel is moved
+  away from the camera along the view ray by 0.15 % of the pixel's distance (`DEPTH_BIAS`),
+  at most 5 % of the radius (`DEPTH_BIAS_MAX_RATIO`), before it may raise a horizon, so a
+  sample on the pixel's own plane (depth rounding, the normal from neighbouring depths) does
+  not occlude it. Until #5168 the bias lowered the sample's cosine by 0.03 instead, which
+  capped every horizon at 0.97 and hid the near side's occlusion on floors seen at less
+  than about 14°.
 - **Pattern**: the slice turn from the 4 × 4 ordered pattern per half-resolution texel (as
   before), the steps' offset from the same cell's sixteen values in another order
   (i → 7i + 5 mod 16), so the denoise's 4 × 4 texels hold every turn and every offset
@@ -209,8 +214,13 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   other alpha-tested plants, whose depth has no plane [observed, 2026-11-18, main session's
   runs, 1920 × 1080, MSAA], hence the denoise's fallback below (its effect on plants still to
   be confirmed in pictures).
-- **Denoise** (`openness_at`): the same 4 × 4 texels around each full-size pixel, all of
-  equal spatial weight (so the sixteen turns cancel), each weighted by how far its distance
+- **Denoise** (`openness_at`): the texels around each full-size pixel on a kernel centred on
+  it [design, #5168, own maths]: on an axis where the pixel is even, offsets −2..2 weighted
+  ½, 1, 1, 1, ½; where it is odd, offsets −1..2 weighted 1 each. Both have their centroid at
+  the pixel and give each of the 4 × 4 pattern's sixteen turns a weight of exactly 1 (so
+  the turns cancel); the window it replaced (the 4 × 4 texels from `half − 2 + odd`) sat
+  half a texel off the even pixels, a one-pixel shift of the whole factor. Each texel is
+  further weighted by how far its distance
   lies from the distance this pixel's plane has at that texel: under the reverse-infinite
   projection a plane's depth values (near / distance) are affine in the screen position, so
   the plane is predicted exactly from the depth gradient (on each axis the neighbouring
@@ -313,8 +323,11 @@ compiled is the one before (unit tests). Bevy's own ambient call and `diffuse_oc
 left alone: the NIF and terrain shaders subtract exactly that ambient highlight with the
 un-occluded value.
 
-**The upsample** (`nvf_ambient_visibility`): the 2 × 2 half-resolution texels around the
-fragment, each weighted bilinearly and by how near its distance is to the fragment's own (from
+**The upsample** (`nvf_ambient_visibility`): the 3 × 3 half-resolution texels centred on the
+texel nearest the fragment, each weighted by exp2(−2 d²) of its distance d from the fragment
+in texels [design, #5168: an engineering choice; until then the 2 × 2 texels around it,
+weighted bilinearly, which on even pixels could find only texels of the other side of a
+multisampled cut-out's edge] and by how near its distance is to the fragment's own (from
 its world position, so the first-person arms' squeezed depth does not matter), within 5 % plus
 one unit; 1 where no texel matches, beyond the fade, for a texel never written. Under
 multisampling each sample's fragment reads with its own distance, so a plant's outline does
@@ -327,7 +340,11 @@ at plant outlines].
 NIF objects opaque and alpha-tested, the terrain, grass, trees, skinned actors. The
 first-person shapes (the arms, the weapon, the Pip-Boy: `FIRST_PERSON_DEPTH`) take a factor of
 1 on the ambient and the lamps, so only the world is occluded [design, #3075: "exclude them
-from the calculation so only the environment would be affected"]; their glow in the lamps'
+from the calculation so only the environment would be affected"]. Since #5168 they are left
+out of the estimate too: `depth_at` reads their squeezed depth (`FIRST_PERSON_THRESHOLD`, from
+nvf_assets' `FIRST_PERSON_DEPTH_SHARE`) as sky, so the arms and the weapon cast no occlusion on
+the world behind them (they had darkened it as a near occluder), and under the picture
+placement (`NVF_PLAY_DEBUG_AO=post`) they no longer receive any either; their glow in the lamps'
 colour with lamp shadows on was the shade light's relight (vendored bevy_pbr "no directional
 shadows", engine/vendor/README.md). Opted in: the landscape's blended texture layers (they lie on the prepass's surface;
 `nvf_assets` `NifSurfaceKey::terrain_layer`). Opted out: water and refracting NIF shapes (in no
@@ -390,6 +407,23 @@ shimmer nor halos [observed 2026-11-18, the player's play test]. `thin+soft` is 
 default [engineering choice: the player's; `thin+wide+soft` measured a little steadier and was
 not played]; the picture placement keeps none, and `NVF_PLAY_DEBUG_AO_VARIANT=none` gives the
 plain estimate in either. The other remedies stay in the aid for comparisons.
+
+Re-measured after #5168's symmetric denoise and 3 × 3 upsample, with the same street, crops,
+24 frames and metric, at 1920 × 1080 with 4x multisampling, on the lighting's own factor
+(`NVF_PLAY_DEBUG_AO=view-lighting`, `--no-grade`, so the upsample is included) [observed
+2026-12-01, the main session's pictures; repeated runs within 2 %]:
+
+| Lighting factor | Bush 1 | Bush 2 |
+|---|---|---|
+| before #5168, `thin+soft` | 0.99 | 2.07 |
+| before #5168, `thin` | 1.14 | 2.50 |
+| #5168, `thin+soft` | 0.93 | 2.05 |
+| #5168, `thin` | 1.07 | 2.60 |
+
+The new denoise and upsample do not stand in for `soft`: `thin` alone still shimmers more, so
+`thin+soft` stays the default [design: the owner's play-tested choice, kept]. On the picture
+placement's occlusion (`view`), the numbers in the table above's terms: `thin+soft` 0.51 / 1.03
+before and 0.52 / 1.15 after, `thin` 0.70 / 1.60 and 0.67 / 1.81.
 
 **Debug and log.** `NVF_PLAY_DEBUG_AO=view-lighting` draws the factor each fragment's ambient
 took in place of its colour, at the very end of the material's colour (after the fog); the

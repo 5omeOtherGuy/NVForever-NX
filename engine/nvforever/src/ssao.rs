@@ -99,12 +99,18 @@ const GTAO_STRENGTH: f32 = 0.46;
 /// showed its dark values as they are (lights/display_shader.rs `nvf_display_to_linear`)
 /// the creases at 0.8 read as too light; both placements' strengths went up by 15%].
 const LIGHTING_STRENGTH: f32 = 0.92;
-/// The remedy for thin occluders (leaves, grass, posts) in the lighting placement: `thin`
-/// alone ([`AoVariant`]) [engineering choice, #5168: `soft`'s unweighted ±50% distance blur
-/// bled AO across depth edges around plants and silhouettes; replaced by the symmetric
-/// plane/distance denoise and 3 x 3 Gaussian depth-aware upsample, observed cleaner in
-/// Goodsprings bush/street AO buffer pictures]. The picture placement keeps none.
-const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, wide: None, soft: false, thin: true, nearest: false };
+/// The remedies for the shimmer on plants in the lighting placement: `thin` and `soft`
+/// ([`AoVariant`]). Measured on the occlusion alone at the Goodsprings street, two bush crops
+/// (median change per pixel between frames 0.12 s apart, levels of 255): the plain estimate
+/// 1.96 / 2.87, `thin+soft` 0.87 / 1.11, against the old estimate's 0.67 / 0.92 [observed
+/// 2026-11-18, the main session's pictures; docs/design/graphics-enhanced.md §3.1.2]; with it
+/// at strength 0.8 the player saw no shimmer and no halos [observed 2026-11-18, the player's
+/// play test]. `thin+wide+soft` measured a little steadier (0.74 / 0.86) but was not the one
+/// played [engineering choice: the player's]. With #5168's denoise and upsample, `thin` alone
+/// shimmers more in the lighting's factor (1.07 / 2.60 against `thin+soft`'s 0.93 / 2.05)
+/// [observed 2026-12-01, graphics-enhanced.md §3.1.2], so `soft` stays. The picture placement
+/// keeps none.
+const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, wide: None, soft: true, thin: true, nearest: false };
 /// Slice directions per pixel and depth samples on each side of a slice: the shader's
 /// `SLICES` and `STEPS` (ssao.wesl; a test keeps them the same), for the log line. Two by
 /// four at half resolution, about the old pass's twelve samples in cost [engineering choice:
@@ -1588,13 +1594,14 @@ mod tests {
     use super::*;
 
     /// ssao.wesl as the game's WESL loader would hand it to naga for one value of the
-    /// `MULTISAMPLED` condition: the two imports replaced by stand-ins of the same signature
-    /// (Bevy's fullscreen vertex output; nvf_assets' `unsqueeze`, its body left out), the
-    /// conditional bindings resolved.
+    /// `MULTISAMPLED` condition: the imports replaced by stand-ins of the same signature
+    /// (Bevy's fullscreen vertex output; nvf_assets' `unsqueeze`, its body left out, and its
+    /// `FIRST_PERSON_DEPTH_SHARE`), the conditional bindings resolved.
     fn resolved_shader(multisampled: bool) -> String {
         let source = include_str!("ssao.wesl").replace("\r\n", "\n");
-        let mut out = String::from(
-            "struct FullscreenVertexOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, };\nfn unsqueeze(d: f32) -> f32 { return d; }\n",
+        let mut out = format!(
+            "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, }};\nfn unsqueeze(d: f32) -> f32 {{ return d; }}\nconst FIRST_PERSON_DEPTH_SHARE: f32 = {:?};\n",
+            nvf_assets::nif_material::FIRST_PERSON_DEPTH_SHARE
         );
         for line in source.lines() {
             if line.starts_with("import ") {
@@ -1689,9 +1696,9 @@ mod tests {
         for none in ["none", "0", "off", " None "] {
             assert_eq!(AoVariant::parse_aid(Some(none)), Ok(Some(AoVariant::default())), "{none}");
         }
-        assert_eq!(AoVariant::parse_aid(Some("thin")), Ok(Some(LIGHTING_VARIANT)));
+        assert_eq!(AoVariant::parse_aid(Some("thin+soft")), Ok(Some(LIGHTING_VARIANT)));
         assert_eq!(AoVariant::parse_aid(Some("thick")), Err("thick".to_string()));
-        assert_eq!(LIGHTING_VARIANT.name(), "thin");
+        assert_eq!(LIGHTING_VARIANT.name(), "soft+thin");
     }
 
     #[test]
@@ -1701,9 +1708,9 @@ mod tests {
         let post = AoDebug { post: true, ..AoDebug::default() };
         let shipped = AmbientOcclusion::with_debug(post, false);
         assert_eq!(shipped.variant, Vec4::ZERO);
-        // In the lighting with none set: thin alone (no soft ±50% distance bleed).
+        // In the lighting with none set: thin and soft.
         let lighting = AmbientOcclusion::with_debug(AoDebug::default(), true);
-        assert_eq!(lighting.variant, Vec4::new(0.0, 0.0, VARIANT_THIN as f32, 0.0));
+        assert_eq!(lighting.variant, Vec4::new(0.0, 0.0, (VARIANT_THIN | VARIANT_SOFT) as f32, 0.0));
         let with = |variant: &str| AoDebug { variant: AoVariant::parse_aid(Some(variant)).unwrap(), ..post };
         let picture = |d: AoDebug| AmbientOcclusion::with_debug(d, false);
         assert_eq!(picture(with("slices3")).variant, Vec4::new(3.0, 0.0, 0.0, 0.0));
@@ -1735,7 +1742,7 @@ mod tests {
         );
         // The lighting's line names the remedies that run: the default without the aid's
         // name, `none` and a chosen one with it.
-        assert!(AoDebug::default().describe(true).contains("depth-aware denoise, variant thin, strength 0.92, in the lighting"));
+        assert!(AoDebug::default().describe(true).contains("depth-aware denoise, variant soft+thin, strength 0.92, in the lighting"));
         assert!(none.describe(true).contains("depth-aware denoise, variant none (NVF_PLAY_DEBUG_AO_VARIANT), strength 0.92"));
         assert!(AoDebug { variant: Some(AoVariant::default()), ..post }.describe(false).contains("denoise, variant none (NVF_PLAY_DEBUG_AO_VARIANT), on the picture"));
     }
@@ -2073,7 +2080,7 @@ mod tests {
     #[test]
     fn the_log_line_names_the_estimate_and_the_placement() {
         let start = "ambient occlusion: ground-truth estimate (GTAO), 2 slices x 4 steps a side at half resolution, depth-aware denoise";
-        assert_eq!(AoDebug::default().describe(true), format!("{start}, variant thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour"));
+        assert_eq!(AoDebug::default().describe(true), format!("{start}, variant soft+thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour"));
         let post = AoDebug { post: true, ..AoDebug::default() };
         assert_eq!(post.describe(false), format!("{start}, on the picture (NVF_PLAY_DEBUG_AO=post)"));
         // The default asked for, on the picture while the hook is not in place: stage one's.
@@ -2087,7 +2094,7 @@ mod tests {
         let aids = AoDebug { lamps: Some(0.5), exponent: Some(0.5), gtao_strength: Some(0.4), multibounce: Some(false), ..AoDebug::default() };
         assert_eq!(
             aids.describe(true),
-            format!("{start}, variant thin, strength 0.4 (NVF_PLAY_DEBUG_AO_STRENGTH), in the lighting: on the ambient light and on lamps without a shadow by 0.5 (NVF_PLAY_DEBUG_AO_LAMPS), exponent 0.5 (NVF_PLAY_DEBUG_AO_EXPONENT), no multi-bounce (NVF_PLAY_DEBUG_AO_MULTIBOUNCE)")
+            format!("{start}, variant soft+thin, strength 0.4 (NVF_PLAY_DEBUG_AO_STRENGTH), in the lighting: on the ambient light and on lamps without a shadow by 0.5 (NVF_PLAY_DEBUG_AO_LAMPS), exponent 0.5 (NVF_PLAY_DEBUG_AO_EXPONENT), no multi-bounce (NVF_PLAY_DEBUG_AO_MULTIBOUNCE)")
         );
         assert!(!post.describe(false).contains("bounce"), "the picture placement has no multi-bounce");
         assert!(AoDebug { lamps: Some(0.0), ..AoDebug::default() }.describe(true).contains("in the lighting: on the ambient light alone (NVF_PLAY_DEBUG_AO_LAMPS), exponent 1"));
@@ -2172,7 +2179,7 @@ mod tests {
         let line = AoDebug::default().describe_with(true, Some(AoLevel::Performance));
         assert_eq!(
             line,
-            "ambient occlusion: ground-truth estimate (GTAO), 1 slice x 4 steps a side at half resolution, depth-aware denoise, variant thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour, level Performance"
+            "ambient occlusion: ground-truth estimate (GTAO), 1 slice x 4 steps a side at half resolution, depth-aware denoise, variant soft+thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour, level Performance"
         );
         assert_eq!(AoDebug::default().describe_with(true, Some(AoLevel::Quality)), format!("{}, level Quality", AoDebug::default().describe(true)));
         // The aid's `none` at Performance: one slice, no remedies named.
@@ -2240,12 +2247,13 @@ mod tests {
         assert!((decayed - wall_h * 0.75).abs() < 1e-6, "gap behind thin leaf still decays: {decayed}");
     }
 
-    /// `ssao.wesl`'s first-person exclusion threshold matches `nvf_assets::FIRST_PERSON_DEPTH_SHARE`.
+    /// `ssao.wesl`'s first-person exclusion threshold is taken from nvf_assets'
+    /// `FIRST_PERSON_DEPTH_SHARE` (first_person_depth.wesl), not a copy of its value.
     #[test]
     fn first_person_squeezed_depth_is_excluded() {
         let source = include_str!("ssao.wesl");
-        let expected = format!("const FIRST_PERSON_THRESHOLD: f32 = 1.0 - {};", nvf_assets::nif_material::FIRST_PERSON_DEPTH_SHARE);
-        assert!(source.contains(&expected), "expected `{expected}` in ssao.wesl");
+        assert!(source.contains("import nvf_assets::first_person_depth::{FIRST_PERSON_DEPTH_SHARE, unsqueeze};"));
+        assert!(source.contains("const FIRST_PERSON_THRESHOLD: f32 = 1.0 - FIRST_PERSON_DEPTH_SHARE;"));
         assert!(source.contains("if raw <= 0.0 || is_first_person_depth(raw) {"));
     }
 

@@ -106,14 +106,16 @@ measured run puts shared scenes inside the spread of two fresh runs.
 
 [observed 2026-12-01: this change at cb199af2c, release build, Ryzen 9 7945HX3D and
 GeForce RTX 5070 Ti (Vulkan), 1280x720, `--benchmark all`, vanilla, two fresh and two
-shared runs alternated] It does not yet. The first scene matched (Goodsprings, median 2.41
-and 2.53 ms fresh, 2.45 and 2.70 shared). The scenes after it were slower shared than fresh
-by more than the two fresh runs differ: the Strip 2.22 and 2.46 against 1.99 and 2.03 ms,
-the saloon 2.44 and 2.40 against 1.88 and 2.10, Hoover Dam 2.27 and 2.22 against 1.84 and
-1.92; the Mojave roads were inside the spread (2.71 and 2.76 against 2.32 and 2.70).
+shared runs alternated] It does not yet. Median frame time, the two fresh runs and then
+the two shared: the first scene, Goodsprings, 2.41 and 2.53 against 2.45 and 2.70 ms (the
+means 0.10 apart, the fresh runs 0.12); the Strip 1.99 and 2.03 against 2.22 and 2.46; the
+Mojave roads 2.32 and 2.70 against 2.71 and 2.76 (the means 0.23 apart, the fresh runs
+0.38); the saloon 1.88 and 2.10 against 2.44 and 2.40; Hoover Dam 1.84 and 1.92 against
+2.27 and 2.22. So the Strip, the saloon and Hoover Dam were slower shared by more than
+their two fresh runs differ, and Goodsprings and the Mojave roads were not.
 Entities, loaded cells and every GPU pass's time were the same in both modes; the
-difference is the render thread's time a frame (the saloon 1.60 ms fresh, 2.13 and 2.10
-shared), with GPU memory at 1,714 to 2,226 MiB in later shared scenes against 665 to 1,434
+difference is the render thread's time a frame (the saloon 1.60 ms in the first fresh run,
+2.13 and 2.10 shared), with GPU memory at 1,714 to 2,226 MiB in later shared scenes against 665 to 1,434
 fresh. The frame here is held by the processor at about 2 ms, so 0.4 ms shows; where the
 GPU holds the frame it may not [hypothesis]. What the render thread still carries after a
 travel is not traced.

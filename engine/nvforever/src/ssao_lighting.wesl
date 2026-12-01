@@ -89,23 +89,38 @@ fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     return pow(safe, nvf_ao.params.x);
 }
 
-// The ambient's factor per colour channel with the light the surface bounces back into its
-// own creases: the multi-bounce fit of Jimenez, Wu, Pesce and Jarabo [documented: "Practical
-// Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course, the cubic fit
-// of the visibility after several bounces against the one-bounce visibility, per albedo],
-// so a light surface's creases stay lighter than a dark one's and colours do not go muddy.
-// Never below the factor itself; exactly the factor while the uniform's `extra.z` is 0, and
-// where the factor is 1 (open surface), 1. `albedo` is the surface's diffuse colour.
-fn nvf_ao_multibounce(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
-    let x = visibility;
+// The multi-bounce visibility in linear light (the space Jimenez et al.'s cubic fit and
+// `diffuse_color` live in), from display-space `visibility` and linear `albedo`: decodes
+// `visibility` to linear (`pow(x, 2.2)`) and applies the fit directly, avoiding a 1/2.2 ->
+// 2.2 round-trip when scaling linear indirect light such as `environment_light.diffuse`.
+fn nvf_ao_multibounce_linear(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
+    let x = clamp(visibility, 0.0, 1.0);
+    let x_lin = select(0.0, pow(max(x, 1e-7), 2.2), x > 0.0);
     if !(nvf_ao.extra.z > 0.5) {
-        return vec3(x);
+        return vec3(x_lin);
     }
     let a = clamp(albedo, vec3(0.0), vec3(1.0));
     let k2 = 2.0404 * a - 0.3324;
     let k1 = -4.7951 * a + 0.6417;
     let k0 = 2.7552 * a + 0.6903;
-    return clamp(max(vec3(x), ((x * k2 + k1) * x + k0) * x), vec3(0.0), vec3(1.0));
+    return clamp(max(vec3(x_lin), ((x_lin * k2 + k1) * x_lin + k0) * x_lin), vec3(0.0), vec3(1.0));
+}
+
+// The ambient's factor per colour channel with the light the surface bounces back into its
+// own creases: the multi-bounce fit of Jimenez, Wu, Pesce and Jarabo [documented: "Practical
+// Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course, the cubic fit
+// of the visibility after several bounces against the one-bounce visibility, per albedo],
+// evaluated in linear light (with linear `albedo`, the surface's `diffuse_color`) and
+// re-encoded to display space for the display-value lighting sum, so a light surface's
+// creases stay lighter than a dark one's and colours do not go muddy. Never below the factor
+// itself; exactly the factor while the uniform's `extra.z` is 0, and where the factor is 1
+// (open surface), 1.
+fn nvf_ao_multibounce(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
+    if !(nvf_ao.extra.z > 0.5) {
+        return vec3(visibility);
+    }
+    let lin = nvf_ao_multibounce_linear(visibility, albedo);
+    return select(vec3(0.0), pow(max(lin, vec3(1e-7)), vec3(1.0 / 2.2)), lin > vec3(0.0));
 }
 
 // The factor on the light of lamps (point and spot lights) that cast no shadow at this

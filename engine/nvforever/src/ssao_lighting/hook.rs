@@ -99,6 +99,44 @@ pub const SPOT_LINE_HOOKED: &str = "        @if(!NVF_AMBIENT_OCCLUSION)
         if nvf_display { direct_light -= light_contrib * (max(shadow, 0.0) * (1.0 - mix(nvf_ao_spec, nvf_ao_spec_shadowed, select(0.0, shadows::nvf_shadow_fade(light_id), (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u)))); }
 ";
 
+/// The environment map light lookup in `apply_pbr_lighting` (bevy_pbr `pbr_functions.wesl`).
+pub const ENV_LIGHT_LINE: &str = "    let environment_light = environment_map::environment_map_light(
+        environment_map_lighting_input,
+        &clusterable_object_index_ranges,
+        found_diffuse_indirect,
+    );
+";
+
+/// The same kept without the def, and its twin under `NVF_AMBIENT_OCCLUSION` that scales
+/// `environment_light.diffuse` and `environment_light.specular` by `nvf_ao_spec` in
+/// display-value lighting, without altering `diffuse_occlusion` or `specular_occlusion` or
+/// touching `lights/reflection_gate.rs`'s anchors. In display-value lighting
+/// `lighting_input.diffuse_color` is zeroed (`lights/display_shader.rs`), so `kD == 0` in
+/// `environment_map.wesl` and `.diffuse` holds only multi-scatter specular energy
+/// (`FmsEms * irradiance`); scaling both terms by `nvf_ao_spec` matches the lamp highlights'
+/// specular AO treatment.
+pub const ENV_LIGHT_HOOKED: &str = "    @if(!NVF_AMBIENT_OCCLUSION)
+    let environment_light = environment_map::environment_map_light(
+        environment_map_lighting_input,
+        &clusterable_object_index_ranges,
+        found_diffuse_indirect,
+    );
+    // NVForever ambient occlusion (nvforever ssao_lighting.rs): occlude environment-map
+    // reflections (both specular and multi-scatter specular in `.diffuse`) in display-value
+    // lighting without altering diffuse_occlusion or specular_occlusion.
+    @if(NVF_AMBIENT_OCCLUSION)
+    var environment_light = environment_map::environment_map_light(
+        environment_map_lighting_input,
+        &clusterable_object_index_ranges,
+        found_diffuse_indirect,
+    );
+    @if(NVF_AMBIENT_OCCLUSION)
+    if nvf_display {
+        environment_light.diffuse *= nvf_ao_spec;
+        environment_light.specular *= nvf_ao_spec;
+    }
+";
+
 /// The end of `main_pass_post_lighting_processing`: after the fog, the tonemapping in the
 /// shader and the dither, before the alpha is premultiplied.
 pub const DEBUG_ANCHOR: &str = "    @if(PREMULTIPLY_ALPHA)\n    output_color = premultiply_alpha(pbr_input.material.flags, output_color);\n";
@@ -137,7 +175,7 @@ pub const DEBUG_TEXT: &str = "    // NVForever ambient occlusion (nvforever ssao
 /// occluded highlight would be over-subtracted there; the directional lights (the sun, the
 /// moon, an interior's directional light) and every light's specular part (Bevy's
 /// `direct_light`).
-pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
+pub const HOOK_EDITS: [(&str, &str, Place); 7] = [
     (
         "import bevy_render::maths::{E, powsafe};\n",
         "// NVForever ambient occlusion (nvforever ssao_lighting.rs).
@@ -148,12 +186,13 @@ pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
     (LAMP_ANCHOR, LAMP_TEXT, Place::Before),
     (POINT_LINE, POINT_LINE_HOOKED, Place::Replace),
     (SPOT_LINE, SPOT_LINE_HOOKED, Place::Replace),
+    (ENV_LIGHT_LINE, ENV_LIGHT_HOOKED, Place::Replace),
     (AMBIENT_LINE, AMBIENT_LINE_HOOKED, Place::Replace),
     (DEBUG_ANCHOR, DEBUG_TEXT, Place::Before),
 ];
 
 /// The index in [`HOOK_EDITS`] of the debug view's edit.
-pub const DEBUG_EDIT: usize = 5;
+pub const DEBUG_EDIT: usize = 6;
 
 /// `source` (lights.rs's display-value patch, and in the game the sun visibility's hook,
 /// made) with [`HOOK_EDITS`]; `None` when an anchor is missing or the debug view's anchor

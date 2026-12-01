@@ -191,8 +191,9 @@ collection is still attempted when writing the text fails.
   log plugin itself may be what crashed); the module and offset come from
   `/proc/self/maps`, the frames from libgcc's `_Unwind_Backtrace` (addresses only; the
   release's line tables symbolise them later, §5.4). Each offset counts from the module's load base (its
-  file's mapping at offset 0), so it goes to `llvm-symbolizer --obj=<module>` as it is
-  (#5282). The signal line ends with the crashing thread's id; the line after it names the
+  file's mapping at offset 0), so for a position-independent module (the game's binary
+  and every shared library) it goes to `llvm-symbolizer --obj=<module>` as it is (#5282);
+  crash lines from builds before #5282 counted from the mapping holding the address instead. The signal line ends with the crashing thread's id; the line after it names the
   thread (`/proc/self/task/<tid>/comm`, `(main)` for the main thread), read once the signal
   line is written. The handler is armed from
   `.init_array`, before Rust's std installs its own SIGSEGV handler (std's per-thread

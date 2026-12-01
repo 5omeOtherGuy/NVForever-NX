@@ -771,6 +771,17 @@ impl Choice {
     }
 }
 
+/// Whether the camera is indoors, the one rule of the outdoor sun's consumers (the sun visibility,
+/// the cloud shadows, the volumetric clouds, the light in the air; #5077): the streamer holds an
+/// interior cell, or the sky has interior lighting. world.rs sets `Streamer::interior` for every
+/// interior but [`SkyState::interior`] only for a cell that brings lighting of its own, so the sky's
+/// alone calls a cell without its own lighting outdoors [verified against the code]. Either
+/// resource absent counts as not saying indoors; a caller that needs the sky to call it outdoors
+/// checks that the sky is there.
+pub fn indoors(streamer: Option<&crate::world::Streamer>, sky: Option<&SkyState>) -> bool {
+    streamer.is_some_and(|s| s.interior.is_some()) || sky.is_some_and(|s| s.interior.is_some())
+}
+
 /// Value of a gating global at `hour`: the simulation's value when it runs, else the
 /// stored one; VNight always by the hour, standing in for the one script that drives the
 /// Mojave's weather gate: NightQuestScript (FalloutNV.esm) sets VNight to 1 when

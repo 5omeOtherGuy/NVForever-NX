@@ -2688,6 +2688,11 @@ culls, extracts and queues every face view every frame.
     a texel), the price of keeping the room from changing as spot lights come and go.
   - Bias: Bevy's defaults. `NVF_LIGHT_SHADOW_BIAS=<depth>,<normal>` and
     `NVF_LIGHT_SHADOW_NEAR=<units>` override them for a run.
+  - The parts inside an actor's head (mouth, teeth, tongue, eyes) cast no shadow, from a
+    lamp or the sun, so none falls through the lips and lids onto the face [design, #3868].
+    NPCs, the player's own body and a re-dress all get this, because the part's `PartUse`
+    carries it into `spawn_parts` (`actors::is_internal_head_part`). Outdoors the eyes and
+    mouth no longer cast into the sun's map either, a small change to the default look.
   - `NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0` draws every map every frame, for comparing.
 
 **Cost** [observed 2026-11-18: RTX 5090, 1280 × 720, the Prospector Saloon at 22:00, 24

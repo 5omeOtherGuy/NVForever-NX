@@ -825,6 +825,21 @@ impl Coop {
         self.host.map(|s| (s.place, s.feet))
     }
 
+    /// A guest's view of the host's foes: the host's NPCs whose newest state says hostile
+    /// to a player, standing (not dead or knocked down), with where they stand and their
+    /// cell or worldspace (`NpcState::space`). Empty for a host or a lost one.
+    pub(crate) fn host_foes(&self) -> Vec<(u32, [f32; 3], u32)> {
+        if !self.is_guest() || self.host_lost {
+            return Vec::new();
+        }
+        self.npcs
+            .iter()
+            .filter_map(|(&r, t)| t.samples.back().map(|(_, s)| (r, *s)))
+            .filter(|(_, s)| s.hostile && !s.has(npc_flag::DEAD) && !s.has(npc_flag::KNOCKED))
+            .map(|(r, s)| (r, s.feet, s.space))
+            .collect()
+    }
+
     /// Open a lobby on `port` ([`connect::host_link`]) with the host's choices: an online
     /// code is asked for, else the router, for an address code. `again`: the online code and
     /// secret of the lobby a load restarted, taken back; the address code of one is kept.

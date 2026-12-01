@@ -5413,7 +5413,8 @@ fn drive(
     }
     if p.follow.is_some() {
         let host = coop.as_deref().and_then(crate::coop::Coop::host_spot);
-        if follow_host(p, &mut h, host, *state.get() == PlayState::Dialogue) {
+        let foes = coop.as_deref().map(crate::coop::Coop::host_foes).unwrap_or_default();
+        if follow_host(p, &mut h, host, &foes, *state.get() == PlayState::Dialogue) {
             p.done = true;
             let softlocks = watch.map_or(0, |w| w.found);
             info!("pilot: follower done: {} findings in {:.0} s", p.findings.len(), p.now);
@@ -5506,6 +5507,11 @@ const FOLLOW_LOG_SECS: f64 = 10.0;
 /// back on it every frame and never there, 16 minutes in bleed-me-dry, 2026-12-01
 /// [observed]): it is put by the host's player, a stand-in, and reported.
 const FOLLOW_STALL_UNITS: f32 = 100.0;
+/// A follower helps the host fight: a host's foe this near the guest, in its place, is
+/// fought (units) [design: the owner, 2026-12-01: "make it so the guest bot helps in
+/// combat"]. One fought this long without dying is left, and reported (seconds).
+const FOLLOW_FIGHT_NEAR: f32 = 2500.0;
+const FOLLOW_FIGHT_SECS: f64 = 120.0;
 const FOLLOW_STALL_SECS: f64 = 30.0;
 
 /// The co-op follower's state (`--pilot-follow`): a guest's pilot that keeps by the
@@ -5533,6 +5539,13 @@ struct Follow {
     /// the times it was caught.
     moved: Option<(f64, Space, [f32; 3])>,
     stalls: u32,
+    /// The foe being fought, the foes left (not to be fought again), and the fights:
+    /// begun, ended with the foe dead, left.
+    fight: Option<(Fight, Walk)>,
+    left_foes: Vec<u32>,
+    fights: u32,
+    fights_won: u32,
+    fights_left: u32,
     longest_apart: f64,
     near_secs: f64,
     total_secs: f64,
@@ -5542,7 +5555,7 @@ impl Follow {
     fn report(&self) -> Json {
         let near = if self.total_secs > 0.0 { (self.near_secs / self.total_secs * 100.0).round() / 100.0 } else { 0.0 };
         json!({
-            "puts": self.puts, "stalls": self.stalls, "left_behind": self.behind, "no_way": self.no_way,
+            "puts": self.puts, "stalls": self.stalls, "fights": self.fights, "fights_won": self.fights_won, "fights_left": self.fights_left, "left_behind": self.behind, "no_way": self.no_way,
             "longest_apart_s": self.longest_apart.round(), "near_share": near, "seconds_with_host": self.total_secs.round(),
         })
     }
@@ -5557,14 +5570,14 @@ fn coop_space(place: nvf_coop::net::Place) -> Space {
 }
 
 /// One frame of the co-op follower. Whether it is over (the host has left).
-fn follow_host(p: &mut Pilot, h: &mut Hands, host: Option<(nvf_coop::net::Place, [f32; 3])>, talking: bool) -> bool {
+fn follow_host(p: &mut Pilot, h: &mut Hands, host: Option<(nvf_coop::net::Place, [f32; 3])>, foes: &[(u32, [f32; 3], u32)], talking: bool) -> bool {
     let Some(mut f) = p.follow.take() else { return false };
-    let done = follow_frame(p, &mut f, h, host, talking);
+    let done = follow_frame(p, &mut f, h, host, foes, talking);
     p.follow = Some(f);
     done
 }
 
-fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_coop::net::Place, [f32; 3])>, talking: bool) -> bool {
+fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_coop::net::Place, [f32; 3])>, foes: &[(u32, [f32; 3], u32)], talking: bool) -> bool {
     let now = p.now;
     let Some((place, feet)) = host else {
         if f.ever && now - f.heard.unwrap_or(now) > NO_HOST_SECS {
@@ -5615,6 +5628,10 @@ fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_
         leave_talk(p, h, false);
         return false;
     }
+    if follow_fight(p, f, h, foes, me) {
+        f.moved = None;
+        return false;
+    }
     if same && d <= FOLLOW_FAR {
         f.moved = None;
     } else {
@@ -5656,6 +5673,63 @@ fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_
         f.walk = Some(walk_to(Place { space, pos: feet }, None, FOLLOW_NEAR, now, me.pos));
     }
     false
+}
+
+/// The follower's part in the host's fights: the nearest of the host's foes in the guest's
+/// place within [`FOLLOW_FIGHT_NEAR`] is fought as a chain's `kill` step fights
+/// ([`engage`]): the guest's shots go to the host's world as any guest's do. A foe dead in
+/// either game ends the fight; one not dead in [`FOLLOW_FIGHT_SECS`] or out of reach is left
+/// and reported. True while fighting (the follower does not walk after the host then).
+fn follow_fight(p: &mut Pilot, f: &mut Follow, h: &mut Hands, foes: &[(u32, [f32; 3], u32)], me: Place) -> bool {
+    let place_id = match me.space {
+        Space::Interior(c) | Space::World(c) => c,
+    };
+    if f.fight.is_none() {
+        let near = foes
+            .iter()
+            .filter(|(r, feet, space)| *space == place_id && !f.left_foes.contains(r) && hdist(*feet, me.pos) <= FOLLOW_FIGHT_NEAR)
+            .filter(|(r, ..)| h.game(|g| g.is_dead(FormId(*r))) == Some(false))
+            .min_by(|a, b| hdist(a.1, me.pos).total_cmp(&hdist(b.1, me.pos)));
+        let Some(&(r, feet, _)) = near else { return false };
+        arm(p, h);
+        let name = h.game(|g| g.data.name(FormId(r))).unwrap_or_default();
+        info!("pilot: follower: fights the host's foe {name} {r:08X}, {:.0} units off", hdist(feet, me.pos));
+        f.fights += 1;
+        let target = FormId(r);
+        let w = walk_to(Place { space: me.space, pos: feet }, Some(target), FIGHT_RANGE, p.now, me.pos);
+        f.fight = Some((Fight { target, shooting: None, near: false, blocked: None, began: p.now, in_the_way: None, health: None, afar: false }, w));
+    }
+    let Some((mut fight, mut w)) = f.fight.take() else { return false };
+    let target = fight.target;
+    let name = h.game(|g| g.data.name(target)).unwrap_or_default();
+    let dead_here = h.game(|g| g.is_dead(target)) == Some(true);
+    let foe_still = foes.iter().any(|(r, ..)| *r == target.0);
+    if dead_here || !foe_still {
+        h.control.trigger = false;
+        if dead_here {
+            f.fights_won += 1;
+            info!("pilot: follower: {name} {:08X} is dead after {:.0} s of the fight", target.0, p.now - fight.began);
+        } else {
+            info!("pilot: follower: {name} {:08X} is no longer the host's foe (dead, down or calmed there) after {:.0} s", target.0, p.now - fight.began);
+        }
+        return false;
+    }
+    if p.now - fight.began > FOLLOW_FIGHT_SECS {
+        h.control.trigger = false;
+        f.fights_left += 1;
+        f.left_foes.push(target.0);
+        p.finding("follow_fight_long", format!("the guest fought {name} {:08X} for {FOLLOW_FIGHT_SECS:.0} s and it still stands in the host's world: left", target.0));
+        return false;
+    }
+    if let Some(why) = engage(p, h, &name, &mut fight, &mut w) {
+        h.control.trigger = false;
+        f.fights_left += 1;
+        f.left_foes.push(target.0);
+        p.finding("follow_fight_unreachable", format!("the guest cannot fight {name} {:08X}: {why}: left", target.0));
+        return false;
+    }
+    f.fight = Some((fight, w));
+    true
 }
 
 /// The state of one quest, for [`story_log`]: stage, running, ended, the stages done.

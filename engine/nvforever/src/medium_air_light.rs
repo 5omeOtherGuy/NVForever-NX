@@ -222,6 +222,7 @@ fn tune_moved(was: &AirTune, now: &AirTune) -> bool {
 fn follow_light(
     (wanted, strength_row, gates): (Option<Res<AirWanted>>, Option<Res<AirStrengthSetting>>, Gates),
     time: Res<Time<Real>>,
+    streamer: Option<Res<crate::world::Streamer>>,
     (sky, submerged): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>),
     suns: Query<&DirectionalLight, With<crate::sky::Sun>>,
     mut cams: Query<(&mut AirCamera, &Projection), With<FlyCam>>,
@@ -262,7 +263,7 @@ fn follow_light(
     let sun = suns.iter().next();
     let s = light_share(sun.and(sky.as_deref()).map(|sky| &sky.display_lights));
     let input = AirGateInput {
-        interior: sky.as_ref().is_none_or(|s| s.interior.is_some()),
+        interior: sky.is_none() || crate::sky::indoors(streamer.as_deref(), sky.as_deref()),
         submerged: submerged.is_some_and(|s| s.0),
         sun: sun.is_some(),
         fog: cam.fog,
@@ -533,9 +534,17 @@ mod tests {
     /// Closes the gate (true) or opens it again.
     type Close = fn(&mut App, bool);
     /// What closes the gate and opens it again.
-    const CLOSED: [(&str, Close); 3] = [
+    const CLOSED: [(&str, Close); 4] = [
         ("under water", |app, on| app.world_mut().resource_mut::<crate::underwater::CameraSubmerged>().0 = on),
         ("indoors", |app, on| app.world_mut().resource_mut::<crate::sky::SkyState>().interior = on.then(Default::default)),
+        // #5077: an interior cell without lighting of its own, the sky's interior left unset.
+        ("indoors without cell lighting", |app, on| {
+            if on {
+                app.insert_resource(crate::sky::cartographer_live_tests::test_streamer(Some(0x0001_0000)));
+            } else {
+                app.world_mut().remove_resource::<crate::world::Streamer>();
+            }
+        }),
         ("night without a moon", |app, on| app.world_mut().resource_mut::<crate::sky::SkyState>().hour = if on { 1.0 } else { 13.0 }),
     ];
 

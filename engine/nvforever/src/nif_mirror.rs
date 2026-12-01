@@ -330,18 +330,23 @@ fn set_material(m: &mut NifMaterial, v: &[f32; 9], changed: usize) {
 }
 
 /// Apply live `NiAlphaProperty` values (`[flags, threshold]`) to a shape's private
-/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design].
+/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design]. A
+/// height map the new mode no longer allows comes off (`authored::recheck_height`); going
+/// back to opaque does not put it on again [design].
 fn set_alpha_property(m: &mut NifMaterial, v: &[f32; 2]) {
     m.base.alpha_mode = nvf_assets::nif_spawn::alpha_mode(v[0].round() as i64, v[1].round() as i64);
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Apply live `NiStencilProperty` draw-mode bits (`flags` bits 10-11) to a shape's
 /// private `NifMaterial` [documented: nif.xml StencilDrawMode; design: Bevy's
-/// `StandardMaterial` does not expose per-material hardware stencil ref/mask].
+/// `StandardMaterial` does not expose per-material hardware stencil ref/mask]. A double-sided
+/// shape takes no height map (`authored::recheck_height`).
 fn set_stencil_property(m: &mut NifMaterial, v: &[f32; 3]) {
     let (double_sided, cull_mode) = nvf_assets::nif_spawn::stencil_cull(v[0].round() as i64);
     m.base.double_sided = double_sided;
     m.base.cull_mode = cull_mode;
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Shape material components queried by [`mirror`] and [`mutate_shape_material`].
@@ -353,6 +358,8 @@ type DrawnMaterials<'w, 's> = Query<
         Option<&'static crate::mesh_terrain_blend::BlendShape>,
         Option<&'static nvf_assets::nif_material::MaterialOverride>,
         Option<&'static nvf_play::fade::Fading>,
+        Option<&'static nvf_assets::nif_material::HoledCopy>,
+        Option<&'static nvf_assets::nif_material::ProjectedCopy>,
     ),
 >;
 
@@ -363,7 +370,9 @@ type EmitterSummary = (String, Option<String>, [f32; 21]);
 /// multiple edits in the same frame via `made_now` / `owned`) and run `mutate`.
 /// While a fade or `SetActorAlpha` owns a see-through copy (`nvf_play::fade::Fading`),
 /// edits target the mesh's own persistent material and refresh the see-through copy in
-/// place so the edit survives when the fade ends [design, #3105].
+/// place so the edit survives when the fade ends [design, #3105]. While an effect shader's
+/// holes play (`HoledCopy`) or an extra camera projects onto the shape (`ProjectedCopy`),
+/// edits target the material beneath, which they then copy again [design, #5134].
 #[allow(clippy::too_many_arguments)]
 fn mutate_shape_material(
     e: Entity,
@@ -375,16 +384,20 @@ fn mutate_shape_material(
     mutate: impl FnOnce(&mut NifMaterial),
 ) {
     let Some(assets) = assets else { return };
-    let Ok((handle, blend, drawing, fading)) = drawn.get(e) else { return };
+    let Ok((handle, blend, drawing, fading, holed, projected)) = drawn.get(e) else { return };
     let Some(handle) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
     // A private copy made earlier in this drain is not drawn yet (deferred
     // insert): a later edit of the same shape goes to that copy, or a second
     // copy of the old material would win with the first edit lost (#2981).
     let source = match made_now.get(&e) {
         Some(h) => h.clone(),
-        None => nvf_play::fade::persistent_material(handle, drawing, fading).clone(),
+        None => nvf_play::fade::persistent_material(handle, drawing, fading, holed, projected).clone(),
     };
-    let h = match owned.get(&e).filter(|h| **h == source).cloned() {
+    // Beneath a holed or projected copy an edit in place would not be seen (their owners copy
+    // the material again when the mark's source changes): a fresh copy then (#5134). Only a
+    // mark naming the copy worn counts (the material resolved through it differs).
+    let marked = !made_now.contains_key(&e) && *nvf_play::fade::persistent_material(handle, drawing, fading, None, None) != source;
+    let h = match owned.get(&e).filter(|h| **h == source && !marked).cloned() {
         Some(h) => {
             if let Some(mut m) = assets.get_mut(&h) {
                 mutate(&mut m);
@@ -400,11 +413,21 @@ fn mutate_shape_material(
             h
         }
     };
-    if fading.is_some() {
-        nvf_play::fade::queue_retarget(commands, e, h);
-    } else {
-        commands.entity(e).insert(MeshMaterial3d(h));
-    }
+    nvf_play::fade::put_own_material(commands, e, h, handle, drawing, fading, holed, projected);
+}
+
+/// Drop the private material copies (`Memory::owned`) that `keep` no longer wants: their
+/// shape despawned, or something else's material is on it now.
+fn prune_owned(owned: &mut HashMap<Entity, Handle<NifMaterial>>, keep: impl Fn(Entity, &Handle<NifMaterial>) -> bool) {
+    owned.retain(|e, h| keep(*e, h));
+}
+
+/// Whether shape `e` lives and wears `h` as its own material (seen through a mesh-terrain
+/// blend, a fade's see-through copy and an effect shader's holed copy).
+fn wears(drawn: &DrawnMaterials, e: Entity, h: &Handle<NifMaterial>) -> bool {
+    drawn.get(e).is_ok_and(|(m, blend, drawing, fading, holed, projected)| {
+        nvf_assets::nif_surface_blend::source_material(m, blend).is_some_and(|m| nvf_play::fade::persistent_material(m, drawing, fading, holed, projected) == h)
+    })
 }
 
 /// A node transform a script set, held over the animation.
@@ -1412,6 +1435,10 @@ fn mirror_game_impl(
         if !alive { owned.remove(e); }
         alive
     });
+    // A private copy is kept only while its shape lives and still wears it (or took it in
+    // this drain, the insert being deferred): a despawned shape's entry is never read again
+    // and would hold the copy and its images for the session (#5134).
+    prune_owned(owned, |e, h| made_now.contains_key(&e) || wears(&drawn, e, h));
     // The trees of the references scripts asked about.
     // Once scripts use the NIF functions (a reference was asked about; the set never
     // shrinks), the player's tree and those of references scripts created (actors placed
@@ -1658,6 +1685,146 @@ mod visual_index_tests;
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// An opaque, single-sided material wearing a height map, as a set's `_p` puts it on.
+    fn height_mapped(images: &mut Assets<Image>) -> NifMaterial {
+        let mut m = NifMaterial::default();
+        let legacy = nvf_assets::authored::LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: nvf_assets::authored::Parallax::default(),
+            scripted_tint: None,
+        };
+        nvf_assets::authored::Parallax::height(images.add(Image::default()), 0.03).put(&mut m.base);
+        m.extension.height_overlay = true;
+        m.extension.legacy = Some(legacy);
+        m
+    }
+
+    /// #5134: a despawned shape's private copy is dropped, so its last strong handle goes; a
+    /// live shape wearing it keeps it.
+    #[test]
+    fn owned_copies_of_despawned_shapes_are_dropped() {
+        let mut world = World::new();
+        world.init_resource::<Assets<NifMaterial>>();
+        let (kept, gone) = {
+            let mut assets = world.resource_mut::<Assets<NifMaterial>>();
+            (assets.add(NifMaterial::default()), assets.add(NifMaterial::default()))
+        };
+        let live = world.spawn(MeshMaterial3d(kept.clone())).id();
+        let dead = world.spawn(MeshMaterial3d(gone.clone())).id();
+        let gone_id = gone.id();
+        let owned = HashMap::from([(live, kept.clone()), (dead, gone)]);
+        world.despawn(dead);
+        let owned_out = world
+            .run_system_once(move |drawn: DrawnMaterials| {
+                let mut out = owned.clone();
+                prune_owned(&mut out, |e, h| wears(&drawn, e, h));
+                out
+            })
+            .unwrap();
+        assert_eq!(owned_out.keys().copied().collect::<Vec<_>>(), vec![live]);
+        assert!(!owned_out.values().any(|h| h.id() == gone_id));
+    }
+
+    /// #5134 (d): a script's material edit while an effect shader's holes play goes to the
+    /// material beneath the holed copy, as the mark's source, the holed copy staying worn (no
+    /// frame without holes); the play copies the edited material (the old holed copy goes), a
+    /// second edit makes a fresh private copy the play copies again, and the play's end gives
+    /// the last edited material back, unholed.
+    #[test]
+    fn a_script_material_edit_during_holes_is_kept_when_the_play_ends() {
+        fn edit(app: &mut App, e: Entity, owned: HashMap<Entity, Handle<NifMaterial>>, vals: [f32; 9], changed: usize) -> HashMap<Entity, Handle<NifMaterial>> {
+            let mut owned_in = owned;
+            app.world_mut()
+                .run_system_once(move |drawn: DrawnMaterials, mut assets: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                    let mut owned = std::mem::take(&mut owned_in);
+                    let mut made_now = HashMap::new();
+                    mutate_shape_material(e, &drawn, Some(&mut assets), &mut owned, &mut made_now, &mut commands, |m| set_material(m, &vals, changed));
+                    owned
+                })
+                .unwrap()
+        }
+        let worn = |app: &App, e: Entity| app.world().get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0.clone();
+        let mat = |app: &App, h: &Handle<NifMaterial>| app.world().resource::<Assets<NifMaterial>>().get(h).cloned();
+        let mark = |app: &App, e: Entity| app.world().get::<nvf_assets::nif_material::HoledCopy>(e).map(|h| (h.source.clone(), h.copy.clone()));
+        let (mut app, _files, mesh, own, _) = crate::effect_shaders::holes_fixture(0xFF00_0013);
+        app.update();
+        let first_holed = worn(&app, mesh);
+        assert_eq!(mark(&app, mesh), Some((own.clone(), first_holed.clone())));
+
+        let owned = edit(&mut app, mesh, HashMap::new(), [0.2, 0.3, 0.4, 0.9, 0.1, 0.2, 20.0, 1.0, 1.0], 3);
+        let private = owned[&mesh].clone();
+        assert_ne!(private, own);
+        assert_ne!(private, first_holed, "the edit copies the material beneath the holed copy");
+        assert_eq!(worn(&app, mesh), first_holed, "the holed copy stays worn until the play copies the edit");
+        assert_eq!(mark(&app, mesh), Some((private.clone(), first_holed.clone())));
+        app.update();
+        let (source, holed) = mark(&app, mesh).expect("still holed");
+        assert_eq!(source, private);
+        assert_eq!(worn(&app, mesh), holed);
+        assert!(mat(&app, &first_holed).is_none(), "the old holed copy is gone");
+        let m = mat(&app, &holed).unwrap();
+        assert_eq!(m.base.emissive, LinearRgba::rgb(0.9, 0.1, 0.2));
+        assert!(m.extension.holes_texture.is_some());
+
+        // A second edit makes a fresh private copy (one changed in place would not be seen
+        // beneath the holed copy), and the play copies it again.
+        let owned = edit(&mut app, mesh, owned, [0.2, 0.3, 0.4, 0.1, 0.8, 0.1, 20.0, 1.0, 1.0], 4);
+        let second = owned[&mesh].clone();
+        assert_ne!(second, private);
+        assert_eq!(worn(&app, mesh), holed);
+        app.update();
+        let (source, holed) = mark(&app, mesh).expect("still holed");
+        assert_eq!(source, second);
+        assert_eq!(worn(&app, mesh), holed);
+        assert_eq!(mat(&app, &holed).unwrap().base.emissive, LinearRgba::rgb(0.1, 0.8, 0.1));
+        let private = second;
+
+        app.world_mut().resource_mut::<crate::effect_shaders::PlaybackTestGame>().0.script_looks.shaders.clear();
+        app.update();
+        assert_eq!(worn(&app, mesh), private);
+        let m = mat(&app, &private).expect("the edited material exists");
+        assert!(m.extension.holes_texture.is_none());
+        assert_eq!(m.base.emissive, LinearRgba::rgb(0.1, 0.8, 0.1));
+        assert_eq!(m.base.alpha_mode, AlphaMode::Opaque);
+        assert!(mark(&app, mesh).is_none());
+    }
+
+    /// A live alpha or stencil edit that makes the shape blended or double-sided takes its
+    /// height map off (#5134); back to opaque, it stays off.
+    #[test]
+    fn alpha_and_stencil_edits_recheck_the_height_map() {
+        let mut images = Assets::<Image>::default();
+        let baseline = nvf_assets::authored::Parallax::default();
+        // Blend on (flags bit 0, source 6 / destination 7): blended.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[(1 | (6 << 1) | (7 << 5)) as f32, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Blend));
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        assert_eq!(nvf_assets::authored::Parallax::of(&m.base), baseline, "the legacy look's parallax fields");
+        // Back to opaque: one way, the height map is not put on again.
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Opaque));
+        assert!(m.base.depth_map.is_none());
+        // Stencil draw mode 3 (both sides, flags bits 10-11).
+        let mut m = height_mapped(&mut images);
+        set_stencil_property(&mut m, &[(3 << 10) as f32, 0.0, 0.0]);
+        assert!(m.base.double_sided);
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        // An edit that keeps it opaque and single-sided leaves it on.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        set_stencil_property(&mut m, &[0.0, 0.0, 0.0]);
+        assert!(m.base.depth_map.is_some());
+    }
 
     /// The light in the air draws solid cores of some shapes (solid_cores.rs, #3032), loose
     /// entities of their own: switching it on and off leaves the shapes' components (their

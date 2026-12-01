@@ -50,9 +50,15 @@ png = "0.18"
 # fnv-game already builds (docs/design/dependencies.md), no second copy.
 jiff = "1"
 
+# Reuse fnv-install's known-folder lookup dependency and the engine's tempfile
+# for atomic, no-replace publication of imported saves.
+directories = "6"
+tempfile = "3"
+
 # The console's paste (clipboard.rs) reads the Windows clipboard directly, as Bevy's
 # clipboard is off: the version nvforever already builds (docs/design/dependencies.md).
 [target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory"] }
 
 # Linux: the same crate Bevy's clipboard builds (X11, and Wayland through its data-control

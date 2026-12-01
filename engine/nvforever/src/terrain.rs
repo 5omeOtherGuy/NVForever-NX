@@ -846,8 +846,7 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
 pub fn ground_pack_diffuses(plugins: &[fnv_esm::Plugin], schema_dir: &std::path::Path) -> Result<Vec<String>, String> {
     let schema = EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?;
     let lo = LoadOrder::new(plugins).map_err(|e| e.to_string())?;
-    let ltex = lo.index.iter().filter(|(_, defs)| defs.last().is_some_and(|d| &lo.records[d.plugin as usize][d.ordinal as usize].header.sig == b"LTEX")).map(|(&id, _)| id);
-    Ok(ground_pack_list(ltex.map(|id| land_texture(&lo, &schema, id).and_then(|t| t.diffuse))))
+    Ok(ground_pack_list(fnv_world::land::ltex_diffuses(&lo, &schema).into_iter()))
 }
 
 /// [`ground_pack_diffuses`]' list from the LTEX records' diffuses (`None`: no texture set or

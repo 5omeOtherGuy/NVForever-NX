@@ -52,6 +52,10 @@ pub enum PbrCmd {
         /// The NIF schema folder.
         #[arg(long, default_value = "schemas/nif")]
         nif_schema: PathBuf,
+        /// The ESM schema folder: with `--data`, the LTEX records of the game's masters and
+        /// the pack's plugins tell which textures are landscape layers.
+        #[arg(long, default_value = "schemas/fnv")]
+        esm_schema: PathBuf,
     },
 }
 
@@ -111,9 +115,9 @@ pub fn run(cmd: PbrCmd) -> anyhow::Result<Outcome> {
 }
 
 /// `pbr survey`: the text report on stdout, the document to `--json`.
-fn survey(folders: &[PathBuf], data: Option<&Path>, json: Option<&Path>, nif_schema: &Path) -> anyhow::Result<()> {
+fn survey(folders: &[PathBuf], data: Option<&Path>, json: Option<&Path>, nif_schema: &Path, esm_schema: &Path) -> anyhow::Result<()> {
     let schema = fnv_nif::Schema::load_dir(nif_schema).with_context(|| format!("{}: the NIF schema folder (--nif-schema)", nif_schema.display()))?;
-    let mounts = pbr_survey::mount(folders, data)?;
+    let mounts = pbr_survey::mount(folders, data, Some(esm_schema))?;
     let s = pbr_survey::survey(&mounts, &schema);
     print!("{}", s.text());
     if let Some(path) = json {
@@ -126,8 +130,8 @@ fn survey(folders: &[PathBuf], data: Option<&Path>, json: Option<&Path>, nif_sch
 /// `fnvtool pbr ...` from `main`: the document on stdout, then the extra lines; exit 1 on
 /// an error or a failing outcome (the document is still printed).
 pub fn main(cmd: PbrCmd) -> std::process::ExitCode {
-    if let PbrCmd::Survey { folders, data, json, nif_schema } = &cmd {
-        return match survey(folders, data.as_deref(), json.as_deref(), nif_schema) {
+    if let PbrCmd::Survey { folders, data, json, nif_schema, esm_schema } = &cmd {
+        return match survey(folders, data.as_deref(), json.as_deref(), nif_schema, esm_schema) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: {e:#}");

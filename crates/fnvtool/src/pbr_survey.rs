@@ -64,13 +64,22 @@ pub struct Mounts {
     pub folders: Vec<PathBuf>,
     /// The archives mounted, as (display name, file).
     pub archives: Vec<(String, PathBuf)>,
+    /// The landscape layers' diffuses (`fnv_vfs::texture_path` form) the LTEX records of the
+    /// game's masters and the pack's own plugins name, and the default ground texture
+    /// ([`ltex_diffuses`]); `None` without `--data`, without a master in it or without the
+    /// ESM schema: the ground diffuses are then told by their folder.
+    pub ground_list: Option<BTreeSet<String>>,
+    /// Plugins read for the LTEX list (file names), and those left out with why.
+    pub plugins: Vec<String>,
+    pub plugins_dropped: Vec<String>,
 }
 
 /// Mount the pack folders: every `.bsa` at the top of each (folder order, then name order)
 /// below every loose file, later folders' loose files over earlier ones'. `data`: the game's
 /// Data folder, mounted with its archives in the shipped order for the masters it holds and its
-/// loose files.
-pub fn mount(folders: &[PathBuf], data: Option<&Path>) -> anyhow::Result<Mounts> {
+/// loose files; with `esm_schema` (the ESM schema folder) its masters' and the pack's plugins'
+/// LTEX records are read for the ground diffuses ([`ltex_diffuses`]).
+pub fn mount(folders: &[PathBuf], data: Option<&Path>, esm_schema: Option<&Path>) -> anyhow::Result<Mounts> {
     anyhow::ensure!(!folders.is_empty(), "no pack folder given");
     let mut archives = Vec::new();
     for f in folders {
@@ -106,7 +115,53 @@ pub fn mount(folders: &[PathBuf], data: Option<&Path>) -> anyhow::Result<Mounts>
             Some(Vfs::open_files(d, &files)?)
         }
     };
-    Ok(Mounts { pack, game, folders: folders.to_vec(), archives })
+    let (ground_list, plugins, plugins_dropped) = match (data, esm_schema) {
+        (Some(d), Some(schema)) => ltex_diffuses(d, folders, schema)?,
+        _ => (None, Vec::new(), Vec::new()),
+    };
+    Ok(Mounts { pack, game, folders: folders.to_vec(), archives, ground_list, plugins, plugins_dropped })
+}
+
+/// The landscape layers' diffuses: the TX00 of every LTEX record (`fnv_world::land::ltex_diffuses`,
+/// the list nvforever's `terrain::ground_pack_diffuses` reads) of the base game's and add-ons'
+/// masters in `data` and the plugins at the top of the pack folders (after them, in folder
+/// and name order; one whose masters are missing is left out, `fnv_esm::loadorder::drop_unloadable`),
+/// and the default ground texture (`fnv_world::land::DEFAULT_DIFFUSE`), as texture paths;
+/// `None` when no master is in `data`. Then the plugins read and those left out.
+#[allow(clippy::type_complexity)]
+fn ltex_diffuses(data: &Path, folders: &[PathBuf], esm_schema: &Path) -> anyhow::Result<(Option<BTreeSet<String>>, Vec<String>, Vec<String>)> {
+    use anyhow::Context;
+    let mut opened = Vec::new();
+    for m in fnv_vfs::DEFAULT_PLUGINS {
+        let p = data.join(m);
+        if p.is_file() {
+            opened.push(fnv_esm::Plugin::open(&p).with_context(|| p.display().to_string())?);
+        }
+    }
+    if opened.is_empty() {
+        return Ok((None, Vec::new(), Vec::new()));
+    }
+    let mut dropped = Vec::new();
+    for f in folders {
+        let mut names: Vec<PathBuf> = std::fs::read_dir(f)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| ["esm", "esp", "esl"].iter().any(|x| e.eq_ignore_ascii_case(x))))
+            .collect();
+        names.sort();
+        for p in names {
+            match fnv_esm::Plugin::open(&p) {
+                Ok(pl) => opened.push(pl),
+                Err(e) => dropped.push(format!("{}: {e}", p.display())),
+            }
+        }
+    }
+    let (kept, refused) = fnv_esm::loadorder::drop_unloadable(opened);
+    dropped.extend(refused.into_iter().map(|d| format!("{}: {}", d.plugin, d.reason)));
+    let schema = fnv_esm::Schema::load_dir(esm_schema).with_context(|| format!("{}: the ESM schema folder (--esm-schema)", esm_schema.display()))?;
+    let lo = fnv_esm::LoadOrder::new(&kept).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let list = fnv_world::land::ltex_diffuses(&lo, &schema).into_iter().flatten().chain([fnv_world::land::DEFAULT_DIFFUSE.to_string()]).map(|d| fnv_vfs::texture_path(&d)).collect();
+    Ok((Some(list), kept.iter().map(|p| p.name.clone()).collect(), dropped))
 }
 
 /// The first `n` bytes of `path` and its whole length: a loose file's head alone, an archived
@@ -532,6 +587,11 @@ pub struct Survey {
     ground: Vec<GroundRow>,
     authored: Option<(pbr_check::PackCheck, Vec<(String, String)>)>,
     unread: BTreeMap<String, Vec<String>>,
+    /// The ground diffuses were told by the LTEX records (`ltex`) or by folder (`folder`).
+    ground_by: &'static str,
+    ltex_diffuses: Option<usize>,
+    plugins: Vec<String>,
+    plugins_dropped: Vec<String>,
 }
 
 /// Survey the mounted pack (`m`) with the NIF `schema`.
@@ -632,12 +692,17 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         (pbr_check::check_pack(inputs), orm_refused)
     });
 
-    // Landscape diffuses: under textures\landscape\ (not its LOD folder), no map suffix, named
-    // by no pack NIF (those are object textures: rocks, rubble).
+    // Landscape diffuses: those the LTEX records name, when they were read; else by folder:
+    // under textures\landscape\ (not its LOD folder), no map suffix, named by no pack NIF
+    // (those are object textures: rocks, rubble).
     let mut ground = Vec::new();
     let mut ground_set = BTreeSet::new();
     for p in &texture_paths {
-        if !p.starts_with(LANDSCAPE_DIR) || p.starts_with(LANDSCAPE_LOD_DIR) || suffix_of(p) != "(none)" || refs.contains(p.as_str()) {
+        let is_ground = match &m.ground_list {
+            Some(list) => list.contains(p.as_str()),
+            None => p.starts_with(LANDSCAPE_DIR) && !p.starts_with(LANDSCAPE_LOD_DIR) && suffix_of(p) == "(none)" && !refs.contains(p.as_str()),
+        };
+        if !is_ground {
             continue;
         }
         ground_set.insert((*p).clone());
@@ -704,6 +769,10 @@ pub fn survey(m: &Mounts, schema: &Schema) -> Survey {
         ground,
         authored,
         unread,
+        ground_by: if m.ground_list.is_some() { "ltex" } else { "folder" },
+        ltex_diffuses: m.ground_list.as_ref().map(BTreeSet::len),
+        plugins: m.plugins.clone(),
+        plugins_dropped: m.plugins_dropped.clone(),
     }
 }
 
@@ -798,6 +867,10 @@ impl Survey {
                 "shapes_list": heights,
             },
             "ground": {
+                "told_by": self.ground_by,
+                "ltex_diffuses": self.ltex_diffuses,
+                "plugins": self.plugins,
+                "plugins_dropped": self.plugins_dropped,
                 "diffuses": self.ground.len(),
                 "heights": self.ground.iter().filter(|g| g.verdict == "height").count(),
                 "by_result": counts_json(&ranked(self.ground.iter().map(|g| g.verdict.as_str()))),
@@ -845,7 +918,17 @@ impl Survey {
             }
         }
 
-        let _ = writeln!(o, "\n3. Ground packs: landscape diffuses (textures\\landscape\\, no pack NIF names them)");
+        match self.ltex_diffuses {
+            Some(n) => {
+                let _ = writeln!(o, "\n3. Ground packs: the pack's textures among the {n} landscape diffuses the LTEX records of {} plugin(s) name", self.plugins.len());
+            }
+            None => {
+                let _ = writeln!(o, "\n3. Ground packs: landscape diffuses told by folder (textures\\landscape\\, not lod\\, no map suffix, no pack NIF names them; --data with a master reads the LTEX records instead)");
+            }
+        }
+        for d in self.plugins_dropped.iter().take(TEXT_EXAMPLES) {
+            let _ = writeln!(o, "   plugin left out: {d}");
+        }
         let _ = writeln!(o, "   diffuses: {}; alpha read as terrain height: {}", self.ground.len(), self.ground.iter().filter(|g| g.verdict == "height").count());
         for (v, n) in ranked(self.ground.iter().map(|g| g.verdict.as_str())) {
             let ex = examples(&mut self.ground.iter().filter(|g| g.verdict == v).map(|g| g.path.clone()));

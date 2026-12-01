@@ -10,6 +10,10 @@ fn schema() -> Schema {
     Schema::load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap()
 }
 
+fn esm_schema() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/fnv")
+}
+
 fn fresh(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("nvf-fnvtool-survey-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -295,7 +299,7 @@ fn reasons(v: &Value, nif: &str) -> (String, String) {
 #[test]
 fn a_fixture_pack_reports_every_group() {
     let (pack, data) = fixture("all");
-    let m = mount(std::slice::from_ref(&pack), Some(&data)).unwrap();
+    let m = mount(std::slice::from_ref(&pack), Some(&data), Some(&esm_schema())).unwrap();
     let s = survey(&m, &schema());
     let v = s.json();
     assert_eq!(v["schema"], SCHEMA);
@@ -343,6 +347,7 @@ fn a_fixture_pack_reports_every_group() {
     // 3. Ground: the alpha read where it varies; the rubble texture a NIF names is not ground;
     // the LOD folder is not; an authored set wins.
     let g = &v["ground"];
+    assert_eq!(g["told_by"], "folder", "no master in this Data");
     let ground: BTreeMap<String, String> = g["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_string(), f["result"].as_str().unwrap().to_string())).collect();
     let want: BTreeMap<String, String> = [
         (r"textures\landscape\dirt01.dds", "no-alpha"),
@@ -389,7 +394,7 @@ fn a_fixture_pack_reports_every_group() {
 #[test]
 fn without_game_data_the_game_files_are_unknown() {
     let (pack, _) = fixture("nodata");
-    let m = mount(&[pack], None).unwrap();
+    let m = mount(&[pack], None, None).unwrap();
     let v = survey(&m, &schema()).json();
     assert_eq!(v["data"], Value::Null);
     assert_eq!(v["textures"]["replacers"], Value::Null);
@@ -405,7 +410,7 @@ fn later_folders_win() {
     let (a, b) = (root.join("a"), root.join("b"));
     put(&a, "textures/t/x.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
     put(&b, "textures/t/x.dds", &dxt1());
-    let m = mount(&[a, b], None).unwrap();
+    let m = mount(&[a, b], None, None).unwrap();
     let v = survey(&m, &schema()).json();
     assert_eq!(v["textures"]["files"][0]["loads"], true, "the second folder's DXT1 is read");
 }
@@ -438,4 +443,42 @@ fn the_load_check_follows_the_loader() {
     let whole = dx10_dds(BC4_UNORM, 8, 8, 4, 0);
     assert!(load_check(&whole[..148], whole.len() as u64, Role::Linear).is_ok());
     assert!(load_check(b"not a dds", 9, Role::Colour).is_err());
+}
+
+/// A master written here holding one TXST (`TX00` = `diffuse`) and one LTEX naming it
+/// [documented: the record and group layouts, docs/spec-notes/esm.md].
+fn master_with_ltex(dir: &Path, diffuse: &str) {
+    use fnv_esm::raw::{write_subrecords, Subrecord};
+    let sub = |sig: &[u8; 4], data: Vec<u8>| Subrecord { sig: *sig, data, extended: false };
+    let record = |sig: &[u8; 4], fid: u32, subs: &[Subrecord]| {
+        let payload = write_subrecords(subs);
+        [&sig[..], &(payload.len() as u32).to_le_bytes(), &0u32.to_le_bytes(), &fid.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &payload].concat()
+    };
+    let group = |label: &[u8; 4], body: &[u8]| [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label[..], &0i32.to_le_bytes(), &[0; 8], body].concat();
+    let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+    let tes4 = record(b"TES4", 0, &[sub(b"HEDR", hedr)]);
+    let txst = record(b"TXST", 0x800, &[sub(b"EDID", b"SurveySand\0".to_vec()), sub(b"TX00", [diffuse.as_bytes(), &[0]].concat())]);
+    let ltex = record(b"LTEX", 0x801, &[sub(b"EDID", b"SurveySandLand\0".to_vec()), sub(b"TNAM", 0x800u32.to_le_bytes().to_vec())]);
+    let bytes = [tes4, group(b"TXST", &txst), group(b"LTEX", &ltex)].concat();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("FalloutNV.esm"), bytes).unwrap();
+}
+
+/// With a master in Data, the ground diffuses are the ones its LTEX records name (and the
+/// default ground texture), not every file in the landscape folder.
+#[test]
+fn ltex_records_tell_the_ground_diffuses() {
+    let (pack, data) = fixture("ltex");
+    master_with_ltex(&data, r"landscape\sand01.dds");
+    let m = mount(std::slice::from_ref(&pack), Some(&data), Some(&esm_schema())).unwrap();
+    assert_eq!(m.plugins, ["FalloutNV.esm"]);
+    let v = survey(&m, &schema()).json();
+    let g = &v["ground"];
+    assert_eq!(g["told_by"], "ltex");
+    assert_eq!(g["ltex_diffuses"], 2, "the record's and the default ground texture");
+    let files: Vec<(&str, &str)> = g["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap(), f["result"].as_str().unwrap())).collect();
+    assert_eq!(files, [(r"textures\landscape\sand01.dds", "height")]);
+    // The others in the folder are no layer: read by nothing.
+    let none = v["unread"]["by_suffix"]["(none)"]["examples"].as_array().unwrap();
+    assert!(none.iter().any(|e| e == r"textures\landscape\gravel01.dds"));
 }

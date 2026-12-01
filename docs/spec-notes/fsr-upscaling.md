@@ -66,6 +66,11 @@ Sources, licences and the changes to the vendored code: `engine/vendor/README.md
 - Windows validation, 2026-11-29. NVForever's cache-only verifier accepted both release files.
   Windows loaded the verified pair with System32 import search and found all five API exports
   in the loader. This check stopped before creating a Vulkan upscaling context.
+- [observed 2026-12-01, #5046] The two Vulkan DLLs installed by the launcher
+  produced gameplay frames in Goodsprings with stock `FalloutNV.esm` on a GeForce
+  GTX 1060. The game selected FSR 3.1 Quality, and dispatched at 853x480 -> 1280x720.
+  The context log reads `FSR: downloaded AMD FidelityFX SDK 2.4.0 initialized provider 3.1.6`. The dispatch used the verified loader
+  in `ffx/`, with frame generation off.
 - [documented: Microsoft Learn, WINTRUST_FILE_INFO, WINTRUST_DATA and WTHelperGetProvCertFromChain]
   Windows WinTrust can verify a file through a handle and use its local cache for certificate
   validation. The provider state exposes the certificate chain for the verified signer.

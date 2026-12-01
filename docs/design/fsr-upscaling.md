@@ -525,7 +525,10 @@ returns OK without writing the output. AMD's own `amd_fidelityfx_vk.dll` (SDK 1.
 OptiScaler) [observed 2026-11-13: RTX 5090, 1280x720 and a resize to 4K, Quality]: a context
 at each size, every dispatch ok, alone and with Streamline loaded (DLSS's files in the folder,
 the device made through its interposer); see "Vulkan functions the library asks for" below
-for what it took. Not run: FSR SDK 2.x's library, a change of size or mode in play, the
+for what it took. The downloaded SDK 2.4.0 Vulkan pair ran FSR 3.1 Quality on a GTX 1060
+with stock game data [observed 2026-12-01, #5046]. See the
+[dispatch observation](../spec-notes/fsr-upscaling.md#optional-signed-vulkan-dlls).
+Not run: a change of size or mode in play, the
 Vulkan validation layer, DLSS and XeSS behind OptiScaler, an AMD or Intel GPU. What is said below about those is from the
 libraries' sources and headers.
 

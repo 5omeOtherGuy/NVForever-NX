@@ -373,6 +373,107 @@ Warnings (allowed, ignored in this version, or probably not meant):
 
 Not used by the lab.
 
+## `fnvtool pbr survey <folder>… [--data <Data>] [--json <file>] [--nif-schema <dir>] [--esm-schema <dir>]` → text, `fnv.pbr.survey/1`
+
+What NVForever does with an existing texture pack's files, before the game is run (#3486
+decided the conventions; the format: docs/spec-notes/pbr-materials.md "Surveying a pack").
+Read-only. Each `<folder>` holds loose `textures\...` and `meshes\...` files and/or `.bsa`
+archives at its top (any name: the survey does not ask which plugin loads them); all are
+mounted as one namespace, every archive (folder order, then name order) below every loose
+file and later folders' loose files over earlier ones', as the engine layers mods.
+`--data` mounts the game's Data folder (the shipped archive list for the masters it holds,
+and its loose files): replacers are then told from new paths, and a game file a rule reads
+(a height map only the game has, a blended shape's diffuse) is found there; and the LTEX
+records of the base game's and add-ons' masters in it and of the plugins at the top of the
+pack folders (after them; one whose masters are missing is left out) name the landscape
+layers' diffuses (`fnv_world::land::ltex_diffuses`, the list the engine's ground-pack test aid
+reads, plus the default ground texture). `--nif-schema` and `--esm-schema` default to
+`schemas/nif` and `schemas/fnv` (run from the repository root). The text report goes to stdout;
+`--json` writes the document to the file and prints `wrote <file>`. Exit 1 only when a
+folder or the schema cannot be read.
+
+The decisions are the engine's own functions where they are pure, shared in root crates
+(fnv-pbr `height::height_gate`, `shape::nif_alpha` and the flag readers, `ground::ground_alpha`,
+`orm_refusal`, `PbrIndex`; fnv-dds `DdsHeader::check_layout`, `alpha_all_opaque`); where the
+engine's code is tied to its own types the survey follows the same rules in
+`crates/fnvtool/src/pbr_survey.rs`, naming the engine function each mirrors. NIFs are read
+one at a time per worker; textures by their first 148 bytes and length; a texture whose
+pixels a rule needs (a ground diffuse, a blended shape's diffuse) is read whole on its own.
+
+The text report has five numbered blocks, one per group below, each with counts by result
+or reason and up to three example paths per line.
+
+Keys:
+
+- `schema`: `fnv.pbr.survey/1`; `packs` (the folders as given), `archives` (each archive
+  mounted), `broken_archives` (`name: why`; the engine refuses to start with one), `data`
+  (the Data folder, `null` without `--data`).
+- `nifs`: `total` (every `meshes\...\*.nif`), `unreadable`, `errors` (`path`, `error`),
+  `shapes` (shapes with a data block).
+- `textures` (group 1; every file under `textures\` outside `textures\pbr\`): `total`,
+  `replacers` (paths among the game's files; `null` without `--data`),
+  `replacers_refused`, `loads`, `refused`, `refused_by_reason` (count per reason text),
+  `files` (sorted by path: `path`, `in_game` (`null` without `--data`), `role` (`colour`,
+  `normal` for `_n`, `linear` for `_p` and `_m`), `loads`, `why` (the loader's reason when
+  refused), `format`, `width`, `height`, `levels`). A texture loads when `Dds::parse` would
+  take it (the layout checks) and the loader takes it in its role: no cube map (judged by
+  the layout only), no more mip levels than the size allows, BC7 only with sides in
+  multiples of 4, BC4 only as linear data, BC5 never as a colour (nvf-assets `texture.rs`
+  `dds_image_unguarded`, for a GPU that samples BC formats). A file that is not `.dds` is
+  refused.
+- `game_heights` (group 2; every shape of a pack NIF with texture-set slot 3 set):
+  `shapes`, `drawn`, `flat` (count per reason), `not_loaded` (count per reason),
+  `not_asked`, `nifs_drawing` (NIFs with at least one drawn shape), `shapes_list` (`nif`,
+  `shape`, `height_map`, `diffuse`, `result`, `reason`, `detail`). Results and reasons:
+  `drawn`; `flat` with a `fnv_pbr::height::HeightSkip` name (`alpha-tested`, `blended`,
+  `double-sided`, `decal`, `no-tangents`, `other`: unlit, refracting or holes) or
+  `no-texture-coordinates`; `not-loaded` with `missing` (in neither the pack nor, with
+  `--data`, the game) or `does-not-load` (the loader refuses the pack's file, `detail` says
+  why); `not-asked` with `no-parallax-flag` (slot 3 set without BSShaderFlags bit 11: never
+  read). The alpha is the NiAlphaProperty's (`nif_alpha`), object LOD geometry tested, a
+  tested blend whose vertex alpha falls below 1 blended, and a SRC_ALPHA / INV_SRC_ALPHA
+  blend nothing thins over a diffuse whose every texel is opaque drawn opaque, as the
+  engine draws them; tangents can be made where the mesh has texture coordinates and
+  normals; the alpha-tested switch is taken off (its default).
+- `ground` (group 3; the pack's landscape diffuses: with `--data` and a master in it, the
+  textures the LTEX records name; else told by folder, files under `textures\landscape\`
+  but not its `lod\` folder, with no map suffix (`suffix` below), that no pack NIF names,
+  those being object textures, rocks and rubble): `told_by` (`ltex`, `folder`),
+  `ltex_diffuses` (how many the records name, `null` when told by folder), `plugins` (the
+  plugins read), `plugins_dropped` (`plugin: why`), `diffuses`, `heights`, `by_result`,
+  `files` (`path`, `in_game`, `result`, `detail`: the alpha's range and the level judged, or
+  why it is not read). Results: `height` (a DXT5 whose alpha varies: the layer's
+  terrain height while Terrain parallax is on), `authored-set` (an authored set in the pack
+  covers the diffuse, so the set decides), `flat` (the alpha varies by less than 16 of
+  255), `opaque`, `no-alpha` (a format without an alpha the rule reads: DXT1, BC4, BC5, the
+  layouts without alpha), `format-not-read` (DXT3, BC7 or uncompressed with a real alpha,
+  or a DXT5 cube map or off the 4-texel grid), `unreadable`. Whatever the result, a
+  landscape layer is never faded by its diffuse's alpha (#3820).
+- `authored` (group 4; `null` when the pack has nothing under `textures\pbr\`): `totals`
+  and `findings` as `fnv.pbr.check/1` has them for the pack's `textures\pbr\` files,
+  `findings_by_code` (count per code), `engine_refuses_orm` (`path`, `why`: the `_orm` files
+  the engine refuses by `fnv_pbr::orm_refusal`, a subset of those `format-not-allowed`
+  names).
+- `unread` (group 5): `files` and `by_suffix` (per suffix: `count`, `examples`, the first
+  ten paths sorted). A file is unread when no pack NIF reads it (slots 0 to 2; slot 3 only
+  with the parallax flag; slots 4 and 5 only with the environment-map flag; an unlit
+  shader's file; a texturing property's base), it is not a path among the game's files
+  (with `--data`), not a ground diffuse, and, under `textures\pbr\`, not a member of a set
+  that changes a material (unmatched files, `_albedo`, the members of incomplete sets). The
+  suffix is the last `_` part of the file name when it is one to six letters (`_p`, `_m`,
+  `_rmaos`), `(none)` otherwise, or the extension of a file that is not `.dds`.
+
+Limits: no record but LTEX (and the TXST it names) is read, so a texture only a plugin's
+records name (a TXST used by a placed object, a race's or head part's texture and the
+normal map the engine finds beside a skin texture by name) counts as unread, and a record's
+texture set that replaces slot 3 is not seen; without `--data` a landscape diffuse is told
+by its folder; the game's own NIFs are not read, so a new path only a game NIF names would
+count as unread; alpha driven by a model's own clips is not seen (an NiAlphaController on
+the material is); a path is looked up as stored, so a NIF slot whose text ends in a stray
+character (a newline) is `missing`, as the engine finds no file for it either.
+
+Not used by the lab.
+
 ## `fnvtool spt list <archive>` → `fnv.spt.listing/1`, `fnvtool spt dump <source> [--path p]` → `fnv.spt.dump/1`
 
 SpeedTree parameter files (docs/spec-notes/speedtree.md). `list`: one row per `.spt` in

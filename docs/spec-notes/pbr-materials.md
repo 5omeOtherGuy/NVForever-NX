@@ -40,6 +40,7 @@ These choices are settled; pack authors and later versions can rely on them.
 | Height maps on the landscape's texture layers | **implemented** in source, off by default (#3322 stage 1, below: "Terrain layers: parallax"); seen running with the generated ground pack (test aid, 2026-11-22), not yet with a real pack |
 | Metallic | read with the ORM; acts where the view has a reflection cube while the setting Reflections on authored materials is on (`authored-reflections`, on by default, read at the start; `--graphics-only no-authored-reflections`), **held at 0** otherwise (section "Reflections on authored materials") |
 | A pack validator (`fnvtool pbr check`, `fnvtool pbr selftest`) | **implemented** (`crates/fnvtool/src/pbr_check.rs`, docs/cli-contract.md `fnv.pbr.check/1`) |
+| A survey of an existing texture pack (`fnvtool pbr survey`) | **implemented** (`crates/fnvtool/src/pbr_survey.rs`, docs/cli-contract.md `fnv.pbr.survey/1`; below: "Surveying a pack") |
 
 Sections marked "planned" describe how the engine will use a set once those stages land.
 Wherever this note says a member "will be read" or "will be accepted", stage 3 does so for
@@ -1078,7 +1079,9 @@ and is off by default and in both presets [design].
     The diffuses FalloutNV.esm's LTEX records name are opaque DXT1 in the base game's archives
     [observed: jojokengly, #3486; world.md §3], so nothing is read from them. Other layouts with alpha
     (DXT3, BC7, uncompressed) are left out and stay flat, one log line for the first. An alpha
-    that means something else would be read wrongly [hypothesis: none seen].
+    that means something else would be read wrongly [hypothesis: none seen]. The verdict is
+    `fnv_pbr::ground::ground_alpha`, which the engine and `fnvtool pbr survey` ("Surveying a
+    pack" below) share.
   - *Only while Terrain parallax is on* (and the run's Authored materials state is): the
     textures are made when the switch is on, so a player who leaves it off pays nothing. Switched
     on in a game, the loaded materials take theirs over some frames
@@ -1180,3 +1183,32 @@ The first time the index is asked for, the engine logs one line, e.g.
 `fnvtool pbr list --data <Data> [plugins…] [--mods <folder> | --mo2 <instance>]` prints
 every set with its state and, per member, the archive or loose folder that wins
 (`fnv.pbr.listing/1`, docs/cli-contract.md).
+
+## Surveying a pack
+
+[design] `fnvtool pbr survey <folder>… [--data <Data>] [--json <file>]` (docs/cli-contract.md,
+`fnv.pbr.survey/1`) reports what the engine will do with an existing texture pack's files,
+loose or in its `.bsa` archives, without running the game. It repeats for any pack the
+check #3486 made by hand, by the conventions that issue settled: a NIF's own slot-3 height
+map with the parallax flag is drawn when the height gate allows ("Height maps" above); a
+loose `_p` that no NIF of the pack names is not read; a landscape diffuse's DXT5 alpha is a
+terrain height when no set covers the layer ("Heights from a ground pack's diffuse alpha"
+above), and a layer is never faded by that alpha (#3820). Five groups: the pack's textures
+(replacers of the game's own told apart with `--data`) and whether the texture loader takes
+them; per NIF shape with slot 3, drawn, flat (with the gate's reason) or not loaded; the
+ground diffuses (with `--data`, those the LTEX records name, `fnv_world::land::ltex_diffuses`)
+and the verdict on their alpha; the sets under `textures\pbr\` (`pbr check`
+summarised, plus the `_orm` files the engine refuses); and the files nothing reads, counted
+by name suffix (`_p`, `_m`, `_rmaos`...).
+
+The survey and the engine share the decisions, so they cannot drift: the height gate
+(`fnv_pbr::height::height_gate`, which nvf-assets `authored::height_gate` and the material
+build's early test ask), the NiAlphaProperty blend mode and the shader-flag readers
+(`fnv_pbr::shape`), the ground-alpha verdict (`fnv_pbr::ground::ground_alpha`) and the `_orm`
+format rule (`fnv_pbr::orm_refusal`). What the engine decides on its own types (the walk of
+a model's properties, the alpha mode's later adjustments, whether tangents can be made, the
+texture loader's role rules) the survey follows in `crates/fnvtool/src/pbr_survey.rs`, each
+place naming the engine function it mirrors. Its counts are per NIF shape; the engine's exit
+summary ("game height maps: N material builds draw a NIF's own height map") counts material
+builds, one per shape each time a model is built, so the two differ in size but not in which
+shapes draw.

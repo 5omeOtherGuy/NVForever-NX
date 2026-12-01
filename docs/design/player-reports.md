@@ -299,13 +299,13 @@ yet, #5086).
   `NVF_REPORTS_ENDPOINT`; `NVF_REPORTS=0` sends nothing.
 - **Private** [owner, #5219 answer 2]: like every report. The server's `ref` names a
   result for the project (an issue, a Discord thread); there is no public page behind it.
-- **Where it goes**: as a hand report (§3.3, §8): `NVF_REPORTS_ENDPOINT` (a test server,
-  even in a developer or smoke run); nothing from a developer or test run without it;
-  `[Reports] Endpoint`; the project's server only from an official build (or with
-  `NVF_REPORTS_PRODUCTION=1`). Modified builds are to be accepted and marked [owner,
-  #5219 answer 3]: the result says `build.official`; whether a modified build may send to
-  the project's server at all is still the official-build rule above, a question for the
-  maintainer.
+- **Where it goes**: as a hand report (§3.3, §8), but for the official-build step:
+  `NVF_REPORTS_ENDPOINT` (a test server, even in a developer or smoke run); nothing from a
+  developer or test run without it; `[Reports] Endpoint`; else the project's server, from
+  any build. A build that is not official may send a benchmark result, marked by the
+  result's `build.official: false` [owner, #5219 answer 3: accepted and marked; confirmed
+  2026-12-01]. Hand reports and automatic sending (sessions, crashes) keep the
+  official-build gate (§8).
 - **What is sent**, `nvf-benchmark/1` [documented: `engine/nvforever/src/benchmark/upload.rs`,
   `payload`], made from the run's `benchmark.json`: `schema`, `install_id`; `build`
   (`version`, `revision`, `official`); `run` (`report_schema`, `route` builtin or custom,
@@ -336,8 +336,11 @@ yet, #5086).
   `benchmark: false` keeps it for a later start, with the server it was made for in
   `benchmark-<UTC time>-<pid>.endpoint` beside it (not sent) — except a result whose server
   came from `NVF_REPORTS_ENDPOINT` or from a run that never sends on its own (`--data`, a
-  test aid, split screen's player 2): that one is deleted, so a developer's run never
-  reaches the project's server at a later start (§8). At a later start with reports on,
+  test aid, split screen's player 2), or that a build that is not official made (its own
+  reports' sender, which sends kept results, does not run there without a server of its
+  own): that one is deleted, so a developer's run never reaches the project's server at a
+  later start (§8). A kept result may be sent at a later start [owner, confirmed
+  2026-12-01]. At a later start with reports on,
   before the server is asked anything, the reports' sender (§8) deletes kept results older
   than 14 days, written under another install ID or with no server recorded (or an empty
   one), and files naming a server whose result is gone. A result made for another server

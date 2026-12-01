@@ -9,8 +9,11 @@
 //!   the opt-in for that one result. `NVF_REPORTS=1` turns reports on without asking, as for
 //!   any run, and then sends only to `NVF_REPORTS_ENDPOINT`.
 //! - **Where it goes**: as a hand report ([`super::hand_destination`]): `NVF_REPORTS_ENDPOINT`;
-//!   nothing from a developer or test run without it; `[Reports] Endpoint`; the project's
-//!   server only from an official build. `NVF_REPORTS=0` sends nothing, endpoint or not.
+//!   nothing from a developer or test run without it; `[Reports] Endpoint`; else the
+//!   project's server, from any build: one that is not official sends too, marked by the
+//!   result's `build.official: false` [owner, #5219 answer 3, confirmed 2026-12-01]. Hand
+//!   reports and automatic sending keep the official-build gate. `NVF_REPORTS=0` sends
+//!   nothing, endpoint or not.
 //! - **On disk first**: `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, the JSON
 //!   as it is sent (before gzip). Accepted: moved to `reports\sent\`; when the move fails it
 //!   is deleted from `pending`, and when that fails too the file naming its server is
@@ -21,8 +24,9 @@
 //!   `benchmark: false`): kept for a later start, with the server it was made for beside it
 //!   (`benchmark-<time>-<pid>.endpoint`, not sent) — unless that server came from
 //!   `NVF_REPORTS_ENDPOINT` or the run is one that never sends on its own (`--data`, a test
-//!   aid, split screen's player 2): such a result is deleted, so a developer's run never
-//!   reaches the project's server at a later start (§8). The reports' sender sends a kept
+//!   aid, split screen's player 2), or the build is not official (its reports' sender, which
+//!   sends kept results, does not run without a server of its own): such a result is
+//!   deleted, so a developer's run never reaches the project's server at a later start (§8). The reports' sender sends a kept
 //!   result at a later start with reports on, only to the same server (a start sending to
 //!   another server leaves it as it is) and under the same install ID (upload.rs); turning
 //!   reports off or "Delete my reports" deletes it.
@@ -97,12 +101,19 @@ pub fn decide(i: &Inputs) -> Result<Sender, String> {
     if i.test_on && endpoint_env.is_none() {
         return Err("NVF_REPORTS=1 sends only to NVF_REPORTS_ENDPOINT, never to the project's server".into());
     }
-    let endpoint = super::hand_destination(endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), i.official, i.production)?;
+    // A build that is not official may send a benchmark result to the project's server,
+    // marked by the result's `build.official: false` [owner, #5219 answer 3; confirmed
+    // 2026-12-01]: the official-build step of the hand report's rule is passed as met. Every
+    // other step holds (a run `forced_off` reaches only `NVF_REPORTS_ENDPOINT`); hand reports
+    // (form.rs) and automatic sending keep the official-build gate.
+    let endpoint = super::hand_destination(endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), true, i.production)?;
     Ok(Sender {
         install_id: install_id.clone(),
         delete_token: delete_token.clone(),
         endpoint,
-        keep_for_later: endpoint_env.is_none() && i.forced_off.is_none() && !i.test_on,
+        // Only an official build keeps a result: elsewhere the reports' own sender, which
+        // sends kept results, does not run without a server of its own (`super::choose`).
+        keep_for_later: endpoint_env.is_none() && i.forced_off.is_none() && !i.test_on && i.official,
     })
 }
 
@@ -306,7 +317,7 @@ pub fn line(endpoint: &str, a: &Attempt, place: &Place) -> String {
         ),
         Place::Deleted => format!("benchmark upload: refused by {endpoint} ({}); the copy in the reports folder is deleted", a.why),
         Place::Kept(p) => format!("{not_sent}; the result waits in {} for a later start with reports on, to the same server", p.display()),
-        Place::NotKept => format!("{not_sent}; not kept for a later start (a test server, or a developer or test run): deleted from the reports folder"),
+        Place::NotKept => format!("{not_sent}; not kept for a later start (a test server, a developer or test run, or a build that is not official): deleted from the reports folder"),
     }
 }
 
@@ -500,8 +511,21 @@ mod tests {
 
     #[test]
     fn the_gates_of_automatic_sending_hold() {
+        // A build that is not official sends a benchmark result to the project's server
+        // (#5219 answer 3), with reports on, outside a developer or test run.
         let local = Inputs { official: false, ..on() };
-        assert!(decide(&local).unwrap_err().contains("only official releases"), "a local build, no endpoint");
+        assert_eq!(decide(&local).unwrap().endpoint, upload::DEFAULT_ENDPOINT, "a local build, reports on");
+        assert!(decide(&Inputs { send: Some(false), ..local.clone() }).unwrap_err().starts_with(REPORTS_OFF), "reports off");
+        assert!(decide(&Inputs { env_off: true, ..local.clone() }).unwrap_err().contains("NVF_REPORTS=0"));
+        let local_dev = Inputs { forced_off: Some("a developer or smoke run (--data)"), ..local.clone() };
+        assert!(decide(&local_dev).unwrap_err().starts_with("This run does not send reports (a developer or smoke run"), "--data");
+        // The hand report's rule for the same build is unchanged: refused without a server of
+        // its own or NVF_REPORTS_PRODUCTION.
+        assert_eq!(
+            super::super::hand_destination(None, None, None, false, false),
+            Err("This build does not send reports: only official releases send to the project's server".to_string())
+        );
+        assert_eq!(super::super::hand_destination(None, None, None, false, true), Ok(upload::DEFAULT_ENDPOINT.to_string()));
         assert_eq!(decide(&Inputs { production: true, ..local.clone() }).unwrap().endpoint, upload::DEFAULT_ENDPOINT);
         let env = Inputs { endpoint_env: Some("http://127.0.0.1:9/".into()), ..local.clone() };
         assert_eq!(decide(&env).unwrap().endpoint, "http://127.0.0.1:9", "a test server");
@@ -516,7 +540,9 @@ mod tests {
     #[test]
     fn only_a_players_run_to_its_configured_server_keeps_a_result() {
         assert!(decide(&on()).unwrap().keep_for_later, "official, reports on, the project's server");
-        assert!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), official: false, ..on() }).unwrap().keep_for_later);
+        assert!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), ..on() }).unwrap().keep_for_later);
+        assert!(!decide(&Inputs { official: false, ..on() }).unwrap().keep_for_later, "a build that is not official");
+        assert!(!decide(&Inputs { ini_endpoint: Some("https://self.example".into()), official: false, ..on() }).unwrap().keep_for_later);
         let env = decide(&Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), ..on() }).unwrap();
         assert!(!env.keep_for_later, "NVF_REPORTS_ENDPOINT");
         let dev = Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), forced_off: Some("a developer or smoke run (--data)"), ..on() };

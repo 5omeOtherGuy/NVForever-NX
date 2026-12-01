@@ -189,6 +189,10 @@ pub enum ExtCmd {
         /// depend on what the player installed.
         #[arg(long)]
         no_data_files: bool,
+        /// Also compile the user-defined function files (`NVSE\user_defined_functions`)
+        /// without running them, and list the functions each calls that nothing knows.
+        #[arg(long)]
+        udf: bool,
     },
     /// Write the compiled script units that have no source text (route 1 input) to a
     /// directory: each unit's bytes as `<n>.scda`, and `units.json` with its plugin, owner,
@@ -328,7 +332,7 @@ pub fn run(cmd: ExtCmd) -> anyhow::Result<Value> {
             }
             Ok(doc)
         }
-        ExtCmd::ScriptRunner { lo, schema, functions, roots, run, detail, no_data_files } => script_runner(&lo, &schema, functions, roots, run, detail, no_data_files),
+        ExtCmd::ScriptRunner { lo, schema, functions, roots, run, detail, no_data_files, udf } => script_runner(&lo, &schema, functions, roots, run, detail, no_data_files, udf),
         ExtCmd::Queries { lo, schema, functions, steps, start_cell, save, trace, ini, config } => {
             // Mods' files as `script run` sees them: the Data folder (and its archives)
             // read-only, `--config` for Data\Config; nothing is written to disk.
@@ -507,7 +511,8 @@ pub(crate) fn query_input(job: &Value, start_cell: Option<&str>) -> anyhow::Resu
 }
 
 /// `ext script-runner`: the Script Runner files of `roots` and Data, compiled (and run).
-fn script_runner(lo: &LoadOrderArgs, schema: &Path, functions: Option<PathBuf>, mut roots: Vec<PathBuf>, run: bool, detail: bool, no_data_files: bool) -> anyhow::Result<Value> {
+#[allow(clippy::too_many_arguments)]
+fn script_runner(lo: &LoadOrderArgs, schema: &Path, functions: Option<PathBuf>, mut roots: Vec<PathBuf>, run: bool, detail: bool, no_data_files: bool, udf: bool) -> anyhow::Result<Value> {
     use fnv_game::script_runner::{Moment, SrRun};
     let fp = functions.unwrap_or_else(|| schema.join("..").join("script").join("functions.json"));
     let vfs = std::sync::Arc::new(fnv_vfs::Vfs::open_for_plugins(&lo.data_dir, &lo.plugins).ok());
@@ -544,6 +549,18 @@ fn script_runner(lo: &LoadOrderArgs, schema: &Path, functions: Option<PathBuf>, 
         "failed": failed,
         "compile": compiled,
     });
+    if udf {
+        let udfs = g.compile_udf_files();
+        let failed = udfs.iter().filter(|r| r.result.is_err()).count();
+        doc["udf"] = json!({
+            "files": udfs.len(),
+            "failed": failed,
+            "rows": udfs.iter().map(|r| match &r.result {
+                Ok(u) => json!({"file": r.path, "ok": true, "unknown": u}),
+                Err(e) => json!({"file": r.path, "ok": false, "error": e}),
+            }).collect::<Vec<_>>(),
+        });
+    }
     if run {
         let restart = rows(g.run_script_runner(Moment::Restart));
         g.new_game();
@@ -1176,7 +1193,7 @@ End
             data_dir: data.clone(),
             plugins: vec!["OwnedSR.esm".into()],
         };
-        let doc = script_runner(&lo, &root().join("schemas/fnv"), None, vec![mods.clone()], true, true, true).unwrap();
+        let doc = script_runner(&lo, &root().join("schemas/fnv"), None, vec![mods.clone()], true, true, true, false).unwrap();
         assert_eq!(doc["schema"], "fnv.ext.script_runner/1");
         assert_eq!(doc["files"], 2);
         assert_eq!(doc["compiled"], 2);
@@ -1194,7 +1211,7 @@ End
         // Absent gx_ files: ran.exit stays empty.
         std::fs::remove_file(scripts.join("gr_start.txt")).unwrap();
         std::fs::remove_file(scripts.join("gx_flush.txt")).unwrap();
-        let empty = script_runner(&lo, &root().join("schemas/fnv"), None, vec![mods], true, false, true).unwrap();
+        let empty = script_runner(&lo, &root().join("schemas/fnv"), None, vec![mods], true, false, true, false).unwrap();
         assert_eq!(empty["files"], 0);
         assert_eq!(empty["ran"]["exit"], json!([]));
 

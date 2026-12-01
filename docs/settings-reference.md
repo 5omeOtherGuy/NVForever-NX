@@ -1898,7 +1898,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `PipBoyGlance`: Pip-Boy glance
 
-- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy.
+- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change page, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy.
 - In full: On: the Pip-Boy Glance key raises the whole Pip-Boy while you keep moving, with no
   pause: the world, the AI and the clock run, and scripts see no menu open. Every page, tab
   and action of the full Pip-Boy works as it does paused: STATS (Status, S.P.E.C.I.A.L.,
@@ -1909,8 +1909,8 @@ graphics preset leaves the switch off. Enhanced turns it on.
   goes on (W, A, S, D, Space, Shift, Ctrl as bound are the walk's, not the pages'), and the
   game's other controls (attack, Activate, aim, Auto Move and the rest) are held until it
   is down again. The pointer, clicks, drags and the wheel are the pages'; the arrows, Enter,
-  Backspace, F1 to F3, R and X are theirs too; Q and E change the tab: the Controls tab's
-  Glance Tab Left and Right, which act only while it is up, so they may share a key with
+  Backspace, F1 to F3, R and X are theirs too (Left and Right step the page's own tabs); Q and
+  E change the page, STATS, ITEMS, DATA, round: the Controls tab's Glance Tab Left and Right, which act only while it is up, so they may share a key with
   a game control (Q is Auto Move and E Activate by default, idle meanwhile); two glance
   controls cannot share one. It opens on the page last shown. Esc or the glance key puts
   it down; Tab makes it the full Pip-Boy (the game pauses). Using an aid item (a Stimpak,

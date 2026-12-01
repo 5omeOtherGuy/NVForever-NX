@@ -2034,7 +2034,7 @@ name = "简体中文"
 
 # [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Pip-Boy 瞥视"
-"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy." = "开启：按下“Pip-Boy 瞥视”键（在控制选项卡中设置）可在继续移动时抬起整个 Pip-Boy：状态、物品和数据，用指针操作，不暂停。W、A、S、D 继续移动，Q 和 E 切换选项卡，使用辅助物品或快速旅行会放下它，Tab 将其变为完整的 Pip-Boy。"
+"On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change page, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy." = "开启：按下“Pip-Boy 瞥视”键（在控制选项卡中设置）可在继续移动时抬起整个 Pip-Boy：状态、物品和数据，用指针操作，不暂停。W、A、S、D 继续移动，Q 和 E 切换页面，使用辅助物品或快速旅行会放下它，Tab 将其变为完整的 Pip-Boy。"
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "正在同步..."

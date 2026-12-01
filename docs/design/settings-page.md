@@ -193,7 +193,7 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category
 [observed: #1953], hence Interface there.
 
-The glance's two tab controls (Controls, Glance Tab Left and Right) are the one exception to
+The glance's two page controls (Controls, Glance Tab Left and Right: STATS, ITEMS, DATA) are the one exception to
 "a new NVForever control ships unbound": they are Q and E, but only inside the glance's input
 mode (`bindings::Control::in_glance`, `ControlHold`). While the glance is up the game's other
 controls are held, so Q and E (Auto Move and Activate in the game) do nothing else; with it

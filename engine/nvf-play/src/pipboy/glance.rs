@@ -173,7 +173,7 @@ pub(super) fn setup(app: &mut App) {
             key: SETTING_KEY,
             group: crate::pause::GROUP_MENUS,
             label: "Pip-Boy glance",
-            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change tab, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy.",
+            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change page, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy.",
             switches: "",
             get: |w| w.resource::<Glance>().on,
             set: |w, on| w.resource_mut::<Glance>().on = on,
@@ -338,19 +338,27 @@ pub(super) fn lower_on_events(mut used: MessageReader<ItemUsed>, mut travel: Mes
     }
 }
 
-/// Q and E, the glance's own tab controls ([`Control::GlanceTabPrev`] and
+/// Q and E, the glance's own controls ([`Control::GlanceTabPrev`] and
 /// [`Control::GlanceTabNext`], read only while the live Pip-Boy is up, so they may share a key
-/// with a game control, which is held meanwhile): the page's previous and next tab. Left and
-/// Right do the same, as on the full Pip-Boy (`super::keys`).
+/// with a game control, which is held meanwhile): the previous and next page, STATS, ITEMS,
+/// DATA, round [design, owner 2026-11-30: "q and e change tabs like stat inv data though and
+/// arrow keys sub tabs only"]. Left and Right step the page's own tabs, as on the full
+/// Pip-Boy (`super::keys`).
 pub(super) fn tab_keys(input: ControlInput, pip: Res<PipBoy>, mut out: MessageWriter<PipBoyInput>) {
     if !(pip.live && pip.open()) {
         return;
     }
     for (c, by) in [(Control::GlanceTabPrev, -1), (Control::GlanceTabNext, 1)] {
         if input.just_pressed(c) {
-            out.write(PipBoyInput::StepTab(by));
+            out.write(PipBoyInput::Page(step_page(pip.page, by)));
         }
     }
+}
+
+/// The page `by` buttons along from `page`, going round.
+fn step_page(page: Page, by: i32) -> Page {
+    let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0) as i32;
+    Page::ALL[(at + by).rem_euclid(Page::ALL.len() as i32) as usize]
 }
 
 /// The glance's phase and clip, as the Pip-Boy's while it is the live one, else down: what the
@@ -390,6 +398,16 @@ pub(super) fn hold_controls(pip: Res<PipBoy>, bindings: Res<crate::bindings::Bin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q and E step the page, STATS, ITEMS, DATA, going round; the arrows are left to the
+    /// page's own tabs.
+    #[test]
+    fn q_and_e_step_the_page_round() {
+        assert_eq!(step_page(Page::Items, -1), Page::Stats);
+        assert_eq!(step_page(Page::Items, 1), Page::Data);
+        assert_eq!(step_page(Page::Data, 1), Page::Stats);
+        assert_eq!(step_page(Page::Stats, -1), Page::Data);
+    }
     use crate::bindings::{Binding, Bindings};
     use super::super::HOLD_SECONDS;
     use fnv_game::game::menus;

@@ -127,8 +127,8 @@ and nothing repeats them.
 stage b it goes into the lighting** (§3.1.2): it scales the ambient light and the lamps that cast
 no shadow, never the sun, the moon or highlights. The placement described below and in §3.1.1,
 a factor multiplied into the picture, is kept as the fallback (`NVF_PLAY_DEBUG_AO=post`, and
-what runs while the lighting hook is not in place). The older estimate described next stays in
-the code as a fallback too (`NVF_PLAY_DEBUG_AO=old`, on the picture, §6). Both share everything
+what runs while the lighting hook is not in place). The older estimate described next was a
+fallback too (`NVF_PLAY_DEBUG_AO=old`, on the picture) until #5170 removed it. Both shared everything
 but the estimate and the denoise: the inputs, half resolution, the picture's two placements
 (after tonemapping, or before a temporal upscaler), the radius, the screen-radius cap, the far
 fade and the output.
@@ -205,6 +205,16 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   not occlude it. Until #5168 the bias lowered the sample's cosine by 0.03 instead, which
   capped every horizon at 0.97 and hid the near side's occlusion on floors seen at less
   than about 14°.
+- **Depth pyramid** [design: engineering choice, #5170]: steps reaching 8 pixels or more read
+  a half-, quarter- or eighth-resolution copy of the depth (`depth_pyramid`, `R32Float`,
+  mip ⌊log₂(reach / 4)⌋, at most the third) instead of the full-resolution depth, which bounds
+  the far steps' memory reads; the steps nearer than 8 pixels (the contact shadows) keep the
+  full resolution. Each coarser texel holds the second smallest of the four depths beneath it
+  (`second_smallest`, reverse z: the second farthest), a depth one of them really has, never
+  a blend across a silhouette, so a one-pixel leaf does not grow in the coarser levels. Its
+  first level reads through `depth_at`, so the sky and first-person shapes stay out of it.
+  Under an upscaler's expanded depth (`NVF_AO_BEFORE_FSR=0`, the drawn and the picture's
+  sizes differ) the full resolution is read at every step.
 - **Pattern**: the slice turn from the 4 × 4 ordered pattern per half-resolution texel (as
   before), the steps' offset from the same cell's sixteen values in another order
   (i → 7i + 5 mod 16), so the denoise's 4 × 4 texels hold every turn and every offset
@@ -235,8 +245,8 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   foliage averages over most of the sixteen turns again while planes keep the sharp
   plane-aware result; no hard switch, which would draw an edge of its own. The same 16 texel
   reads serve both. A pixel no texel takes at all takes the texel nearest its own distance,
-  as before. The old estimate keeps its own blur (within 5 % of the pixel's distance), so
-  `NVF_PLAY_DEBUG_AO=old` draws the old picture to within rounding [observed, 2026-11-18, main
+  as before. The old estimate kept its own blur (within 5 % of the pixel's distance), so
+  `NVF_PLAY_DEBUG_AO=old` drew the old picture to within rounding (until #5170) [observed, 2026-11-18, main
   session's runs: against a build of main with the switch on, Doc Mitchell's house at 1920 x 1080,
   2 % of the pixels differ by one level of 255 and 57 pixels by more, where two runs of main
   differ in none; the Goodsprings street differs as much as two runs of main do]; its cost is to be measured (both estimates
@@ -269,7 +279,7 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   half resolution, depth-aware denoise` each time the occlusion turns on on the main camera;
   since stage b the line goes on with what runs (§3.1.2), on the picture `, on the picture
   (NVF_PLAY_DEBUG_AO=post)` (`old estimate (12-sample spiral, NVF_PLAY_DEBUG_AO)` with the
-  old estimate; smoke scenarios `ambient-occlusion-gtao`, `ambient-occlusion-gtao-fsr`, both
+  old estimate, until #5170; smoke scenarios `ambient-occlusion-gtao`, `ambient-occlusion-gtao-fsr`, both
   with `NVF_PLAY_DEBUG_AO=post` since stage b).
 
 **Not done** (in this stage; stage b, §3.1.2, did the first):
@@ -408,7 +418,8 @@ At strength 0.8 with no remedy the player still saw the shimmer; with `thin+soft
 shimmer nor halos [observed 2026-11-18, the player's play test]. `thin+soft` is the lighting's
 default [engineering choice: the player's; `thin+wide+soft` measured a little steadier and was
 not played]; the picture placement keeps none, and `NVF_PLAY_DEBUG_AO_VARIANT=none` gives the
-plain estimate in either. The other remedies stay in the aid for comparisons.
+plain estimate in either. `slices3`/`slices4`, `steps8`, `soft` and `thin` stay in the aid for
+comparisons; #5170 removed `wide`, `wide6` and `nearest` (their rows above stay as measured).
 
 Re-measured after #5168's symmetric denoise and 3 × 3 upsample, with the same street, crops,
 24 frames and metric, at 1920 × 1080 with 4x multisampling, on the lighting's own factor
@@ -421,9 +432,13 @@ Re-measured after #5168's symmetric denoise and 3 × 3 upsample, with the same s
 | before #5168, `thin` | 1.14 | 2.50 |
 | #5168, `thin+soft` | 0.93 | 2.05 |
 | #5168, `thin` | 1.07 | 2.60 |
+| #5170 (depth pyramid), `thin+soft` | 0.81 | 1.79 |
+| #5170 (depth pyramid), `thin` | 0.96 | 2.36 |
 
 The new denoise and upsample do not stand in for `soft`: `thin` alone still shimmers more, so
-`thin+soft` stays the default [design: the owner's play-tested choice, kept]. On the picture
+`thin+soft` stays the default [design: the owner's play-tested choice, kept]. The depth
+pyramid's outer steps (#5170) are steadier again, `thin+soft` about 15 % below main's; its
+two runs differed by 6 % on bush 1. On the picture
 placement's occlusion (`view`), the numbers in the table above's terms: `thin+soft` 0.51 / 1.03
 before and 0.52 / 1.15 after, `thin` 0.70 / 1.60 and 0.67 / 1.81.
 
@@ -504,7 +519,7 @@ cost and the pictures (the main session's in-game run).
 **The depth resolved once under multisampling** (2026-11-19; frame-rate-audit §9 "What is
 left": 0.3 of the pass's 0.6 ms at 1440p 4x was reading the multisampled depth). With a
 multisampled prepass, `ssao.rs` `resolve_depth` first writes sample 0 (the sample every pass
-read; with the aid's `nearest`, the nearest sample) into a single-sampled `Depth32Float`
+read; the aid's `nearest`, the nearest sample, until #5170 removed it) into a single-sampled `Depth32Float`
 texture at the prepass's size (`ssao.wesl` `resolve_depth`, a depth-writing fullscreen pass),
 and the occlusion, denoise and picture passes read that with their single-sampled pipelines:
 one coherent read a pixel instead of 26 reads a half-resolution texel from the multisampled
@@ -5370,15 +5385,18 @@ elevation, and the casters each cascade of each light drew; with sun shadows on 
 Debug switch `NVF_PLAY_DEBUG_AO` (read once at the start; for before/after pictures and cost
 runs of the ambient occlusion, §3.1.1, §3.1.2): unset, empty, `0`, `off` or `false` put the
 ground-truth estimate in the lighting (the default), `view-lighting` does that and draws the
-factor each fragment took; on the picture, `post` runs the ground-truth estimate, `old` the old
-estimate and its blur, `view` the ground-truth estimate's factor alone as a grey picture,
-`view-old` the old one's. Anything else is unknown (a warning; the default runs).
+factor each fragment took; on the picture, `post` runs the ground-truth estimate, `view` its
+factor alone as a grey picture. Anything else is unknown (a warning; the default runs). Since
+#5170 only `post` is read in every build (smoke scenarios run the picture placement with it);
+`view-lighting`, `view` and the aids below are developer aids (builds with `dev-aids`, §3.23),
+and the old estimate (`old`, `view-old`) is gone.
 `NVF_PLAY_DEBUG_AO_STRENGTH=<number>` (read once at the start) replaces the ground-truth
 estimate's strength (0.92 in the lighting, `LIGHTING_STRENGTH`; 0.46 on the picture,
-`GTAO_STRENGTH`), held to 0..1; the old estimate keeps its 0.55; the log line then names it
+`GTAO_STRENGTH`), held to 0..1; the log line then names it
 `strength <number> (NVF_PLAY_DEBUG_AO_STRENGTH)`. `NVF_PLAY_DEBUG_AO_VARIANT=<names>` picks the
-remedies for the plants' shimmer (unset: `thin+soft` in the lighting, none on the picture;
-`none` the plain estimate), `NVF_PLAY_DEBUG_AO_LAMPS=<0..1>` the lamps' weight in the lighting
+remedies for the plants' shimmer from `slices3`/`slices4`, `steps8`, `soft` and `thin` (unset:
+`thin+soft` in the lighting, none on the picture; `none` the plain estimate; `wide`, `wide6`
+and `nearest` were removed by #5170), `NVF_PLAY_DEBUG_AO_LAMPS=<0..1>` the lamps' weight in the lighting
 (default 1, 0 the ambient term alone), `NVF_PLAY_DEBUG_AO_EXPONENT=<0.1..2>` its exponent
 (default 1). Before a temporal upscaler
 the grey replaces the HDR picture and still passes through the upscaler and tonemapping;

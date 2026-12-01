@@ -1,0 +1,441 @@
+//! `pbr survey` on packs written by the tests: NIFs built in code (20.2.0.7, user version 11,
+//! BS version 34, the layout of `crates/fnv-nif/tests/synthetic.rs` and `schemas/nif`), DDS
+//! headers and blocks built in code, archives written with fnv-bsa. No game data, no file of
+//! any mod.
+
+use super::*;
+use crate::pbr_check::dx10_dds;
+
+fn schema() -> Schema {
+    Schema::load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap()
+}
+
+fn fresh(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("nvf-fnvtool-survey-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn put(dir: &Path, rel: &str, bytes: &[u8]) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, bytes).unwrap();
+}
+
+/// An archive at `dir\name` holding `files` (game path with `\`, contents), uncompressed.
+fn archive(dir: &Path, name: &str, files: &[(&str, Vec<u8>)]) {
+    use fnv_bsa::{encode_block, flags, write_archive, WriteFile, WriteFolder};
+    let mut folders: Vec<WriteFolder> = Vec::new();
+    for (path, bytes) in files {
+        let (folder, file) = path.rsplit_once('\\').unwrap();
+        let f = WriteFile { name: file.as_bytes().to_vec(), size_flag_bits: 0, data: encode_block(bytes, false, None) };
+        match folders.iter_mut().find(|w| w.name == folder.as_bytes()) {
+            Some(w) => w.files.push(f),
+            None => folders.push(WriteFolder { name: folder.as_bytes().to_vec(), files: vec![f] }),
+        }
+    }
+    let mut out = Vec::new();
+    write_archive(&mut out, flags::DIR_NAMES | flags::FILE_NAMES, 0x3, 0, &folders).unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(name), out).unwrap();
+}
+
+// --- DDS files [documented: Microsoft, "DDS_HEADER", "DDS_HEADER_DXT10", "Block Compression"].
+
+/// A legacy DDS of one level with FourCC `fourcc`, `w`×`h`, then `payload`.
+fn legacy(fourcc: &[u8; 4], w: u32, h: u32, payload: &[u8]) -> Vec<u8> {
+    let mut b = vec![0u8; 128];
+    b[..4].copy_from_slice(b"DDS ");
+    for (at, v) in [(4usize, 124u32), (8, 0x1007), (12, h), (16, w), (28, 1), (76, 32), (80, 4), (108, 0x1000)] {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b[84..88].copy_from_slice(fourcc);
+    b.extend_from_slice(payload);
+    b
+}
+
+/// An opaque DXT1 of 4×4 (colour 0 above colour 1).
+fn dxt1() -> Vec<u8> {
+    legacy(b"DXT1", 4, 4, &[0xFF, 0xFF, 0, 0, 0, 0, 0, 0])
+}
+
+/// A DXT5 of 4×4 whose alpha endpoints are `a0`, `a1`: every texel on `a0`, the last on `a1`.
+fn dxt5(a0: u8, a1: u8) -> Vec<u8> {
+    let mut blk = [0u8; 16];
+    blk[0] = a0;
+    blk[1] = a1;
+    blk[7] = 0b0010_0000;
+    legacy(b"DXT5", 4, 4, &blk)
+}
+
+const BC4_UNORM: u32 = 80;
+const BC5_UNORM: u32 = 83;
+
+// --- NIF files.
+
+fn words(out: &mut Vec<u8>, values: &[u32]) {
+    out.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+}
+
+fn floats(out: &mut Vec<u8>, values: &[f32]) {
+    out.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+}
+
+fn nif(blocks: &[(&str, Vec<u8>)], strings: &[&str]) -> Vec<u8> {
+    fn string(out: &mut Vec<u8>, s: &str) {
+        words(out, &[s.len() as u32]);
+        out.extend(s.as_bytes());
+    }
+    let mut out = b"Gamebryo File Format, Version 20.2.0.7\n".to_vec();
+    words(&mut out, &[0x1402_0007]);
+    out.push(1);
+    words(&mut out, &[11, blocks.len() as u32, 34]);
+    out.extend([1, 0, 1, 0, 1, 0]);
+    let mut types: Vec<&str> = vec![];
+    for (kind, _) in blocks {
+        if !types.contains(kind) {
+            types.push(kind);
+        }
+    }
+    out.extend((types.len() as u16).to_le_bytes());
+    for kind in &types {
+        string(&mut out, kind);
+    }
+    for (kind, _) in blocks {
+        out.extend((types.iter().position(|t| t == kind).unwrap() as u16).to_le_bytes());
+    }
+    for (_, block) in blocks {
+        words(&mut out, &[block.len() as u32]);
+    }
+    words(&mut out, &[strings.len() as u32, strings.iter().map(|s| s.len()).max().unwrap_or(0) as u32]);
+    for s in strings {
+        string(&mut out, s);
+    }
+    words(&mut out, &[0]);
+    for (_, block) in blocks {
+        out.extend(block);
+    }
+    words(&mut out, &[1, 0]);
+    out
+}
+
+/// NiAVObject fields: name (string index), no extra data or controller, flags 14, identity
+/// transform, these properties, no collision.
+fn av_object(name: u32, properties: &[u32]) -> Vec<u8> {
+    let mut out = vec![];
+    words(&mut out, &[name, 0, u32::MAX, 14]);
+    floats(&mut out, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+    words(&mut out, &[properties.len() as u32]);
+    words(&mut out, properties);
+    words(&mut out, &[u32::MAX]);
+    out
+}
+
+fn node(children: &[u32]) -> Vec<u8> {
+    let mut out = av_object(0, &[]);
+    words(&mut out, &[children.len() as u32]);
+    words(&mut out, children);
+    words(&mut out, &[0]);
+    out
+}
+
+fn strips(properties: &[u32], data: u32) -> Vec<u8> {
+    let mut out = av_object(1, properties);
+    words(&mut out, &[data, u32::MAX, 0, u32::MAX]);
+    out.push(0);
+    out
+}
+
+/// A square of one strip, with texture coordinates and normals as asked.
+fn strips_data(uv: bool, normals: bool) -> Vec<u8> {
+    let mut out = vec![];
+    words(&mut out, &[0]);
+    out.extend(4u16.to_le_bytes());
+    out.extend([0, 0, 1]);
+    floats(&mut out, &[0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0]);
+    out.extend(u16::from(uv).to_le_bytes());
+    out.push(u8::from(normals));
+    if normals {
+        floats(&mut out, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    }
+    floats(&mut out, &[50.0, 50.0, 0.0, 71.0]);
+    out.push(0);
+    if uv {
+        floats(&mut out, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    }
+    out.extend(0u16.to_le_bytes());
+    words(&mut out, &[u32::MAX]);
+    for v in [2u16, 1, 4] {
+        out.extend(v.to_le_bytes());
+    }
+    out.push(1);
+    for v in [0u16, 1, 2, 3] {
+        out.extend(v.to_le_bytes());
+    }
+    out
+}
+
+/// BSShaderPPLightingProperty with these shader flags and its texture set at block `set`.
+fn lit_shader(flags: u32, set: u32) -> Vec<u8> {
+    let mut out = vec![];
+    words(&mut out, &[u32::MAX, 0, u32::MAX]);
+    out.extend(1u16.to_le_bytes());
+    words(&mut out, &[1, flags, 0]);
+    floats(&mut out, &[1.0]);
+    words(&mut out, &[3, set]);
+    floats(&mut out, &[0.0]);
+    words(&mut out, &[0]);
+    floats(&mut out, &[4.0, 1.0]);
+    out
+}
+
+fn texture_set(paths: &[&str]) -> Vec<u8> {
+    let mut out = vec![];
+    words(&mut out, &[paths.len() as u32]);
+    for p in paths {
+        words(&mut out, &[p.len() as u32]);
+        out.extend(p.as_bytes());
+    }
+    out
+}
+
+/// NiAlphaProperty with these flags and threshold.
+fn alpha_property(flags: u16, threshold: u8) -> (&'static str, Vec<u8>) {
+    let mut out = vec![];
+    words(&mut out, &[u32::MAX, 0, u32::MAX]);
+    out.extend(flags.to_le_bytes());
+    out.push(threshold);
+    ("NiAlphaProperty", out)
+}
+
+/// NiStencilProperty (20.1.0.3+ layout) drawing both faces.
+fn both_faces() -> (&'static str, Vec<u8>) {
+    let mut out = vec![];
+    words(&mut out, &[u32::MAX, 0, u32::MAX]);
+    out.extend((3u16 << 10).to_le_bytes());
+    words(&mut out, &[0, u32::MAX]);
+    ("NiStencilProperty", out)
+}
+
+/// A model of one shape: a lit shader with `flags` and texture set `slots`, the `extra`
+/// properties, and a square with texture coordinates and normals as asked.
+fn model(flags: u32, slots: &[&str], extra: &[(&'static str, Vec<u8>)], uv: bool, normals: bool) -> Vec<u8> {
+    let n = extra.len() as u32;
+    let mut props = vec![2u32];
+    props.extend((0..n).map(|i| 4 + i));
+    let mut blocks: Vec<(&str, Vec<u8>)> = vec![
+        ("BSFadeNode", node(&[1])),
+        ("NiTriStrips", strips(&props, 4 + n)),
+        ("BSShaderPPLightingProperty", lit_shader(flags, 3)),
+        ("BSShaderTextureSet", texture_set(slots)),
+    ];
+    blocks.extend(extra.iter().cloned());
+    blocks.push(("NiTriStripsData", strips_data(uv, normals)));
+    nif(&blocks, &["Root", "Shape"])
+}
+
+const PARALLAX: u32 = 1 << 11;
+
+/// The fixture pack, its archive, and a Data folder with one archive of "game" files.
+fn fixture(tag: &str) -> (PathBuf, PathBuf) {
+    let root = fresh(tag);
+    let (pack, data) = (root.join("pack"), root.join("Data"));
+    let slots = |d: &str, h: &str| [format!(r"textures\t\{d}.dds"), format!(r"textures\t\{d}_n.dds"), String::new(), h.to_string()];
+    let m = |name: &str, flags: u32, s: [String; 4], extra: &[(&'static str, Vec<u8>)], uv: bool, normals: bool| {
+        let refs: Vec<&str> = s.iter().map(String::as_str).collect();
+        put(&pack, &format!("meshes/t/{name}.nif"), &model(flags, &refs, extra, uv, normals));
+    };
+    let p = r"textures\t\rock_p.dds";
+    m("opaque", PARALLAX, slots("rock", p), &[], true, true);
+    m("blended", PARALLAX, slots("glass", p), &[alpha_property(0x10ED, 0)], true, true);
+    m("blendopaque", PARALLAX, slots("rock", p), &[alpha_property(0x10ED, 0)], true, true);
+    m("tested", PARALLAX, slots("rock", p), &[alpha_property(0x12EC, 128)], true, true);
+    m("twosided", PARALLAX, slots("rock", p), &[both_faces()], true, true);
+    m("decal", PARALLAX | 1 << 26, slots("rock", p), &[], true, true);
+    m("refract", PARALLAX | 1 << 15, slots("rock", p), &[], true, true);
+    m("nonormals", PARALLAX, slots("rock", p), &[], true, false);
+    m("nouv", PARALLAX, slots("rock", p), &[], false, true);
+    m("gone", PARALLAX, slots("rock", r"textures\t\gone_p.dds"), &[], true, true);
+    m("cut", PARALLAX, slots("rock", r"textures\t\cut_p.dds"), &[], true, true);
+    m("noflag", 0, slots("rock", r"textures\t\noflag_p.dds"), &[], true, true);
+    m("gameheight", PARALLAX, slots("rock", r"textures\t\vanilla_p.dds"), &[], true, true);
+    m("rubble", 0, [r"textures\landscape\rubble01.dds".into(), String::new(), String::new(), String::new()], &[], true, true);
+
+    put(&pack, "textures/t/rock.dds", &dxt1());
+    put(&pack, "textures/t/rock_n.dds", &dx10_dds(BC5_UNORM, 4, 4, 3, 0));
+    put(&pack, "textures/t/rock_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(&pack, "textures/t/glass.dds", &dxt5(0, 0));
+    put(&pack, "textures/t/cut_p.dds", &dx10_dds(BC4_UNORM, 8, 8, 4, -16));
+    put(&pack, "textures/t/noflag_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(&pack, "textures/t/loose_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(&pack, "textures/t/metal_rmaos.dds", &dxt1());
+    put(&pack, "textures/t/onechannel.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(&pack, "textures/landscape/sand01.dds", &dxt5(200, 255));
+    put(&pack, "textures/landscape/gravel01.dds", &dxt5(200, 205));
+    put(&pack, "textures/landscape/dirt01.dds", &dxt1());
+    put(&pack, "textures/landscape/dirt01_n.dds", &dxt1());
+    put(&pack, "textures/landscape/rubble01.dds", &dxt1());
+    put(&pack, "textures/landscape/stone01.dds", &dxt5(0, 255));
+    put(&pack, "textures/landscape/lod/far01.dds", &dxt1());
+    put(&pack, "textures/pbr/landscape/stone01_p.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(&pack, "textures/pbr/t/crate_orm.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(&pack, "textures/pbr/t/lonely_n.dds", &dx10_dds(BC5_UNORM, 4, 4, 3, 0));
+    archive(&pack, "Pack - Textures.bsa", &[(r"textures\t\fromarchive.dds", dxt1())]);
+
+    archive(&data, "Fallout - Textures.bsa", &[(r"textures\t\rock.dds", dxt1()), (r"textures\t\vanilla_p.dds", dx10_dds(BC4_UNORM, 4, 4, 3, 0))]);
+    (pack, data)
+}
+
+fn reasons(v: &Value, nif: &str) -> (String, String) {
+    let s = v["game_heights"]["shapes_list"].as_array().unwrap().iter().find(|s| s["nif"] == format!(r"meshes\t\{nif}.nif")).unwrap_or_else(|| panic!("{nif}"));
+    (s["result"].as_str().unwrap().to_string(), s["reason"].as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_fixture_pack_reports_every_group() {
+    let (pack, data) = fixture("all");
+    let m = mount(std::slice::from_ref(&pack), Some(&data)).unwrap();
+    let s = survey(&m, &schema());
+    let v = s.json();
+    assert_eq!(v["schema"], SCHEMA);
+    assert_eq!(v["nifs"]["total"], 14);
+    assert_eq!(v["nifs"]["unreadable"], 0, "{}", v["nifs"]["errors"]);
+
+    // 2. Game height maps: one reason per fixture shape.
+    for (nif, result, reason) in [
+        ("opaque", "drawn", "drawn"),
+        ("blended", "flat", "blended"),
+        // Blended over a diffuse whose every texel is opaque: drawn opaque, so it may.
+        ("blendopaque", "drawn", "drawn"),
+        ("tested", "flat", "alpha-tested"),
+        ("twosided", "flat", "double-sided"),
+        ("decal", "flat", "decal"),
+        ("refract", "flat", "other"),
+        ("nonormals", "flat", "no-tangents"),
+        ("nouv", "flat", "no-texture-coordinates"),
+        ("gone", "not-loaded", "missing"),
+        ("cut", "not-loaded", "does-not-load"),
+        ("noflag", "not-asked", "no-parallax-flag"),
+        ("gameheight", "drawn", "drawn"),
+    ] {
+        assert_eq!(reasons(&v, nif), (result.to_string(), reason.to_string()), "{nif}");
+    }
+    let gh = &v["game_heights"];
+    assert_eq!(gh["shapes"], 13);
+    assert_eq!(gh["drawn"], 3);
+    assert_eq!(gh["not_asked"], 1);
+    assert_eq!(gh["flat"]["blended"], 1);
+
+    // 1. Textures: the replacer is told by the game's archive; the BC4 colour file and the
+    // truncated height map are refused; the archive's file is read.
+    let t = &v["textures"];
+    assert_eq!(t["replacers"], 1);
+    let file = |p: &str| t["files"].as_array().unwrap().iter().find(|f| f["path"] == p).unwrap_or_else(|| panic!("{p}")).clone();
+    assert_eq!(file(r"textures\t\rock.dds")["in_game"], true);
+    assert_eq!(file(r"textures\t\rock.dds")["loads"], true);
+    assert_eq!(file(r"textures\t\fromarchive.dds")["loads"], true);
+    assert_eq!(file(r"textures\t\fromarchive.dds")["in_game"], false);
+    assert_eq!(file(r"textures\t\rock_n.dds")["loads"], true, "BC5 as a normal map");
+    assert_eq!(file(r"textures\t\onechannel.dds")["loads"], false, "BC4 as a colour");
+    assert_eq!(file(r"textures\t\cut_p.dds")["loads"], false, "truncated");
+
+    // 3. Ground: the alpha read where it varies; the rubble texture a NIF names is not ground;
+    // the LOD folder is not; an authored set wins.
+    let g = &v["ground"];
+    let ground: BTreeMap<String, String> = g["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_string(), f["result"].as_str().unwrap().to_string())).collect();
+    let want: BTreeMap<String, String> = [
+        (r"textures\landscape\dirt01.dds", "no-alpha"),
+        (r"textures\landscape\gravel01.dds", "flat"),
+        (r"textures\landscape\sand01.dds", "height"),
+        (r"textures\landscape\stone01.dds", "authored-set"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    assert_eq!(ground, want);
+    assert_eq!(g["heights"], 1);
+
+    // 4. Authored sets: pbr check's findings, and the `_orm` the engine refuses too.
+    let a = &v["authored"];
+    assert_eq!(a["totals"]["sets"]["height_only"], 1);
+    assert_eq!(a["totals"]["sets"]["incomplete"], 1);
+    assert_eq!(a["findings_by_code"]["format-not-allowed"], 1);
+    assert_eq!(a["engine_refuses_orm"][0]["path"], r"textures\pbr\t\crate_orm.dds");
+
+    // 5. Unread: the `_p` beside no NIF, the one under a shape without the flag, the
+    // `_rmaos`, the LOD texture, the incomplete set's `_n`; never a file something reads.
+    let u = &v["unread"]["by_suffix"];
+    let ex = |k: &str| u[k]["examples"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ex("_p"), [r"textures\t\loose_p.dds", r"textures\t\noflag_p.dds"]);
+    assert_eq!(ex("_rmaos"), [r"textures\t\metal_rmaos.dds"]);
+    assert!(ex("(none)").contains(&r"textures\landscape\lod\far01.dds".to_string()));
+    assert!(ex("_n").contains(&r"textures\pbr\t\lonely_n.dds".to_string()));
+    assert!(ex("_n").contains(&r"textures\landscape\dirt01_n.dds".to_string()));
+    let all: Vec<String> = u.as_object().unwrap().values().flat_map(|s| s["examples"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string())).collect();
+    for read in [r"textures\t\rock_p.dds", r"textures\t\rock.dds", r"textures\landscape\sand01.dds", r"textures\pbr\landscape\stone01_p.dds"] {
+        assert!(!all.contains(&read.to_string()), "{read} is read");
+    }
+
+    // The text report names each group.
+    let text = s.text();
+    for group in ["1. Textures", "2. Game height maps", "3. Ground packs", "4. Authored sets", "5. Files nothing reads"] {
+        assert!(text.contains(group), "{group}\n{text}");
+    }
+}
+
+/// Without `--data` nothing is told a replacer, a height map only the game has is missing, and
+/// files that may be the game's are counted as unread (the report says so).
+#[test]
+fn without_game_data_the_game_files_are_unknown() {
+    let (pack, _) = fixture("nodata");
+    let m = mount(&[pack], None).unwrap();
+    let v = survey(&m, &schema()).json();
+    assert_eq!(v["data"], Value::Null);
+    assert_eq!(v["textures"]["replacers"], Value::Null);
+    assert_eq!(reasons(&v, "gameheight"), ("not-loaded".to_string(), "missing".to_string()));
+    let t = v["textures"]["files"].as_array().unwrap();
+    assert!(t.iter().all(|f| f["in_game"].is_null()));
+}
+
+/// Later folders lie over earlier ones: a second pack's loose file replaces the first's.
+#[test]
+fn later_folders_win() {
+    let root = fresh("layers");
+    let (a, b) = (root.join("a"), root.join("b"));
+    put(&a, "textures/t/x.dds", &dx10_dds(BC4_UNORM, 4, 4, 3, 0));
+    put(&b, "textures/t/x.dds", &dxt1());
+    let m = mount(&[a, b], None).unwrap();
+    let v = survey(&m, &schema()).json();
+    assert_eq!(v["textures"]["files"][0]["loads"], true, "the second folder's DXT1 is read");
+}
+
+#[test]
+fn suffixes_count_map_names_only() {
+    assert_eq!(suffix_of(r"textures\a\rock_p.dds"), "_p");
+    assert_eq!(suffix_of(r"textures\a\metal_RMAOS.dds"), "_rmaos");
+    assert_eq!(suffix_of(r"textures\a\sand_01.dds"), "(none)");
+    assert_eq!(suffix_of(r"textures\a\dirt01.dds"), "(none)");
+    assert_eq!(suffix_of(r"textures\a\_p.dds"), "(none)", "no name before the suffix");
+    assert_eq!(suffix_of(r"textures\a\long_toolong.dds"), "(none)");
+    assert_eq!(suffix_of(r"textures\a\notes.txt"), ".txt");
+    assert_eq!(Role::of(r"textures\a\rock_n.dds"), Role::Normal);
+    assert_eq!(Role::of(r"textures\a\rock_m.dds"), Role::Linear);
+    assert_eq!(Role::of(r"textures\a\rock_g.dds"), Role::Colour);
+}
+
+#[test]
+fn the_load_check_follows_the_loader() {
+    let ok = |b: &[u8], role| load_check(b, b.len() as u64, role);
+    assert!(ok(&dxt1(), Role::Colour).is_ok());
+    assert!(ok(&dx10_dds(BC4_UNORM, 4, 4, 3, 0), Role::Linear).is_ok());
+    assert!(ok(&dx10_dds(BC4_UNORM, 4, 4, 3, 0), Role::Normal).is_err());
+    assert!(ok(&dx10_dds(BC5_UNORM, 4, 4, 3, 0), Role::Colour).is_err());
+    assert!(ok(&dx10_dds(98, 6, 6, 1, 0), Role::Colour).unwrap_err().contains("BC7"), "BC7 off the block grid");
+    // The head alone and the length judge as the whole file would.
+    let truncated = dx10_dds(BC4_UNORM, 8, 8, 4, -16);
+    assert!(load_check(&truncated[..148], truncated.len() as u64, Role::Linear).is_err());
+    let whole = dx10_dds(BC4_UNORM, 8, 8, 4, 0);
+    assert!(load_check(&whole[..148], whole.len() as u64, Role::Linear).is_ok());
+    assert!(load_check(b"not a dds", 9, Role::Colour).is_err());
+}

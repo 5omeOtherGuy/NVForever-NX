@@ -636,16 +636,6 @@ An aid item's EFFECTS card (pipboy.md §5) is what using it would do to the play
   1.33].
 - Without the scripts' game the record's effects are listed as before (no conditions).
 
-### Stimpak duration and temporary health buffs [observed]
-
-Chemist applies to timed positive Stimpak effects (ETYP 11) as well as Chems
-(ETYP 10). The Hardcore Stimpak lasted 12 seconds instead of 6 with Chemist
-(`wave6d7_chemist_stimpak.json`). Dispelling Buffout while the player had 20 HP
-left the player alive at 1 HP (`wave6d7_buffout_hp_floor.json`) [observed].
-Ending a positive temporary Health buff restores a living actor to 1 HP if
-recovering damage alone can reach that floor. When undamaged Health after the
-buff ends is below 1 HP, the damage pool is left intact [design].
-
 ### Wave 6D-7 Confirmed Aid & Hardcore Observations (2026-11-25)
 - **Potency rounding and detrimental effect exclusion** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_13_aid_potency_rounding_detrimental_and_dual_flag`]: Stimpak Medicine scaling floors each effect (`stim(m33=58.00,m100=90.00,bh=95.00)`); `Beer` at Survival `100` scales beneficial STR/CHA to `+3` while leaving detrimental INT at `-1.00` (`beerSrv100(dS=3.00,dC=3.00,dI=-1.00)`).
 - **Repeat ingestible duration extension without magnitude stacking** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7p2_15_stacking_durations_fixed`]: consuming a second `Buffout` or `NukaCola` extends duration without stacking magnitude (`buf(s=8.0->10.0->10.0,n=3->3,l=239.9->479.9,d=240.0->480.0)|nuka(n=1->1,d=25.0->50.0)`).

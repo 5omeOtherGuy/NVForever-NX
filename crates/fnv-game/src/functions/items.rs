@@ -11,8 +11,8 @@ use fnv_sim::world::EquipLock;
 use fnv_sim::FormId;
 
 #[cfg(test)]
-#[path = "w6d9_container_inv_count_tests.rs"]
-mod w6d9_container_inv_count_tests;
+#[path = "container_inventory_count_tests.rs"]
+mod container_inventory_count_tests;
 
 /// The items an item parameter stands for: the form itself, or every member of a form
 /// list [documented: GECK wiki AddItem and RemoveItem notes, a form list applies the
@@ -224,7 +224,7 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     }
     let e = match g.world.equip_scripted(actor, item) {
         Ok(e) => e,
-        // Refused scripted EquipItem never aborts the calling script [observed 2026-11-25:
+        // These scripted EquipItem refusals continue the calling script [observed 2026-11-25:
         // w6d7p2_28_equip_pa_broken_unowned_settled & w6d7p2_29_equip_locks_settled].
         Err(fnv_sim::world::SimError::NoPowerArmorTraining(_)) => {
             super::player::refuse_power_armor(g);
@@ -232,11 +232,10 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         }
         Err(
             fnv_sim::world::SimError::NotCarried { .. }
-            | fnv_sim::world::SimError::EquipLocked { .. }
-            | fnv_sim::world::SimError::NotEquippable(_)
-            | fnv_sim::world::SimError::Broken(_)
-            | fnv_sim::world::SimError::NotAnItem(_),
+            | fnv_sim::world::SimError::EquipLocked { .. },
         ) => return none(),
+        // Silent refusal for non-items or non-equippable forms [hypothesis].
+        Err(fnv_sim::world::SimError::NotAnItem(_) | fnv_sim::world::SimError::NotEquippable(_)) => return none(),
         Err(e) => return Err(e.to_string()),
     };
     if !e.consumed && hide_flag(a, 1) {
@@ -795,5 +794,5 @@ mod add_item_to_leveled_list_tests {
 }
 
 #[cfg(test)]
-#[path = "w6d9_weapon_health_cap_tests.rs"]
-mod w6d9_weapon_health_cap_tests;
+#[path = "weapon_health_cap_tests.rs"]
+mod weapon_health_cap_tests;

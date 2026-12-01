@@ -149,8 +149,8 @@ pub fn get_knocked_state(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, St
 }
 
 #[cfg(test)]
-#[path = "../w6d8_unconscious_knocked_tests.rs"]
-mod w6d8_unconscious_knocked_tests;
+#[path = "unconscious_knocked_state_tests.rs"]
+mod unconscious_knocked_state_tests;
 
 /// `source.PushActorAway target force`: knocks the target down and throws it away from
 /// the source with the force (towards it when negative; straight up without a source); no
@@ -164,12 +164,12 @@ pub fn push_actor_away(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     none()
 }
 
-/// The GetCauseofDeath code of a death by a weapon of WEAP DNAM animation type
+/// The GetCauseofDeath code of a direct hit by a weapon of WEAP DNAM animation type
 /// `record_type`, or by a hit with no weapon (`None`, a creature's attack or fists).
 /// Ranged guns (3..=8: 10mm Pistol, Varmint Rifle, Sniper Rifle, Laser Rifle) return `1`
 /// [observed: w6d6_42_live_kill_dismember_no_dismember_and_bm, w6d6p2_44_cause_of_death_and_beanbag,
-/// w6d6p3_44b_cause_of_death_gun_expl_killactor]. Hand-to-hand/melee/explosive/thrown mappings
-/// remain [hypothesis] pending dedicated live kills.
+/// w6d6p3_44b_cause_of_death_gun_expl_killactor]. The remaining direct-hit mappings
+/// (including 0 for types 9..=12) are [hypothesis]. Fatal blasts bypass this table.
 pub fn cause_code(record_type: Option<i64>) -> i32 {
     match record_type {
         None | Some(0) => 4,
@@ -196,6 +196,11 @@ pub fn get_cause_of_death(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
         return Ok(Value::Num(cause as f64));
     }
     let Some(hit) = g.extra.get(&r).and_then(|e| e.killing_hit) else { return Ok(Value::Num(-1.0)) };
+    // The lethal 40 mm blast reported -1 [observed: w6d6p4_44c_cod_40mm_explosion].
+    // Applying this result to fatal blasts in general is [hypothesis].
+    if hit.explosion {
+        return Ok(Value::Num(-1.0));
+    }
     let record_type = match hit.weapon {
         Some(w) => Some(g.data.weapon_anim_types.get(&w).copied().unwrap_or(-1)),
         None => None,
@@ -228,33 +233,22 @@ pub fn get_killing_blow_limb(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
     Ok(Value::Num(g.extra.get(&r).and_then(|e| e.killing_hit).map_or(-1, |h| h.location) as f64))
 }
 
-/// `actor.GetArmorRating`: the total damage resistance of the actor's equipped armour
-/// (each equipped ARMO's DNAM DR, stored × 100 [documented: xEdit wbDiv(100)], scaled by
-/// [`Game::armor_condition_mult`]) plus the `DamageResist` actor value, matching
-/// `GetAV DamageResist` (`10 -> 25 -> 8` across full condition, `ModAV DamageResist 15`,
-/// and 25 % condition) [observed: w6d6p3_10b_armor_rating_dr1000; hypothesis: `.round()`
-/// at other intermediate condition points]. New Vegas armour protects by its DT, and most
+/// `actor.GetArmorRating`: the total damage resistance of the armour the actor has
+/// equipped [documented: catalogue summary]: the sum of the equipped ARMO's DNAM DR
+/// (stored × 100, [documented: xEdit wbDiv(100)]), rounded down [hypothesis: an
+/// integer, as the page's return type]. New Vegas armour protects by its DT, and most
 /// armour has DR 0 [observed: `fnvtool esm decode`]; the one shipped use scales the
-/// target's rating by 0.15 (FalloutNV.esm `SCPT 0x0011D9EF`) [observed]. Read-only:
-/// inspects already-materialized inventory without mutating `World`.
+/// target's rating by 0.15 (FalloutNV.esm `SCPT 0x0011D9EF`) [observed]. Equipped is the
+/// world's equipped flags; the condition of the armour is not counted [hypothesis].
 pub fn get_armor_rating(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    // Scale worn armor DR by condition and include DamageResist AV modifiers
-    // [observed: w6d6p3_10b_armor_rating_dr1000].
-    let worn: Vec<(FormId, f32)> = g
-        .world
-        .get(r)
-        .ok()
-        .and_then(|s| s.inventory.as_ref())
-        .map(|inv| inv.equipped().into_iter().map(|i| (i, inv.condition_in_use(i).unwrap_or(1.0))).collect())
-        .unwrap_or_default();
-    let armor_dr: f64 = worn
+    let equipped = g.world.get(r).ok().and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
+    let dr: f32 = equipped
         .into_iter()
-        .filter(|&(i, _)| g.world.resolve_item(i).is_some_and(|it| it.kind == ItemKind::Armor))
-        .filter_map(|(i, cond)| g.world.effective_armor_dr(i).map(|v| f64::from(v) * g.armor_condition_mult(cond)))
+        .filter(|&i| g.world.resolve_item(i).is_some_and(|it| it.kind == ItemKind::Armor))
+        .filter_map(|i| g.world.effective_armor_dr(i))
         .sum();
-    let av_dr = super::actor::actor_value(g, r, crate::actor_values::DAMAGE_RESISTANCE).unwrap_or(0.0);
-    Ok(Value::Num((armor_dr + av_dr).round()))
+    Ok(Value::Num(dr.floor() as f64))
 }
 
 /// `ref.FireWeapon weapon`: the reference fires one shot of the weapon straight ahead;

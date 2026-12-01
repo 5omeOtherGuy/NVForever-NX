@@ -475,7 +475,7 @@
             "GetDead"
           ],
           "claim": "SD-17: Measure GetCauseofDeath on a live kill by 40mm Grenade Launcher explosion.",
-          "expected": "Record exact GetCauseofDeath code (0 = explosion).",
+          "expected": "Record whether the target dies and the exact GetCauseofDeath code for blast damage.",
           "script_lines": [
             "ref rBase = GetFormFromMod \"FalloutNV.esm\" \"2E29D\"",
             "ref rT = Player.PlaceAtMe rBase 1 110 0",

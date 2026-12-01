@@ -528,6 +528,13 @@ PROBE|w6d6p2_14_multirank_and_addperk_cap|dem=100.0,100.0,100.0(rk=3)|tgh=0.0,0.
 PROBE|w6d6_13_perk_mod_ep34_set_add_mul_order|penStd=1.000(+fs=1.000)|stdPen=0.000(+fs=0.000)|penFs=13.000(+td=10.600)
 ```
 
+[design] `perk_order` records known player acquisition order across snapshots
+and co-op character transfer. Perks with no recorded order follow tracked ones in
+FormID order (including old saves, FOS imports and direct aid grants). Story rollback
+keeps a perk's existing position when available and appends it when restoring a
+removed perk. A rank increase keeps the acquisition position, and requests at or
+above the rank cap retain the saved rank without rerunning the perk's quest stage.
+
 ### `GetPerkModifier` tab-0 target actor forwarding (`EP 56/58/1/2`) [observed]
 
 - [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_15_ep56_ep58_and_other_actor` (`tools/capture/nvse/catalogs/wave6d6_getperkmodifier_other.json`)]: `GetPerkModifier` passes the supplied actor reference as `other` for tab-0 conditions (`GetDetected` on `TheProfessional` -> `120.0`, `Ninja` EP 1 -> `11.50` and EP 2 -> `125.0`), and stacks EP 56 (`Toughness +3`, `Stonewall +5`, `HitTheDeck +25`) and EP 58 (`ShotgunSurgeon 10`, `PiercingStrike 15`):

@@ -787,7 +787,7 @@ impl Game<'_> {
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
         }
-        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical };
+        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
         {
             let e = self.extra.entry(target).or_default();
             e.last_hit = Some(this_hit);

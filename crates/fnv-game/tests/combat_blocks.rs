@@ -353,3 +353,22 @@ fn knockouts_causes_of_death_armour_shots_and_styles() {
     ask(&mut g, RAIDER_REF, SET_COMBAT_STYLE, &[form(FormId(SCRIPT))]);
     assert!(g.extra.get(&RAIDER_REF).is_none_or(|e| e.combat_style.is_none()));
 }
+
+#[test]
+fn cause_of_death_distinguishes_blasts_from_direct_weapon_hits() {
+    let gun = FormId(0x1000);
+    let launcher = FormId(0x1001);
+    let mut f = fixture();
+    f.data.weapon_anim_types.extend([(gun, 5), (launcher, 9)]);
+
+    for (weapon, explosion, expected) in [(gun, false, 1.0), (launcher, false, 0.0), (launcher, true, -1.0)] {
+        let mut g = game(&f);
+        g.hit(
+            RAIDER_REF,
+            500.0,
+            HitInfo { attacker: Some(GUARD_REF), weapon: Some(weapon), explosion, location: -1, ..HitInfo::default() },
+        );
+        assert!(g.is_dead(RAIDER_REF));
+        assert_eq!(ask(&mut g, RAIDER_REF, GET_CAUSE_OF_DEATH, &[]), expected);
+    }
+}

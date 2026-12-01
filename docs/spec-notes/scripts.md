@@ -1593,23 +1593,6 @@ and Trudy's lines in the VCG02 / VCG03 part are still `say_info` / `say_first` i
   clock); `L5.quest.script_order` showed the game clock advances before object scripts
   run in a frame, which matters once the runner advances it.
 
-### AddSpell return and continuation [observed]
-
-The native probe `w6d12_01_addspell_addspellns_removespell_returns_and_pools` in
-`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json` printed
-`add(1,0,is=1)` for the initial add and the repeat, followed by a check
-that the spell was present. The non-spell cases printed `bad(m=10,e=10,a=10)`.
-Each helper writes 10 plus the result after calling `AddSpell`. MISC, ENCH,
-and ALCH each returned 0 and the helper continued.
-
-The `rem(1,1,is=1)` sample below records two calls with a spell form.
-A general `RemoveSpell` return rule, including non-spell arguments, remains
-unverified. The script command keeps its existing return behavior.
-
-```text
-PROBE|w6d12_01_addspell_addspellns_removespell_returns_and_pools|add(1,0,is=1)|rem(1,1,is=1)|ns(1,0,is=1,r=1)|hp0(200,200,200)|hp1(200,200,200)|hp2(200,200,200)|bad(m=10,e=10,a=10)
-```
-
 ### Wave 6D-5 observation: ref/number assignment coercions
 
 - [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), fresh New Game, Fallout: New Vegas 1.4.0.525 (`040020D0`) + xNVSE 6.4.9 with the 10 official base masters, isolated clean-room staging copy, strictly read-only `PrintToConsole` probe in `tools/capture/nvse/catalogs/wave6d5_promote_observed.json`; zero DLL, PDB, or third-party source consulted, `w6d5p2_15_ref_num_coercion_fixed`] Direct `let int := Player` and `let float := Player` fail compilation (`iPl=0,fPl=0`); `let rX := 20` and `set rX to 20` compile (`r20=1, setR=1`), with `rX == Player` evaluating `0`: `PROBE|w6d5p2_15_ref_num_coercion_fixed|cmp(iPl=0,fPl=0,r20=1:0,rFr=1,rNeg=1,setR=1:0)|int(pos=2,neg=-3,ovf=3e+09)`.

@@ -554,11 +554,7 @@ impl crate::game::GameSnapshot {
         }
         match now.extra.get(&p) {
             Some(e) => {
-                let mut e = e.clone();
-                if self.growing_damage_additive != now.growing_damage_additive {
-                    e.flip_growing_damage_sign();
-                }
-                self.extra.insert(p, e);
+                self.extra.insert(p, e.clone());
             }
             None => {
                 self.extra.remove(&p);

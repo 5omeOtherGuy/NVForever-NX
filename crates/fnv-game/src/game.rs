@@ -27,6 +27,9 @@ pub struct LastHit {
     /// 14 weapon [documented: catalogue notes of GetHitLocation].
     pub location: i32,
     pub critical: bool,
+    /// Whether the hit was blast damage, even when a weapon caused the blast.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explosion: bool,
 }
 
 /// The furniture an actor is using (docs/spec-notes/furniture.md).
@@ -2517,9 +2520,6 @@ pub struct GameSnapshot {
     pub quests: BTreeMap<FormId, QuestState>,
     pub instances: Vec<(InstKey, Instance)>,
     pub extra: BTreeMap<FormId, RefExtra>,
-    /// Older snapshots subtracted the damage pool for growing meters.
-    #[serde(default)]
-    pub growing_damage_additive: bool,
     pub player: PlayerState,
     pub form_lists: BTreeMap<FormId, Vec<FormId>>,
     pub loaded_cells: BTreeSet<FormId>,
@@ -2786,17 +2786,6 @@ impl GameSnapshot {
             }
         }
         n
-    }
-}
-
-impl RefExtra {
-    /// Convert between the old subtractive and current additive growing damage pool.
-    pub(crate) fn flip_growing_damage_sign(&mut self) {
-        for (code, damage) in &mut self.av_damage {
-            if crate::aid::grows(*code) {
-                *damage = -*damage;
-            }
-        }
     }
 }
 
@@ -8304,7 +8293,6 @@ impl<'a> Game<'a> {
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
             extra: self.extra.refs.clone(),
-            growing_damage_additive: true,
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
@@ -8413,11 +8401,6 @@ impl<'a> Game<'a> {
             g.start_quest(q);
         }
         g.extra = ExtraState { refs: s.extra.clone(), ..ExtraState::default() };
-        if !s.growing_damage_additive {
-            for e in g.extra.refs.values_mut() {
-                e.flip_growing_damage_sign();
-            }
-        }
         g.stand_everyone_up();
         g.player = s.player.clone();
         // The world does not save the level it rolls at.
@@ -8485,12 +8468,7 @@ impl<'a> Game<'a> {
         // in Combat or Lost counts as started, Alert (no fight yet) does not [design:
         // docs/design/save-load.md §3.2]. A start still due in such a save does not run.
         g.fighting = s.fighting.clone().unwrap_or_else(|| s.awareness.iter().filter(|(_, a)| matches!(a.state, crate::awareness::State::Combat | crate::awareness::State::Lost)).map(|(&r, _)| r).collect());
-        g.coop = crate::coop::checked(s.coop.clone()).map_err(|e| e.to_string())?;
-        if !s.growing_damage_additive {
-            for player in &mut g.coop {
-                player.extra.flip_growing_damage_sign();
-            }
-        }
+        g.coop =crate::coop::checked(s.coop.clone()).map_err(|e| e.to_string())?;
         for (&on, texture) in &s.securitron_faces {
             g.texture_swaps.set_securitron(on, texture.clone());
         }

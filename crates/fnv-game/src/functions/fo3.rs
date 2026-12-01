@@ -367,5 +367,5 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
-#[path = "w6d9_merchant_container_noop_tests.rs"]
-mod w6d9_merchant_container_noop_tests;
+#[path = "merchant_container_persistence_tests.rs"]
+mod merchant_container_persistence_tests;

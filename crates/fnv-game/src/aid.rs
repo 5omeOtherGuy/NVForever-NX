@@ -220,11 +220,8 @@ pub fn addiction_chance(def: &IngestibleDef, usage: Option<f64>, threshold: f64)
     }
 }
 
-/// ETYP "Chems" and "Stimpak" [documented: xEdit EquipType; GECK wiki Equip Type;
-/// observed 2026-11-25: w6d7p2_14_chemist_durations_fixed, Chemist doubles both
-/// Chems (Buffout, StealthBoy) and Stimpak (Hardcore Stimpak 6->12 s), not Food/Alcohol].
+/// ETYP "Chems" [documented: xEdit EquipType; GECK wiki Equip Type].
 pub const EQUIP_CHEMS: i64 = 10;
-pub const EQUIP_STIMPAK: i64 = 11;
 
 /// What changes an ingestible's effects for one use (aid-items.md §4, §10).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -232,8 +229,7 @@ pub struct Mods {
     /// Multiplies the beneficial Value Modifier magnitudes (Medicine and Food potency).
     pub potency: f64,
     /// Multiplies the durations of the beneficial effects that have one, the usage
-    /// monitor's excepted (perks' "Modify Positive Chem Duration", Chems ETYP 10 and
-    /// Stimpak ETYP 11).
+    /// monitor's excepted (perks' "Modify Positive Chem Duration", chems only).
     pub duration: f64,
     /// Multiplies the rads an effect gives (perks' "Modify Radiation Consumed").
     pub rads: f64,
@@ -357,7 +353,7 @@ impl Game<'_> {
         let medicine = fa::actor_value_capped(self, actor, 37);
         let survival = fa::actor_value_capped(self, actor, 44);
         let potency = potency(def.flags, medicine, survival, |n| self.aid_setting(n));
-        let duration = if matches!(def.equip_type, EQUIP_CHEMS | EQUIP_STIMPAK) { self.entry_point(actor, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0).0 } else { 1.0 };
+        let duration = if def.equip_type == EQUIP_CHEMS { self.entry_point(actor, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0).0 } else { 1.0 };
         let health = self.entry_point(actor, crate::perks::MODIFY_RECOVERED_HEALTH, 1.0).0;
         let mods = Mods { potency, duration, health, ..Mods::default() };
         let mut out: Vec<(u16, f64)> = Vec::new();
@@ -425,9 +421,9 @@ impl Game<'_> {
             perks.extend(by.iter().map(|a| (a.perk, point)));
             v
         };
-        // Chemist lengthens Chems (ETYP 10) and Stimpak (ETYP 11), not Food/Alcohol
-        // [observed 2026-11-25: w6d7p2_14_chemist_durations_fixed].
-        let duration = if matches!(def.equip_type, EQUIP_CHEMS | EQUIP_STIMPAK) { perk(self, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0) } else { 1.0 };
+        // Chemist and the like lengthen chems only [hypothesis: the perk's "any chems you
+        // take"; the GECK wiki's entry point says "any ingestible"].
+        let duration = if def.equip_type == EQUIP_CHEMS { perk(self, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0) } else { 1.0 };
         let rads = perk(self, crate::perks::MODIFY_RADIATION_CONSUMED, 1.0);
         let health = perk(self, crate::perks::MODIFY_RECOVERED_HEALTH, 1.0);
         let mods = Mods { potency, duration, rads, health, limb, ..Mods::default() };
@@ -540,7 +536,9 @@ impl Game<'_> {
             // Health damage can kill (a burn, a poison; hit-effects.md §4).
             self.effect_health_damage(actor, -amount, caster);
         } else if grows(code) {
-            let _ = fa::shift_growing(self, actor, code, -amount);
+            let now = fa::actor_value(self, actor, code).unwrap_or(0.0);
+            let to = (now - amount).max(0.0);
+            let _ = fa::shift_base(self, actor, code, to - now);
         } else if amount >= 0.0 {
             if parts && LIMB_CONDITIONS.contains(&code) && limb.is_some() {
                 for (l, a) in parts_restore(code, amount, limb) {
@@ -592,26 +590,10 @@ impl Game<'_> {
 
     fn release_modifier(&mut self, target: FormId, c: &mut ValueChange) {
         if c.applied != 0.0 {
-            let recover_damaged_health = c.code == crate::actor_values::HEALTH
-                && !c.permanent_pool
-                && c.applied > 0.0
-                && !self.is_dead(target);
             if c.permanent_pool {
                 let _ = fa::add_modifier(self, target, c.code, -c.applied);
             } else {
                 fa::add_temporary(self, target, c.code, -c.applied);
-            }
-            // Buffout dispel left the injured player alive at 1 HP [observed].
-            // Apply the same recovery to other positive temporary Health buffs [design].
-            if recover_damaged_health {
-                let health = crate::actor_values::HEALTH;
-                if let Ok(hp) = fa::actor_value(self, target, health) {
-                    // Recover only when removing damage alone can reach the floor.
-                    let damage = fa::damage(self, target, health);
-                    if hp < 1.0 && hp + damage >= 1.0 {
-                        fa::restore(self, target, health, 1.0 - hp);
-                    }
-                }
             }
         }
         c.applied = 0.0;

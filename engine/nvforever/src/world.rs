@@ -2499,10 +2499,11 @@ fn spawn_water(
     if !c.has_water() {
         return;
     }
-    let ws = &world.index.worldspaces[&world.world];
+    // A worldspace missing from the index (not expected): the cell's own XCLW and XCWT.
+    let ws = world.index.worldspaces.get(&world.world);
     // The same surface the physics swims in (`Cell::water_surface`, physics.md §6.6).
-    let Some(height) = c.water_surface(ws.default_water_height) else { return };
-    let Some(wid) = c.water_type.or(ws.water) else { return };
+    let Some(height) = c.water_surface(ws.and_then(|w| w.default_water_height)) else { return };
+    let Some(wid) = c.water_type.or(ws.and_then(|w| w.water)) else { return };
     let Some(mat) = water_material(world, wid, true, false, c.grid.map(|grid| cell_water_center(grid, height)), models, water) else { return };
     let s = CELL_SIZE;
     let mesh = water.plane(&mut models.meshes);

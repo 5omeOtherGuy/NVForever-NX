@@ -583,7 +583,7 @@ Read in the 19 `nvf*.fos` saves of the owner's `Saves` folder (2026-11-01; flags
 | post-AV float | u8 (0x00), `\|`, optional f32, `\|` | `u8 process_level (0x00), \|`, followed by `f32 scale, \|` **only when change flag bit 4 (`0x10`) is set** (`1.0` in the `nvf*.fos` saves [observed: `nvf*.fos`]; absent when bit 4 is `0`, `1.25` when `Player.SetScale 1.25` flips bit 4 [observed: vanilla 1.4.0.525 A/B save pairs]) |
 | actor extra-data list | vsval count, `\|`, then `count` entries: type byte, `\|`, payload, `\|` | Present when actor-extra or inventory change flags are set (omitted on `0x10000002` saves without those flags [observed: vanilla 1.4.0.525 A/B save pairs]). Actor extra-data types: `0x5E` (`vsval n, \|, n × (ref, \|, i8 rank, \|)` [observed: vanilla 1.4.0.525 A/B save pairs: `Player.SetFactionRank`]), `0x1D` (`vsval n, \|, n × (ref, \|)` gated on `ACHR 0x14` bit 11 `0x800` [observed: vanilla 1.4.0.525 A/B save pairs: recruiting Boone via `VNPCFollowers.bBooneHired = 1` + `SetPlayerTeammate 1` + `EvaluatePackage` flips bit 11 and emits `0x1D` with `[0x00096BCE]`]), `0x18` (`ref, \|, 12 bytes, \|, f32, \|`, seen in early `nvf*.fos` saves), and `0x74` (`ref, \|`, seen with change flag 29) [observed: `nvf*.fos`]; `0x60` (`u32, \|`), `0x75` (`ref, \|, ref, \|, u8, \|`), and 5-entry lists with `0x18` absent [hypothesis]. An unknown type stops inventory parsing rather than guessing |
 | inventory | vsval count, `\|`, then per item: ref, `\|`, i32 count, `\|`, vsval lists, `\|`, per list: vsval extras, `\|`, per extra: type byte, `\|`, payload, `\|` | nvfairport: 27 items, the same 27 kinds its probes counted [observed: nvfairport] |
-| post-inventory tail | bit-22 base-AV overrides, notes, perks, active magic effects, and teammate perks | When change flag bit 22 is set, `vsval n, \|, n × (u8 av_code, \|, f32 val, \|)` for any `SetAV` AV code `< 77` appears immediately before `FF FF \| FF FF \| 00 \| 01 01 00 00 \|` [observed: vanilla 1.4.0.525 A/B save pairs: `Player.SetAV Luck 9` flips bit 22 and inserts `04 7c 0b 7c 00 00 10 41 7c`]. In the High-Process block starting at byte `0` of the post-inventory tail (immediately after `parse_item_list` ends), counting 0-based across its `0x7C` (`\|`)-terminated fields (`tok[0]` = first `\|`-terminated field after the inventory section; exact 77-field width table `PROCESS_PREFIX_WIDTHS` in `crates/fnv-save/src/fos.rs::parse_player_active_magazine`, 286 bytes `0x11E` total including every `\|` separator), **`tok[70]`** (byte offset `+258` / `0x102`, `u32, \|`) is `0xFFFFFFFF` when no weapon is equipped and non-`0xFFFFFFFF` when a weapon is equipped, followed by `tok[71]` (`u8, \|`), `tok[72..=75]` (four `ref3, \|` fields), and **`tok[76]`** (byte offset `+281` / `0x119`, `u32, \|`), which records the active equipped weapon's current magazine round count (`13 -> 12 -> 1 -> 13 -> 12`; `11`, `6`, `2`, `30`; `0` when unequipped) even when item extra `0x6E` is absent [observed: vanilla 1.4.0.525 A/B save pairs]. Later in the tail (after `AD DE AD DE \|` and the 11-slot `ref3 \|` array), the player's acquired notes list `vsval n, \|, n × (ref3 note, \|)` precedes known actors and the player's perk list `vsval n, \|, n × (ref perk, \|, u8 rank, \|)` before the 5-zero-`u32` boundary [observed: vanilla 1.4.0.525 A/B save pairs: `AddNote 0x00175AB0`, `AddNote 0x00177875`, and world pickup of `0x000E8893` -> `0x000E88A0` each grow `ACHR 0x14` by +4 bytes with `04 7c <ref3> 7c` and zero `TYPE_NOTE` records; `AddPerk`]; the self-framing active magic effects list `vsval n, \|, n × (ref source, \|, u8 effect_index, \|, vsval subtype, \|, vsval payload_len, \|, <payload_len bytes>)` (`crates/fnv-save/src/fos.rs::parse_player_active_effects`, bounded scan `<= 32_768` bytes, `n <= 512`, `payload_len` in `46..=4096` `[design]`, where each payload's 46-byte header is `f32 elapsed \|` at `+0`, `5 × (u8 \|)` at `+5`, `f32 magnitude \|` at `+15`, `f32 duration \|` at `+20`, `u32 flags \|` at `+25`, `ref3 caster \|` at `+30`, `ref3 target \|` at `+34`, `ref3 extra_ref \|` at `+38`, and `ref3 worn_item \|` at `+42`) precedes `3 × (u32 0, \|)` [observed: vanilla 1.4.0.525 A/B save pairs: 7 live Buffout/Rad-X active effects with `elapsed` advancing `+3.579s` across consecutive saves], followed by the teammate-perk list `vsval n, \|, n × (ref perk, \|, u8 rank, \|)` [observed: vanilla 1.4.0.525 A/B save pairs: `Player.AddPerk ... 1`] and the fixed 54-byte end trailer (`00 \| 01 \| 01 \| 8 × (u32 \|) \| 4 × (u8 \|)`) |
+| post-inventory tail | bit-22 base-AV overrides, notes, perks, active magic effects, and teammate perks | When change flag bit 22 is set, `vsval n, \|, n × (u8 av_code, \|, f32 val, \|)` for any `SetAV` AV code `< 77` appears immediately before `FF FF \| FF FF \| 00 \| 01 01 00 00 \|` [observed: vanilla 1.4.0.525 A/B save pairs: `Player.SetAV Luck 9` flips bit 22 and inserts `04 7c 0b 7c 00 00 10 41 7c`]. In the High-Process block starting at byte `0` of the post-inventory tail (immediately after `parse_item_list` ends), counting 0-based across its `0x7C` (`\|`)-terminated fields (`tok[0]` = first `\|`-terminated field after the inventory section; exact 77-field width table `PROCESS_PREFIX_WIDTHS` in `crates/fnv-save/src/fos.rs::parse_player_active_magazine`, 286 bytes `0x11E` total including every `\|` separator), **`tok[70]`** (byte offset `+258` / `0x102`, `u32, \|`) is `0xFFFFFFFF` when no weapon is equipped and non-`0xFFFFFFFF` when a weapon is equipped, followed by `tok[71]` (`u8, \|`), `tok[72..=75]` (four `ref3, \|` fields), and **`tok[76]`** (byte offset `+281` / `0x119`, `u32, \|`), which records the active equipped weapon's current magazine round count (`13 -> 12 -> 1 -> 13 -> 12`; `11`, `6`, `2`, `30`; `0` when unequipped) even when item extra `0x6E` is absent [observed: vanilla 1.4.0.525 A/B save pairs]. Later in the tail (after `AD DE AD DE \|` and immediately before the 11-slot `ref3 \|` array), the fixed 16-field prefix `f32 \| 6 × (u8 \|) 7 × (u32 \|) u8 \| u32 \|` carries a boolean `u8 \|` at byte offset `-46` from the 11-slot array (5th of the 6 `u8 \|` bytes) for the player's Power Armor Training flag (`SetPCCanUsePowerArmor`: `0x00` when untrained, `0x01` when trained) [observed: 2026-11-30 A/B/A captures below]. The 16 prefix fields have 17 delimiters, including the leading delimiter. After the 11-slot `ref3 \|` array, the player's acquired notes list `vsval n, \|, n × (ref3 note, \|)` precedes known actors and the player's perk list `vsval n, \|, n × (ref perk, \|, u8 rank, \|)` before the 5-zero-`u32` boundary [observed: vanilla 1.4.0.525 A/B save pairs: `AddNote 0x00175AB0`, `AddNote 0x00177875`, and world pickup of `0x000E8893` -> `0x000E88A0` each grow `ACHR 0x14` by +4 bytes with `04 7c <ref3> 7c` and zero `TYPE_NOTE` records; `AddPerk`]; the self-framing active magic effects list `vsval n, \|, n × (ref source, \|, u8 effect_index, \|, vsval subtype, \|, vsval payload_len, \|, <payload_len bytes>)` (`crates/fnv-save/src/fos.rs::parse_player_active_effects`, bounded scan `<= 32_768` bytes, `n <= 512`, `payload_len` in `46..=4096` `[design]`, where each payload's 46-byte header is `f32 elapsed \|` at `+0`, `5 × (u8 \|)` at `+5`, `f32 magnitude \|` at `+15`, `f32 duration \|` at `+20`, `u32 flags \|` at `+25`, `ref3 caster \|` at `+30`, `ref3 target \|` at `+34`, `ref3 extra_ref \|` at `+38`, and `ref3 worn_item \|` at `+42`) precedes `3 × (u32 0, \|)` [observed: vanilla 1.4.0.525 A/B save pairs: 7 live Buffout/Rad-X active effects with `elapsed` advancing `+3.579s` across consecutive saves], followed by the teammate-perk list `vsval n, \|, n × (ref perk, \|, u8 rank, \|)` [observed: vanilla 1.4.0.525 A/B save pairs: `Player.AddPerk ... 1`] and the fixed 54-byte end trailer (`00 \| 01 \| 01 \| 8 × (u32 \|) \| 4 × (u8 \|)`) |
 
 Seventeen item extra-data types are handled in inventory item lists (tags per type below):
 
@@ -631,6 +631,41 @@ over, a non-empty list after the variables), a form of a plugin not loaded, a fo
 created (0xFF...), a reference past the form ID array. The pre-inventory `0x00 | f32 |` marker and every actor and item extra-data type byte and `|`
 separator are verified: an unknown actor or item extra-data type gives no inventory rather
 than guessing. The tag skills are read only from PlayerClass's record (0x00057E6A).
+
+**Power Armor Training A/B/A [observed] (2026-11-30).** Fallout: New Vegas 1.4.0.525,
+xNVSE 6.4.9, JIP LN NVSE 57.30 and NVForeverCapture 12 ran with the ten official masters.
+Following the [capture staging rules](../../tools/capture/README.md), the original executable
+and official assets, including backed-up official files where local replacements existed,
+were copied to a separate game directory. The runner isolated the child profile and plugin
+list and verified the live profile fingerprint after each launch. The jobs created three
+synthetic saves and their co-saves under the staged profile's `Saves/fosprobe/`.
+
+Start a fresh character with `coc GSProspectorSaloonInterior` and run
+[`off-a.steps.json`](../../tools/capture/jobs/power-armor-training/off-a.steps.json) to write
+the untrained baseline. Reopen that baseline in separate sessions and run
+[`on.steps.json`](../../tools/capture/jobs/power-armor-training/on.steps.json) and
+[`off-b.steps.json`](../../tools/capture/jobs/power-armor-training/off-b.steps.json) to
+replace the two comparison saves. The jobs print and return `GetPCCanUsePowerArmor` before
+saving. Run
+`python tools/capture/fos/verify.py --check-pa-aba --saves-dir <staged-probe-saves>`
+on the three final saves. The readbacks and verifier output were:
+
+```text
+T108_PA|off_a|can_use=0
+T108_PA|on|can_use=1
+T108_PA|off_b|can_use=0
+[PASS] pa_aba.anchor_present_all_three: extracted=[{'value': 0, 'trained': False, 'array_offset': 3070, 'flag_offset': 3024, 'relative_offset': -46, 'dead_offset': 2674}, {'value': 1, 'trained': True, 'array_offset': 3144, 'flag_offset': 3098, 'relative_offset': -46, 'dead_offset': 2748}, {'value': 0, 'trained': False, 'array_offset': 3144, 'flag_offset': 3098, 'relative_offset': -46, 'dead_offset': 2748}]
+[PASS] pa_aba.offset_neg46_transition_0_1_0: values=[0, 1, 0] relative_offsets=[-46, -46, -46] flag_offsets=[3024, 3098, 3098]
+[PASS] pa_aba.only_neg46_changes_in_prefix: changed prefix offsets relative to 11-slot array: [-46]
+[PASS] pa_aba.absolute_0x227_stays_zero: absolute ACHR 0x14 payload offset 0x227: [0, 0, 0]
+
+SUMMARY: 4/4 assertions PASSED.
+```
+
+Absolute payload offset `0x227` was `0, 0, 0` across the three saves. The anchored
+`-46` byte was the sole difference within the aligned prefix. This observation covers the
+layout in these three captures. Returning no value for an absent or ambiguous anchor,
+a non-boolean byte, or an unresolvable reference is [design].
 
 ### 6.5 References and factions, as `fnv_save::fos` reads them (2026-11-11, #1023)
 
@@ -739,6 +774,16 @@ order plus the decoded sections of §§3–6.5, then emits a standard `NVFSAVE\0
   bit-31 (`u32` count); `LVLI` bit-31; `REPU` bit-1; `CHAL` bit-1; and `INFO` bit-31 said-once
   (`[observed]` in named saves A–D, M, the `nvf*.fos` set, and the 318-save vanilla 1.4.0.525
   A/B save set).
+- **Player Power Armor Training flag** at byte offset `-46` before the 11-slot `ref3 |`
+  array in the `ACHR 0x14` tail [observed: §6.4, 2026-11-30 A/B/A].
+  The converter restores training before trying to equip worn player inventory items.
+- **Non-player outfit recovery `[design]`**: Outfit actors from their reconstructed base inventory
+  before applying saved item deltas, so explicit removals can take off base gear and saved worn
+  items can replace it in their slots. A zero-count worn armour entry absent from the reconstructed
+  inventory can be a different leveled-list roll `[hypothesis]`. In that case restore one unit of
+  the saved form and try to equip it. Keep any displaced armour as carried gear. The reconstructed
+  stacks lack per-unit provenance, so stripping a displaced item could remove legitimately carried
+  gear. This recovery can leave an extra unequipped item when the two rolls differ.
 - **Remaining hypothesised fields written into `.nvfsave` `[hypothesis]`**:
   - `NPC_`/`CREA` bit-3 20-byte AI block and bit-9 28-byte skills block (consumed for framing
     only, not written to `.nvfsave`; §6.2),

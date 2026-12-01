@@ -1779,8 +1779,11 @@ fn vc_front_fold(height: f32) -> f32 {
 }
 
 // The light a view sample `d` at `rel` gives toward the camera (linear), through the lean light
-// (volumetric_clouds_light.wesl `vc_lean_shade`), with the march's estimates of its column.
-fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcShading, rel: vec3<f32>, cam: vec3<f32>, width: f32, column: VcPreparedColumn, v: CloudVolume) -> vec3<f32> {
+// (volumetric_clouds_light.wesl `vc_lean_shade`), with the march's estimates of its column. `pw` is
+// the sample's placement footprint (`vc_place_width` along the ray's unit direction), which the
+// march already has: taking it from the caller, not by normalizing the camera-relative point, keeps a sample at
+// `t == 0` (a camera inside the slab with a zero start offset, `rel` = 0) finite.
+fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcShading, rel: vec3<f32>, cam: vec3<f32>, pw: f32, column: VcPreparedColumn, v: CloudVolume) -> vec3<f32> {
     if s.mode == 13u {
         // The height share the light is given (from the flat base to the column's estimated top).
         return vec3<f32>(0.9 * clamp(d.w, 0.0, 1.0));
@@ -1799,7 +1802,6 @@ fn vc_incident(d: vec4<f32>, depth: f32, sampled: bool, ray: VcRayLight, s: VcSh
     if column.col.res < 1.0 && d.w > 0.0 {
         ls.column.y = d.y * VC_M2_FILL * max(above / d.w, 1.0);
     }
-    let pw = vc_place_width(rel, normalize(rel), width, v);
     let lobes = vc_m2_lobe_weight(column.col.types, v) * column.col.res;
     var crown_depth = 0.0;
     if lobes < 1.0 {
@@ -2210,7 +2212,7 @@ fn vc_march_refined(ray: MediumRay, t0: f32, t1: f32, grow: f32, blocks: u32, of
             if reuse {
                 cache.valid = false;
             } else {
-                emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);
+                emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v);
                 if allow_reuse {
                     cache = VcIncidentCache(emitted, t, d.x * d.y, d.w, sampled && d.x > 2.0 * v.march.w);
                 }

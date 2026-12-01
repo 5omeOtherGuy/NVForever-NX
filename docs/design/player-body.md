@@ -426,7 +426,7 @@ itself turns exactly as the mouse says.
 - It turns and moves `Bip01 Translate` about the eye in the view's frame, after the
   clips are blended, so the camera does not move; it fades out (0.15 s) under the
   Pip-Boy, while an idle drives the view and in third person.
-- A switch, off by default since 2026-11-16 (`--weapon-sway` / `--no-weapon-sway`), Weapon Inertia on the settings page (key
+- A switch, on by default since 2026-11-30 (off from 2026-11-16; `--weapon-sway` / `--no-weapon-sway`), Weapon Inertia on the settings page (key
   `weapon-inertia`, "Weapon sway" and `weapon-sway` until 2026-11-15). The exit summary gives the most turn lag, the deepest bob and the
   deepest jump or landing dip.
 
@@ -641,14 +641,19 @@ three states on the settings page from every part on, then walk, aim, fire, jump
 crouch: the last times must be within the fades after the switch (about 6 s), not during
 the motion after it.
 
-The Global Toggle and Advanced Recoil are on by default; Movement Inertia, Weapon Handling,
-Animation Smoothing, Weapon Inertia and Camera Motion are off (each turned on by its own
-switch, `--movement-inertia`, `--weapon-handling`, `--animation-smoothing`, `--weapon-sway`,
-`--head-bob`, or on the page) [design: the owner, 2026-11-16, "make sure all advanced movement
-features are off by default except the improved/advanced recoil"]. A saved choice in the INI
-stays. At the start and at each change the log says which of the switches kept in
+The Global Toggle, Advanced Recoil and Weapon Inertia are on by default; Movement Inertia,
+Weapon Handling, Animation Smoothing and Camera Motion are off (each turned on by its own
+switch, `--movement-inertia`, `--weapon-handling`, `--animation-smoothing`, `--head-bob`, or
+on the page; Weapon Inertia off by `--no-weapon-sway`) [design: the owner, 2026-11-16, "make
+sure all advanced movement features are off by default except the improved/advanced recoil";
+Weapon Inertia on by default again by the owner's decision of 2026-11-30 on #4682 and #4940:
+the first-person clips stay as they are, nothing bobs by code with the row off, and the
+row's bob is the one shown where the clips leave the arms still (a two-handed weapon on the
+`mt` clips, a crippled leg's root-only `hurt\` clips, animation.md §9.5)]. A saved choice in
+the INI stays. At the start and at each change the log says which of the switches kept in
 `MovementInertia` are on (`advanced movement: Global Toggle on, ...`; smoke
-`advanced-movement-defaults`). Until 2026-11-16 all were on by default.
+`advanced-movement-defaults`), and the exit summary whether Weapon Inertia was (`player body
+summary: weapon sway on`). Until 2026-11-16 all were on by default.
 
 ### 1.4a.4 Advanced Movement: Sprint (#3000)
 

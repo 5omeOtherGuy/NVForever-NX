@@ -167,7 +167,7 @@ pub enum Setting {
     Camera,
     Zoom,
     Roll,
-    /// Depth of field: the distance kept sharp ("Auto": what is under the screen's centre).
+    /// Depth of field: the distance kept sharp ("Auto": the player when in the frame, else what is under the screen's centre).
     Focus,
     /// Depth of field: the lens's f-number ([`APERTURES`]); a wide opening (a small number)
     /// keeps a thin slice sharp, a narrow one keeps most of the view sharp. Off: no blur.
@@ -231,6 +231,26 @@ const LOOK_EASE: f32 = 30.0;
 pub fn eased_look(prev: Vec2, raw: Vec2, dt: f32) -> Vec2 {
     let a = 1.0 - (-LOOK_EASE * dt).exp();
     prev + (raw - prev) * a
+}
+
+/// What Auto focus ranges to: the player when the player is in the frame (the subject of the
+/// picture), otherwise what is under the screen's centre. `out` is the camera, `dir` its view,
+/// `pivot` the player's head, `vfov` the vertical field of view (radians), `centre` the
+/// distance of what the centre looks at. [design]
+pub fn auto_focus(out: [f32; 3], dir: [f32; 3], pivot: [f32; 3], vfov: f32, player_shown: bool, centre: f32) -> f32 {
+    let v = [pivot[0] - out[0], pivot[1] - out[1], pivot[2] - out[2]];
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !player_shown || len < 1.0 {
+        return centre;
+    }
+    // In the frame: the angle between the view and the way to the player is inside the field
+    // of view (the vertical half angle, so the player is in on every screen shape).
+    let cos = (v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2]) / len;
+    if cos > 0.0 && cos.clamp(-1.0, 1.0).acos() < vfov / 2.0 {
+        len
+    } else {
+        centre
+    }
 }
 
 /// The factor on the camera's speed: the fine-tune modifier slows it, Shift speeds it up.
@@ -1359,7 +1379,9 @@ fn place(
     // What is under the screen's centre, for the Focus slider's Auto (anything solid,
     // actors too).
     let dir = space::look_dir(f.heading, f.pitch);
-    f.auto_focus = phys.ray(out, dir, FOCUS_FAR, Filter::default()).map_or(FOCUS_FAR, |h| h.distance);
+    let centre = phys.ray(out, dir, FOCUS_FAR, Filter::default()).map_or(FOCUS_FAR, |h| h.distance);
+    let shown = !f.settings.hide_player();
+    f.auto_focus = auto_focus(out, dir, pivot, crate::free_cam::vertical_fov(f.settings.fov), shown, centre);
     f.cam_at = out;
     // Pinned lights ride the camera.
     for l in f.lights.lights.iter_mut().filter(|l| l.pinned) {
@@ -2297,6 +2319,17 @@ mod tests {
         let b = f.depth_of_field().unwrap();
         assert_eq!(ta, "f/1.4");
         assert!(a.strength > b.strength && a.sharp < b.sharp);
+    }
+
+    #[test]
+    fn auto_focus_lands_on_the_player_in_frame() {
+        let (out, dir, v) = ([0.0; 3], [0.0, 1.0, 0.0], 1.0f32);
+        // The player 120 units ahead and a little low, a fence 270 behind the centre: the player.
+        assert_eq!(auto_focus(out, dir, [0.0, 120.0, -30.0], v, true, 270.0).round(), 124.0);
+        // Hidden, or out of the frame (behind or far to the side): the centre.
+        assert_eq!(auto_focus(out, dir, [0.0, 120.0, -30.0], v, false, 270.0), 270.0);
+        assert_eq!(auto_focus(out, dir, [0.0, -120.0, 0.0], v, true, 270.0), 270.0);
+        assert_eq!(auto_focus(out, dir, [500.0, 100.0, 0.0], v, true, 270.0), 270.0);
     }
 
     #[test]

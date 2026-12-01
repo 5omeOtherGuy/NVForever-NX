@@ -34,8 +34,8 @@ description. This page is the summary.
   - **Camera**: Camera (Free or Orbit), Zoom (field of view, 10-120 degrees), Roll (-45 to
     45 degrees), and the depth of field: Aperture (Off, then f/1.4 to f/16: a wide opening blurs
     more and keeps a thinner slice sharp, and a longer lens, a narrower Zoom, blurs more
-    at the same f-number [design: thin lens]) and Focus (Auto, which focuses on what is
-    under the screen's centre, or a distance up to 8000 units on a curve).
+    at the same f-number [design: thin lens]) and Focus (Auto, which focuses on the player
+    when the player is in the frame and otherwise on what is under the screen's centre, or a distance up to 8000 units on a curve).
   - **Look**: Brightness, Contrast, Saturation, Warmth (-100 cool to +100 warm), Vignette,
     Film Grain.
   - **Frame**: Letterbox (Off, 2.39:1, 1.85:1, 16:9, 4:3, 1:1; the bars are in the photo),

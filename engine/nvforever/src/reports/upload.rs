@@ -1,6 +1,6 @@
 //! Sending reports (player-reports.md §8): at a start, after the main menu shows, a thread
 //! of its own sends what is waiting in `<home>\reports\pending\`, oldest first, at most
-//! [`MAX_PER_START`] files (sessions first, then kept benchmark results: one budget), and
+//! [`MAX_PER_START`] posts (sessions first, then kept benchmark results: one budget), and
 //! moves what was sent to `reports\sent\` (the last [`KEEP_SENT`]
 //! kept for the player to see). Nothing here blocks a frame, a load or the exit: the
 //! thread is never joined, every request has a [`TIMEOUT`], nothing is retried in the same
@@ -16,9 +16,11 @@
 //! A benchmark result an upload by hand could not send (bench_upload.rs: no answer, `429`,
 //! `5xx`, the server not taking results) waits in `pending` as `benchmark-<time>-<pid>.json`
 //! with the server it was made for beside it (`.endpoint`). Before the server is asked
-//! anything, kept results too old, written under another install ID or made for another
-//! server are deleted (bench_upload.rs `prune_kept`); the rest are sent after the sessions,
-//! when `/v1/config` says `benchmark: true` and no session had to wait or was stopped.
+//! anything, kept results too old, written under another install ID or with no server
+//! recorded are deleted, and those made for another server are left as they are
+//! (bench_upload.rs `prune_kept`); the rest are sent after the sessions, when `/v1/config`
+//! says `benchmark: true` and no session had to wait or was stopped, within what the
+//! session posts left of [`MAX_PER_START`].
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -278,7 +280,7 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
         }
         !old
     });
-    let (install_id, token) = super::identity(active);
+    let (install_id, _) = super::identity(active);
     let results = super::bench_upload::prune_kept(pending, &names, pid, still_running, too_old, &install_id, &active.endpoint);
     if uploads.is_empty() && results.is_empty() {
         return;
@@ -295,8 +297,8 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
     }
     let mut stopped = false;
     let mut sent_n = 0;
-    // One budget for the start: what the sessions leave goes to the kept results.
-    let budget = MAX_PER_START.saturating_sub(uploads.len());
+    // One budget for the start: the posts the sessions did not make go to the kept results.
+    let mut session_posts = 0;
     for p in uploads.into_iter().take(MAX_PER_START) {
         let p = match &logs {
             Some(l) => super::finish_earlier(&p.summary, l).unwrap_or(p),
@@ -333,7 +335,9 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
         }
         let (body, ctype) = multipart(&parts);
         let path = if is_crash(&end) { "/v1/crash" } else { "/v1/session" };
+        let (_, token) = super::identity(active);
         let status = http::post(&format!("{}{path}", active.endpoint), &body, &ctype, &token);
+        session_posts += 1;
         let name = p.summary.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         match outcome(status) {
             Outcome::Sent => {
@@ -363,7 +367,8 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
     }
     if !results.is_empty() {
         if results_go(&config, stopped) {
-            sent_n += super::bench_upload::resend(&active.endpoint, &token, &results, sent, budget, http::post_for);
+            let (_, token) = super::identity(active);
+            sent_n += super::bench_upload::resend(&active.endpoint, &token, &results, sent, MAX_PER_START.saturating_sub(session_posts), http::post_for);
         } else {
             bevy::log::info!("reports: {} benchmark result(s) wait for a later start", results.len());
         }

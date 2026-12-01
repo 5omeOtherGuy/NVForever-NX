@@ -164,18 +164,23 @@ pub(super) fn encode(mut v: Value, cap: usize, redact: impl Fn(&str) -> String) 
 /// Organizer 2 folders, hidden in the result as a session summary hides them (the driver
 /// never builds the reports' plugin, which sets them in a game).
 pub(super) fn after_run(report: &Report, developer_data: bool, data: &Path, mo2: &[(PathBuf, &'static str)]) {
-    crate::reports::hide_folders(data, mo2);
-    eprintln!("{}", upload(report, developer_data));
+    eprintln!("{}", upload(report, developer_data, data, mo2));
 }
 
-fn upload(report: &Report, developer_data: bool) -> String {
+/// The result of `report` for `install_id`, encoded with the folders a session hides set
+/// first: one step, so no result is encoded without them.
+fn encode_hidden(report: &Report, install_id: &str, data: &Path, mo2: &[(PathBuf, &'static str)]) -> Result<Encoded, String> {
+    crate::reports::hide_folders(data, mo2);
+    encode(payload(report, install_id, crate::reports::OFFICIAL_BUILD), bench_upload::MAX_COMPRESSED, crate::reports::redact)
+}
+
+fn upload(report: &Report, developer_data: bool, data: &Path, mo2: &[(PathBuf, &'static str)]) -> String {
     let not_sent = |why: String| format!("benchmark upload: not sent: {why}");
     let sender = match bench_upload::sender(developer_data) {
         Ok(s) => s,
         Err(why) => return not_sent(why),
     };
-    let official = crate::reports::OFFICIAL_BUILD;
-    let encoded = match encode(payload(report, &sender.install_id, official), bench_upload::MAX_COMPRESSED, crate::reports::redact) {
+    let encoded = match encode_hidden(report, &sender.install_id, data, mo2) {
         Ok(e) => e,
         Err(why) => return not_sent(why),
     };
@@ -348,6 +353,19 @@ mod tests {
         let text = String::from_utf8(e.json).unwrap();
         assert!(!text.contains("NVF Games") && !text.contains("nvf-games"), "{text}");
         assert!(text.contains("<Data>"), "{text}");
+    }
+
+    /// Review round 2, point 6: the driver's own step sets the folders before it encodes.
+    /// The only call of `hide_folders` in this test binary (the folders are set once per
+    /// process), so dropping it from `encode_hidden` fails here.
+    #[test]
+    fn the_drivers_encoding_hides_the_session_folders() {
+        let data = PathBuf::from(if cfg!(windows) { r"Z:\NVF Drive\Fallout New Vegas\Data" } else { "/opt/nvf-drive/Fallout New Vegas/Data" });
+        let mut r = report(vec![scene_report(&FRAMES, Vec::new())]);
+        r.skipped.push(format!("custom — {}", data.join("Custom.esp").display()));
+        let e = encode_hidden(&r, "id-1", &data, &[]).unwrap();
+        let text = String::from_utf8(e.json).unwrap();
+        assert!(!text.contains("NVF Drive") && !text.contains("nvf-drive") && text.contains("<Data>"), "{text}");
     }
 
     #[test]

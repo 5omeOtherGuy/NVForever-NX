@@ -12,16 +12,20 @@
 //!   nothing from a developer or test run without it; `[Reports] Endpoint`; the project's
 //!   server only from an official build. `NVF_REPORTS=0` sends nothing, endpoint or not.
 //! - **On disk first**: `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, the JSON
-//!   as it is sent (before gzip). Accepted: moved to `reports\sent\` (deleted from `pending`
-//!   when the move fails, so it is never sent twice). Refused (`400`, `403`, `410`, `413`):
+//!   as it is sent (before gzip). Accepted: moved to `reports\sent\`; when the move fails it
+//!   is deleted from `pending`, and when that fails too the file naming its server is
+//!   deleted or emptied, so no later start sends it again (if even that fails, the line says
+//!   so). Two starts at once can still both send the same kept result, as they can a
+//!   session. Refused (`400`, `403`, `410`, `413`):
 //!   deleted. No answer, `429`, `5xx`, or the server not taking results (`kill`, `503`,
 //!   `benchmark: false`): kept for a later start, with the server it was made for beside it
 //!   (`benchmark-<time>-<pid>.endpoint`, not sent) — unless that server came from
 //!   `NVF_REPORTS_ENDPOINT` or the run is one that never sends on its own (`--data`, a test
 //!   aid, split screen's player 2): such a result is deleted, so a developer's run never
 //!   reaches the project's server at a later start (§8). The reports' sender sends a kept
-//!   result at a later start with reports on, only to the same server and under the same
-//!   install ID (upload.rs); turning reports off or "Delete my reports" deletes it.
+//!   result at a later start with reports on, only to the same server (a start sending to
+//!   another server leaves it as it is) and under the same install ID (upload.rs); turning
+//!   reports off or "Delete my reports" deletes it.
 //! - **The wire** (#5219, the maintainer's answer 4): `GET /v1/config` first; then
 //!   `POST /v1/benchmark`, multipart with one part `result` (`result.json.gz`, gzip JSON),
 //!   the headers `X-NVF-Build` and `X-NVF-Delete-Token`; `202 {id, ref}`. One attempt: the
@@ -239,8 +243,11 @@ pub enum Place {
     /// Accepted; the copy could not be moved to `sent`, so it was deleted.
     SentDeleted,
     /// Accepted; the copy could be neither moved nor deleted. The file naming its server is
-    /// gone, so it is never sent again ([`prune_kept`] deletes it).
+    /// gone or emptied, so no start sends it again ([`prune_kept`] deletes it).
     SentStuck(PathBuf),
+    /// Accepted; the copy could be neither moved nor deleted, and the file naming its server
+    /// could be neither deleted nor emptied: a later start may send it again.
+    SentStuckMaySendAgain(PathBuf),
     /// Refused: deleted.
     Deleted,
     /// Not taken: waits for a later start.
@@ -253,8 +260,10 @@ pub enum Place {
 pub fn settle(file: &Path, sent: &Path, outcome: Outcome, keep_for_later: bool) -> Place {
     match outcome {
         Outcome::Sent => {
-            // First, so a copy that cannot be moved or deleted is never eligible again.
-            let _ = std::fs::remove_file(endpoint_file(file));
+            // First, so a copy that cannot be moved or deleted is never eligible again: the
+            // file naming its server deleted, or else emptied (an empty one names no server).
+            let side = endpoint_file(file);
+            let unmatched = std::fs::remove_file(&side).is_ok() || !side.exists() || std::fs::write(&side, b"").is_ok();
             if let Some(to) = file.file_name().map(|n| sent.join(n)) {
                 if std::fs::rename(file, &to).is_ok() {
                     return Place::Sent(to);
@@ -262,8 +271,10 @@ pub fn settle(file: &Path, sent: &Path, outcome: Outcome, keep_for_later: bool) 
             }
             if std::fs::remove_file(file).is_ok() || !file.exists() {
                 Place::SentDeleted
-            } else {
+            } else if unmatched {
                 Place::SentStuck(file.to_path_buf())
+            } else {
+                Place::SentStuckMaySendAgain(file.to_path_buf())
             }
         }
         Outcome::Drop => {
@@ -288,7 +299,11 @@ pub fn line(endpoint: &str, a: &Attempt, place: &Place) -> String {
     match place {
         Place::Sent(p) => format!("{sent}; a copy is in {}", p.display()),
         Place::SentDeleted => format!("{sent}; the copy could not be moved to the sent folder and was deleted"),
-        Place::SentStuck(p) => format!("{sent}; the copy in {} could be neither moved nor deleted (it is not sent again; delete it by hand)", p.display()),
+        Place::SentStuck(p) => format!("{sent}; the copy in {} could be neither moved nor deleted (no later start sends it; delete it by hand)", p.display()),
+        Place::SentStuckMaySendAgain(p) => format!(
+            "{sent}; the copy in {} and the file naming its server beside it could be neither moved nor deleted, and a later start may send it again: delete both by hand",
+            p.display()
+        ),
         Place::Deleted => format!("benchmark upload: refused by {endpoint} ({}); the copy in the reports folder is deleted", a.why),
         Place::Kept(p) => format!("{not_sent}; the result waits in {} for a later start with reports on, to the same server", p.display()),
         Place::NotKept => format!("{not_sent}; not kept for a later start (a test server, or a developer or test run): deleted from the reports folder"),
@@ -330,23 +345,44 @@ pub fn same_install(json: &[u8], install_id: &str) -> bool {
     serde_json::from_slice::<serde_json::Value>(json).is_ok_and(|v| v["install_id"].as_str() == Some(install_id))
 }
 
-/// Why a kept result may not go to `endpoint` under `install_id`, if it may not.
-pub fn ineligible(file: &Path, install_id: &str, endpoint: &str) -> Option<&'static str> {
-    let Ok(json) = std::fs::read(file) else { return Some("it cannot be read") };
+/// A server's address as compared: trimmed, without a trailing `/`. Nothing looser (no
+/// case folding, no scheme or port defaults): a looser match could send a result to a server
+/// that is not exactly the one the player's run sent it to.
+fn server(s: &str) -> &str {
+    s.trim().trim_end_matches('/')
+}
+
+/// What a start does with one kept result ([`prune_kept`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Sent to this start's server.
+    Send,
+    /// Made for another server: left as it is, unsent, for a start on its own server (or
+    /// the age prune).
+    Elsewhere,
+    /// Never to be sent: deleted, for this reason.
+    Delete(&'static str),
+}
+
+/// What a start sending to `endpoint` under `install_id` does with the kept result `file`.
+pub fn verdict(file: &Path, install_id: &str, endpoint: &str) -> Verdict {
+    let Ok(json) = std::fs::read(file) else { return Verdict::Delete("it cannot be read") };
     if !same_install(&json, install_id) {
-        return Some("it was written under another install ID");
+        return Verdict::Delete("it was written under another install ID");
     }
     match std::fs::read_to_string(endpoint_file(file)) {
-        Ok(e) if e.trim().trim_end_matches('/') == endpoint.trim_end_matches('/') => None,
-        Ok(_) => Some("it was made for another server"),
-        Err(_) => Some("no server is recorded for it"),
+        Ok(e) if server(&e).is_empty() => Verdict::Delete("no server is recorded for it"),
+        Ok(e) if server(&e) == server(endpoint) => Verdict::Send,
+        Ok(_) => Verdict::Elsewhere,
+        Err(_) => Verdict::Delete("no server is recorded for it"),
     }
 }
 
 /// The kept results a start may send (upload.rs `send_all`), before it asks the server
 /// anything: oldest first; those of a run still going (`running`, by the pid in the name,
-/// not this run `own`) wait; those `too_old`, written under another install ID, made for
-/// another server or with no server recorded are deleted unsent.
+/// not this run `own`) wait; those made for another server are left as they are; those
+/// `too_old`, written under another install ID or with no server recorded are deleted
+/// unsent, and so is a file naming a server whose result is gone.
 pub fn prune_kept(
     dir: &Path,
     names: &[String],
@@ -361,14 +397,22 @@ pub fn prune_kept(
         if !upload::sendable_file(&f, own, &running) {
             continue;
         }
-        let why = if too_old(&f) { Some("it is older than 14 days") } else { ineligible(&f, install_id, endpoint) };
-        match why {
-            Some(why) => {
+        let v = if too_old(&f) { Verdict::Delete("it is older than 14 days") } else { verdict(&f, install_id, endpoint) };
+        match v {
+            Verdict::Delete(why) => {
                 remove(&f);
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 bevy::log::info!("reports: {name} deleted unsent: {why}");
             }
-            None => out.push(f),
+            Verdict::Elsewhere => {}
+            Verdict::Send => out.push(f),
+        }
+    }
+    // A file naming a server whose result is gone (its deletion failed once): it goes too.
+    for side in names.iter().filter(|n| n.starts_with("benchmark-") && n.ends_with(&format!(".{ENDPOINT_EXT}"))) {
+        let result = dir.join(side).with_extension("json");
+        if upload::sendable_file(&result, own, &running) && !result.exists() {
+            let _ = std::fs::remove_file(dir.join(side));
         }
     }
     out
@@ -393,7 +437,11 @@ pub fn resend(endpoint: &str, delete_token: &str, files: &[PathBuf], sent: &Path
         match a.outcome {
             Outcome::Sent => {
                 n += 1;
-                let stuck = if matches!(place, Place::SentStuck(_)) { "; its copy could be neither moved nor deleted" } else { "" };
+                let stuck = match place {
+                    Place::SentStuck(_) => "; its copy could be neither moved nor deleted (no later start sends it)",
+                    Place::SentStuckMaySendAgain(_) => "; its copy and the file naming its server could be neither moved nor deleted: a later start may send it again",
+                    _ => "",
+                };
                 bevy::log::info!("reports: sent {name}{}{stuck}", a.reference.as_deref().map(|r| format!(", reference {r}")).unwrap_or_default());
             }
             Outcome::Drop => bevy::log::warn!("reports: the server refused {name} ({}); it is deleted", a.why),
@@ -575,6 +623,23 @@ mod tests {
         let a = write_pending(&pending, JSON, 1_700_000_000, 42, Some("https://e")).unwrap();
         assert_eq!(settle(&a, &dir.join("no-such-folder"), Outcome::Sent, true), Place::SentDeleted);
         assert!(names(&pending).is_empty());
+        // Review round 2, point 1. A copy that can be neither moved nor deleted (a folder
+        // here: a file call cannot remove it, and `sent` is missing, so no move) ...
+        let stuck = pending.join("benchmark-20231114-221320-43.json");
+        std::fs::create_dir(&stuck).unwrap();
+        // ... with its server's file deletable: no later start sends it.
+        std::fs::write(endpoint_file(&stuck), "https://e").unwrap();
+        assert_eq!(settle(&stuck, &dir.join("no-such-folder"), Outcome::Sent, true), Place::SentStuck(stuck.clone()));
+        assert!(!endpoint_file(&stuck).exists());
+        // An emptied server file names no server.
+        let emptied = write_pending(&pending, JSON, 1_700_000_100, 44, Some("https://e")).unwrap();
+        std::fs::write(endpoint_file(&emptied), b"").unwrap();
+        assert_eq!(verdict(&emptied, "id-1", "https://e"), Verdict::Delete("no server is recorded for it"));
+        // ... with its server's file a folder too: neither deleted nor emptied, said so.
+        std::fs::create_dir(endpoint_file(&stuck)).unwrap();
+        assert_eq!(settle(&stuck, &dir.join("no-such-folder"), Outcome::Sent, true), Place::SentStuckMaySendAgain(stuck.clone()));
+        let said = line("https://e", &Attempt { outcome: Outcome::Sent, why: "HTTP 202".into(), reference: None }, &Place::SentStuckMaySendAgain(stuck));
+        assert!(said.contains("a later start may send it again"), "{said}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -588,12 +653,26 @@ mod tests {
         let other_server = w(1_700_000_300, 4, "id-1", Some("http://127.0.0.1:9"));
         let no_server = w(1_700_000_400, 5, "id-1", None);
         let old = w(1_700_000_500, 6, "id-1", Some("https://e"));
-        let got = prune_kept(&pending, &names(&pending), 99, |pid| pid == 2, |f: &Path| *f == old, "id-1", "https://e");
-        assert_eq!(got, [good.clone()]);
+        let emptied = w(1_700_000_600, 7, "id-1", Some(" "));
+        // A file naming a server whose result is gone, and one whose run is still going.
+        std::fs::write(pending.join("benchmark-20231114-230000-8.endpoint"), "https://e").unwrap();
+        std::fs::write(pending.join("benchmark-20231114-230000-2.endpoint"), "https://e").unwrap();
+        let got = prune_kept(&pending, &names(&pending), 99, |pid| pid == 2, |f: &Path| *f == old, "id-1", " https://e/ ");
+        assert_eq!(got, [good.clone()], "the same server, trimmed and without the trailing /");
         assert!(running.exists() && endpoint_file(&running).exists(), "a run still going keeps its result");
-        for gone in [&other_id, &other_server, &no_server, &old] {
+        assert!(other_server.exists() && endpoint_file(&other_server).exists(), "another server's result is left as it is");
+        for gone in [&other_id, &no_server, &old, &emptied] {
             assert!(!gone.exists() && !endpoint_file(gone).exists(), "{}", gone.display());
         }
+        assert!(!pending.join("benchmark-20231114-230000-8.endpoint").exists(), "an orphan goes");
+        assert!(pending.join("benchmark-20231114-230000-2.endpoint").exists(), "a run still going may be writing its pair");
+        let elsewhere = prune_kept(&pending, &names(&pending), 99, |_| false, |_: &Path| false, "id-1", "HTTP://127.0.0.1:9");
+        assert!(!elsewhere.contains(&other_server) && other_server.exists(), "no case folding: not that server");
+        let there = prune_kept(&pending, &names(&pending), 99, |_| false, |_: &Path| false, "id-1", "http://127.0.0.1:9");
+        assert!(there.contains(&other_server), "a start on its own server sends it");
+        // With no run going any more, that orphan went in the passes above.
+        assert!(!pending.join("benchmark-20231114-230000-2.endpoint").exists());
+        remove(&other_server);
         let posts = RefCell::new(0);
         let post = |url: &str, _: &[u8], _: &str, token: Option<&str>| {
             assert_eq!((url, token), ("https://e/v1/benchmark", Some("tok-1")));
@@ -604,8 +683,37 @@ mod tests {
         assert_eq!(resend("https://e", "tok-1", &got, &sent, 5, post), 1);
         assert_eq!(*posts.borrow(), 1);
         assert!(sent.join(good.file_name().unwrap()).exists() && !good.exists());
-        assert_eq!(drop_kept(&pending), 1, "reports turned off: the one left goes");
-        assert!(names(&pending).is_empty(), "{:?}", names(&pending));
+        let session = pending.join("session-20231114-221320-3.json");
+        std::fs::write(&session, br#"{"install_id":"id-1"}"#).unwrap();
+        assert_eq!(drop_kept(&pending), 1, "reports turned off: the result left goes");
+        assert_eq!(names(&pending), ["session-20231114-221320-3.json"], "sessions are not drop_kept's");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Review round 2, point 6: turning reports off drops kept results, not sessions.
+    #[test]
+    fn turning_reports_off_drops_kept_results() {
+        let (dir, _, _) = temp("off");
+        let home = EngineHome::new(dir.join("home"));
+        let pending = home.reports().join("pending");
+        std::fs::create_dir_all(&pending).unwrap();
+        let r = write_pending(&pending, JSON, 1_700_000_000, 42, Some("https://e")).unwrap();
+        std::fs::write(pending.join("session-20231114-221320-3.json"), JSON).unwrap();
+        super::super::store_choice(&home, true).unwrap();
+        assert!(r.exists(), "turning reports on keeps it");
+        super::super::store_choice(&home, false).unwrap();
+        assert_eq!(names(&pending), ["session-20231114-221320-3.json"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Review round 2, point 6: a result whose server cannot be recorded is not left behind.
+    /// The file beside it is a folder here, which no platform writes as a file.
+    #[test]
+    fn a_result_whose_server_cannot_be_recorded_is_not_written() {
+        let (dir, pending, _) = temp("noside");
+        std::fs::create_dir(pending.join("benchmark-20231114-221320-42.endpoint")).unwrap();
+        assert!(write_pending(&pending, JSON, 1_700_000_000, 42, Some("https://e")).is_err());
+        assert!(!pending.join("benchmark-20231114-221320-42.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

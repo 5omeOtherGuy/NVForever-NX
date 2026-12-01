@@ -99,13 +99,23 @@ Repeated `num_chunks` times inside each plugin block:
 
 | Field | Type | Notes |
 |---|---|---|
-| `owning_mod` | `u8` | Owning plugin mod index (`0xFF` for runtime-compiled scripts) |
+| `owning_mod` | `u8` | Owning plugin mod index (see the captures below) |
 | `array_id` | `u32` | Non-zero array ID referenced by script variables and nested array elements |
 | `key_type` | `u8` | `1` = numeric key (`List` or `Map`), `3` = string key (`StringMap`) |
 | `packed` | `u8` | `1` = packed `List` (`array`, implicit `0..N-1` keys), `0` = associative `Map` (`key_type == 1`) or `StringMap` (`key_type == 3`) |
 | `num_refs` | `u32` | Reference count (`1` for standalone `aList`/`aMap`/`aSMap`; `2` for `aChild` held by both local var and `aSMap["kArr"]` in `c04_arr_strmap_nested`) |
-| `ref_mods` | `[u8; num_refs]` | Mod index of each holder (`[0xFF]`, `[0xFF, 0xFF]` observed) |
+| `ref_mods` | `[u8; num_refs]` | Mod index of each holder (see the captures below) |
 | `num_elements` | `u32` | Number of elements following |
+
+[observed] In the original staged captures, `owning_mod` and each `ref_mods` entry
+were `0xFF`. The owner observed `0x00` for both fields in arrays created by
+`nvf_capture` runtime-compiled functions. The captures show that these fields can
+vary across runtime scripts. Under §6.3, the importer maps `0x00` to
+`FalloutNV.esm` in the observer's load order and keeps the array.
+[2026-12-01 owner observer check](https://github.com/LootJunkieAzza/NVForever/pull/4760#issuecomment-7296404650)
+
+[hypothesis] The byte follows the mod index of the script that owns or holds the
+variable, and the observer's `nvf_capture` functions were treated as mod index zero.
 
 Each of the `num_elements` entries consists of:
 - **Key** (omitted when `packed == 1`, where keys are implicit `0, 1, ..., num_elements - 1`):
@@ -121,15 +131,15 @@ Each of the `num_elements` entries consists of:
 
 - `b"SVTS"` (version `0`, length `0`) and `b"EVTS"` (version `0`, length `0`) bracket
   the string-variable section.
-- **Negative observation (`c01_str_inline`, `c01b_str_after`):** Creating two live
-  `string_var`s (`sv_Construct "HelloNVSE"` id `2`, `sv_Construct "Second_12345"` id
-  `3`) inside a `0xFF` runtime-compiled UDF and calling `con_Save` synchronously while
-  they are in scope emitted **0 inner chunks** between `SVTS` and `EVTS` (byte-identical
-  302-byte `.nvse` to `c00_base`), whereas an `array_var` created in the same way in
-  `c02_arr_list_inline` emitted an `RVRA` chunk. Because no non-empty inner string
-  chunk was observed in the 10-master runtime probes, NVForever's reader does not
-  speculate on an unobserved inner string-record layout; any non-empty chunk between
-  `SVTS` and `EVTS` is counted truthfully in `skipped`.
+- [observed: `c01_str_inline`] The original 10-master staging capture had empty
+  markers even with two live `string_var`s at `con_Save`. In the 2026-12-01 owner
+  observer check, saving with two live `string_var`s wrote two inner `b"RVTS"`
+  (`'STVR'`, version `0`) chunks. Each payload was a `u8` owning mod (`0x00`),
+  a `u32` string ID (`2` or `3`), a `u16` text length (`9` or `12`), then that
+  many bytes of text. In the observer check the save after the function returned
+  (`c01b`) was byte-identical to the baseline (`c00`).
+- [design] The reader keeps conversion fail-soft by counting unsupported inner
+  string chunks in `skipped` and continuing the import.
 
 ### 2.4 Negative proof: `SetModLocalData` `[observed: c20_base vs c22_modlocaldata]`
 

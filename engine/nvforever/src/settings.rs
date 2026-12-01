@@ -1735,7 +1735,7 @@ pub(crate) fn physical_pbr_after_ini(command_line: bool, given: Option<&nvf_play
 }
 
 /// The Subsurface scattering row's note (graphics-enhanced.md §3.26).
-const SSS_NOTE: &str = "On: light passes softly through skin; eyes get a wet cornea, hair a strand sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at the next start. Not in the original.";
+const SSS_NOTE: &str = "On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and a restart. Not in the original.";
 
 /// The run's Subsurface scattering state, decided before the first shader hook and material
 /// by [`physical_pbr_after_ini`]'s rule (`NVF_SSS=1`/`0` overrides in a build with the

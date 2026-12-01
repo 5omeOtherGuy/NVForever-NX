@@ -765,7 +765,13 @@ struct Args {
     /// anti-aliasing rows) changed alone. short (the default): the list and slider ends at
     /// one scene; long: every choice, restart rows in processes of their own. Only the plan
     /// exists so far: give --benchmark-sweep-plan.
-    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "short", value_name = "short|long", conflicts_with_all = ["play", "explore", "benchmark_compare"])]
+    /// It refuses what --benchmark refuses (its engine process is a benchmark job).
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "short", value_name = "short|long", conflicts_with_all = [
+        "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
+        "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
+        "npc_travel", "npc_sit", "follow_npc", "no_actors", "cell", "world", "pos", "heading",
+        "pitch", "eye_height", "hour", "weather", "weather_seed", "day", "time_scale", "benchmark_compare",
+    ])]
     benchmark_sweep: Option<benchmark::SweepMode>,
     /// With --benchmark-sweep: print the sweep's plan (the variants in order, the rows left
     /// out and why, the number of measurements) and exit without measuring.

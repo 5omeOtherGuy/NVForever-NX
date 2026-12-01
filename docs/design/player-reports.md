@@ -512,7 +512,9 @@ register the version (build string → commit) through an authenticated admin en
   Access) can see logs, dumps, screenshots and saves. Aggregates may be made public
   later (owner's call).
 - Deletion: "Delete my reports" calls `DELETE /v1/install/{id}`; the Worker removes rows
-  and R2 objects for that install within 7 days and the client then makes new IDs.
+  and R2 objects for that install within 7 days and the client then makes new IDs. A report
+  not sent yet that cannot be deleted (another program holds it open) or read stays on disk:
+  the row and the log say how many and in which folder.
 - GDPR: lawful basis is consent; the popup is the consent; the install ID is
   pseudonymous; the delete button covers erasure. A save attached by hand can hold a
   character name the player chose: the form says so.

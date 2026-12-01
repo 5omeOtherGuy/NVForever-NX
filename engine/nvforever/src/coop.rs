@@ -524,7 +524,6 @@ impl Coop {
 impl Plugin for CoopPlugin {
     fn build(&self, app: &mut App) {
         net_settings::register(app);
-        test_service::start_local_service();
         let c = &self.0;
         let mut coop = Coop::new(c.name.clone());
         coop.favourites = browse::load_favourites();
@@ -825,7 +824,7 @@ impl Coop {
                 self.link = Some(link);
                 self.port = port;
                 self.listing_sent = None;
-                let online = nvf_coop::signal_io::service().is_some();
+                let online = test_service::service().is_some();
                 // The address code a load's restart carried (the router's port is still open).
                 let kept = std::env::var(connect::CODE_ENV).ok().and_then(|c| Some((nvf_coop::code::Lobby::decode(&c)?, c))).filter(|(l, _)| l.port == port && !online);
                 match (again, kept) {
@@ -1290,6 +1289,7 @@ fn track_place(world: &mut World) {
     let mut coop = world.resource_mut::<Coop>();
     coop.place_at = now;
     if coop.place != place {
+        info!("co-op: the lobby listing's place: {}", if place.is_empty() { "(none)" } else { &place });
         coop.place = place;
     }
 }
@@ -4148,6 +4148,28 @@ fn state_line(id: u8, s: &PlayerState) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_plugin_leaves_coop_idle_until_a_lobby_is_requested() {
+        let mut app = App::new();
+        app.add_plugins(CoopPlugin(Config { host: None, join: None, name: "Solo".into() }));
+        let mut coop = app.world_mut().resource_mut::<Coop>();
+        assert!(coop.link.is_none() && coop.control.is_none());
+        assert!(coop.reaching.is_none() && coop.browse_job.is_none());
+        assert!(!coop.online_pending);
+
+        let (port, secret) = coop.host_local(None).expect("an explicit split-screen host");
+        let host = coop.link.as_ref().unwrap().local_addr().unwrap();
+        assert_eq!(host, std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+
+        let mut guest = Coop::new("Guest".into());
+        assert!(guest.link.is_none());
+        guest.start_joining(&crate::split::join_text(port, secret));
+        assert!(guest.link.as_ref().unwrap().local_addr().unwrap().ip().is_loopback());
+        assert!(guest.control.is_none() && coop.control.is_none());
+    }
+
     /// Split screen's lobby is on this PC's loopback: a guest that has its secret is let in
     /// as an ordinary guest, one that has another is not, and an address off this PC is
     /// never a loopback join (no router port is opened for it).
@@ -4185,8 +4207,6 @@ mod tests {
         assert!(!host.local_only() && host.link.is_none());
     }
 
-    use super::*;
-
     /// A join carried over a load (#5019): the new run takes the code and password once,
     /// with the syncing screen marked, and a later run joins nothing by itself.
     #[test]
@@ -4214,16 +4234,25 @@ mod tests {
         assert_eq!(sharing_label(Some(true), line("house") | line("ncr") | line("legion") | line("cass")), " (sharing quests, sitting out Mr. House, NCR +2)");
     }
 
-    /// Hosting opens a lobby on the internet transport (LAN only here: no service asked),
-    /// and a join of something that is no code says why.
+    /// Explicit hosting opens a lobby on the network transport (LAN only here).
     #[test]
-    fn hosting_opens_a_link_and_a_bad_code_says_why() {
+    #[cfg_attr(windows, ignore = "wildcard UDP can prompt Windows Firewall")]
+    fn hosting_opens_a_network_link() {
+        let previous = nvf_coop::prefs::connection();
         nvf_coop::prefs::set_connection(nvf_coop::prefs::Connection::LanOnly);
         let mut app = App::new();
         app.add_plugins(CoopPlugin(Config { host: Some(0), join: None, name: "Courier".into() }));
         let coop = app.world().resource::<Coop>();
+        // Let LAN-only reach finish before restoring the preference it reads on its thread.
+        let reach = coop.reaching.as_ref().unwrap().lock().unwrap().recv_timeout(std::time::Duration::from_secs(2));
+        nvf_coop::prefs::set_connection(previous);
+        assert!(reach.is_ok());
         assert!(coop.link.as_ref().is_some_and(Link::is_host), "{:?}", coop.note);
         assert!(!coop.online_pending && coop.reaching.is_some(), "LAN only: an address code");
+    }
+
+    #[test]
+    fn a_bad_code_says_why_without_opening_a_link() {
         let mut app = App::new();
         app.add_plugins(CoopPlugin(Config { host: None, join: Some("anything".into()), name: "Courier".into() }));
         let coop = app.world().resource::<Coop>();

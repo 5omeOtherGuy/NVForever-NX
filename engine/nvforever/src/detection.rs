@@ -1264,10 +1264,12 @@ fn measure(
             }
         }
         g.detection.forget_older_than(g.time - 1.0);
-        // A target out of the round (its cell unloaded, out of reach) is not detected any
-        // more: the fight goes Lost and ends on the timers (#3390).
-        let drawn: BTreeSet<FormId> = people.iter().map(|p| FormId(p.id)).collect();
-        g.lose_unmeasured(&drawn);
+        // Knocked-out actors can be rendered as bodies and left out of the pair
+        // measurements. They are still loaded and can resume a script's order.
+        let loaded: BTreeSet<FormId> = people.iter().map(|p| FormId(p.id))
+            .chain(bodies.iter().map(|&(id, _)| FormId(id)).filter(|&id| !g.is_dead(id)))
+            .collect();
+        g.lose_unmeasured(&loaded);
 
         // Detection events: impacts, projectiles in flight, explosions (the module
         // notes), CreateDetectionEvent.

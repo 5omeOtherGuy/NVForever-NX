@@ -1160,6 +1160,56 @@ fn rad_child_regenerates_by_the_second_in_a_stage() {
     assert_eq!(av(&mut g, HEALTH), h);
 }
 
+#[test]
+fn add_spell_ns_ignores_non_spell_and_continues_the_script() {
+    let f = fixture();
+    let mut g = game(&f);
+    let result = g.run_query(
+        "Begin Function {}\nPlayerREF.AddSpellNS TestCell\nPlayerREF.AddSpellNS Dehydration200\nPlayerREF.AddSpellNS Dehydration200\nSetFunctionValue 42\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(result, fnv_script::vm::XVal::Num(42.0));
+    assert_eq!(g.extra[&P].spells, vec![FormId(THIRST1)]);
+}
+
+#[test]
+fn set_hardcore_stage_threshold_ignores_a_non_stage_form() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(true);
+    let result = g.run_query(
+        "Begin Function {}\nPlayer.SetAV Dehydration 250\nSetHardcoreStageThreshold TestCell 25\nSetFunctionValue (GetHardcoreStageThreshold TestCell)\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(result, fnv_script::vm::XVal::Num(0.0));
+    assert!(!g.jip2.stage_thresholds.contains_key(&FormId(CELL)));
+    assert!(!g.extra[&P].spells.contains(&FormId(THIRST1)));
+    g.frames(1);
+    assert!(g.extra[&P].spells.contains(&FormId(THIRST1)));
+}
+
+#[test]
+fn set_hardcore_stage_threshold_takes_effect_on_stage_evaluation() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(true);
+    let run_q = |g: &mut Game, src: &str| {
+        g.run_query(&format!("Begin Function {{ }}\n{src}\nEnd\n"), Default::default()).unwrap()
+    };
+    let has_stage = |g: &Game| g.extra[&P].spells.contains(&FormId(THIRST1));
+
+    run_q(&mut g, "SetHardcoreStageThreshold Water1 50\nPlayer.SetAV Dehydration 60");
+    assert_eq!(run_q(&mut g, "SetFunctionValue (GetHardcoreStageThreshold Water1)"), fnv_script::vm::XVal::Num(50.0));
+    assert!(!has_stage(&g));
+    g.frames(4);
+    assert!(has_stage(&g));
+
+    run_q(&mut g, "SetHardcoreStageThreshold Water1 200");
+    assert!(has_stage(&g));
+    g.frames(1);
+    assert!(!has_stage(&g));
+}
+
 /// #3471: saved while active, the regeneration goes on at its rate, neither lost nor
 /// twice; one saved as a single restoration (before the fix) goes on by the second too.
 #[test]

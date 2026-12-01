@@ -235,6 +235,56 @@ mod tests {
         out
     }
 
+    /// Fujii's Oren-Nayar single scattering times PI over the albedo, as display_shader.rs
+    /// `nvf_diffuse_brdf_with_eon` computes it from its clamped cosines.
+    fn cpu_fujii_shape(r: f32, ndotv: f32, ndotl: f32, vdotl: f32) -> f32 {
+        let (nv, nl) = (ndotv.max(1e-4), ndotl.max(1e-4));
+        let s = vdotl - nl * nv;
+        let t = if s > 0.0 { 1.0 / nl.max(nv) } else { 1.0 };
+        (1.0 + r * s * t) / (1.0 + 0.287_793_4 * r)
+    }
+
+    /// Under Physical lighting skin and hair weight each light by a cosine of their own (the
+    /// pre-integration, the wrap), which stays above 0 past the terminator. The BRDF given
+    /// N·L held at 1e-4 there blew up on a silhouette (N·V near 0) turned from the light: a
+    /// red edge on faces and shoulders (the pre-integration's red reaches farthest). Now the
+    /// BRDF is taken at the weight (`nvf_sss_weighted_cos`) and the light that is not direct
+    /// leaves diffusely (`nvf_sss_scattered`): past the terminator the edge gets no more than
+    /// a Lambertian surface would from the weight, and on the lit side, where the weight is
+    /// at or under N·L, the BRDF is as before.
+    #[test]
+    fn skin_and_hair_take_the_physical_brdf_at_their_own_cosine() {
+        let wesl = unix_lines(include_str!("sss.wesl"));
+        assert!(wesl.contains("fn nvf_sss_weighted_cos(") && wesl.contains("fn nvf_sss_scattered("));
+        assert!(wesl.contains("let skin_weight = max(preint.r, max(preint.g, preint.b));"));
+        assert!(wesl.contains("nvf_sss_weighted_cos(dot(N, L), skin_weight),"), "skin at the pre-integration's cosine");
+        assert!(wesl.contains(") * PI, diffuse_color, dot(N, L), skin_weight);"), "skin's scattered light diffuse");
+        assert!(wesl.contains("let hair_weight = mix(wrapped, 0.5 * (ndl + 1.0), 0.33);"));
+        assert!(wesl.contains("nvf_sss_weighted_cos(ndl, hair_weight),"), "hair at its weight's cosine");
+        assert!(wesl.contains("), albedo * (1.0 / PI), ndl, hair_weight);"), "hair's wrapped light diffuse");
+        assert!(!wesl.contains("max(dot(N, L), 0.0001),\n            saturate(dot(N, h_skin))"), "no N·L at 1e-4 for skin");
+        assert!(!wesl.contains("max(ndl, 0.0001),\n        saturate(dot(N, h_hair))"), "no N·L at 1e-4 for hair");
+
+        let weighted = |ndotl: f32, weight: f32| ndotl.max(weight).max(1e-4);
+        // `nvf_sss_scattered` on the shape (Lambert's is 1).
+        let scattered = |shape: f32, ndotl: f32, weight: f32| 1.0 + (shape - 1.0) * (ndotl / weight.max(1e-4)).clamp(0.0, 1.0);
+        for r in [0.45, 0.52, 0.66, 1.0] {
+            // A silhouette turned from the light, the light near the view's side: the weight
+            // still 0.1 past the terminator.
+            let (ndotv, ndotl, vdotl, weight) = (0.002, -0.05, 0.95, 0.1);
+            let old = cpu_fujii_shape(r, ndotv, ndotl, vdotl) * weight;
+            let new = scattered(cpu_fujii_shape(r, ndotv, weighted(ndotl, weight), vdotl), ndotl, weight) * weight;
+            assert!(old > 10.0, "r {r}: the old light at the edge {old}");
+            assert!((new - weight).abs() < 1e-6, "r {r}: diffuse at the edge {new}");
+            // The lit side: the weight at or under N·L, the BRDF as before.
+            for (ndotv, ndotl, vdotl) in [(0.8, 0.6, 0.3), (0.3, 0.5, 0.7), (0.05, 0.9, 0.2)] {
+                let w = ndotl * 0.95;
+                let shape = cpu_fujii_shape(r, ndotv, ndotl, vdotl);
+                assert_eq!(scattered(cpu_fujii_shape(r, ndotv, weighted(ndotl, w), vdotl), ndotl, w), shape);
+            }
+        }
+    }
+
     #[test]
     fn skin_transmittance_profile_is_monotone_spectrally_ordered_and_rejects_thick_occluders() {
         let wesl = unix_lines(include_str!("sss.wesl"));

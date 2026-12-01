@@ -142,10 +142,10 @@ struct Stamp {
 
 /// The means a reading takes ([`Clock::take`]), ms; none without a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Means {
-    main: Option<f32>,
-    render: Option<f32>,
-    wait: Option<f32>,
+pub(crate) struct Means {
+    pub main: Option<f32>,
+    pub render: Option<f32>,
+    pub wait: Option<f32>,
 }
 
 /// What the main and the render thread add their frames' times to, shared by both worlds.
@@ -197,7 +197,7 @@ impl Clock {
     }
 
     /// The means since the last call.
-    fn take(&self) -> Means {
+    pub(crate) fn take(&self) -> Means {
         Means { main: self.main.take_mean_ms(), render: self.render.take_mean_ms(), wait: self.wait.take_mean_ms() }
     }
 
@@ -475,6 +475,7 @@ pub(super) fn note_gpu_frame(clock: Res<SplitClock>, recorded: Option<Res<Render
 /// What a reading of the split row needs.
 #[derive(SystemParam)]
 pub struct SplitInputs<'w> {
+    benchmark: Option<Res<'w, crate::benchmark::Runtime>>,
     clock: Res<'w, SplitClock>,
     store: Option<Res<'w, DiagnosticsStore>>,
     gpu: Option<Res<'w, GpuTimes>>,
@@ -483,6 +484,10 @@ pub struct SplitInputs<'w> {
 }
 
 impl SplitInputs<'_> {
+    pub(crate) fn for_benchmark(&self) -> bool {
+        self.benchmark.is_some()
+    }
+
     /// The window's split: none until the main schedule ran a frame with the row on.
     pub fn read(&self) -> Option<Split> {
         let m = self.clock.0.take();

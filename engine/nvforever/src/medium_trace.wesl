@@ -94,16 +94,13 @@ fn medium_corner(tile: vec2<u32>, size: vec2<u32>, phase: u32, side: u32) -> vec
         return vec2<u32>((col + tile.y) % w, (p / w + col + tile.x) % h);
     }
     let k = (phase + ((tile.x + tile.y) & 1u)) & 3u;
-    var order = array<vec2<u32>, 4>(vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));
-    var have = array<vec2<u32>, 4>(vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), vec2<u32>(0u, 0u), vec2<u32>(0u, 0u));
-    var n = 0u;
-    for (var i = 0u; i < 4u; i++) {
-        if order[i].x < w && order[i].y < h {
-            have[n] = order[i];
-            n += 1u;
-        }
-    }
-    return have[k % max(n, 1u)];
+    let odd = k & 1u;
+    let row = k >> 1u;
+    // A full 2x2 tile traverses its second row in reverse. On an edge,
+    // alternate along the remaining axis. A 1x1 tile has neither axis.
+    let x = select(0u, select(odd, odd ^ row, h == 2u), w == 2u);
+    let y = select(0u, select(odd, row, w == 2u), h == 2u);
+    return vec2<u32>(x, y);
 }
 
 // The march's start offset for a ray of the default mode, 0..1: the R2 low-discrepancy

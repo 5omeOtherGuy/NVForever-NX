@@ -2430,7 +2430,7 @@ fn follow_volume(
             *request = MediumRequest { sky_cuts: request.sky_cuts, ..default() };
         }
         if let Some(e) = state.entity.take() {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
             if let Some(m) = state.material.take() {
                 materials.remove(&m);
             }
@@ -2631,7 +2631,8 @@ fn follow_volume(
     let mut params = START.frame_uniform(&input);
     if input.view == CloudView::None && START.air > 0.0 {
         if let (Some(probe), Some(mesh)) = (&state.air_dome, meshes.get(&dome_mesh.0)) {
-            probe.write(mesh, &input, &mut params, START.air);
+            // Under Physical lighting the haze is the physical dome's, as the clouds' light is (`inputs`).
+            probe.write(mesh, &input, &mut params, START.air, nvf_assets::authored::physical_pbr().then_some(sky));
         }
     }
     request.trace = Some(SourceFrame {
@@ -2648,7 +2649,7 @@ fn follow_volume(
             "volumetric clouds: on, slab {:.0}..{:.0} (the cloud shadows' plane), quality {} ({}), {LIGHT_STEPS} light steps over at most {LIGHT_REACH:.0}, placed by our own field (amount {:.2}: sky share {:.2}, threshold {:.3}, cells {:.2} a repeat), types sheet/cumulus/tower {:.2}/{:.2}/{:.2}{}, local heights from {SHEET:.0} to {:.0}, domes over the masses times {VIGOUR_LOW}..{VIGOUR_HIGH} by the vigour, flat bases, bent to meet the horizon at {:.0} (shell radius {:.0}), fading from {:.0}, range {:.0}, density x{:.2}, cover {:.2}, traced into the medium's far buffer{}",
             params.slab.x,
             params.slab.x + params.slab.y,
-            START.aids.steps,
+            aids.steps,
             format!(
                 "the refined march: the support probed every {:.0} units, fine steps of {:.0} units near, up to {STEP_FOOTPRINT:.0} footprints far within the finest detail, at most {RAY_BUDGET} evaluations a ray",
                 params.profile.z, params.march.x
@@ -2750,8 +2751,8 @@ const UNUSABLE: &str = "a weather value the volume cannot use (not a finite numb
 
 /// Whether every value the march reads from the weather, on both sides of a fade, and from its
 /// cover is a finite number: the fog distances, the light and cloud colours as they reach the
-/// uniform, the sky level, the sun's direction, the cover's scale, drift, plane and
-/// shares. A weather with any other is shown flat, never repaired into a volume;
+/// uniform, the sky level, the sun's direction, MoonlightNVSE.ini's moon factor, the cover's
+/// scale, drift, plane and shares. A weather with any other is shown flat, never repaired into a volume;
 /// finite values keep their bounds in [`uniform`] ([`MAX_LIGHT`]) with no range guessed.
 pub fn usable_values(sky: &SkyState, c: &CloudCoverOutput, i: &VolumeInputs) -> bool {
     let fading = sky.prev.as_ref().filter(|_| sky.fade < 1.0);
@@ -2769,6 +2770,7 @@ pub fn usable_values(sky: &SkyState, c: &CloudCoverOutput, i: &VolumeInputs) -> 
         && rgb(i.ambient)
         && rgb(i.sky.upper) && rgb(i.sky.horizon) && rgb(i.sky.ambient) && i.sky.elevation.is_finite()
         && i.sky_scale.is_finite()
+        && i.moon_extra.is_finite()
         && c.plane_height.is_finite()
         && c.uv_scale.is_finite()
         && c.drift.iter().all(|v| v.is_finite())
@@ -4579,7 +4581,7 @@ pub(crate) mod tests {
             "t = c0 + offset * dt;",
             "                rel = ray.dir * t;",
             "                width = spread * t;",
-            "emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);",
+            "emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v);",
             "return ambient + direct;",
             "return VcShading(vc_view_code(v), v.lmode, v.lupper.rgb, v.llower.rgb, v.loct, v.lfloor, v.light_dir.y, vec2<f32>(0.0));",
             "let kept = exp(-d.x * d.y * dt);",
@@ -4647,6 +4649,9 @@ pub(crate) mod tests {
         assert_eq!(physical_sun_hue(i, false), i);
         assert_eq!(physical_sun_hue(i, true).light_aids.sun_colour_share(), 1.0, "the physical sun's own hue");
         assert!(shader.contains("if compose.flags.y > 0.5 {\n        return vec4<f32>(0.0);"), "held: nothing added (premultiplied zero)");
+        // A texel with next to no coverage adds nothing rather than its colour unconverted (#5078).
+        assert!(shader.contains("if c.a <= 1e-4 {\n        return vec4<f32>(0.0);\n    }\n"), "a bare texel: premultiplied zero");
+        assert!(shader.contains("return vec4<f32>(cloud_radiance(c.rgb / c.a) * c.a, c.a);\n}"), "every other texel converted");
     }
 
     /// The volume maps its colour through the sky's own tonemapper input (one table, in
@@ -4757,6 +4762,11 @@ pub(crate) mod tests {
         // #3032 stage 2a: the unwrapped drift, the plane's height over the ground and the fade.
         assert!(!usable_values(&sky, &CloudCoverOutput { drift: [f64::NAN, 0.0], ..cover.clone() }, &ok));
         assert!(!usable_values(&sky, &cover, &VolumeInputs { above_ground: f32::INFINITY, ..ok }));
+        // MoonlightNVSE.ini's factor (#5078): a finite one is kept (and held at 0 or above in the
+        // lighting), one that is not a number is not.
+        assert!(usable_values(&sky, &cover, &VolumeInputs { moon_extra: -1.0, ..ok }));
+        assert!(!usable_values(&sky, &cover, &VolumeInputs { moon_extra: f32::NAN, ..ok }));
+        assert!(!usable_values(&sky, &cover, &VolumeInputs { moon_extra: f32::INFINITY, ..ok }));
         assert!(usable_values(&sky, &CloudCoverOutput { drift: [-1.0e6, 3.0e6], ..cover.clone() }, &ok), "a long drift is finite: kept");
         let fade = sky.fade;
         sky.fade = f32::NAN;

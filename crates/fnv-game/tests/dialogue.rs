@@ -1488,6 +1488,36 @@ fn added_topics_follow_ups_and_the_topic_list() {
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::TopicAdded { topic, by: Some(by) } if topic == FormId(T_ADDED) && by == FormId(B_ASK))));
 }
 
+/// A follow-up whose first responses repeat, word for word, one the line before it said
+/// passes them over (Ranger Ghost's "You a Courier?", INFO 0015E605 → 0015E608): only the
+/// rest is said; with nothing left it is said silently, its end script still runs and the
+/// choices come after it.
+#[test]
+fn follow_up_responses_that_repeat_the_line_before_are_passed_over() {
+    let said = |g: &Game, info: u32| -> Vec<u8> {
+        g.events.iter().filter_map(|e| if let EventKind::ResponseSaid { info: i, number, .. } = e.kind { (i == FormId(info)).then_some(number) } else { None }).collect()
+    };
+    for both in [false, true] {
+        let mut f = fixture();
+        let asked = f.data.infos[&FormId(B_ASK)].responses[0].clone();
+        let follow = f.data.infos.get_mut(&FormId(B_FOLLOW)).unwrap();
+        let mut more = follow.responses[0].clone();
+        more.number = 2;
+        let chars = |r: &fnv_game::data::Response| r.text.chars().count();
+        (follow.response_chars, follow.responses) = if both { (vec![chars(&asked), chars(&more)], vec![asked, more]) } else { (vec![chars(&asked)], vec![asked]) };
+        let mut g = game(&f);
+        g.start_dialogue(actor(), None).unwrap();
+        listen(&mut g);
+        pick(&mut g, T_ASK);
+        listen(&mut g);
+        assert_eq!(said(&g, B_ASK), vec![1]);
+        assert_eq!(said(&g, B_FOLLOW), if both { vec![2] } else { vec![] });
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(B_FOLLOW))));
+        assert_eq!(out(&g), 7.0);
+        assert_eq!(offered(&g), vec![T_TOP2, T_TOP, T_ADDED, T_SKILL, GOODBYE]);
+    }
+}
+
 /// Issue #2308: a line without the Goodbye flag whose end script is `ShowRepairMenu` (Mick's,
 /// Old Lady Gibson's, Major Knight's in FalloutNV.esm) leaves the conversation open under
 /// the repair services menu: the menu is set for the engine to open, the conversation waits

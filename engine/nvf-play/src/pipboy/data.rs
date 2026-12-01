@@ -65,6 +65,13 @@ pub mod touch_map;
 pub(crate) mod model;
 pub(crate) mod outline;
 pub(crate) mod read;
+
+/// The name of the place at `loc` with the feet at `feet`, as the DATA tab names it
+/// ([`read::place_name`]: an interior's name, outdoors the map region's): for other
+/// parts that show where a player is (the co-op lobby browser's Location).
+pub fn place_name(d: &crate::PlayData, loc: Location, feet: [f32; 3]) -> String {
+    read::place_name(d.lo, d.schema, d.index, loc.world, loc.interior, feet)
+}
 pub mod travel;
 pub mod view;
 

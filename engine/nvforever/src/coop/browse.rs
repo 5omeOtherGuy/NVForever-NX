@@ -179,14 +179,16 @@ pub(super) fn set_favourite(list: &mut Vec<String>, host_fp: &str, on: bool) {
     }
 }
 
-/// The host's place in the game as the listing names it: the cell's or the worldspace's
-/// name, as a save names it (`nvf_play::console::place_name`).
+/// The host's place in the game as the listing names it: as the Pip-Boy's DATA tab names
+/// it (`nvf_play::pipboy::data::place_name`), an interior's name, outdoors the map
+/// region's. It was taken from the player reference's cell, which is none outdoors, so a
+/// host outside listed no Location (#5002, test 5, in Goodsprings).
 pub(super) fn place_now(world: &World) -> Option<String> {
     let d = &world.get_resource::<nvf_play::PlayWorld>()?.0;
-    let sim = world.get_resource::<nvf_play::sim::SimState>()?;
-    let loc = world.get_resource::<nvf_play::Location>().copied();
-    let cell = loc.and_then(|l| l.interior).or_else(|| sim.world.peek(fnv_sim::FormId::PLAYER_REF).and_then(|s| s.cell).map(|c| c.0))?;
-    Some(nvf_play::console::place_name(d, cell))
+    let loc = *world.get_resource::<nvf_play::Location>()?;
+    let sim = world.get_resource::<nvf_play::sim::SimState>();
+    let feet = world.get_resource::<nvf_play::player::Player>().map(|p| p.feet).or_else(|| sim.and_then(|s| s.world.peek(fnv_sim::FormId::PLAYER_REF)).map(|s| s.pos))?;
+    Some(nvf_play::pipboy::data::place_name(d, loc, feet)).filter(|n| !n.trim().is_empty())
 }
 
 #[cfg(test)]

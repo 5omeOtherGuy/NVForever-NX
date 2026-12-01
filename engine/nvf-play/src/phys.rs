@@ -111,6 +111,9 @@ pub struct PhysState {
     /// the host's pose; their collision is built again where the host puts them. Always
     /// empty outside co-op.
     pub follow_only: BTreeSet<u32>,
+    /// Poses of `follow_only` references put in place without building their collision
+    /// again ([`PhysState::repose_ref`]), for the counts.
+    pub followed: u64,
     /// Placed clutter and dropped items drawn between physics steps this frame
     /// ([`PhysState::drawn_ref_pose`]).
     pub between: DrawnBetween,
@@ -242,6 +245,7 @@ impl Default for PhysState {
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
+            followed: 0,
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
             animated: BTreeMap::new(),
@@ -1408,6 +1412,18 @@ impl PhysState {
             Some(cb) => cb.local.filter(|_| cb.dynamic).map(|l| (l, 1.0)),
             None => self.placed_dynamic.get(&id).map(|p| (p.local, p.scale)),
         };
+        // A pose another game owns (`follow_only`): a placed body is moved there as it
+        // is, not built again at every pose that comes in (a co-op guest following the
+        // host's tumbleweeds rebuilt each about 11 times a second, #5002). A created one
+        // may change cell, so it is still built again.
+        if let (Some((local, scale)), true, false) = (single, self.follow_only.contains(&id), self.created.contains_key(&id)) {
+            let (t, r) = dropped::body_pose_from_ref(s.pos, &ref_rotation(s.rot), &local, scale);
+            if self.world.place_ref_body(id, t, &r) {
+                self.repose_pending.remove(&id);
+                self.followed += 1;
+                return;
+            }
+        }
         let (pos, rot) = match single {
             Some((local, scale)) => {
                 let Some(b) = self.world.ref_bodies(id).first().copied() else { return };

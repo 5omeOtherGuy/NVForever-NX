@@ -552,6 +552,13 @@ pub fn light_bound(light: DVec3, direct: DVec3, ambient: DVec3, upper: DVec3, lo
     if most.is_finite() && most > f64::from(MAX_LIGHT) { f64::from(MAX_LIGHT) / most } else { 1.0 }
 }
 
+/// MoonlightNVSE.ini's factor on the light by night from its `extra` (the multiplier less one,
+/// `VolumeInputs::moon_extra`): one more than it, held at 0 or above; an extra that is not a
+/// number counts as none (#5078; `usable_values` shows such a weather flat anyway).
+fn moon_factor(extra: f32) -> f32 {
+    if extra.is_finite() { (1.0 + extra).max(0.0) } else { 1.0 }
+}
+
 /// The light's colours and block for the uniform's inputs: the weather's alone ([design]: the
 /// shading follows the weather and the game data). The direct light's hue is the weather's authored cloud
 /// colour (the visible layers' PNAM mean) at the sunlight's luminance, moved toward the WTHR sunlight colour
@@ -581,7 +588,7 @@ pub fn lighting(i: &VolumeInputs) -> Lighting {
     let moon_ratio = crate::sky::MOON_SHARE / crate::sky::SUN_SHARE;
     // MoonlightNVSE.ini's factor on all of the light from below the horizon on, as the landscape's
     // (sky.rs `aim_sun`; the light's strength is 0 at the horizon): 0 extra without the file.
-    let moon_ini = if elevation.is_finite() && elevation < 0.0 { 1.0 + i.moon_extra } else { 1.0 };
+    let moon_ini = if elevation.is_finite() && elevation < 0.0 { moon_factor(i.moon_extra) } else { 1.0 };
     let moon_gain = if elevation.is_finite() { 1.0 - (1.0 - moon_ratio) * smooth(0.0, crate::volumetric_clouds::LIGHT_FADE_DEG, -elevation) } else { 1.0 };
     let mixed = direct_colour(i.sunlight, i.ambient, sun_share);
     let mut direct = mixed * f64::from(scale * SUN_GAIN) * level * f64::from((1.0 + 0.15 * low_sun) * moon_gain * moon_ini);
@@ -1722,10 +1729,30 @@ mod tests {
             let src = crate::volumetric_clouds_lightvol::lv_resolve_variant(&src, false, views);
             assert_eq!(src.matches("let ray_light = vc_ray_light_of(ray.dir, v);").count(), 1, "once per stretch");
             assert_eq!(src.matches("let shading = vc_shading(v);").count(), 1);
-            assert_eq!(src.matches("emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);").count(), 1, "the emission site");
+            assert_eq!(src.matches("emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v);").count(), 1, "the emission site");
             // What stays in the march: the step's transmittance, the weighting, the distance.
             assert_eq!(src.matches("m.colour += taken * emitted;").count(), 1);
             assert_eq!(src.matches("let kept = exp(-d.x * d.y * dt);").count(), 1);
+        }
+    }
+
+    /// The emission takes the view sample's placement footprint from the march (#5078), the one the
+    /// sample's column was prepared with along the ray's unit direction; nothing normalizes the
+    /// camera-relative point, which is zero at `t == 0` inside the slab (`normalize` of a zero vector
+    /// is NaN).
+    #[test]
+    fn the_emission_takes_the_marchs_place_width() {
+        let src = march();
+        assert!(!src.contains("normalize(rel)"), "no normalize of the camera-relative point");
+        let incident = &src[src.find("fn vc_incident(").expect("the emission")..];
+        let incident = &incident[..incident.find("\n}\n").expect("its end")];
+        assert!(incident.contains("cam: vec3<f32>, pw: f32, column: VcPreparedColumn") && !incident.contains("vc_place_width("), "the footprint is a parameter");
+        let flat = &src[src.find("fn vc_march_refined(").expect("the march")..];
+        let flat = &flat[..flat.find("\n}\n").expect("its end")];
+        // The value it replaces: `rel = ray.dir * t` with a unit `ray.dir` (medium_trace.wesl
+        // `medium_ray_dir` normalizes), so `normalize(rel) == ray.dir` wherever `t > 0`.
+        for line in ["rel = ray.dir * t;", "pwidth = vc_place_width(rel, ray.dir, width, v);", "vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v)"] {
+            assert!(flat.contains(line), "the march no longer has `{line}`");
         }
     }
 
@@ -1813,7 +1840,7 @@ mod tests {
         let share = a.sun_colour_share();
         let sun_share = share / (1.0 - 0.67 * low_sun * (1.0 - share));
         let moon_ratio = crate::sky::MOON_SHARE / crate::sky::SUN_SHARE;
-        let moon_ini = if elevation.is_finite() && elevation < 0.0 { 1.0 + i.moon_extra } else { 1.0 };
+        let moon_ini = if elevation.is_finite() && elevation < 0.0 { moon_factor(i.moon_extra) } else { 1.0 };
         let moon_gain = if elevation.is_finite() { 1.0 - (1.0 - moon_ratio) * smooth(0.0, crate::volumetric_clouds::LIGHT_FADE_DEG, -elevation) } else { 1.0 };
         let direct = direct_colour(i.sunlight, i.ambient, sun_share) * f64::from(scale * SUN_GAIN) * level * f64::from((1.0 + 0.15 * low_sun) * moon_gain * moon_ini);
         let lean_gain = f64::from(LEAN_AMBIENT);
@@ -2114,6 +2141,10 @@ mod tests {
         assert!((with(-30.0, 0.5) - moon * 1.5).abs().max_element() < 1e-5);
         assert_eq!(with(60.0, 0.5), high);
         assert_eq!(with(-2.0, -1.0), Vec3::ZERO, "no moonlight at a factor of 0, at dusk either");
+        // #5078: a factor under 0 is none, never a negative light; one that is not a number is 1.
+        assert_eq!(with(-30.0, -3.0), Vec3::ZERO, "held at 0");
+        assert_eq!(with(-30.0, f32::NAN), moon, "not a number: no factor");
+        assert_eq!(with(-30.0, f32::INFINITY), moon, "infinite: no factor");
         assert!(lum(moon) < lum(at(-1.0)) && lum(at(-1.0)) < lum(high));
         assert!(low.x / low.z > high.x / high.z);
         assert!((lum(low) / lum(high) - 1.15).abs() < 1e-5);

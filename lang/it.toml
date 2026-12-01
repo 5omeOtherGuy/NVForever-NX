@@ -6,6 +6,25 @@
 name = "Italiano"
 
 [words]
+# Load Game: original save import
+"Import original game save" = "Importa un salvataggio originale"
+"Browse for save file..." = "Scegli un file..."
+"Fallout: New Vegas Save" = "Salvataggio di Fallout: New Vegas"
+"Looking for original saves…" = "Ricerca dei salvataggi originali…"
+"Waiting for file selection…" = "In attesa della scelta del file…"
+"Importing save…" = "Importazione del salvataggio…"
+"The file picker is unavailable in this session." = "La selezione dei file non è disponibile in questa sessione."
+"Save import requires loaded game data and a saves folder." = "Per importare servono i dati di gioco caricati e una cartella di salvataggio."
+"Could not import the save. See the log for details." = "Importazione non riuscita. Consulta il registro."
+"Save imported. It is ready to load." = "Salvataggio importato e pronto da caricare."
+"Some original data may be missing. See the log for details." = "Alcuni dati originali potrebbero mancare. Consulta il registro."
+"Missing plugins: {count}" = "Plugin mancanti: {count}"
+"The xNVSE co-save was skipped." = "Il file di salvataggio xNVSE è stato ignorato."
+"No original saves found. You can browse for a save file." = "Nessun salvataggio originale trovato. Puoi cercare un file."
+"{name}, level {level}" = "{name}, livello {level}"
+"Unknown date" = "Data sconosciuta"
+"Save {number} · {file}" = "Salvataggio {number} · {file}"
+
 # [design, #2200; engine/nvf-play/src/pause.rs] NVForever's device selection.
 "Automatic Input Switching" = "Cambio automatico del dispositivo"
 "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself." = "Attivo: un pulsante, una levetta o un grilletto sceglie Controller; un tasto o un clic, Tastiera e mouse (muovere il mouse no). Disattivo: scegli tu il dispositivo."
@@ -234,7 +253,6 @@ name = "Italiano"
 "Light glow (HDR)" = "Bagliore della luce (HDR)"
 "On: neon, lamps, beams and fire glow softly, as the original's HDR glow does, as much as the place's image space asks. Bloom adds to it." = "Attivo: neon, lampade, raggi e fuoco si irradiano dolcemente, come il bagliore HDR dell'originale, quanto chiede lo spazio immagine del luogo. Il bloom vi si aggiunge."
 "Eye adaptation" = "Adattamento dell'occhio"
-"On: dark views brighten after a moment, as the eye gets used to the dark, by the place's image space. Needs the light glow." = "Attivo: le viste buie si schiariscono dopo un momento, come l'occhio si abitua al buio, secondo lo spazio immagine del luogo. Richiede il bagliore della luce."
 "Neon glow" = "Bagliore del neon"
 "On: where the image space asks for a strong glow (the Strip at night) neon burns with a wide halo, as in the original. Needs the light glow." = "Attivo: dove lo spazio immagine chiede un bagliore forte (lo Strip di notte) il neon arde con un ampio alone, come nell'originale. Richiede il bagliore della luce."
 "Sharpening" = "Nitidezza"

@@ -9,7 +9,8 @@ is not is §6.
 Charter points that shape it: NVForever never writes into the game folder or
 `Documents\My Games\FalloutNV` (install-layout.md), so saves go to
 `Documents\My Games\NVForever\saves\` (the `saves\` folder that layout already reserves). We
-do not read or write `.fos` files; our format is our own.
+read original saves only through the explicit import actions in §6.2. The regular loader
+uses NVForever’s own format.
 
 ## 1. The principle: save the difference from the plugins
 
@@ -283,9 +284,9 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
 5. **Physics**: objects load at rest where they were.
 6. **Another load order**: forms are remapped by name, those of missing plugins dropped
    with a notice; built 2026-10-21 (§4.1).
-7. **Importing a `.fos` (and optional sibling `.nvse` co-save):** the game runtime never
-   reads or writes `.fos` or `.nvse` files (the runtime stays `.nvfsave`-only). An accepted
-   offline `fnvtool save convert <input.fos> --out <output.nvfsave>` (and
+7. **Importing a `.fos`**: the Load Game page can import a copy (§6.2). Only the offline
+   `fnvtool` commands read the optional sibling `.nvse` co-save.
+   The `fnvtool save convert <input.fos> --out <output.nvfsave>` (and
    `fnvtool save inspect-fos <input.fos>`) utility converts the decoded `.fos` subset
    (`crates/fnv-save/src/fos.rs`, `crates/fnv-game/src/fos_convert.rs`) — and, when a
    sibling `<input>.nvse` co-save is present, decodes its observed chunks
@@ -465,3 +466,29 @@ shown with a controller); the key, the question and its place are NVForever's]. 
 Not built: renaming saves from the menu, in-place loading
 without a new run (by design, see above), AI agent progress, corpse poses beyond their position, the sitting or
 lying pose (the player and every NPC stand up, #1573, #2797), playback positions of music and radio.
+
+### 6.2 Import original game saves
+
+[design, #4974] Load Game is available from the main and pause menus, including an empty
+save list. Import original game save opens a separate list. It checks the Documents known
+folder and Windows profile/OneDrive Documents fallbacks, and on Linux and macOS it checks
+conventional Steam/Proton, Wine, Lutris and Heroic prefixes. Only the metadata and headers
+of readable `.fos` files are used here. Entries are ordered by file modification time
+with the newest first. On Windows with a native window, Browse for save file opens the
+native picker on either page, including for mod-manager profiles and backups. Cancelling
+returns to the same page. Browse shows an unavailable notice on other platforms and in
+headless sessions. The standard-location scan still works on Linux and macOS.
+
+On Load Game, the import status wraps within the selected save's thumbnail area.
+Selecting a different save or opening the delete confirmation clears the status and
+restores the thumbnail.
+
+[design, #4974] Choosing a source file runs the existing converter with the currently
+loaded plugins. The original file and its directory are read-only. The converted manual
+save is published in the configured NVForever saves directory, with a numbered suffix on
+collision. Destinations inside the source directory or original game folders are refused.
+Successful conversion selects the new save in the refreshed Load Game list without
+loading it. A localized status reports failures and summarizes conversion limitations
+such as skipped data, missing plugins and ignored co-saves. Detailed diagnostics go to
+the local log. The converter's supported fields and assumptions are shared with
+`fnvtool save convert` (§5 item 7).

@@ -379,12 +379,15 @@ epairmenuPlayer, Repair 17]:
   effect, `RepairKitEffect` ("Repairs Current Weapon"), whose script `RepairKitEffectSCRIPT`
   reads the player's GetWeaponHealthPerc, adds 10 points below Repair 25, 15 below 50, 20
   below 75, 25 below 100 and 30 at 100, and sets the weapon in hand to that with
-  SetWeaponHealthPerc (at most 99.83 % [documented: GECK wiki]). Used from the inventory it
-  runs as any aid item. Under the Tweaks tab's Repair Kits in the Repair List
-  (`bUseWeaponRepairKitsInRepairMenu`) the kits carried are parts in any weapon's repair
-  list, after the others, and one raises that weapon by the same rule
-  (`fnv_game::repair::kit_condition`) [design: the kit's script is not run, so a mod's kit
-  that changes the script but keeps the effect repairs by the master's rule].
+  `SetWeaponHealthPerc`. The 99.83% figure comes from the GECK wiki [documented: GECK wiki
+  `SetWeaponHealthPerc`]. The [observed cap](#wave-6d-9-setweaponhealthperc-cap-formula)
+  uses `(h - 1) / h` for base health `h`, giving 99.83% at 600 HP and 99.90% at
+  1,000 HP. Used from the inventory, the kit runs as any aid item. Under the Tweaks tab's
+  Repair Kits in the Repair List (`bUseWeaponRepairKitsInRepairMenu`), the kits carried are
+  parts in any weapon's repair list, after the others. The menu applies the same skill
+  bands with a fixed 99.83% cap on increases (`fnv_game::repair::kit_condition`)
+  [design: the menu uses its own calculation, so a mod's kit that changes the script
+  but keeps the effect still uses the menu calculation].
 
 ### 5.1 The page drawn from its file
 
@@ -511,3 +514,7 @@ R40 executed the thirteen ordinary service controls: nine passed and four failed
 The failures cover confirmation, target publication and physical row geometry;
 they are retained as the correction baseline. The correction's owning input and
 geometry checks do not establish a phone outcome.
+
+## Wave 6D-9 `SetWeaponHealthPerc` cap formula
+
+- **`SetWeaponHealthPerc 100` caps at `(base_health - 1) / base_health`** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`, `w6d9_41_weapon_health_perc_set_mod_and_unarmed_cap`: `PROBE|w6d9_41_weapon_health_perc_set_mod_and_unarmed_cap|unarm=100.00|eq50=50.00|s100=98.75|s50=50.00|m+25=75.00|mLo=100.00|mHi=100.00` and `w6d9p2_41_weapon_health_cap_formula`: `PROBE|w6d9p2_41_weapon_health_cap_formula|cap(80=98.75,200=99.50,600=99.83,1000=99.90)|mod(-40=10.00,-60=100.00)`; no DLL, PDB, or third-party source consulted]: rather than a fixed `99.83%` constant (which was only `599/600` on a 600-HP weapon), `SetWeaponHealthPerc 100` caps at 1 HP below the weapon's base health (`79/80 = 98.75%`, `199/200 = 99.50%`, `599/600 = 99.83%`, `999/1000 = 99.90%`). `[design]`: when base health is missing or `<= 1`, NVForever keeps `0.9983` as a fallback cap.

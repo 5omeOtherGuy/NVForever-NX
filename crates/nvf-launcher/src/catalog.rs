@@ -38,14 +38,24 @@ const OWN_ROWS: &str = "the tab's own rows";
 /// of kind `kind` (`None`: built in, by the value).
 pub(crate) fn rule_holds(rule: &menu::Rule, kind: Option<&menu::Kind>, value: &str, name: &str) -> bool {
     if !rule.choices.is_empty() {
+        // A switch's choices are "On" and "Off", as the game's page reads them (nvf_play
+        // settings.rs `disabled_status`); the INI keeps it as `1` or `0` (#5135: Terrain
+        // parallax while anti-tiling is off).
+        let switch = matches!(kind, Some(menu::Kind::Switch)) || (kind.is_none() && rule.choices.iter().all(|c| c == "On" || c == "Off"));
+        let name = if switch { if switch_on(value) { "On" } else { "Off" } } else { name };
         return rule.choices.iter().any(|c| c.eq_ignore_ascii_case(name));
     }
     match kind {
         Some(menu::Kind::List { choices }) => choices.first().is_none_or(|c| c.name != name),
         Some(menu::Kind::Slider { .. }) => value.parse::<f32>().is_ok_and(|v| v >= 0.5),
-        // A switch, or a row with no kind (built in): off as `0`, a list's Off, or no value.
-        _ => !(value.is_empty() || value == "0" || value.eq_ignore_ascii_case("off")),
+        _ => switch_on(value),
     }
+}
+
+/// A switch's INI value on, or a row with no kind (built in): off as `0`, a list's Off, or no
+/// value.
+fn switch_on(value: &str) -> bool {
+    !(value.is_empty() || value == "0" || value.eq_ignore_ascii_case("off"))
 }
 
 pub(crate) fn with_edits(mut text: String, changes: &std::collections::BTreeMap<String, String>) -> String {

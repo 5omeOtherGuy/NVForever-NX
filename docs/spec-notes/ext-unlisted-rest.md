@@ -303,10 +303,13 @@ original's answer and changes nothing.
   GetExtraAccuracyPenaltyMult with a key did not compile in the probe. NVForever answers 1.
 
 **No argument pattern compiled**, so the shape is unknown. These get optional arguments
-and answer 0: AddPerkEntry (One111); GetPackedPlayerFOV, JGLegacyWorldToScreen,
-SetBlockTransform, SetDialogResponseOverrideValues (JG); SetFactionCombatReactionTemp
-(ShowOff); HudBarGetPos, GetCalculatedPosFrame, GetNifBlockTranslationToVars,
-TopicReplaceTopicInfo (SUP).
+and answer 0: AddPerkEntry (One111); GetPackedPlayerFOV, SetBlockTransform,
+SetDialogResponseOverrideValues (JG); SetFactionCombatReactionTemp (ShowOff); HudBarGetPos,
+GetCalculatedPosFrame, GetNifBlockTranslationToVars, TopicReplaceTopicInfo (SUP).
+
+JGLegacyWorldToScreen (JG) also had no compiled pattern, but its callers show seven
+arguments; its projection is `nvse_jg_nif::world_to_screen` and the VM writes the named
+locals since #5151 (`docs/spec-notes/ext-jg-nif-camera.md` §2).
 
 ## 9. JIP LN (batch 5)
 

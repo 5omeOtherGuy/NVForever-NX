@@ -33,9 +33,9 @@ What this gets us, compared with the original game plus DLLs:
   fix the original exe, not ours. Where a patch changes behaviour players rely on, it becomes
   a separate, named NVForever option, decided case by case (§9).
 - **Reading or writing `.nvse` co-saves at runtime.** NVForever's own `.nvfsave` carries
-  the extender state (§5.4) and the game runtime never reads or writes `.fos` or `.nvse`
-  files. Offline inspection and import of sibling `.nvse` co-saves is supported alongside
-  `.fos` conversion strictly inside `fnvtool save inspect-fos` and `fnvtool save convert`
+  the extender state (§5.4). The game reads `.fos` only on explicit import (#4984) and
+  never writes it. Only `fnvtool` reads sibling `.nvse` co-saves, through the offline
+  `fnvtool save inspect-fos` and `fnvtool save convert` commands
   (`crates/fnv-save/src/nvse.rs`, `docs/spec-notes/nvse-cosaves.md`). This is the scope of the
   [2026-12-01 owner decision](https://github.com/LootJunkieAzza/NVForever/pull/4760#issuecomment-7296223376),
   recorded on [#4747](https://github.com/LootJunkieAzza/NVForever/issues/4747#issuecomment-7299420300).

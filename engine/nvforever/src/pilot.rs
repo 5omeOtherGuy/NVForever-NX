@@ -1189,6 +1189,9 @@ struct Hands<'a, 'w> {
     terminal: &'a nvf_play::terminal::TerminalScreen,
     terminal_input: &'a mut MessageWriter<'w, nvf_play::terminal::TerminalInput>,
     travel: &'a mut MessageWriter<'w, TravelRequest>,
+    /// The player's own activations, as the activate key sends them (co-op shares the
+    /// doors a guest used from these: without them the host's world shut them again).
+    activated: &'a mut MessageWriter<'w, nvf_play::world_sounds::Activated>,
     /// The player's shots on objects that ran their hit scripts, by object.
     object_hits: Option<&'a std::collections::BTreeMap<u32, u32>>,
     dt: f32,
@@ -1198,6 +1201,16 @@ impl Hands<'_, '_> {
     fn game<R>(&mut self, f: impl FnOnce(&mut Game<'static>) -> R) -> Option<R> {
         let rt = self.script.rt.as_mut()?;
         Some(with_world(rt, self.sim, |rt| rt.player_action(f)))
+    }
+
+    /// Activate a reference as the player does by hand, and say so as the activate key
+    /// does (`nvf_play::world_sounds::Activated`: its sound, co-op's doors).
+    fn activate(&mut self, r: FormId) -> Option<Result<nvf_play::script::ByHand, String>> {
+        let done = self.script.rt.as_mut().map(|rt| with_world(rt, self.sim, |rt| rt.activate_as_player(r)))?;
+        if done.is_ok() {
+            self.activated.write(nvf_play::world_sounds::Activated { reference: r.0 });
+        }
+        Some(done)
     }
 
     fn feet(&self) -> [f32; 3] {
@@ -1379,7 +1392,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             Walked::No(why) => info!("pilot: step {}: the switch for door {door:08X} cannot be reached ({why})", p.i),
             Walked::There | Walked::Put => {
                 let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
-                let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(switch)));
+                let done = h.activate(switch);
                 info!("pilot: step {}: the player uses {name} for door {door:08X}: {}", p.i, outcome(done.as_ref()));
             }
         }
@@ -1953,7 +1966,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                     }
                 } else {
                     w.poked.push((door, door));
-                    let r = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(FormId(door))));
+                    let r = h.activate(FormId(door));
                     info!("pilot: step {}: held up by load door {door:08X}, which leads where the path goes: uses it: {}", p.i, outcome(r.as_ref()));
                 }
             } else if p.now - w.seen.0 > STUCK_SECS && w.replans >= 2 && w.skips < SKIPS {
@@ -1988,7 +2001,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.door_since = None;
             } else if w.door_since.is_none() {
                 w.door_since = Some(p.now);
-                let r = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(FormId(door))));
+                let r = h.activate(FormId(door));
                 info!("pilot: step {}: opens door {door:08X}: {}", p.i, outcome(r.as_ref()));
             } else if h.locks.movement || h.locks.fighting {
                 // A script holds the player's controls (The Pitt's Hole: the arena's script
@@ -2056,7 +2069,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             if w.door_since.is_none() {
                 w.door_since = Some(p.now);
                 w.door_from = feet;
-                let r = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(FormId(d.door))));
+                let r = h.activate(FormId(d.door));
                 info!("pilot: step {}: goes through door {:08X}: {}", p.i, d.door, outcome(r.as_ref()));
                 // Why a door refused, for the report: a co-op guest was turned away at Doc
                 // Mitchell's front door the host had just used (2026-12-01).
@@ -2468,7 +2481,7 @@ fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId,
         *side = Some((r, door, Box::new(walk_to(Place { space, pos }, Some(r), NEAR_TARGET, p.now, feet))));
         return true;
     }
-    let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(r)));
+    let done = h.activate(r);
     info!("pilot: step {}: door {door:08X} stays locked: the player uses {name} ({what}, {away:.0} units from the door): {}", p.i, outcome(done.as_ref()));
     true
 }
@@ -2634,7 +2647,7 @@ fn silence_the_rest(p: &mut Pilot, h: &mut Hands) {
         if h.game(|g| g.extra.get(&next).is_some_and(|e| e.destroyed)) == Some(true) {
             break;
         }
-        let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(next)));
+        let done = h.activate(next);
         info!("pilot: step {}: the speaker {next} counts the player in too: switched off where it is: {}", p.i, outcome(done.as_ref()));
         p.errands.retain(|e| !matches!(e, Errand::Silence(s) if *s == next));
         if h.game(|g| g.ref_var_named(next, "binradius") == Some(1.0)) == Some(true) {
@@ -3564,7 +3577,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             Err(e) => Some(Some(e)),
             Ok(None) => None,
             Ok(Some(r)) => {
-                let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(r)));
+                let done = h.activate(r);
                 match done {
                     Some(Ok(by)) => {
                         info!("pilot: step {}: activates {target}: {}", p.i, by_hand(&by));
@@ -3875,7 +3888,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 } else if p.part == 0 && p.now - p.still.0 > STILL_SECS {
                     p.part = 1;
                     let target = w.target.expect("walks to the speaker");
-                    let r = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(target)));
+                    let r = h.activate(target);
                     info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
                 }
                 // A walk that ended is begun again: the speaker may go on.
@@ -4389,7 +4402,7 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
     // [observed]).
     if let Errand::Silence(speaker) = errand {
         if p.now - began > SILENCE_SECS {
-            let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(speaker)));
+            let done = h.activate(speaker);
             info!("pilot: step {}: the speaker {speaker} is not reached in {SILENCE_SECS:.0} s: switched off where it is (a stand-in for a shot at it): {}", p.i, outcome(done.as_ref()));
             p.headless("silence (a speaker out of reach)");
             silence_the_rest(p, h);
@@ -4414,7 +4427,7 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
                 // A speaker with no way to it is switched off where it is, as one past
                 // its time ([`SILENCE_SECS`]).
                 if let Errand::Silence(speaker) = errand {
-                    let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(speaker)));
+                    let done = h.activate(speaker);
                     info!("pilot: step {}: switches off the speaker {speaker} where it is (a stand-in for a shot at it): {}", p.i, outcome(done.as_ref()));
                     p.headless("silence (a speaker out of reach)");
                 }
@@ -4430,7 +4443,7 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
         }
         Errand::Silence(speaker) => {
             let speaker = *speaker;
-            let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(speaker)));
+            let done = h.activate(speaker);
             info!("pilot: step {}: switches off the beeping speaker {speaker}: {}", p.i, outcome(done.as_ref()));
             true
         }
@@ -4451,7 +4464,7 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
             let (from, item, count, lying) = (*from, *item, *count, *lying);
             let name = h.game(|g| g.data.name(item)).unwrap_or_default();
             if lying {
-                let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(from)));
+                let done = h.activate(from);
                 info!("pilot: step {}: picks up {name} where it lies: {}", p.i, outcome(done.as_ref()));
             } else {
                 let ok = h.game(|g| {
@@ -4472,7 +4485,7 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
             p.terminal_at = p.now;
             match (stage, screen_of(h.terminal, reference)) {
                 (1, Screen::None) | (1, Screen::Other) => {
-                    let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(reference)));
+                    let done = h.activate(reference);
                     info!("pilot: step {}: uses the terminal that works door {door:08X}: {}", p.i, outcome(done.as_ref()));
                     stage = 2;
                 }
@@ -4558,7 +4571,7 @@ fn terminal_step(p: &mut Pilot, h: &mut Hands, target: &str, item: usize, menu: 
             Err(e) => return Some(Some(e)),
             Ok(None) => return None,
             Ok(Some(r)) => {
-                let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(r)));
+                let done = h.activate(r);
                 info!("pilot: step {}: activates the terminal {target}: {}", p.i, outcome(done.as_ref()));
                 p.terminal_at = p.now;
                 (p.part, p.phase) = (1, Phase::Wait { until: p.now + TERMINAL_SECS });
@@ -4589,7 +4602,7 @@ fn terminal_step(p: &mut Pilot, h: &mut Hands, target: &str, item: usize, menu: 
         // Nothing came up and nothing is in the way now: the player presses again (a
         // message box up at that moment had the game drop the request).
         Screen::None if p.now - p.terminal_at > 3.0 && h.game(|g| g.menu.is_none() && g.dialogue.is_none()) == Some(true) => {
-            let done = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(reference)));
+            let done = h.activate(reference);
             info!("pilot: step {}: no screen yet: activates {target} again: {}", p.i, outcome(done.as_ref()));
             p.terminal_at = p.now;
             None
@@ -5005,7 +5018,12 @@ fn report_on_exit(mut exits: MessageReader<AppExit>, mut pilot: ResMut<Pilot>, w
     let p = &mut *pilot;
     p.done = true;
     let (i, total) = (p.i, p.actions.len());
-    p.finding("run_ended", format!("the game exited at step {i} of {total} of chain {} (the time limit, or a script's ExitGame): the steps after it were not played", p.chain));
+    if let Some(f) = p.follow.as_ref().filter(|f| f.ever) {
+        // A follower's run ends with its lobby or its time: nothing was left unplayed.
+        info!("pilot: follower done (the game exited): {} findings in {:.0} s", p.findings.len(), f.total_secs);
+    } else {
+        p.finding("run_ended", format!("the game exited at step {i} of {total} of chain {} (the time limit, or a script's ExitGame): the steps after it were not played", p.chain));
+    }
     let softlocks = watch.map_or(0, |w| w.found);
     if let Some(out) = &p.out {
         if let Err(e) = serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
@@ -5052,7 +5070,7 @@ fn drive(
     (mut travel, mut save): (MessageWriter<TravelRequest>, MessageWriter<nvf_play::save::SaveRequest>),
     (terminal, mut terminal_input): (Res<nvf_play::terminal::TerminalScreen>, MessageWriter<nvf_play::terminal::TerminalInput>),
     (wait_menu, mut wait_open, mut wait_input): (Res<nvf_play::wait::WaitMenu>, MessageWriter<nvf_play::wait::OpenWait>, MessageWriter<nvf_play::wait::WaitInput>),
-    (mut exit, coop): (MessageWriter<AppExit>, Option<Res<crate::coop::Coop>>),
+    (mut exit, coop, mut activated): (MessageWriter<AppExit>, Option<Res<crate::coop::Coop>>, MessageWriter<nvf_play::world_sounds::Activated>),
 ) {
     let p = &mut *pilot;
     // In play, in a conversation, and in a menu the scripts opened (the opening's menus,
@@ -5087,6 +5105,7 @@ fn drive(
         terminal: &terminal,
         terminal_input: &mut terminal_input,
         travel: &mut travel,
+        activated: &mut activated,
         object_hits: combat.as_deref().map(|c| &c.player_object_hits),
         dt,
     };

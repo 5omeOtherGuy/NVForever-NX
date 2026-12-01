@@ -17,7 +17,11 @@
 //! `dl_iterate_phdr` take the dynamic loader's lock and could deadlock a crash inside it.
 //! Frames come from libgcc's `_Unwind_Backtrace`, addresses only: symbol names would need
 //! `dladdr` (the loader lock) or `backtrace`'s allocating resolver, so the log carries
-//! module + offset, which the release's line tables can symbolise later.
+//! module + offset, which the release's line tables can symbolise later. The offset counts from
+//! the module's load base (its file's mapping at offset 0), so it goes to `llvm-symbolizer
+//! --obj=<module>` or `addr2line -e <module>` as it is (#5282). The signal line ends with the
+//! thread's id, and the next line names the thread (`/proc/self/task/<tid>/comm`, read once the
+//! signal line is written): which thread crashed is often the question.
 //!
 //! Order matters: the signal line (signal, fault address, pc and module) is composed and
 //! written with no unwinding at all, so a stack the unwinder cannot walk — the common case
@@ -229,6 +233,8 @@ struct Fault {
     module_len: usize,
     /// The module's base address, so `pc - base` is the offset.
     module_base: usize,
+    /// The crashing thread's id (`gettid`), which the guard has already read.
+    tid: libc::c_int,
 }
 
 impl Fault {
@@ -283,6 +289,7 @@ extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut li
     }
     // SAFETY: `info` and `ctx` are the kernel's arguments for a SA_SIGINFO handler.
     let mut fault = unsafe { fault_from(sig, info, ctx) };
+    fault.tid = tid;
     // SAFETY: the maps buffer is live process-lifetime memory, filled by the call.
     let maps = unsafe { read_maps() };
     fault.resolve(maps);
@@ -298,6 +305,17 @@ extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut li
     // line above is already on disk.
     // SAFETY: alarm(2) is async-signal-safe and needs no state.
     unsafe { libc::alarm(UNWIND_WATCHDOG_SECS) };
+    // The thread's name (#5282: which thread crashed decides which fix is right): read after
+    // the signal line is out and under the watchdog, so a `/proc` read that fails or blocks
+    // costs only this line. On a line of its own, kept out of the signal line's shape.
+    let mut name = [0u8; COMM_BYTES];
+    let name_len = read_comm(tid, &mut name);
+    // SAFETY: getpid(2) is async-signal-safe and needs no state.
+    let main = tid == unsafe { libc::getpid() };
+    let mut line = Line::new(unsafe { std::slice::from_raw_parts_mut(LINE_BUF.load(Ordering::SeqCst) as *mut u8, LINE_BYTES) });
+    let len = compose_thread_line(tid, main, &name[..name_len], &mut line);
+    let len = redact_in_place(line.bytes, len, &hide());
+    write_lines(&line.bytes[..len]);
     let mut frames = [0usize; MAX_FRAMES];
     let frame_count = unwind(&mut frames);
     // SAFETY: alarm(0) cancels the watchdog above.
@@ -337,6 +355,7 @@ unsafe fn fault_from(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut lib
         module: [0; MODULE_BYTES],
         module_len: 0,
         module_base: 0,
+        tid: 0,
     }
 }
 
@@ -526,6 +545,64 @@ fn compose_fault_line(fault: &Fault, line: &mut Line) -> usize {
     line.push(&module[..module_len]);
     line.push(b"+");
     line.push_hex(fault.pc.wrapping_sub(fault.module_base));
+    // After the offset, so a reader matching `module+0xoffset` still does.
+    line.push(b"; thread ");
+    line.push_dec(fault.tid.max(0) as usize);
+    line.push(b"\n");
+    line.len
+}
+
+/// The name a thread was given (`/proc/self/task/<tid>/comm`) is at most 15 bytes and a newline.
+const COMM_BYTES: usize = 16;
+/// `/proc/self/task/` (16), a tid of at most 10 digits, `/comm` (5) and the NUL.
+const COMM_PATH_BYTES: usize = 32;
+
+/// `/proc/self/task/<tid>/comm` and its NUL, built in `out`; its length, NUL included.
+fn comm_path(tid: libc::c_int, out: &mut [u8; COMM_PATH_BYTES]) -> usize {
+    let mut line = Line::new(out);
+    line.push(b"/proc/self/task/");
+    line.push_dec(tid.max(0) as usize);
+    line.push(b"/comm\0");
+    line.len
+}
+
+/// The thread's name into `out`, with plain syscalls (no allocator, no lock); 0 bytes when it
+/// cannot be read (no `/proc`), which the line writes `unknown`.
+fn read_comm(tid: libc::c_int, out: &mut [u8; COMM_BYTES]) -> usize {
+    let mut path = [0u8; COMM_PATH_BYTES];
+    comm_path(tid, &mut path);
+    // SAFETY: `path` is NUL-terminated (comm_path wrote it whole: it fits); the fd is closed
+    // below.
+    let fd = unsafe { libc::open(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return 0;
+    }
+    // SAFETY: `out` has COMM_BYTES of room.
+    let n = unsafe { libc::read(fd, out.as_mut_ptr().cast(), COMM_BYTES) };
+    // SAFETY: closing the fd just opened.
+    unsafe { libc::close(fd) };
+    n.max(0) as usize
+}
+
+/// The crashing thread's line: its id, `(main)` for the main thread, and its name. A thread
+/// nobody named carries the process's name, so the main thread is marked by its id (it is the
+/// process's). The name's bytes outside printable ASCII (its trailing newline, control bytes,
+/// part of a UTF-8 letter cut at 15 bytes) are written `?`, so it cannot break or forge a line.
+fn compose_thread_line(tid: libc::c_int, main: bool, name: &[u8], line: &mut Line) -> usize {
+    let name = name.strip_suffix(b"\n").unwrap_or(name);
+    line.push_prefix(now_secs());
+    line.push(b"  thread ");
+    line.push_dec(tid.max(0) as usize);
+    if main {
+        line.push(b" (main)");
+    }
+    line.push(b": ");
+    if name.is_empty() {
+        line.push(b"unknown");
+    }
+    for &b in name {
+        line.push(if (0x20..0x7f).contains(&b) { &[b][..] } else { b"?" });
+    }
     line.push(b"\n");
     line.len
 }
@@ -564,37 +641,69 @@ fn signal_name(sig: libc::c_int) -> &'static [u8] {
     }
 }
 
-/// The module holding `pc` and its base: the line of `/proc/self/maps` whose range holds it.
+/// The module holding `pc` and its base. The base is the module's load base — the start of
+/// the same file's mapping at file offset 0, the nearest one below — so `pc - base` is the
+/// address `llvm-symbolizer --obj=<file>` and `addr2line -e <file>` take as they are (#5282: a
+/// position-independent executable's code is mapped further on than its load base, and
+/// counting from that mapping needed the code segment's address added by hand). Where there
+/// is no file to count from (`[heap]` and other bracketed names, anonymous memory, a file
+/// with no offset-0 mapping) the base is the start of the mapping holding `pc`.
 fn map_of(pc: usize, maps: &[u8]) -> Option<(&[u8], usize)> {
-    for line in maps.split(|&b| b == b'\n') {
-        let Some(dash) = line.iter().position(|&b| b == b'-') else { continue };
-        let Some(start) = parse_hex(&line[..dash]) else { continue };
-        let rest = &line[dash + 1..];
-        let Some(space) = rest.iter().position(|&b| b == b' ') else { continue };
-        let Some(end) = parse_hex(&rest[..space]) else { continue };
-        if pc < start || pc >= end {
-            continue;
-        }
-        // `start-end perms offset dev inode pathname`: four more fields, then the pathname
-        // (the inode column is padded, so its end is not the fifth space).
-        // `rest` still starts with the end address: begin after it.
-        let mut at = space + 1;
-        for _ in 0..4 {
-            while rest.get(at) == Some(&b' ') {
-                at += 1;
-            }
-            while rest.get(at).is_some_and(|&b| b != b' ') {
-                at += 1;
-            }
-        }
+    let held = maps.split(|&b| b == b'\n').filter_map(map_line).find(|m| m.start <= pc && pc < m.end)?;
+    if held.path.is_empty() || held.path.starts_with(b"[") {
+        return Some((held.path, held.start));
+    }
+    let base = maps
+        .split(|&b| b == b'\n')
+        .filter_map(map_line)
+        .filter(|m| m.offset == 0 && m.path == held.path && m.start <= held.start)
+        .map(|m| m.start)
+        .max()
+        .unwrap_or(held.start);
+    Some((held.path, base))
+}
+
+/// One line of `/proc/self/maps`: `start-end perms offset dev inode pathname`.
+struct MapLine<'a> {
+    start: usize,
+    end: usize,
+    /// Where in the file the mapping begins.
+    offset: usize,
+    /// Empty for anonymous memory.
+    path: &'a [u8],
+}
+
+/// A `/proc/self/maps` line's range, file offset and pathname; `None` for a line that is not one.
+fn map_line(line: &[u8]) -> Option<MapLine<'_>> {
+    let dash = line.iter().position(|&b| b == b'-')?;
+    let start = parse_hex(&line[..dash])?;
+    let rest = &line[dash + 1..];
+    let space = rest.iter().position(|&b| b == b' ')?;
+    let end = parse_hex(&rest[..space])?;
+    // Four more fields (perms, offset, dev, inode), then the pathname (the inode column is
+    // padded, so its end is not the fifth space). `rest` still starts with the end address:
+    // begin after it.
+    let mut at = space + 1;
+    let mut offset = None;
+    for field in 0..4 {
         while rest.get(at) == Some(&b' ') {
             at += 1;
         }
-        let path = rest.get(at..).unwrap_or_default();
-        let path = path.strip_suffix(b"\r").unwrap_or(path);
-        return Some((path, start));
+        let from = at;
+        while rest.get(at).is_some_and(|&b| b != b' ') {
+            at += 1;
+        }
+        if field == 1 {
+            offset = parse_hex(rest.get(from..at).unwrap_or_default());
+        }
     }
-    None
+    while rest.get(at) == Some(&b' ') {
+        at += 1;
+    }
+    let path = rest.get(at..).unwrap_or_default();
+    let path = path.strip_suffix(b"\r").unwrap_or(path);
+    let path = path.trim_ascii_end();
+    Some(MapLine { start, end, offset: offset.unwrap_or(usize::MAX), path })
 }
 
 /// A hexadecimal number from `/proc/self/maps`, without `str` or allocation.
@@ -810,7 +919,7 @@ mod tests {
 
     #[test]
     fn the_line_names_the_signal_address_module_and_frames() {
-        let fault = Fault { signal: libc::SIGSEGV, address: 0x10, pc: 0x7f00_0000_1000, module: [0; MODULE_BYTES], module_len: 0, module_base: 0 };
+        let fault = Fault { signal: libc::SIGSEGV, address: 0x10, pc: 0x7f00_0000_1000, module: [0; MODULE_BYTES], module_len: 0, module_base: 0, tid: 1 };
         let mut buf = [0u8; LINE_BYTES];
         let mut line = Line::new(&mut buf);
         let n = write_fault_line(&fault, &[0x7f00_0000_2000, 0x7f00_0000_3000], b"", &mut line);
@@ -832,6 +941,94 @@ mod tests {
         assert_eq!(base, 0x7f00_0000_0000);
         assert!(map_of(0x1000, maps).is_none());
         assert_eq!(map_of(0x7f00_0010_0000, maps).map(|m| m.0), Some(&b"[heap]"[..]));
+    }
+
+    /// A position-independent executable maps its file several times: the headers at file
+    /// offset 0 (the load base), the code further on. The offset printed must be from the load
+    /// base, so `llvm-symbolizer --obj=<binary> <offset>` names the function as it is (#5282:
+    /// these came out relative to the code mapping and needed its vaddr added by hand).
+    #[test]
+    fn a_module_offset_is_from_its_load_base_not_from_the_mapping_holding_the_pc() {
+        let maps = b"55e000000000-55e004008000 r--p 00000000 08:01 7 /opt/nvf/nvforever\n\
+55e004008000-55e00d6d6000 r-xp 04007000 08:01 7 /opt/nvf/nvforever\n\
+55e00d6d6000-55e00e0bf000 rw-p 0d6d4000 08:01 7 /opt/nvf/nvforever\n";
+        let (path, base) = map_of(0x55e0_0570_fadc, maps).expect("the code mapping holds the pc");
+        assert_eq!(path, b"/opt/nvf/nvforever");
+        assert_eq!(base, 0x55e0_0000_0000);
+        assert_eq!(0x55e0_0570_fadc - base, 0x570_fadc);
+    }
+
+    /// The same file loaded at two places (a library opened twice under one path): each code
+    /// mapping counts from its own load, the nearest offset-0 mapping of that path below it.
+    #[test]
+    fn a_file_loaded_twice_counts_from_its_own_load() {
+        let maps = b"7f1000000000-7f1000001000 r--p 00000000 08:01 9 /usr/lib/libx.so\n\
+7f1000001000-7f1000005000 r-xp 00001000 08:01 9 /usr/lib/libx.so\n\
+7f2000000000-7f2000001000 r--p 00000000 08:01 9 /usr/lib/libx.so\n\
+7f2000001000-7f2000005000 r-xp 00001000 08:01 9 /usr/lib/libx.so\n";
+        assert_eq!(map_of(0x7f10_0000_2345, maps).map(|m| m.1), Some(0x7f10_0000_0000));
+        assert_eq!(map_of(0x7f20_0000_2345, maps).map(|m| m.1), Some(0x7f20_0000_0000));
+    }
+
+    /// Where there is no file to count from, the mapping holding the pc is the base, as before:
+    /// `[heap]` and other bracketed names, anonymous memory (no path: offset 0 there means
+    /// nothing, and the first anonymous line anywhere must not become a base), and a file with
+    /// no offset-0 mapping.
+    #[test]
+    fn heap_anonymous_and_partial_mappings_count_from_the_mapping_itself() {
+        let maps = b"7f0000000000-7f0000001000 rw-p 00000000 00:00 0 \n\
+7f0000100000-7f0000200000 rw-p 00000000 00:00 0 [heap]\n\
+7f0000300000-7f0000400000 r-xp 00000000 00:00 0\n\
+7f0000500000-7f0000600000 r-xp 00002000 08:01 3 /tmp/slice.bin\n";
+        assert_eq!(map_of(0x7f00_0010_0040, maps), Some((&b"[heap]"[..], 0x7f00_0010_0000)));
+        assert_eq!(map_of(0x7f00_0030_0040, maps), Some((&b""[..], 0x7f00_0030_0000)));
+        assert_eq!(map_of(0x7f00_0050_0040, maps), Some((&b"/tmp/slice.bin"[..], 0x7f00_0050_0000)));
+    }
+
+    /// The signal line ends with the thread's id: no syscall beyond the one the guard already
+    /// made, and after the module and offset, so a reader matching up to the offset still does.
+    #[test]
+    fn the_signal_line_ends_with_the_thread_id() {
+        let fault = Fault { signal: libc::SIGSEGV, address: 0x10, pc: 0x7f00_0000_1000, module: [0; MODULE_BYTES], module_len: 0, module_base: 0, tid: 4242 };
+        let mut buf = [0u8; LINE_BYTES];
+        let mut line = Line::new(&mut buf);
+        let n = compose_fault_line(&fault, &mut line);
+        let line = text(line.bytes, n);
+        assert!(line.ends_with("; at 0x7f0000001000 unknown+0x7f0000001000; thread 4242\n"), "{line}");
+    }
+
+    /// The thread's name, on a line of its own: the main thread says so (an unnamed thread
+    /// carries the process's name too, so the name alone cannot tell them apart), and bytes a
+    /// name may hold but a log line must not (a newline, control bytes, half a UTF-8 letter)
+    /// are written `?`.
+    #[test]
+    fn the_thread_line_names_the_thread_and_marks_the_main_one() {
+        let mut buf = [0u8; 256];
+        let mut line = Line::new(&mut buf);
+        let n = compose_thread_line(4242, false, b"gpu poll\n", &mut line);
+        assert!(text(line.bytes, n).ends_with("  thread 4242: gpu poll\n"), "{}", text(line.bytes, n));
+
+        let mut buf = [0u8; 256];
+        let mut line = Line::new(&mut buf);
+        let n = compose_thread_line(100, true, b"nvforever", &mut line);
+        assert!(text(line.bytes, n).ends_with("  thread 100 (main): nvforever\n"));
+
+        let mut buf = [0u8; 256];
+        let mut line = Line::new(&mut buf);
+        let n = compose_thread_line(7, false, b"a\nb\x01\xc3", &mut line);
+        assert!(text(line.bytes, n).ends_with("  thread 7: a?b??\n"), "{}", text(line.bytes, n));
+
+        let mut buf = [0u8; 256];
+        let mut line = Line::new(&mut buf);
+        let n = compose_thread_line(7, false, b"", &mut line);
+        assert!(text(line.bytes, n).ends_with("  thread 7: unknown\n"));
+    }
+
+    #[test]
+    fn a_threads_comm_path_is_built_without_allocating() {
+        let mut path = [0u8; COMM_PATH_BYTES];
+        let n = comm_path(4242, &mut path);
+        assert_eq!(&path[..n], b"/proc/self/task/4242/comm\0");
     }
 
     #[test]

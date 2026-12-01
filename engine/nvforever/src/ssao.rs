@@ -99,15 +99,12 @@ const GTAO_STRENGTH: f32 = 0.46;
 /// showed its dark values as they are (lights/display_shader.rs `nvf_display_to_linear`)
 /// the creases at 0.8 read as too light; both placements' strengths went up by 15%].
 const LIGHTING_STRENGTH: f32 = 0.92;
-/// The remedies for the shimmer on plants in the lighting placement: `thin` and `soft`
-/// ([`AoVariant`]). Measured on the occlusion alone at the Goodsprings street, two bush crops
-/// (median change per pixel between frames 0.12 s apart, levels of 255): the plain estimate
-/// 1.96 / 2.87, `thin+soft` 0.87 / 1.11, against the old estimate's 0.67 / 0.92 [observed
-/// 2026-11-18, the main session's pictures; docs/design/graphics-enhanced.md §3.1.2]; with it
-/// at strength 0.8 the player saw no shimmer and no halos [observed 2026-11-18, the player's
-/// play test]. `thin+wide+soft` measured a little steadier (0.74 / 0.86) but was not the one
-/// played [engineering choice: the player's]. The picture placement keeps none.
-const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, wide: None, soft: true, thin: true, nearest: false };
+/// The remedy for thin occluders (leaves, grass, posts) in the lighting placement: `thin`
+/// alone ([`AoVariant`]) [engineering choice, #5168: `soft`'s unweighted ±50% distance blur
+/// bled AO across depth edges around plants and silhouettes; replaced by the symmetric
+/// plane/distance denoise and 3 x 3 Gaussian depth-aware upsample, observed cleaner in
+/// Goodsprings bush/street AO buffer pictures]. The picture placement keeps none.
+const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, wide: None, soft: false, thin: true, nearest: false };
 /// Slice directions per pixel and depth samples on each side of a slice: the shader's
 /// `SLICES` and `STEPS` (ssao.wesl; a test keeps them the same), for the log line. Two by
 /// four at half resolution, about the old pass's twelve samples in cost [engineering choice:
@@ -681,6 +678,7 @@ impl Plugin for SsaoPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<AoLightingGpu>()
+            .init_resource::<AoBindGroupCache>()
             .add_systems(RenderStartup, init_pipelines)
             .add_systems(ExtractSchedule, extract_lighting)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
@@ -1084,6 +1082,7 @@ fn prepare(
     stale: Query<Entity, (With<AoView>, Without<AmbientOcclusion>)>,
     mut orphans: Query<&mut NvfAmbientOcclusionBindings, Without<AmbientOcclusion>>,
     mut gpu: ResMut<AoLightingGpu>,
+    mut bg_cache: ResMut<AoBindGroupCache>,
     zero: Res<FallbackImageZero>,
     mut resolving: Local<Option<bool>>,
 ) {
@@ -1093,6 +1092,9 @@ fn prepare(
     // part (`AoView::lighting`, its texture) goes with it; its bindings go in the extraction.
     for entity in &stale {
         commands.entity(entity).remove::<(AoView, DynamicUniformIndex<AmbientOcclusion>)>();
+    }
+    if !stale.is_empty() || views.is_empty() {
+        bg_cache.clear();
     }
     // Bindings without settings (not met: the extraction takes both away in the same frame)
     // read the zero fallback, which is open, never a texture nothing writes.
@@ -1419,6 +1421,41 @@ pub(crate) fn ao_pass(
     span.end(ctx.command_encoder());
 }
 
+/// Single-slot per-pass bind group cache for [`ao_lighting_pass`]: replaces the previous
+/// entry immediately when a texture view or uniform buffer changes (resize, MSAA/upscaler
+/// toggle), and clears inactive slots (`resolve` when MSAA turns off, all slots when lighting
+/// AO disables or is not ready) so dead full-resolution MSAA depth textures are never pinned
+/// in VRAM.
+#[derive(Resource, Default)]
+pub(crate) struct AoBindGroupCache {
+    resolve: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
+    occlusion: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>,
+    denoise: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
+}
+
+impl AoBindGroupCache {
+    fn get_or_replace<K: PartialEq, V: Clone>(
+        slot: &mut Option<(K, V)>,
+        key: K,
+        create: impl FnOnce() -> V,
+    ) -> V {
+        if let Some((cached_key, val)) = slot.as_ref() {
+            if *cached_key == key {
+                return val.clone();
+            }
+        }
+        let val = create();
+        *slot = Some((key, val.clone()));
+        val
+    }
+
+    fn clear(&mut self) {
+        self.resolve = None;
+        self.occlusion = None;
+        self.denoise = None;
+    }
+}
+
 /// In the lighting: between the depth prepass and the main pass, the occlusion into the
 /// view's texture, then the denoised factor per half-resolution texel with its distance
 /// (ssao.wesl `denoise`) into the texture the view's mesh bind group holds at binding 44.
@@ -1427,31 +1464,6 @@ pub(crate) fn ao_pass(
 /// frame, no uniform), cleared to open, so the main pass never reads a stale or undefined
 /// texture. The settings' uniform offset and the prepass textures are optional here for that
 /// reason: the view is never left out of this system while its bindings point at the texture.
-#[derive(Default)]
-pub(crate) struct AoBindGroupCache {
-    resolve: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
-    occlusion: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>,
-    denoise: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
-}
-
-impl AoBindGroupCache {
-    fn get_or_insert<K: PartialEq>(
-        cache: &mut Vec<(K, bevy::render::render_resource::BindGroup)>,
-        key: K,
-        create: impl FnOnce() -> bevy::render::render_resource::BindGroup,
-    ) -> bevy::render::render_resource::BindGroup {
-        if let Some((_, bg)) = cache.iter().find(|(k, _)| *k == key) {
-            return bg.clone();
-        }
-        if cache.len() >= 8 {
-            cache.clear();
-        }
-        let bg = create();
-        cache.push((key, bg.clone()));
-        bg
-    }
-}
-
 #[allow(clippy::type_complexity)]
 pub(crate) fn ao_lighting_pass(
     view: ViewQuery<(&AoView, Option<&DynamicUniformIndex<AmbientOcclusion>>, Option<&ViewPrepassTextures>)>,
@@ -1460,10 +1472,13 @@ pub(crate) fn ao_lighting_pass(
     uniforms: Res<ComponentUniforms<AmbientOcclusion>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
-    mut bg_cache: Local<AoBindGroupCache>,
+    mut bg_cache: ResMut<AoBindGroupCache>,
 ) {
     let (ao, index, prepass) = view.into_inner();
-    let Some(lighting) = ao.lighting.as_ref() else { return };
+    let Some(lighting) = ao.lighting.as_ref() else {
+        bg_cache.clear();
+        return;
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_ambient_occlusion");
@@ -1486,7 +1501,7 @@ pub(crate) fn ao_lighting_pass(
             let src_depth = p.depth_only_view()?;
             let pipeline = cache.get_render_pipeline(resolve.pipeline)?;
             let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
-            let bind_group = AoBindGroupCache::get_or_insert(&mut bg_cache.resolve, (src_depth.id(), buf_id), || {
+            let bind_group = AoBindGroupCache::get_or_replace(&mut bg_cache.resolve, (src_depth.id(), buf_id), || {
                 device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((src_depth, binding.clone())))
             });
             let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
@@ -1504,18 +1519,20 @@ pub(crate) fn ao_lighting_pass(
             drop(pass);
             &resolve.texture.default_view
         } else {
+            bg_cache.resolve = None;
             p.depth_only_view().filter(|_| depth_multisampled(p) == Some(ao.multi))?
         };
         Some((depth, occlusion, denoise, binding, buf_id, index))
     });
     let Some((depth, occlusion, denoise, binding, buf_id, index)) = ready else {
+        bg_cache.clear();
         clear_open(&mut ctx, &lighting.denoised);
         span.end(ctx.command_encoder());
         return;
     };
     let reads_multi = ao.reads_multi();
     let occ_layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[reads_multi as usize]);
-    let occ_bg = AoBindGroupCache::get_or_insert(&mut bg_cache.occlusion, (depth.id(), buf_id, reads_multi), || {
+    let occ_bg = AoBindGroupCache::get_or_replace(&mut bg_cache.occlusion, (depth.id(), buf_id, reads_multi), || {
         device.create_bind_group("ssao_occlusion_bind_group", &occ_layout, &BindGroupEntries::sequential((depth, binding.clone())))
     });
     {
@@ -1532,7 +1549,7 @@ pub(crate) fn ao_lighting_pass(
         pass.draw(0..3, 0..1);
     }
     let layout = cache.get_bind_group_layout(&pipelines.denoise_layouts[reads_multi as usize]);
-    let bind_group = AoBindGroupCache::get_or_insert(
+    let bind_group = AoBindGroupCache::get_or_replace(
         &mut bg_cache.denoise,
         (depth.id(), buf_id, ao.texture.default_view.id(), reads_multi),
         || device.create_bind_group("ssao_denoise_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &ao.texture.default_view)))),
@@ -1672,9 +1689,9 @@ mod tests {
         for none in ["none", "0", "off", " None "] {
             assert_eq!(AoVariant::parse_aid(Some(none)), Ok(Some(AoVariant::default())), "{none}");
         }
-        assert_eq!(AoVariant::parse_aid(Some("thin+soft")), Ok(Some(LIGHTING_VARIANT)));
+        assert_eq!(AoVariant::parse_aid(Some("thin")), Ok(Some(LIGHTING_VARIANT)));
         assert_eq!(AoVariant::parse_aid(Some("thick")), Err("thick".to_string()));
-        assert_eq!(LIGHTING_VARIANT.name(), "soft+thin");
+        assert_eq!(LIGHTING_VARIANT.name(), "thin");
     }
 
     #[test]
@@ -1684,9 +1701,9 @@ mod tests {
         let post = AoDebug { post: true, ..AoDebug::default() };
         let shipped = AmbientOcclusion::with_debug(post, false);
         assert_eq!(shipped.variant, Vec4::ZERO);
-        // In the lighting with none set: thin and soft.
+        // In the lighting with none set: thin alone (no soft ±50% distance bleed).
         let lighting = AmbientOcclusion::with_debug(AoDebug::default(), true);
-        assert_eq!(lighting.variant, Vec4::new(0.0, 0.0, (VARIANT_THIN | VARIANT_SOFT) as f32, 0.0));
+        assert_eq!(lighting.variant, Vec4::new(0.0, 0.0, VARIANT_THIN as f32, 0.0));
         let with = |variant: &str| AoDebug { variant: AoVariant::parse_aid(Some(variant)).unwrap(), ..post };
         let picture = |d: AoDebug| AmbientOcclusion::with_debug(d, false);
         assert_eq!(picture(with("slices3")).variant, Vec4::new(3.0, 0.0, 0.0, 0.0));
@@ -1718,7 +1735,7 @@ mod tests {
         );
         // The lighting's line names the remedies that run: the default without the aid's
         // name, `none` and a chosen one with it.
-        assert!(AoDebug::default().describe(true).contains("depth-aware denoise, variant soft+thin, strength 0.92, in the lighting"));
+        assert!(AoDebug::default().describe(true).contains("depth-aware denoise, variant thin, strength 0.92, in the lighting"));
         assert!(none.describe(true).contains("depth-aware denoise, variant none (NVF_PLAY_DEBUG_AO_VARIANT), strength 0.92"));
         assert!(AoDebug { variant: Some(AoVariant::default()), ..post }.describe(false).contains("denoise, variant none (NVF_PLAY_DEBUG_AO_VARIANT), on the picture"));
     }
@@ -1762,16 +1779,19 @@ mod tests {
 
     /// ssao.wesl `gtao_visibility` for a pixel on an endless plane with normal `n`, seen
     /// along `v` (from the pixel to the camera), with nothing else in the way: each slice's
-    /// horizons raised (or, `thin`, lowered) by samples of the plane itself on both sides at
-    /// the shader's step distances, then the ratio of the visible arcs to the open ones.
-    /// `wall` instead puts a horizon at the view vector on the side towards each slice's
-    /// direction, the depth closing half of every slice there.
-    fn gtao_on_plane(n: Vec3, v: Vec3, slices: u32, turn: f32, offset: f32, thin: bool, wall: bool) -> f32 {
+    /// horizons raised (or, `thin`, decayed) by samples of the plane itself on both sides at
+    /// the shader's step distances with the view-ray `DEPTH_BIAS`, then the ratio of the
+    /// visible arcs to the open ones. `wall` instead puts a horizon at the view vector on the
+    /// side towards each slice's direction, the depth closing half of every slice there.
+    #[allow(clippy::too_many_arguments)]
+    fn gtao_on_plane(n: Vec3, v: Vec3, dist: f32, slices: u32, turn: f32, offset: f32, thin: bool, wall: bool) -> f32 {
         use std::f32::consts::FRAC_PI_2;
-        const HORIZON_BIAS: f32 = 0.03;
+        const DEPTH_BIAS: f32 = 0.0015;
+        const DEPTH_BIAS_MAX_RATIO: f32 = 0.05;
         const FALLOFF_START: f32 = 0.25;
         const THIN_DECAY: f32 = 0.25;
         let steps = 4;
+        let bias = (dist * DEPTH_BIAS).min(RADIUS * DEPTH_BIAS_MAX_RATIO);
         let (mut visible, mut unblocked) = (0.0f32, 0.0f32);
         for k in 0..slices {
             let phi = slice_angle(k, turn, slices);
@@ -1791,17 +1811,25 @@ mod tests {
                 let f = (j as f32 + offset) / steps as f32;
                 // A share of the radius out along the plane, as the screen's step reaches.
                 let share = 0.05 + f * f * 0.9;
+                let step_r = share * RADIUS;
                 let weight = 1.0 - smooth(FALLOFF_START, 1.0, share * share);
-                // ssao.wesl `horizon_cosine`: mix(lowest, cosine - bias, weight).
-                let s_pos = -sin_g + weight * (line.dot(v) - HORIZON_BIAS + sin_g);
-                let s_neg = sin_g + weight * ((-line).dot(v) - HORIZON_BIAS - sin_g);
-                let rise = |h: f32, s: f32, lowest: f32| {
+                let sample = |dir_vec: Vec3, lowest: f32| -> (f32, f32) {
+                    let raw_delta = dir_vec * step_r;
+                    let delta = raw_delta - v * bias;
+                    let cosine = delta.dot(v) / delta.length_squared().max(1e-4).sqrt();
+                    let s = lowest + weight * (cosine - lowest);
+                    let decay = if raw_delta.dot(v) < 0.0 { THIN_DECAY } else { THIN_DECAY * weight };
+                    (s, decay)
+                };
+                let s_pos = sample(line, -sin_g);
+                let s_neg = sample(-line, sin_g);
+                let rise = |h: f32, sample: (f32, f32), lowest: f32| {
                     if !thin {
-                        h.max(s)
-                    } else if s > h {
-                        s
+                        h.max(sample.0)
+                    } else if sample.0 > h {
+                        sample.0
                     } else {
-                        h + (s.max(lowest) - h) * THIN_DECAY
+                        h + (sample.0.max(lowest) - h) * sample.1
                     }
                 };
                 c_pos = rise(c_pos, s_pos, -sin_g);
@@ -1827,32 +1855,34 @@ mod tests {
     #[test]
     fn flat_ground_stays_unshaded_for_every_slice_count() {
         let source = include_str!("ssao.wesl");
-        for line in ["const HORIZON_BIAS: f32 = 0.03;", "const FALLOFF_START: f32 = 0.25;", "const THIN_DECAY: f32 = 0.25;"] {
+        for line in ["const DEPTH_BIAS: f32 = 0.0015;", "const DEPTH_BIAS_MAX_RATIO: f32 = 0.05;", "const FALLOFF_START: f32 = 0.25;", "const THIN_DECAY: f32 = 0.25;"] {
             assert!(source.contains(line), "the mirror's constant: {line}");
         }
         // Views from straight on to grazing, from the screen's centre and its corners
         // (view space, y up, the camera looking down -z: v points back at the camera).
         let views = [Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.4, 0.3, 1.0).normalize(), Vec3::new(-0.6, 0.35, 1.0).normalize()];
         let normals = [Vec3::new(0.0, 1.0, 0.1), Vec3::new(0.0, 0.9, 0.3), Vec3::new(0.7, 0.2, 0.6), Vec3::new(-0.3, -0.5, 0.8), Vec3::new(0.0, 0.0, 1.0)];
-        for slices in [2u32, 3, 4] {
-            for thin in [false, true] {
-                for v in views {
-                    for n in normals {
-                        let n = n.normalize();
-                        // The normal faces the camera (ssao.wesl `normal_at` turns it so).
-                        let n = if n.dot(v) < 0.0 { -n } else { n };
-                        for (i, turn) in pattern_turns().into_iter().enumerate() {
-                            let offset = pattern_turns()[(i * 7 + 5) % 16];
-                            let open = gtao_on_plane(n, v, slices, turn, offset, thin, false);
-                            assert!((open - 1.0).abs() < 1e-4, "{slices} slices, thin {thin}, v {v}, n {n}, turn {turn}: {open}");
+        for dist in [20.0f32, 500.0, 3000.0, 6000.0] {
+            for slices in [2u32, 3, 4] {
+                for thin in [false, true] {
+                    for v in views {
+                        for n in normals {
+                            let n = n.normalize();
+                            // The normal faces the camera (ssao.wesl `normal_at` turns it so).
+                            let n = if n.dot(v) < 0.0 { -n } else { n };
+                            for (i, turn) in pattern_turns().into_iter().enumerate() {
+                                let offset = pattern_turns()[(i * 7 + 5) % 16];
+                                let open = gtao_on_plane(n, v, dist, slices, turn, offset, thin, false);
+                                assert!((open - 1.0).abs() < 1e-4, "dist {dist}, {slices} slices, thin {thin}, v {v}, n {n}, turn {turn}: {open}");
+                            }
                         }
                     }
                 }
+                // Not open by construction: a surface facing the camera with half of every
+                // slice closed keeps half, for every slice count.
+                let half = gtao_on_plane(Vec3::Z, Vec3::Z, dist, slices, 0.25, 0.5, false, true);
+                assert!((half - 0.5).abs() < 1e-4, "dist {dist}, {slices} slices: {half}");
             }
-            // Not open by construction: a surface facing the camera with half of every
-            // slice closed keeps half, for every slice count.
-            let half = gtao_on_plane(Vec3::Z, Vec3::Z, slices, 0.25, 0.5, false, true);
-            assert!((half - 0.5).abs() < 1e-4, "{slices} slices: {half}");
         }
     }
 
@@ -1964,7 +1994,7 @@ mod tests {
     }
 
     /// ssao.wesl `denoise` writes the factor of full pixel 2q through the apply pass's own
-    /// filter, with the occlusion pass's distance.
+    /// filter, with the occlusion pass's distance, and skips pixels past `FADE_END`.
     #[test]
     fn the_denoise_entry_uses_the_apply_filter() {
         let source = include_str!("ssao.wesl").replace("\r\n", "\n");
@@ -1974,8 +2004,11 @@ mod tests {
             "let px = vec2<i32>(floor(in.position.xy)) * 2;",
             "let d = depth_at(px);",
             "return texel(1.0, SKY);",
+            "let dist = ao.params.z / d;",
+            "if dist >= ao.params.w {",
+            "return texel(1.0, dist);",
             "let open = openness_at(px, d);",
-            "return texel(safe, ao.params.z / d);",
+            "return texel(safe, dist);",
         ] {
             assert!(body.contains(line), "{line}");
         }
@@ -2040,7 +2073,7 @@ mod tests {
     #[test]
     fn the_log_line_names_the_estimate_and_the_placement() {
         let start = "ambient occlusion: ground-truth estimate (GTAO), 2 slices x 4 steps a side at half resolution, depth-aware denoise";
-        assert_eq!(AoDebug::default().describe(true), format!("{start}, variant soft+thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour"));
+        assert_eq!(AoDebug::default().describe(true), format!("{start}, variant thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour"));
         let post = AoDebug { post: true, ..AoDebug::default() };
         assert_eq!(post.describe(false), format!("{start}, on the picture (NVF_PLAY_DEBUG_AO=post)"));
         // The default asked for, on the picture while the hook is not in place: stage one's.
@@ -2054,7 +2087,7 @@ mod tests {
         let aids = AoDebug { lamps: Some(0.5), exponent: Some(0.5), gtao_strength: Some(0.4), multibounce: Some(false), ..AoDebug::default() };
         assert_eq!(
             aids.describe(true),
-            format!("{start}, variant soft+thin, strength 0.4 (NVF_PLAY_DEBUG_AO_STRENGTH), in the lighting: on the ambient light and on lamps without a shadow by 0.5 (NVF_PLAY_DEBUG_AO_LAMPS), exponent 0.5 (NVF_PLAY_DEBUG_AO_EXPONENT), no multi-bounce (NVF_PLAY_DEBUG_AO_MULTIBOUNCE)")
+            format!("{start}, variant thin, strength 0.4 (NVF_PLAY_DEBUG_AO_STRENGTH), in the lighting: on the ambient light and on lamps without a shadow by 0.5 (NVF_PLAY_DEBUG_AO_LAMPS), exponent 0.5 (NVF_PLAY_DEBUG_AO_EXPONENT), no multi-bounce (NVF_PLAY_DEBUG_AO_MULTIBOUNCE)")
         );
         assert!(!post.describe(false).contains("bounce"), "the picture placement has no multi-bounce");
         assert!(AoDebug { lamps: Some(0.0), ..AoDebug::default() }.describe(true).contains("in the lighting: on the ambient light alone (NVF_PLAY_DEBUG_AO_LAMPS), exponent 1"));
@@ -2139,7 +2172,7 @@ mod tests {
         let line = AoDebug::default().describe_with(true, Some(AoLevel::Performance));
         assert_eq!(
             line,
-            "ambient occlusion: ground-truth estimate (GTAO), 1 slice x 4 steps a side at half resolution, depth-aware denoise, variant soft+thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour, level Performance"
+            "ambient occlusion: ground-truth estimate (GTAO), 1 slice x 4 steps a side at half resolution, depth-aware denoise, variant thin, strength 0.92, in the lighting: on the ambient light and on lamps without a shadow by 1, exponent 1, multi-bounce by surface colour, level Performance"
         );
         assert_eq!(AoDebug::default().describe_with(true, Some(AoLevel::Quality)), format!("{}, level Quality", AoDebug::default().describe(true)));
         // The aid's `none` at Performance: one slice, no remedies named.
@@ -2159,5 +2192,119 @@ mod tests {
         assert!(body.contains("var raw = textureLoad(depth, p, 0);") && body.trim_end().ends_with("return raw;"));
         assert!(body.contains("if (u32(ao.variant.z) & VARIANT_NEAREST) != 0u {"));
         assert_eq!(RESOLVED_DEPTH_FORMAT, bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT, "the prepass's format, bit for bit");
+    }
+
+    /// With view-ray `DEPTH_BIAS` (instead of cosine-space `-0.03`), a floor viewed at a
+    /// grazing angle (< 14 deg, gamma > 76 deg) stays unshaded when open and still sees a
+    /// near-side obstacle rising above `sin(gamma)`.
+    #[test]
+    fn grazing_floor_keeps_near_side_occlusion() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let delta = raw_delta - v * bias;"));
+        assert!(!source.contains("HORIZON_BIAS"), "cosine-space bias must stay removed");
+        let dist = 500.0f32;
+        let bias = (dist * 0.0015f32).min(RADIUS * 0.05);
+        // Floor tilted 84 deg from the view vector (6 deg grazing angle: sin(84 deg) = 0.9945 > 0.97).
+        let gamma = 84.0f32.to_radians();
+        let sin_g = gamma.sin();
+        assert!(sin_g > 0.97, "past the old cosine-bias ceiling");
+        let v = Vec3::Z;
+        // Normal tilted toward `+tangent` (`along.y = -sin(phi) < 0`), so `gamma > 0` and
+        // `c_pos` is the broad uphill side where a wall occludes the majority of the hemisphere.
+        let n = Vec3::new(0.0, -gamma.sin(), gamma.cos()).normalize();
+        let open = gtao_on_plane(n, v, dist, 2, 0.25, 0.5, true, false);
+        assert!((open - 1.0).abs() < 1e-4, "open grazing floor stays unshaded: {open}");
+        let occluded = gtao_on_plane(n, v, dist, 2, 0.25, 0.5, true, true);
+        assert!(occluded < 0.5, "grazing floor with wall loses visibility: {occluded}");
+        // A nearer obstacle directly along +v rises above sin(84 deg).
+        let wall_along_v = Vec3::new(0.0, 1.0, 25.0) - v * bias;
+        let cos_wall = wall_along_v.dot(v) / wall_along_v.length();
+        assert!(cos_wall > sin_g, "near-side wall raises horizon above sin(84 deg): {cos_wall} vs {sin_g}");
+    }
+
+    /// `thin_horizon` keeps an established horizon intact when an outer step hits an
+    /// out-of-radius foreground object (e.g. a bush > 64 units in front of a wall) or goes
+    /// off-screen (`decay = 0`), while decaying continuously when a sample lies behind `p`.
+    #[test]
+    fn thin_horizon_ignores_out_of_radius_foreground_and_offscreen() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let decay = select(THIN_DECAY * weight, THIN_DECAY, dot(raw_delta, v) < 0.0);"));
+        assert!(source.contains("return select(mix(h, max(sample.x, lowest), sample.y), sample.x, sample.x > h);"));
+        let lowest = 0.0f32;
+        let wall_h = 0.85f32;
+        let thin = |h: f32, s: f32, decay: f32| if s > h { s } else { h + (s.max(lowest) - h) * decay };
+        // Off-screen or out-of-radius foreground plant: sample = (lowest, 0.0).
+        assert_eq!(thin(wall_h, lowest, 0.0), wall_h, "foreground plant or off-screen must not decay real wall AO");
+        // Strictly behind `p` (open air behind a thin leaf): sample = (lowest, 0.25).
+        let decayed = thin(wall_h, lowest, 0.25);
+        assert!((decayed - wall_h * 0.75).abs() < 1e-6, "gap behind thin leaf still decays: {decayed}");
+    }
+
+    /// `ssao.wesl`'s first-person exclusion threshold matches `nvf_assets::FIRST_PERSON_DEPTH_SHARE`.
+    #[test]
+    fn first_person_squeezed_depth_is_excluded() {
+        let source = include_str!("ssao.wesl");
+        let expected = format!("const FIRST_PERSON_THRESHOLD: f32 = 1.0 - {};", nvf_assets::nif_material::FIRST_PERSON_DEPTH_SHARE);
+        assert!(source.contains(&expected), "expected `{expected}` in ssao.wesl");
+        assert!(source.contains("if raw <= 0.0 || is_first_person_depth(raw) {"));
+    }
+
+    /// The symmetric denoise kernel in `openness_at` has centroid 0 and exact unit weight on
+    /// every 4 x 4 Bayer phase for both even (`denoise`) and odd full-res pixels.
+    #[test]
+    fn symmetric_denoise_preserves_bayer_phases_and_zero_centroid() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let sy = select(select(1.0, 0.5, dy == -2 || dy == 2), select(1.0, 0.0, dy == -2), odd.y == 1);"));
+        assert!(source.contains("let sx = select(select(1.0, 0.5, dx == -2 || dx == 2), select(1.0, 0.0, dx == -2), odd.x == 1);"));
+        for odd in [0i32, 1] {
+            let mut phase_sum = [0.0f32; 4];
+            let mut centroid = 0.0f32;
+            let mut total = 0.0f32;
+            for dx in -2..=2i32 {
+                let w = if odd == 1 {
+                    if dx == -2 { 0.0 } else { 1.0 }
+                } else if dx == -2 || dx == 2 {
+                    0.5
+                } else {
+                    1.0
+                };
+                // Pixel offset from px = 2 * half + odd to half-res texel (half + dx) at 2*(half + dx):
+                let px_offset = 2 * dx - odd;
+                centroid += px_offset as f32 * w;
+                total += w;
+                phase_sum[(dx.rem_euclid(4)) as usize] += w;
+            }
+            assert!((total - 4.0).abs() < 1e-6, "odd {odd}: total {total}");
+            assert!(centroid.abs() < 1e-6, "odd {odd}: centroid {centroid}");
+            for (p, s) in phase_sum.iter().enumerate() {
+                assert!((s - 1.0).abs() < 1e-6, "odd {odd} phase {p}: {s}");
+            }
+        }
+    }
+
+    /// Single-slot cache replaces stale entries immediately on key change and drops all
+    /// entries on `clear()` so old MSAA depth textures are never pinned across toggles.
+    #[test]
+    fn bind_group_cache_replaces_stale_entry_immediately() {
+        let mut slot: Option<(u32, String)> = None;
+        let mut created = 0u32;
+        let a = AoBindGroupCache::get_or_replace(&mut slot, 1, || {
+            created += 1;
+            "bg1".to_string()
+        });
+        let a2 = AoBindGroupCache::get_or_replace(&mut slot, 1, || {
+            created += 1;
+            "unexpected".to_string()
+        });
+        assert_eq!((a.as_str(), a2.as_str(), created), ("bg1", "bg1", 1));
+        let b = AoBindGroupCache::get_or_replace(&mut slot, 2, || {
+            created += 1;
+            "bg2".to_string()
+        });
+        assert_eq!((b.as_str(), created), ("bg2", 2));
+        assert_eq!(slot.as_ref().map(|(k, v)| (*k, v.as_str())), Some((2, "bg2")));
+        let mut cache = AoBindGroupCache::default();
+        cache.clear();
+        assert!(cache.resolve.is_none() && cache.occlusion.is_none() && cache.denoise.is_none());
     }
 }

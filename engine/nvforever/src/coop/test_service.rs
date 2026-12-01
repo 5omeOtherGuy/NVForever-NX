@@ -9,6 +9,9 @@
 //!   window joins it from this process (with the host's password, if any) through the
 //!   service, its checks and its encrypted session, as a second game would, with a key of
 //!   its own.
+//! - `NVF_COOP_TEST_GUEST_WALK=<x>:<y>:<z>:<radius>:<seconds>`: once let in, the guest walks a
+//!   circle of that radius round (x, y, z) in a lap of that many seconds, so its stand-in
+//!   moves in the host's world (a check of what holds a view while the world goes on).
 //!
 //! Log: `co-op: test aid NVF_COOP_SIGNAL=local: the matchmaking service runs in this game at
 //! <url>`, `co-op test guest: <name> welcomed as player <n>`, `co-op test guest: <name>
@@ -88,6 +91,11 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
             let (from, to) = v.split_once(':')?;
             Some((from.trim().parse::<f32>().ok()?, to.trim().parse::<f32>().ok()?))
         });
+        let walk: Option<[f32; 5]> = std::env::var("NVF_COOP_TEST_GUEST_WALK").ok().and_then(|v| {
+            let n: Vec<f32> = v.split(':').filter_map(|p| p.trim().parse().ok()).collect();
+            <[f32; 5]>::try_from(n).ok().filter(|w| w[4] > 0.0)
+        });
+        let mut last_walk = Instant::now();
         let mut sent: Option<bool> = None;
         loop {
             let now = Instant::now();
@@ -116,6 +124,19 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                     guest.set_state(state);
                     info!("co-op test guest: {name} is {} a menu", if in_menu { "in" } else { "not in" });
                     sent = Some(in_menu);
+                }
+            }
+            if let (Some(at), Some([cx, cy, cz, r, lap])) = (welcomed, walk) {
+                if last_walk.elapsed() >= Duration::from_millis(100) {
+                    last_walk = Instant::now();
+                    let secs = (now - at).as_secs_f32();
+                    let a = std::f32::consts::TAU * secs / lap;
+                    let (feet, yaw) = ([cx + r * a.cos(), cy + r * a.sin(), cz], (-a.sin()).atan2(a.cos()));
+                    let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), feet, yaw);
+                    if menu_window.is_some_and(|(from, to)| secs >= from && secs < to) {
+                        state.more |= nvf_coop::net::more_flag::IN_MENU;
+                    }
+                    guest.set_state(state);
                 }
             }
             match (welcomed, guest.id()) {

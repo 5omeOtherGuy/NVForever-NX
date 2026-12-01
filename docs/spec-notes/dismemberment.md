@@ -564,7 +564,8 @@ PROBE|w6d6p4_44c_cod_40mm_explosion|dead=1|cod=-1
 
 The runtime records blast damage on the killing hit and returns `-1` for it before
 consulting the source weapon's animation type. The 40 mm result is observed.
-Extending it to every fatal blast is [hypothesis]. For direct kills,
-`cause_code` keeps the existing [hypothesis] mappings (weaponless or type 0 → 4,
-types 1–2 → 3, types 9–12 → 0, type 13 → 5). Older snapshots without a blast
-flag default it to false [design].
+Extending it to every fatal blast is [hypothesis]. Extending the four measured
+direct gun results (`1`) to unmeasured gun animation types in `3..=8` is
+[hypothesis]. For direct kills, `cause_code` keeps the existing [hypothesis]
+mappings (weaponless or type 0 → 4, types 1–2 → 3, types 9–12 → 0, type 13 → 5).
+Older snapshots without a blast flag default it to false [design].

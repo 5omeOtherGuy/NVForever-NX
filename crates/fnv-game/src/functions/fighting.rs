@@ -166,10 +166,12 @@ pub fn push_actor_away(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
 
 /// The GetCauseofDeath code of a direct hit by a weapon of WEAP DNAM animation type
 /// `record_type`, or by a hit with no weapon (`None`, a creature's attack or fists).
-/// Ranged guns (3..=8: 10mm Pistol, Varmint Rifle, Sniper Rifle, Laser Rifle) return `1`
-/// [observed: w6d6_42_live_kill_dismember_no_dismember_and_bm, w6d6p2_44_cause_of_death_and_beanbag,
-/// w6d6p3_44b_cause_of_death_gun_expl_killactor]. The remaining direct-hit mappings
-/// (including 0 for types 9..=12) are [hypothesis]. Fatal blasts bypass this table.
+/// Direct kills with the 10mm Pistol, Varmint Rifle, Sniper Rifle, and Laser Rifle
+/// return `1` [observed: w6d6_42_live_kill_dismember_no_dismember_and_bm,
+/// w6d6p2_44_cause_of_death_and_beanbag, w6d6p3_44b_cause_of_death_gun_expl_killactor].
+/// Extending `1` to unmeasured gun animation types in `3..=8` is [hypothesis].
+/// The remaining direct-hit mappings (including 0 for types 9..=12) are [hypothesis].
+/// Fatal blasts bypass this table.
 pub fn cause_code(record_type: Option<i64>) -> i32 {
     match record_type {
         None | Some(0) => 4,

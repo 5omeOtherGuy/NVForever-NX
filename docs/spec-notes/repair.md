@@ -379,12 +379,15 @@ epairmenuPlayer, Repair 17]:
   effect, `RepairKitEffect` ("Repairs Current Weapon"), whose script `RepairKitEffectSCRIPT`
   reads the player's GetWeaponHealthPerc, adds 10 points below Repair 25, 15 below 50, 20
   below 75, 25 below 100 and 30 at 100, and sets the weapon in hand to that with
-  SetWeaponHealthPerc (at most 99.83 % [documented: GECK wiki]). Used from the inventory it
-  runs as any aid item. Under the Tweaks tab's Repair Kits in the Repair List
-  (`bUseWeaponRepairKitsInRepairMenu`) the kits carried are parts in any weapon's repair
-  list, after the others, and one raises that weapon by the same rule
-  (`fnv_game::repair::kit_condition`) [design: the kit's script is not run, so a mod's kit
-  that changes the script but keeps the effect repairs by the master's rule].
+  `SetWeaponHealthPerc`. The 99.83% figure comes from the GECK wiki [documented: GECK wiki
+  `SetWeaponHealthPerc`]. The [observed cap](#wave-6d-9-setweaponhealthperc-cap-formula)
+  uses `(h - 1) / h` for base health `h`, giving 99.83% at 600 HP and 99.90% at
+  1,000 HP. Used from the inventory, the kit runs as any aid item. Under the Tweaks tab's
+  Repair Kits in the Repair List (`bUseWeaponRepairKitsInRepairMenu`), the kits carried are
+  parts in any weapon's repair list, after the others. The menu applies the same skill
+  bands with a fixed 99.83% cap on increases (`fnv_game::repair::kit_condition`)
+  [design: the menu uses its own calculation, so a mod's kit that changes the script
+  but keeps the effect still uses the menu calculation].
 
 ### 5.1 The page drawn from its file
 

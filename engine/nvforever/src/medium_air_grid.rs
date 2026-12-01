@@ -247,7 +247,8 @@ pub struct AirCamera {
     pub to_light: Vec3,
     /// A sun light exists and the camera is outdoors and above water.
     pub has_light: bool,
-    /// Outdoors (no interior cell lighting) and not under water.
+    /// Outdoors ([`crate::sky::indoors`]: no interior cell, no interior cell lighting) and not
+    /// under water.
     pub outdoors: bool,
     /// The scaled sunlit share s this frame (medium_air.rs `scaled_share`, set by
     /// medium_air_light.rs; 0 until it ran).
@@ -700,7 +701,7 @@ fn air_in_use(wanted: Option<Res<AirWanted>>, gate: Res<AirGate>, marked: Query<
 pub(crate) fn follow_air(
     mut commands: Commands,
     (wanted, gate): (Option<Res<AirWanted>>, Res<AirGate>),
-    (sky, submerged): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>),
+    (sky, submerged, streamer): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>, Option<Res<crate::world::Streamer>>),
     suns: Query<&GlobalTransform, With<crate::sky::Sun>>,
     cams: Query<(Entity, &Projection, Option<&DistanceFog>, Option<&AirCamera>), With<FlyCam>>,
     marked: Query<Entity, With<AirCamera>>,
@@ -731,7 +732,7 @@ pub(crate) fn follow_air(
     let aids = aids();
     let grid = AirGrid::for_view(aspect, aids.grid, aids.tune.depth);
     let (air_fog, fog_colour, display_blend) = camera_air_fog(fog);
-    let outdoors = sky.as_ref().is_some_and(|s| s.interior.is_none()) && !submerged.is_some_and(|s| s.0);
+    let outdoors = sky.is_some() && !crate::sky::indoors(streamer.as_deref(), sky.as_deref()) && !submerged.is_some_and(|s| s.0);
     let sun = suns.iter().next();
     let to_light = sun.map_or(Vec3::ZERO, |t| t.back().as_vec3());
     // The grid, the tune, the share and the gate are medium_air_light.rs's (`follow_light` runs
@@ -3554,6 +3555,32 @@ pub(crate) mod tests {
         assert!(app.world().get::<AirCamera>(cam).is_none(), "an orthographic main camera is not marked");
         app.update();
         assert!(app.world().get::<AirCamera>(cam).is_none());
+    }
+
+    /// #5077: an interior cell without lighting of its own (the streamer's cell set, the sky's
+    /// interior lighting not) is not outdoors: no sun light for the air; out of the cell again,
+    /// outdoors. No sky: not outdoors.
+    #[test]
+    fn a_lightless_interior_is_not_outdoors() {
+        let mut app = App::new();
+        add_main_world(&mut app);
+        let cam = app.world_mut().spawn((FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, Projection::default(), GlobalTransform::default())).id();
+        app.world_mut().spawn((crate::sky::Sun, GlobalTransform::default()));
+        app.update();
+        app.world_mut().insert_resource(AirWanted(true));
+        let mark = |app: &mut App| {
+            app.update();
+            let m = app.world().get::<AirCamera>(cam).copied().expect("marked");
+            (m.outdoors, m.has_light)
+        };
+        assert_eq!(mark(&mut app), (false, false), "no sky");
+        app.world_mut().insert_resource(crate::sky::SkyState::default());
+        assert_eq!(mark(&mut app), (true, true), "the sky outdoors, no streamer");
+        app.world_mut().insert_resource(crate::sky::cartographer_live_tests::test_streamer(Some(0x0001_0000)));
+        assert!(app.world().resource::<crate::sky::SkyState>().interior.is_none());
+        assert_eq!(mark(&mut app), (false, false), "the streamer's interior, no cell lighting");
+        app.world_mut().resource_mut::<crate::world::Streamer>().interior = None;
+        assert_eq!(mark(&mut app), (true, true), "out again");
     }
 
     /// A stand-in for a view's GPU side ([`AirViewGpu`] needs a device).

@@ -123,9 +123,17 @@ const DIR_ANCHOR: &str = "        var light_contrib = lighting::directional_ligh
 /// `SPOT_LINE_HOOKED`): smoothly fades between `nvf_ao_lamps` and `nvf_ao_shadowed` by
 /// `shadows::nvf_shadow_fade(light_id)` for shadow-casting lamps in display-value lighting.
 const CLUSTERED_AO_FADE: &str = "select(vec3(1.0), mix(nvf_ao_lamps, nvf_ao_shadowed, select(0.0, shadows::nvf_shadow_fade(light_id), (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u)), nvf_display)";
+/// Under Physical lighting the player's flashlight takes the display sum's first-person share
+/// on these terms too (#5133): `nvf_first_person_diffuse` (lights/display_shader.rs, put in
+/// `PHYSICAL_HELPERS` by `physical_patched`), 0.15 on `FIRST_PERSON_DEPTH` shapes and 1
+/// elsewhere. Skin's, foliage's, hair's and cloth's light from a lamp is taken as diffuse
+/// light, its oil lobe and sheen included [design]. The display sum's own scale is in its
+/// direct light already.
+const FIRST_PERSON_SCALE: &str = " * nvf_first_person_diffuse(light_id)";
 
 fn clustered_sss_text(kind: &str, ao_var: &str, physical: bool) -> String {
     let p = if physical { "true" } else { "false" };
+    let fp = if physical { FIRST_PERSON_SCALE } else { "" };
     let hair = if physical { clustered_hair_text(kind, ao_var) } else { String::new() };
     let outfit = if physical { clustered_outfit_text(kind, ao_var) } else { String::new() };
     format!(
@@ -135,9 +143,9 @@ fn clustered_sss_text(kind: &str, ao_var: &str, physical: bool) -> String {
         let nvf_skin_{ao_var}_ao = vec3(1.0);
         @if(NVF_SKIN_SSS)
         if enable_diffuse {{
-            direct_light += nvf_sss_{kind}_skin(light_id, in.world_position.xyz, in.N, in.world_normal, in.V, diffuse_color, lighting_input.F0_dielectric, perceptual_roughness, thickness, shadow, nvf_display, {p}, in.material.attenuation_distance) * nvf_skin_{ao_var}_ao;
+            direct_light += nvf_sss_{kind}_skin(light_id, in.world_position.xyz, in.N, in.world_normal, in.V, diffuse_color, lighting_input.F0_dielectric, perceptual_roughness, thickness, shadow, nvf_display, {p}, in.material.attenuation_distance) * nvf_skin_{ao_var}_ao{fp};
             @if(NVF_SKIN_SSS && NVF_SKIN_SPLIT)
-            nvf_skin_d_direct += nvf_skin_last_diffuse * nvf_skin_{ao_var}_ao;
+            nvf_skin_d_direct += nvf_skin_last_diffuse * nvf_skin_{ao_var}_ao{fp};
         }}
         @if(NVF_FOLIAGE_SSS && NVF_AMBIENT_OCCLUSION)
         let nvf_foliage_{ao_var}_ao = {CLUSTERED_AO_FADE};
@@ -145,7 +153,7 @@ fn clustered_sss_text(kind: &str, ao_var: &str, physical: bool) -> String {
         let nvf_foliage_{ao_var}_ao = vec3(1.0);
         @if(NVF_FOLIAGE_SSS)
         if enable_diffuse {{
-            direct_light += nvf_sss_{kind}_foliage(light_id, in.world_position.xyz, in.N, in.V, diffuse_color, shadow, nvf_display, {p}) * nvf_sss_weight * nvf_foliage_{ao_var}_ao;
+            direct_light += nvf_sss_{kind}_foliage(light_id, in.world_position.xyz, in.N, in.V, diffuse_color, shadow, nvf_display, {p}) * nvf_sss_weight * nvf_foliage_{ao_var}_ao{fp};
         }}
 {hair}{outfit}"
     )
@@ -161,7 +169,7 @@ fn clustered_hair_text(kind: &str, ao_var: &str) -> String {
         let nvf_hair_{ao_var}_ao = vec3(1.0);
         @if(NVF_HAIR)
         if enable_diffuse {{
-            direct_light += nvf_sss_{kind}_hair(light_id, in.world_position.xyz, in.N, in.anisotropy_T, in.V, diffuse_color, perceptual_roughness, shadow, nvf_display) * nvf_hair_{ao_var}_ao;
+            direct_light += nvf_sss_{kind}_hair(light_id, in.world_position.xyz, in.N, in.anisotropy_T, in.V, diffuse_color, perceptual_roughness, shadow, nvf_display) * nvf_hair_{ao_var}_ao{FIRST_PERSON_SCALE};
         }}
 "
     )
@@ -177,7 +185,7 @@ fn clustered_outfit_text(kind: &str, ao_var: &str) -> String {
         let nvf_outfit_{ao_var}_ao = vec3(1.0);
         @if(NVF_OUTFIT)
         if enable_diffuse {{
-            direct_light += nvf_sss_{kind}_outfit(light_id, in.world_position.xyz, in.N, in.V, diffuse_color, thickness, shadow, nvf_display) * nvf_outfit_{ao_var}_ao;
+            direct_light += nvf_sss_{kind}_outfit(light_id, in.world_position.xyz, in.N, in.V, diffuse_color, thickness, shadow, nvf_display) * nvf_outfit_{ao_var}_ao{FIRST_PERSON_SCALE};
         }}
 "
     )

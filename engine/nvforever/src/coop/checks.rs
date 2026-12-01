@@ -431,19 +431,30 @@ impl HostWorld for SimWorld<'_> {
     fn thing(&self, reference: u32) -> Option<Thing> {
         let w = &self.sim.world;
         let r = fnv_sim::FormId(reference);
-        let s = w.peek(r)?;
-        if s.deleted() || !w.is_enabled(r).unwrap_or(false) {
+        // A reference this game never changed has no state of its own yet: it is where its
+        // plugin placed it (a guest's first shot at a White Glove the host had not touched
+        // was dropped as a hit on nothing, and the guest could not hurt it; the co-op pilot,
+        // Beyond the Beef, 2026-12-01 [observed]).
+        let (base, pos, drop) = match w.peek(r) {
+            Some(s) if s.deleted() => return None,
+            Some(s) => (s.base, s.pos, s.player_drop),
+            None => {
+                let p = w.placed.get(r)?;
+                (p.base, p.pos, false)
+            }
+        };
+        if !w.is_enabled(r).unwrap_or(false) {
             return None;
         }
-        let kind = self.kind_of(s.base);
-        let lock = s.lock.as_ref();
+        let kind = self.kind_of(base);
+        let lock = w.lock_of(r);
         Some(Thing {
             kind,
             space: super::space_of_ref(w, r),
-            pos: s.pos,
-            locked: lock.is_some_and(|l| l.locked),
-            key_only: lock.is_some_and(|l| l.locked && l.level == u8::MAX),
-            player_drop: s.player_drop,
+            pos,
+            locked: lock.as_ref().is_some_and(|l| l.locked),
+            key_only: lock.as_ref().is_some_and(|l| l.locked && l.level == u8::MAX),
+            player_drop: drop,
             loose: self.phys.is_some_and(|p| p.placed_dynamic.contains_key(&reference) || p.created.contains_key(&reference)),
         })
     }

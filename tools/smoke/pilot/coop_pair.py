@@ -43,6 +43,9 @@ AIDS = {
     "NVF_PLAY_TEST_UNATTENDED": "1",
     "NVF_PLAY_TEST_INTRO_SKIP": "1",
     "NVF_PLAY_TEST_COOP": "on",
+    # The guest joins on loopback: no lobby on the live matchmaking service, whose
+    # dashboard counts players' lobbies (a sweep's would skew it, as with player reports).
+    "NVF_COOP_SIGNAL": "off",
 }
 STORY = re.compile(r"coop-story: (\S+) ([0-9A-F]{8}) (?:stage (-?\d+) running (\d) ended (\d)(?: done ([-\d,]*))?|gone) unix_ms (\d+)")
 # Co-op log lines worth reading after a run (case-insensitive).

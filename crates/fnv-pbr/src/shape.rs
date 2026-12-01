@@ -1,10 +1,11 @@
 //! What a NIF shape's properties say for its material, where the engine (nvf-assets
 //! `nif_spawn.rs`) and `fnvtool pbr survey` must read them alike: the shader flags the
-//! height-map rules ask, a shape's own height map (texture-set slot 3), the blend mode of an
-//! NiAlphaProperty and the double-sided draw mode of an NiStencilProperty. Pure functions of
-//! the decoded field values; the walk over a model's blocks stays with each caller.
+//! height-map rules ask, a shape's own height map (texture-set slot 3), whether it is an
+//! actor's skin, eye or hair, the blend mode of an NiAlphaProperty and the double-sided draw
+//! mode of an NiStencilProperty. Pure functions of the decoded field values; the walk over a
+//! model's blocks stays with each caller.
 //!
-//! Flag meanings are nif.xml's [documented: nif.xml BSShaderFlags, AlphaFlags,
+//! Flag meanings are nif.xml's [documented: nif.xml BSShaderFlags, BSShaderType, AlphaFlags,
 //! StencilDrawMode]; the counts quoted are from the base game's archives (docs/spec-notes/nif.md
 //! §6).
 
@@ -39,6 +40,44 @@ pub fn refracts(shader_flags: i64) -> bool {
 /// slot 3 as it replaces the others).
 pub fn game_height_slot(textures: &[String], parallax: bool, unlit: bool) -> Option<&str> {
     textures.get(3).filter(|t| parallax && !unlit && !t.is_empty()).map(String::as_str)
+}
+
+/// BSShaderType 14 "SHADER_SKIN" [documented: nif.xml BSShaderType]. In
+/// `Fallout - Meshes.bsa` the 255 visible shapes of this type are exactly those with the
+/// "FaceGen" shader flag (bit 10), and all but 2 (which name no texture) name a head,
+/// upper body or hand texture under `textures\characters\` [observed:
+/// `crates/fnv-nif/examples/skin_survey.rs`, docs/spec-notes/actors.md §3.1].
+pub const SHADER_SKIN: i64 = 14;
+
+/// Whether a shader property draws an actor's skin: its `shader_type` field is
+/// [`SHADER_SKIN`] (nvf-assets `nif_spawn::apply_property`, `Props::skin`).
+pub fn skin_shader(shader_type: Option<i64>) -> bool {
+    shader_type == Some(SHADER_SKIN)
+}
+
+/// BSShaderFlags bit 18 "Hair" [documented: nif.xml BSShaderFlags] (nvf-assets
+/// `nif_spawn::apply_property`, `Props::hair`).
+pub fn hair_flag(shader_flags: i64) -> bool {
+    shader_flags & (1 << 18) != 0
+}
+
+/// Whether shader flags or texture paths identify an eye shape: BSShaderFlags bit 17
+/// "Eye_Environment_Mapping" [documented: nif.xml BSShaderFlags], or texture slot 0 or 4
+/// naming a path under `characters/eyes/` or containing `eyecubemap`, in either separator
+/// and any case [design: the engine's rule, nvf-assets `nif_spawn::is_eye_shape`]. The engine
+/// asks the slots again after an NiTexturingProperty's base texture or a record's texture set
+/// replaces them; `0` stands for the flags then.
+pub fn is_eye_shape(shader_flags: i64, textures: &[String]) -> bool {
+    if shader_flags & (1 << 17) != 0 {
+        return true;
+    }
+    let has_eye_path = |slot: usize| {
+        textures.get(slot).is_some_and(|t| {
+            let norm = t.replace('\\', "/").to_ascii_lowercase();
+            norm.contains("characters/eyes/") || norm.contains("eyecubemap")
+        })
+    };
+    has_eye_path(0) || has_eye_path(4)
 }
 
 /// When both test and blend are set, a threshold of this or more draws alpha-tested (the test

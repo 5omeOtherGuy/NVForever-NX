@@ -402,9 +402,9 @@ cannot be opened, or the `--json` file cannot be written. An ESM schema that can
 is not an error: the warning says so and the ground diffuses are told by their folder.
 
 The decisions are the engine's own functions where they are pure, shared in root crates:
-fnv-pbr `height::height_gate`, `shape` (the NiAlphaProperty mode and the LOD rule, the
-vertex-alpha cut, the opaque-blend rule, the shader-flag readers, slot 3, the glow slot),
-`ground::ground_alpha`, `orm_refusal`, `PbrIndex`; fnv-dds `DdsHeader::check_layout` (the
+fnv-pbr `height::height_gate` and `height::game_height_part`, `shape` (the NiAlphaProperty
+mode and the LOD rule, the vertex-alpha cut, the opaque-blend rule, the shader-flag readers,
+slot 3, the glow slot, the skin, eye and hair readers), `ground::ground_alpha`, `orm_refusal`, `PbrIndex`; fnv-dds `DdsHeader::check_layout` (the
 parse's checks), `flat_shape_refusal` and `loader_refusal` (the texture loader's rules),
 `alpha_all_opaque`; fnv-world `land::ltex_diffuses`. Where the engine's code is tied to its
 own types the survey follows the same rules in `crates/fnvtool/src/pbr_survey.rs`, naming
@@ -450,9 +450,12 @@ Keys:
   `shapes`, `drawn`, `flat` (count per reason), `not_loaded` (count per reason),
   `not_asked`, `nifs_drawing` (NIFs with at least one drawn shape), `shapes_list` (`nif`,
   `shape`, `height_map`, `diffuse`, `result`, `reason`, `detail`). Results and reasons:
-  `drawn`; `flat` with a `fnv_pbr::height::HeightSkip` name (`alpha-tested`, `blended`,
-  `double-sided`, `decal`, `no-tangents`, `other`: unlit, refracting or holes) or
-  `no-texture-coordinates` (the first UV set has no coordinate per vertex); `not-loaded`
+  `drawn`; `flat` with a `fnv_pbr::height::ActorPart` name (`skin`: the skin shader type,
+  `eye`: BSShaderFlags bit 17 or an eye texture path, `hair`: bit 18; the engine never loads
+  the game's height map on these, #5134, so they are named first, whatever else holds),
+  `no-texture-coordinates` (the first UV set has no coordinate per vertex) or a
+  `fnv_pbr::height::HeightSkip` name (`alpha-tested`, `blended`, `double-sided`, `decal`,
+  `no-tangents`, `other`: unlit, refracting or holes); `not-loaded`
   with `missing` (in neither the pack nor, with `--data`, the game; `detail` says when the
   slot's path ends in a control or space character, a newline left in the NIF, which the
   engine does not find either) or `does-not-load` (the loader refuses the pack's file,
@@ -497,7 +500,7 @@ Keys:
 Limits: no record but LTEX (and the TXST it names) is read, so a texture only a plugin's
 records name (a TXST used by a placed object, a race's or head part's texture and the
 normal map the engine finds beside a skin texture by name) counts as unread, and a record's
-texture set that replaces slot 3 is not seen. Without `--data` a landscape diffuse is told
+texture set that replaces slot 3 (or puts an eye texture in slot 0 or 4) is not seen. Without `--data` a landscape diffuse is told
 by its folder. The game's own NIFs are not read, so a new path only a game NIF names counts
 as unread. A model's own clips that drive a material's alpha are not read (the engine then
 keeps such a blended shape blended; the survey may count it drawn opaque). Every shape with a

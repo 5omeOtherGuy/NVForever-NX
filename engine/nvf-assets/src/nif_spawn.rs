@@ -155,7 +155,8 @@ pub(crate) struct Props {
     dynamic_alpha: bool,
     /// BSShaderFlags bit 18 "Hair" [documented: nif.xml].
     pub(crate) hair: bool,
-    /// The shader property's type is [`SHADER_SKIN`]: the shape is an actor's skin.
+    /// The shader property's type is [`fnv_pbr::shape::SHADER_SKIN`] (shared with `fnvtool pbr
+    /// survey`, with its evidence): the shape is an actor's skin.
     pub(crate) skin: bool,
     /// Eye mesh (`Eye_Environment_Mapping` bit 17, `eyecubemap`, or `characters/eyes/`).
     pub(crate) eye: bool,
@@ -281,13 +282,6 @@ pub(crate) fn shaded_model(file: &NifFile, dec: &Decoded) -> bool {
     (0..file.blocks.len()).any(|i| dec.is_a(i, "BSShaderProperty"))
 }
 
-/// BSShaderType 14 "SHADER_SKIN" [documented: nif.xml BSShaderType]. In
-/// `Fallout - Meshes.bsa` the 255 visible shapes of this type are exactly those with the
-/// "FaceGen" shader flag (bit 10), and all but 2 (which name no texture) name a head,
-/// upper body or hand texture under `textures\characters\` [observed:
-/// `crates/fnv-nif/examples/skin_survey.rs`, docs/spec-notes/actors.md §3.1].
-pub(crate) const SHADER_SKIN: i64 = 14;
-
 pub(crate) fn text_list(s: &Struct, name: &str) -> Vec<String> {
     s.list(name)
         .unwrap_or_default()
@@ -391,18 +385,10 @@ pub(crate) fn window_env_flags(shader_flags: i64) -> bool {
 }
 
 /// Whether shader flags or texture paths identify an eye shape (`Eye_Environment_Mapping`
-/// bit 17, `eyecubemap`, or `characters/eyes/`).
+/// bit 17, `eyecubemap`, or `characters/eyes/`): [`fnv_pbr::shape::is_eye_shape`], shared
+/// with `fnvtool pbr survey`.
 pub(crate) fn is_eye_shape(shader_flags: i64, textures: &[String]) -> bool {
-    if shader_flags & (1 << 17) != 0 {
-        return true;
-    }
-    let has_eye_path = |slot: usize| {
-        textures.get(slot).is_some_and(|t| {
-            let norm = t.replace('\\', "/").to_ascii_lowercase();
-            norm.contains("characters/eyes/") || norm.contains("eyecubemap")
-        })
-    };
-    has_eye_path(0) || has_eye_path(4)
+    fnv_pbr::shape::is_eye_shape(shader_flags, textures)
 }
 
 /// Whether shader flags ask for an environment map: BSShaderFlags bit 7
@@ -478,8 +464,8 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
         // The flag's part; `shape_props` asks the rest of the shape.
         p.vertex_faded = flags & (1 << 3) != 0;
         p.dynamic_alpha = ty == "BSShaderNoLightingProperty" && flags & (1 << 19) != 0;
-        p.hair = flags & (1 << 18) != 0;
-        p.skin = s.int("shader_type") == Some(SHADER_SKIN);
+        p.hair = fnv_pbr::shape::hair_flag(flags);
+        p.skin = fnv_pbr::shape::skin_shader(s.int("shader_type"));
         p.eye = is_eye_shape(flags, &p.textures);
         p.external_emittance = flags & (1 << 29) != 0;
         p.decal = is_decal(flags);
@@ -1606,15 +1592,14 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // `crate::authored::game_parallax_depth`). Loaded only for a shape that may draw it.
     // Never on skin, eyes or hair (#5134): their shading reads its maps at the unshifted
     // coordinates (the skin's curvature and tint, the eye's own iris shift), and a set's
-    // height map never reaches skin or hair either (`crate::authored::shape_eligible`).
+    // height map never reaches skin or hair either (`crate::authored::shape_eligible`). That
+    // rule is `fnv_pbr::height::game_height_part`, which `fnvtool pbr survey` reports too.
     let game_slot = game_height_slot(props).filter(|_| crate::authored::game_parallax_depth() > 0.0);
     let game_height_wanted = game_slot.is_some()
+        && fnv_pbr::height::game_height_part(props.skin, props.eye, props.hair).is_ok()
         && has_uv
         && height_mesh_ok
-        && early_gate.is_ok()
-        && !props.skin
-        && !props.eye
-        && !props.hair;
+        && early_gate.is_ok();
     // The final normal is chosen before the tangents are settled: a set's `_n` or `_p`, or the
     // game's height map, on a shape without a normal map needs tangents on the drawn mesh,
     // given here from `tangents` (kept, stored or generated, as for the game's normal map).

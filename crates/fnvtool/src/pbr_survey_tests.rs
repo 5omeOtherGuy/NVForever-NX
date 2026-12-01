@@ -196,12 +196,13 @@ fn strips_data(uv: bool, normals: bool) -> Vec<u8> {
     out
 }
 
-/// BSShaderPPLightingProperty with these shader flags and its texture set at block `set`.
-fn lit_shader(flags: u32, set: u32) -> Vec<u8> {
+/// BSShaderPPLightingProperty of this shader type with these shader flags and its texture set
+/// at block `set`.
+fn lit_shader(shader_type: u32, flags: u32, set: u32) -> Vec<u8> {
     let mut out = vec![];
     words(&mut out, &[u32::MAX, 0, u32::MAX]);
     out.extend(1u16.to_le_bytes());
-    words(&mut out, &[1, flags, 0]);
+    words(&mut out, &[shader_type, flags, 0]);
     floats(&mut out, &[1.0]);
     words(&mut out, &[3, set]);
     floats(&mut out, &[0.0]);
@@ -241,13 +242,18 @@ fn both_faces() -> (&'static str, Vec<u8>) {
 /// A model of one shape: a lit shader with `flags` and texture set `slots`, the `extra`
 /// properties, and a square with texture coordinates and normals as asked.
 fn model(flags: u32, slots: &[&str], extra: &[(&'static str, Vec<u8>)], uv: bool, normals: bool) -> Vec<u8> {
+    model_typed(1, flags, slots, extra, uv, normals)
+}
+
+/// [`model`] with a lit shader of `shader_type` (14 is the skin shader).
+fn model_typed(shader_type: u32, flags: u32, slots: &[&str], extra: &[(&'static str, Vec<u8>)], uv: bool, normals: bool) -> Vec<u8> {
     let n = extra.len() as u32;
     let mut props = vec![2u32];
     props.extend((0..n).map(|i| 4 + i));
     let mut blocks: Vec<(&str, Vec<u8>)> = vec![
         ("BSFadeNode", node(&[1])),
         ("NiTriStrips", strips(&props, 4 + n)),
-        ("BSShaderPPLightingProperty", lit_shader(flags, 3)),
+        ("BSShaderPPLightingProperty", lit_shader(shader_type, flags, 3)),
         ("BSShaderTextureSet", texture_set(slots)),
     ];
     blocks.extend(extra.iter().cloned());
@@ -291,6 +297,13 @@ fn fixture_in(pack: &Path, data: &Path) {
     m("cut", PARALLAX, slots("rock", r"textures\t\cut_p.dds"), &[], true, true);
     m("noflag", 0, slots("rock", r"textures\t\noflag_p.dds"), &[], true, true);
     m("gameheight", PARALLAX, slots("rock", r"textures\t\vanilla_p.dds"), &[], true, true);
+    // Skin (shader type 14, with the face-gen flag), an eye (flag 17) and hair (flag 18, here
+    // alpha-tested too) never take the game's height map (#5134).
+    let refs = slots("rock", p);
+    let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+    put(pack, "meshes/t/skin.nif", &model_typed(fnv_pbr::shape::SHADER_SKIN as u32, PARALLAX | 1 << 10, &refs, &[], true, true));
+    m("eye", PARALLAX | 1 << 17, slots("rock", p), &[], true, true);
+    m("hair", PARALLAX | 1 << 18, slots("rock", p), &[alpha_property(0x12EC, 128)], true, true);
     m("rubble", 0, [r"textures\landscape\rubble01.dds".into(), String::new(), String::new(), String::new()], &[], true, true);
     // A slot-3 path ending in a newline: found by neither the engine nor the survey.
     m("newline", PARALLAX, slots("rock", "textures\\t\\rock_p.dds\n"), &[], true, true);
@@ -337,7 +350,7 @@ fn a_fixture_pack_reports_every_group() {
     let v = s.json();
     assert_eq!(v["schema"], SCHEMA);
     assert_eq!(v["warnings"], json!([]));
-    assert_eq!(v["nifs"]["total"], 17);
+    assert_eq!(v["nifs"]["total"], 20);
     assert_eq!(v["nifs"]["unreadable"], 0, "{}", v["nifs"]["errors"]);
 
     // 2. Game height maps: one reason per fixture shape.
@@ -358,11 +371,16 @@ fn a_fixture_pack_reports_every_group() {
         ("noflag", "not-asked", "no-parallax-flag"),
         ("gameheight", "drawn", "drawn"),
         ("newline", "not-loaded", "missing"),
+        // #5134: the engine never loads it on skin, eyes or hair, whatever else they are (the
+        // hair shape is alpha-tested too, and named for its hair).
+        ("skin", "flat", "skin"),
+        ("eye", "flat", "eye"),
+        ("hair", "flat", "hair"),
     ] {
         assert_eq!(reasons(&v, nif), (result.to_string(), reason.to_string()), "{nif}");
     }
     let gh = &v["game_heights"];
-    assert_eq!(gh["shapes"], 14);
+    assert_eq!(gh["shapes"], 17);
     assert_eq!(gh["drawn"], 4);
     let newline = gh["shapes_list"].as_array().unwrap().iter().find(|s| s["nif"] == r"meshes\t\newline.nif").unwrap();
     assert_eq!(newline["detail"], "the slot's path ends in a control or space character");

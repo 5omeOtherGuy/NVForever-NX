@@ -17,8 +17,10 @@
 //! 5. **unread**: files nothing reads, counted by name suffix.
 //!
 //! The decisions are the engine's own where they are pure and shared: fnv-pbr
-//! `height::height_gate`, `shape` (the NiAlphaProperty mode and the LOD rule, the
-//! vertex-alpha cut, the opaque-blend rule, the shader-flag readers, slot 3, the glow slot),
+//! `height::height_gate` and `height::game_height_part` (no game height map on skin, eyes or
+//! hair), `shape` (the NiAlphaProperty mode and the LOD rule, the vertex-alpha cut, the
+//! opaque-blend rule, the shader-flag readers, slot 3, the glow slot, the skin, eye and hair
+//! readers),
 //! `ground::ground_alpha`, `orm_refusal`, `PbrIndex`; fnv-dds `DdsHeader::check_layout` (the
 //! checks of `Dds::parse`), `flat_shape_refusal` and `loader_refusal` (the texture loader's
 //! rules), `alpha_all_opaque`; fnv-world `land::ltex_diffuses`. Where the engine's code is tied
@@ -33,7 +35,7 @@ use fnv_dds::{DdsHeader, Usage};
 use fnv_nif::scene::{mesh_data, scene_objects, Decoded, SceneObject};
 use fnv_nif::{NifFile, Schema, Struct};
 use fnv_pbr::ground::{ground_alpha, GroundAlpha};
-use fnv_pbr::height::{height_gate, HeightInputs};
+use fnv_pbr::height::{game_height_part, height_gate, HeightInputs};
 use fnv_pbr::shape::{base_alpha, blend_cut, blend_is_opaque, game_height_slot, NifAlpha, Thinning};
 use fnv_pbr::{classify, Member, PbrIndex, SetState, PBR_DIR};
 use fnv_vfs::Vfs;
@@ -367,7 +369,11 @@ pub struct ShapeProps {
     pub double_sided: bool,
     pub decal: bool,
     pub refract: bool,
+    /// The skin shader (`fnv_pbr::shape::skin_shader`).
+    pub skin: bool,
+    /// The hair flag (`fnv_pbr::shape::hair_flag`).
     pub hair: bool,
+    /// An eye (`fnv_pbr::shape::is_eye_shape`).
     pub eye: bool,
     pub vertex_alpha: bool,
     pub lod_building: bool,
@@ -403,18 +409,6 @@ fn text_list(s: &Struct, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether shader flags or texture paths identify an eye shape. Mirrors nvf-assets
-/// `nif_spawn::is_eye_shape` (bit 17, `eyecubemap` or `characters/eyes/` in slot 0 or 4).
-fn is_eye_shape(shader_flags: i64, textures: &[String]) -> bool {
-    shader_flags & (1 << 17) != 0
-        || [0, 4].iter().any(|&slot| {
-            textures.get(slot).is_some_and(|t| {
-                let norm = t.replace('\\', "/").to_ascii_lowercase();
-                norm.contains("characters/eyes/") || norm.contains("eyecubemap")
-            })
-        })
-}
-
 /// Mirrors nvf-assets `nif_spawn::apply_property` for the fields of [`ShapeProps`].
 fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut ShapeProps) {
     let Some(s) = dec.get(r) else { return };
@@ -429,8 +423,9 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut ShapeProps) {
     if shader {
         let flags = s.int("shader_flags").unwrap_or(0);
         p.vertex_alpha = flags & (1 << 3) != 0 || (ty == "BSShaderNoLightingProperty" && flags & (1 << 19) != 0);
-        p.hair = flags & (1 << 18) != 0;
-        p.eye = is_eye_shape(flags, &p.textures);
+        p.hair = fnv_pbr::shape::hair_flag(flags);
+        p.skin = fnv_pbr::shape::skin_shader(s.int("shader_type"));
+        p.eye = fnv_pbr::shape::is_eye_shape(flags, &p.textures);
         p.decal = fnv_pbr::shape::is_decal(flags);
         p.refract = fnv_pbr::shape::refracts(flags);
         p.lod_building = s.int("shader_flags_2").unwrap_or(0) & (1 << 2) != 0;
@@ -455,7 +450,7 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut ShapeProps) {
             let src = s.strukt("base_texture").and_then(|b| b.block_ref("source")).and_then(|r| dec.get(r));
             if let Some(f) = src.and_then(|t| t.text("file_name")) {
                 p.textures = vec![f.to_string()];
-                p.eye |= is_eye_shape(0, &p.textures);
+                p.eye |= fnv_pbr::shape::is_eye_shape(0, &p.textures);
             }
         }
         "NiAlphaProperty" => p.alpha = Some((s.int("flags").unwrap_or(0), s.int("threshold").unwrap_or(128))),
@@ -568,8 +563,8 @@ pub fn shape_alpha(s: &Shape, diffuse_opaque: impl FnOnce() -> bool) -> NifAlpha
 pub enum GameHeight {
     /// Drawn: the shape passes the gate and the file loads.
     Drawn,
-    /// Left flat, with the reason: a [`fnv_pbr::height::HeightSkip`] name, or
-    /// `no-texture-coordinates`.
+    /// Left flat, with the reason: an [`fnv_pbr::height::ActorPart`] name (`skin`, `eye`,
+    /// `hair`), `no-texture-coordinates`, or a [`fnv_pbr::height::HeightSkip`] name.
     Flat(&'static str),
     /// The shape may draw it, but the file is `missing` (neither in the pack nor, with
     /// `--data`, the game) or `does-not-load` (with the loader's reason).
@@ -617,10 +612,15 @@ pub fn gate_inputs(s: &Shape, alpha: NifAlpha) -> HeightInputs {
 /// The decision on a shape with slot 3 set. `alpha` is asked only for a shape with the flag;
 /// `file` only for one that passes the gate, and says whether the height file loads: `None`
 /// missing, `Some(Err)` refused by the loader. Mirrors the order of nvf-assets
-/// `nif_spawn::shape_material_inner` (the slot, texture coordinates, the gate before tangents,
-/// then the gate with them) and `authored::apply_game_height` (drawn, flat, not loaded).
+/// `nif_spawn::shape_material_inner` (the slot, skin, eye or hair, texture coordinates, the
+/// gate before tangents, then the gate with them) and `authored::apply_game_height` (drawn,
+/// flat, not loaded). Skin, eye and hair come first: they hold whatever the switches and the
+/// mesh, so a hair shape that is also blended is reported as `hair`.
 pub fn game_height(s: &Shape, alpha: impl FnOnce() -> NifAlpha, file: impl FnOnce() -> Option<Result<(), String>>) -> GameHeight {
     let Some(slot) = game_height_slot(&s.props.textures, s.props.parallax, s.props.unlit) else { return GameHeight::NotAsked };
+    if let Err(part) = game_height_part(s.props.skin, s.props.eye, s.props.hair) {
+        return GameHeight::Flat(part.name());
+    }
     if !s.has_uv {
         return GameHeight::Flat("no-texture-coordinates");
     }

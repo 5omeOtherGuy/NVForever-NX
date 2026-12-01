@@ -1,7 +1,8 @@
 //! Whether a material may draw a height map: the gate the engine asks (nvf-assets
 //! `authored::height_gate`, for a set's `_p` and for a NIF's own slot-3 height map, and the
 //! early test of `nif_spawn::shape_material_inner` that decides whether the file is loaded
-//! at all) and `fnvtool pbr survey` reports, as one function of plain inputs.
+//! at all) and `fnvtool pbr survey` reports, as one function of plain inputs; and the rule
+//! the game's own height map adds to it, never on skin, eyes or hair ([`game_height_part`]).
 //!
 //! [design] Every rule here is NVForever's own (docs/spec-notes/pbr-materials.md "Height
 //! maps"); none describes the original game.
@@ -100,6 +101,50 @@ pub fn height_gate(i: &HeightInputs) -> Result<(), HeightSkip> {
         Err(HeightSkip::Decal)
     } else if !i.tangents {
         Err(HeightSkip::NoTangents)
+    } else {
+        Ok(())
+    }
+}
+
+/// An actor's part that never draws the game's own height map ([`game_height_part`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ActorPart {
+    /// The skin shader (nvf-assets `Props::skin`; [`crate::shape::skin_shader`]).
+    Skin,
+    /// An eye (nvf-assets `Props::eye`; [`crate::shape::is_eye_shape`]).
+    Eye,
+    /// The hair flag (nvf-assets `Props::hair`; [`crate::shape::hair_flag`]).
+    Hair,
+}
+
+impl ActorPart {
+    pub const ALL: [ActorPart; 3] = [ActorPart::Skin, ActorPart::Eye, ActorPart::Hair];
+
+    /// A short, stable name for listings (`fnvtool pbr survey`), distinct from every
+    /// [`HeightSkip::name`].
+    pub fn name(self) -> &'static str {
+        match self {
+            ActorPart::Skin => "skin",
+            ActorPart::Eye => "eye",
+            ActorPart::Hair => "hair",
+        }
+    }
+}
+
+/// Whether a shape may draw the game's own height map (texture-set slot 3 with the parallax
+/// flag) as far as what it is goes: never on skin, eyes or hair, whose shading reads its maps
+/// at the unshifted texture coordinates (the skin's curvature and tint, the eye's own iris
+/// shift) [design, #5134]. The engine asks it beside [`height_gate`] before it loads the file
+/// (nvf-assets `nif_spawn::shape_material_inner`); a set's height map is not asked it (a set
+/// never reaches skin or hair: nvf-assets `authored::shape_eligible`). The first that holds
+/// names the reason, in the order skin, eye, hair.
+pub fn game_height_part(skin: bool, eye: bool, hair: bool) -> Result<(), ActorPart> {
+    if skin {
+        Err(ActorPart::Skin)
+    } else if eye {
+        Err(ActorPart::Eye)
+    } else if hair {
+        Err(ActorPart::Hair)
     } else {
         Ok(())
     }

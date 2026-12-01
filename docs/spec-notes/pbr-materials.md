@@ -392,7 +392,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   `NVF_GAME_PARALLAX_DEPTH=<0..0.08>`, 0 draws none and loads none). It takes the same
   shapes as a set's height map (the gate above: by default **opaque only**; alpha-tested
   shapes only under `NVF_PBR_PARALLAX_MASK=1`), but never skin, eyes or hair, whose shading
-  reads its maps at the unshifted coordinates (#5134), with tangents on the **drawn** mesh: a copy
+  reads its maps at the unshifted coordinates (#5134; `fnv_pbr::height::game_height_part`,
+  shared with `fnvtool pbr survey`), with tangents on the **drawn** mesh: a copy
   made from an actor part's kept mesh for a texture swap or a record's texture set
   (`Tangents::Keep`) takes a height map, the game's or a set's, only when that mesh already
   has tangents, since the actor draws the original mesh and tangents made on the copy never
@@ -1219,12 +1220,14 @@ every set with its state and, per member, the archive or loose folder that wins
 `fnv.pbr.survey/1`) reports what the engine will do with an existing texture pack's files,
 loose or in its `.bsa` archives, without running the game. It repeats for any pack the
 check #3486 made by hand, by the conventions that issue settled: a NIF's own slot-3 height
-map with the parallax flag is drawn when the height gate allows ("Height maps" above); a
+map with the parallax flag is drawn when the height gate allows ("Height maps" above) and
+the shape is no skin, eye or hair (#5134); a
 loose `_p` that no NIF of the pack names is not read; a landscape diffuse's DXT5 alpha is a
 terrain height when no set covers the layer ("Heights from a ground pack's diffuse alpha"
 above), and a layer is never faded by that alpha (#3820). Five groups: the pack's textures
 (replacers of the game's own told apart with `--data`) and whether the texture loader takes
-them; per NIF shape with slot 3, drawn, flat (with the gate's reason) or not loaded; the
+them; per NIF shape with slot 3, drawn, flat (with the reason: `skin`, `eye` or `hair`
+first, then the gate's) or not loaded; the
 ground diffuses (with `--data`, those the LTEX records name, `fnv_world::land::ltex_diffuses`)
 and the verdict on their alpha; the sets under `textures\pbr\` (`pbr check`
 summarised, plus the `_orm` files the engine refuses); and the files nothing reads, counted
@@ -1232,9 +1235,11 @@ by name suffix (`_p`, `_m`, `_rmaos`...).
 
 The survey and the engine share most decisions, and the shared ones cannot drift: the
 height gate (`fnv_pbr::height::height_gate`, which nvf-assets `authored::height_gate` and the
-material build's early test ask), the alpha rules and the shader-flag readers
-(`fnv_pbr::shape`: the NiAlphaProperty mode and the LOD rule, the vertex-alpha cut, the
-opaque-blend rule, slot 3, the glow slot), the texture loader's rules by shape, format and
+material build's early test ask), the rule that keeps the game's height map off skin, eyes
+and hair (`fnv_pbr::height::game_height_part`, asked beside the gate by the material build),
+the alpha rules and the shader-flag readers (`fnv_pbr::shape`: the NiAlphaProperty mode and
+the LOD rule, the vertex-alpha cut, the opaque-blend rule, slot 3, the glow slot, the skin
+shader type, the hair flag and the eye rule), the texture loader's rules by shape, format and
 role (fnv-dds `flat_shape_refusal`, `loader_refusal`), the ground-alpha verdict
 (`fnv_pbr::ground::ground_alpha`) and the `_orm` format rule (`fnv_pbr::orm_refusal`). What the
 engine decides on its own types (the walk of a model's properties, the mesh facts, the order

@@ -379,6 +379,30 @@ fn shader_flags_and_slot_three() {
 }
 
 #[test]
+fn skin_eyes_and_hair_are_read_and_take_no_game_height_map() {
+    use crate::height::{game_height_part, ActorPart};
+    use crate::shape::{hair_flag, is_eye_shape, skin_shader};
+    // The readers: shader type 14, flag 18, flag 17 or an eye path in slot 0 or 4.
+    assert!(skin_shader(Some(14)) && !skin_shader(Some(1)) && !skin_shader(None));
+    assert!(hair_flag(1 << 18) && !hair_flag(1 << 17));
+    assert!(is_eye_shape(1 << 17, &[]));
+    assert!(is_eye_shape(0, &[r"Textures\Characters\Eyes\EyeBrown.dds".into()]));
+    let slots: Vec<String> = ["", "", "", "", r"textures\effects\eyecubemap.dds"].iter().map(|s| s.to_string()).collect();
+    assert!(is_eye_shape(0, &slots));
+    assert!(!is_eye_shape(1 << 7, &[r"textures\clutter\metal\tincan.dds".into()]));
+    // The rule (#5134): none of the three draws the game's height map, named in this order.
+    assert_eq!(game_height_part(false, false, false), Ok(()));
+    assert_eq!(game_height_part(true, false, false), Err(ActorPart::Skin));
+    assert_eq!(game_height_part(false, true, false), Err(ActorPart::Eye));
+    assert_eq!(game_height_part(false, false, true), Err(ActorPart::Hair));
+    assert_eq!(game_height_part(true, true, true), Err(ActorPart::Skin));
+    assert_eq!(game_height_part(false, true, true), Err(ActorPart::Eye));
+    // Their names are distinct from each other and from the gate's.
+    let names: std::collections::BTreeSet<&str> = ActorPart::ALL.iter().map(|p| p.name()).chain(HeightSkip::ALL.iter().map(|s| s.name())).collect();
+    assert_eq!(names.len(), ActorPart::ALL.len() + HeightSkip::ALL.len());
+}
+
+#[test]
 fn orm_refusal_takes_formats_with_three_colours() {
     use fnv_dds::Format;
     for f in [Format::Dxt1, Format::Dxt3, Format::Dxt5, Format::Bc7, Format::A8R8G8B8, Format::R5G6B5] {

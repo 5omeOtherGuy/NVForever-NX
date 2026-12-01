@@ -343,7 +343,10 @@ pub(crate) type CreateContextFn = unsafe extern "C" fn(context: *mut *mut c_void
 pub(crate) type DestroyContextFn = unsafe extern "C" fn(context: *mut *mut c_void, allocator: *const c_void) -> ReturnCode;
 pub(crate) type DispatchFn = unsafe extern "C" fn(context: *mut *mut c_void, desc: *const Header) -> ReturnCode;
 
-/// The loaded library and the three entry points called. It stays loaded for the life of the process.
+#[cfg(windows)]
+type QueryFn = unsafe extern "C" fn(context: *mut *mut c_void, desc: *mut Header) -> ReturnCode;
+
+/// The loaded library and the entry points called. It stays loaded for the life of the process.
 pub(crate) struct Library {
     /// The name it was asked for by ([`Candidate::name`]).
     pub(crate) name: &'static str,
@@ -357,6 +360,8 @@ pub(crate) struct Library {
     pub(crate) dispatch: DispatchFn,
     #[cfg(windows)]
     _downloaded: Option<nvf_dlss_files::ffx::Bundle>,
+    #[cfg(windows)]
+    query: Option<QueryFn>,
 }
 
 static LIBRARY: std::sync::LazyLock<Option<Library>> = std::sync::LazyLock::new(|| {
@@ -462,7 +467,9 @@ pub(crate) mod sys {
     }
 
     fn load_downloaded_at(executable: &Path) -> Result<Library, LoadError> {
+        let started = std::time::Instant::now();
         let bundle = Bundle::open(executable).map_err(failed)?.ok_or(LoadError::NotThere)?;
+        super::info!("FSR: pinned AMD Vulkan DLL pair verified in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         let loader = bundle.loader_path();
         let effect = bundle.upscaler_path();
         for path in [loader, effect] {
@@ -548,8 +555,8 @@ pub(crate) mod sys {
             unsafe { GetProcAddress(module, symbol.as_ptr().cast()) }.ok_or_else(|| format!("it has no {}", symbol.to_string_lossy()))
         };
         let entry_points = (|| Ok::<_, String>([symbol(c"ffxCreateContext")?, symbol(c"ffxDestroyContext")?, symbol(c"ffxConfigure")?, symbol(c"ffxQuery")?, symbol(c"ffxDispatch")?]))();
-        // All five are asked for, as a library of the API has them; three are called.
-        let [create_context, destroy_context, _configure, _query, dispatch] = match entry_points {
+        // Resolve the five API exports before publishing the library.
+        let [create_context, destroy_context, _configure, query, dispatch] = match entry_points {
             Ok(entry_points) => entry_points,
             Err(why) => {
                 // SAFETY: the module loaded above, unused: nothing of it was called.
@@ -567,6 +574,7 @@ pub(crate) mod sys {
                 create_context: std::mem::transmute::<unsafe extern "system" fn() -> isize, super::CreateContextFn>(create_context),
                 destroy_context: std::mem::transmute::<unsafe extern "system" fn() -> isize, super::DestroyContextFn>(destroy_context),
                 dispatch: std::mem::transmute::<unsafe extern "system" fn() -> isize, super::DispatchFn>(dispatch),
+                query: downloaded.as_ref().map(|_| std::mem::transmute::<unsafe extern "system" fn() -> isize, super::QueryFn>(query)),
                 _downloaded: downloaded,
             })
         }
@@ -689,6 +697,32 @@ struct CreateDescs {
     backend: CreateBackendVk,
 }
 
+/// Diagnostic for the pinned SDK 2.4.0 API. Its provider can differ by GPU.
+#[cfg(windows)]
+fn log_downloaded_provider(query: QueryFn, context: &mut *mut c_void) {
+    // [documented: AMD FidelityFX SDK v2.4.0, api/include/ffx_api.h]
+    #[repr(C)]
+    struct ProviderVersion {
+        header: Header,
+        version_id: u64,
+        version_name: *const std::ffi::c_char,
+    }
+    const GET_PROVIDER_VERSION: u64 = 6;
+    let mut version = ProviderVersion {
+        header: Header { ty: GET_PROVIDER_VERSION, next: std::ptr::null_mut() },
+        version_id: 0,
+        version_name: std::ptr::null(),
+    };
+    // SAFETY: the context was just created by this library and the descriptor matches
+    // its pinned SDK header. The returned name is borrowed only during this call.
+    let result = unsafe { query(context, &mut version.header) };
+    if result == RETURN_OK && !version.version_name.is_null() {
+        // SAFETY: the SDK returns a NUL-terminated provider name on success.
+        let name = unsafe { std::ffi::CStr::from_ptr(version.version_name) };
+        info!("FSR: downloaded AMD FidelityFX SDK 2.4.0 initialized provider {}", name.to_string_lossy());
+    }
+}
+
 /// An upscale context of the library, for one pair of sizes.
 pub(crate) struct Upscaler {
     library: &'static Library,
@@ -747,6 +781,10 @@ impl Upscaler {
         let missing = missing_names();
         if !missing.is_empty() {
             info!("FSR: the FidelityFX API library asked for Vulkan functions this device does not have and did not call them: {missing}");
+        }
+        #[cfg(windows)]
+        if let Some(query) = library.query {
+            log_downloaded_provider(query, &mut context);
         }
         Ok(Self { library, context, _descs: descs, device: device.clone() })
     }

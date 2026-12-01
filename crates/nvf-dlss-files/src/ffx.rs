@@ -6,6 +6,10 @@ pub const LOADER_NAME: &str = "amd_fidelityfx_loader_vk.dll";
 pub const FOLDER_NAME: &str = "ffx";
 pub const LICENCE_URL: &str = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/docs/license.md";
 
+/// AMD's MIT text for these two signed Vulkan DLLs, both listed as exceptions to
+/// the SDK's default terms in the v2.4.0 licence.
+pub const LICENCE: &str = include_str!("ffx/amd-fidelityfx.license.txt");
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

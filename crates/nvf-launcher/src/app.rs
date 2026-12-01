@@ -2202,10 +2202,17 @@ impl App {
             return;
         }
         let modal = egui::Modal::new(egui::Id::unique("ffx-licence")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
-            ui.set_width(520.0);
+            ui.set_width(640.0);
             ui.label(RichText::new("AMD FSR SDK 2.4.0").size(20.0).strong().color(GOLD));
+            ui.add_space(6.0);
             ui.label("Download two Vulkan upscaling DLLs (about 35 MiB) from AMD's official GitHub repository. NVForever checks their SHA-256 hashes and AMD signatures before installing them in the ffx folder beside the selected NVForever executable.");
-            ui.hyperlink_to("Read AMD's binary licence", ffx::LICENCE_URL);
+            ui.add_space(6.0);
+            Frame::new().fill(theme::BG).corner_radius(4).inner_margin(Margin::same(10)).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.label(RichText::new(ffx::LICENCE).small().monospace());
+                });
+            });
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.add(gold_button("Accept and download", true)).clicked_by(egui::PointerButton::Primary) {
                     self.ffx_licence = false;
@@ -2231,6 +2238,7 @@ impl App {
                 if ui.button("Cancel").clicked() {
                     self.ffx_licence = false;
                 }
+                ui.hyperlink_to("Open on GitHub", ffx::LICENCE_URL);
             });
         });
         if modal.should_close() {

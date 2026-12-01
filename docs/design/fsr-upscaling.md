@@ -547,7 +547,7 @@ libraries' sources and headers.
   of its own. When neither manual candidate loads, NVForever tries the verified pair described
   below. If that is absent or fails to verify or load, the built-in port runs.
 - **Optional download** [design, #5016]. On Windows, the launcher's **Settings > Graphics >
-  Download AMD FSR SDK…** opens a confirmation with AMD's binary licence and the download
+  Download AMD FSR SDK…** opens a confirmation showing AMD's MIT licence for the two Vulkan DLLs and the download
   destination. Only **Accept and download** starts the worker. The launcher reports progress
   and the result. `--no-default-network` disables the action and the launcher's startup news
   requests. The downloader uses only two bounded HTTPS GETs to the pinned GitHub tag with
@@ -662,7 +662,8 @@ libraries' sources and headers.
   the upscaled frame, not from the upscaler's own textures
   ([frame-generation](frame-generation.md)).
 - **Licence.** The build and release carry no AMD binaries. The optional pair is obtained
-  directly from AMD under its binary licence. See [dependencies](dependencies.md).
+  directly from AMD after the player accepts the licence. Both DLLs are listed as MIT exceptions
+  in AMD's SDK 2.4.0 licence. See [dependencies](dependencies.md).
 - **Not covered.** The library's GPU memory in the memory budget; translations of the
   settings row; a smoke scenario (it needs a library to load). AMD's backend
   picks its shader variants from what the GPU supports, not from what the device enabled

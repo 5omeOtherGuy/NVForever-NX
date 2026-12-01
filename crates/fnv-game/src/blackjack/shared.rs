@@ -35,6 +35,8 @@ pub const MAX_SEATS: usize = 6;
 /// The most steps a seat's log of one round holds: a deal, the choices (the extra
 /// switches are refused past this), the settling.
 pub const MAX_STEPS: usize = 24;
+/// The most times a seat may switch hands in a round [design].
+pub const MAX_SWITCHES: usize = 4;
 /// Seconds a seat may sit on its choice before the table stands for it [design].
 pub const TURN_SECONDS: f32 = 45.0;
 
@@ -202,6 +204,8 @@ impl Shared {
         self.dirty = true;
         if let Some(s) = self.seat_mut(player) {
             s.chips = chips;
+            // Back at the table in the hand it got up from: its hands are stood, the seat stays.
+            s.leaving = false;
             return Ok(());
         }
         if self.seats.len() >= MAX_SEATS {
@@ -309,8 +313,10 @@ impl Shared {
         if s.mode != Mode::Playing || s.leaving {
             return Err(Refusal::NotNow);
         }
-        // A switch could go on for ever: the log is bounded.
-        if s.log.len() + 2 > MAX_STEPS && action == Action::Switch {
+        // A switch could go on for ever: a few a round (the log is bounded by them: a deal,
+        // a split, [`MAX_SWITCHES`] switches, at most 5 hits and a stay for each of two
+        // hands, the settling, under [`MAX_STEPS`]).
+        if action == Action::Switch && s.log.iter().filter(|st| matches!(st, Step::Act { action: Action::Switch, .. })).count() >= MAX_SWITCHES {
             return Err(Refusal::NotNow);
         }
         let legal = s.table.legal(chips);
@@ -649,6 +655,17 @@ mod tests {
     }
 
     #[test]
+    fn coming_back_to_a_hand_one_left_keeps_the_seat() {
+        let mut t = two("10h 9c 8h 7s 6d 5c", "5h 9d");
+        t.deal(0, 500, 0.0).unwrap();
+        t.leave(1, 1.0);
+        t.arrive(1, 290, 2.0).unwrap();
+        t.act(0, Action::Stay, 495, 3.0).unwrap();
+        assert_eq!(t.phase, Phase::Over);
+        assert!(t.seat_of(1).is_some(), "it came back before the end: the seat stays");
+    }
+
+    #[test]
     fn a_full_table_turns_the_next_player_away() {
         let mut t = table();
         for p in 0..MAX_SEATS as u8 {
@@ -708,6 +725,7 @@ mod tests {
             }
         }
         assert!(refused);
+        assert_eq!(t.seat_of(0).unwrap().log.iter().filter(|s| matches!(s, Step::Act { action: Action::Switch, .. })).count(), MAX_SWITCHES);
         assert!(t.seat_of(0).unwrap().log.len() <= MAX_STEPS);
         // The seat can still finish its round.
         t.act(0, Action::Stay, 4990, 0.0).unwrap();

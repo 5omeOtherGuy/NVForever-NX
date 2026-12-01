@@ -72,7 +72,7 @@ mod tests {
     use super::*;
     use fnv_game::blackjack::Action as Move;
     use nvf_coop::action::{Action, Actions, ANYONE};
-    use nvf_coop::guard::Subject;
+    use nvf_coop::guard::{Rule, Subject};
     use nvf_play::coop_tables::blackjack::{Tell, Why};
     use std::time::{Duration, Instant};
 

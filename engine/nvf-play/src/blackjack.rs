@@ -967,7 +967,7 @@ fn coop_input(s: &mut Session, cmd: BlackjackInput, now: f32, net: &mut Blackjac
 /// as the single table does; a lost session or a refusal ends the menu.
 #[allow(clippy::too_many_arguments)]
 fn follow(
-    net: Res<BlackjackNet>,
+    mut net: ResMut<BlackjackNet>,
     tables: Option<Res<Tables>>,
     mut screen: ResMut<BlackjackScreen>,
     mut sim: ResMut<SimState>,
@@ -976,7 +976,15 @@ fn follow(
     mut stats: ResMut<BlackjackStats>,
 ) {
     let Some(s) = screen.0.as_mut() else { return };
-    if s.coop.is_none() || s.leaving.is_some() {
+    if s.coop.is_none() {
+        return;
+    }
+    if s.leaving.is_some() {
+        // Getting up is told at once, not when the menu has faded: the table must not
+        // deal a player in who has gone.
+        if net.at.is_some() {
+            net.leave();
+        }
         return;
     }
     let now = time.elapsed_secs();
@@ -989,7 +997,7 @@ fn follow(
         s.begin_leaving(now, "the co-op session ended");
         return;
     }
-    if let Some(why) = net.refused {
+    if let Some(why) = net.refused.take() {
         info!("blackjack: the host turned this player away from the table ({why:?})");
         s.status = Some(match why {
             Why::Closed => tr("This table is closed.").into(),
@@ -999,38 +1007,53 @@ fn follow(
         // A refused start leaves the table open; a refused arrival ends the menu.
         if s.coop.as_ref().is_some_and(|c| c.view.is_none()) {
             s.begin_leaving(now, "turned away from the table");
+            return;
         }
-        return;
     }
-    let Some(view) = net.view.as_ref() else {
+    if net.view.is_none() && net.queue.is_empty() {
         if now - s.opened > TABLE_WAIT_SECONDS && s.coop.as_ref().is_some_and(|c| c.view.is_none()) {
             s.status = Some(tr("The host did not answer for the table.").into());
             s.begin_leaving(now, "no answer from the host");
         }
         return;
-    };
-    let (me, mut applied) = {
-        let c = s.coop.as_mut().expect("checked");
+    }
+    // Every tell in the order it came: one that ended a hand, then one that dealt the next.
+    for view in std::mem::take(&mut net.queue) {
+        follow_view(s, rt, &mut sim, &mut stats, &view, tables.as_deref(), now);
+    }
+}
+
+/// One tell of the host's, followed (see [`follow`]).
+fn follow_view(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, stats: &mut BlackjackStats, view: &View, tables: Option<&Tables>, now: f32) {
+    let (me, mut applied, new_round) = {
+        let c = s.coop.as_mut().expect("a shared table");
         if c.view.as_ref() != Some(view) {
             c.view = Some(view.clone());
             c.asked = None;
-            if let Some(t) = tables.as_deref() {
+            if let Some(t) = tables {
                 c.names = t.names.keys().map(|&p| (p, t.name(p))).collect();
             }
         }
         // A new hand: this seat's steps start again.
-        if view.round != c.round {
+        let new_round = view.round != c.round;
+        if new_round {
             c.round = view.round;
             c.applied = 0;
         }
-        (c.me, c.applied)
+        (c.me, c.applied, new_round)
     };
+    // A hand of this seat that never got its settling (a tell lost) is given up with its
+    // stake back, so the menu is not stuck in it.
+    if new_round && s.table.phase == Phase::Playing {
+        let back = refund(rt, sim, s);
+        warn!("blackjack: a new hand came before this seat's last was settled: {back} chips given back");
+    }
     s.table.rules = view.rules;
     let steps: Vec<Step> = view.seat(me).map(|v| v.steps.clone()).unwrap_or_default();
     while applied < steps.len() {
         let step = steps[applied].clone();
         applied += 1;
-        follow_step(s, rt, &mut sim, &mut stats, &step, now);
+        follow_step(s, rt, sim, stats, &step, now);
     }
     if let Some(c) = s.coop.as_mut() {
         c.applied = applied;
@@ -1527,7 +1550,9 @@ mod tests {
         fn tell(&mut self) {
             for (id, v) in self.host.tells() {
                 if id == T {
-                    self.app.world_mut().resource_mut::<BlackjackNet>().view = Some(v);
+                    let mut net = self.app.world_mut().resource_mut::<BlackjackNet>();
+                    net.view = Some(v.clone());
+                    net.queue.push(v);
                 }
             }
         }
@@ -1643,7 +1668,9 @@ mod tests {
         // The same table told again and again: nothing is taken twice.
         for _ in 0..3 {
             let v = r.host.table(T).unwrap().view();
-            r.app.world_mut().resource_mut::<BlackjackNet>().view = Some(v);
+            let mut net = r.app.world_mut().resource_mut::<BlackjackNet>();
+            net.view = Some(v.clone());
+            net.queue.push(v);
             r.frame(0.1);
         }
         assert_eq!(r.chips(), 495);
@@ -1702,5 +1729,52 @@ mod tests {
         assert!(r.s().leaving.is_none(), "the menu stays open: it can still watch");
         assert_eq!(r.chips(), 3);
         assert_eq!(r.s().coop.as_ref().unwrap().mode(), Some(SeatMode::Watching));
+    }
+
+    #[test]
+    fn two_tells_in_one_frame_play_every_step_of_both_hands() {
+        let mut r = Rig::new(500);
+        r.frame(0.1);
+        r.host.stack(T, &cards("10h 9c 6d 7s 8h"));
+        r.host.handle(0.0, 2, T, &Intent::Arrive { casino: 7, min: 5, max: 100, chips: 300 }, &lookup);
+        r.wait(10);
+        r.press(BlackjackInput::Deal);
+        r.wait(10);
+        r.press(BlackjackInput::Play(Action::Stay));
+        r.other(Intent::Act { action: Action::Stay, chips: 295 });
+        // The hand is over for everyone; the next deal comes in the same frame as its end.
+        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h"));
+        r.host.handle(0.0, 2, T, &Intent::Deal { chips: 300 }, &lookup);
+        r.tell();
+        r.wait(10);
+        r.frame(0.1);
+        assert_eq!(r.s().coop.as_ref().unwrap().round, 2);
+        assert_eq!(r.s().table.rounds, 2, "both hands were played here");
+        assert_eq!(r.s().table.phase, Phase::Playing);
+        assert_eq!(r.chips() as u32 + r.s().table.staked(), r.s().chips + r.s().table.staked(), "the carried chips are what the menu counts");
+    }
+
+    #[test]
+    fn leaving_is_told_to_the_host_as_the_menu_starts_to_go() {
+        let mut r = Rig::new(500);
+        r.frame(0.1);
+        r.frame(0.1);
+        r.wait(10);
+        r.press(BlackjackInput::Exit);
+        assert!(r.s().leaving.is_some());
+        assert!(r.host.table(T).is_none() || r.host.table(T).unwrap().seat_of(ME).is_none(), "got up at once");
+    }
+
+    #[test]
+    fn a_run_of_bet_changes_is_one_ask() {
+        let mut net = BlackjackNet::default();
+        net.arrive(T, 7, 5, 100, 50);
+        for b in [5, 6, 7, 8] {
+            net.ask(Intent::Seat { bet: b, chips: 50 });
+        }
+        net.ask(Intent::Deal { chips: 50 });
+        let seats: Vec<_> = net.out.iter().filter(|(_, i)| matches!(i, Intent::Seat { .. })).collect();
+        assert_eq!(seats.len(), 1);
+        assert!(matches!(seats[0].1, Intent::Seat { bet: 8, .. }), "the last one");
     }
 }

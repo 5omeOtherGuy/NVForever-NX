@@ -93,7 +93,10 @@ comes faster than a burst of 12 and 6 a second, and drops any table state a gues
   dealer's up card, its second card, the hole card), each choice with the cards it took, and
   the settling (whether the dealer drew, the dealer's drawn cards). Sent to every guest after
   each change, so a state is the whole table: one that is missed, repeated or arrives late
-  changes nothing (a game keeps a state not older than the one it holds, by round and phase).
+  changes nothing (a game keeps a state not older than the one it holds, by round and phase;
+  the states it has not followed yet are kept in order, so two that come in one frame, a hand's
+  end and the next deal, are both played). A seat may switch hands at most four times a round,
+  which bounds its log.
 - Refused (tag 17): a player was turned away (no such casino or no more tables; no place at
   the table; a start nobody at the table could cover).
 

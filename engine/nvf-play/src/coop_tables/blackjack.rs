@@ -29,6 +29,8 @@ pub const BET_MAX: u32 = 1_000_000;
 pub const CHIPS_MAX: u32 = 1_000_000_000;
 /// The most tables the host keeps at once [design: the players are few].
 pub const MAX_TABLES: usize = 16;
+/// The most tells a game keeps waiting to be followed [design: a few frames' worth].
+pub const QUEUE_MAX: usize = 32;
 
 /// What a game asks of the host's table. The player is the sender (the host stamps it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,7 +232,12 @@ impl Tell {
                 });
             }
         }
-        (w.0.len() <= BLOB_MAX).then_some(w.0)
+        // A log past the bound would not decode anywhere: never sent.
+        let logs_ok = match self {
+            Tell::State(v) => v.seats.len() <= MAX_SEATS && v.seats.iter().all(|s| s.steps.len() <= MAX_STEPS),
+            Tell::Refused { .. } => true,
+        };
+        (logs_ok && w.0.len() <= BLOB_MAX).then_some(w.0)
     }
 
     pub fn decode(blob: &[u8]) -> Option<Tell> {
@@ -410,6 +417,9 @@ pub struct BlackjackNet {
     pub at: Option<u32>,
     /// The table as the host last told it.
     pub view: Option<View>,
+    /// The tells not yet followed, in order: two in one frame (the end of a hand and the
+    /// next deal) are both played, so no step of this seat's round is skipped.
+    pub queue: Vec<View>,
     /// Told this game's player was turned away.
     pub refused: Option<Why>,
     /// Asked of the host, to be sent: table, what.
@@ -421,6 +431,7 @@ impl BlackjackNet {
     pub fn arrive(&mut self, table: u32, casino: u32, min: u32, max: u32, chips: u32) {
         self.at = Some(table);
         self.view = None;
+        self.queue.clear();
         self.refused = None;
         self.out.push((table, Intent::Arrive { casino, min, max, chips }));
     }
@@ -428,6 +439,10 @@ impl BlackjackNet {
     /// The menu asks the host for something at its table.
     pub fn ask(&mut self, intent: Intent) {
         if let Some(t) = self.at {
+            // Only the last bet matters: a run of bet changes is one ask.
+            if matches!(intent, Intent::Seat { .. }) {
+                self.out.retain(|(tb, i)| !(*tb == t && matches!(i, Intent::Seat { .. })));
+            }
             self.out.push((t, intent));
         }
     }
@@ -438,6 +453,7 @@ impl BlackjackNet {
             self.out.push((t, Intent::Leave));
         }
         self.view = None;
+        self.queue.clear();
         self.refused = None;
     }
 
@@ -448,6 +464,10 @@ impl BlackjackNet {
         match tell {
             Tell::State(v) => {
                 if self.view.as_ref().is_none_or(|held| not_older(held, &v)) {
+                    if self.queue.len() >= QUEUE_MAX {
+                        self.queue.remove(0);
+                    }
+                    self.queue.push(v.clone());
                     self.view = Some(v);
                 }
             }
@@ -521,7 +541,7 @@ pub fn pump(real: Res<Time<Real>>, tables: Option<ResMut<Tables>>, mut net: ResM
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fnv_game::blackjack::shared::TURN_SECONDS;
+    use fnv_game::blackjack::shared::{MAX_SWITCHES, TURN_SECONDS};
 
     fn def() -> CasinoDef {
         CasinoDef { decks: 2, shuffle_share: 0.5, payout: 1.5, stay_soft17: true, ..Default::default() }
@@ -612,6 +632,33 @@ mod tests {
         assert!(blob.len() <= BLOB_MAX, "{}", blob.len());
         assert_eq!(Tell::decode(&blob), Some(Tell::State(v)));
         eprintln!("the biggest table is {} of {BLOB_MAX} bytes", blob.len());
+    }
+
+    #[test]
+    fn a_seat_that_switches_as_often_as_it_may_still_fits_every_bound() {
+        let mut t = Shared::new(Rules { min_bet: 5, max_bet: 100, payout: 1.5, stay_soft17: false }, 7, 2, 0.5, ChaCha8Rng::seed_from_u64(1));
+        t.arrive(0, 5000, 0.0).unwrap();
+        t.stack(&cards("8h 10d 8s 5c 2c 2d"));
+        t.deal(0, 5000, 0.0).unwrap();
+        t.act(0, Action::Split, 4995, 0.0).unwrap();
+        let mut n = 0;
+        while t.act(0, Action::Switch, 4990, 0.0).is_ok() {
+            n += 1;
+            assert!(n <= MAX_SWITCHES);
+        }
+        // Then every hit the hands may take, and the stands.
+        while t.act(0, Action::Hit, 4990, 0.0).is_ok() {}
+        while t.phase == Phase::Playing {
+            t.act(0, Action::Stay, 4990, 0.0).unwrap();
+        }
+        let v = t.view();
+        assert!(v.seats[0].steps.len() <= MAX_STEPS, "{}", v.seats[0].steps.len());
+        let blob = Tell::State(v.clone()).encode().expect("a table with the most a seat can do is told");
+        assert_eq!(Tell::decode(&blob), Some(Tell::State(v)));
+        // A log past the bound is never sent (nobody could read it).
+        let mut big = t.view();
+        big.seats[0].steps = vec![Step::Act { action: Action::Stay, cards: vec![] }; MAX_STEPS + 1];
+        assert_eq!(Tell::State(big).encode(), None);
     }
 
     #[test]

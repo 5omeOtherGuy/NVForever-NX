@@ -601,21 +601,46 @@ const MACRO_THIN_DECAY: f32 = 0.55;
 // decay weight in 0..MACRO_THIN_DECAY). Off-screen, sky, first-person (`depth_at` reads it as
 // the sky) and out-of-radius or mid-air foreground samples return a decay of 0, so they
 // neither raise the horizon nor erase one already found.
-fn macro_horizon_sample(q: vec2<f32>, p: vec3<f32>, v: vec3<f32>, bias: f32, lowest: f32, size: vec2<f32>, radius: f32) -> vec2<f32> {
+// As in `horizon_sample`, the steps from 8 pixels out (`mip` > 0) read the depth pyramid's
+// level `mip - 1` instead of the full-resolution depth [engineering choice, #5170].
+fn macro_horizon_sample(q: vec2<f32>, p: vec3<f32>, v: vec3<f32>, bias: f32, lowest: f32, size: vec2<f32>, radius: f32, mip: i32) -> vec2<f32> {
     if any(q < vec2(0.0)) || any(q >= size) {
         return vec2(lowest, 0.0);
     }
-    let dq = drawn_texel(q);
-    let st = texel_centre(dq);
-    let qd = depth_at(vec2<i32>(floor(st)));
+    var st: vec2<f32>;
+    var qd: f32;
+    var dq = vec2(0.0);
+    var mp = vec2(0);
+    let level = mip - 1;
+    if mip > 0 {
+        let mip_size = vec2<i32>(textureDimensions(depth_pyramid, level));
+        let scale = f32(1u << u32(mip));
+        mp = clamp(vec2<i32>(floor(q / scale)), vec2(0), mip_size - 1);
+        qd = textureLoad(depth_pyramid, mp, level).r;
+        st = (vec2<f32>(mp) + 0.5) * scale;
+    } else {
+        dq = drawn_texel(q);
+        st = texel_centre(dq);
+        qd = depth_at(vec2<i32>(floor(st)));
+    }
     if qd <= 0.0 {
         return vec2(lowest, 0.0);
     }
     // Erode isolated foreground twigs/blades via two symmetric neighbor taps; neighbours
-    // outside the drawn viewport are skipped, as in `normal_at`.
-    let max_t = drawn_max();
-    let d_p = texel_depth_checked(dq + vec2(3.0, 3.0), max_t);
-    let d_n = texel_depth_checked(dq - vec2(3.0, 3.0), max_t);
+    // outside the drawn viewport are skipped, as in `normal_at`. From the depth pyramid the
+    // taps are its own texels one away on the diagonal, as in `horizon_sample` [engineering
+    // choice, #5170: 2 pixels at its first level against 3 at full resolution, 4 and 8 at the
+    // coarser ones, whose texels already dropped a lone nearest depth, `second_smallest`].
+    var d_p: f32;
+    var d_n: f32;
+    if mip > 0 {
+        d_p = pyramid_depth_checked(mp + vec2(1, 1), level);
+        d_n = pyramid_depth_checked(mp - vec2(1, 1), level);
+    } else {
+        let max_t = drawn_max();
+        d_p = texel_depth_checked(dq + vec2(3.0, 3.0), max_t);
+        d_n = texel_depth_checked(dq - vec2(3.0, 3.0), max_t);
+    }
     var eff_d = qd;
     if d_p > 0.0 {
         eff_d = min(eff_d, d_p);
@@ -660,6 +685,12 @@ fn macro_sky_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32
     let slices = select(SLICES, i32(ao.variant.x), ao.variant.x > 0.5);
     var visible = 0.0;
     var unblocked = 0.0;
+    // The depth pyramid for the steps from 8 pixels out, under the same rule as
+    // `gtao_visibility`'s (not from an upscaler's expanded depth; ssao.rs
+    // `AmbientOcclusion::reads_pyramid`) [engineering choice, #5170]; the nearer steps read the
+    // full resolution.
+    let use_pyramid = ao.render_scale.x == ao.render_scale.z;
+    let pyramid_mips = i32(textureNumLevels(depth_pyramid));
     for (var k = 0; k < slices; k++) {
         let phi = (f32(k) + turn) * PI / f32(slices);
         let dir = vec2(cos(phi), sin(phi));
@@ -676,8 +707,9 @@ fn macro_sky_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32
         for (var j = 0; j < MACRO_STEPS; j++) {
             let f = (f32(j) + offset) / f32(MACRO_STEPS);
             let reach = 3.0 + f * f * (on_screen - 3.0);
-            let s_pos = macro_horizon_sample(c + dir * reach, p, v, bias, -sin_g, size, MACRO_RADIUS);
-            let s_neg = macro_horizon_sample(c - dir * reach, p, v, bias, sin_g, size, MACRO_RADIUS);
+            let mip = select(0, clamp(i32(floor(log2(max(reach * 0.25, 1.0)))), 0, pyramid_mips), use_pyramid);
+            let s_pos = macro_horizon_sample(c + dir * reach, p, v, bias, -sin_g, size, MACRO_RADIUS, mip);
+            let s_neg = macro_horizon_sample(c - dir * reach, p, v, bias, sin_g, size, MACRO_RADIUS, mip);
             c_pos = select(mix(c_pos, max(s_pos.x, -sin_g), s_pos.y), mix(c_pos, s_pos.x, MACRO_THIN_RISE), s_pos.x > c_pos);
             c_neg = select(mix(c_neg, max(s_neg.x, sin_g), s_neg.y), mix(c_neg, s_neg.x, MACRO_THIN_RISE), s_neg.x > c_neg);
         }

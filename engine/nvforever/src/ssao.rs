@@ -267,7 +267,8 @@ impl AmbientOcclusion {
     }
 
     /// Whether the occlusion pass reads the depth pyramid with these settings: ssao.wesl
-    /// `gtao_visibility`'s `use_pyramid`, the same test. Not while the depth it reads is an
+    /// `gtao_visibility`'s `use_pyramid` (and `macro_sky_visibility`'s, Physical lighting's
+    /// macro horizon, #4287), the same test. Not while the depth it reads is an
     /// upscaler's, expanded to the picture's size by nearest texels (`render_scale`, which
     /// upscaler/prep.rs `prepare` sets only with `NVF_AO_BEFORE_FSR=0`): every step then reads
     /// the depth as drawn (`drawn_texel`). Before the upscaler and in the lighting the passes
@@ -1934,7 +1935,9 @@ pub(crate) fn ao_lighting_pass(
     );
     let mut wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_wide_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: &lighting.denoised.default_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        // Every texel written (ssao.wesl `denoise_wide` returns a value on every path, no
+        // discard, no blend): nothing to load (#5170).
+        color_attachments: &[Some(RenderPassColorAttachment { view: &lighting.denoised.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -2767,11 +2770,27 @@ mod tests {
 
     /// Depth-pyramid mip selection in `ssao.wesl`: inner contact steps (< 8 px) always sample
     /// full-resolution depth (`mip == 0`); outer steps march half (`mip 1`), quarter (`mip 2`)
-    /// and eighth (`mip 3`) resolution, clamped to `pyramid_mips`.
+    /// and eighth (`mip 3`) resolution, clamped to `pyramid_mips`. #4287's macro horizon
+    /// (`macro_sky_visibility`) takes the same rule and the same `use_pyramid` condition, and
+    /// both horizon samplers read the pyramid's level `mip - 1`.
     #[test]
     fn depth_pyramid_mip_selection_keeps_inner_steps_full_res_and_clamps() {
-        let source = include_str!("ssao.wesl");
-        assert!(source.contains("let mip = select(0, clamp(i32(floor(log2(max(reach * 0.25, 1.0)))), 0, pyramid_mips), use_pyramid);"));
+        let source = include_str!("ssao.wesl").replace("\r\n", "\n");
+        let body = |name: &str| {
+            let at = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+            source[at..at + source[at..].find("\n}\n").expect("its end")].to_string()
+        };
+        for march in ["gtao_visibility", "macro_sky_visibility"] {
+            let body = body(march);
+            assert!(body.contains("let use_pyramid = ao.render_scale.x == ao.render_scale.z;"), "{march}");
+            assert!(body.contains("let mip = select(0, clamp(i32(floor(log2(max(reach * 0.25, 1.0)))), 0, pyramid_mips), use_pyramid);"), "{march}");
+        }
+        for sampler in ["horizon_sample", "macro_horizon_sample"] {
+            let body = body(sampler);
+            assert!(body.contains("mip: i32) -> vec2<f32> {"), "{sampler} takes the level");
+            assert!(body.contains("qd = textureLoad(depth_pyramid, mp, level).r;"), "{sampler} reads the pyramid");
+            assert!(body.contains("d_p = pyramid_depth_checked(mp + vec2(1, 1), level);"), "{sampler}: the erosion's taps at the pyramid's level");
+        }
         let select_mip = |reach: f32, pyramid_mips: i32| ((reach * 0.25).max(1.0).log2().floor() as i32).clamp(0, pyramid_mips);
         assert_eq!(select_mip(1.0, 3), 0);
         assert_eq!(select_mip(7.9, 3), 0);
@@ -2799,5 +2818,18 @@ mod tests {
         let mut expanded = AmbientOcclusion::with_debug(AoDebug { post: true, ..AoDebug::default() }, false);
         expanded.render_scale = Vec4::new(1280.0, 720.0, 1920.0, 1080.0);
         assert!(!expanded.reads_pyramid(), "an upscaler's expanded depth (NVF_AO_BEFORE_FSR=0)");
+    }
+
+    /// The passes that skip their load (`overwrite_ops`, `LoadOp::DontCare`) write every texel
+    /// of their target: a fullscreen triangle with no blend, so no entry of ssao.wesl may
+    /// discard. That covers #4287's `denoise_wide` too, which returns its texel unchanged when
+    /// it does not filter.
+    #[test]
+    fn the_passes_that_skip_their_load_write_every_texel() {
+        let source = include_str!("ssao.wesl").replace("\r\n", "\n");
+        assert!(!source.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("discard")), "a discard would leave texels undefined");
+        let at = source.find("fn denoise_wide(").expect("denoise_wide");
+        let wide = &source[at..at + source[at..].find("\n}\n").expect("its end")];
+        assert!(wide.contains("return c;"), "unfiltered texels are written back");
     }
 }

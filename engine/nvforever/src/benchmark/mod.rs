@@ -49,6 +49,19 @@ pub(crate) enum SettingsSource {
     Stored,
 }
 
+/// The sun shadows a benchmark process starts with: a `--play` run's (`main`:
+/// `sky_state.shadows`), Quality unless a mode is given or `--no-sun-shadows` turns them off.
+/// A benchmark is not a `--play` run, so the mode goes into its arguments.
+fn sun_shadows_at_start(
+    no_sun_shadows: bool,
+    given: Option<crate::shadow_rate::SunShadowMode>,
+) -> Option<crate::shadow_rate::SunShadowMode> {
+    match given {
+        None if !no_sun_shadows => Some(crate::shadow_rate::SunShadowMode::Quality),
+        given => given,
+    }
+}
+
 /// What one engine process runs: one preset's scenes, in order.
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Job {
@@ -197,11 +210,17 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     }
     if stored {
         match nvf_play::settings::SettingsFile::for_run(false).0 {
-            Some(path) => eprintln!(
+            Some(path) if path.is_file() => eprintln!(
                 "benchmark: graphics and display settings from {} (read only)",
                 path.display()
             ),
-            None => eprintln!("benchmark: no engine home, so no stored settings"),
+            Some(path) => eprintln!(
+                "benchmark: no NVForever.ini at {}: graphics and display settings as a fresh install has them",
+                path.display()
+            ),
+            None => eprintln!(
+                "benchmark: no engine home, so no NVForever.ini: graphics and display settings as a fresh install has them"
+            ),
         }
     }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -374,10 +393,9 @@ impl Job {
         args.no_voice = true;
         args.frame_generation = Some(crate::frame_gen::FrameGenKind::Off);
         args.graphics = Some(Preset::from_str(&job.preset, false)?);
-        // With stored settings the player's Sun shadows row stands.
-        if !job.stored && !args.no_sun_shadows && args.sun_shadows.is_none() {
-            args.sun_shadows = Some(crate::shadow_rate::SunShadowMode::Quality);
-        }
+        // Both modes: the play mode's start, which a stored Sun shadows row then changes like
+        // any row (it keeps this state only for a shadow switch given on the command line).
+        args.sun_shadows = sun_shadows_at_start(args.no_sun_shadows, args.sun_shadows);
         if job.builtin {
             args.plugins = vec!["FalloutNV.esm".into()];
             args.mo2 = None;
@@ -755,6 +773,27 @@ mod tests {
         assert_eq!(lamps, LightShadows::of(LightShadowMode::Quality));
         job.apply_scene(day, &mut graphics, &mut lamps);
         assert_eq!(lamps, LightShadows::of(LightShadowMode::Quality));
+    }
+
+    /// A benchmark starts its sun shadows as a `--play` run does (main.rs: on when a mode is
+    /// given or `--play` without `--no-sun-shadows`, Performance only when asked), so where
+    /// the INI has no Sun shadows row a stored run draws what the player's game draws.
+    #[test]
+    fn sun_shadows_start_as_in_the_play_mode() {
+        use crate::shadow_rate::SunShadowMode::{Performance, Quality};
+        for no in [false, true] {
+            for given in [None, Some(Performance), Some(Quality)] {
+                let play_on = given.is_some() || !no;
+                let play_performance = given == Some(Performance);
+                let start = sun_shadows_at_start(no, given);
+                assert_eq!(
+                    (start.is_some(), start == Some(Performance)),
+                    (play_on, play_performance),
+                    "--no-sun-shadows {no}, --sun-shadows {given:?}"
+                );
+            }
+        }
+        assert_eq!(sun_shadows_at_start(false, None), Some(Quality));
     }
 
     #[test]

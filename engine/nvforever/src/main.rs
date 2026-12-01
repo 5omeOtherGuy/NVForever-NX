@@ -2871,7 +2871,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         };
         app.add_systems(Update, summary);
     }
-    if play.is_none() {
+    // A stored benchmark says it once the INI is read (`fix_smooth_terrain`).
+    if play.is_none() && !stored_benchmark {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {

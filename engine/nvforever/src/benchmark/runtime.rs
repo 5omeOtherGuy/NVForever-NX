@@ -90,21 +90,33 @@ fn pipelines_ready(frames: u32, since: u32, busy: u32) -> bool {
 pub(super) struct Captured(Option<Result<(), String>>);
 
 /// With `--benchmark-settings stored`: the rows the run read, as the INI keeps them, once
-/// read ([`record_settings`]); every scene's conditions list them.
+/// read ([`record_settings`]), and whether there was no INI to read (the rows are then a
+/// fresh install's); every scene's conditions list them.
 #[derive(Resource)]
-pub(super) struct StoredSettings(std::collections::BTreeMap<String, String>);
+pub(super) struct StoredSettings(std::collections::BTreeMap<String, String>, bool);
 
 /// Note the rows a benchmark with stored settings read (settings.rs `benchmark_texts`), once
 /// `nvf_play::settings::apply_stored` has set them, and log them.
 pub(super) fn record_settings(world: &mut World) {
     let rows = crate::settings::benchmark_texts(world);
     let listed: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    info!(
-        "benchmark: {} stored graphics and display rows: {}",
-        rows.len(),
-        listed.join(", ")
-    );
-    world.insert_resource(StoredSettings(rows));
+    let file = nvf_play::settings::SettingsFile::for_run(false).0;
+    let missing = !file.as_deref().is_some_and(std::path::Path::is_file);
+    if missing {
+        info!(
+            "benchmark: no NVForever.ini{}: {} graphics and display rows as a fresh install has them: {}",
+            file.map_or_else(String::new, |p| format!(" at {}", p.display())),
+            rows.len(),
+            listed.join(", ")
+        );
+    } else {
+        info!(
+            "benchmark: {} stored graphics and display rows: {}",
+            rows.len(),
+            listed.join(", ")
+        );
+    }
+    world.insert_resource(StoredSettings(rows, missing));
 }
 
 impl Runtime {
@@ -285,6 +297,7 @@ impl Inputs<'_, '_> {
             process,
             ordinal,
             settings: self.stored.as_ref().map(|s| s.0.clone()),
+            no_settings_file: self.stored.as_ref().is_some_and(|s| s.1),
         })
     }
 }

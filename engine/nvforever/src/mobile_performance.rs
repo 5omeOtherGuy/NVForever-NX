@@ -1,8 +1,9 @@
 //! Android's explicit performance choices reuse the canonical renderer/settings rows.
 //! Manual choices persist; opt-in thermal limits affect only the effective workload.
 use crate::frame_pace::{self, FramePace};
-use crate::graphics::Graphics;
+use crate::graphics::{Graphics, SHADOW_FILTERS};
 use crate::upscaler::{UpscaleQuality, UpscalerChoice};
+use bevy::light::ShadowFilteringMethod;
 use bevy::prelude::*;
 use nvf_play::settings::{self, ChoiceList, Setting, Settings, choice_part};
 
@@ -13,6 +14,7 @@ use policy::{Level, Policy, Sample};
 
 pub(crate) const RESOLUTION_KEY: &str = "mobile-resolution";
 const CUSTOM: &str = "Custom";
+const SHADOW_FILTER_KEY: &str = "shadow-filter";
 /// Desktop smoke runs opt in only to the shared settings routes, not Android runtime.
 pub(crate) const TEST_ENV: &str = "NVF_PLAY_TEST_ANDROID_PERFORMANCE";
 pub fn enabled() -> bool {
@@ -98,6 +100,13 @@ impl Preset {
             Self::Quality => Rendering::Native,
         }
     }
+
+    fn shadow_filter(self) -> ShadowFilteringMethod {
+        match self {
+            Self::Battery => ShadowFilteringMethod::Hardware2x2,
+            Self::Balanced | Self::Quality => ShadowFilteringMethod::Gaussian,
+        }
+    }
 }
 
 fn rendering_chosen(world: &World) -> String {
@@ -105,10 +114,14 @@ fn rendering_chosen(world: &World) -> String {
         .map_or(CUSTOM, Rendering::name)
         .to_string()
 }
-fn matched_preset(cap: u32, requested: UpscalerChoice) -> &'static str {
+fn matched_preset(cap: u32, graphics: &Graphics) -> &'static str {
     Preset::ALL
         .into_iter()
-        .find(|p| p.cap() == cap && p.rendering().request() == requested)
+        .find(|p| {
+            p.cap() == cap
+                && p.rendering().request() == graphics.upscaler
+                && p.shadow_filter() == graphics.shadow_filter
+        })
         .map_or(CUSTOM, Preset::name)
 }
 fn preset_chosen(world: &World) -> String {
@@ -118,21 +131,21 @@ fn preset_chosen(world: &World) -> String {
     ) else {
         return CUSTOM.into();
     };
-    matched_preset(pace.cap, graphics.upscaler).to_string()
+    matched_preset(pace.cap, graphics).to_string()
 }
 fn log_reading(
     pace: Res<FramePace>,
     graphics: Res<Graphics>,
-    mut before: Local<Option<(u32, UpscalerChoice)>>,
+    mut before: Local<Option<(u32, UpscalerChoice, ShadowFilteringMethod)>>,
 ) {
-    let now = (pace.cap, graphics.upscaler);
+    let now = (pace.cap, graphics.upscaler, graphics.shadow_filter);
     if *before == Some(now) {
         return;
     }
     *before = Some(now);
     info!(
         "mobile performance: {}; frame cap {}; requested world {}",
-        matched_preset(now.0, now.1),
+        matched_preset(pace.cap, &graphics),
         now.0,
         Rendering::from_request(now.1).map_or(CUSTOM, Rendering::name)
     );
@@ -227,11 +240,27 @@ fn pick_preset(world: &mut World, name: &str) -> bool {
     let Some(cap) = FrameLimit::for_cap(world, preset.cap()) else {
         return false;
     };
-    // Refuse unsupported rendering before changing either part of the preset.
-    if !pick_rendering(world, preset.rendering().name()) {
+    let shadow_filter = preset.shadow_filter();
+    let Some(&(shadow_name, _)) = SHADOW_FILTERS.iter().find(|&&(_, method)| method == shadow_filter)
+    else {
+        return false;
+    };
+    let settings = world.resource::<Settings>();
+    let Some(shadow_row) = settings.index(SHADOW_FILTER_KEY) else {
+        return false;
+    };
+    if settings.disabled_status(world, shadow_row).is_some()
+        || settings.choice_unavailable(world, shadow_row, shadow_name).is_some()
+    {
         return false;
     }
-    cap.take(world)
+
+    // Refuse unsupported rendering before changing the cap or shadow filtering.
+    if !pick_rendering(world, preset.rendering().name()) || !cap.take(world) {
+        return false;
+    }
+    world.resource::<Graphics>().shadow_filter == shadow_filter
+        || settings::pick(world, shadow_row, shadow_name)
 }
 fn rendering_unavailable(world: &World, name: &str) -> Option<String> {
     Rendering::named(name)?.unavailable(world)
@@ -282,7 +311,7 @@ pub fn register(app: &mut App) {
         setting(
             PRESET_KEY,
             "Mobile preset",
-            "Battery: 30 FPS/50% world; Balanced: 60 FPS/67%; Quality: 60 FPS/native. Reduced resolutions need FSR; menus stay sharp and other graphics choices stay unchanged.",
+            "Battery: 30 FPS, 50% world, Fast shadows. Balanced: 60 FPS, 67% world. Quality: 60 FPS, native. Balanced and Quality use Smooth shadows. Reduced resolutions require FSR.",
         ),
         ChoiceList {
             names: |w| {
@@ -587,6 +616,41 @@ mod tests {
         }
     }
     #[test]
+    fn automatic_android_launch_starts_with_smooth_shadows() {
+        use clap::Parser;
+
+        let line = crate::android_startup_line(Vec::new());
+        let args = crate::Args::try_parse_from(&line).unwrap();
+        assert!(args.play && args._android_player_start && args.graphics.is_none());
+        let mut app = app(true);
+        app.insert_resource(Graphics::preset(crate::graphics_preset(&args)));
+        settings::apply_stored(app.world_mut());
+        assert_eq!(
+            app.world().resource::<Graphics>().shadow_filter,
+            ShadowFilteringMethod::Gaussian
+        );
+    }
+
+    #[test]
+    fn battery_sets_fast_and_the_other_presets_restore_smooth() {
+        let mut app = app(true);
+        for preset in ["Balanced", "Quality"] {
+            assert!(pick(&mut app, PRESET_KEY, "Battery"));
+            assert_eq!(
+                app.world().resource::<Graphics>().shadow_filter,
+                ShadowFilteringMethod::Hardware2x2
+            );
+            assert_eq!(preset_chosen(app.world()), "Battery");
+            assert!(pick(&mut app, PRESET_KEY, preset));
+            assert_eq!(
+                app.world().resource::<Graphics>().shadow_filter,
+                ShadowFilteringMethod::Gaussian
+            );
+            assert_eq!(preset_chosen(app.world()), preset);
+        }
+    }
+
+    #[test]
     fn mobile_presets_use_real_rows_and_individual_edits_become_custom() {
         let mut app = app(true);
         let bloom = app.world().resource::<Graphics>().bloom;
@@ -610,6 +674,7 @@ mod tests {
         assert_eq!(app.world().resource::<Graphics>().bloom, bloom);
         set_cap(&mut app, 60);
         assert_eq!(preset_chosen(app.world()), CUSTOM);
+        assert!(pick(&mut app, SHADOW_FILTER_KEY, "Smooth"));
         assert!(pick(&mut app, RESOLUTION_KEY, "67% (FSR)"));
         assert_eq!(preset_chosen(app.world()), "Balanced");
         assert!(pick(&mut app, RESOLUTION_KEY, "59% (FSR)"));
@@ -671,6 +736,7 @@ mod tests {
         app.world_mut().resource_mut::<Graphics>().upscaler =
             UpscalerChoice::Fsr(UpscaleQuality::Performance);
         app.world_mut().resource_mut::<FramePace>().cap = 30;
+        assert!(pick(&mut app, SHADOW_FILTER_KEY, "Fast"));
         let settings = app.world().resource::<Settings>();
         let r = settings.index(RESOLUTION_KEY).unwrap();
         let p = settings.index(PRESET_KEY).unwrap();
@@ -713,6 +779,10 @@ mod tests {
         assert!(pick(&mut first, PRESET_KEY, "Battery"));
         let saved = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
+            fnv_install::ini_get(&saved, "Settings", SHADOW_FILTER_KEY).as_deref(),
+            Some("Fast")
+        );
+        assert_eq!(
             fnv_install::ini_get(&saved, "Settings", "upscaler"),
             Some("FSR 3.1".into())
         );
@@ -722,29 +792,69 @@ mod tests {
         );
         // Reload only these canonical and aggregate rows. Other settings have global
         // library selectors unrelated to this test and must not be replayed here.
-        let focused = format!(
-            "[Settings]\n{}",
-            [
-                "upscaler",
-                "upscaler-quality",
-                "frame-cap",
-                PRESET_KEY,
-                RESOLUTION_KEY
-            ]
-            .into_iter()
-            .map(|key| format!(
-                "{key}={}\n",
-                fnv_install::ini_get(&saved, "Settings", key).unwrap()
-            ))
-            .collect::<String>()
-        );
-        std::fs::write(&path, &focused).unwrap();
+        let focused = |text: &str| {
+            format!(
+                "[Settings]\n{}",
+                [
+                    "upscaler",
+                    "upscaler-quality",
+                    "frame-cap",
+                    SHADOW_FILTER_KEY,
+                    PRESET_KEY,
+                    RESOLUTION_KEY,
+                ]
+                .into_iter()
+                .map(|key| format!(
+                    "{key}={}\n",
+                    fnv_install::ini_get(text, "Settings", key).unwrap()
+                ))
+                .collect::<String>()
+            )
+        };
+        let battery = focused(&saved);
+        std::fs::write(&path, &battery).unwrap();
         let mut loaded = app(true);
         loaded.insert_resource(SettingsFile(Some(path.clone())));
         settings::apply_stored(loaded.world_mut());
         assert_eq!(preset_chosen(loaded.world()), "Battery");
+        assert!(pick(&mut loaded, SHADOW_FILTER_KEY, "Smooth"));
+        assert_eq!(preset_chosen(loaded.world()), CUSTOM);
+        let custom = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            fnv_install::ini_get(&custom, "Settings", SHADOW_FILTER_KEY).as_deref(),
+            Some("Smooth")
+        );
+        assert_eq!(
+            fnv_install::ini_get(&custom, "Settings", PRESET_KEY).as_deref(),
+            Some(CUSTOM)
+        );
+
+        // Old Battery INIs used the default Smooth filter. The canonical settings
+        // still win, including when the old INI has no shadow-filter row at all.
+        let custom = focused(&custom);
+        let smooth = fnv_install::ini_set(&battery, "Settings", SHADOW_FILTER_KEY, "Smooth");
+        let no_filter = battery.replace("shadow-filter=Fast\n", "");
+        assert!(!no_filter.contains(SHADOW_FILTER_KEY));
+        for input in [&custom, &smooth, &no_filter] {
+            std::fs::write(&path, input).unwrap();
+            let mut reloaded = app(true);
+            reloaded.insert_resource(SettingsFile(Some(path.clone())));
+            settings::apply_stored(reloaded.world_mut());
+            assert_eq!(preset_chosen(reloaded.world()), CUSTOM);
+            assert_eq!(reloaded.world().resource::<FramePace>().cap, 30);
+            assert_eq!(
+                reloaded.world().resource::<Graphics>().upscaler,
+                UpscalerChoice::Fsr(UpscaleQuality::Performance)
+            );
+            assert_eq!(
+                reloaded.world().resource::<Graphics>().shadow_filter,
+                ShadowFilteringMethod::Gaussian
+            );
+            assert_eq!(&std::fs::read_to_string(&path).unwrap(), input);
+        }
+
         // A person changes canonical values; aggregate names still say Battery/50%.
-        let mut changed = fnv_install::ini_set(&focused, "Settings", "upscaler", "Off");
+        let mut changed = fnv_install::ini_set(&smooth, "Settings", "upscaler", "Off");
         let index = frame_pace::CAPS.iter().position(|&v| v == 60).unwrap();
         changed = fnv_install::ini_set(
             &changed,

@@ -2027,13 +2027,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         pre_window.nav = Some(t0.elapsed().as_secs_f64());
         built
     };
-    #[cfg(target_os = "android")]
-    let android_player_start = args._android_player_start;
-    #[cfg(not(target_os = "android"))]
-    let android_player_start = false;
-    let mut graphics = match startup_graphics(&args, android_player_start) {
-        Ok(graphics) => graphics,
-        Err(e) => return fail(e),
+    let mut graphics = match &args.graphics_only {
+        Some(keys) => match graphics::Graphics::only(keys) {
+            Ok(g) => g,
+            Err(e) => return fail(e),
+        },
+        None => graphics::Graphics::preset(graphics_preset(&args)),
     };
     if let Some(job) = &benchmark {
         job.apply_graphics(&mut graphics);
@@ -3007,19 +3006,11 @@ fn restart_args(args: &[String]) -> Vec<String> {
     out
 }
 
-/// The launcher's Android default favors less shadow sampling. Explicit profiles and
-/// render captures use the named graphics policy. The INI is applied afterwards.
-fn startup_graphics(args: &Args, android_player_start: bool) -> Result<graphics::Graphics, String> {
-    if let Some(keys) = &args.graphics_only {
-        return graphics::Graphics::only(keys);
-    }
+/// `--graphics`, or its default: vanilla for the test runs, whose pictures, timings and
+/// expectations were made with it, the play default otherwise (graphics.rs).
+fn graphics_preset(args: &Args) -> graphics::Preset {
     let test_run = args.screenshot.is_some() || args.timelapse.is_some() || args.frame_json.is_some() || args.run_seconds.is_some();
-    let preset = args.graphics.unwrap_or(if test_run { graphics::Preset::Vanilla } else { graphics::PLAY_DEFAULT });
-    let mut graphics = graphics::Graphics::preset(preset);
-    if android_player_start && args.play && args.graphics.is_none() && !test_run && args.log_frame_times.is_none() && args.benchmark.is_none() {
-        graphics.shadow_filter = bevy::light::ShadowFilteringMethod::Hardware2x2;
-    }
-    Ok(graphics)
+    args.graphics.unwrap_or(if test_run { graphics::Preset::Vanilla } else { graphics::PLAY_DEFAULT })
 }
 
 #[derive(Resource)]
@@ -3442,31 +3433,6 @@ mod tests {
             assert!(args.play && args.menu && !args.explore, "{a:?}");
             assert!(args.host.is_none() && args.join.is_none(), "{a:?}");
         }
-    }
-
-    #[test]
-    fn android_launcher_prefers_fast_shadows_for_automatic_play() {
-        use bevy::light::ShadowFilteringMethod::{Gaussian, Hardware2x2, Temporal};
-
-        let launch = super::android_startup_line(Vec::new());
-        let flags = launch[1..].iter().map(String::as_str).collect::<Vec<_>>();
-        let args = parse(&flags);
-        assert_eq!(super::startup_graphics(&args, args._android_player_start).unwrap().shadow_filter, Hardware2x2);
-        assert_eq!(super::startup_graphics(&args, false).unwrap().shadow_filter, Gaussian);
-        let restart = super::android_startup_line(restart_args(&launch[1..]));
-        let restart_flags = restart[1..].iter().map(String::as_str).collect::<Vec<_>>();
-        let restarted = parse(&restart_flags);
-        assert_eq!(super::startup_graphics(&restarted, restarted._android_player_start).unwrap().shadow_filter, Hardware2x2);
-        for extra in [
-            &["--graphics", "vanilla"][..],
-            &["--graphics", "enhanced"],
-            &["--run-seconds", "1"],
-        ] {
-            let args = parse(&[flags.as_slice(), extra].concat());
-            assert_eq!(super::startup_graphics(&args, true).unwrap().shadow_filter, Gaussian, "{extra:?}");
-        }
-        let args = parse(&[flags.as_slice(), &["--graphics-only", "shadow-filter-temporal"]].concat());
-        assert_eq!(super::startup_graphics(&args, true).unwrap().shadow_filter, Temporal);
     }
 
     #[test]

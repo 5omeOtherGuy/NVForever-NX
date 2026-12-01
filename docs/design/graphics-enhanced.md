@@ -882,8 +882,9 @@ soft but grainy unless TAA is the anti-aliasing, which it is meant for). Matters
 shadows on. The names are engineering choices; Bevy's PCSS is not offered (it needs the
 `experimental_pbr_pcss` feature).
 
-[design] Automatic play from the Android launcher starts with Fast shadow filtering
-to reduce comparison samples. A saved Shadow filtering choice takes precedence.
+[design] Automatic play from the Android launcher starts with Smooth shadow filtering.
+A saved Shadow filtering choice takes precedence. Selecting the Battery mobile preset
+sets the same row to Fast, while Balanced and Quality set it to Smooth.
 Explicit graphics profiles, render captures and desktop launches use their
 existing defaults. Fast has harder shadow edges than Smooth.
 

@@ -1,4 +1,4 @@
-//! Compile the shadow filter specializations selected by automatic Android and desktop play.
+//! Compile the shadow filter specializations used by the Battery preset and the Smooth startup default.
 
 mod support;
 use support::Compiler;

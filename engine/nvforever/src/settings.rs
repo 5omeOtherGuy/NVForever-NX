@@ -3655,7 +3655,7 @@ dlss-model=Preset K
     }
 
     #[test]
-    fn android_launcher_shadow_default_yields_to_the_saved_choice() {
+    fn android_launcher_smooth_default_yields_to_saved_fast() {
         use bevy::light::ShadowFilteringMethod::{Gaussian, Hardware2x2};
         use clap::Parser;
 
@@ -3663,11 +3663,11 @@ dlss-model=Preset K
         let path = std::env::temp_dir().join(format!("nvf-android-shadow-{}.ini", uuid::Uuid::new_v4()));
         let line = crate::android_startup_line(Vec::new());
         let args = Args::try_parse_from(&line).unwrap();
-        let mut app = ini_app(&path, "[Settings]\nshadow-filter=Smooth\n", UpscalerChoice::Off, given_switches(&args, &line));
-        app.insert_resource(crate::startup_graphics(&args, true).unwrap());
-        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Hardware2x2);
-        apply_stored(app.world_mut());
+        let mut app = ini_app(&path, "[Settings]\nshadow-filter=Fast\n", UpscalerChoice::Off, given_switches(&args, &line));
+        app.insert_resource(Graphics::preset(crate::graphics_preset(&args)));
         assert_eq!(app.world().resource::<Graphics>().shadow_filter, Gaussian);
+        apply_stored(app.world_mut());
+        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Hardware2x2);
         std::fs::remove_file(path).unwrap();
     }
 

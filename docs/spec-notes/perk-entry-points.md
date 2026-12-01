@@ -511,6 +511,30 @@ captured figures); smoke `perk-better-healing`.
 ```text
 PROBE|w6d6p3_30_get_weapon_anim_type_all_14|un=1|0..6=0:1,1:2,2:3,3:4,4:4,5:5,3:4|7..13=7:5,8:7,9:8,10:9,11:10,12:11,13:9
 ```
+
+### Player `AddPerk` rank cap at `DATA.ranks` [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_14_multirank_and_addperk_cap` (`tools/capture/nvse/catalogs/wave6d6_addperk_rank_cap.json`)]: Repeated `Player.AddPerk` calls cap at `PERK.DATA.ranks` (`DemolitionExpert` capped at `3` after 4 calls, `Toughness` capped at `2` after 4 calls, `BloodyMess` capped at `1` after 3 calls):
+
+```text
+PROBE|w6d6p2_14_multirank_and_addperk_cap|dem=100.0,100.0,100.0(rk=3)|tgh=0.0,0.0(rk=2)|sl=10.0,10.0|bmRk=1|npc(has=0,rk=0)
+```
+
+### Equal-priority perk entry LIFO execution order [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6_13_perk_mod_ep34_set_add_mul_order` (`tools/capture/nvse/catalogs/wave6d6_perk_entry_lifo.json`)]: Equal-priority perks execute in **LIFO (reverse `AddPerk`) order** — most recently added perk runs first, oldest added perk runs last (`penStd`: Steady Set 0 -> Penalty +1 = `1.000`; `stdPen`: Penalty +1 -> Steady Set 0 = `0.000`; `penFs+td`: TD `*0.8` -> FS `*1.2` -> Penalty `+1` = `10.600`):
+
+```text
+PROBE|w6d6_13_perk_mod_ep34_set_add_mul_order|penStd=1.000(+fs=1.000)|stdPen=0.000(+fs=0.000)|penFs=13.000(+td=10.600)
+```
+
+[design] `perk_order` records known player acquisition order across snapshots
+and co-op character transfer. Perks with no recorded order follow tracked ones in
+FormID order (including old saves, FOS imports and direct aid grants). Story rollback
+keeps a perk's existing position when available and appends it when restoring a
+removed perk. A rank increase keeps the acquisition position, and requests at or
+above the rank cap retain the saved rank without rerunning the perk's quest stage.
+
 ### `GetPerkModifier` tab-0 target actor forwarding (`EP 56/58/1/2`) [observed]
 
 - [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_15_ep56_ep58_and_other_actor` (`tools/capture/nvse/catalogs/wave6d6_getperkmodifier_other.json`)]: `GetPerkModifier` passes the supplied actor reference as `other` for tab-0 conditions (`GetDetected` on `TheProfessional` -> `120.0`, `Ninja` EP 1 -> `11.50` and EP 2 -> `125.0`), and stacks EP 56 (`Toughness +3`, `Stonewall +5`, `HitTheDeck +25`) and EP 58 (`ShotgunSurgeon 10`, `PiercingStrike 15`):

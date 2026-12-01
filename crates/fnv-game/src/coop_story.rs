@@ -168,9 +168,14 @@ impl CoopStory {
             match before {
                 0 => {
                     s.player.perks.remove(&perk);
+                    s.player.perk_order.retain(|&held| held != perk);
                 }
                 r => {
                     s.player.perks.insert(perk, r);
+                    // The story records ranks only. Keep an existing position, or append a restored perk.
+                    if !s.player.perk_order.contains(&perk) {
+                        s.player.perk_order.push(perk);
+                    }
                 }
             }
             done.push(format!("perk {perk} back to rank {before}"));

@@ -77,7 +77,7 @@ fn game(f: &Fixture) -> Game<'_> {
     g
 }
 
-const VARS: &str = "float fX\nfloat fY\nfloat fZ\nfloat fOn\narray_var aR\n";
+const VARS: &str = "float fX\nfloat fY\nfloat fZ\nfloat fOn\nint iX\nstring_var sName\narray_var aR\n";
 
 fn q(g: &mut Game, body: &str) -> XVal {
     g.run_query(&format!("{VARS}Begin Function {{ }}\n{body}\nEnd\n"), RunCtx::default()).unwrap_or_else(|e| panic!("{body}: {e}"))
@@ -247,6 +247,49 @@ fn the_camera() {
     assert_eq!(g.ui.camera.rotate_override, [None, None, Some(90.0)]);
     q(&mut g, "SetCameraTranslate 0 0 0 0\nSetCameraRotate 0 3 0");
     assert_eq!((g.ui.camera.translate_override, g.ui.camera.rotate_override), (None, [None; 3]));
+}
+
+#[test]
+fn the_legacy_world_to_screen_writes_named_locals() {
+    let f = fixture();
+    let mut g = game(&f);
+    let at = g.ref_pos_rot(P).unwrap().0;
+    // The camera 100 behind the player, facing north: a point 100 ahead is the screen's
+    // centre, as in `the_camera`.
+    g.ui.camera.view = Some(CameraView { pos: [at[0], at[1] - 100.0, at[2]], heading: 0.0, pitch: 0.0, roll: 0.0, fov_y: std::f32::consts::FRAC_PI_2, aspect: 1.0, first_person: false });
+    fn call(g: &mut Game, p: [f32; 3], mode: f64) -> (f64, f64, f64, f64) {
+        let body = |expr: &str| format!("let fOn := JGLegacyWorldToScreen \"fX\" \"fY\" \"fZ\" {} {} {} {mode}\nSetFunctionValue {expr}", p[0], p[1], p[2]);
+        (n(g, &body("fOn")), n(g, &body("fX")), n(g, &body("fY")), n(g, &body("fZ")))
+    }
+    // The player's place: on screen, the centre at 0.95095 depth.
+    let (on, x, y, z) = call(&mut g, at, 0.0);
+    assert_eq!(on, 1.0);
+    assert!((x - 0.5).abs() < 1e-4 && (y - 0.5).abs() < 1e-4, "centre: {x}, {y}");
+    assert!((z - 0.950_95).abs() < 1e-4, "depth: {z}");
+    // 500 right, 900 behind: off screen. Mode 0 clamps to the square's corner; mode 2
+    // leaves the projection alone.
+    let behind = [at[0] + 500.0, at[1] - 1000.0, at[2] + 500.0];
+    let (on0, x0, y0, z0) = call(&mut g, behind, 0.0);
+    assert_eq!(on0, 0.0);
+    assert!((x0 - 1.0).abs() < 1e-4 && y0.abs() < 1e-4, "clamped: {x0}, {y0}");
+    assert!((z0 - 1.006_562).abs() < 1e-3, "behind depth: {z0}");
+    let (on2, x2, y2, _) = call(&mut g, behind, 2.0);
+    assert_eq!(on2, 0.0);
+    assert!((x2 - 0.777_778).abs() < 1e-4 && (y2 - 0.222_222).abs() < 1e-4, "unclamped: {x2}, {y2}");
+    // An integer local takes the projection's int storage, and a name that does not exist
+    // is skipped without failing the call.
+    let int = n(&mut g, &format!("let fOn := JGLegacyWorldToScreen \"iX\" \"fY\" \"fZ\" {} {} {} 0\nSetFunctionValue fOn * 100 + iX", behind[0], behind[1], behind[2]));
+    assert_eq!(int, 1.0, "int local");
+    let truncated = n(&mut g, &format!("let fOn := JGLegacyWorldToScreen \"iX\" \"fY\" \"fZ\" {} {} {} 2\nSetFunctionValue fOn * 100 + iX", behind[0], behind[1], behind[2]));
+    assert_eq!(truncated, 0.0, "int local truncates a fractional projection");
+    let named = n(&mut g, &format!("let sName := \"fX\"\nlet fOn := JGLegacyWorldToScreen sName \"fY\" \"fZ\" {} {} {} 0\nSetFunctionValue fOn * 100 + fX", at[0], at[1], at[2]));
+    assert!((named - 100.5).abs() < 1e-4, "string_var name: {named}");
+    let missing = n(&mut g, &format!("let fOn := JGLegacyWorldToScreen \"fX\" \"nope\" \"fZ\" {} {} {} 0\nSetFunctionValue fOn * 100 + fX", at[0], at[1], at[2]));
+    assert!((missing - 100.5).abs() < 1e-4, "missing name: {missing}");
+    // No camera: 0 and zeros, as WorldToScreen's own answer.
+    g.ui.camera.view = None;
+    let none = n(&mut g, "fX = 7\nfY = 7\nfZ = 7\nlet fOn := JGLegacyWorldToScreen \"fX\" \"fY\" \"fZ\" 0 0 0 0\nSetFunctionValue fOn * 1000000 + fX * 10000 + fY * 100 + fZ");
+    assert_eq!(none, 0.0, "no camera: 0 and zeros");
 }
 
 #[test]

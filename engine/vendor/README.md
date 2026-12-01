@@ -991,6 +991,14 @@ brackets a hit (last layer at or below the surface, the one before above it, a n
 denominator), keeping the last layer's coordinates otherwise instead of extrapolating or
 dividing by zero. The relief refinement is unchanged.
 
+A further guard in `parallaxed_uv` (#5134, comment `NVForever top guard`): when the first tap
+reads depth 0 (a texel at full height), the function returns the original coordinates at
+once. Upstream's march exits its loop there too, but the relief refinement then still steps
+back half a layer and binary-searches forward, ending a sub-texel shift behind the surface
+and spending its steps; nvforever's terrain march (`terrain.wesl` `parallax_shift`) already
+returns at once, so the two now agree on flat-topped height maps. Drop it when upstream's
+march returns early at full height.
+
 Another change (fog parameters, #2993, docs/design/graphics-enhanced.md §3.18), each part
 marked `NVForever fog parameters`, for nvforever's `aerial.rs`:
 

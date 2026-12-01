@@ -77,7 +77,7 @@ fn game(f: &Fixture) -> Game<'_> {
     g
 }
 
-const VARS: &str = "float fX\nfloat fY\nfloat fZ\nfloat fOn\nint iX\narray_var aR\n";
+const VARS: &str = "float fX\nfloat fY\nfloat fZ\nfloat fOn\nint iX\nstring_var sName\narray_var aR\n";
 
 fn q(g: &mut Game, body: &str) -> XVal {
     g.run_query(&format!("{VARS}Begin Function {{ }}\n{body}\nEnd\n"), RunCtx::default()).unwrap_or_else(|e| panic!("{body}: {e}"))
@@ -280,6 +280,10 @@ fn the_legacy_world_to_screen_writes_named_locals() {
     // is skipped without failing the call.
     let int = n(&mut g, &format!("let fOn := JGLegacyWorldToScreen \"iX\" \"fY\" \"fZ\" {} {} {} 0\nSetFunctionValue fOn * 100 + iX", behind[0], behind[1], behind[2]));
     assert_eq!(int, 1.0, "int local");
+    let truncated = n(&mut g, &format!("let fOn := JGLegacyWorldToScreen \"iX\" \"fY\" \"fZ\" {} {} {} 2\nSetFunctionValue fOn * 100 + iX", behind[0], behind[1], behind[2]));
+    assert_eq!(truncated, 0.0, "int local truncates a fractional projection");
+    let named = n(&mut g, &format!("let sName := \"fX\"\nlet fOn := JGLegacyWorldToScreen sName \"fY\" \"fZ\" {} {} {} 0\nSetFunctionValue fOn * 100 + fX", at[0], at[1], at[2]));
+    assert!((named - 100.5).abs() < 1e-4, "string_var name: {named}");
     let missing = n(&mut g, &format!("let fOn := JGLegacyWorldToScreen \"fX\" \"nope\" \"fZ\" {} {} {} 0\nSetFunctionValue fOn * 100 + fX", at[0], at[1], at[2]));
     assert!((missing - 100.5).abs() < 1e-4, "missing name: {missing}");
     // No camera: 0 and zeros, as WorldToScreen's own answer.

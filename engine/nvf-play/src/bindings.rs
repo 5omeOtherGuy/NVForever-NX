@@ -106,8 +106,8 @@ pub enum Control {
     PhotoMode,
     /// The Pip-Boy glance's previous and next tab (NVForever's own; they act only while the
     /// glance is up and are Q and E there, [`Control::in_glance`]).
-    GlanceTabPrev,
-    GlanceTabNext,
+    GlancePagePrev,
+    GlancePageNext,
     // The Tweaks tab's keys (`crate::tweaks`, docs/design/tweaks.md): none bound unless
     // the player binds them.
     /// Holster the weapon at once (Stewie's Tweaks iHolsterWeaponKey).
@@ -224,8 +224,8 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 67] = [
     (Control::Sprint, "Sprint", 0xFFFFFFFF),
     (Control::PhotoMode, "Photo Mode", 0xFFFFFFFF),
     // Q and E, in the glance's input mode only (`Control::in_glance`).
-    (Control::GlanceTabPrev, "Glance Tab Left", 0x0010FFFF),
-    (Control::GlanceTabNext, "Glance Tab Right", 0x0012FFFF),
+    (Control::GlancePagePrev, "Glance Previous Page", 0x0010FFFF),
+    (Control::GlancePageNext, "Glance Next Page", 0x0012FFFF),
     (Control::HolsterWeapon, "Holster Weapon", 0xFFFFFFFF),
     (Control::ToggleLight, "Toggle Light", 0xFFFFFFFF),
     (Control::ToggleCrosshair, "Toggle Crosshair", 0xFFFFFFFF),
@@ -803,8 +803,8 @@ pub fn label(c: Control) -> &'static str {
         PipBoyGlance => "Pip-Boy Glance",
         Sprint => "Sprint",
         PhotoMode => "Photo Mode",
-        GlanceTabPrev => "Glance: Previous Page",
-        GlanceTabNext => "Glance: Next Page",
+        GlancePagePrev => "Glance: Previous Page",
+        GlancePageNext => "Glance: Next Page",
         HolsterWeapon => "Holster Weapon",
         ToggleLight => "Pip-Boy Light",
         ToggleCrosshair => "Show/Hide Crosshair",
@@ -847,7 +847,7 @@ impl Control {
     /// controls do not ([`ControlHold`]). So its key may also be a game control's key, which
     /// is then idle while the glance is up; but two glance controls never share one.
     pub fn in_glance(self) -> bool {
-        matches!(self, Control::GlanceTabPrev | Control::GlanceTabNext)
+        matches!(self, Control::GlancePagePrev | Control::GlancePageNext)
     }
 }
 
@@ -2365,29 +2365,29 @@ mod tests {
     #[test]
     fn the_glance_controls_share_keys_with_the_game_but_not_with_each_other() {
         let mut b = Bindings::game_defaults();
-        assert_eq!((b.get(Control::GlanceTabPrev).key, b.get(Control::GlanceTabNext).key), (Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
+        assert_eq!((b.get(Control::GlancePagePrev).key, b.get(Control::GlancePageNext).key), (Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
         assert_eq!((b.get(Control::AutoMove).key, b.get(Control::Activate).key), (Some(KeyCode::KeyQ), Some(KeyCode::KeyE)), "the game keeps its keys");
-        assert!(Control::GlanceTabPrev.in_glance() && !Control::Activate.in_glance());
+        assert!(Control::GlancePagePrev.in_glance() && !Control::Activate.in_glance());
         // A game control taking the glance's key leaves the glance's alone, and the other way.
         assert_eq!(b.rebind(Control::Jump, Input::Key(KeyCode::KeyE)), [Control::Activate], "the game's own swap");
-        assert_eq!(b.get(Control::GlanceTabNext).key, Some(KeyCode::KeyE));
+        assert_eq!(b.get(Control::GlancePageNext).key, Some(KeyCode::KeyE));
         let mut b = Bindings::game_defaults();
-        assert!(b.rebind(Control::GlanceTabNext, Input::Key(KeyCode::KeyG)).is_empty());
-        assert_eq!((b.get(Control::GlanceTabNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyG), Some(KeyCode::KeyE)));
+        assert!(b.rebind(Control::GlancePageNext, Input::Key(KeyCode::KeyG)).is_empty());
+        assert_eq!((b.get(Control::GlancePageNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyG), Some(KeyCode::KeyE)));
         // Two glance controls never share: the Controls tab's swap, also with duplicates allowed.
         for dup in [false, true] {
             let mut b = Bindings::game_defaults();
             b.allow_duplicates = dup;
-            assert_eq!(b.rebind(Control::GlanceTabPrev, Input::Key(KeyCode::KeyE)), [Control::GlanceTabNext], "duplicates {dup}");
-            assert_eq!((b.get(Control::GlanceTabPrev).key, b.get(Control::GlanceTabNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyE), Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
+            assert_eq!(b.rebind(Control::GlancePagePrev, Input::Key(KeyCode::KeyE)), [Control::GlancePageNext], "duplicates {dup}");
+            assert_eq!((b.get(Control::GlancePagePrev).key, b.get(Control::GlancePageNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyE), Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
         }
-        assert_eq!(Bindings::by_name("Glance Tab Left"), Some(Control::GlanceTabPrev));
-        assert!(with_controls("", &b).contains("Glance Tab Right="));
+        assert_eq!(Bindings::by_name("Glance Previous Page"), Some(Control::GlancePagePrev));
+        assert!(with_controls("", &b).contains("Glance Next Page="));
         // A controller button: the same rule.
         let mut b = Bindings::game_defaults();
         let p = PadInput::Button(GamepadButton::LeftTrigger);
         b.set_pad(Control::Jump, Some(p));
-        assert!(b.rebind_pad(Control::GlanceTabNext, p).is_empty());
+        assert!(b.rebind_pad(Control::GlancePageNext, p).is_empty());
         assert_eq!(b.pad(Control::Jump), Some(p));
     }
 

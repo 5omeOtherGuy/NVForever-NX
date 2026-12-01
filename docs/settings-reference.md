@@ -1931,13 +1931,14 @@ graphics preset leaves the switch off. Enhanced turns it on.
   game's other controls (attack, Activate, aim, Auto Move and the rest) are held until it
   is down again. The pointer, clicks, drags and the wheel are the pages'; the arrows, Enter,
   Backspace, F1 to F3, R and X are theirs too (Left and Right step the page's own tabs); Q and
-  E change the page, STATS, ITEMS, DATA, round: the Controls tab's Glance Tab Left and Right, which act only while it is up, so they may share a key with
+  E change the page, STATS, ITEMS, DATA, round: the Controls tab's Glance Previous Page and Next Page, which act only while it is up, so they may share a key with
   a game control (Q is Auto Move and E Activate by default, idle meanwhile); two glance
   controls cannot share one. It opens on the page last shown. Esc or the glance key puts
-  it down; Tab makes it the full Pip-Boy (the game pauses). Using an aid item (a Stimpak,
-  food, drink, a chem, RadAway) or fast travelling puts it down so that plays as it does
-  outside the Pip-Boy; equipping, taking off, notes and
-  books keep it up. A conversation, a loading screen, the pause menu, a script's Pip-Boy lock
+  it down; Tab makes it the full Pip-Boy (the game pauses). Fast travelling puts
+  it down so the travel plays as it does outside the Pip-Boy; using an aid item, equipping,
+  taking off, notes and books keep it up. An animation a mod gives an aid item's use (Hit - B42
+  Inject) waits for the glance to be put down, then plays as from the full Pip-Boy (one for any
+  number of aid items used meanwhile); without such a mod nothing waits or plays. A conversation, a loading screen, the pause menu, a script's Pip-Boy lock
   and the No Pip-Boy In Combat tweak put it down too. Off by default, as every NVF Features
   part; once on, its key is still unbound until you bind it. Not in the original.
 - Registered in `engine/nvf-play/src/pipboy/glance.rs`

@@ -227,6 +227,15 @@ with the same pipelines and depth, so they count as opaque:
   The clouds' own drift is not in the motion vectors [hypothesis: slow enough for FSR's
   history clamping].
 
+Full-screen passes that change the picture between the main pass and FSR change the copy
+too, so the masks do not count them as translucent: the ambient occlusion before FSR ("Ambient
+occlusion" below), the underwater caustics before the upscaler, and the light in the air
+(`medium_air_compose.rs`, volumetric-medium.md; the same composite drawn from the copy into a
+render-size scratch target and copied back, since it reads the pixel it changes) [design].
+Before #5079 the light in the air changed the frame alone, and every hazy pixel had a presence of
+about 0.1 to 0.6 [hypothesis: from the masks' formula and the composite's change, not measured],
+which clamped FSR's history under the haze.
+
 Water, refraction and every other blended mesh stay reactive. The copy is display-size to
 share the depth attachment; only the render rectangle is read. The log gives each band's
 draw count (`FSR reactive reference: …`), which smoke `fsr-foliage` checks.

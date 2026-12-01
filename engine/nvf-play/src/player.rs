@@ -565,7 +565,7 @@ impl Plugin for PlayerPlugin {
                 key: "sneak-bounding-box",
                 group: crate::pause::GROUP_MENUS,
                 label: "Crouch height collision",
-                note: "On: crouching shrinks collision height for you and crouching human companions to fit under low spaces, holding sneak if headroom is blocked. Off: fixed standing height.",
+                note: "On: crouching lowers your and human companions' collision to fit under low spaces, holding sneak if the head is blocked. Off: standing height.",
                 switches: "",
                 get: |w| w.resource::<SneakBoundingBox>().0,
                 set: |w, on| w.resource_mut::<SneakBoundingBox>().0 = on,

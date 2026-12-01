@@ -134,6 +134,62 @@ fn origins_kept_shown_and_blocked() {
 }
 
 #[test]
+fn moderation_blocks_and_closes() {
+    // #5005: a moderator's block (the Worker blocks the host's IP and key; the stand-in its key)
+    // and close, as in NVForever-Coop's docs/wire-format.md, "Moderation".
+    let t0 = Instant::now();
+    let blocked = key(9);
+    let mut si = StandIn::new(Config { blocked_keys: vec![nvf_signal::wire::key_fingerprint(&blocked)], ..Config::default() });
+    let req = CreateLobby {
+        wire: WIRE_VERSION,
+        protocol: 138,
+        build: "0.8.1".into(),
+        load_order_hash: "abc123".into(),
+        max_players: 6,
+        host_key: blocked.clone(),
+        name: "Courier".into(),
+        listing: None,
+        origin: None,
+    };
+    let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 0);
+    assert_eq!(status, 403);
+    assert!(body.contains(r#""error":"blocked""#), "{body}");
+
+    let lobby = create(&mut si, 6, t0);
+    let mut w = Wires::default();
+    let hc = si.open(&lobby.code).unwrap();
+    let mut h = HostClient::new(&lobby.host_secret);
+    w.send(&mut si, hc, h.take_outgoing(), t0);
+    host_events(&mut h, &mut w, hc);
+    // A blocked player's join is refused and never reaches the host.
+    let bc = si.open(&lobby.code).unwrap();
+    let mut b = GuestClient::new("B", &blocked, &[]);
+    w.send(&mut si, bc, b.take_outgoing(), t0);
+    let ev = guest_events(&mut b, &mut w, bc);
+    assert!(matches!(&ev[0], GuestEvent::Error { error, .. } if error == "blocked"), "{ev:?}");
+    assert!(w.closed.contains(&bc));
+    assert!(host_events(&mut h, &mut w, hc).is_empty());
+
+    let gc = si.open(&lobby.code).unwrap();
+    let mut g = GuestClient::new("G", &key(5), &[]);
+    w.send(&mut si, gc, g.take_outgoing(), t0);
+    assert_eq!(guest_events(&mut g, &mut w, gc), vec![GuestEvent::Waiting { peer: 1 }]);
+    host_events(&mut h, &mut w, hc);
+    // A moderator closes the lobby: everyone hears why, and the code is free.
+    let dashed = format!("{}-{}", &lobby.code[..3], &lobby.code[3..]);
+    for o in si.moderate_close(&dashed.to_lowercase()) {
+        w.inbox.entry(o.conn).or_default().push(o.text);
+        assert!(o.close);
+    }
+    let closed = |r: &str| r == "moderated";
+    assert!(matches!(&host_events(&mut h, &mut w, hc)[..], [HostEvent::Closed { reason }] if closed(reason)));
+    assert!(matches!(&guest_events(&mut g, &mut w, gc)[..], [GuestEvent::Closed { reason }] if closed(reason)));
+    assert_eq!(si.info(&lobby.code).0, 404);
+    assert_eq!(si.lobbies(), 0);
+    assert!(si.moderate_close(&lobby.code).is_empty());
+}
+
+#[test]
 fn host_secret_checked() {
     let t0 = Instant::now();
     let mut si = StandIn::new(Config::default());

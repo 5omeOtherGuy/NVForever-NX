@@ -537,7 +537,7 @@ fn close_on_exit(mut c: ResMut<Console>, mut commands: Commands, roots: Query<En
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn typing(
-    (mut typed, switching): (MessageReader<KeyboardInput>, Option<Res<crate::pad::SwitchingInput>>),
+    (mut typed, switching, keys): (MessageReader<KeyboardInput>, Option<Res<crate::pad::SwitchingInput>>, Res<ButtonInput<KeyCode>>),
     time: crate::pause::AidTime,
     mut aid: ResMut<ConsoleAid>,
     mut c: ResMut<Console>,
@@ -583,6 +583,14 @@ fn typing(
     for k in typed.iter().filter(|k| k.state.is_pressed()) {
         // The key that opens and closes the console types nothing.
         if k.key_code == KeyCode::Backquote {
+            continue;
+        }
+        // Ctrl+V pastes the clipboard's text, one edit (clipboard.rs).
+        if k.key_code == KeyCode::KeyV && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
+            if let Some(clip) = crate::clipboard::read_text() {
+                c.recall = None;
+                crate::clipboard::paste_into(&mut c.input, &clip);
+            }
             continue;
         }
         match &k.logical_key {

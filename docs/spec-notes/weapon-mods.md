@@ -28,6 +28,35 @@ and its model. Code: `crates/fnv-combat/src/data.rs` (`WeaponStats::modded`, the
 item_mod.rs` (the menu), `engine/nvf-play/src/combat.rs` (the player's modded figures),
 `engine/nvforever/src/player_body.rs` (the modded model in hand).
 
+### JohnnyGuitar calculated damage with Split Beam [observed]
+
+The 2026-11-25 capture started in `GSDocMitchellHouse` (`0x00103DF9`) on Hard
+with Fallout: New Vegas `1.4.0.525 (040020D0)`, xNVSE `6.4.9`, JIP LN NVSE `57.30 (5730)`,
+JohnnyGuitarNVSE `528`, and ten official masters. The [Split Beam capture probe](../../tools/capture/nvse/catalogs/wave6d6_split_beam.json)
+contains `w6d6p4_23b_split_beam_slot1`, which produced the line below.
+With no mods, Split Beam, Focus Optics, and both mods, `GetCalculatedWeaponDamage` returned 22.00,
+28.60, 25.00, and 32.50, respectively. Split Beam applied a 1.30 multiplier
+after Focus Optics' additive bonus. `GetCalculatedWeaponDPS` was 67.80 in both
+of the tested configurations.
+
+```text
+PROBE|w6d6p4_23b_split_beam_slot1|v1=(2.00,0.00)|calc(0=22.00/67.80,1=28.60/67.80,4=25.00,5=32.50)|m0(h=16.50,n=1,d=16.50)|m1(h=7.15,n=3,d=21.45)|m5(h=8.12,n=3,d=24.38)
+```
+
+The capture uses this exact console command.
+
+```text
+PrintToConsole "PROBE|w6d6p4_23b_split_beam_slot1|%z|m0(h=%.2f,n=%g,d=%.2f)|m1(h=%.2f,n=%g,d=%.2f)|m5(h=%.2f,n=%g,d=%.2f)" svC fH0 iN0 fD0 fH1 iN1 fD1 fH5 iN5 fD5
+```
+
+The focused [calculated damage and DPS probe](../../tools/capture/nvse/catalogs/wave6d6_split_beam_calculated.json)
+repeats the command queries under a separate probe ID. Its output contains just
+the calculation fields.
+
+```text
+PrintToConsole "PROBE|w6d6_split_beam_calculated|%z" svC
+```
+
 ## 1. Sources
 
 - **The game's interface file** in `Fallout - Misc.bsa`: `menus\item_mod_menu.xml`
@@ -503,3 +532,16 @@ for each effect, and how it fits a long description.
   `Game::weapon_model_changes` / `Game::weapon_model_stamp` (§8) [design]. Engine playback
   consumption over `WeaponFx` and inventory pickup/putdown audio is documented in
   `docs/spec-notes/weapon-sound-bridge.md`.
+
+### Wave 6D-6 multi-stack inv-refs, mod weight/value/DPS, and silencer observations [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted; `tools/capture/nvse/catalogs/wave6d6_promote_observed.json`), `w6d6_07_calc_weapon_damage_multi_stack_invref`, `w6d6p3_24_mod_rof_dps_invref`, `w6d6p3_25_mod_weight_max_cond_value`, `w6d6p2_26_suppressor_vs_silencer_sound`]:
+  - `GetInvRefsForItem` produces per-stack references tracking independent condition and mod flags (`u0: hp=0.25, dmg=14.63, m=0` vs `u1: hp=1.00, dmg=22.00, m=7`); per-stack `Extra` in NVForever `Game::temp_refs` remains a tracked follow-up.
+  - `Decrease Weight` reduces Sniper Rifle weight (`8.00 -> 3.00`), `GetCalculatedItemValue` adds attached mod values (`748 -> 2898`, 50% `2415`), and `IsEquippedWeaponSilenced` distinguishes innate (`1`) vs mod (`2`) silencers:
+
+```text
+PROBE|w6d6_07_calc_weapon_damage_multi_stack_invref|sz=2|u0(hp=0.25,dmg=14.63,m=0)|u1(hp=1.00,dmg=22.00,m=7)
+PROBE|w6d6p3_24_mod_rof_dps_invref|mg(0=240.00,7=240.00)|hr(0=49.26,7=49.26)|cr(0=54.15,7=54.15)
+PROBE|w6d6p3_25_mod_weight_max_cond_value|snW(0,7)=8.00,3.00|crHp(0,7)=119.9(1.00),119.9(1.00)|10val(0,7,7h)=748.0,2898.0,2415.0
+PROBE|w6d6p2_26_suppressor_vs_silencer_sound|snEff=11,4,0|snSil(0,7)=0,2|snEq(16:0->0,11:1)|10Sil(0,7)=0,2|10Eq(11=1,3=1)|22Sil=1
+```

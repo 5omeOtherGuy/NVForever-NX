@@ -173,7 +173,7 @@ pub(super) fn setup(app: &mut App) {
             key: SETTING_KEY,
             group: crate::pause::GROUP_MENUS,
             label: "Pip-Boy glance",
-            note: "On: the Pip-Boy Glance key (bind it on the Controls tab) raises the whole Pip-Boy as you keep moving, STATS, ITEMS and DATA, with the pointer and no pause. W, A, S and D keep walking, Q and E change page, using an aid item or fast travelling puts it down, Tab makes it the full Pip-Boy.",
+            note: "On: the Pip-Boy Glance key (bind in Controls) raises the whole Pip-Boy as you keep moving, no pause. Q/E pages, Left/Right tabs, Tab the full Pip-Boy.",
             switches: "",
             get: |w| w.resource::<Glance>().on,
             set: |w, on| w.resource_mut::<Glance>().on = on,

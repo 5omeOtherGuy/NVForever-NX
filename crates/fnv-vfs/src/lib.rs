@@ -347,6 +347,22 @@ impl Vfs {
     /// [`Vfs::open`] with each archive's file given (a mod's archive does not sit in
     /// `Data`, #1526 phase 2); `archives` keeps the display names.
     pub fn open_files(data_dir: &Path, archives: &[(String, PathBuf)]) -> Result<Vfs, VfsError> {
+        let mut vfs = Self::open_archives(data_dir, archives);
+        vfs.index_loose(data_dir);
+        Ok(vfs)
+    }
+
+    /// Base-game archives for repeatable stock-data runs. No loose files, mod archives
+    /// or archive-order overrides are mounted.
+    pub fn open_base_archives(data_dir: &Path) -> Vfs {
+        let archives = Self::archive_order(data_dir, &DEFAULT_ARCHIVE_LIST, &[])
+            .into_iter()
+            .map(|name| (name.clone(), data_dir.join(name)))
+            .collect::<Vec<_>>();
+        Self::open_archives(data_dir, &archives)
+    }
+
+    fn open_archives(data_dir: &Path, archives: &[(String, PathBuf)]) -> Vfs {
         let mut vfs = Vfs {
             data_dir: data_dir.to_path_buf(),
             archives: Vec::new(),
@@ -384,8 +400,7 @@ impl Vfs {
             vfs.archives.push((name.clone(), Mutex::new(a)));
             vfs.archive_files.push(file.clone());
         }
-        vfs.index_loose(data_dir);
-        Ok(vfs)
+        vfs
     }
 
     fn index_loose(&mut self, root: &Path) {

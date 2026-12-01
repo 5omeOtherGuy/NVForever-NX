@@ -10,6 +10,36 @@
 //! (`MainPassResolutionOverride` and the viewport's origin) pass through. Pipelines are keyed
 //! by the target's format and the depth's sample type.
 //!
+//! **Under an upscaler** (`MainPassResolutionOverride`: FSR, DLSS, SGSR 2) the pass's viewport
+//! is the main pass's rectangle (the uniform's `viewport`, origin 0 for an upscaled view,
+//! upscaler/prep.rs), so it shades the render size, not the display's; the alternate target's
+//! pixels outside it are cleared, not copied. Nothing reads them: the upscalers, their spatial
+//! fallback and alpha copy, FSR's masks and the passes before them (ssao.rs `ao_before_fsr`,
+//! underwater_caustics.rs) read the render rectangle only [verified against the code]. The
+//! shader's coordinates stay exact: the fragment position is in target pixels whatever the
+//! viewport, and `uv` is taken from the uniform's rectangle, the same one [design].
+//!
+//! **FSR's opaque copy** [design]: FSR's masks (fsr.rs, `fsr_reactive.wgsl`) compare the frame
+//! with the opaque copy fsr.rs `capture_opaque` takes in the main pass, before this pass; a pixel
+//! the air changed on the frame alone counted as translucent, which clamped FSR's history under
+//! the haze and left edges and foliage shimmering. Where FSR draws, the same composite is drawn
+//! onto the copy too, at the render size: the copy is read as the picture and the result written
+//! to a scratch target of the render size, then copied back over the copy's render rectangle (the
+//! pass reads the picture, so it cannot write the copy in place; the copy has no `COPY_SRC`, the
+//! scratch target has). Its depth, volume, uniform and pipeline are the frame's own (the copy is
+//! `Rgba16Float`, the upscaled view's HDR format; the view is single-sampled): only the picture
+//! differs, without the transparent draws. The composite reads nothing of the picture but its
+//! colour and alpha, and the depth is the same prepass, so it is valid for the copy. The scratch
+//! target is kept with the view's GPU side ([`ComposeKept`]), made again when the render size
+//! changes and dropped on a frame drawn without FSR; the copy's bind group is made each frame
+//! (as ssao.rs and underwater_caustics.rs make theirs), so nothing here holds FSR's textures.
+//!
+//! **What the pass keeps between frames** ([`ComposeKept`], on medium_air_grid.rs `AirViewGpu`,
+//! so it goes when the view's air does: the light switched off, the view gone, the volume made
+//! again): at most [`KEPT_GROUPS`] bind groups, one per picture of the ping-pong pair; a group
+//! made for another depth, volume, uniform or sample type is dropped before a new one is made;
+//! everything is dropped on a frame the pass does not draw for its view or its gate.
+//!
 //! **What it draws, by view** (`NVF_PLAY_DEBUG_MEDIUM_LIGHT_VIEW` or the tune file's `VIEW`):
 //! - `none` (the default): **the light** (the shader's header names the medium_air.rs functions it
 //!   mirrors, [`pixel_mirror`] mirrors a pixel whole): one form for every depth sample, in
@@ -70,6 +100,7 @@
 //! the grid's end [design].
 
 use crate::medium_air_grid::{AirState, AirViewGpu};
+use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::platform::collections::HashMap;
@@ -77,9 +108,10 @@ use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
-    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode,
-    FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderStages, TextureFormat, TextureSampleType,
+    AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedPipelineState, CachedRenderPipelineId, ColorTargetState,
+    ColorWrites, Extent3d, FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureId, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::ViewTarget;
@@ -296,10 +328,65 @@ pub(crate) fn forget_composed(mut composed: ResMut<AirComposedViews>) {
     }
 }
 
-/// The composite: checked ready first, then the target flipped and every pixel written.
-#[allow(clippy::type_complexity)]
+/// At most this many composite bind groups are kept for a view: one for each picture of the
+/// ping-pong pair (`post_process_write` alternates the two main textures).
+pub(crate) const KEPT_GROUPS: usize = 2;
+
+/// What a composite bind group was made from: the picture's view, and the part the pair's two
+/// groups share (the depth's texture, the volume's view, the uniform's buffer, multisampled depth).
+/// The depth by its texture, not its view: bevy_core_pipeline's `prepare_prepass_textures` makes
+/// the prepass's depth views again every frame over the same cached texture, so a view's id
+/// would never match the frame before [verified against the code]. A kept group's view is of
+/// that same texture.
+type GroupKey = (TextureViewId, (TextureId, TextureViewId, BufferId, bool));
+
+/// The scratch target the composite of FSR's opaque copy is drawn into, of the render size.
+struct OpaqueScratch {
+    size: UVec2,
+    format: TextureFormat,
+    texture: Texture,
+    view: TextureView,
+}
+
+/// What the composite keeps between frames for one view, on its GPU side (medium_air_grid.rs
+/// `AirViewGpu`, behind a mutex: the pass reads the component): the bind groups of the current
+/// ping-pong pair and the scratch target for FSR's opaque copy. Dropped with the component (the
+/// light switched off, the view gone, the volume made again) and emptied on a frame the pass
+/// does not draw for its view or its gate (module doc).
+#[derive(Default)]
+pub(crate) struct ComposeKept {
+    groups: Vec<(GroupKey, BindGroup)>,
+    opaque: Option<OpaqueScratch>,
+}
+
+impl ComposeKept {
+    /// Nothing kept.
+    fn forget(&mut self) {
+        if !self.groups.is_empty() {
+            self.groups.clear();
+        }
+        self.opaque = None;
+    }
+}
+
+/// The kept entry for `key`, or room made for one (the newest last): the entries whose shared
+/// part differs from `key`'s go (made for an old depth, volume, uniform or sample type), then the
+/// oldest until fewer than [`KEPT_GROUPS`] remain. Returns the index of the entry found.
+fn find_or_make_room<P: PartialEq, S: PartialEq, G>(kept: &mut Vec<((P, S), G)>, key: &(P, S)) -> Option<usize> {
+    if let Some(i) = kept.iter().position(|(k, _)| k == key) {
+        return Some(i);
+    }
+    kept.retain(|((_, shared), _)| *shared == key.1);
+    let excess = (kept.len() + 1).saturating_sub(KEPT_GROUPS);
+    kept.drain(..excess);
+    None
+}
+
+/// The composite: checked ready first, then the target flipped and every pixel written (under an
+/// upscaler, those of the render rectangle; module doc), and FSR's opaque copy composed too.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn air_compose_pass(
-    view: ViewQuery<(&ViewTarget, &AirViewGpu, Option<&ViewPrepassTextures>)>,
+    view: ViewQuery<(&ViewTarget, &AirViewGpu, Option<&ViewPrepassTextures>, Option<&MainPassResolutionOverride>, Option<&crate::fsr::PreparedFsr>)>,
     (mut state, composed): (ResMut<AirState>, Option<ResMut<AirComposedViews>>),
     mut pipelines: ResMut<ComposePipelines>,
     cache: Res<PipelineCache>,
@@ -307,18 +394,23 @@ pub(crate) fn air_compose_pass(
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
-    let (target, gpu, prepass) = view.into_inner();
-    let Some(compose) = gpu.compose.filter(|_| draws(gpu.view)) else { return };
-    // The light's views run only while its gate is open (no flip otherwise; the main world
-    // logged why).
+    let (target, gpu, prepass, resolution, fsr) = view.into_inner();
+    let mut kept = gpu.compose_kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The view draws no composite, or the light's views while its gate is closed (no flip; the
+    // main world logged why): nothing is kept meanwhile.
+    let Some(compose) = gpu.compose.filter(|_| draws(gpu.view)) else {
+        kept.forget();
+        return;
+    };
     if !state.drawn || (shows_light(gpu.view) && !light_on(gpu.uniform.get())) {
+        kept.forget();
         return;
     }
     let Some(prepass) = prepass else {
         state.tell("the view has no depth prepass");
         return;
     };
-    let Some(depth) = prepass.depth_only_view() else {
+    let (Some(depth), Some(depth_texture)) = (prepass.depth_only_view(), prepass.depth.as_ref().map(|d| d.texture.texture.id())) else {
         state.tell("the view has no depth prepass");
         return;
     };
@@ -339,11 +431,22 @@ pub(crate) fn air_compose_pass(
         }
         _ => return,
     };
-    let (Some(pipeline), Some(uniform), Some(layouts)) = (pipeline, gpu.uniform.binding(), pipelines.layouts.clone()) else { return };
+    let (Some(pipeline), Some(uniform), Some(uniform_buf), Some(layouts)) = (pipeline, gpu.uniform.binding(), gpu.uniform.buffer(), pipelines.layouts.clone()) else { return };
     let volume_sampler = pipelines.sampler(&device);
     let layout = cache.get_bind_group_layout(&layouts[compose.multisampled as usize]);
+    // Under an upscaler the main pass's rectangle (the uniform's, which the shader's `uv` is
+    // taken from): the render size, origin 0 (module doc).
+    let rect = resolution.map(|_| gpu.uniform.get().viewport);
     let post = target.post_process_write();
-    let group = device.create_bind_group("medium_air_compose_bind_group", &layout, &BindGroupEntries::sequential((post.source, depth, &gpu.volume_view, &volume_sampler, uniform)));
+    let key = (post.source.id(), (depth_texture, gpu.volume_view.id(), uniform_buf.id(), compose.multisampled));
+    let group = match find_or_make_room(&mut kept.groups, &key) {
+        Some(i) => kept.groups[i].1.clone(),
+        None => {
+            let created = device.create_bind_group("medium_air_compose_bind_group", &layout, &BindGroupEntries::sequential((post.source, depth, &gpu.volume_view, &volume_sampler, uniform.clone())));
+            kept.groups.push((key, created.clone()));
+            created
+        }
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_air_compose");
@@ -356,9 +459,20 @@ pub(crate) fn air_compose_pass(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(r) = rect {
+            pass.set_viewport(r.x, r.y, r.z, r.w, 0.0, 1.0);
+        }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+    }
+    // FSR's opaque copy, composed the same way (module doc); DLSS and SGSR 2 have none.
+    match fsr {
+        Some(fsr) => {
+            let viewport = gpu.uniform.get().viewport;
+            compose_opaque(ctx.command_encoder(), &device, &mut kept, fsr, viewport, (pipeline, compose.format), &layout, (depth, &gpu.volume_view, &volume_sampler, uniform));
+        }
+        None => kept.opaque = None,
     }
     span.end(ctx.command_encoder());
     // The light composed on this view this frame: its Sun shafts yield (shafts.rs).
@@ -377,6 +491,71 @@ pub(crate) fn air_compose_pass(
     }
 }
 
+/// FSR's opaque copy composed as the frame was (module doc): the copy read as the picture, the
+/// result drawn into the render-size scratch target with the frame's pipeline, depth, volume and
+/// uniform, then copied over the copy's render rectangle. Skipped quietly in a frame where the
+/// copy's format is not the pipeline's or the main pass's rectangle is not the copy's (origin 0,
+/// FSR's render size): a frame whose sizes are changing.
+#[allow(clippy::too_many_arguments)]
+fn compose_opaque(
+    encoder: &mut wgpu::CommandEncoder,
+    device: &RenderDevice,
+    kept: &mut ComposeKept,
+    fsr: &crate::fsr::PreparedFsr,
+    viewport: Vec4,
+    (pipeline, pipeline_format): (&bevy::render::render_resource::RenderPipeline, TextureFormat),
+    layout: &bevy::render::render_resource::BindGroupLayout,
+    (depth, volume, volume_sampler, uniform): (&TextureView, &TextureView, &Sampler, bevy::render::render_resource::BindingResource<'_>),
+) {
+    let opaque = fsr.opaque();
+    let (size, format) = (fsr.render_size, opaque.format());
+    if format != pipeline_format || !opaque_rect_matches(viewport, size) {
+        return;
+    }
+    let scratch = match kept.opaque.take() {
+        Some(s) if s.size == size && s.format == format => s,
+        _ => {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("medium_air_compose_fsr_opaque_scratch"),
+                size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&default());
+            OpaqueScratch { size, format, texture, view }
+        }
+    };
+    let picture = opaque.create_view(&default());
+    let group = device.create_bind_group("medium_air_compose_fsr_opaque_bind_group", layout, &BindGroupEntries::sequential((&picture, depth, volume, volume_sampler, uniform)));
+    {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("medium_air_compose_fsr_opaque"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: &scratch.view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_viewport(0.0, 0.0, size.x as f32, size.y as f32, 0.0, 1.0);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    encoder.copy_texture_to_texture(scratch.texture.as_image_copy(), opaque.as_image_copy(), Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 });
+    kept.opaque = Some(scratch);
+}
+
+/// Whether the main pass's rectangle (the uniform's `viewport`: origin and size) is FSR's opaque
+/// copy's render rectangle, origin 0 and the render size, so the composite drawn into the
+/// render-size scratch target takes the same `uv` as the frame's.
+fn opaque_rect_matches(viewport: Vec4, render_size: UVec2) -> bool {
+    render_size.x > 0 && render_size.y > 0 && viewport == Vec4::new(0.0, 0.0, render_size.x as f32, render_size.y as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +570,70 @@ mod tests {
     fn prelude() -> String {
         // As bevy_core_pipeline declares the fullscreen vertex output.
         format!("struct FullscreenVertexOutput {{\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n}};\n{}\n", FIRST_PERSON.replace("\r\n", "\n"))
+    }
+
+    /// The kept bind groups: the ping-pong pair is found again frame after frame; never more than
+    /// two; a change of the shared part (depth, volume, uniform, sample type) drops both old ones
+    /// at once; a new picture with the same shared part (the main textures made again) replaces
+    /// the oldest.
+    #[test]
+    fn the_kept_groups_are_the_current_pair() {
+        // (picture, shared) keys and the group's name.
+        type Kept = Vec<((u32, u32), &'static str)>;
+        let use_group = |kept: &mut Kept, key: (u32, u32), name: &'static str| -> &'static str {
+            match find_or_make_room(kept, &key) {
+                Some(i) => kept[i].1,
+                None => {
+                    kept.push((key, name));
+                    name
+                }
+            }
+        };
+        let mut kept: Kept = Vec::new();
+        assert_eq!(use_group(&mut kept, (1, 10), "a"), "a");
+        assert_eq!(use_group(&mut kept, (2, 10), "b"), "b");
+        // The pair alternates: found, nothing made.
+        for _ in 0..4 {
+            assert_eq!(use_group(&mut kept, (1, 10), "new"), "a");
+            assert_eq!(use_group(&mut kept, (2, 10), "new"), "b");
+        }
+        assert_eq!(kept.len(), KEPT_GROUPS);
+        // The depth (or volume, uniform) changed: both old groups go at once.
+        assert_eq!(use_group(&mut kept, (1, 11), "c"), "c");
+        assert_eq!(kept, vec![((1, 11), "c")]);
+        assert_eq!(use_group(&mut kept, (2, 11), "d"), "d");
+        assert_eq!(kept.len(), 2);
+        // New pictures, the same shared part: the oldest goes, never more than two.
+        assert_eq!(use_group(&mut kept, (3, 11), "e"), "e");
+        assert_eq!(kept, vec![((2, 11), "d"), ((3, 11), "e")]);
+        assert_eq!(use_group(&mut kept, (4, 11), "f"), "f");
+        assert_eq!(kept, vec![((3, 11), "e"), ((4, 11), "f")]);
+    }
+
+    /// The opaque copy is composed only where the main pass's rectangle is the copy's: origin 0,
+    /// FSR's render size.
+    #[test]
+    fn the_opaque_copy_takes_the_render_rectangle() {
+        let render = UVec2::new(1706, 960);
+        assert!(opaque_rect_matches(Vec4::new(0.0, 0.0, 1706.0, 960.0), render));
+        assert!(!opaque_rect_matches(Vec4::new(0.0, 0.0, 2560.0, 1440.0), render), "a frame whose sizes are changing");
+        assert!(!opaque_rect_matches(Vec4::new(4.0, 0.0, 1706.0, 960.0), render), "an origin");
+        assert!(!opaque_rect_matches(Vec4::new(0.0, 0.0, 1.0, 1.0), UVec2::ZERO));
+    }
+
+    /// Under an upscaler the pass's viewport is the uniform's rectangle and nothing outside it is
+    /// shaded; the shader stays exact because it takes `local` and `uv` from that rectangle and
+    /// the fragment position (target pixels whatever the viewport), never from the vertex's `uv`
+    /// (relative to the viewport).
+    #[test]
+    fn the_shader_takes_uv_from_the_uniforms_rectangle() {
+        let source = COMPOSE.replace("\r\n", "\n");
+        let entry = block(&source, "fn air_compose(");
+        assert!(entry.contains("let pixel = vec2<i32>(floor(in.position.xy));"));
+        assert!(entry.contains("let size = max(air.viewport.zw, vec2<f32>(1.0));"));
+        assert!(entry.contains("let local = in.position.xy - air.viewport.xy;"));
+        assert!(entry.contains("let uv = local / size;"));
+        assert!(!entry.contains("in.uv"));
     }
 
     #[test]

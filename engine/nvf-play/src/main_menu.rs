@@ -48,7 +48,8 @@
 //! Test aid `NVF_PLAY_TEST_MAIN_MENU=<seconds>:<action>[,…]` (`up`, `down`, `pick`, or an
 //! entry: `continue`, `new`, `load`, `settings`, `quit`; `shot` saves a screenshot
 //! `main_menu.png` in the working folder).
-//! Log: `main menu: open (…)`, `main menu: <entry>`, `main menu: slide <texture>`.
+//! Log: `main menu: open (…)`, `main menu: entries <labels>` (each time the column is drawn
+//! with another Co-op switch), `main menu: <entry>`, `main menu: slide <texture>`.
 //!
 //! **Co-op** (`crate::lobby`): Join Lobby is shown only while the Co-op switch (a row of the
 //! settings page) is on; off, which is the default, it is not shown and takes no room in the
@@ -58,7 +59,7 @@
 //! **Split screen** (`crate::split_screen`): Split Screen, shown with Join Lobby, loads the
 //! newest save as Continue does, straight into split screen [design]. In player 2's game
 //! ([`crate::split_screen::PlayerTwo`]) the menu is only black: no pictures, logo, music or
-//! entries, under the Load Game page, which lists player 2's one save, the character it continues as
+//! entries, under the Load Game page, which lists the premade characters' saves
 //! (nvforever `split.rs`).
 
 use crate::interface::{bc_supported, face, plain_font, set_line, u, Face};
@@ -204,6 +205,9 @@ pub struct MainMenu {
     saves: usize,
     /// The Co-op switch as of this frame (`crate::lobby::CoopSwitch`).
     coop: bool,
+    /// The Co-op switch the entries were last drawn with (none before they are drawn): they
+    /// are drawn again when it differs from [`Self::coop`] (#5136).
+    drawn_coop: Option<bool>,
     newest: Option<PathBuf>,
     /// The loading screens' textures, in the order shown.
     slides: Vec<String>,
@@ -277,11 +281,16 @@ impl Plugin for MainMenuPlugin {
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (open_at_start, follow_coop, choose, slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
+        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose, slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
     }
 }
 
 impl MainMenu {
+    /// The newest save in the folder (what Continue loads).
+    pub fn newest(&self) -> Option<&std::path::Path> {
+        self.newest.as_deref()
+    }
+
     /// The entries shown, with their labels and whether each can be taken (the pause menu
     /// draws them under its pages): not Join Lobby while the Co-op switch is off.
     pub fn column(&self) -> Vec<(&'static str, bool)> {
@@ -383,6 +392,10 @@ fn open_at_start(
         menu.logo_hidden = false;
     }
     spawn(&mut commands, &menu, logo, edge, shade, view);
+    if menu.face.is_some() {
+        menu.drawn_coop = Some(menu.coop);
+        info!("main menu: entries {}", column_labels(menu.coop));
+    }
     info!("main menu: open ({} loading screens, {} saves{})", menu.slides.len(), menu.saves, menu.newest.as_ref().map(|p| format!(", newest {}", p.display())).unwrap_or_default());
 }
 
@@ -574,6 +587,19 @@ fn shown_count(coop: bool) -> usize {
     Entry::ALL.iter().filter(|e| e.shown(coop)).count()
 }
 
+/// The labels the column shows with the Co-op switch `coop`, for the log.
+fn column_labels(coop: bool) -> String {
+    Entry::ALL.iter().filter(|e| e.shown(coop)).map(|e| e.label()).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether [`relabel`] draws the entries again. The first time it runs, a menu at 100% or less
+/// keeps the entries [`spawn`] drew, unless they were drawn with another Co-op switch than the
+/// menu's now: a fresh start drew them before the switch read from the settings reached the
+/// menu, and Join Lobby stayed hidden until the switch was flipped (#5136).
+fn redraw_needed(seen_before: bool, scaled: bool, drawn_coop: Option<bool>, coop: bool) -> bool {
+    seen_before || scaled || drawn_coop != Some(coop)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RelabelKey {
     words: u32,
@@ -615,7 +641,11 @@ fn relabel(
     if entries.is_empty() {
         return;
     }
-    if seen.is_some() || scale > 1.0 {
+    let redraw = redraw_needed(seen.is_some(), scale > 1.0, menu.drawn_coop, menu.coop);
+    if redraw {
+        if menu.drawn_coop != Some(menu.coop) {
+            info!("main menu: entries {}", column_labels(menu.coop));
+        }
         if scale > 1.0 {
             let fit = fit_layout(scale, view, max_entry_width(f), shown_count(menu.coop));
             let _units = crate::interface::units_at(fit.draw_scale);
@@ -637,6 +667,9 @@ fn relabel(
                 commands.entity(id).despawn_related::<Children>().insert(entry_node(f, e.0, menu.coop)).with_children(|p| entry_label(p, f, Entry::ALL[e.0]));
             }
         }
+    }
+    if redraw {
+        menu.drawn_coop = Some(menu.coop);
     }
     *seen = Some(now);
 }
@@ -1107,6 +1140,21 @@ mod tests {
         let on = MainMenu { saves: 3, coop: true, ..default() }.column();
         assert_eq!(on[4], ("Join Lobby", true));
         assert_eq!(on[5], (crate::split_screen::MAIN_MENU_LABEL, true));
+    }
+
+    /// #5136: entries drawn with Co-op off while the switch (read from the settings) is on are
+    /// drawn again on the first relabel, even at 100% scale; entries already drawn with the
+    /// switch as it is are kept.
+    #[test]
+    fn entries_drawn_with_a_stale_co_op_switch_are_drawn_again() {
+        assert!(redraw_needed(false, false, Some(false), true), "a restart with Co-op on");
+        assert!(redraw_needed(false, false, Some(true), false));
+        assert!(!redraw_needed(false, false, Some(true), true), "the first run keeps a matching column");
+        assert!(!redraw_needed(false, false, Some(false), false));
+        assert!(redraw_needed(true, false, Some(true), true), "a later change of words or font redraws");
+        assert!(redraw_needed(false, true, Some(true), true), "above 100% the first run lays it out");
+        assert!(column_labels(true).contains("Join Lobby"));
+        assert!(!column_labels(false).contains("Join Lobby"));
     }
 
     #[test]

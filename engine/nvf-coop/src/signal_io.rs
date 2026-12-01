@@ -146,13 +146,62 @@ fn answer<T: serde::de::DeserializeOwned>(resp: Result<ureq::http::Response<ureq
         404 => Err(not_found.into()),
         429 => Err("Too many tries: wait a minute and try again.".into()),
         _ => {
-            let why = serde_json::from_str::<ErrorBody>(&text).map(|b| b.error).unwrap_or_default();
-            Err(match why.as_str() {
-                "protocol" => "The matchmaking service has turned this game version off: update NVForever.".into(),
-                "wire_version" => "This game's matchmaking is too old for the service: update NVForever.".into(),
-                _ => format!("The matchmaking service said no ({status} {why})."),
-            })
+            let body = serde_json::from_str::<ErrorBody>(&text).ok();
+            match body {
+                Some(b) if b.error == "offensive_text" => Err(offensive_text(&b.fields)),
+                b => Err(refusal(status, &b.map(|b| b.error).unwrap_or_default())),
+            }
         }
+    }
+}
+
+/// What to tell the player for a refusal: the HTTP status and the body's `error`.
+fn refusal(status: u16, error: &str) -> String {
+    match error {
+        "protocol" => "The matchmaking service has turned this game version off: update NVForever.".into(),
+        "wire_version" => "This game's matchmaking is too old for the service: update NVForever.".into(),
+        // A moderator blocked this player (its address or its game's key) for a while
+        // [documented: docs/design/coop-signal-wire.md, Moderation]. Not tried again.
+        "blocked" => BLOCKED.into(),
+        "origin_blocked" => "The matchmaking service does not take this build of NVForever: use an official download.".into(),
+        _ => format!("The matchmaking service said no ({status} {error})."),
+    }
+}
+
+/// A create the service's word filter refused (wire 3, `offensive_text`
+/// [documented: docs/design/coop-signal-wire.md, "Offensive text (wire 3)"]), as the player is
+/// told it: what to change. The lobby's default title holds the character's name, so a name
+/// refused comes first.
+fn offensive_text(fields: &[String]) -> String {
+    if fields.iter().any(|f| f == "name") {
+        OFFENSIVE_NAME.into()
+    } else if fields.iter().any(|f| f == "title") {
+        OFFENSIVE_TITLE.into()
+    } else {
+        "Co-op does not allow a word in this lobby's texts: change them and host again.".into()
+    }
+}
+
+/// A host's character name the word filter refused.
+pub const OFFENSIVE_NAME: &str = "Co-op does not allow a word in your character's name, so this character cannot host. Join a game instead, or host with another character.";
+
+/// A lobby title the word filter refused.
+pub const OFFENSIVE_TITLE: &str = "Co-op does not allow a word in your lobby's title: change the title and host again.";
+
+/// A moderator's block, as the player is told it.
+pub const BLOCKED: &str = "You can't host or join co-op games right now: a moderator has blocked this game or network for a while.";
+
+/// What to tell the player when the lobby's socket could not open.
+fn socket_refusal(e: &tungstenite::Error) -> String {
+    match e {
+        tungstenite::Error::Http(resp) => {
+            let why = resp.body().as_deref().and_then(|b| serde_json::from_slice::<ErrorBody>(b).ok()).map(|b| b.error).unwrap_or_default();
+            match why.as_str() {
+                "" => format!("Cannot open the lobby's connection (http {}).", resp.status()),
+                _ => refusal(resp.status().as_u16(), &why),
+            }
+        }
+        _ => format!("Cannot open the lobby's connection ({e})."),
     }
 }
 
@@ -215,7 +264,7 @@ fn run(service: &str, start: Start, out: &Sender<FromIo>, cmds: &Receiver<ToIo>)
     };
     let mut ws = match connect(&ws_url(service, &code)) {
         Ok(ws) => ws,
-        Err(e) => return fail(format!("Cannot open the lobby's connection ({e}).")),
+        Err(e) => return fail(socket_refusal(&e)),
     };
     set_read_wait(&ws);
     let _ = out.send(FromIo::Open);
@@ -359,9 +408,36 @@ fn set_read_wait(ws: &WebSocket<MaybeTlsStream<TcpStream>>) {
 mod tests {
     use super::*;
 
+    /// The service's refusals, as the player is told them (#5005).
+    #[test]
+    fn refusals_are_explained() {
+        assert_eq!(refusal(403, "blocked"), BLOCKED);
+        assert!(refusal(403, "origin_blocked").contains("official download"));
+        assert_eq!(refusal(403, "something_new"), "The matchmaking service said no (403 something_new).");
+        // Wire 3: a create the word filter refused says what to change; the name first, since
+        // the default title holds it.
+        let fields = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(offensive_text(&fields(&["title"])), OFFENSIVE_TITLE);
+        assert_eq!(offensive_text(&fields(&["name"])), OFFENSIVE_NAME);
+        assert_eq!(offensive_text(&fields(&["title", "name"])), OFFENSIVE_NAME);
+        assert!(offensive_text(&[]).contains("change them"));
+        let body: ErrorBody = serde_json::from_str(r#"{"error":"offensive_text","message":"m","fields":["title"]}"#).unwrap();
+        assert_eq!(body.fields, ["title"]);
+        let old: ErrorBody = serde_json::from_str(r#"{"error":"blocked","message":"m"}"#).unwrap();
+        assert!(old.fields.is_empty());
+        let resp = |body: Option<&str>| {
+            let mut r = tungstenite::http::Response::new(body.map(|b| b.as_bytes().to_vec()));
+            *r.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+            tungstenite::Error::Http(Box::new(r))
+        };
+        assert_eq!(socket_refusal(&resp(Some(r#"{"error":"blocked","message":"m"}"#))), BLOCKED);
+        assert_eq!(socket_refusal(&resp(None)), "Cannot open the lobby's connection (http 403 Forbidden).");
+    }
+
     /// A socket with nothing to send pings the service after the keepalive, and frames still
     /// pass both ways.
     #[test]
+    #[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
     fn an_idle_socket_pings_the_service() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = listener.local_addr().unwrap();

@@ -12,10 +12,15 @@
 //!   When Blocked, nobody else standing in its line of fire (`combat_tactics`) [design:
 //!   what "blocked" covers is not documented; walls are not looked at]. Between volleys
 //!   it waits its pause.
-//! - **The weapon**: the use's weapon when it is a gun, else the gun drawn on it; any
-//!   other weapon, or none, swings (**Melee** below) [design]. Its drawn model is the one it was spawned with: a use
-//!   naming another weapon fires that weapon's shots from the model it holds (models are
-//!   not swapped live yet).
+//! - **The weapon**: the use's named weapon when it is a gun, else when a package asks
+//!   for a weapon type (`WeaponUse::weapon_type`: 21 unarmed, 22 melee
+//!   [hypothesis: #3668]; 23 left on the held-weapon fallback until confirmed) a drawn or
+//!   carried weapon of that class (fists / creature attack for unarmed; nothing when the
+//!   actor carries no melee weapon for 22 [documented: GECK wiki Use Weapon Package,
+//!   Notes]), else the gun drawn on it; any other weapon, or none, swings (**Melee**
+//!   below) [design]. Its drawn model is the one it was spawned with: a use naming
+//!   another weapon fires that weapon's shots from the model it holds (models are not
+//!   swapped live yet).
 //! - **Always Hit**: no spread at all, aimed at the chest or object aim point [design: the
 //!   shot can still meet cover between them]. **Do No Damage**: the shots are harmless
 //!   (`nvf_play::combat::ActorFire::harmless`). **Crouch To Reload**: it crouches
@@ -58,11 +63,12 @@ use crate::world::bevy_to_game;
 use bevy::prelude::*;
 use fnv_actor::weapon::Stage;
 use fnv_combat::attack::{ClipTiming, Cycle, Event, Input, Phase, Timing};
+use fnv_combat::damage::AttackKind;
 use fnv_combat::data::WeaponStats;
 use fnv_combat::tuning::CombatTuning;
 use fnv_combat::spread::{self, Stance};
 use fnv_combat::vec::{self, V3};
-use fnv_game::use_weapon::{After, Source, TARGET_HERE_RADIUS};
+use fnv_game::use_weapon::{After, Source, WeaponType, TARGET_HERE_RADIUS};
 use fnv_sim::FormId;
 use nvf_play::blocking::ActorBlocks;
 use nvf_play::combat::{ActorFire, ActorStrike, Combat, CombatStats};
@@ -283,12 +289,74 @@ impl Swing {
 }
 
 /// What a use is carried out with.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Arm {
     Gun(FormId),
     /// A melee or unarmed weapon (`None`: the Fists).
     Melee(Option<FormId>),
     /// A creature's own attack: its damage and reach.
     Creature(f32, f32),
+}
+
+/// Best weapon `me` carries that satisfies `pred`: an equipped match first, else the
+/// carried match with the highest base damage (ties broken by lowest FormId) [design, #3668].
+fn carried_weapon_matching(c: &Combat, g: &mut fnv_game::game::Game<'_>, me: FormId, pred: impl Fn(FormId, &WeaponStats) -> bool) -> Option<FormId> {
+    let equipped = g.world.equipment(me).unwrap_or_default();
+    if let Some(id) = equipped.into_iter().find(|&id| c.forms.weapons.get(&id).is_some_and(|ws| pred(id, ws))) {
+        return Some(id);
+    }
+    let inv = g.world.get(me).ok().and_then(|s| s.inventory.as_ref())?;
+    inv.iter()
+        .filter(|&(_, count)| count > 0)
+        .filter_map(|(id, _)| c.forms.weapons.get(&id).filter(|ws| pred(id, ws)).map(|ws| (id, ws.base_damage)))
+        .max_by(|(a_id, a_dmg), (b_id, b_dmg)| a_dmg.cmp(b_dmg).then_with(|| b_id.0.cmp(&a_id.0)))
+        .map(|(id, _)| id)
+}
+
+/// What `me` carries out weapon use `w` with, or `None` when the package asks for
+/// `WeaponType::Melee` (object type 22) and the actor does not carry a melee weapon
+/// [documented: GECK wiki Use Weapon Package, Notes — a "Weapons: Melee" package on an
+/// actor with only a ranged weapon does nothing; hypothesis: #3668 for the 21/22 split].
+fn pick_arm(
+    c: &Combat,
+    g: &mut fnv_game::game::Game<'_>,
+    me: FormId,
+    w: &fnv_game::use_weapon::WeaponUse,
+    drawn: Option<FormId>,
+    skeleton: &str,
+    scale: f32,
+) -> Option<Arm> {
+    let unarmed_fallback = |g: &fnv_game::game::Game<'_>| match g.creature_attack(me) {
+        Some((damage, reach)) => Arm::Creature(damage as f32, creature_reach(reach, Some(skeleton), scale)),
+        None => Arm::Melee(None),
+    };
+    if let Some(f) = w.weapon.filter(|f| c.forms.weapons.contains_key(f)) {
+        return Some(if c.forms.weapons.get(&f).is_some_and(|ws| is_gun(c, ws, f)) { Arm::Gun(f) } else { Arm::Melee(Some(f)) });
+    }
+    match w.weapon_type {
+        Some(WeaponType::Unarmed) => {
+            let pred = |_: FormId, ws: &WeaponStats| AttackKind::of(ws) == AttackKind::Unarmed;
+            let chosen = drawn
+                .filter(|f| c.forms.weapons.get(f).is_some_and(|ws| pred(*f, ws)))
+                .or_else(|| carried_weapon_matching(c, g, me, pred));
+            Some(match chosen {
+                Some(f) => Arm::Melee(Some(f)),
+                None => unarmed_fallback(g),
+            })
+        }
+        Some(WeaponType::Melee) => {
+            let pred = |_: FormId, ws: &WeaponStats| AttackKind::of(ws) == AttackKind::Melee;
+            drawn
+                .filter(|f| c.forms.weapons.get(f).is_some_and(|ws| pred(*f, ws)))
+                .or_else(|| carried_weapon_matching(c, g, me, pred))
+                .map(|f| Arm::Melee(Some(f)))
+        }
+        None => Some(match drawn {
+            Some(f) if c.forms.weapons.get(&f).is_some_and(|ws| is_gun(c, ws, f)) => Arm::Gun(f),
+            Some(f) => Arm::Melee(Some(f)),
+            None => unarmed_fallback(g),
+        }),
+    }
 }
 
 #[derive(Resource, Default)]
@@ -438,17 +506,11 @@ pub(crate) fn shoot(
                 continue;
             }
             let Some((tfeet, teyes)) = target_at else { continue };
-            // What it uses: the weapon named, else the one drawn on it, else its fists or
-            // a creature's own attack (module notes).
+            // What it uses: the weapon named, else a weapon matching the package's
+            // weapon type (`WeaponUse::weapon_type`, #3668), else the one drawn on it,
+            // else its fists or a creature's own attack (module notes).
             let scale = global.affine().transform_vector3(Vec3::Z).length().max(0.1);
-            let arm = match w.weapon.filter(|f| c.forms.weapons.contains_key(f)).or(weapons.get(&id).copied()) {
-                Some(f) if c.forms.weapons.get(&f).is_some_and(|ws| is_gun(c, ws, f)) => Arm::Gun(f),
-                Some(f) => Arm::Melee(Some(f)),
-                None => match g.creature_attack(me) {
-                    Some((damage, reach)) => Arm::Creature(damage as f32, creature_reach(reach, Some(&rig.skeleton), scale)),
-                    None => Arm::Melee(None),
-                },
-            };
+            let Some(arm) = pick_arm(c, g, me, &w, weapons.get(&id).copied(), &rig.skeleton, scale) else { continue };
             let gun = match arm {
                 Arm::Gun(gun) => gun,
                 melee => {

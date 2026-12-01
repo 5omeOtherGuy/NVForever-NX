@@ -13,8 +13,11 @@ use serde::{Deserialize, Serialize};
 
 /// The version of this wire format, separate from the game protocol. Sent in [`CreateLobby`]
 /// and in the WebSocket's first message, so the service can turn old clients away. Version 2
-/// adds the lobby browser (listings, passwords, browse, reports).
-pub const WIRE_VERSION: u32 = 2;
+/// adds the lobby browser (listings, passwords, browse, reports). Version 3 has the service
+/// refuse a create whose title or host name its word filter blocks (400 `offensive_text`,
+/// [`ErrorBody::fields`]) where it blanked them before (owner decision 2026-11-29); a game
+/// may send it only once the service takes it.
+pub const WIRE_VERSION: u32 = 3;
 
 /// The oldest wire version the service still takes: a version-1 game keeps working, and its
 /// lobbies stay private.
@@ -353,6 +356,10 @@ pub struct Report {
 pub struct ErrorBody {
     pub error: String,
     pub message: String,
+    /// Wire 3, `offensive_text`: the create's fields the word filter blocks, to change
+    /// (`"title"`, `"name"`). Never the text itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
 }
 
 /// A guest's number in a lobby, given by the service. The host is not numbered.
@@ -545,6 +552,6 @@ mod tests {
         assert_eq!(BrowseQuery::parse(&s), q);
         assert_eq!(BrowseQuery::default().to_query(), "");
         assert_eq!(BrowseQuery::parse("q=a+b&full=0&junk=1").q.as_deref(), Some("a b"));
-        assert!(wire_supported(1) && wire_supported(2) && !wire_supported(3) && !wire_supported(0));
+        assert!(wire_supported(1) && wire_supported(2) && wire_supported(3) && !wire_supported(4) && !wire_supported(0));
     }
 }

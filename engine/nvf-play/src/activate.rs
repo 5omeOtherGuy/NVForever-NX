@@ -36,6 +36,7 @@ use fnv_util::words::{tr, trf};
 use crate::phys::PhysState;
 use crate::player::Player;
 use crate::sim::SimState;
+use crate::visual_root_cache::VisualRootCache;
 use crate::loading::TravelRequest;
 use crate::{space, OpenContainer, PlaySet, PlayState, PlayWorld, RefChanged, RefVisual, Travel};
 use bevy::prelude::*;
@@ -51,6 +52,7 @@ pub struct ActivatePlugin;
 
 impl Plugin for ActivatePlugin {
     fn build(&self, app: &mut App) {
+        crate::visual_root_cache::install(app);
         app.init_resource::<Target>()
             .init_resource::<touch::TouchActivation>()
             .init_resource::<HudMessage>()
@@ -1234,6 +1236,7 @@ pub fn sync_visuals(
     script: Option<Res<crate::script::ScriptState>>,
     mut changes: MessageReader<RefChanged>,
     mut visuals: ParamSet<(NewVisuals, AllVisuals)>,
+    index: Option<Res<VisualRootCache>>,
 ) {
     let script = script.as_deref();
     let mut present: HashMap<u32, bool> = HashMap::new();
@@ -1252,10 +1255,25 @@ pub fn sync_visuals(
     if changed.is_empty() {
         return;
     }
-    for (r, mut v) in &mut visuals.p1() {
-        if let Some((n, _)) = changed.get_mut(&r.0) {
-            v.set_if_neq(if drawn(&sim, script, r.0) { Visibility::Inherited } else { Visibility::Hidden });
-            *n += 1;
+    let mut all = visuals.p1();
+    if let Some(index) = index {
+        for (&id, (n, _)) in &mut changed {
+            let target = if drawn(&sim, script, id) { Visibility::Inherited } else { Visibility::Hidden };
+            for &entity in index.entities(id) {
+                let Ok((visual, mut visibility)) = all.get_mut(entity) else { continue };
+                if visual.0 == id {
+                    visibility.set_if_neq(target);
+                    *n += 1;
+                }
+            }
+        }
+    } else {
+        // Standalone callers can run this system without the activation plugin.
+        for (r, mut v) in &mut all {
+            if let Some((n, _)) = changed.get_mut(&r.0) {
+                v.set_if_neq(if drawn(&sim, script, r.0) { Visibility::Inherited } else { Visibility::Hidden });
+                *n += 1;
+            }
         }
     }
     let mut restored_unloaded = 0usize;

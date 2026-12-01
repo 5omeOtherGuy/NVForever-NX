@@ -731,6 +731,11 @@ struct Args {
     /// Save one screenshot per scene and preset after the measured path.
     #[arg(long, requires = "benchmark")]
     benchmark_screenshots: bool,
+    /// fresh (default): one engine process per scene. shared: one per preset, which runs
+    /// the preset's world routes in order behind a black cover between scenes (torture
+    /// scenes and --benchmark-actors keep one process per scene).
+    #[arg(long, value_enum, requires = "benchmark")]
+    benchmark_process: Option<benchmark::Process>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1334,7 +1339,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if !args.benchmark_compare.is_empty() {
         return benchmark::exit_status(benchmark::compare(&args.benchmark_compare));
     }
-    let benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
+    let mut benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
         (Some(selection), false) => return benchmark::exit_status(benchmark::run(&args, selection, &line)),
         (Some(_), true) => match benchmark::Job::receive(&mut args) {
             Ok(job) => Some(job),
@@ -1771,7 +1776,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Interior mode when --cell names an interior cell.
     let interior = world.index.cell_by_name(&args.cell).filter(|c| c.world.is_none()).map(|c| c.form_id);
     if let Some(job) = &benchmark {
-        if let Err(e) = job.validate_world(&world, interior.is_some()) {
+        if let Err(e) = job.validate_world(&mut world) {
             return fail(e);
         }
     }
@@ -2034,7 +2039,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         },
         None => graphics::Graphics::preset(graphics_preset(&args)),
     };
-    if let Some(job) = &benchmark {
+    if let Some(job) = &mut benchmark {
         job.apply_graphics(&mut graphics);
     }
     // The requested upscaler: the command line's (upscaler.rs `command_line_choice`).

@@ -199,6 +199,7 @@ mod improved_console;
 mod is_in_air;
 mod is_in_kill_cam;
 mod no_unequip;
+mod nvse_cosave_convert;
 mod nvse_stubs_batch2;
 mod pc_toddler_young;
 mod preactivation_events;

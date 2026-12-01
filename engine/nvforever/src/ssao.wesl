@@ -422,6 +422,9 @@ fn gtao_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on
     let slices = select(SLICES, i32(ao.variant.x), ao.variant.x > 0.5);
     let steps = select(STEPS, i32(ao.variant.y), ao.variant.y > 0.5);
     let thin = (u32(ao.variant.z) & VARIANT_THIN) != 0u;
+    // The depth pyramid for the outer steps, but not from an upscaler's expanded depth
+    // (render_scale, NVF_AO_BEFORE_FSR=0), whose steps read the depth as drawn; ssao.rs
+    // `AmbientOcclusion::reads_pyramid` is the same test and skips the pyramid's passes then.
     let use_pyramid = ao.render_scale.x == ao.render_scale.z;
     let pyramid_mips = i32(textureNumLevels(depth_pyramid));
     for (var k = 0; k < slices; k++) {

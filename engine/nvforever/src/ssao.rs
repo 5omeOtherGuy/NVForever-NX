@@ -266,6 +266,18 @@ impl AmbientOcclusion {
         self.area.z > 0.5
     }
 
+    /// Whether the occlusion pass reads the depth pyramid with these settings: ssao.wesl
+    /// `gtao_visibility`'s `use_pyramid`, the same test. Not while the depth it reads is an
+    /// upscaler's, expanded to the picture's size by nearest texels (`render_scale`, which
+    /// upscaler/prep.rs `prepare` sets only with `NVF_AO_BEFORE_FSR=0`): every step then reads
+    /// the depth as drawn (`drawn_texel`). Before the upscaler and in the lighting the passes
+    /// run at the render size (`area`, `render_scale` 1) and read it, as without an upscaler.
+    /// [`build_depth_pyramid`] skips its passes when this is false [engineering choice, #5170
+    /// review: no passes nothing reads].
+    pub(crate) fn reads_pyramid(&self) -> bool {
+        self.render_scale.x == self.render_scale.z
+    }
+
     /// The occlusion is asked for in the lighting (the default; not `post` or `view`; `old`
     /// and `view-old` went in #5170); whether it goes there also takes the lighting hook
     /// ([`extract_lighting`]).
@@ -843,6 +855,10 @@ pub(crate) struct AoView {
     /// `occlusion` for outer horizon steps; `pyramid_views` holds one single-mip view per mip.
     pyramid: CachedTexture,
     pyramid_views: Vec<TextureView>,
+    /// The occlusion pass reads the pyramid this frame ([`AmbientOcclusion::reads_pyramid`],
+    /// from the settings after upscaler/prep.rs `prepare` set them, as the uniform is): else
+    /// [`build_depth_pyramid`] draws nothing and the pyramid stays bound, unread.
+    reads_pyramid: bool,
     /// Applied before FSR this frame ([`ao_before_fsr`]), not after tonemapping.
     before_fsr: bool,
     /// In the lighting this frame (the view has `NvfAmbientOcclusionBindings`): the denoise
@@ -1408,6 +1424,7 @@ fn prepare(
             texture,
             pyramid,
             pyramid_views,
+            reads_pyramid: settings.reads_pyramid(),
             before_fsr,
             lighting,
         });
@@ -1476,7 +1493,10 @@ fn resolve_depth<'a>(
 
 /// Build the half/quarter/eighth-resolution `R32Float` reverse-Z depth pyramid
 /// (`downsample_depth_0` + `downsample_depth_mip`) so outer GTAO horizon steps stay
-/// cache-friendly without dilating thin foliage.
+/// cache-friendly without dilating thin foliage. Nothing is drawn while the occlusion pass
+/// does not read the pyramid ([`AoView::reads_pyramid`]: an upscaler's expanded depth,
+/// `NVF_AO_BEFORE_FSR=0`); the pyramid's texture stays bound at binding 5 of the occlusion's
+/// bind group, so its layout is met, but no texel of it is read.
 #[allow(clippy::too_many_arguments)]
 fn build_depth_pyramid(
     ctx: &mut RenderContext,
@@ -1492,6 +1512,9 @@ fn build_depth_pyramid(
     reads_multi: bool,
     mut cached_ds0: Option<(&mut AoBindGroupCache, bevy::render::render_resource::BufferId)>,
 ) {
+    if !ao.reads_pyramid {
+        return;
+    }
     let Some(mip0_view) = ao.pyramid_views.first() else { return };
     let ds0_layout = cache.get_bind_group_layout(&pipelines.downsample0_layouts[reads_multi as usize]);
     let ds0_bg = match cached_ds0.as_mut() {
@@ -2758,5 +2781,23 @@ mod tests {
         assert_eq!(select_mip(32.0, 3), 3);
         assert_eq!(select_mip(128.0, 3), 3);
         assert_eq!(select_mip(128.0, 1), 1);
+    }
+
+    /// The pyramid's passes run exactly when the occlusion pass reads the pyramid: ssao.wesl's
+    /// `use_pyramid` is [`AmbientOcclusion::reads_pyramid`]'s test. Without an upscaler, before
+    /// it and in the lighting (the render size, `area`) it is read; from an upscaler's expanded
+    /// depth (`render_scale`, `NVF_AO_BEFORE_FSR=0`) it is not, and its passes are skipped.
+    #[test]
+    fn the_pyramid_is_built_only_while_the_occlusion_reads_it() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let use_pyramid = ao.render_scale.x == ao.render_scale.z;"));
+        let native = AmbientOcclusion::with_debug(AoDebug::default(), true);
+        assert!(native.reads_pyramid(), "without an upscaler");
+        let mut render_size = native;
+        render_size.before_fsr(UVec2::new(1280, 720), UVec2::new(1920, 1080));
+        assert!(render_size.reads_pyramid(), "at the render size: before the upscaler, or in the lighting");
+        let mut expanded = AmbientOcclusion::with_debug(AoDebug { post: true, ..AoDebug::default() }, false);
+        expanded.render_scale = Vec4::new(1280.0, 720.0, 1920.0, 1080.0);
+        assert!(!expanded.reads_pyramid(), "an upscaler's expanded depth (NVF_AO_BEFORE_FSR=0)");
     }
 }

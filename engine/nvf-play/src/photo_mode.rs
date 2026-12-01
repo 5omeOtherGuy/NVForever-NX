@@ -876,9 +876,10 @@ pub fn view_live(photo: Option<Res<PhotoMode>>) -> bool {
     !photo.is_some_and(|p| p.on)
 }
 
-/// Whether the player is in a co-op game (the lobby lists its players).
+/// Whether the player is in a co-op game with someone else (the lobby lists this player
+/// too, so alone in an open lobby the game pauses as it does without co-op).
 fn in_coop(lobby: Option<&crate::lobby::LobbyState>) -> bool {
-    lobby.is_some_and(|l| !l.players.is_empty())
+    lobby.is_some_and(|l| l.players.len() > 1)
 }
 
 /// `NVF_PLAY_TEST_PHOTO`.

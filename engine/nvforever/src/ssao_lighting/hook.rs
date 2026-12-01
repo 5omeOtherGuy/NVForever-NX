@@ -16,9 +16,10 @@ pub enum Place {
 pub const AMBIENT_LINE: &str = "        let nvf_ambient = view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure * diffuse_occlusion;\n";
 
 /// The same line kept without the def, and its twin with the occlusion under it, per colour
-/// channel by the multi-bounce fit with the surface's diffuse colour
-/// (ssao_lighting.wesl `nvf_ao_multibounce`; `diffuse_color` is `apply_pbr_lighting`'s own,
-/// declared before the lights). `-view_z`
+/// channel by the multi-bounce fit with the surface's diffuse colour, the display-value
+/// sum's version (ssao_lighting.wesl `nvf_ao_multibounce_display`: the factor taken as a
+/// display value, the fit on its linear light [design]; `diffuse_color` is
+/// `apply_pbr_lighting`'s own, declared before the lights). `-view_z`
 /// is the fragment's view distance from its own world position (so the first-person arms,
 /// drawn at a squeezed depth, still compare their real distance with the texels', which the
 /// occlusion pass unsqueezed).
@@ -27,7 +28,7 @@ pub const AMBIENT_LINE_HOOKED: &str = "        // NVForever ambient occlusion (n
         @if(!NVF_AMBIENT_OCCLUSION)
         let nvf_ambient = view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure * diffuse_occlusion;
         @if(NVF_AMBIENT_OCCLUSION)
-        let nvf_ambient = view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure * diffuse_occlusion * nvf_ao_multibounce(nvf_ao_ambient, diffuse_color);
+        let nvf_ambient = view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure * diffuse_occlusion * nvf_ao_multibounce_display(nvf_ao_ambient, diffuse_color);
 ";
 
 /// The start of `apply_pbr_lighting`'s point light loop, after `view_z` is declared.
@@ -45,7 +46,7 @@ pub const LAMP_TEXT: &str = "    // NVForever ambient occlusion (nvforever ssao_
     @if(NVF_AMBIENT_OCCLUSION && FIRST_PERSON_DEPTH)
     let nvf_ao_ambient = 1.0;
     @if(NVF_AMBIENT_OCCLUSION)
-    let nvf_ao_lamps = nvf_ao_multibounce(nvf_lamp_visibility(nvf_ao_ambient), diffuse_color);
+    let nvf_ao_lamps = nvf_ao_multibounce_display(nvf_lamp_visibility(nvf_ao_ambient), diffuse_color);
     // And the factor on lamps whose shadow is looked up here: a share of it.
     @if(NVF_AMBIENT_OCCLUSION)
     let nvf_ao_shadowed = nvf_shadowed_lamp_visibility(nvf_ao_lamps);
@@ -108,7 +109,8 @@ pub const ENV_LIGHT_LINE: &str = "    let environment_light = environment_map::e
 ";
 
 /// The same kept without the def, and its twin under `NVF_AMBIENT_OCCLUSION` that scales
-/// `environment_light.diffuse` and `environment_light.specular` by `nvf_ao_spec` in
+/// `environment_light.diffuse` and `environment_light.specular` by `nvf_ao_spec` (the
+/// highlights' specular occlusion, `nvf_specular_visibility`; not the multi-bounce fit) in
 /// display-value lighting, without altering `diffuse_occlusion` or `specular_occlusion` or
 /// touching `lights/reflection_gate.rs`'s anchors. In display-value lighting
 /// `lighting_input.diffuse_color` is zeroed (`lights/display_shader.rs`), so `kD == 0` in
@@ -179,7 +181,7 @@ pub const HOOK_EDITS: [(&str, &str, Place); 7] = [
     (
         "import bevy_render::maths::{E, powsafe};\n",
         "// NVForever ambient occlusion (nvforever ssao_lighting.rs).
-@if(NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce, nvf_lamp_visibility, nvf_shadowed_lamp_visibility, nvf_specular_visibility};
+@if(NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce_display, nvf_ao_multibounce_linear, nvf_lamp_visibility, nvf_shadowed_lamp_visibility, nvf_specular_visibility};
 ",
         Place::After,
     ),
@@ -226,7 +228,10 @@ pub const PHYSICAL_SPOT_LINE_HOOKED: &str = "        @if(!FIRST_PERSON_DEPTH && 
 /// Once per fragment, before the light loops, under Physical lighting: the local occlusion,
 /// the sky visibility and the sun's contact shadow from one read of the occlusion texture
 /// (ssao_lighting.wesl `nvf_physical_occlusion`, the channels ssao.wesl packs under the row),
-/// and from the local occlusion the lamps' factors as in [`LAMP_TEXT`].
+/// and from the local occlusion the lamps' factors as in [`LAMP_TEXT`], but by the plain fit
+/// on linear light (`nvf_ao_multibounce_linear`): this loop adds linear light, not a display
+/// value, so the factor is not decoded first. The sky's light and the fallback ambient below
+/// take the same fit.
 pub const PHYSICAL_LAMP_TEXT: &str = "    // NVForever ambient occlusion (nvforever ssao_lighting.rs): the local occlusion, the sky
     // visibility and the sun's contact shadow, read once (first-person shapes take 1).
     @if(NVF_AMBIENT_OCCLUSION && !FIRST_PERSON_DEPTH)
@@ -240,7 +245,7 @@ pub const PHYSICAL_LAMP_TEXT: &str = "    // NVForever ambient occlusion (nvfore
     @if(NVF_AMBIENT_OCCLUSION)
     let nvf_sun_contact = nvf_ao_phys.z;
     @if(NVF_AMBIENT_OCCLUSION)
-    let nvf_ao_lamps = nvf_ao_multibounce(nvf_lamp_visibility(nvf_ao_ambient), diffuse_color);
+    let nvf_ao_lamps = nvf_ao_multibounce_linear(nvf_lamp_visibility(nvf_ao_ambient), diffuse_color);
     @if(NVF_AMBIENT_OCCLUSION)
     let nvf_ao_shadowed = nvf_shadowed_lamp_visibility(nvf_ao_lamps);
 
@@ -274,7 +279,7 @@ pub const PHYSICAL_IBL_AO_HOOKED: &str = "    @if(!NVF_AMBIENT_OCCLUSION)
     @if(NVF_AMBIENT_OCCLUSION)
     let nvf_ibl_sky_factor = mix(0.28, 1.0, clamp(nvf_sky_vis, 0.0, 1.0));
     @if(NVF_AMBIENT_OCCLUSION)
-    let nvf_ibl_diff_ao = diffuse_occlusion * nvf_ao_multibounce(nvf_ao_ambient * nvf_ibl_sky_factor, diffuse_color);
+    let nvf_ibl_diff_ao = diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient * nvf_ibl_sky_factor, diffuse_color);
     @if(NVF_AMBIENT_OCCLUSION)
     let nvf_ibl_spec_ao = specular_occlusion * nvf_specular_ao(NdotV, nvf_ao_ambient * nvf_ibl_sky_factor, roughness);
 ";
@@ -289,7 +294,7 @@ pub const PHYSICAL_AMBIENT_LINE_HOOKED: &str = "            // NVForever ambient
             @if(!NVF_AMBIENT_OCCLUSION)
             let nvf_ambient_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion; // nvf_physical_fallback_ambient
             @if(NVF_AMBIENT_OCCLUSION)
-            let nvf_ambient_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion * nvf_ao_multibounce(nvf_ao_ambient * mix(0.28, 1.0, clamp(nvf_sky_vis, 0.0, 1.0)), diffuse_color);
+            let nvf_ambient_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient * mix(0.28, 1.0, clamp(nvf_sky_vis, 0.0, 1.0)), diffuse_color);
 ";
 
 /// The hook for Physical lighting's light loop (lights/display_shader.rs `physical_patched`,
@@ -299,7 +304,7 @@ pub const PHYSICAL_HOOK_EDITS: [(&str, &str, Place); 8] = [
     (
         "import bevy_render::maths::{E, powsafe};\n",
         "// NVForever ambient occlusion (nvforever ssao_lighting.rs).
-@if(NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce, nvf_lamp_visibility, nvf_physical_occlusion, nvf_shadowed_lamp_visibility};
+@if(NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce_linear, nvf_lamp_visibility, nvf_physical_occlusion, nvf_shadowed_lamp_visibility};
 ",
         Place::After,
     ),

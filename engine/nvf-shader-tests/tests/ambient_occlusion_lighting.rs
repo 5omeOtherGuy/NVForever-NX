@@ -63,6 +63,13 @@ fn every_material_that_reads_the_occlusion_compiles_with_and_without_the_def() {
             // texture is not read, the uniform still is (the multi-bounce and lamps switches).
             let first_person = defs.contains(&"FIRST_PERSON_DEPTH");
             assert_eq!(binds(&compiled, 44), on && !first_person, "{shader} {defs:?}: the texture at binding 44");
+            // The display-value sum takes the display version of the multi-bounce fit
+            // (ssao_lighting.wesl `nvf_ao_multibounce_display`, which calls the linear fit).
+            assert_eq!(
+                has_fn(&compiled, "nvf_ao_multibounce_display"),
+                on,
+                "{shader} {defs:?}: the display-value multi-bounce fit iff NVF_AMBIENT_OCCLUSION"
+            );
             assert!(
                 compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
                 "{shader} {defs:?}: a fragment entry point"

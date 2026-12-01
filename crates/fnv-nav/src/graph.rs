@@ -193,6 +193,13 @@ pub struct NavGraph {
     pub by_form: HashMap<u32, u32>,
     /// Doors leaving each triangle.
     pub doors: HashMap<u32, Vec<DoorEdge>>,
+    /// Doors arriving at each triangle, as (triangle they leave, index into its `doors`
+    /// list): the way a search walks doors backwards (#2870).
+    pub doors_into: HashMap<u32, Vec<(u32, usize)>>,
+    /// Forward edges whose landing triangle does not link back at them (one-way ledges,
+    /// portals authored one way): (the triangle they leave, its edge). The backwards search
+    /// walks these too, so a drop onto an island is still a way in (#2870).
+    pub links_into: HashMap<u32, Vec<(u32, u8)>>,
     /// Lock data of door references (authored XLOC; the game updates it as doors are
     /// unlocked, [`NavGraph::set_door_lock`]).
     pub door_locks: HashMap<u32, DoorLock>,
@@ -463,6 +470,19 @@ impl NavGraph {
             }
         }
         g.join_one_way_portals();
+        // One-way edges, for the backwards search (#2870): a forward step whose landing
+        // triangle does not link back at it would otherwise be invisible from the goal.
+        for t in 0..g.tris.len() as u32 {
+            for e in 0..3 {
+                let (n, kind) = (g.tris[t as usize].next[e], g.tris[t as usize].kind[e]);
+                if n == NONE || matches!(kind, EdgeKind::Boundary) {
+                    continue;
+                }
+                if !g.tris[n as usize].next.contains(&t) {
+                    g.links_into.entry(n).or_default().push((t, e as u8));
+                }
+            }
+        }
         // Outline vertices.
         g.boundary_vertex = vec![false; g.vertices.len()];
         for t in &g.tris {
@@ -711,6 +731,12 @@ impl NavGraph {
         self.doors.clear();
         for (from, e) in doors {
             self.doors.entry(from).or_default().push(e);
+        }
+        self.doors_into.clear();
+        for (&from, list) in &self.doors {
+            for (i, e) in list.iter().enumerate() {
+                self.doors_into.entry(e.to).or_default().push((from, i));
+            }
         }
         self.compute_areas();
     }

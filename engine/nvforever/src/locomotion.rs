@@ -447,7 +447,6 @@ struct Armed {
     moves: Arc<WeaponMoves>,
     stand: Arc<ClipSet>,
     sneak: Option<Arc<ClipSet>>,
-    hurt: Option<Arc<ClipSet>>,
 }
 
 /// An actor's locomotion state.
@@ -615,7 +614,12 @@ impl Locomotion {
     /// set where there is one, else the calm limping set wins over the alert stance
     /// [design]; either falls back to the upright set.
     /// With a weapon drawn each takes the armed form of the set where there is one
-    /// ([`Locomotion::set_armed`]).
+    /// ([`Locomotion::set_armed`]), and a crippled leg does not limp: the weapon's own
+    /// standing moves play [design: owner 2026-11-30, "it should not use the crippled
+    /// animation variant with weapon drawn"]. Most of the weapon limps
+    /// (`1hpforward_hurt.kf`, `1hmbackward_hurt.kf` …, 12 of 16) hold only `Bip01` and
+    /// `Bip01 NonAccum` tracks [observed: `fnvtool nif anim`, 2026-11-30], so the aim
+    /// clip's legs (priority 25) held the legs still while the actor slid along.
     fn posture_set(&self) -> Arc<ClipSet> {
         if let (true, Some(s)) = (self.swimming, &self.swim) {
             return s.clone();
@@ -624,8 +628,8 @@ impl Locomotion {
         let limp = if self.alerted { self.hurt_alert.as_ref().or(self.hurt.as_ref()) } else { self.hurt.as_ref() };
         let pick = if self.sneaking {
             armed.and_then(|a| a.sneak.as_ref()).or(self.sneak.as_ref())
-        } else if self.limping {
-            armed.and_then(|a| a.hurt.as_ref()).or(limp)
+        } else if self.limping && armed.is_none() {
+            limp
         } else {
             None
         };
@@ -635,12 +639,10 @@ impl Locomotion {
     /// Move with the drawn weapon's own clips (`moves`, `Some` while it is drawn) or
     /// unarmed again (`None`), blending from the old pose as between postures
     /// ([`Locomotion::switch_set`]). The armed sets are the actor's own with the weapon's
-    /// moves in place of the unarmed ones it has clips for ([`WeaponMoves`]): standing,
-    /// crouched (the stance's `sneak…` clips over the crouched set), and limping, where
-    /// the limping clips of the weapon go over the unarmed limping set, and the weapon's
-    /// turns too, as the player's body chooses (`player_clips::limping_move_clips` and
-    /// `limping_turn_clips`: the weapon's limp, the unarmed limp, then the weapon's
-    /// walk). Built from the standing set, not a creature's alert set (no creature draws
+    /// moves in place of the unarmed ones it has clips for ([`WeaponMoves`]): standing
+    /// and crouched (the stance's `sneak…` clips over the crouched set); a crippled leg
+    /// walks on the standing one, as the player's body does (no limp with a weapon
+    /// drawn, [`Locomotion::posture_set`]). Built from the standing set, not a creature's alert set (no creature draws
     /// a weapon stance). Returns whether anything changed; a stance without movement
     /// clips changes nothing.
     pub fn set_armed(&mut self, moves: Option<&Arc<WeaponMoves>>) -> bool {
@@ -657,7 +659,6 @@ impl Locomotion {
                         moves: m.clone(),
                         stand: ClipSet::overlay(&self.stand, &m.stand, |_| true),
                         sneak: self.sneak.as_ref().map(|s| ClipSet::overlay(s, &m.sneak, |_| true)),
-                        hurt: self.hurt.as_ref().map(|h| ClipSet::overlay(&ClipSet::overlay(h, &m.stand, Move::is_turn), &m.hurt, |_| true)),
                     });
                 }
                 self.armed_on = true;
@@ -898,7 +899,7 @@ impl Locomotion {
         if self.sneaking && armed.and_then(|a| a.sneak.as_ref()).or(self.sneak.as_ref()).is_some() {
             return "crouched";
         }
-        if !self.sneaking && self.limping && armed.and_then(|a| a.hurt.as_ref()).or(limp).is_some() {
+        if !self.sneaking && self.limping && armed.is_none() && limp.is_some() {
             return "limping";
         }
         match (armed.is_some(), self.alerted && self.alert.is_some()) {
@@ -2240,13 +2241,12 @@ mod tests {
         assert!(lo.set_sneaking(true));
         assert!(Arc::ptr_eq(&lo.set, &sneak));
         assert!(lo.set_sneaking(false));
-        // Limping: the unarmed limp wins over the pistol's walk, the pistol's own limp and
-        // turn over the unarmed ones.
+        // A crippled leg with the weapon drawn: no limp, the pistol's own walk.
         assert!(lo.set_limping(true));
-        assert_eq!(path(&lo, Move::Forward), r"hurt\mtforward_hurt.kf");
-        assert_eq!(path(&lo, Move::Backward), r"hurt\1hpbackward_hurt.kf");
+        assert!(Arc::ptr_eq(&lo.set, &lo.armed.as_ref().unwrap().stand));
+        assert_eq!(path(&lo, Move::Forward), r"locomotion\1hpforward.kf");
         assert_eq!(path(&lo, Move::TurnLeft), "1hpturnleft.kf");
-        // Put away: the unarmed limp, faded from the armed one.
+        // Put away: the unarmed limp, faded from the armed walk.
         assert!(lo.set_armed(None));
         assert!(!lo.set_armed(None));
         assert!(Arc::ptr_eq(&lo.set, &hurt));

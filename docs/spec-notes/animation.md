@@ -1188,6 +1188,9 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941). Weapon
   Inertia is on by default since 2026-11-30 (the owner's decision on #4682 and #4940:
   the clips stay as they are, and its bob is the one these show; player-body.md §1.4a.3).
+  Since #5116 [design: owner 2026-11-30] no limping clips play with a weapon drawn, so the
+  crippled row is not ours any more: the pistol's own walk plays at 0.85 of its pace,
+  about 1.65.
 - Readings [hypothesis]: fists and a limping pistol bob although their clips move
   nothing, so the original bobs the first-person arms by code, whatever the clips hold.
   Whether the `1hp`/`1hm` clips' own bob adds to it isn't known. The weapons differ only

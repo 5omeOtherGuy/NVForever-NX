@@ -4376,22 +4376,24 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     exponential. The layers' path alone, the baseline, is one read.
   - *The fragment texture budget* [design; counted in the code]: wgpu counts every sampled texture a pipeline layout shows the fragment stage,
     outside binding arrays, against `max_sampled_textures_per_shader_stage`. The fullest mesh view
-    layout of a view with the two arrays holds 10 (shadow maps 2, depth and motion prepasses 2,
-    the transmission texture every 3D camera has 1, the sun
-    visibility 2 + 2, the ambient occlusion 1; no tonemapping table, for such views are HDR), and two more
+    layout of a view with the two arrays holds 13 (shadow maps 3 with the far point maps, depth, normal
+    and motion prepasses 3, the transmission texture every 3D camera has 1, the sun
+    visibility 2 + 2, the ambient occlusion 1, the RTGI volume 1; #5077; no tonemapping table, for such
+    views are HDR; the skin colour's two are storage textures, another limit), and two more
     for a reflection cube on a device without binding arrays; the fullest material drawn holds 12 when not
     bindless (the NIF material's: StandardMaterial's 8 with `pbr_specular_textures`, its own 4; the folded
     terrain's 27 are drawn with bindless textures alone) and 10 when the
     world's materials are bindless (the sky's, which stays non-bindless). So the fullest pipeline
-    needs 24 not bindless, 20 bindless. The
+    needs 27 not bindless, 23 bindless. The
     arrays are bound only while the Volumetric clouds row is on with Cloud shadows (`volume_layout`),
     and when the fullest count (measured once, when they are first wanted, from bevy_pbr's own layout
     and the materials' derived layouts on the device) plus 4 fits the limit; otherwise the views
     take the weather-only layout (no bindings 45-46, no `NVF_CLOUD_VOLUME`: the shader compiles
     without the reader and K is the layers'), logged in one line `cloud shadows: ...`
     (sun_visibility.rs `CloudVolumeRoom`, tests `cloud_volume_room_decides_the_layout`,
-    `the_weather_only_layout_leaves_out_bindings_45_and_46`, `shader_variants_are_valid_wgsl`).
-    So the arrays need 28 not bindless, 24 bindless, the margin included; an adapter with 16 keeps the
+    `the_weather_only_layout_leaves_out_bindings_45_and_46`, `fullest_view_textures_are_the_layouts`,
+    `shader_variants_are_valid_wgsl`).
+    So the arrays need 31 not bindless, 27 bindless, the margin included; an adapter with 16 keeps the
     weather-only layout. Either row's switch asks for the other layout's pipelines, kept
     from then on, as the Cloud shadows row's switch does without the volume.
   - *K*: `1 - strength (1 - exp(-depth))` with the layers' strength (`STRENGTH`, the calibration aid
@@ -4652,6 +4654,18 @@ surface takes the light loop's flat physical ambient in place of the sky's image
 surface. Two cubes at once (the sky's for all, the room's for authored materials) are a
 follow-up.
 
+The reflection cube (reflection_sky.rs) is built in display values, as in the display-value
+look: its sun lobe, its ground and its room mix the directional light with the weather's or
+the cell's ambient and the lamps. Under this row sky.rs gives the directional light a linear
+colour and the row's gain (`PHYSICAL_SUN_GAIN`, by night `PHYSICAL_MOON_GAIN`, indoors
+`PHYSICAL_INTERIOR_DIR_GAIN`), so `reflection_sky::directional` encodes the colour back to
+display values and divides that gain out (`sky::physical_directional_gain`) before the cube
+uses it (#5133) [design]. Read as display values, the sun came into the cube about 68 times
+too bright by day and the ground below the horizon was held at white [hypothesis: worked
+from the code, LootJunkieAzza/NVForever#5133; not yet seen running]. By day the round trip
+is close, not exact: the physical sun's colour is the weather's sunlight blended toward the
+atmosphere's transmittance (sky.rs `physical_sun_color`).
+
 [design, #3827] An addition of NVForever's own for the enhanced look: not a fact about the
 original game, never a parity item, and never to be used to explain a difference from the
 original's frames. Off in both presets; with every row below off, the picture is the
@@ -4678,6 +4692,16 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   "Real Shading in Unreal Engine 4"; the 0.22 and 0.09 put a lamp's light at about 0.35 R
   where the display-value falloff had it in the rooms checked]. Light colours are decoded
   from sRGB to linear light (`PHYSICAL_SPECULAR_EDITS`).
+- *The flashlight on first-person shapes*: as in the display-value look (#3121, #3280), the
+  player's flashlight lights the arms, the held weapon and the Pip-Boy (`FIRST_PERSON_DEPTH`)
+  at 0.15 of its diffuse light and 0.10 of its specular light (#5133) [design]. Here a
+  light's diffuse and specular light come from Bevy as one sum, so for the flashlight on
+  those shapes the specular part is evaluated again alone and the rest taken as diffuse
+  (display_shader.rs `nvf_first_person_physical`, with the display sum's own
+  `nvf_is_flashlight` and `nvf_first_person_diffuse`); every other light, and the
+  flashlight on every other shape, is unchanged. Without it the physical falloff, which is
+  about 2.4 at the bulb against the display falloff's 1, washed the arms and weapon out when
+  aimed in [hypothesis: worked from the code, LootJunkieAzza/NVForever#5133].
 - *Sky and ambient*: Bevy's flat ambient is replaced in world views by an image-based
   light from cube maps built each time the sky changes (`physical_ibl.rs`): outdoors the
   sky dome's zenith, middle and horizon colours, a sunlit ground below and the sun's disc
@@ -4830,6 +4854,11 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   skin pixel at about its depth (sss_screen.wesl `hairline`), the strand noise widening
   each pixel's reach. It needs nothing of the hair mesh but that it is drawn, so blended
   shells and alpha-tested cards alike (§4, "Hair edges": a per-mesh rule failed).
+- **The flashlight on first-person shapes** (#5133): the skin's, foliage's, hair's and
+  cloth's terms for a point or spot light take the flashlight's first-person diffuse share
+  of §3.25 (0.15, `nvf_first_person_diffuse`), the skin's oil lobe and the sheen included,
+  so the player's arms take the share the display-value look gives them (sss/hook.rs
+  `FIRST_PERSON_SCALE`) [design].
 
 - **Outfits and armour** (under Physical lighting, without an authored set): each shape
   is sorted by its diffuse texture's path into leather, cloth or metal (`nif_spawn.rs`

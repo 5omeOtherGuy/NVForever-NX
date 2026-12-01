@@ -10,19 +10,15 @@ fn incremental_update_and_value_gen_track_real_changes_only() {
     let src = MemSource::default().with("m.xml", xml);
     let mut ui = Ui::new();
     let _menu = ui.load_menu(&src, "m.xml").unwrap();
-    // First update has reshaped_run == 1; second idle update clears reshaped_run,
-    // and next value change builds/uses incremental dependents.
     ui.update();
     assert_eq!(ui.get_float("M/A/user1"), Some(15.0));
     assert_eq!(ui.get_float("M/B/user0"), Some(30.0));
 
-    // Reset reshaped_run on a clean tick, then trigger one update that finishes with reshaped_run == 0.
-    ui.update();
     assert!(ui.set_float("M/A/user0", 20.0));
     ui.update();
     assert_eq!(ui.get_float("M/A/user1"), Some(25.0));
     assert_eq!(ui.get_float("M/B/user0"), Some(50.0));
-    assert!(!ui.dirty_all);
+    assert!(ui.dirty_exprs.is_empty());
 
     // No-op writes leave value_gen unchanged.
     let vgen_before = ui.value_gen();
@@ -79,7 +75,7 @@ fn set_trait_expr_invalidates_incremental_dependents_and_reevaluates() {
     ui.update();
     assert!(ui.set_float("M/A/user0", 20.0));
     ui.update();
-    assert!(!ui.dirty_all);
+    assert!(ui.dirty_exprs.is_empty());
 
     let a_id = ui.find_tile("M/A").unwrap();
     ui.set_trait_expr(
@@ -96,7 +92,7 @@ fn set_trait_expr_invalidates_incremental_dependents_and_reevaluates() {
             },
         ],
     );
-    assert!(ui.dirty_all);
+    assert!(!ui.dirty_exprs.is_empty());
     ui.update();
     assert_eq!(ui.get_float("M/A/user1"), Some(102.0));
     assert_eq!(ui.get_float("M/B/user0"), Some(204.0));

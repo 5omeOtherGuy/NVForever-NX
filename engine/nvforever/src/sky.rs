@@ -352,6 +352,19 @@ const PHYSICAL_SUN_GAIN: f32 = 6.8;
 const PHYSICAL_MOON_GAIN: f32 = 1.2;
 const PHYSICAL_INTERIOR_DIR_GAIN: f32 = 0.85;
 
+/// The gain Physical lighting puts on the directional light's illuminance over the
+/// display-value sum's (which has none): indoors `PHYSICAL_INTERIOR_DIR_GAIN`, outdoors
+/// `PHYSICAL_SUN_GAIN` by day and `PHYSICAL_MOON_GAIN` by night. The one source of the gain
+/// for [`aim_sun`] and the interior light (`update_sky`), and for reflection_sky.rs, which
+/// divides it out again since its cube takes the light in display values (#5133).
+pub(crate) fn physical_directional_gain(interior: bool, sun_up: bool) -> f32 {
+    match (interior, sun_up) {
+        (true, _) => PHYSICAL_INTERIOR_DIR_GAIN,
+        (false, true) => PHYSICAL_SUN_GAIN,
+        (false, false) => PHYSICAL_MOON_GAIN,
+    }
+}
+
 /// Earth atmosphere constants (Hillaire EGSR 2020 / Nishita, km) tuned for Mojave elevation (~1.1 km).
 const ATMO_RE: f32 = 6360.0;
 const ATMO_RA: f32 = 6460.0;
@@ -769,6 +782,17 @@ impl Choice {
     fn entry(&self) -> WeatherChoice {
         WeatherChoice { weather: self.weather.form_id, chance: self.chance, global: self.global.as_ref().map(|g| g.id) }
     }
+}
+
+/// Whether the camera is indoors, the one rule of the outdoor sun's consumers (the sun visibility,
+/// the cloud shadows, the volumetric clouds, the light in the air; #5077): the streamer holds an
+/// interior cell, or the sky has interior lighting. world.rs sets `Streamer::interior` for every
+/// interior but [`SkyState::interior`] only for a cell that brings lighting of its own, so the sky's
+/// alone calls a cell without its own lighting outdoors [verified against the code]. Either
+/// resource absent counts as not saying indoors; a caller that needs the sky to call it outdoors
+/// checks that the sky is there.
+pub fn indoors(streamer: Option<&crate::world::Streamer>, sky: Option<&SkyState>) -> bool {
+    streamer.is_some_and(|s| s.interior.is_some()) || sky.is_some_and(|s| s.interior.is_some())
 }
 
 /// Value of a gating global at `hour`: the simulation's value when it runs, else the
@@ -1321,6 +1345,19 @@ impl SkyState {
         self.sun_hour.unwrap_or(self.hour)
     }
 
+    /// Direction towards the sun light, in Bevy's axes (also below the horizon), from
+    /// [`Self::sun_light_hour`]: what `update_sky` hands [`aim_sun`].
+    pub(crate) fn sun_light_dir(&self) -> Vec3 {
+        game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH))
+    }
+
+    /// Physical lighting's gain on the directional light as `update_sky` sets it now
+    /// ([`physical_directional_gain`]): the interior's, else the sun's or the moon's by
+    /// whether [`Self::sun_light_dir`] is above the horizon, the test [`aim_sun`] makes.
+    pub(crate) fn physical_directional_gain(&self) -> f32 {
+        physical_directional_gain(self.interior.is_some(), self.sun_light_dir().y >= 0.0)
+    }
+
     /// Advance a weather fade by `hours` of game time.
     fn advance_fade(&mut self, hours: f32) {
         if self.prev.is_some() {
@@ -1577,7 +1614,7 @@ impl SkyState {
     pub(crate) fn physical_cloud_light(&self) -> CloudDaylight {
         let sun_dir = self.sun_dir().normalize_or(Vec3::Y);
         let horizon_ray = (Self::across_sun(sun_dir) * 0.9975 + Vec3::Y * 0.07).normalize();
-        let gain = if sun_dir.y >= 0.0 { PHYSICAL_SUN_GAIN } else { PHYSICAL_MOON_GAIN };
+        let gain = physical_directional_gain(false, sun_dir.y >= 0.0);
         let upper = self.physical_dome(self.color(ColorType::SkyUpper), Vec3::Y);
         let horizon = self.physical_dome(self.color(ColorType::Horizon), horizon_ray);
         CloudDaylight {
@@ -2925,7 +2962,7 @@ pub fn update_sky(
             let physical = nvf_assets::authored::physical_pbr();
             let display_color = crate::lights::display_color(shown(l.directional));
             light.color = if physical { to_color(l.directional.map(fnv_world::sky::srgb_to_linear)) } else { display_color };
-            let gain = if physical { PHYSICAL_INTERIOR_DIR_GAIN } else { 1.0 };
+            let gain = if physical { physical_directional_gain(true, false) } else { 1.0 };
             let display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
             light.illuminance = display * gain;
             (sky.display_lights.sun_color, sky.display_lights.sun_illuminance) = (display_color, display);
@@ -2943,7 +2980,6 @@ pub fn update_sky(
         return;
     }
     *last_interior_fog = None;
-    let c = &sky.climate;
 
     // Follow the camera every frame; clouds drift with their ONAM speeds. The dome is
     // shrunk to nothing in interiors: give it its size back (the sun disc and glare are
@@ -2958,7 +2994,7 @@ pub fn update_sky(
     }
     // The sun light turns with the game clock every frame, not with the sky's half-minute
     // steps (`SkyState::sun_light_hour`); its colour still changes with the sky below.
-    let light_dir = to_bevy.rotation * Vec3::from_array(sun_direction(c, sky.sun_light_hour(), SUN_SOUTH));
+    let light_dir = sky.sun_light_dir();
     let moon_mult = sky.moon_brightness_multiplier();
     if let Ok((mut light, mut t)) = sun.single_mut() {
         let full = PI * unit * sky.sun_scale() * sun_mod;
@@ -3110,10 +3146,13 @@ pub(crate) fn sun_illuminance(sun_y: f32, full: f32, moon_mult: f32, physical: b
     // is about twice it, Dead Money's West Town's under half) [hypothesis].
     // When `MoonlightNVSE.ini` is absent or disabled `moon_mult` is 1.0 and nighttime
     // illuminance stays bit-for-bit identical to vanilla.
+    // Physical lighting's gain, by the same test of the sun's height as the share's below
+    // (`SkyState::physical_directional_gain` repeats it for the reflection cube).
+    let gain = if physical { physical_directional_gain(false, sun_y >= 0.0) } else { 1.0 };
     let share = if sun_y >= 0.0 {
-        SUN_SHARE * if physical { PHYSICAL_SUN_GAIN } else { 1.0 }
+        SUN_SHARE * gain
     } else {
-        let moon = MOON_SHARE * if physical { PHYSICAL_MOON_GAIN } else { 1.0 };
+        let moon = MOON_SHARE * gain;
         if moon_mult == 1.0 { moon } else { moon * moon_mult }
     };
     full * (sun_y.abs() / HORIZON_FADE.sin()).min(1.0) * share

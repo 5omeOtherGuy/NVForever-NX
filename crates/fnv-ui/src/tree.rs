@@ -178,15 +178,15 @@ const RESHAPED_RUN_WARNING: u32 = 120;
 /// Sentinel id for [`DEAD`] tiles in `const` contexts [design].
 const DEAD_ID: TileId = TileId { tree: 0, index: 0, gen: 0 };
 
-/// Fast non-cryptographic integer hasher for `(u32, u32)` dependency keys [design].
+/// Fast non-cryptographic integer hasher for tile/index dependency maps [design].
 #[derive(Default)]
-struct FastPairHasher(u64);
+struct IndexHasher(u64);
 
-impl std::hash::Hasher for FastPairHasher {
+impl std::hash::Hasher for IndexHasher {
     #[inline(always)]
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
-            self.0 = self.0.wrapping_mul(0x517c_c1b7_2722_0a95).wrapping_add(u64::from(b));
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
     }
 
@@ -196,12 +196,19 @@ impl std::hash::Hasher for FastPairHasher {
     }
 
     #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline(always)]
     fn finish(&self) -> u64 {
         self.0 ^ (self.0 >> 32)
     }
 }
 
-type FastPairMap<V> = HashMap<(u32, u32), V, std::hash::BuildHasherDefault<FastPairHasher>>;
+type IndexMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IndexHasher>>;
+type IndexSet<K> = HashSet<K, std::hash::BuildHasherDefault<IndexHasher>>;
+type FastPairMap<V> = IndexMap<(u32, u32), V>;
 
 /// Deterministic case-insensitive 64-bit FNV-1a hash of a tile name for scoped
 /// structural invalidation [design]. A hash collision can only trigger an extra
@@ -216,7 +223,7 @@ fn name_key(name: &str) -> u64 {
     h
 }
 
-fn bump_name_version(versions: &mut HashMap<u64, u64>, key: u64) {
+fn bump_name_version(versions: &mut IndexMap<u64, u64>, key: u64) {
     *versions.entry(key).or_insert(0) += 1;
 }
 
@@ -260,6 +267,13 @@ enum StructDep {
     /// `Src::Named(name)` inside `root`: valid while `root` is live and
     /// `descendant_name_version(root, key) == seen`.
     DescendantName { root: TileId, key: u64, seen: u64 },
+}
+
+/// Changes outside an expression's own menu that can change its source binding [design].
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum ShapeWatch {
+    Root(TileId),
+    RootName(u64),
 }
 
 impl TileId {
@@ -397,6 +411,10 @@ pub struct Tile {
     /// Case-insensitive FNV-1a hashes parallel to `traits` so [`Tile::trait_index`]
     /// scans packed `u64`s instead of chasing `Trait`/`String` pointers [design].
     trait_hashes: Vec<u64>,
+    /// Open-addressed power-of-2 index (`slot_idx + 1`, `0` = empty) built once a tile
+    /// reaches [`TRAIT_INDEX_HASH_THRESHOLD`] traits so large HUD/mod root tiles resolve
+    /// [`Tile::trait_index`] in O(1) without allocating on small tiles [design].
+    trait_buckets: Vec<u32>,
     /// Indices into `traits` that carry an expression (`expr.is_some()`), kept sorted
     /// ascending so [`Ui::update`] skips plain value traits [design].
     expr_traits: Vec<u32>,
@@ -404,6 +422,18 @@ pub struct Tile {
     /// False once unloaded: [`Ui::tile`] answers such a tile for an id kept past its
     /// tile's unloading.
     pub live: bool,
+}
+
+/// Minimum trait count on a [`Tile`] before maintaining an open-addressed lookup table [design].
+const TRAIT_INDEX_HASH_THRESHOLD: usize = 12;
+
+/// Fast length-checked ASCII case-insensitive equality that hits a direct byte-slice
+/// comparison for the common lowercase-tag case before falling back to ASCII folding [design].
+#[inline(always)]
+fn fast_eq_ascii_ci(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    ab.len() == bb.len() && (ab == bb || ab.eq_ignore_ascii_case(bb))
 }
 
 #[cfg(test)]
@@ -430,9 +460,55 @@ impl Tile {
             root_evaluated: false,
             traits: Vec::new(),
             trait_hashes: Vec::new(),
+            trait_buckets: Vec::new(),
             expr_traits: Vec::new(),
             templates: Vec::new(),
             live: false,
+        }
+    }
+
+    fn rebuild_trait_buckets(&mut self) {
+        let n = self.trait_hashes.len();
+        if n < TRAIT_INDEX_HASH_THRESHOLD {
+            self.trait_buckets.clear();
+            return;
+        }
+        let cap = (n * 2).next_power_of_two();
+        let mask = cap - 1;
+        self.trait_buckets.clear();
+        self.trait_buckets.resize(cap, 0);
+        for (i, &h) in self.trait_hashes.iter().enumerate() {
+            let mut pos = (h as usize) & mask;
+            while self.trait_buckets[pos] != 0 {
+                pos = (pos + 1) & mask;
+            }
+            self.trait_buckets[pos] = (i as u32) + 1;
+        }
+    }
+
+    fn push_trait_hash(&mut self, key: u64) {
+        let idx = self.trait_hashes.len();
+        self.trait_hashes.push(key);
+        let n = idx + 1;
+        if n < TRAIT_INDEX_HASH_THRESHOLD {
+            return;
+        }
+        if self.trait_buckets.is_empty() || n * 2 > self.trait_buckets.len() {
+            self.rebuild_trait_buckets();
+            return;
+        }
+        let mask = self.trait_buckets.len() - 1;
+        let mut pos = (key as usize) & mask;
+        while self.trait_buckets[pos] != 0 {
+            pos = (pos + 1) & mask;
+        }
+        self.trait_buckets[pos] = (idx as u32) + 1;
+    }
+
+    fn remove_trait_hash(&mut self, k: usize) {
+        self.trait_hashes.remove(k);
+        if !self.trait_buckets.is_empty() || self.trait_hashes.len() >= TRAIT_INDEX_HASH_THRESHOLD {
+            self.rebuild_trait_buckets();
         }
     }
 
@@ -450,9 +526,27 @@ impl Tile {
 
     #[inline]
     pub fn trait_index(&self, name: &str) -> Option<usize> {
+        if self.trait_hashes.is_empty() {
+            return None;
+        }
         let key = name_key(name);
+        if !self.trait_buckets.is_empty() {
+            let mask = self.trait_buckets.len() - 1;
+            let mut pos = (key as usize) & mask;
+            loop {
+                let slot = self.trait_buckets[pos];
+                if slot == 0 {
+                    return None;
+                }
+                let i = (slot - 1) as usize;
+                if self.trait_hashes[i] == key && fast_eq_ascii_ci(&self.traits[i].name, name) {
+                    return Some(i);
+                }
+                pos = (pos + 1) & mask;
+            }
+        }
         for (i, &h) in self.trait_hashes.iter().enumerate() {
-            if h == key && self.traits[i].name.eq_ignore_ascii_case(name) {
+            if h == key && fast_eq_ascii_ci(&self.traits[i].name, name) {
                 return Some(i);
             }
         }
@@ -486,7 +580,7 @@ pub enum Count {
 pub struct Ui {
     /// [design] Evaluated list entries and cumulative outcomes for this tree's lifetime.
     pub uio: crate::uio::Report,
-    uio_tiles: HashSet<TileId>,
+    uio_tiles: IndexSet<TileId>,
     /// The tiles by slot; an unloaded tile's slot holds a dead tile until it is used again.
     tiles: Vec<Tile>,
     /// Each slot's generation, one up each time its tile is unloaded.
@@ -504,28 +598,30 @@ pub struct Ui {
     /// `GetUIFloatAlt` calls on unchanged tree shapes avoid repeated full-tree walks [design].
     trait_path_cache_last: HashMap<String, Option<(TileId, usize)>>,
     trait_path_cache_first: HashMap<String, Option<(TileId, usize)>>,
-    /// Reverse dependency map for incremental [`Ui::update`]: maps a source
-    /// `(tile_slot, trait_idx)` to the expression `(tile_slot, trait_idx)` entries that
-    /// read it, rebuilt on structural changes (`dirty_all`) [design].
+    /// Maps a source `(tile_slot, trait_idx)` to the expression `(tile_slot, trait_idx)`
+    /// entries that read it [design].
     dependents: FastPairMap<Vec<(u32, u32)>>,
-    /// Expression `(tile_slot, trait_idx)` entries queued for incremental [`Ui::update`]
-    /// when a plain trait value changes without a structural shape change [design].
+    /// Structural subscriptions for cross-menu source bindings [design].
+    shape_watchers: IndexMap<ShapeWatch, IndexSet<(u32, u32)>>,
+    expression_watches: FastPairMap<Vec<ShapeWatch>>,
+    /// Roots whose shape changed since the last [`Ui::update`] [design].
+    dirty_roots: IndexSet<TileId>,
+    /// Root names added or unloaded since the last [`Ui::update`] [design].
+    dirty_root_names: IndexSet<u64>,
+    /// Expression slots queued by writes or structural mutations [design].
     dirty_exprs: Vec<(u32, u32)>,
-    /// True when the next [`Ui::update`] must scan all live expression traits and rebuild
-    /// [`Ui::dependents`] (after any structural change, expression replacement, or load) [design].
-    dirty_all: bool,
     /// Bumped whenever a root tile is added, unloaded, or renamed; fast-path guard for
     /// cross-menu [`StructDep::RootName`] checks [design].
     roots_shape: u64,
     /// Per-root-name structural versions (keyed by [`name_key`]) for cross-menu lookups
     /// (`sibling(Menu)` on a root, or `Named(Menu)` falling through to `root_named`) [design].
-    root_name_versions: HashMap<u64, u64>,
+    root_name_versions: IndexMap<u64, u64>,
     /// Per-root descendant-name structural versions (keyed by [`name_key`]), populated
     /// only after a root has evaluated expressions and removed when the root unloads [design].
-    descendant_name_versions: HashMap<TileId, HashMap<u64, u64>>,
+    descendant_name_versions: IndexMap<TileId, IndexMap<u64, u64>>,
     /// First descendant of each lower-case name per root in file order, invalidated only
     /// for the root whose tiles changed [design].
-    root_names: HashMap<TileId, OnceLock<HashMap<String, TileId>>>,
+    root_names: IndexMap<TileId, OnceLock<HashMap<String, TileId>>>,
     /// This tree's number, in every [`TileId`] it makes ([`Ui::new`]).
     tree: u32,
     /// Monotonic per-instance identity assigned in [`Ui::new`] so external caches keyed by
@@ -567,7 +663,7 @@ pub struct Ui {
     /// a loose UIO include's) each root tile holds, itself included, by root: kept where
     /// tiles are made, unloaded or change origin, so [`Ui::has_mod_added_tiles`] walks
     /// nothing [design: maintainer's review of #902, #938].
-    mod_tiles: HashMap<TileId, usize>,
+    mod_tiles: IndexMap<TileId, usize>,
     /// What loading mended or left out, one line each.
     pub warnings: Vec<String>,
     /// The game strings (`&-sName;`) read into traits so far, by lower-case name, and
@@ -579,6 +675,9 @@ pub struct Ui {
     /// Expressions [`Ui::update`] worked out (not skipped), for the tests.
     #[cfg(test)]
     pub(crate) evaluations: usize,
+    /// Expressions visited (evaluated or checked) by [`Ui::update`], for scoped-work tests.
+    #[cfg(test)]
+    pub(crate) expression_visits: usize,
     /// Work every expression out at every pass as before #1039, for the tests to compare.
     #[cfg(test)]
     pub(crate) never_skip: bool,
@@ -683,13 +782,14 @@ impl Ui {
 
     /// Records a real structural shape change (tile/trait/template addition, removal, or
     /// tile rename) without invalidating unrelated menus [design].
-    fn bump_shape(&mut self) {
+    fn bump_shape(&mut self, tile: TileId) {
         self.shape += 1;
         self.value_gen += 1;
         self.reshaped_by = self.op;
         self.trait_path_cache_last.clear();
         self.trait_path_cache_first.clear();
-        self.dirty_all = true;
+        self.dirty = true;
+        self.dirty_roots.insert(self.root_of(tile));
     }
 
     /// Monotonic counter bumped only when a trait value actually changes or tree shape
@@ -761,8 +861,6 @@ impl Ui {
     }
 
     fn new_tile(&mut self, kind: &str, name: &str, parent: Option<TileId>, origin: Origin) -> TileId {
-        self.dirty = true;
-        self.bump_shape();
         let path_lower = match parent {
             Some(p) => {
                 let p_path = &self.tile(p).path_lower;
@@ -806,8 +904,11 @@ impl Ui {
             self.tiles[id.index as usize].root_shape = 1;
             self.root_names.insert(id, OnceLock::new());
             self.roots_shape += 1;
-            bump_name_version(&mut self.root_name_versions, name_key(name));
+            let key = name_key(name);
+            bump_name_version(&mut self.root_name_versions, key);
+            self.dirty_root_names.insert(key);
         }
+        self.bump_shape(id);
         if self.tile(id).origin.mod_added() {
             self.count_mod_tile(id, true);
         }
@@ -868,7 +969,7 @@ impl Ui {
         if let Some(slot) = self.slot(g) {
             if self.tiles[slot].origin != origin {
                 self.tiles[slot].origin = origin.clone();
-                self.bump_shape();
+                self.bump_shape(g);
             }
         }
         if counted != (self.tile(g).live && self.is_mod_added(g)) {
@@ -985,7 +1086,7 @@ impl Ui {
                 // Re-injecting an identical template is a no-op [design].
                 if !self.tiles[slot].templates.iter().any(|tp| tp.name.eq_ignore_ascii_case(&name) && nodes_same(&tp.body, &body, true)) {
                     self.tiles[slot].templates.push(Template { name, body });
-                    self.bump_shape();
+                    self.bump_shape(tile);
                 }
             } else if e.is("include") {
                 let file = e.attr("src").unwrap_or("");
@@ -1081,6 +1182,9 @@ impl Ui {
         let existing = self.tile(tile).trait_index(&e.name);
         let write_serial = self.next_write_serial();
         let slot = self.slot(tile).expect("a loaded tile");
+        if let Some(k) = existing {
+            self.forget_expression(tile, k as u32);
+        }
         match existing {
             // Updating an existing trait slot in-place does not change tile hierarchy,
             // names, or trait existence/indices, so it avoids reshaping the tree [design].
@@ -1093,7 +1197,6 @@ impl Ui {
                     old.value = Value::default();
                     old.expr = Some(ops);
                     old.changed = gen;
-                    self.value_gen += 1;
                     old.write_serial = write_serial;
                     old.evaluated = 0;
                     old.built_in_label = built_in_label;
@@ -1101,11 +1204,11 @@ impl Ui {
                     old.struct_deps.clear();
                     old.seen_valid = false;
                     self.tiles[slot].mark_expr_trait(k as u32);
+                    self.value_gen += 1;
                     self.dirty = true;
-                    self.dirty_all = true;
+                    self.queue_trait_change(tile, k as u32, true);
                 }
                 None => {
-                    let had_expr = self.tiles[slot].traits[k].expr.is_some();
                     let differs = value.differs(&self.tiles[slot].traits[k].value);
                     let old = &mut self.tiles[slot].traits[k];
                     old.name = e.name.clone();
@@ -1124,9 +1227,7 @@ impl Ui {
                         self.tiles[slot].traits[k].changed = gen;
                         self.value_gen += 1;
                         self.dirty = true;
-                        self.dirty_all = true;
-                    } else if had_expr {
-                        self.dirty_all = true;
+                        self.queue_trait_change(tile, k as u32, false);
                     }
                 }
             },
@@ -1140,7 +1241,7 @@ impl Ui {
                 new.built_in_label = built_in_label;
                 let idx = self.tiles[slot].traits.len() as u32;
                 self.tiles[slot].traits.push(new);
-                self.tiles[slot].trait_hashes.push(key);
+                self.tiles[slot].push_trait_hash(key);
                 if has_expr {
                     self.tiles[slot].expr_traits.push(idx);
                 }
@@ -1149,7 +1250,7 @@ impl Ui {
                     self.tiles[slot].explicit_childcount = true;
                 }
                 self.dirty = true;
-                self.bump_shape();
+                self.bump_shape(tile);
             }
         }
     }
@@ -1193,10 +1294,15 @@ impl Ui {
             self.descendant_name_versions.remove(&id);
             self.roots_shape += 1;
             bump_name_version(&mut self.root_name_versions, root_key);
+            self.dirty_root_names.insert(root_key);
         }
-        self.dirty = true;
-        self.bump_shape();
+        self.bump_shape(id);
         for &t in &gone {
+            if !self.tile(t).expr_traits.is_empty() {
+                for k in self.tile(t).expr_traits.clone() {
+                    self.forget_expression(t, k);
+                }
+            }
             let i = t.index as usize;
             self.tiles[i] = Tile::dead();
             self.slot_gens[i] = self.slot_gens[i].wrapping_add(1);
@@ -1204,7 +1310,7 @@ impl Ui {
         }
         // Forget what was kept by the tiles' ids, so nothing grows as menus open and close.
         if !self.uio_tiles.is_empty() || !self.code_written.is_empty() {
-            let gone: HashSet<TileId> = gone.into_iter().collect();
+            let gone: IndexSet<TileId> = gone.into_iter().collect();
             self.uio_tiles.retain(|t| !gone.contains(t));
             self.code_written.retain(|(t, _), _| !gone.contains(t));
         }
@@ -1457,7 +1563,7 @@ impl Ui {
             tr.built_in_label = None;
             tr.evaluated = gen;
             tr.seen_valid = false;
-            if tr.expr.is_some() && !self.dirty_all {
+            if tr.expr.is_some() {
                 self.dirty_exprs.push((t.index, k as u32));
             }
             return true;
@@ -1518,6 +1624,9 @@ impl Ui {
             tr.built_in_label = None;
             tr.evaluated = gen;
             tr.seen_valid = false;
+            if tr.expr.is_some() {
+                self.dirty_exprs.push((tile.index, k as u32));
+            }
         } else {
             self.set_at(tile, k, Value::Str(value.to_string()));
         }
@@ -1530,13 +1639,13 @@ impl Ui {
             None => {
                 let slot = self.slot(tile).expect("a loaded tile");
                 self.tiles[slot].traits.push(Trait::new(name.to_string(), Value::default(), None, 0));
-                self.tiles[slot].trait_hashes.push(name_key(name));
+                self.tiles[slot].push_trait_hash(name_key(name));
                 self.tiles[slot].traits_shape += 1;
                 if name.eq_ignore_ascii_case("childcount") {
                     self.tiles[slot].explicit_childcount = true;
                 }
                 self.dirty = true;
-                self.bump_shape();
+                self.bump_shape(tile);
                 self.tiles[slot].traits.len() - 1
             }
         }
@@ -1558,6 +1667,7 @@ impl Ui {
         let gen = self.gen;
         let write_serial = self.next_write_serial();
         let slot = self.slot(tile).expect("a loaded tile");
+        self.forget_expression(tile, k as u32);
         let tr = &mut self.tiles[slot].traits[k];
         tr.expr = Some(ops);
         tr.changed = gen;
@@ -1568,8 +1678,9 @@ impl Ui {
         tr.struct_deps.clear();
         tr.seen_valid = false;
         self.tiles[slot].mark_expr_trait(k as u32);
+        self.value_gen += 1;
         self.dirty = true;
-        self.dirty_all = true;
+        self.queue_trait_change(tile, k as u32, true);
     }
 
     /// [design] The setting whose built-in label `name` of `tile` still holds as the file wrote
@@ -1647,7 +1758,6 @@ impl Ui {
         let differs = v.differs(&tr.value);
         if differs {
             tr.changed = gen;
-            self.value_gen += 1;
             self.dirty = true;
             self.trait_changes += 1;
         }
@@ -1659,15 +1769,21 @@ impl Ui {
         tr.evaluated = gen;
         tr.seen_valid = false;
         let has_expr = tr.expr.is_some();
-        if !self.dirty_all {
-            if differs {
-                if let Some(deps) = self.dependents.get(&(t.index, k as u32)) {
-                    self.dirty_exprs.extend_from_slice(deps);
-                }
-            }
-            if has_expr {
-                self.dirty_exprs.push((t.index, k as u32));
-            }
+        if differs {
+            self.value_gen += 1;
+            self.queue_trait_change(t, k as u32, has_expr);
+        } else if has_expr {
+            self.dirty_exprs.push((t.index, k as u32));
+        }
+    }
+
+    fn queue_trait_change(&mut self, tile: TileId, index: u32, expression: bool) {
+        let key = (tile.index, index);
+        if let Some(readers) = self.dependents.get(&key) {
+            self.dirty_exprs.extend_from_slice(readers);
+        }
+        if expression {
+            self.dirty_exprs.push(key);
         }
     }
 
@@ -1685,24 +1801,47 @@ impl Ui {
         // keep theirs. The kept sources name traits by index, and those after it move down one:
         // a second removal before the next update must find the right readers too.
         let k32 = k as u32;
-        for t in self.tiles.iter_mut().filter(|t| t.live) {
-            for tr in &mut t.traits {
+        self.dirty_exprs.retain_mut(|(id, index)| {
+            if *id != tile.index {
+                return true;
+            }
+            if *index == k32 {
+                return false;
+            }
+            if *index > k32 {
+                *index -= 1;
+            }
+            true
+        });
+        for (id, t) in self.tiles.iter_mut().enumerate().filter(|(_, t)| t.live) {
+            for (index, tr) in t.traits.iter_mut().enumerate() {
                 let mut read = false;
-                for source in tr.sources.iter_mut().filter(|s| s.0 == tile) {
-                    read |= source.1 == k32;
+                tr.sources.retain_mut(|source| {
+                    if source.0 != tile {
+                        return true;
+                    }
+                    if source.1 == k32 {
+                        read = true;
+                        return false;
+                    }
                     if source.1 > k32 {
                         source.1 -= 1;
                     }
-                }
+                    true
+                });
                 if read {
                     tr.evaluated = 0;
+                    let index = index as u32;
+                    if id != tile.index as usize || index != k32 {
+                        let new_index = index - u32::from(id == tile.index as usize && index > k32);
+                        self.dirty_exprs.push((id as u32, new_index));
+                    }
                 }
-                tr.sources.retain(|&(s, j)| !(read && s == tile && j == k32));
             }
         }
         let slot = self.slot(tile).expect("a loaded tile");
         self.tiles[slot].traits.remove(k);
-        self.tiles[slot].trait_hashes.remove(k);
+        self.tiles[slot].remove_trait_hash(k);
         self.tiles[slot].expr_traits.retain_mut(|x| {
             if *x == k32 {
                 return false;
@@ -1716,7 +1855,8 @@ impl Ui {
         if name.eq_ignore_ascii_case("childcount") {
             self.tiles[slot].explicit_childcount = false;
         }
-        self.bump_shape();
+        self.reindex_expressions();
+        self.bump_shape(tile);
         self.gen += 1;
         self.dirty = true;
         true
@@ -1904,50 +2044,111 @@ impl Ui {
 
     // ---- working traits out -----------------------------------------------------------
 
-    /// Rebuild reverse dependency edges from all live expression traits' recorded `sources`,
-    /// reusing existing inner `Vec` capacities to avoid heap churn on HUD tile reshapes [design].
-    fn rebuild_dependents(&mut self) {
-        for list in self.dependents.values_mut() {
-            list.clear();
-        }
-        let mut active_edges = 0usize;
-        for id in 0..self.tiles.len() {
-            if !self.tiles[id].live {
-                continue;
-            }
-            for k in 0..self.tiles[id].traits.len() {
-                let tr = &self.tiles[id].traits[k];
-                if tr.expr.is_none() || tr.sources.is_empty() {
-                    continue;
+    /// Drop an expression's subscriptions before replacing its operations or tile [design].
+    fn forget_expression(&mut self, tile: TileId, index: u32) {
+        let key = (tile.index, index);
+        for &(source, trait_index) in &self.tiles[tile.index as usize].traits[index as usize].sources {
+            let source_key = (source.index, trait_index);
+            if let std::collections::hash_map::Entry::Occupied(mut entry) = self.dependents.entry(source_key) {
+                entry.get_mut().retain(|reader| *reader != key);
+                if entry.get().is_empty() {
+                    entry.remove();
                 }
-                let dst = (id as u32, k as u32);
-                for &(src_tile, src_k) in &tr.sources {
-                    let list = self.dependents.entry((src_tile.index, src_k)).or_default();
-                    if list.last().copied() != Some(dst) {
-                        list.push(dst);
-                        active_edges += 1;
+            }
+        }
+        if let Some(watches) = self.expression_watches.remove(&key) {
+            for watch in watches {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = self.shape_watchers.entry(watch) {
+                    entry.get_mut().remove(&key);
+                    if entry.get().is_empty() {
+                        entry.remove();
                     }
                 }
             }
         }
-        if self.dependents.len() > active_edges.saturating_mul(2).saturating_add(128) {
-            self.dependents.retain(|_, v| !v.is_empty());
+    }
+
+    fn index_expression(&mut self, tile: TileId, index: u32) {
+        let key = (tile.index, index);
+        let entry = &self.tiles[tile.index as usize];
+        let root = entry.root;
+        let tr = &entry.traits[index as usize];
+        let mut watches = Vec::new();
+        let mut watch_root = |other| {
+            let watch = ShapeWatch::Root(other);
+            if other != root && !watches.contains(&watch) {
+                watches.push(watch);
+            }
+        };
+        for &(source, trait_index) in &tr.sources {
+            let source_slot = source.index as usize;
+            if self.slot_gens.get(source_slot) != Some(&source.gen) || !self.tiles[source_slot].live {
+                continue;
+            }
+            watch_root(self.tiles[source_slot].root);
+            let readers = self.dependents.entry((source.index, trait_index)).or_default();
+            if readers.last() != Some(&key) {
+                readers.push(key);
+            }
+        }
+        for &dep in &tr.struct_deps {
+            match dep {
+                StructDep::Children { tile, .. } | StructDep::ChildCount { tile } | StructDep::MissingTrait { tile, .. } => watch_root(self.root_of(tile)),
+                StructDep::DescendantName { root, .. } => watch_root(root),
+                StructDep::RootName { .. } => {}
+            }
+        }
+        watches.extend(tr.struct_deps.iter().filter_map(|dep| match *dep {
+            StructDep::RootName { key, .. } => Some(ShapeWatch::RootName(key)),
+            _ => None,
+        }));
+        for &watch in &watches {
+            self.shape_watchers.entry(watch).or_default().insert(key);
+        }
+        if !watches.is_empty() {
+            self.expression_watches.insert(key, watches);
         }
     }
 
-    /// Register any new reverse dependency edges for expression `(id, k)` after evaluation.
-    fn register_expr_dependents(&mut self, id: u32, k: u32, sources: &[(TileId, u32)]) {
-        let dst = (id, k);
-        for &(src_tile, src_k) in sources {
-            let list = self.dependents.entry((src_tile.index, src_k)).or_default();
-            if !list.contains(&dst) {
-                list.push(dst);
+    /// Explicit trait removal compacts indices, including the indices read by other menus [design].
+    fn reindex_expressions(&mut self) {
+        self.dependents.clear();
+        self.shape_watchers.clear();
+        self.expression_watches.clear();
+        for id in 0..self.tiles.len() {
+            if !self.tiles[id].live {
+                continue;
+            }
+            let tile = self.id_at(id);
+            for offset in 0..self.tiles[id].expr_traits.len() {
+                self.index_expression(tile, self.tiles[id].expr_traits[offset]);
             }
         }
     }
 
-    /// Evaluate a single expression trait `(id, k)` if not skipped; returns `true` if its
-    /// value changed.
+    fn queue_structural_changes(&mut self) {
+        let mut subtree = Vec::new();
+        for root in self.dirty_roots.drain() {
+            if let Some(readers) = self.shape_watchers.get(&ShapeWatch::Root(root)) {
+                self.dirty_exprs.extend(readers);
+            }
+            subtree.push(root);
+            while let Some(tile) = subtree.pop() {
+                if let Some(entry) = self.tiles.get(tile.index as usize).filter(|entry| {
+                    entry.live && self.slot_gens[tile.index as usize] == tile.gen
+                }) {
+                    self.dirty_exprs.extend(entry.expr_traits.iter().map(|&k| (tile.index, k)));
+                    subtree.extend_from_slice(&entry.children);
+                }
+            }
+        }
+        for name in self.dirty_root_names.drain() {
+            if let Some(readers) = self.shape_watchers.get(&ShapeWatch::RootName(name)) {
+                self.dirty_exprs.extend(readers);
+            }
+        }
+    }
+
     fn eval_trait_slot(
         &mut self,
         id: usize,
@@ -1955,7 +2156,6 @@ impl Ui {
         roots_shape: u64,
         sources: &mut Vec<(TileId, u32)>,
         struct_deps: &mut Vec<StructDep>,
-        register_deps: bool,
     ) -> bool {
         if !self.tiles.get(id).is_some_and(|t| t.live) {
             return false;
@@ -1966,12 +2166,18 @@ impl Ui {
         if tr.expr.is_none() {
             return false;
         }
+        #[cfg(test)]
+        {
+            self.expression_visits += 1;
+        }
         let tid = self.id_at(id);
         let root = self.tiles[id].root;
         let root_slot = self.slot(root);
         let root_shape = root_slot.map_or(0, |r| self.tiles[r].root_shape);
         let root_unchanged = tr.seen_root_shape == root_shape;
         let roots_unchanged = tr.seen_roots_shape == roots_shape;
+        // What it read last (trait sources and structural resolution deps),
+        // unchanged since: working it out would find the same and skip it.
         let skip = tr.evaluated != 0
             && tr.seen_valid
             && tr.struct_deps.iter().all(|&dep| self.struct_dep_holds(dep, tr.evaluated, root_unchanged, roots_unchanged))
@@ -2002,20 +2208,28 @@ impl Ui {
         if let Some(r) = root_slot {
             self.tiles[r].root_evaluated = true;
         }
-        let sources_changed = self.tiles[id].traits[k].sources != *sources;
+        let tr = &self.tiles[id].traits[k];
+        let sources_changed = tr.sources != *sources;
+        let bindings_changed = sources_changed || tr.struct_deps != *struct_deps;
+        if bindings_changed {
+            self.forget_expression(tid, k as u32);
+        }
         let tr = &mut self.tiles[id].traits[k];
         if sources_changed {
             tr.sources.clone_from(sources);
         }
         tr.struct_deps.clone_from(struct_deps);
+        let seen_valid = tr.seen_valid;
         tr.seen_valid = true;
         tr.seen_root_shape = root_shape;
         tr.seen_roots_shape = roots_shape;
         let evaluated_before = tr.evaluated;
-        if register_deps && sources_changed {
-            self.register_expr_dependents(id as u32, k as u32, sources);
+        if bindings_changed {
+            self.index_expression(tid, k as u32);
         }
-        if evaluated_before != 0 && deps <= evaluated_before {
+        // A direct write owns the value until a source changes. A structural rebind
+        // of an evaluated expression also counts as a source change, even to absence.
+        if evaluated_before != 0 && deps <= evaluated_before && !(seen_valid && sources_changed) {
             return false;
         }
         let differs = v.differs(&self.tiles[id].traits[k].value);
@@ -2054,87 +2268,49 @@ impl Ui {
         {
             self.passes = 0;
         }
-        #[cfg(test)]
-        let full_scan = self.dirty_all || self.never_skip;
-        #[cfg(not(test))]
-        let full_scan = self.dirty_all;
-
-        if !full_scan {
-            let mut next_wave = std::mem::take(&mut self.dirty_exprs);
-            let mut current: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
-            let roots_shape = self.roots_shape;
-            for _ in 0..MAX_PASSES {
-                #[cfg(test)]
-                {
-                    self.passes += 1;
-                }
-                for item in next_wave.drain(..) {
-                    current.push(Reverse(item));
-                }
-                let mut this_pass = 0;
-                let mut last: Option<(u32, u32)> = None;
-                while let Some(Reverse((id, k))) = current.pop() {
-                    if last == Some((id, k)) {
-                        continue;
-                    }
-                    last = Some((id, k));
-                    if self.eval_trait_slot(id as usize, k as usize, roots_shape, &mut sources, &mut struct_deps, true) {
-                        this_pass += 1;
-                        if let Some(deps) = self.dependents.get(&(id, k)) {
-                            for &(d_id, d_k) in deps {
-                                if (d_id, d_k) > (id, k) {
-                                    current.push(Reverse((d_id, d_k)));
-                                } else {
-                                    next_wave.push((d_id, d_k));
-                                }
-                            }
-                        }
-                    }
-                }
-                changed += this_pass;
-                if this_pass == 0 {
-                    self.dirty = false;
-                    return changed;
-                }
-            }
-            self.dirty_exprs = next_wave;
-            self.warnings.push(format!("update: traits still changing after {MAX_PASSES} passes (a loop?)"));
-            return changed;
-        }
-
-        self.dirty_exprs.clear();
+        self.queue_structural_changes();
+        let mut next_wave = std::mem::take(&mut self.dirty_exprs);
+        let mut current: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
+        let roots_shape = self.roots_shape;
         for _ in 0..MAX_PASSES {
             #[cfg(test)]
             {
                 self.passes += 1;
+                if self.never_skip {
+                    next_wave.extend(self.tiles.iter().enumerate().filter(|(_, t)| t.live).flat_map(|(id, t)| {
+                        t.expr_traits.iter().map(move |&k| (id as u32, k))
+                    }));
+                }
             }
+            current.extend(next_wave.drain(..).map(Reverse));
             let mut this_pass = 0;
-            let roots_shape = self.roots_shape;
-            for id in 0..self.tiles.len() {
-                if !self.tiles[id].live || self.tiles[id].expr_traits.is_empty() {
+            let mut last = None;
+            while let Some(Reverse((id, k))) = current.pop() {
+                if last == Some((id, k)) {
                     continue;
                 }
-                let expr_len = self.tiles[id].expr_traits.len();
-                for j in 0..expr_len {
-                    let k = self.tiles[id].expr_traits[j] as usize;
-                    if self.eval_trait_slot(id, k, roots_shape, &mut sources, &mut struct_deps, false) {
-                        this_pass += 1;
+                last = Some((id, k));
+                if self.eval_trait_slot(id as usize, k as usize, roots_shape, &mut sources, &mut struct_deps) {
+                    this_pass += 1;
+                    if let Some(deps) = self.dependents.get(&(id, k)) {
+                        for &(d_id, d_k) in deps {
+                            if (d_id, d_k) > (id, k) {
+                                current.push(Reverse((d_id, d_k)));
+                            } else {
+                                next_wave.push((d_id, d_k));
+                            }
+                        }
                     }
                 }
             }
             changed += this_pass;
             if this_pass == 0 {
                 self.dirty = false;
-                if self.reshaped_run == 0 {
-                    self.dirty_all = false;
-                    self.rebuild_dependents();
-                }
+                self.dirty_exprs = next_wave;
                 return changed;
             }
         }
-        if self.reshaped_run == 0 {
-            self.rebuild_dependents();
-        }
+        self.dirty_exprs = next_wave;
         self.warnings.push(format!("update: traits still changing after {MAX_PASSES} passes (a loop?)"));
         changed
     }
@@ -2692,5 +2868,29 @@ mod write_serial_tests {
         assert_eq!(ui.indexed_path_of(children[1]), "BarterMenu/BarterCategories/BC_Category:0");
         assert_eq!(ui.indexed_name_of(children[2]), "BC_Category:1");
         assert_eq!(ui.indexed_name_of(children[3]), "BC_Category:2");
+    }
+
+    #[test]
+    fn trait_index_bucket_table_handles_large_tiles_case_insensitively_and_across_removals() {
+        let mut ui = Ui::new();
+        let src = MemSource::default().with("many.xml", r#"<menu name="Many"/>"#);
+        let root = ui.load_menu(&src, "many.xml").unwrap();
+        for i in 0..24 {
+            ui.set_trait(root, &format!("user{i}"), Value::Num(i as f64));
+        }
+        for i in 0..24 {
+            assert_eq!(ui.tile(root).get(&format!("user{i}")), Some(&Value::Num(i as f64)));
+            assert_eq!(ui.tile(root).get(&format!("USER{i}")), Some(&Value::Num(i as f64)));
+        }
+        assert!(ui.tile(root).get("missing_trait").is_none());
+        assert!(ui.remove_trait(root, "USER5"));
+        assert!(ui.remove_trait(root, "user19"));
+        assert!(ui.tile(root).get("user5").is_none());
+        assert!(ui.tile(root).get("user19").is_none());
+        for i in 0..24 {
+            if i != 5 && i != 19 {
+                assert_eq!(ui.tile(root).get(&format!("User{i}")), Some(&Value::Num(i as f64)));
+            }
+        }
     }
 }

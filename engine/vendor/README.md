@@ -1028,6 +1028,23 @@ spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+[documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
+macOS defaults to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
+wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the
+frame pacing diagnostic asks the existing window surface for its present modes rather
+than constructing another surface from an AppKit view on the render thread.
+
+[observed: M1 Pro, Metal] The base material and its extension can disagree on whether
+the device supports bindless resources. On Apple targets only, `src/combined_bind_group.rs`
+falls back to ordinary bindings for both layouts and entries if either material needs it.
+Mixing binding arrays with ordinary uniform buffers made wgpu reject the `NifSurface`
+layout and every pipeline using it.
+
+[observed: M4 Metal logs on PR #3092] The `NifSurface` allocator can also outgrow the
+base material's 64-entry binding arrays. [observed: M5 Pro, PR #3092] `TerrainLayers`
+hit the same limit in the 9×9 full-detail view. On macOS and iOS, `NifSurface`,
+`NifSurfaceBlend` and `TerrainLayers` use the base material's default slab limit.
+
 [design] `src/view/window/screenshot.rs` clears the destination before the
 screenshot blit. Its fullscreen triangle replaces every pixel with all color
 channels enabled.

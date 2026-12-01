@@ -470,7 +470,8 @@ fn freeze_picture(
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let held_by_photo = photo.is_some_and(|p| p.holds_world());
-    let held_by_cam = free_cam.is_some_and(|f| f.holds_world()) || held_by_photo;
+    // In co-op the console's free camera cannot stop the shared world either.
+    let held_by_cam = (free_cam.is_some_and(|f| f.holds_world()) && !hold.active) || held_by_photo;
     let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam;
     if clock.is_paused() != stop {
         let why = if paused.0 {

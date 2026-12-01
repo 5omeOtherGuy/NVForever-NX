@@ -803,7 +803,7 @@ mod tests {
             PlayerState { emote: EmoteState { phase: emote::ONCE + 1, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: -1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: EMOTE_T_MAX + 1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
-            PlayerState { more: 8, ..at(0.0, 0.0) },
+            PlayerState { more: 16, ..at(0.0, 0.0) },
             PlayerState { more: 0x80, ..at(0.0, 0.0) },
         ];
         for s in bad {

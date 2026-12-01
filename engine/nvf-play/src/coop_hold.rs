@@ -1,4 +1,4 @@
-//! When the shared world stops in co-op [owner, 2026-11-30]: never for one player's menu.
+//! When the shared world stops in co-op (#5225): never for one player's menu.
 //!
 //! In a co-op game a menu, the Pip-Boy, the pause menu, a conversation or the console of one
 //! player does not stop the world while another player is still in play. It stops only when

@@ -38348,7 +38348,7 @@ forbid = [
 ]
 [[scenario]]
 name = "coop-pause-only-when-all-in-menus"
-source = "[owner, 2026-11-30] co-op: one player's pause menu must not stop the shared world; it stops only when every player is in a menu, with a pause symbol top left, and runs again as soon as one leaves"
+source = "#5225 co-op: one player's pause menu must not stop the shared world; it stops only when every player is in a menu, with a pause symbol top left, and runs again as soon as one leaves"
 note = "Hosts a lobby on UDP port 27996 with a test guest (NVF_COOP_TEST_GUEST) that says it is in a menu from 30 s to 60 s after it is let in (NVF_COOP_TEST_GUEST_MENU). The host opens the pause menu at 18 s (the guest is in play: the world runs, no symbol) and again at 46 s (the guest is in a menu: the world is paused for all, the symbol is up); leaving that menu at 52 s lets the world run again"
 areas = ["coop", "menus"]
 paths = ["engine/nvf-play/src/coop_hold.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/sim.rs", "engine/nvf-play/src/script.rs", "engine/nvforever/src/coop.rs", "engine/nvforever/src/coop/test_service.rs", "engine/nvf-coop/src/net.rs"]

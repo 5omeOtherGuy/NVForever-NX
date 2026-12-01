@@ -48,7 +48,7 @@
 //!   `pipboy glance: down (<item> used)`, `pipboy glance: the full Pip-Boy`.
 
 use super::data::travel::FastTravelGo;
-use super::{Phase, PipBoy, PipBoyInput, UsePipBoy};
+use super::{Page, Phase, PipBoy, PipBoyInput, UsePipBoy};
 use crate::bindings::{Control, ControlHold, ControlInput};
 use crate::control::{ControlLocks, PlayerControl};
 use crate::menu::model::{MenuModel, Mode};

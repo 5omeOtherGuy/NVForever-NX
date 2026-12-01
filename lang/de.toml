@@ -801,16 +801,11 @@ name = "Deutsch"
 # [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Pip-Boy-Blick"
 "On: the Pip-Boy Glance key (bind in Controls) raises the whole Pip-Boy as you keep moving, no pause. Q/E pages, Left/Right tabs, Tab the full Pip-Boy." = "An: Die Taste „Pip-Boy-Blick“ (auf dem Reiter Steuerung belegen) hebt den ganzen Pip-Boy, während du dich weiterbewegst, ohne Pause. Q/E Seiten, Links/Rechts Reiter, Tab der volle Pip-Boy."
-"MAP" = "KARTE"
 "WEAPONS" = "WAFFEN"
 "APPAREL" = "KLEIDUNG"
 "AID" = "MEDIZIN"
 "MISC" = "VERSCHIEDENES"
 "AMMO" = "MUNITION"
-"LOCAL MAP" = "LOKALE KARTE"
-"NOTHING" = "NICHTS"
-"{n} U/PX" = "{n} E/PX"
-"WG {weight}/{capacity}" = "GEW {weight}/{capacity}"
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Wird abgeglichen..."

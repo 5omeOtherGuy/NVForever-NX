@@ -705,11 +705,14 @@ impl Plugin for TerrainPlugin {
 
 /// The terrain switches' systems: each flips the folded materials in place, all before the
 /// asset events are sent ([`bevy::asset::AssetEventSystems`]), so a frame's edits reach the
-/// mesh terrain blend's capture refresh (after the events) that same frame.
+/// mesh terrain blend's capture refresh (after the events) that same frame. Anti-tiling runs
+/// before the parallax and the alpha heights, which follow it (anti-tiling keeps both off):
+/// without the order Bevy may run them either way round, a different way per build, and the
+/// smoke scenario `terrain-alpha-height-anti-tiling` checks the heights come after the flip.
 fn add_switch_systems(app: &mut App) {
     app.init_resource::<ParallaxEdits>()
         .init_resource::<AlphaHeightSync>()
-        .add_systems(PostUpdate, (sync_height_blend, sync_anti_tiling, (sync_parallax, alpha_heights_system()).chain()).before(bevy::asset::AssetEventSystems))
+        .add_systems(PostUpdate, (sync_height_blend, (sync_anti_tiling, sync_parallax, alpha_heights_system()).chain()).before(bevy::asset::AssetEventSystems))
         .add_systems(Last, (|mut edits: ResMut<ParallaxEdits>| edits.0.clear(), release_terrain_materials));
 }
 

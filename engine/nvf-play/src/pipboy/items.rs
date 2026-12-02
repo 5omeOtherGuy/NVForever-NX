@@ -464,7 +464,7 @@ pub fn keys(
     pip: Res<PipBoy>,
     (repair, modding): (Res<super::repair::PipRepair>, Res<super::item_mod::PipItemMod>),
     active: Res<ActiveMenu>,
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     (mut wheel,touch_wheel,physical): (MessageReader<MouseWheel>,Option<Res<super::touch_scroll::WheelFrame>>,Option<Res<super::touch_scroll::PhysicalPriority>>),
     mut lines: Local<f32>,
     mut out: MessageWriter<MenuInput>,
@@ -575,7 +575,7 @@ pub(super) fn binding_fixture_row(world: &mut World, index: usize) -> Entity {
 fn on_row_click(
     click: On<PointerClick>,
     (rows, active): (Query<&RowButton>, Res<ActiveMenu>),
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     (mut hold, mut hotkeys): (ResMut<HotkeyHold>, ResMut<Hotkeys>),
     mut out: MessageWriter<MenuInput>,
     (touch,admission): (Option<Res<super::touch_items::TouchItems>>,super::touch_items::Admission),

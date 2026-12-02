@@ -203,6 +203,13 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category
 [observed: #1953], hence Interface there.
 
+The glance's two page controls (Controls, Glance Previous Page and Next Page: STATS, ITEMS, DATA) are the one exception to
+"a new NVForever control ships unbound": they are Q and E, but only inside the glance's input
+mode (`bindings::Control::in_glance`, `ControlHold`). While the glance is up the game's other
+controls are held, so Q and E (Auto Move and Activate in the game) do nothing else; with it
+down the two controls are not read. They may share a key with a game control, never with
+each other (a rebind swaps them, whatever the Duplicate Binds tweak says) [design].
+
 **How the table is applied** (`resolve_layout`) [design: #1953]:
 
 1. Each section takes the rows of its keys that are registered; a missing optional row

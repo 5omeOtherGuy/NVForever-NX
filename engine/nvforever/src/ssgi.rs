@@ -534,6 +534,8 @@ fn ssgi_pass(
         &trace_layout,
         &BindGroupEntries::sequential((depth_view, uniform_binding.clone(), post.source, &pipelines.sampler)),
     );
+    // Sub-spans (`nvf_ssgi/trace` and so on, logged with `--log-frame-times`): each stage's cost.
+    let stage = diagnostics.time_span(ctx.command_encoder(), "trace");
     let mut trace_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_trace_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -551,6 +553,7 @@ fn ssgi_pass(
     trace_pass.set_bind_group(0, &trace_group, &[]);
     trace_pass.draw(0..3, 0..1);
     drop(trace_pass);
+    stage.end(ctx.command_encoder());
 
     let denoise_layout = cache.get_bind_group_layout(&pipelines.denoise_layout);
     let denoise_group = device.create_bind_group(
@@ -562,6 +565,7 @@ fn ssgi_pass(
             (4, &ssgi.raw.default_view),
         )),
     );
+    let stage = diagnostics.time_span(ctx.command_encoder(), "denoise");
     let mut denoise_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_denoise_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -579,6 +583,7 @@ fn ssgi_pass(
     denoise_pass.set_bind_group(0, &denoise_group, &[]);
     denoise_pass.draw(0..3, 0..1);
     drop(denoise_pass);
+    stage.end(ctx.command_encoder());
 
     let denoise_wide_group = device.create_bind_group(
         "ssgi_denoise_wide_group",
@@ -589,6 +594,7 @@ fn ssgi_pass(
             (4, &ssgi.denoised.default_view),
         )),
     );
+    let stage = diagnostics.time_span(ctx.command_encoder(), "denoise_wide");
     let mut denoise_wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_denoise_wide_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -606,6 +612,7 @@ fn ssgi_pass(
     denoise_wide_pass.set_bind_group(0, &denoise_wide_group, &[]);
     denoise_wide_pass.draw(0..3, 0..1);
     drop(denoise_wide_pass);
+    stage.end(ctx.command_encoder());
 
     let composite_layout = cache.get_bind_group_layout(&pipelines.composite_layout);
     let composite_group = device.create_bind_group(
@@ -618,6 +625,7 @@ fn ssgi_pass(
             (4, &ssgi.raw.default_view),
         )),
     );
+    let stage = diagnostics.time_span(ctx.command_encoder(), "composite");
     let mut composite_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_composite_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -635,6 +643,7 @@ fn ssgi_pass(
     composite_pass.set_bind_group(0, &composite_group, &[]);
     composite_pass.draw(0..3, 0..1);
     drop(composite_pass);
+    stage.end(ctx.command_encoder());
 
     span.end(ctx.command_encoder());
 }

@@ -1830,8 +1830,9 @@ impl PhysState {
     /// Unload everything and switch to `space`.
     /// Give actor `id` a character standing on what is under `feet` (a ray from a little
     /// above them, as actors are placed under furniture and roofs). False when the
-    /// collision around `feet` is not loaded or nothing is under them. The character
-    /// passes through actor hit volumes (its own included).
+    /// collision around `feet` is not loaded, nothing is under them, or what is under
+    /// them lies far below ([`NPC_SNAP_DOWN`]): what the actor stands on is not in the
+    /// world yet. The character passes through actor hit volumes (its own included).
     pub fn add_npc(&mut self, id: u32, feet: [f32; 3]) -> bool {
         if self.npcs.contains_key(&id) {
             return true;
@@ -1840,6 +1841,10 @@ impl PhysState {
             return false;
         }
         let Some(hit) = self.ground_below(feet, 48.0, 400.0) else { return false };
+        if npc_snap_refused(feet[2], hit.point[2]) {
+            debug!("actor {id:08X}: no character at ({:.0}, {:.0}, {:.0}): the ground under it is {:.0} units down, what it stands on is not in the world", feet[0], feet[1], feet[2], feet[2] - hit.point[2]);
+            return false;
+        }
         let params = npc_params(self.actor_heights.get(&id).copied());
         let start = [feet[0], feet[1], hit.point[2] + params.rest_gap(hit.shell)];
         let mut ch = self.world.add_character(id, params, start);
@@ -2209,8 +2214,14 @@ fn travel(
     mut phys: ResMut<PhysState>,
     mut player: ResMut<Player>,
     mut location: ResMut<Location>,
+    mut seat: ResMut<crate::furniture::PlayerSeat>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
+    // Furniture holding the player lets go: the body is not on it any more (#5325).
+    if seat.hold.is_some() || seat.on.is_some() {
+        info!("travel: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
+        seat.travelled();
+    }
     let to = t.destination(*location);
     let space = match to.interior {
         Some(id) => Space::Interior(id),
@@ -2253,6 +2264,40 @@ fn travel(
         hit.map_or("not found".to_string(), |h| format!("z {:.2} (shell {:.2})", h.point[2], h.shell)),
         phys.terrain_z(feet[0], feet[1]).map_or("-".to_string(), |z| format!("z {z:.2}"))
     );
+}
+
+/// How far under an actor's feet the ground may lie for its character to be made on it,
+/// game units. An actor's feet are where the navmesh or its placement has it standing; a
+/// floor further down than this is another floor, and what the actor stands on is not in
+/// the physics world (not loaded yet, or disabled): no character is made, the actor goes
+/// on by the navmesh, and the next try may find its floor [observed, #5332: Point
+/// Lookout's arrival enables the Duchess Gambit and puts Tobar on her deck in one frame;
+/// the boat's collision was back some frames later, and the ray, which reaches 400 units
+/// down, put him on the sea bed 300 units below, from where his way to the player was
+/// 11,800 units through the water]. [engineering choice: 96, over any step, kerb or
+/// marker left floating above a floor, under a storey.]
+pub const NPC_SNAP_DOWN: f32 = 96.0;
+
+/// Whether ground at height `ground` is too far under feet at height `feet` for a
+/// character to be made on it ([`NPC_SNAP_DOWN`]).
+fn npc_snap_refused(feet: f32, ground: f32) -> bool {
+    feet - ground > NPC_SNAP_DOWN
+}
+
+#[cfg(test)]
+mod npc_snap_tests {
+    use super::npc_snap_refused;
+
+    #[test]
+    fn a_floor_far_below_is_not_the_actors_floor() {
+        // On its floor, a little above it, and under it (a ray from above the feet).
+        assert!(!npc_snap_refused(-1631.0, -1631.0));
+        assert!(!npc_snap_refused(-1631.0, -1646.0));
+        assert!(!npc_snap_refused(-1631.0, -1600.0));
+        assert!(!npc_snap_refused(100.0, 10.0));
+        // Tobar on the deck with the boat's collision away: the sea bed.
+        assert!(npc_snap_refused(-1631.0, -1931.0));
+    }
 }
 
 /// A worldspace's Editor ID for logs.

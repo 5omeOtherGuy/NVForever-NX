@@ -705,7 +705,14 @@ nvforever's `ssao_lighting.rs`, built the same way as the sun visibility's:
   def of the same name, pushed only for a pipeline that writes depth (opaque, alpha mask,
   alpha to coverage), the rule Bevy's own `SCREEN_SPACE_AMBIENT_OCCLUSION` def follows: a
   blended draw is not in the depth prepass the occlusion is worked out from. A blended
-  pipeline of such a view keeps the bindings in its layout and leaves them unread.
+  pipeline of such a view keeps the bindings in its layout and leaves them unread (except
+  the explicit opt-ins for surfaces that project onto the prepass depth: landscape layers
+  and NIF surface decals in `nif_material.rs`, and forward decals below).
+- `src/decal/forward.rs`: `ForwardDecalMaterialExt::specialize` pushes
+  `NVF_AMBIENT_OCCLUSION` to vertex and fragment shader defs (when not already present and
+  not `PREPASS_PIPELINE`) whenever `key.mesh_key` has
+  `MeshPipelineKey::NVF_AMBIENT_OCCLUSION`, since forward decals project onto the prepass
+  depth surface without writing depth (#5169).
 
 The shader that reads the bindings is nvforever's (`ssao_lighting.wesl`, patched into
 `apply_pbr_lighting` at run time after the sun visibility's hook). Bevy inserts no such
@@ -1021,6 +1028,10 @@ The third (graphics pass 2026-11-23), marked `NVForever small casters`, in
 diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of a
 cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
+
+Extended for #4720 [design]. Directional mesh culling compares squared bounding radii
+and computes each caster's affine transform once. For orthographic cascades it checks
+the caster's projected X/Y bounds conservatively before the full frustum test.
 
 Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
 only for active `Camera3d` views on layers shared with the light. Missing

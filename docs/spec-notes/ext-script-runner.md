@@ -155,3 +155,14 @@ the variable [documented: Inline variable declaration; observed: ext-syntax.md Â
 compiled inline `int` declarations with `let`]; a block lambda's body declares its own
 variables before it compiles; and a parameter typed `arg(up to 15)` (DispatchEventAlt, the
 Callâ€¦ family) takes that many arguments [documented: the pages' parameter types].
+
+## User-defined function files in the report (2026-12-01)
+
+`fnvtool ext script-runner --udf` also compiles each file (any extension) under
+`Data\NVSE\user_defined_functions\` (any depth) the way `CompileScript` would be given it
+(`fnv_game::script_runner::Game::compile_udf_files`) [design: a mod's logic often lives in
+these files and the runner-files-only report missed them]. The report's `udf` section lists
+each file with whether it compiled, the first error, and the functions the load order has no
+entry for ("unknown function" warnings from expression-level calls; an unknown function used as
+a classic statement is a hard error and shows as a failure). Every extension is read
+(`CompileScript` takes `.gek` files too [observed: compilescript-relative-paths.md, mcm.md]); files kept under `NVSE\CompileScript\` are not scanned.

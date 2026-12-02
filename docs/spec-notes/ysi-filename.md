@@ -51,6 +51,8 @@ remain [hypothesis] until an interactive-desktop multi-rule capture runs.
   code table (`fnv_script::vm::form_type_code`). On `ySIGetTrait "filename"`,
   placed references resolve to their base [design], and an existing temporary item
   base resolves through its original [engine design choice].
+  A direct selector with a numeric load-order byte is outside the local FormID
+  range and is a non-match [design], preserving any certain lower-priority rule.
 - The package's `questItem` condition reads the existing World quest-item predicate.
   [hypothesis] Integer 0/1 mean false/true; other representations remain unknown. The
   predicate includes the authored quest-item flag and saved SetQuestObject overrides,

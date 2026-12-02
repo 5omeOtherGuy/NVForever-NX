@@ -1535,8 +1535,8 @@ const FELL_THROUGH: f32 = 1000.0;
 /// standing up is refused because headroom is blocked, keep `intent.sneak` and
 /// `control.sneak` crouched so camera height, movement speed, and `IsSneaking` stay in sync
 /// with the collider [design: `docs/spec-notes/sneak-bounding-box.md`].
-fn sync_sneak_heights(p: &mut PhysState, intent: &mut MoveIntent, control: Option<&mut PlayerControl>) {
-    if let Some(c) = p.player.as_mut() {
+fn sync_sneak_heights(p: &mut PhysState, intent: &mut MoveIntent, control: Option<&mut PlayerControl>, own_body: bool) {
+    if let Some(c) = p.player.as_mut().filter(|_| own_body) {
         let want_height = if p.sneak_bounding_box_fix && intent.sneak && !c.swimming {
             fnv_phys::character::HEIGHT * fnv_phys::character::CROUCH_HEIGHT_SCALE
         } else {
@@ -1693,10 +1693,9 @@ fn step(
     let p = &mut *phys;
     let dt = p.world.params.dt;
     let n = p.stepper.advance(&p.world.params, time.delta_secs());
-    // A menu has no stance to ask for: the body keeps the height it had.
-    if *state.get() == PlayState::Playing {
-        sync_sneak_heights(p, &mut intent, control.as_deref_mut());
-    }
+    // A menu has no stance to ask for: the player's body keeps the height it had; the
+    // others' bodies still follow theirs.
+    sync_sneak_heights(p, &mut intent, control.as_deref_mut(), *state.get() == PlayState::Playing);
     let c = p.player.as_mut().expect("placed");
     inertia.check_game_placed(player.placed);
     inertia.check_placed(c.feet);
@@ -2654,13 +2653,13 @@ mod tests {
 
         // 1. Default off (vanilla unchanged): sneaking does not shrink player or companion collider.
         assert!(!phys.sneak_bounding_box_fix, "must default to off");
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - fnv_phys::character::HEIGHT).abs() < 1e-3);
         assert!((phys.npcs[&companion_id].ch.params.height - companion_standing).abs() < 1e-3);
 
         // 2. Enabled: crouching in open space shrinks both player and crouching human companion.
         phys.sneak_bounding_box_fix = true;
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - crouched).abs() < 1e-3);
         assert!((phys.npcs[&companion_id].ch.params.height - companion_standing * fnv_phys::character::CROUCH_HEIGHT_SCALE).abs() < 1e-3);
 
@@ -2672,7 +2671,7 @@ mod tests {
         phys.world.step();
         intent.sneak = false;
         control.sneak = false;
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - crouched).abs() < 1e-3);
         assert!(intent.sneak, "blocked stand-up must keep MoveIntent::sneak active");
         assert!(control.sneak, "blocked stand-up must keep PlayerControl::sneak active");
@@ -2684,7 +2683,7 @@ mod tests {
         phys.world.step();
         intent.sneak = false;
         control.sneak = false;
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - fnv_phys::character::HEIGHT).abs() < 1e-3);
         assert!(!intent.sneak, "clear headroom allows standing up");
         assert!(!control.sneak, "clear headroom clears PlayerControl::sneak");

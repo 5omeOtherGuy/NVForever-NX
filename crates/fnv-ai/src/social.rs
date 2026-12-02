@@ -337,7 +337,7 @@ impl Ai {
     /// update that moved the actors; nothing happens while a menu, a loading screen or a
     /// conversation with the player holds the game.
     pub fn social(&mut self, game: &mut Game, nav: &NavGraph, dt: f32) {
-        if game.menu.is_some() || game.loading || game.dialogue.is_some() {
+        if game.time_held() || game.loading {
             return;
         }
         self.chats_on(game, nav);

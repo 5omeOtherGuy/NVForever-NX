@@ -2530,7 +2530,7 @@ impl Ai {
             self.talk_done(game, actor);
             return;
         }
-        if game.in_menu() || game.loading {
+        if game.time_held() || game.loading {
             return;
         }
         // A conversation with another actor, or with a talking activator, which speaks

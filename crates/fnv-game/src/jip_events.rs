@@ -906,7 +906,7 @@ impl Game<'_> {
         if self.jip.main_loop.is_empty() {
             return;
         }
-        let menu = self.menu.is_some() || self.dialogue.is_some();
+        let menu = self.time_held();
         let want = if menu { 2 } else { 1 };
         let frame = self.frame;
         let due: Vec<(MainLoop, Option<Arc<Registrar>>)> = self

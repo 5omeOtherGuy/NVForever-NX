@@ -1099,7 +1099,7 @@ type LookContext<'w, 's> = (
 const SMOOTH_LOOK_RATE: f32 = 8.0;
 
 /// Mouse look while the cursor is grabbed, or with a controller working the controls the
-/// right stick's (`crate::pad`); while Toggle POV is held it circles the camera instead
+/// right stick's (`crate::pad`); after the Toggle POV hold it circles the camera instead
 /// (control.rs). Not while a script has locked looking: the view stays where it is
 /// [documented: GECK wiki DisablePlayerControls, LookingFlag].
 #[allow(clippy::too_many_arguments)]
@@ -1220,7 +1220,7 @@ pub(crate) fn mouse_look(
     }
     // A conversation's zoom as it eases out: the picture moves as far as it does unzoomed.
     let s = s * talk.as_deref().map_or(1.0, crate::dialogue_zoom::DialogueZoom::look_scale);
-    if control.orbit.held {
+    if control.orbit.looks_around_player() {
         // The player's tweak: a controller turns the circling camera twice as fast [design: docs/design/tweaks.md].
         let fast = bindings.device == crate::bindings::InputDevice::Controller && tweaks.as_ref().is_some_and(|t| t.faster_pad_orbit);
         let delta = if fast { delta * 2.0 } else { delta };

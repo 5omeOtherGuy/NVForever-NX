@@ -750,7 +750,7 @@ pub(crate) mod tests {
         use crate::control::{Orbit, PlayerControl};
         let (mut app, _) = playing_app(InputDevice::KeyboardMouse);
         let before = PlayerControl {
-            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true },
+            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true, ..default() },
             ready_held: Some(0.2), aiming: true, trigger: true, sneak: true, auto_move: true,
             ..default()
         };

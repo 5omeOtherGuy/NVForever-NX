@@ -6,6 +6,25 @@
 name = "Русский"
 
 [words]
+# Load Game: original save import
+"Import original game save" = "Импорт сохранения оригинала"
+"Browse for save file..." = "Выбрать файл сохранения..."
+"Fallout: New Vegas Save" = "Сохранение Fallout: New Vegas"
+"Looking for original saves…" = "Поиск исходных сохранений…"
+"Waiting for file selection…" = "Ожидание выбора файла…"
+"Importing save…" = "Импорт сохранения…"
+"The file picker is unavailable in this session." = "Выбор файлов недоступен в этом сеансе."
+"Save import requires loaded game data and a saves folder." = "Для импорта нужны загруженные данные игры и папка сохранений."
+"Could not import the save. See the log for details." = "Не удалось импортировать сохранение. Подробности в журнале."
+"Save imported. It is ready to load." = "Сохранение импортировано и готово к загрузке."
+"Some original data may be missing. See the log for details." = "Часть исходных данных может отсутствовать. Проверьте журнал."
+"Missing plugins: {count}" = "Отсутствует плагинов: {count}"
+"The xNVSE co-save was skipped." = "Дополнительное сохранение xNVSE пропущено."
+"No original saves found. You can browse for a save file." = "Исходные сохранения не найдены. Можно выбрать файл вручную."
+"{name}, level {level}" = "{name}, уровень {level}"
+"Unknown date" = "Дата неизвестна"
+"Save {number} · {file}" = "Сохранение {number} · {file}"
+
 # [design, #2200; engine/nvf-play/src/pause.rs] NVForever's device selection.
 "Automatic Input Switching" = "Автоматическая смена устройства ввода"
 "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself." = "Вкл.: кнопка, стик или курок геймпада выбирает геймпад; клавиша или щелчок мыши — клавиатуру и мышь (движение мыши — нет). Выкл.: выбирайте устройство сами."
@@ -234,7 +253,6 @@ name = "Русский"
 "Light glow (HDR)" = "Сияние света (HDR)"
 "On: neon, lamps, beams and fire glow softly, as the original's HDR glow does, as much as the place's image space asks. Bloom adds to it." = "Вкл.: неон, лампы, лучи и огонь мягко сияют, как HDR-сияние оригинала, насколько просит пространство изображения места. Свечение (bloom) добавляется к нему."
 "Eye adaptation" = "Привыкание глаз"
-"On: dark views brighten after a moment, as the eye gets used to the dark, by the place's image space. Needs the light glow." = "Вкл.: тёмные виды через миг светлеют, как глаз привыкает к темноте, по пространству изображения места. Нужно сияние света."
 "Neon glow" = "Неоновый ореол"
 "On: where the image space asks for a strong glow (the Strip at night) neon burns with a wide halo, as in the original. Needs the light glow." = "Вкл.: где пространство изображения просит сильного сияния (Strip ночью), неон горит с широким ореолом, как в оригинале. Нужно сияние света."
 "Sharpening" = "Резкость"

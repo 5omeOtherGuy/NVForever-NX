@@ -1,7 +1,7 @@
 //! Offline `.fos` -> `.nvfsave` converter and `.fos` inspector (`fnvtool save`).
 //!
-//! The NVForever runtime never reads or writes `.fos` files; this command lives strictly
-//! in `fnvtool` as an offline diagnostic and import tool (docs/design/save-load.md).
+//! The in-game importer shares the converter with this offline tool
+//! (docs/design/save-load.md).
 
 use crate::esm_cmd::open_load_order;
 use crate::LoadOrderArgs;

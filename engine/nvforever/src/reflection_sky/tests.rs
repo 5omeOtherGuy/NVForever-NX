@@ -241,6 +241,26 @@ fn the_cube_is_made_only_when_every_condition_holds() {
     assert_eq!(decide(true, true, || true, installed, false), Decision::Wait);
 }
 
+/// The run's switch (#5131): the two rows with the display-value lighting, whatever the
+/// mount (the mount is not asked); under Physical lighting also an authored set in the mount,
+/// so without a pack the sky's image-based light reaches every surface.
+#[test]
+fn the_run_switch_needs_an_authored_set_under_physical_lighting_only() {
+    assert!(run_switch(true, true, false, || panic!("not asked")));
+    assert!(!run_switch(false, true, false, || panic!("not asked")));
+    assert!(!run_switch(true, false, false, || panic!("not asked")));
+    assert!(run_switch(true, true, true, || true));
+    assert!(!run_switch(true, true, true, || false));
+    assert!(!run_switch(false, true, true, || panic!("not asked")));
+    assert!(!run_switch(true, false, true, || panic!("not asked")));
+    // On under Physical lighting is exactly the case in which the world camera's cube is made
+    // (once the gate and the camera are there).
+    for has_sets in [false, true] {
+        let on = run_switch(true, true, true, || has_sets);
+        assert_eq!(on, decide(true, true, || has_sets, GateState::Installed, true) == Decision::Allocate);
+    }
+}
+
 fn spawn_world_camera(app: &mut App) -> Entity {
     app.world_mut().spawn((
         FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 },

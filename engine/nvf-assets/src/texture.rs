@@ -14,7 +14,7 @@ use bevy::image::{
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
 use bevy::asset::AssetHandleProvider;
-use fnv_dds::{to_rgba8, Dds, Format};
+use fnv_dds::{block_alpha, to_rgba8, Dds, Format};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -45,6 +45,18 @@ pub enum TextureUsage {
 impl TextureUsage {
     fn from_srgb(srgb: bool) -> Self {
         if srgb { Self::Color } else { Self::Linear }
+    }
+
+    /// The role fnv-dds' `loader_refusal` judges. [`TextureUsage::AlphaHeight`] never decodes a
+    /// picture here (alpha heights read their file on their own); were it asked, it is judged
+    /// as before the rule moved: neither colour nor linear data.
+    fn loader_usage(self) -> fnv_dds::Usage {
+        match self {
+            Self::Color => fnv_dds::Usage::Color,
+            Self::Linear => fnv_dds::Usage::Linear,
+            Self::Normal | Self::AlphaHeight => fnv_dds::Usage::Normal,
+            Self::NormalTwoChannel => fnv_dds::Usage::NormalTwoChannel,
+        }
     }
 }
 
@@ -313,6 +325,11 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
     let dds = Dds::parse(bytes).map_err(|e| e.to_string())?;
     let levels = if top_only { &dds.levels[0][..1] } else { &dds.levels[0][..] };
     colour_shape_ok(&dds, levels.len() as u32)?;
+    // The refusals by format and role: fnv-dds `loader_refusal`, shared with `fnvtool pbr
+    // survey`. What follows decodes only what it lets through.
+    if let Some(why) = fnv_dds::loader_refusal(&dds.header, dds.format, usage.loader_usage(), bc_supported) {
+        return Err(why);
+    }
     let (w, h) = (dds.header.width, dds.header.height);
     // The GPU takes block formats only when the top level's sides are multiples of 4.
     let aligned = w % 4 == 0 && h % 4 == 0;
@@ -342,21 +359,13 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
                 (f, levels.concat())
             }
         }
-        // BC7 has no CPU decoder in the tree: it goes to the GPU as it is or not at all.
+        // BC7 has no CPU decoder in the tree: it goes to the GPU as it is or not at all (off
+        // the grid or without BC support it was refused above).
         Format::Bc7 => {
-            if !aligned {
-                return Err(format!("BC7 needs sides that are multiples of 4 ({w}x{h}); it is not decoded on the CPU"));
-            }
-            if !bc_supported {
-                return Err("GPU lacks BC texture support (BC7 is not decoded on the CPU)".into());
-            }
             (if srgb { TextureFormat::Bc7RgbaUnormSrgb } else { TextureFormat::Bc7RgbaUnorm }, levels.concat())
         }
         // One channel: linear data only (a height or a mask), never a colour or a normal.
         Format::Bc4U | Format::Bc4S => {
-            if usage != TextureUsage::Linear {
-                return Err(format!("BC4 has one channel and no {} layout; request linear data", if srgb { "sRGB color" } else { "normal-map" }));
-            }
             let signed = dds.format == Format::Bc4S;
             if bc_supported && aligned {
                 (if signed { TextureFormat::Bc4RSnorm } else { TextureFormat::Bc4RUnorm }, levels.concat())
@@ -375,9 +384,6 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
             }
         }
         Format::Bc5U | Format::Bc5S => {
-            if srgb {
-                return Err("BC5 has no sRGB color layout; request linear data or a normal map".into());
-            }
             let signed = dds.format == Format::Bc5S;
             if usage == TextureUsage::NormalTwoChannel {
                 if !signed && bc_supported && aligned {
@@ -454,18 +460,10 @@ fn normal_byte(value: f32) -> u8 {
 /// sides within [`MAX_TEXTURE_SIDE`]; no more of its `mips` levels than its size allows (as
 /// [`checked_image`] checks them, before anything is decoded).
 pub fn colour_shape_ok(dds: &Dds, mips: u32) -> Result<(), String> {
-    if dds.header.is_cubemap() {
-        return Err("cube map (not used by the viewer)".into());
-    }
-    let (w, h) = (dds.header.width, dds.header.height);
-    if w == 0 || h == 0 || w > MAX_TEXTURE_SIDE || h > MAX_TEXTURE_SIDE {
-        return Err(format!("size {w}x{h} out of range (1 to {MAX_TEXTURE_SIDE})"));
-    }
-    let most = 32 - w.max(h).leading_zeros();
-    if mips == 0 || mips > most {
-        return Err(format!("{mips} mip levels for a {w}x{h} texture (at most {most})"));
-    }
-    Ok(())
+    // fnv-dds `flat_shape_refusal`, shared with `fnvtool pbr survey`; its side limit is this
+    // loader's.
+    const _: () = assert!(MAX_TEXTURE_SIDE == fnv_dds::MAX_SIDE);
+    fnv_dds::flat_shape_refusal(&dds.header, mips).map_or(Ok(()), Err)
 }
 
 /// The end of a texture path that asks for the file as a cube map ([`cube_path`]): the
@@ -1095,10 +1093,6 @@ pub fn alpha_shares(bytes: &[u8]) -> Option<AlphaShares> {
 /// far at 0.08 on Sandstone Desert, jojokengly's measurements].
 pub const ALPHA_HEIGHT_DEPTH: f32 = 0.03;
 
-/// The least an alpha must vary by, in levels of 255, to be a height: an opaque or constant
-/// one is none [design].
-const ALPHA_HEIGHT_RANGE: u8 = 16;
-
 /// The alpha of a DXT5 file as a BC4 image of the same size and levels, its blocks copied
 /// without decoding: a DXT5 (BC3) block's first 8 bytes are laid out as a BC4 block
 /// [documented: Microsoft, "Texture Block Compression in Direct3D 11", BC3 and BC4]. `None`
@@ -1106,35 +1100,18 @@ const ALPHA_HEIGHT_RANGE: u8 = 16;
 /// file that does not parse (its own load as a picture reports it); an error for a layout whose
 /// alpha is not read (the first version reads DXT5 only; a BC7 is not looked into).
 fn alpha_height_image(bytes: &[u8]) -> Result<Option<Image>, String> {
+    // Whether the alpha is a height: the shared rule ([`fnv_pbr::ground::ground_alpha`], which
+    // `fnvtool pbr survey` reports): a DXT5 whose alpha varies, judged on the largest level of
+    // at most 256 texels a side; another format with a real alpha is refused with a reason.
+    use fnv_pbr::ground::GroundAlpha;
+    match fnv_pbr::ground::ground_alpha(bytes) {
+        GroundAlpha::Height { .. } => {}
+        GroundAlpha::Refused(why) => return Err(why),
+        GroundAlpha::Unreadable | GroundAlpha::NoAlpha | GroundAlpha::Opaque | GroundAlpha::Flat { .. } => return Ok(None),
+    }
     let Ok(dds) = Dds::parse(bytes) else { return Ok(None) };
     let (w, h) = (dds.header.width, dds.header.height);
-    match dds.format {
-        Format::Dxt5 if dds.header.is_cubemap() || w % 4 != 0 || h % 4 != 0 => return Err(format!("is a DXT5 of {w}x{h} whose alpha is not read as a height (no cube, sides in multiples of 4)")),
-        Format::Dxt5 => {}
-        Format::Dxt3 | Format::Bc7 | Format::A8R8G8B8 | Format::A8B8G8R8 | Format::A4R4G4B4 | Format::A8L8 => {
-            if dds.alpha_opaque() || alpha_all_opaque(bytes) == Some(true) {
-                return Ok(None);
-            }
-            return Err(format!("is {:?}, whose alpha is not read as a height (DXT5 is)", dds.format));
-        }
-        _ => return Ok(None),
-    }
-    if dds.alpha_opaque() {
-        return Ok(None);
-    }
     let levels = &dds.levels[0];
-    // Judged on the largest level of at most 256 texels a side (the smallest one if none is).
-    let at = (0..levels.len()).find(|&i| { let (lw, lh) = dds.header.level_dims(i as u32); lw.max(lh) <= 256 }).unwrap_or(levels.len() - 1);
-    let (mut least, mut most) = (255u8, 0u8);
-    for b in levels[at].as_chunks::<16>().0 {
-        for a in block_alpha(Format::Dxt5, b) {
-            least = least.min(a);
-            most = most.max(a);
-        }
-    }
-    if most.saturating_sub(least) < ALPHA_HEIGHT_RANGE {
-        return Ok(None);
-    }
     let mut data = Vec::with_capacity(levels.iter().map(|l| l.len() / 2).sum());
     for l in levels {
         for b in l.as_chunks::<16>().0 {
@@ -1146,33 +1123,9 @@ fn alpha_height_image(bytes: &[u8]) -> Result<Option<Image>, String> {
     Ok(Some(image))
 }
 
-/// Whether every texel of a DDS file's top level is opaque (alpha 255), all of them
-/// looked at: a layout without alpha is, a DX10 header stating opaque alpha is, and one
-/// with alpha is when no texel has less. `None` for a file that does not parse and for
-/// BC7 without that statement (no CPU decoder). Unlike [`alpha_shares`] nothing is
-/// sampled: one clear texel in a large texture is a hole someone drew.
-pub fn alpha_all_opaque(bytes: &[u8]) -> Option<bool> {
-    let dds = Dds::parse(bytes).ok()?;
-    if dds.alpha_opaque() {
-        return Some(true);
-    }
-    let top = *dds.levels.first()?.first()?;
-    let (w, h) = (dds.header.width as usize, dds.header.height as usize);
-    match dds.format {
-        Format::Dxt1 | Format::Dxt3 | Format::Dxt5 => {
-            let size = dds.format.block_bytes()?;
-            let blocks = (w.div_ceil(4) * h.div_ceil(4)).min(top.len() / size);
-            Some(top.chunks_exact(size).take(blocks).all(|b| block_alpha(dds.format, b).iter().all(|&a| a == 255)))
-        }
-        Format::A8R8G8B8 | Format::A4R4G4B4 | Format::A8B8G8R8 | Format::A1R5G5B5 | Format::A8L8 => {
-            let rgba = to_rgba8(dds.format, top)?;
-            Some(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255))
-        }
-        Format::R8G8B8 | Format::X8R8G8B8 | Format::X8B8G8R8 | Format::R5G6B5 | Format::X1R5G5B5 | Format::L8
-        | Format::Bc5U | Format::Bc5S | Format::Bc4U | Format::Bc4S => Some(true),
-        Format::Bc7 => None,
-    }
-}
+/// Whether every texel of a DDS file's top level is opaque ([`fnv_dds::alpha_all_opaque`],
+/// moved there so `fnvtool pbr survey` reads alpha as the engine does).
+pub use fnv_dds::alpha_all_opaque;
 
 /// The least alpha (of 255) of a solid texel (250 / 255 = 0.98, engineering choice).
 pub const SOLID_ALPHA: u8 = 250;
@@ -1353,29 +1306,6 @@ impl AlphaMap {
             let (ps, pt) = ((0.5 + pad) / s_texels, (0.5 + pad) / t_texels);
             [(s0 - ps).max(0.0), (s1 + ps).min(1.0), (t0 - pt).max(0.0), (t1 + pt).min(1.0)]
         })
-    }
-}
-
-/// The 16 alphas of one DXT block [documented: the DXT1/3/5 block layouts; fnv-dds].
-fn block_alpha(format: Format, b: &[u8]) -> [u8; 16] {
-    match format {
-        // Colour 0 not above colour 1: the fourth index is transparent black.
-        Format::Dxt1 => {
-            let (c0, c1) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
-            let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-            std::array::from_fn(|i| if c0 <= c1 && (bits >> (2 * i)) & 3 == 3 { 0 } else { 255 })
-        }
-        Format::Dxt3 => std::array::from_fn(|i| ((b[i / 2] >> (4 * (i % 2))) & 15) * 17),
-        _ => {
-            let (a0, a1) = (b[0] as u32, b[1] as u32);
-            let pal: [u32; 8] = if a0 > a1 {
-                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, k => ((8 - k as u32) * a0 + (k as u32 - 1) * a1) / 7 })
-            } else {
-                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, 6 => 0, 7 => 255, k => ((6 - k as u32) * a0 + (k as u32 - 1) * a1) / 5 })
-            };
-            let bits = b[2..8].iter().rev().fold(0u64, |acc, &x| (acc << 8) | u64::from(x));
-            std::array::from_fn(|i| pal[((bits >> (3 * i)) & 7) as usize] as u8)
-        }
     }
 }
 

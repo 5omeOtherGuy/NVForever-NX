@@ -980,6 +980,10 @@ mod tests {
         for name in ["nvf_physical_occlusion(", "if (i == 0u && nvf_display) { shadow *= nvf_sun_contact; }", "nvf_specular_ao(NdotV, nvf_ao_ambient * nvf_ibl_sky_factor, roughness)", "nvf_ao_shadowed"] {
             assert!(ao.contains(name), "{name}");
         }
+        // Linear light: the lamps, the sky's light and the fallback ambient take the plain
+        // multi-bounce fit, never the display-value sum's decoded one (#5169).
+        assert_eq!(ao.matches("nvf_ao_multibounce_linear(").count(), 3, "the lamps, nvf_ibl_diff_ao, nvf_ambient_lin");
+        assert!(!ao.contains("nvf_ao_multibounce_display"), "no display-value fit under Physical lighting");
         // Authored reflections under physical lighting: the reflection gate goes in after them.
         assert!(reflection_gate::gate_patched(&ao).is_some(), "the reflection gate applies after the physical hooks");
     }

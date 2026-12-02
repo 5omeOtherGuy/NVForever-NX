@@ -105,6 +105,38 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   same program as Play, at its main menu (`--play --menu`), in the game's own home with its
   saves, settings and mods: co-op is part of the game, so there is no co-op program and
   nothing co-op on the command line [design; review of #3723].
+- **Benchmark** (#5085, `src/bench.rs`): **Run benchmark** starts the engine's benchmark driver
+  ([benchmark mode](benchmark-mode.md#from-the-launcher)) with the same program and mod folders
+  as Play and no `--data`, so the player's INI and load order hold. It runs the five New Vegas
+  scenes (`--benchmark default`) and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in the
+  load order (the masters the engine's TTW scenes need; read as the Game folder page reads it), then the three TTW scenes (`--benchmark ttw`) as a
+  second driver process with the same look: one press, two runs, each with its own result
+  folder that the launcher names (`<home>/benchmarks/<id>` and `<id>-ttw`). The second run
+  starts only when the first wrote its `benchmark.md`; a run that fails, or whose window the
+  player closes, ends the press, and the page says why (the scene's own `benchmark:` reason, else the
+  driver's; in our words when the window was closed) and where its finished scenes are kept.
+  Scenes the driver skipped are named in the end message. The look: **Fixed look** Vanilla or Enhanced
+  (`--benchmark-presets`, the benchmark's own 1280×800 window: comparable between PCs and
+  builds), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
+  borderless`, the main display at its own resolution, when `[Settings] borderless` is on (a
+  benchmark does not read the Monitor row), else the window part of `[Settings]
+  resolution` as `--size`). The stock New Vegas scenes load the base game only, so the
+  player's mods are not in them; the TTW scenes use the load order and mods. Run first saves
+  the Settings page's edits and checks the game folder as Play does (`ready_to_start`). There
+  is no Stop: closing the benchmark's window stops it (stopping the driver would leave its scene
+  process running), and the launcher refuses to close while a benchmark runs. A run that ended
+  reads its last lines over the next frames (at most a second), so the window never waits. The driver's stderr is read for its `benchmark…` lines (progress: "Run 1 of
+  2, New Vegas: measuring vanilla / goodsprings-day…"); its stdout goes nowhere. The
+  **Last result** card renders the newest press's `benchmark.md` (both runs' when it ran both)
+  with Open folder and All results; `benchmark.json` is never read. Charts, a live HUD and the
+  in-game results screen are #5086's. **Send the result to NVForever's results** (#5090,
+  #5371): a checkbox shown only while the INI has `[Reports] Send=1`, off by default, that adds
+  `--benchmark-upload` to every run of the press (a My settings run too); with reports off the
+  page instead says they must be turned on (Settings › Gameplay › Bug Reports). The engine
+  decides whether it can send (consent version, install ID, its server; a build that is not an
+  official release sends a result marked as modified, kept out of the shared figures) and
+  prints one `benchmark upload: …` line a run, which the card shows under that run's result for
+  the runs of this session.
 - **Website / GitHub**: open nv-forever.com and the repository in the browser.
 
 ## Top and bottom bars
@@ -123,6 +155,8 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
 - With no usable game folder every start goes to the Game folder page and says the folder
   must be set first, instead of starting a game that would only ask for it (Windows) or
   quit (elsewhere) (#2938).
+- While a benchmark runs the big button reads "Benchmarking…" and every start waits, as
+  "Running…" does for the game; Apply, the updater and the reports' deletion wait too.
 - A game that ends with an error is said in the message line, with its exit code and the
   logs folder; a clean exit clears "The game is starting…" (#2938). Not when the launcher
   closed at the start (`CloseOnPlay`).
@@ -154,7 +188,7 @@ line-height setting for Markdown text, so the room comes from the font and its s
   them out of egui's output (eframe is built without its own link opener). Its own
   folders open through `launch::open_folder`.
 - Test aid: `NVF_LAUNCHER_SHOT=<file.png>` saves the window once the news has arrived and
-  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `update`: the
+  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `update`: the
   update dialog over Home, once a newer release is known); `NVF_LAUNCHER_ZOOM=0.6` draws everything smaller (a whole page in one shot).
   Only in debug builds and tests (`update::test_aids`, never in a release's launcher):
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a

@@ -139,7 +139,8 @@ fn done(status: Option<u16>) -> bool {
     matches!(status, Some(200..=299 | 404 | 410))
 }
 
-/// Removes the pending summaries written under one of `ids`, except this process's own.
+/// Removes the pending summaries written under one of `ids`, except this process's own, and
+/// the benchmark results kept under one of them with the file naming their server (#5090).
 /// Returns how many went, and how many stayed: a file that cannot be removed (another program
 /// holds it open, a read-only folder), or one that cannot be read, whose ID is unknown.
 fn drop_pending(pending: &Path, ids: &[&str], own_pid: u32) -> (usize, usize) {
@@ -149,7 +150,9 @@ fn drop_pending(pending: &Path, ids: &[&str], own_pid: u32) -> (usize, usize) {
     for e in dir.flatten() {
         let path = e.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if !name.starts_with("session-") || !name.ends_with(".json") || name.ends_with(&own) {
+        let session = name.starts_with("session-") && !name.ends_with(&own);
+        let result = name.starts_with("benchmark-");
+        if !(session || result) || !name.ends_with(".json") {
             continue;
         }
         let Some(summary) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
@@ -161,6 +164,9 @@ fn drop_pending(pending: &Path, ids: &[&str], own_pid: u32) -> (usize, usize) {
         };
         let id = summary.get("install_id").and_then(|i| i.as_str());
         if id.is_some_and(|id| ids.contains(&id)) {
+            if result {
+                let _ = std::fs::remove_file(super::bench_upload::endpoint_file(&path));
+            }
             if std::fs::remove_file(&path).is_err() && path.exists() {
                 left += 1;
             } else {
@@ -250,6 +256,22 @@ mod tests {
         assert!(!dir.join("session-20261111-000000-11.json").exists());
         assert!(dir.join("session-20261111-000100-12.json").exists());
         assert!(dir.join("session-20261111-000200-99.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #5090: a benchmark result kept under a deleted ID goes with the file naming its server;
+    /// one under another ID stays.
+    #[test]
+    fn kept_benchmark_results_of_deleted_ids_are_dropped() {
+        let dir = temp("drop-bench");
+        let w = |name: &str, id: &str| std::fs::write(dir.join(name), format!("{{\"install_id\":\"{id}\"}}")).unwrap();
+        w("benchmark-20261111-000000-99.json", "old");
+        std::fs::write(dir.join("benchmark-20261111-000000-99.endpoint"), "https://e").unwrap();
+        w("benchmark-20261111-000100-12.json", "now");
+        std::fs::write(dir.join("benchmark-20261111-000100-12.endpoint"), "https://e").unwrap();
+        assert_eq!(drop_pending(&dir, &["old"], 99), (1, 0), "a result of this pid is not this run's summary");
+        assert!(!dir.join("benchmark-20261111-000000-99.json").exists() && !dir.join("benchmark-20261111-000000-99.endpoint").exists());
+        assert!(dir.join("benchmark-20261111-000100-12.json").exists() && dir.join("benchmark-20261111-000100-12.endpoint").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

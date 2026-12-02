@@ -15,7 +15,10 @@
 //!   never sends to the project's server, as development sessions would skew what reports
 //!   show of players' games; it sends only to a server it is pointed at
 //!   (`NVF_REPORTS_ENDPOINT`, or `Endpoint=` in `[Reports]`). `NVF_REPORTS_PRODUCTION=1` lets
-//!   a local build send to the project's server (the owner's own testing).
+//!   a local build send to the project's server (the owner's own testing). One exception: a
+//!   benchmark result sent by hand (`--benchmark-upload`, bench_upload.rs) may go to the
+//!   project's server from a local build too, marked as not official, with reports on and
+//!   outside a developer or test run [owner 2026-12-01, relayed by a contributor].
 //! - **The summary** (summary.rs, collected here): written to
 //!   `<home>\reports\pending\session-<UTC time>-<pid>.json` every [`WRITE_EVERY`] and at
 //!   exit, so a crash leaves the latest copy. Only while reports are on.
@@ -30,6 +33,7 @@
 
 pub mod anomaly;
 pub mod asset_sources;
+pub(crate) mod bench_upload;
 pub mod snapshot;
 mod controls;
 mod delete;
@@ -88,7 +92,7 @@ pub fn redact(text: &str) -> String {
     redact_with(text, HIDDEN_FOLDERS.get().map_or(&[], Vec::as_slice))
 }
 
-fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
+pub(crate) fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
     let mut out = crate::crash::redact(text).into_owned();
     for (folder, shown) in folders {
         out = crate::crash::redact_folder(&out, folder, shown).into_owned();
@@ -99,7 +103,7 @@ fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
 /// The folders [`redact`] hides for this run, longest (innermost) first; a root or a drive
 /// is left out, as it would hide every path. `mo2`: the Mod Organizer 2 folders of a
 /// `--mo2` run ([`mo2_folders`]).
-fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'static str)]) -> Vec<(String, &'static str)> {
+pub(crate) fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'static str)]) -> Vec<(String, &'static str)> {
     let data = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
     let mut v: Vec<(String, &'static str)> = Vec::new();
     let mut add = |p: &Path, shown: &'static str| {
@@ -121,6 +125,15 @@ fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'stati
     }
     v.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
     v
+}
+
+/// Set [`redact`]'s folders for this run, as a session's are: the Data folder, the game
+/// folder, NVForever's own folder and the `--mo2` folders. Once per run (the first wins):
+/// [`ReportsPlugin`] in a game, the benchmark's driver before it writes a result (#5090),
+/// which never builds the plugin.
+pub(crate) fn hide_folders(data: &Path, mo2: &[(PathBuf, &'static str)]) {
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let _ = HIDDEN_FOLDERS.set(folders_to_hide(data, exe_dir.as_deref(), mo2));
 }
 
 /// The folders of a `--mo2` run for [`ReportsPlugin::mo2_folders`]: the instance, and its
@@ -185,6 +198,13 @@ pub fn store_choice(home: &EngineHome, on: bool) -> Result<Reports, String> {
             if !r.past.iter().any(|(i, _)| *i == id) {
                 r.past.push((id, token));
             }
+        }
+        // Benchmark results kept for a later start were sent by hand under the ID just
+        // retired; turned on again, reports get a new one: they would never go (#5090).
+        let pending = home.reports().join("pending");
+        let gone = bench_upload::drop_kept(&pending);
+        if gone > 0 {
+            eprintln!("reports: {gone} benchmark result(s) not sent yet were deleted with reports turned off");
         }
     }
     r.save(home).map_err(|e| e.to_string())?;
@@ -304,6 +324,28 @@ fn may_send(c: SendCase) -> bool {
         return true;
     }
     c.endpoint_env || (!c.test_run && c.ini_endpoint)
+}
+
+/// Where something sent by hand goes (a hand report, form.rs; a benchmark result,
+/// bench_upload.rs), or why it cannot go (§8), from what the run was given:
+/// `NVF_REPORTS_ENDPOINT` first (a test server, even in a developer or smoke run); else
+/// nothing from a run [`forced_off`] holds back; else `[Reports] Endpoint`; else the
+/// project's server, only from an official build (or with `NVF_REPORTS_PRODUCTION=1`).
+pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&str>, ini_endpoint: Option<&str>, official: bool, production: bool) -> Result<String, String> {
+    let trimmed = |s: &str| s.trim().trim_end_matches('/').to_string();
+    if let Some(e) = endpoint_env.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if let Some(why) = forced_off {
+        return Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)"));
+    }
+    if let Some(e) = ini_endpoint.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if official || production {
+        return Ok(upload::DEFAULT_ENDPOINT.to_string());
+    }
+    Err("This build does not send reports: only official releases send to the project's server".to_string())
 }
 
 /// Made by the release workflow (`.github/workflows/release.yml` sets it at build time).
@@ -500,8 +542,7 @@ impl Plugin for ReportsPlugin {
             },
         );
         delete::add_row(app);
-        let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        let _ = HIDDEN_FOLDERS.set(folders_to_hide(&self.data, exe_dir.as_deref(), &self.mo2_folders));
+        hide_folders(&self.data, &self.mo2_folders);
         // A hand report needs no opt-in (§3.3): the form and the snapshot it sends are
         // there whatever the choice.
         form::add(app);

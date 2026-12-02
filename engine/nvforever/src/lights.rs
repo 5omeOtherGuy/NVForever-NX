@@ -269,19 +269,19 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
     let physical = nvf_assets::authored::physical_pbr();
-    // The reflection gate goes in with the display-value sum, and under Physical lighting when
-    // this run's world camera gets the reflection cube (main.rs fixes `reflection_cube::enabled`
-    // under Physical lighting only where the mount has authored sets): then the cube keeps the
-    // view's environment map, authored materials alone read its reflection, and every surface
-    // takes the light loop's flat ambient (reflection_gate.rs `PHYSICAL_GATE_EDITS`).
-    // Otherwise the sky's image-based light reaches every surface (physical_ibl.rs;
-    // graphics-enhanced.md §3.25).
-    let gating = !physical || nvf_assets::reflection_cube::enabled();
+    // Display-value lighting gates the environment map behind `NVF_PBR_REFLECT` so only authored
+    // materials read the reflection cube. Under Physical lighting (#5367), `PhysicalIblPlugin`
+    // always provides directional sky+ground diffuse IBL on `EnvironmentMapLight.diffuse_map`
+    // while pairing `ReflectionCube.specular` onto `EnvironmentMapLight.specular_map` when
+    // authored reflections are active — so the shader keeps `ENVIRONMENT_MAP` ungated and
+    // reports `GateState::Installed` to unblock the reflection cube producer.
+    let gate_shader = !physical;
+    let report_gate = !physical || nvf_assets::reflection_cube::enabled();
     let bevy::shader::Source::Wesl(source) = &shader.source else {
         error!("{PBR_FUNCTIONS}: not WESL; surfaces keep Bevy's linear lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-        if gating {
+        if report_gate {
             reflection_gate_failed();
         }
         return;
@@ -291,7 +291,7 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         error!("{PBR_FUNCTIONS}: apply_pbr_lighting not as expected (Bevy changed?); surfaces keep Bevy's linear lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-        if gating {
+        if report_gate {
             reflection_gate_failed();
         }
         return;
@@ -351,12 +351,12 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     } else {
         patched
     };
-    // The reflection gate last (lights/reflection_gate.rs): the view's environment map light
-    // reaches only fragments that opt in. Made whether or not reflections are on in this run;
-    // without the opt-in def its text compiles to what Bevy's did without a cube. Under
-    // physical PBR (the Physical lighting row), PhysicalIblPlugin provides full-scene IBL directly.
-    let (patched, gated) = if !gating {
-        (patched, false)
+    // The reflection gate last (lights/reflection_gate.rs): in display-value mode, the view's
+    // environment map light reaches only fragments that opt in. Under physical PBR (#5367),
+    // PhysicalIblPlugin provides full-scene diffuse IBL directly and pairs authored specular
+    // reflections onto `specular_map`, so the shader stays ungated.
+    let (patched, gated) = if !gate_shader {
+        (patched, true)
     } else {
         match reflection_gate::gate_patched(&patched) {
             Some(gated) => (gated, true),
@@ -370,7 +370,7 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         error!("{PBR_FUNCTIONS}: the patched shader could not be stored ({e:?}); surfaces keep Bevy's lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-        if gating {
+        if report_gate {
             reflection_gate_failed();
         }
         return;
@@ -388,10 +388,14 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Installed);
         info!("lights: RTGI volume hook installed");
     }
-    if gating {
+    if report_gate {
         if gated {
             nvf_assets::reflection_cube::set_gate_state(nvf_assets::reflection_cube::GateState::Installed);
-            info!("lights: reflection gate installed (the environment map light reaches opted-in fragments only)");
+            if gate_shader {
+                info!("lights: reflection gate installed (the environment map light reaches opted-in fragments only)");
+            } else {
+                info!("lights: physical PBR reflection pairing ready (diffuse IBL active on all surfaces; authored reflection cube pairs specular)");
+            }
         } else {
             reflection_gate_failed();
         }
@@ -984,51 +988,25 @@ mod tests {
         // multi-bounce fit, never the display-value sum's decoded one (#5169).
         assert_eq!(ao.matches("nvf_ao_multibounce_linear(").count(), 3, "the lamps, nvf_ibl_diff_ao, nvf_ambient_lin");
         assert!(!ao.contains("nvf_ao_multibounce_display"), "no display-value fit under Physical lighting");
-        // Authored reflections under physical lighting: the reflection gate goes in after them.
-        assert!(reflection_gate::gate_patched(&ao).is_some(), "the reflection gate applies after the physical hooks");
+        // Under physical lighting (#5367), diffuse IBL stays active on every surface while
+        // authored reflections pair onto `specular_map`, so the display-mode gate never rewrites it.
+        assert!(reflection_gate::gate_patched(&ao).is_none(), "display-mode reflection gate does not rewrite physical hooks");
     }
 
-    /// Physical lighting with the reflection cube (#5131): the gate after the physical light
-    /// loop, with and without the subsurface scattering hook between them, leaves the ambient
-    /// paths under no environment-map condition, so a NIF fragment with the opt-in takes the
-    /// flat ambient (Bevy's ambient call and the display weights' flat diffuse) as terrain
-    /// does; the cube's reflection stays behind the opt-in, and an opted-in fragment that reads
-    /// it drops the ambient call's highlight. Braces stay balanced and the gate goes in once.
+    /// Physical lighting with decoupled diffuse IBL + authored specular reflections (#5367):
+    /// `physical_patched` keeps `ENVIRONMENT_MAP` ungated on every surface (preserving directional
+    /// sky+ground diffuse IBL and specular AO), while display-mode `gate_patched` is never applied
+    /// to the physical light loop.
     #[test]
-    fn physical_gate_gives_every_fragment_the_flat_ambient() {
-        use reflection_gate::{gate_patched, ungated_blocks, PHYSICAL_GATE_EDITS};
+    fn physical_loop_keeps_environment_map_ungated_for_decoupled_ibl() {
+        use reflection_gate::{gate_patched, ungated_blocks};
         let functions_src = unix_lines(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl"));
         let physical = crate::sun_visibility::hook_patched(&physical_patched(&functions_src).expect("physical_patched succeeds")).expect("sun hook");
         let with_sss = crate::sss::hook_patched(&physical, true).expect("the physical sss hook applies");
         for input in [physical, with_sss] {
-            let gated = gate_patched(&input).expect("the gate applies after the physical light loop");
-            assert!(ungated_blocks(&gated).is_empty());
-            assert!(crate::sun_visibility::tests::balanced(&gated));
-            let body = &gated[gated.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
-            let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
-            // Only the two environment blocks and the cube reader's highlight test are gated.
-            assert_eq!(body.matches("@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT) {").count(), 2, "the reflection and the transmitted light");
-            assert_eq!(body.matches("@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT)\n    if specular_occlusion > 0.0 { nvf_ambient_f0 = vec3(0.0); }").count(), 1);
-            assert!(!body.contains("@if(ENVIRONMENT_MAP)") && !body.contains("@if(!ENVIRONMENT_MAP"), "no ambient path depends on the environment map");
-            assert!(!body.contains("view_cubemap_index"), "no fallback keyed on the cube's index");
-            // The ambient call, once, unconditional, with the cube reader's F0.
-            let ambient = "    if (enable_ambient) {\n        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), nvf_ambient_f0, perceptual_roughness, diffuse_occlusion) * select(vec3(1.0), nvf_ambient_ratio(), nvf_display);\n    }";
-            assert_eq!(body.matches(ambient).count(), 1);
-            assert_eq!(body.matches("indirect_light += ambient::ambient_light(").count(), 1, "the ambient light is added once");
-            // The flat diffuse ambient in the display weights' block, once, in a plain block.
-            assert_eq!(body.matches("// nvf_physical_fallback_ambient").count(), 1);
-            let flat = body.find("// nvf_physical_fallback_ambient").unwrap();
-            let opened = body[..flat].rfind("        {\n").expect("the flat ambient's block");
-            assert!(body[..opened].ends_with("(the reflection cube, black diffuse light).\n"), "{}", &body[opened.saturating_sub(200)..flat]);
-            // Applied twice it refuses: never doubled.
-            assert!(gate_patched(&gated).is_none());
-            // Undo: each replacement back to its anchor gives the input.
-            let mut undone = gated.clone();
-            for (anchor, text) in PHYSICAL_GATE_EDITS {
-                let at = undone.find(text).expect("each replacement present");
-                undone.replace_range(at..at + text.len(), anchor);
-            }
-            assert_eq!(undone, input);
+            assert!(crate::sun_visibility::tests::balanced(&input));
+            assert!(!ungated_blocks(&input).is_empty(), "physical loop retains full ENVIRONMENT_MAP IBL");
+            assert!(gate_patched(&input).is_none(), "display-mode reflection gate does not rewrite physical loop");
         }
     }
 

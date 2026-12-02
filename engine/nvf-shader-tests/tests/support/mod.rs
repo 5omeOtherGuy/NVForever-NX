@@ -68,12 +68,6 @@ impl Compiler {
         Self::build(&[], true, false, true, false)
     }
 
-    /// The physical PBR patches with the reflection gate after them (Physical lighting in a
-    /// run with authored reflections, nvforever lights.rs `gating`).
-    pub fn with_physical_pbr_and_gate() -> Self {
-        Self::build(&[], true, true, true, false)
-    }
-
     /// The production sources with the subsurface scattering hook (nvforever sss.rs), on
     /// the display-value or the physical light loop.
     pub fn with_sss(physical_pbr: bool) -> Self {

@@ -49,8 +49,13 @@ impl Plugin for PhysicalIblPlugin {
         if !nvf_assets::authored::physical_pbr() {
             return;
         }
-        app.init_resource::<PhysicalIblState>()
-            .add_systems(Update, update_physical_ibl.after(crate::sky::update_sky).after(crate::emittance::update_emittance));
+        app.init_resource::<PhysicalIblState>().add_systems(
+            Update,
+            update_physical_ibl
+                .after(crate::sky::update_sky)
+                .after(crate::emittance::update_emittance)
+                .after(crate::reflection_sky::produce),
+        );
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<PhysicalIblUpload>()
@@ -640,7 +645,17 @@ fn write_physical_ibl(mut upload: ResMut<PhysicalIblUpload>, images: Res<RenderA
     write_cubemap_texture(&queue, spec_gpu, spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
 }
 
-#[allow(clippy::type_complexity)]
+/// Choose the specular cubemap handle for a world camera under Physical lighting: when the
+/// camera carries a ready authored `ReflectionCube` (#5367), pair its specular cube with the
+/// sky's physical diffuse irradiance cube; otherwise keep the sky's own specular cube.
+fn select_specular_map<'a>(
+    physical_specular: &'a Handle<Image>,
+    cube: Option<&'a nvf_assets::reflection_cube::ReflectionCube>,
+) -> &'a Handle<Image> {
+    cube.filter(|c| c.ready()).map_or(physical_specular, |c| &c.specular)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_physical_ibl(
     mut commands: Commands,
     sky: Res<SkyState>,
@@ -648,17 +663,14 @@ fn update_physical_ibl(
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<PhysicalIblState>,
     mut cameras: Query<
-        (Entity, Option<&mut EnvironmentMapLight>),
+        (
+            Entity,
+            Option<&mut EnvironmentMapLight>,
+            Option<&nvf_assets::reflection_cube::ReflectionCube>,
+        ),
         (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
     >,
 ) {
-    // When this run's world camera gets the reflection cube (under Physical lighting only where
-    // the mount has authored sets, main.rs, reflection_sky.rs `run_switch`), the cube keeps the
-    // view's environment map (lights.rs `gating`): the sky's light is not made or attached.
-    // Otherwise (no pack, reflections or Authored materials off) it is, on every world camera.
-    if nvf_assets::reflection_cube::enabled() {
-        return;
-    }
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);
     let params = IblParams::from_sky_with_daylight(&sky, daylight);
     if params.needs_rebuild(state.last) {
@@ -690,13 +702,14 @@ fn update_physical_ibl(
     let intensity = light_unit();
 
     let mut attached = false;
-    for (entity, existing) in &mut cameras {
+    for (entity, existing, cube) in &mut cameras {
+        let want_spec = select_specular_map(specular_map, cube);
         if let Some(mut env) = existing {
             if env.diffuse_map != *diffuse_map {
                 env.diffuse_map = diffuse_map.clone();
             }
-            if env.specular_map != *specular_map {
-                env.specular_map = specular_map.clone();
+            if env.specular_map != *want_spec {
+                env.specular_map = want_spec.clone();
             }
             if (env.intensity - intensity).abs() > 1e-3 {
                 env.intensity = intensity;
@@ -704,7 +717,7 @@ fn update_physical_ibl(
         } else {
             commands.entity(entity).insert(EnvironmentMapLight {
                 diffuse_map: diffuse_map.clone(),
-                specular_map: specular_map.clone(),
+                specular_map: want_spec.clone(),
                 intensity,
                 rotation: Quat::IDENTITY,
                 affects_lightmapped_mesh_diffuse: true,
@@ -1004,5 +1017,15 @@ mod tests {
         let night_irr = convolve_diffuse(&CompiledEnvironment::new(night), Vec3::Y);
         let day_irr = convolve_diffuse(&CompiledEnvironment::new(day), Vec3::Y);
         assert!(day_irr.x > night_irr.x * 1.4, "day={day_irr} night={night_irr}");
+    }
+
+    #[test]
+    fn select_specular_map_falls_back_until_reflection_cube_is_ready() {
+        let mut images = Assets::<Image>::default();
+        let phys_spec = images.add(Image::default());
+        let cube = nvf_assets::reflection_cube::ReflectionCube::new(&mut images);
+        assert_eq!(select_specular_map(&phys_spec, None), &phys_spec);
+        assert!(!cube.ready());
+        assert_eq!(select_specular_map(&phys_spec, Some(&cube)), &phys_spec);
     }
 }

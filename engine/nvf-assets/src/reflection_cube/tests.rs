@@ -213,3 +213,53 @@ fn gate_state_round_trips() {
         assert_eq!(gate_state(), s);
     }
 }
+
+#[test]
+fn attach_lights_pairs_specular_preserving_existing_physical_diffuse_map() {
+    fn run_paired(
+        mut commands: Commands,
+        mut cubes: Query<(Entity, &ReflectionCube, Option<&mut EnvironmentMapLight>)>,
+        mut told: Local<bool>,
+    ) {
+        for (entity, cube, mut existing) in &mut cubes {
+            attach_one(entity, cube, existing.as_deref_mut(), GateState::Installed, true, &mut commands, &mut told);
+        }
+    }
+
+    let mut app = App::new();
+    app.init_resource::<Assets<Image>>().add_systems(Update, run_paired);
+    let (phys_diffuse, phys_specular, cube) = {
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let d = images.add(Image::default());
+        let s = images.add(Image::default());
+        let mut cube = ReflectionCube::new(&mut images);
+        let mut up = Upload::<u32>::default();
+        cube.fill(|_, _| Vec3::splat(0.5));
+        up.receive(&cube);
+        assert!(up.levels_to_write(Some(1)).is_some());
+        up.written(1);
+        assert!(cube.ready());
+        (d, s, cube)
+    };
+    let cube_spec = cube.specular.clone();
+    let cam = app
+        .world_mut()
+        .spawn((
+            cube,
+            EnvironmentMapLight {
+                diffuse_map: phys_diffuse.clone(),
+                specular_map: phys_specular.clone(),
+                intensity: 1.0,
+                rotation: Quat::IDENTITY,
+                affects_lightmapped_mesh_diffuse: true,
+            },
+        ))
+        .id();
+
+    app.update();
+
+    let env = app.world().get::<EnvironmentMapLight>(cam).expect("EnvironmentMapLight kept");
+    assert_eq!(env.diffuse_map, phys_diffuse, "physical diffuse irradiance map preserved");
+    assert_eq!(env.specular_map, cube_spec, "specular map paired to authored ReflectionCube");
+    assert_eq!(env.intensity, light_unit());
+}

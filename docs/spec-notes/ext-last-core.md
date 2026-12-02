@@ -479,8 +479,8 @@ traits up to date (the trait pass of `Ui::update`, `Ui::update_values`, which le
 count of frames that reshaped the tree alone) before they answer [design]. A script that
 injects a tile whose traits copy another tile's (the screen's size, say) and reads them on
 the next line then gets the copied value; before this the tree worked traits out once a
-frame, so the read gave 0 [observed: a headless run of a minigame mod whose menu opener read
-the screen size of a tile it had just injected and returned silently; the unit test
-`an_injected_tile_reads_what_it_copies_at_once` reproduces the shape]. That the original
+frame, so the read gave 0 (a headless NVForever run of a minigame mod, whose menu opener read
+the screen size of a tile it had just injected and returned silently, showed it; the unit test
+`an_injected_tile_reads_what_it_copies_at_once` reproduces the shape) [design]. That the original
 answers from an up-to-date tree [hypothesis: a minigame mod written for it reads its injected
-tile at once and works there].
+tile at once and works there; nothing in this repo observes the original answering a read in the frame a trait was set except menu-xml.md §10.1's word-width case, which is a measured text trait and does not decide this]. Only GetUIFloat, GetUIFloatAlt, GetUIFloatInherited and GetUIString work the tree out first; GetMCMFloat and the tile readers of ui_more still answer from the last frame.

@@ -464,8 +464,8 @@ fn tile_textures_follow_the_tile_not_its_path() {
 }
 
 /// A trait of an injected tile that copies another tile's is worked out when the next line
-/// of the script reads it, not at the frame's end (the Darts, Pool and Fillet mods read
-/// the screen's size from a tile they have just injected).
+/// of the script reads it, not at the frame's end (a mod
+/// reads the screen's size from a tile it has just injected).
 #[test]
 fn an_injected_tile_reads_what_it_copies_at_once() {
     let f = fixture();

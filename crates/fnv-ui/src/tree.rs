@@ -2318,7 +2318,10 @@ impl Ui {
             }
         }
         self.dirty_exprs = next_wave;
-        self.warnings.push(format!("update: traits still changing after {MAX_PASSES} passes (a loop?)"));
+        let loop_warning = format!("update: traits still changing after {MAX_PASSES} passes (a loop?)");
+        if self.warnings.last() != Some(&loop_warning) {
+            self.warnings.push(loop_warning);
+        }
         changed
     }
 

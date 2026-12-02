@@ -197,6 +197,7 @@ pub const STEP_MIN: f32 = 0.5;
 /// `EDGE_INSET`) [engineering choice: well over the f32 error of a position on a 512-texel
 /// map, about 1e-4 texel, so the last sample lies in the last texel the ray crosses before
 /// the map's edge, not on the edge where it would read outside the map].
+#[cfg_attr(not(test), allow(dead_code))]
 pub const EDGE_INSET: f32 = 1.0e-3;
 /// The shortest time between two computations (real seconds) [engineering choice, #2671
 /// plan: 0.1 s].
@@ -267,15 +268,6 @@ pub fn march_params(toward: Vec3, texel: f32, side: u32, min: f32, max: f32) -> 
     Ok(MarchParams { dir, tan_texel: elevation.tan() * texel, texel, top: max, bottom: min, side, steps: STEPS, step_min: STEP_MIN })
 }
 
-/// Where the ray from `p` along `d` enters the span `[c, c + 1]` on one axis (texel units).
-fn axis_entry(c: f32, p: f32, d: f32) -> f32 {
-    if d.abs() < 1.0e-6 {
-        return -1.0e30;
-    }
-    let edge = if d > 0.0 { c } else { c + 1.0 };
-    (edge - p) / d
-}
-
 /// Horizontal distance (texels) from `p` along `d` to the map's edge.
 fn edge_distance(p: Vec2, d: Vec2, side: f32) -> f32 {
     let mut t = 1.0e30f32;
@@ -297,55 +289,96 @@ pub fn texel_reach(p: &MarchParams, (col, row): (usize, usize)) -> f32 {
 }
 
 /// The steps' growth `b` for a march of `reach` texels.
+#[cfg_attr(not(test), allow(dead_code))]
 fn step_growth(p: &MarchParams, reach: f32) -> f32 {
     let n = p.steps as f32;
     (reach - n * p.step_min).max(0.0) / (n * n)
 }
 
 /// The longest step (texels) of a march of `reach` texels: its last one.
-#[cfg_attr(not(test), allow(dead_code))] // the miss bound the tests hold the march to
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn max_step(p: &MarchParams, reach: f32) -> f32 {
     p.step_min + step_growth(p, reach) * (2.0 * p.steps as f32 - 1.0)
 }
 
-/// CPU mirror of `terrain_shadows.wesl` `march`, line for line: (S, caster distance in world
-/// units) for receiver texel (`col`, `row`); [`NO_SHADOW`], 0 where nothing casts.
-pub fn march_texel(heights: &[f32], valid: &[u8], (col, row): (usize, usize), p: &MarchParams) -> (f32, f32) {
+/// Entry and exit ray distances `(entry, exit)` for the square `[cell_min, cell_min + cell_size]`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn cell_entry_exit(cell_min: Vec2, cell_size: f32, p: Vec2, d: Vec2) -> (f32, f32) {
+    let (ex, tx) = if d.x.abs() >= 1.0e-6 {
+        let a = (cell_min.x - p.x) / d.x;
+        let b = (cell_min.x + cell_size - p.x) / d.x;
+        (a.min(b), a.max(b))
+    } else {
+        (-1.0e30, 1.0e30)
+    };
+    let (ey, ty) = if d.y.abs() >= 1.0e-6 {
+        let a = (cell_min.y - p.y) / d.y;
+        let b = (cell_min.y + cell_size - p.y) / d.y;
+        (a.min(b), a.max(b))
+    } else {
+        (-1.0e30, 1.0e30)
+    };
+    (ex.max(ey).max(0.0), tx.min(ty))
+}
+
+/// CPU mirror of `terrain_shadows.wesl` `march` (Tevs 2008 max-height mipmap DDA):
+/// `(S, caster distance in world units)` for receiver texel `(col, row)`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn march_texel_with_pyramid(
+    pyramid: &[(usize, Vec<f32>, Vec<u8>)],
+    (col, row): (usize, usize),
+    p: &MarchParams,
+) -> (f32, f32) {
+    const CELL_EPS: f32 = 1.0e-4;
+    const MAX_ITERS: u32 = 384;
     let side = p.side as i64;
+    let max_mip = (pyramid.len() as u32).saturating_sub(1);
     let pos = Vec2::new(col as f32 + 0.5, row as f32 + 0.5);
     let d = p.dir;
     let reach = texel_reach(p, (col, row));
-    let n = p.steps.min((reach.max(0.0) / p.step_min).ceil() as u32);
-    let b = step_growth(p, reach);
-    // The last sample lies just inside the reach, never on the map's edge itself.
-    let end = (reach - EDGE_INSET).max(0.0);
+    let (_, own_exit) = cell_entry_exit(Vec2::new(col as f32, row as f32), 1.0, pos, d);
+    let mut t = own_exit + CELL_EPS;
+    let mut level = 0u32;
     let mut best = NO_SHADOW;
     let mut best_t = 0.0;
-    let mut last = (col as i64, row as i64);
-    for i in 1..=n {
-        let fi = i as f32;
-        let t = (p.step_min * fi + b * fi * fi).min(end);
-        let q = pos + t * d;
-        let c = (q.x.floor() as i64, q.y.floor() as i64);
-        if c.0 < 0 || c.1 < 0 || c.0 >= side || c.1 >= side {
+    let own = (col as i64, row as i64);
+    for _ in 0..MAX_ITERS {
+        if t >= reach {
             break;
         }
-        if c == last {
-            continue;
+        if p.top - t * p.tan_texel <= best {
+            break;
         }
-        last = c;
-        let entry = axis_entry(c.0 as f32, pos.x, d.x).max(axis_entry(c.1 as f32, pos.y, d.y)).max(0.0);
+        let q = pos + t * d;
+        let base_c = (q.x.floor() as i64, q.y.floor() as i64);
+        if base_c.0 < 0 || base_c.1 < 0 || base_c.0 >= side || base_c.1 >= side {
+            break;
+        }
+        let cell_c = (base_c.0 >> level, base_c.1 >> level);
+        let cell_size = (1u32 << level) as f32;
+        let (entry, exit) = cell_entry_exit(Vec2::new(cell_c.0 as f32 * cell_size, cell_c.1 as f32 * cell_size), cell_size, pos, d);
         let fall = entry * p.tan_texel;
         if p.top - fall <= best {
             break;
         }
-        let at = (c.1 * side + c.0) as usize;
-        if valid[at] != 0 {
-            let s = heights[at] - fall;
-            if s > best {
-                best = s;
-                best_t = entry;
+        let (lvl_side, ref lvl_h, ref lvl_v) = pyramid[level as usize];
+        let idx = (cell_c.1 as usize) * lvl_side + (cell_c.0 as usize);
+        if lvl_v[idx] == 0 || (lvl_h[idx] - fall) <= best {
+            t = exit.max(t) + CELL_EPS;
+            if level < max_mip {
+                level += 1;
             }
+        } else if level > 0 {
+            level -= 1;
+        } else {
+            if cell_c != own {
+                let s = lvl_h[idx] - fall;
+                if s > best {
+                    best = s;
+                    best_t = entry;
+                }
+            }
+            t = exit.max(t) + CELL_EPS;
         }
     }
     if best <= NO_SHADOW {
@@ -355,8 +388,17 @@ pub fn march_texel(heights: &[f32], valid: &[u8], (col, row): (usize, usize), p:
     }
 }
 
+/// CPU mirror of `terrain_shadows.wesl` `march`: `(S, caster distance in world units)`
+/// for receiver texel `(col, row)`; [`NO_SHADOW`], 0 where nothing casts.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn march_texel(heights: &[f32], valid: &[u8], (col, row): (usize, usize), p: &MarchParams) -> (f32, f32) {
+    let pyramid = crate::sun_heightfield::build_max_mip_pyramid(heights, valid, p.side as usize);
+    march_texel_with_pyramid(&pyramid, (col, row), p)
+}
+
 /// CPU mirror of the shader's entry point for one texel: an invalid receiver, or no light
 /// (steps 0), gets no shadow.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn produce_texel(heights: &[f32], valid: &[u8], (col, row): (usize, usize), p: &MarchParams) -> (f32, f32) {
     if valid[row * p.side as usize + col] == 0 || p.steps == 0 {
         return (NO_SHADOW, 0.0);
@@ -364,11 +406,24 @@ pub fn produce_texel(heights: &[f32], valid: &[u8], (col, row): (usize, usize), 
     march_texel(heights, valid, (col, row), p)
 }
 
-/// The whole map on the CPU (tests; the GPU pass's mirror).
+/// The whole map on the CPU (tests; the GPU pass's mirror). Builds the max-height mip pyramid
+/// once and marches every texel through it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn produce_map(heights: &[f32], valid: &[u8], p: &MarchParams) -> Vec<(f32, f32)> {
     let side = p.side as usize;
-    (0..side * side).map(|i| produce_texel(heights, valid, (i % side, i / side), p)).collect()
+    if p.steps == 0 {
+        return vec![(NO_SHADOW, 0.0); side * side];
+    }
+    let pyramid = crate::sun_heightfield::build_max_mip_pyramid(heights, valid, side);
+    (0..side * side)
+        .map(|i| {
+            if valid[i] == 0 {
+                (NO_SHADOW, 0.0)
+            } else {
+                march_texel_with_pyramid(&pyramid, (i % side, i / side), p)
+            }
+        })
+        .collect()
 }
 
 /// CPU mirror of `terrain_shadows.wesl` `relief`: the ground's relief around texel (`col`,
@@ -408,9 +463,22 @@ pub fn produce_output(heights: &[f32], valid: &[u8], p: &MarchParams) -> Vec<Vec
 }
 
 /// The shader's `Params` bytes (little-endian, the WGSL uniform layout: offsets 0 dir, 8
-/// tan_texel, 12 texel, 16 top, 20 bottom, 24 side, 28 steps, 32 step_min, 36..48 padding).
-pub fn params_bytes(p: &MarchParams) -> [u8; PARAMS_BYTES] {
-    let words = [p.dir.x.to_bits(), p.dir.y.to_bits(), p.tan_texel.to_bits(), p.texel.to_bits(), p.top.to_bits(), p.bottom.to_bits(), p.side, p.steps, p.step_min.to_bits(), 0, 0, 0];
+/// tan_texel, 12 texel, 16 top, 20 bottom, 24 side, 28 steps, 32 step_min, 36 max_mip, 40..48 padding).
+pub fn params_bytes(p: &MarchParams, max_mip: u32) -> [u8; PARAMS_BYTES] {
+    let words = [
+        p.dir.x.to_bits(),
+        p.dir.y.to_bits(),
+        p.tan_texel.to_bits(),
+        p.texel.to_bits(),
+        p.top.to_bits(),
+        p.bottom.to_bits(),
+        p.side,
+        p.steps,
+        p.step_min.to_bits(),
+        max_mip,
+        0,
+        0,
+    ];
     let mut out = [0u8; PARAMS_BYTES];
     for (i, w) in words.iter().enumerate() {
         out[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
@@ -1050,7 +1118,13 @@ fn produce_terrain_shadows(
         return;
     }
     let layout = cache.get_bind_group_layout(layout);
-    let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("terrain_shadows_params"), contents: &params_bytes(&job.params), usage: BufferUsages::UNIFORM });
+    let max_mip = crate::sun_heightfield::max_mip_level(side as usize)
+        .min(heights.texture.mip_level_count().saturating_sub(1));
+    let buffer = device.create_buffer_with_data(&BufferInitDescriptor {
+        label: Some("terrain_shadows_params"),
+        contents: &params_bytes(&job.params, max_mip),
+        usage: BufferUsages::UNIFORM,
+    });
     let group = device.create_bind_group("terrain_shadows", &layout, &BindGroupEntries::sequential((&heights.texture_view, &target.texture_view, buffer.as_entire_binding())));
     let groups = side.div_ceil(WORKGROUP);
     let diagnostics = ctx.diagnostic_recorder();
@@ -1677,6 +1751,25 @@ mod tests {
     }
 
     #[test]
+    fn tevs_max_mip_catches_single_texel_far_ridge() {
+        // A 1-texel ridge 400 texels away on a 512x512 map: quadratic 96-step sampling had
+        // max_step ~14.5 texels and skipped it; Tevs 2008 hierarchical DDA hits it exactly.
+        let side = 512usize;
+        let mut heights = vec![0.0f32; side * side];
+        let valid = vec![1u8; side * side];
+        for row in 0..side {
+            heights[row * side + 450] = 6_000.0;
+        }
+        let light = toward(0.04f32.atan(), std::f32::consts::FRAC_PI_2);
+        let p = params_for(&heights, &valid, side, light);
+        let (s, g) = produce_texel(&heights, &valid, (50, 256), &p);
+        let expected_d = (450.0 - 50.5) * TEXEL;
+        let expected_s = 6_000.0 - expected_d * 0.04;
+        assert!((s - expected_s).abs() < 1.0, "got s={s}, expected {expected_s}");
+        assert!((g - expected_d).abs() < 1.0, "got g={g}, expected {expected_d}");
+    }
+
+    #[test]
     fn steps_grow_with_reach() {
         let p = MarchParams { dir: Vec2::X, tan_texel: 1.0, texel: TEXEL, top: 0.0, bottom: 0.0, side: 512, steps: STEPS, step_min: STEP_MIN };
         assert_eq!(max_step(&p, 30.0), STEP_MIN);
@@ -1710,7 +1803,7 @@ mod tests {
             naga::TypeInner::Struct { members, span } => {
                 assert_eq!(*span as usize, PARAMS_BYTES);
                 let offsets: Vec<(&str, u32)> = members.iter().map(|m| (m.name.as_deref().unwrap_or(""), m.offset)).collect();
-                for (name, offset) in [("dir", 0), ("tan_texel", 8), ("texel", 12), ("top", 16), ("bottom", 20), ("side", 24), ("steps", 28), ("step_min", 32)] {
+                for (name, offset) in [("dir", 0), ("tan_texel", 8), ("texel", 12), ("top", 16), ("bottom", 20), ("side", 24), ("steps", 28), ("step_min", 32), ("max_mip", 36)] {
                     assert!(offsets.contains(&(name, offset)), "{name} at {offset}: {offsets:?}");
                 }
             }
@@ -1728,18 +1821,17 @@ mod tests {
         let entry = module.entry_points.iter().find(|e| e.name == "produce").expect("entry point `produce`");
         assert_eq!(entry.stage, naga::ShaderStage::Compute);
         assert_eq!(entry.workgroup_size, [WORKGROUP, WORKGROUP, 1]);
-        // The CPU mirror's constants.
+        // The CPU mirror's constants and hierarchical max-mip lookup.
         assert!(source.contains("const NO_SHADOW: f32 = -1.0e30;"));
         assert_eq!(NO_SHADOW, -1.0e30);
-        assert!(source.contains("const EDGE_INSET: f32 = 1.0e-3;"));
-        assert_eq!(EDGE_INSET, 1.0e-3);
-        assert!(source.contains("let end = max(reach - EDGE_INSET, 0.0);") && source.contains("let t = min(params.step_min * fi + b * fi * fi, end);"));
+        assert!(source.contains("const CELL_EPS: f32 = 1.0e-4;"));
+        assert!(source.contains("textureLoad(heights, cell_c, i32(level))"));
         // The uniform bytes put each field where the shader reads it.
         let p = MarchParams { dir: Vec2::new(0.6, -0.8), tan_texel: 51.2, texel: TEXEL, top: 900.0, bottom: -20.0, side: 512, steps: STEPS, step_min: STEP_MIN };
-        let bytes = params_bytes(&p);
+        let bytes = params_bytes(&p, 9);
         let f = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         let u = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
-        assert_eq!((f(0), f(4), f(8), f(12), f(16), f(20), u(24), u(28), f(32)), (0.6, -0.8, 51.2, TEXEL, 900.0, -20.0, 512, STEPS, STEP_MIN));
+        assert_eq!((f(0), f(4), f(8), f(12), f(16), f(20), u(24), u(28), f(32), u(36)), (0.6, -0.8, 51.2, TEXEL, 900.0, -20.0, 512, STEPS, STEP_MIN, 9));
         // B: the relief, mirrored by `texel_relief`.
         assert!(source.contains("result.z = relief(own, h0.r);"));
         assert!(source.contains("return axis_relief(own, vec2<i32>(1, 0), h0) + axis_relief(own, vec2<i32>(0, 1), h0);"));

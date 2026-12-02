@@ -721,17 +721,10 @@ fn publish(w: &mut Work, pending: usize, field: &mut SunHeightfield, images: &mu
     field.max = max;
     field.valid_texels = valid_texels;
     field.version += 1;
-    let bytes = image_bytes(&field.heights, &field.valid);
-    let side = field.side as u32;
-    let fits = field.image.as_ref().and_then(|h| images.get(h)).is_some_and(|i| i.texture_descriptor.size.width == side && i.texture_descriptor.size.height == side);
-    if !fits {
-        field.image = Some(images.add(heightfield_image(bytes, field.side)));
-    } else if let Some(mut image) = field.image.as_ref().and_then(|h| images.get_mut(h)) {
-        // A new version of the same asset: extraction uploads it again, into the same GPU
-        // texture and view (the vendored `GpuImage` preparation reuses a texture of the same
-        // descriptor with COPY_DST), not a new one.
-        image.data = Some(bytes);
-    }
+    let (bytes, mips) = image_bytes_with_mips(&field.heights, &field.valid, field.side);
+    // Replace the asset handle so Bevy uploads the full max-height mip pyramid cleanly via
+    // `create_texture_with_data` (reusing an existing COPY_DST GpuImage only writes mip 0).
+    field.image = Some(images.add(heightfield_image(bytes, field.side, mips)));
     g.mark_published();
     w.last_publish = Some(Instant::now());
     let percent = 100.0 * field.valid_texels as f32 / (field.side * field.side) as f32;
@@ -751,7 +744,69 @@ fn publish(w: &mut Work, pending: usize, field: &mut SunHeightfield, images: &mu
     );
 }
 
+/// Maximum exact power-of-two mip index for a `side x side` heightfield (`side >> max_mip` is exact).
+/// For 512 this is 9 (10 mip levels: 512..=1); for 96 this is 5 (6 mip levels: 96..=3).
+pub fn max_mip_level(side: usize) -> u32 {
+    if side == 0 { 0 } else { side.trailing_zeros() }
+}
+
+/// Build the Tevs 2008 maximum-height mip pyramid on the CPU: each level `m` stores
+/// `(max_valid_height, any_valid)` over the `2^m x 2^m` footprint in `heights` [documented:
+/// Tevs, Ihrke & Seidel, "Maximum Mipmaps for Fast, Accurate, and Scalable Dynamic Height Field
+/// Rendering", I3D 2008].
+pub fn build_max_mip_pyramid(heights: &[f32], valid: &[u8], side: usize) -> Vec<(usize, Vec<f32>, Vec<u8>)> {
+    let levels = max_mip_level(side) as usize + 1;
+    let mut pyramid = Vec::with_capacity(levels);
+    pyramid.push((side, heights.to_vec(), valid.to_vec()));
+    for _ in 1..levels {
+        let (prev_side, prev_h, prev_v) = pyramid.last().unwrap();
+        let next_side = prev_side / 2;
+        let mut next_h = vec![INVALID_HEIGHT; next_side * next_side];
+        let mut next_v = vec![0u8; next_side * next_side];
+        for y in 0..next_side {
+            let sy = y * 2;
+            for x in 0..next_side {
+                let sx = x * 2;
+                let mut best = INVALID_HEIGHT;
+                let mut any = 0u8;
+                for dy in 0..2 {
+                    let row = (sy + dy) * prev_side;
+                    for dx in 0..2 {
+                        let idx = row + sx + dx;
+                        if prev_v[idx] != 0 {
+                            if any == 0 || prev_h[idx] > best {
+                                best = prev_h[idx];
+                            }
+                            any = 1;
+                        }
+                    }
+                }
+                let dst = y * next_side + x;
+                next_h[dst] = best;
+                next_v[dst] = any;
+            }
+        }
+        pyramid.push((next_side, next_h, next_v));
+    }
+    pyramid
+}
+
+/// The [`IMAGE_FORMAT`] texels with full Tevs 2008 max-height mip chain packed in LayerMajor order.
+pub fn image_bytes_with_mips(heights: &[f32], valid: &[u8], side: usize) -> (Vec<u8>, u32) {
+    let pyramid = build_max_mip_pyramid(heights, valid, side);
+    let total_texels: usize = pyramid.iter().map(|(_, h, _)| h.len()).sum();
+    let mut out = Vec::with_capacity(total_texels * 8);
+    for (_, h_lvl, v_lvl) in &pyramid {
+        for (&h, &v) in h_lvl.iter().zip(v_lvl) {
+            out.extend_from_slice(&h.to_le_bytes());
+            out.extend_from_slice(&(if v != 0 { 1.0f32 } else { 0.0 }).to_le_bytes());
+        }
+    }
+    (out, pyramid.len() as u32)
+}
+
 /// The [`IMAGE_FORMAT`] texels: height, then 1.0 valid / 0.0 invalid, little-endian.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn image_bytes(heights: &[f32], valid: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(heights.len() * 8);
     for (&h, &v) in heights.iter().zip(valid) {
@@ -761,16 +816,25 @@ pub fn image_bytes(heights: &[f32], valid: &[u8]) -> Vec<u8> {
     out
 }
 
-fn heightfield_image(bytes: Vec<u8>, side: usize) -> Image {
-    let mut image = Image::new(
-        Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        bytes,
-        IMAGE_FORMAT,
-        // The snapshot keeps the CPU copy; the main world's image data goes to the GPU.
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::nearest();
+fn heightfield_image(bytes: Vec<u8>, side: usize, mips: u32) -> Image {
+    let mut image = Image {
+        data: Some(bytes),
+        texture_descriptor: bevy::render::render_resource::TextureDescriptor {
+            label: Some("nvf_sun_heightfield"),
+            size: Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 },
+            mip_level_count: mips.max(1),
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: IMAGE_FORMAT,
+            usage: bevy::render::render_resource::TextureUsages::TEXTURE_BINDING
+                | bevy::render::render_resource::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        sampler: ImageSampler::nearest(),
+        asset_usage: RenderAssetUsages::RENDER_WORLD,
+        ..default()
+    };
+    image.data_order = bevy::render::render_resource::TextureDataOrder::LayerMajor;
     image
 }
 

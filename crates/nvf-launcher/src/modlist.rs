@@ -39,8 +39,8 @@ pub fn folder_kind(files: &[String]) -> &'static str {
 /// What a mod's folder holds for the game: `data` for files the game reads below `Data`,
 /// `game-root` for files it reads beside the game's program (a `.dll`, an `.ini`, an `.exe`),
 /// both, or `""` when it holds neither. `files` are the Data-relative keys (`mod_file_keys`),
-/// `roots` the folder's own top-level names. Mod Organizer 2's own `meta.ini` (its notes on
-/// the mod, not a file for the game) is not a game-root file.
+/// `roots` the folder's own top-level names. Mod Organizer 2's own `meta.ini` (`is_mo2_meta`:
+/// MO2's record of the mod, not a file for the game) is not a game-root file.
 pub fn folder_type(files: &[String], roots: &[String]) -> &'static str {
     let root_file = |name: &str| {
         let lower = name.to_ascii_lowercase();
@@ -60,9 +60,10 @@ pub fn folder_type(files: &[String], roots: &[String]) -> &'static str {
     }
 }
 
-/// Mod Organizer 2's per-mod `meta.ini` at the top of a mod folder [observed: each mod folder
-/// of an MO2 instance holds one, whose `[General]` keys are MO2's own, such as `modid`,
-/// `version`, `installationFile` and `notes`] [design: the game never reads it].
+/// Mod Organizer 2's per-mod `meta.ini` at the top of a mod folder [observed: a Mod Organizer 2
+/// instance's `mods` folder read on 2026-12-02, where 1797 of its 1803 mod folders hold one;
+/// the one opened starts with a `[General]` section holding `modid`, `version`,
+/// `installationFile` and `notes`] [design: the game never reads it].
 pub fn is_mo2_meta(name: &str) -> bool {
     name.eq_ignore_ascii_case("meta.ini")
 }

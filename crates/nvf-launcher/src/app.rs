@@ -1749,8 +1749,8 @@ fn part_path(dest: &Path) -> PathBuf {
 /// Copies `src` to `dest` through `<dest>.part`, renamed into place once the copy is whole,
 /// so a copy cut short is never taken for an archive; a failed copy's `.part` is removed.
 /// A kept file of the same size is taken as the same archive: nothing is copied and the
-/// result is false. A different one (a newer archive under the same name) is replaced, so
-/// Install… installs what was installed last. The copy goes 1 MiB at a time and adds each
+/// result is false, even when its bytes differ. One of another size (a newer archive under
+/// the same name) is replaced, so Install… installs what was installed last. The copy goes 1 MiB at a time and adds each
 /// piece to `done`, so the window can show how far it is.
 fn keep_copy(src: &Path, dest: &Path, done: &AtomicU64) -> Result<bool, String> {
     let same = dest.metadata().ok().zip(src.metadata().ok()).is_some_and(|(kept, new)| kept.len() == new.len());
@@ -3314,7 +3314,7 @@ impl App {
                             ui.close();
                         }
                     }
-                    if ui.button("Profiles…").on_hover_text("Add, open, duplicate, rename or delete a profile: opens the Profile tab.").clicked() {
+                    if ui.button("Profiles…").on_hover_text("Add, load, duplicate, rename or delete a profile: opens the Profile tab.").clicked() {
                         self.right_tab = TAB_PROFILE;
                         ui.close();
                     }
@@ -3619,7 +3619,7 @@ impl App {
                     let from = installed.iter().find(|(_, source)| source_file(source).is_some_and(|file| file.eq_ignore_ascii_case(name)));
                     match from {
                         Some((mod_name, _)) => {
-                            ui.label(RichText::new(format!("installed as {mod_name}")).small().color(GOOD)).on_hover_text("Installing it again adds a second mod; the copy in the list is not replaced.");
+                            ui.label(RichText::new(format!("installed as {mod_name}")).small().color(GOOD)).on_hover_text("Installing it again under the same name replaces that mod (the old one goes to recycle); under another name it adds a second one.");
                         }
                         None => {
                             ui.label(RichText::new("not installed").small().color(WEAK));
@@ -3746,7 +3746,7 @@ impl App {
                 Ok(false) => {}
                 Err(e) => {
                     self.log_mod(&format!("{name} not kept in downloads: {e}"));
-                    self.message = Some((format!("Added {mod_name}. Its archive was not kept in Downloads: {e}"), true));
+                    self.message = Some((format!("Installed {mod_name}. Its archive was not kept in Downloads: {e}"), true));
                 }
             }
         }

@@ -29,6 +29,7 @@ fn every_world_material_compiles_with_physical_pbr() {
     let mut compiler = Compiler::with_physical_pbr();
     for (shader, extra) in [
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NIF_SURFACE_BLEND"][..]),
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "MAY_DISCARD"][..]),
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "FIRST_PERSON_DEPTH"][..]),
         (

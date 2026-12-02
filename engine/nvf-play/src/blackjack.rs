@@ -145,6 +145,8 @@ pub struct Session {
     auto: bool,
     /// Asked to leave during a round: the menu leaves once it is over.
     leave_after: bool,
+    /// Exit pressed in a hand was told to the host at once (the seat goes with the hand).
+    leave_told: bool,
     /// What the last round paid back (from when, how many chips): on the table at the
     /// seat until the next bet is set.
     pub paid: Option<(f32, u32)>,
@@ -693,6 +695,7 @@ fn open(
         leaving: None,
         auto: false,
         leave_after: false,
+        leave_told: false,
         paid: None,
         table_ref,
         coop,
@@ -988,6 +991,12 @@ fn follow(
         return;
     }
     let now = time.elapsed_secs();
+    if s.leave_after && !s.leave_told && net.at.is_some() {
+        // Exit pressed in a hand: told now so nobody deals this seat in again; the hand
+        // is played out before the menu closes [design].
+        s.leave_told = true;
+        net.leave();
+    }
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
     if !Tables::in_session(tables.as_deref()) {
         // The session is over: a bet taken for a hand not settled is given back.
@@ -1354,6 +1363,7 @@ pub fn report_progress_fixture(step: usize) -> BlackjackScreen {
         leaving: None,
         auto: false,
         leave_after: false,
+        leave_told: false,
         collect_at: None,
         wins: vec![],
         paid: None,
@@ -1422,6 +1432,7 @@ mod tests {
             leaving: None,
             auto: false,
             leave_after: false,
+            leave_told: false,
             paid: None,
             coop: None,
         }

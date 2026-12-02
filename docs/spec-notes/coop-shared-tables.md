@@ -40,7 +40,7 @@ only while a player is at it (at most 16 tables, six seats: the host and
 `MAX_GUESTS` guests).
 
 The casino's rules (decks, share dealt, payout, dealer on soft 17) are the host's own
-data's (`CSNO`, `blackjack.md` §2) [observed: every install the host runs has them]; the
+data's (`CSNO`, `blackjack.md` §2) [design: every install the host runs has them]; the
 bet limits are those of the table's script, as the first player to walk up reported them.
 
 ## 3. The hands

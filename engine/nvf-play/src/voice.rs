@@ -46,7 +46,7 @@
 //!   player's, or inside while the player is outside) is not heard. While a line is not
 //!   heard it is silent and shows no subtitle (`crate::script_hud`; [`audible`]); its
 //!   subtitle goes sooner, once the voice is fainter than [`SUBTITLE_MIN_GAIN`] (about
-//!   1,260 units, issue #5335): both follow the distance while the line lasts; the log says `voice: … out of hearing`
+//!   1,620 units, issue #5335): both follow the distance while the line lasts; the log says `voice: … out of hearing`
 //!   when a response starts out of hearing. The
 //!   conversation with the player stays at full volume and unpanned. Lip sync follows
 //!   [`VoiceState::spoken`] from `nvforever`'s `lips.rs` (docs/spec-notes/lipsync.md).
@@ -159,12 +159,14 @@ pub fn in_reach(distance: f32, through: bool, reach: Option<f32>) -> bool {
     through || distance < reach.unwrap_or(DIALOG_MAX_DISTANCE)
 }
 
-/// The least gain at which an overheard line shows its subtitle: about −12 dB, reached
-/// at about 1,260 units ([`voice_gain`]) [design, issue #5335: the owner read Tomas and
-/// Jacklyn's calls for help at almost twice the distance they could hear them; a line
-/// fainter than this is lost under the world's sounds, so its text would show a line
-/// nobody hears].
-pub const SUBTITLE_MIN_GAIN: f32 = 0.25;
+/// The least gain at which an overheard line shows its subtitle: −20 dB, reached at about
+/// 1,620 units ([`voice_gain`]) [design, issue #5335: the owner read Tomas and Jacklyn's
+/// calls for help at almost twice the distance they could hear them; a line fainter than
+/// this is lost under the world's sounds, so its text would show a line nobody hears.
+/// The owner chose −20 dB, the issue's figure, over −12 dB on 2026-12-02 (#5339): a quiet
+/// line that can still be heard keeps its text. What the original does is observer
+/// check 205].
+pub const SUBTITLE_MIN_GAIN: f32 = 0.1;
 
 /// Whether a line heard `distance` units away shows its subtitle: loud enough to be
 /// heard ([`line_gain`] at least [`SUBTITLE_MIN_GAIN`]: any distance through a talking
@@ -889,16 +891,16 @@ mod tests {
     /// subtitle distance, when set, wins.
     #[test]
     fn a_subtitle_shows_only_while_its_line_is_heard() {
-        assert!(subtitle_in_reach(0.0, false, None) && subtitle_in_reach(1200.0, false, None));
-        assert!(!subtitle_in_reach(1300.0, false, None) && !subtitle_in_reach(1800.0, false, None));
-        assert!(in_reach(1800.0, false, None), "the sound still plays, faintly");
+        assert!(subtitle_in_reach(0.0, false, None) && subtitle_in_reach(1596.0, false, None));
+        assert!(!subtitle_in_reach(1700.0, false, None) && !subtitle_in_reach(1900.0, false, None));
+        assert!(in_reach(1900.0, false, None), "the sound still plays, faintly");
         // The edge is where the gain crosses the floor.
         let edge = (1200..2000).find(|&d| voice_gain(d as f32) < SUBTITLE_MIN_GAIN).unwrap();
-        assert!((1240..1290).contains(&edge), "{edge}");
+        assert!((1600..1650).contains(&edge), "{edge}");
         for d in [0.0, 1500.0, 5000.0] {
             assert!(subtitle_in_reach(d, true, None), "{d}");
         }
-        assert!(subtitle_in_reach(1800.0, false, Some(2500.0)) && !subtitle_in_reach(600.0, false, Some(500.0)));
+        assert!(subtitle_in_reach(1900.0, false, Some(2500.0)) && !subtitle_in_reach(600.0, false, Some(500.0)));
     }
 
     #[test]

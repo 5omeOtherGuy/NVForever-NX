@@ -48,8 +48,9 @@ come from MO2; its code does not. Only this page changes.
   - Overwrite: every file below the launcher home's `overwrite` folder, with its size and a
     **Make a mod from it** button that moves them into a new mod at the top of the list.
   - Library: the archives kept in the launcher home's `downloads` folder, with their size and
-    the mod each one made. A copy of an archive is put there when its install starts; nothing
-    is downloaded from the internet. **Install…** opens the installer with it again, and
+    the mod each one made. A copy of an archive is put there when its install starts; a
+    different archive under the same name replaces the kept one. Nothing is downloaded from
+    the internet. **Install…** opens the installer with it again, and
     **Remove** deletes the kept copy after a second click (the mods it made stay).
   - Saves.
   - Tools: outside programs the player adds by file picker (a program, a `.sh` file or an

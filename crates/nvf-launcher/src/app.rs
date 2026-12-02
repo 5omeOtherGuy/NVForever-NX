@@ -437,7 +437,7 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
     (TAB_OVERWRITE, "Overwrite", "Files written outside any mod."),
-    (TAB_LIBRARY, "Library", "Downloaded archives."),
+    (TAB_LIBRARY, "Library", "Archives kept from installs."),
     (TAB_SAVES, "Saves", "Pick the save Continue uses."),
     (TAB_TOOLS, "Tools", "Outside programs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
@@ -1200,7 +1200,11 @@ impl App {
         // Last, once the game folder and program are known and the lists are stored: ask
         // before a start the game would make without some plugins (their masters).
         if !std::mem::take(&mut self.masters_waved) {
-            self.ensure_master_checks();
+            if self.mod_rows.is_empty() && self.data_plugins.is_empty() {
+                self.master_checks_from_disk();
+            } else {
+                self.ensure_master_checks();
+            }
             if crate::modlist::plugins_left_out(&self.master_checks) > 0 {
                 self.master_ask = Some(start);
                 return;
@@ -1680,6 +1684,9 @@ fn download_files(dir: &Path) -> Vec<(String, u64)> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
+            if name.to_ascii_lowercase().ends_with(".part") {
+                return None; // a copy cut short (`keep_download`), not an archive
+            }
             let size = entry.metadata().ok().filter(|m| m.is_file())?.len();
             Some((name, size))
         })
@@ -1824,6 +1831,22 @@ fn master_sources(mods: Option<&Path>, rows: &[ModRow], data: &HashMap<String, P
         files.entry(key.clone()).or_insert_with(|| path.clone());
     }
     files
+}
+
+/// The plugins directly in the game's `Data` folder (lower-case name to path), links left out.
+fn data_plugin_files(data: &Path) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    for entry in std::fs::read_dir(data).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_symlink() || !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if plugins::is_plugin(name) {
+            out.insert(name.to_ascii_lowercase(), path);
+        }
+    }
+    out
 }
 
 /// A small warning triangle, painted, so no font has to carry the sign.
@@ -3023,22 +3046,7 @@ impl App {
                 }
             }
         }
-        let mut data_plugins = HashMap::new();
-        if let Some(game) = self.game() {
-            if let Ok(rd) = std::fs::read_dir(&game.data) {
-                for entry in rd.flatten() {
-                    let path = entry.path();
-                    if path.is_symlink() || !path.is_file() {
-                        continue;
-                    }
-                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-                    if plugins::is_plugin(name) {
-                        data_plugins.insert(name.to_ascii_lowercase(), path);
-                    }
-                }
-            }
-        }
-        self.data_plugins = data_plugins;
+        self.data_plugins = self.game().map(|g| data_plugin_files(&g.data)).unwrap_or_default();
         self.master_cache.clear();
         self.notes_gen = self.notes_gen.wrapping_add(1);
         self.recompute_clashes();
@@ -3074,6 +3082,27 @@ impl App {
     }
 
     /// Makes the master checks again when the order, an on/off or the folders changed.
+    /// The master check for a start made before the Mods page was opened this run (its rows
+    /// and folder scan are still empty): the same check over the mod list, the load order and
+    /// the folders as they are on disk. Reads files and writes nothing.
+    fn master_checks_from_disk(&mut self) {
+        let Some(home) = self.home.clone() else { return };
+        let rows = load_mod_rows(&home);
+        let data = self.game().map(|g| data_plugin_files(&g.data)).unwrap_or_default();
+        let mods = home.mods();
+        let files = master_sources(Some(&mods), &rows, &data);
+        let masters: HashMap<String, plugins::Masters> = files.iter().map(|(key, path)| (key.clone(), plugins::read_masters(path))).collect();
+        if self.mods.is_none() {
+            let text = std::fs::read_to_string(home.plugins_file()).unwrap_or_default();
+            self.mods = Some(plugins::PluginList::parse(&text));
+        }
+        let order: Vec<(String, bool)> = self.mods.iter().flat_map(|l| l.entries.iter()).map(|e| (e.name.clone(), e.active)).collect();
+        let present: HashSet<String> = files.into_keys().collect();
+        self.master_checks = crate::modlist::check_masters(&order, &present, &masters);
+        // The Mods page works the check out again from its own scan once it is opened.
+        self.master_key = None;
+    }
+
     fn ensure_master_checks(&mut self) {
         let key = self.master_fingerprint();
         if self.master_key == Some(key) {
@@ -3524,15 +3553,23 @@ impl App {
         }
         let Some(name) = path.file_name() else { return };
         let dest = dir.join(name);
-        if dest.exists() || guard_write(&dest, self.game().as_ref()).is_err() || std::fs::create_dir_all(&dir).is_err() {
+        // A kept copy of the same size is taken as the same archive. A different one (a newer
+        // archive under the same name) replaces it, so Install… installs what was installed last.
+        let same = dest.metadata().ok().zip(path.metadata().ok()).is_some_and(|(kept, new)| kept.len() == new.len());
+        if same || guard_write(&dest, self.game().as_ref()).is_err() || std::fs::create_dir_all(&dir).is_err() {
             return;
         }
-        if let Err(e) = std::fs::copy(path, &dest) {
+        let replaced = dest.exists();
+        let mut part = dest.clone().into_os_string();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        if let Err(e) = std::fs::copy(path, &part).and_then(|_| std::fs::rename(&part, &dest)) {
+            let _ = std::fs::remove_file(&part);
             self.message = Some((format!("{}: {e}", dest.display()), true));
             return;
         }
         self.downloads_list = None;
-        self.log_mod(&format!("kept {} in downloads", name.to_string_lossy()));
+        self.log_mod(&format!("{} {} in downloads", if replaced { "replaced" } else { "kept" }, name.to_string_lossy()));
     }
 
     /// The Tools tab: outside programs the player sets (plan item 33), each with its own
@@ -3799,7 +3836,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
             ui.add_space(MOD_COL_MARGIN + MOD_COL_GRIP + MOD_COL_BOX + 2.0 * MOD_COL_GAP);
             mod_cell(ui, name_w, |ui| {
-                ui.label(RichText::new("Mod").small().color(GOLD)).on_hover_text("Search matches a mod's name, type and note.");
+                ui.label(RichText::new("Mod").small().color(GOLD)).on_hover_text("Search matches a mod's name, type, tags and note.");
             });
             mod_cell(ui, MOD_COL_TYPE, |ui| {
                 ui.label(RichText::new("Type").small().color(GOLD));
@@ -7753,6 +7790,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A start before the Mods page was opened checks masters from disk: a master in the
+    /// game's `Data` is found there, so the plugin is not left out; without the Data scan
+    /// (the empty page caches a start used to check against) it would be.
+    #[test]
+    fn a_start_checks_masters_against_data_from_disk() {
+        fn plugin(masters: &[&str]) -> Vec<u8> {
+            let mut body = Vec::new();
+            for m in masters {
+                body.extend_from_slice(b"MAST");
+                body.extend_from_slice(&((m.len() + 1) as u16).to_le_bytes());
+                body.extend_from_slice(m.as_bytes());
+                body.push(0);
+            }
+            let mut out = b"TES4".to_vec();
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&[0u8; 16]);
+            out.extend(body);
+            out
+        }
+        let root = std::env::temp_dir().join(format!("nvforever-master-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mods, data) = (root.join("mods"), root.join("Data"));
+        std::fs::create_dir_all(mods.join("ModA")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(mods.join("ModA").join("ModA.esp"), plugin(&["FalloutNV.esm"])).unwrap();
+        std::fs::write(data.join("FalloutNV.esm"), plugin(&[])).unwrap();
+        std::fs::write(data.join("readme.txt"), b"not a plugin").unwrap();
+        let data_files = data_plugin_files(&data);
+        assert_eq!(data_files.keys().collect::<Vec<_>>(), vec!["falloutnv.esm"]);
+        let rows = vec![ModRow::module("ModA", true)];
+        let order = vec![("FalloutNV.esm".to_string(), true), ("ModA.esp".to_string(), true)];
+        let check = |data: &HashMap<String, PathBuf>| {
+            let files = master_sources(Some(&mods), &rows, data);
+            let masters: HashMap<String, plugins::Masters> = files.iter().map(|(k, p)| (k.clone(), plugins::read_masters(p))).collect();
+            let present: HashSet<String> = files.into_keys().collect();
+            crate::modlist::plugins_left_out(&crate::modlist::check_masters(&order, &present, &masters))
+        };
+        assert_eq!(check(&data_files), 0);
+        assert_eq!(check(&HashMap::new()), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The Library tab lists the archives kept in the folder, in name order, and reads an
     /// install record's archive name back out of its line.
     #[test]
@@ -7763,6 +7842,7 @@ mod tests {
         std::fs::write(dir.join("Two.7z"), b"seven").unwrap();
         std::fs::write(dir.join("one.zip"), b"zip").unwrap();
         std::fs::write(dir.join("sub/inner.zip"), b"nested").unwrap();
+        std::fs::write(dir.join("Big.7z.part"), b"cut").unwrap();
         assert_eq!(download_files(&dir), vec![("one.zip".to_string(), 3), ("Two.7z".to_string(), 5)]);
         assert!(download_files(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);

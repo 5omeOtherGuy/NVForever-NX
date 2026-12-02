@@ -430,6 +430,7 @@ const TAB_OVERWRITE: u8 = 2;
 const TAB_LIBRARY: u8 = 3;
 const TAB_SAVES: u8 = 4;
 const TAB_TOOLS: u8 = 5;
+const TAB_PROFILE: u8 = 6;
 const TAB_FAQ: u8 = 7;
 const TAB_RESOURCES: u8 = 8;
 const TAB_LOG: u8 = 9;
@@ -441,6 +442,7 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_LIBRARY, "Library", "Downloaded archives."),
     (TAB_SAVES, "Saves", "Pick the save Continue uses."),
     (TAB_TOOLS, "Tools", "Outside programs."),
+    (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
     (TAB_FAQ, "FAQ", "Short answers."),
     (TAB_RESOURCES, "Resources", "Guides and tools."),
     (TAB_LOG, "Log", "What this page changed."),
@@ -3276,6 +3278,9 @@ impl App {
             TAB_OVERWRITE => self.overwrite_tab(ui),
             TAB_LIBRARY => self.library_tab(ui),
             TAB_TOOLS => self.tools_tab(ui),
+            TAB_PROFILE => {
+                egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
+            }
             TAB_FAQ => coming_tab(ui, "Short answers about the mod list, load order and installs."),
             TAB_RESOURCES => coming_tab(ui, "Links to guides and tools for New Vegas mods."),
             _ => self.plugin_column(ui),
@@ -7326,10 +7331,8 @@ impl App {
                 }
             });
         }
-        // The profile row lives here rather than on a Mods page tab; the new game's start is in
+        // The profile row is on the Mods page's Profile tab (#4659); the new game's start is in
         // the NVForever.ini card above (#4313).
-        ui.add_space(12.0);
-        self.profile_row(ui);
     }
 
     fn save_game_folder(&mut self) {

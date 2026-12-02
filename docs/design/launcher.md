@@ -78,10 +78,11 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   FalloutNV.esm stays first; the plugin backup row sits above the list), **Conflicts** (each
   loose file two enabled mods both have, winner and losers, for every mod or the selected ones
   only, a line expanded to its paths), **Overwrite**, **Library**, **Saves**, **Tools**,
+  **Profile** (the profile row: switch, add, duplicate, rename, delete and back up),
   **FAQ**, **Resources** and **Log**
   (`mods.log`'s newest lines, with Reload and Open logs folder); a tab whose feature has not
-  landed yet says so. The profile row is on the Game folder page, and the new game's start
-  is in that page's NVForever.ini card (#4313). Opening the page runs
+  landed yet says so. The new game's start is in the Game folder page's NVForever.ini card
+  (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
   (`[Launcher] Exe`, else `nvforever(.exe)` beside the launcher, else this checkout's

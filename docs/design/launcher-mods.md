@@ -26,7 +26,7 @@ come from MO2; its code does not. Only this page changes.
 - **Two panes.** The mod list is on the left and a set of tabs is on the right. A splitter
   divides them, and the launcher remembers where it was left.
 - **Toolbar.** Above the list: the profile switch, Save, Apply, Refresh and a menu. Every
-  other profile action is on the Game folder page.
+  other profile action is on the Profile tab.
 - **Mod list.** One table row per mod, with these columns:
   - Mod: a tick box and the mod's name.
   - Type: read from the mod's files (data, game-root or both), or `linked` for a folder
@@ -57,6 +57,7 @@ come from MO2; its code does not. Only this page changes.
     sets it again. **Run** starts the program beside the launcher. Programs see the game
     folder's `Data` as it is: the mod list's layers are not visible to them yet. Nothing is
     downloaded, bundled or looked for online.
+  - Profile: the profile row, with every profile action the toolbar does not have.
   - FAQ, Resources and Log.
 
   A tab whose feature has not landed yet says so.

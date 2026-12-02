@@ -39,6 +39,9 @@ pub struct Stake {
     pub others: BTreeMap<u8, Seat>,
     /// This player's last offer sent.
     pub sent: Option<u32>,
+    /// Every offer this player sent in this stake: the leader may agree to an earlier one
+    /// while a later one is on its way.
+    pub offers: Vec<u32>,
     pub agreed: Option<u32>,
 }
 
@@ -109,6 +112,9 @@ impl Stake {
             return None;
         }
         self.sent = Some(self.mine);
+        if !self.offers.contains(&self.mine) {
+            self.offers.push(self.mine);
+        }
         self.decide();
         Some(self.mine)
     }
@@ -203,6 +209,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_offer_sent_is_remembered() {
+        // The leader may agree to the first while the second is on its way.
+        let mut s = Stake::new(false, 500, [0]);
+        s.heard(0, 500, Some(50), false);
+        s.mine = 50;
+        assert_eq!(s.accept(), Some(50));
+        s.mine = 55;
+        assert_eq!(s.accept(), Some(55));
+        assert_eq!(s.offers, vec![50, 55]);
+        assert_eq!(s.sent, Some(55));
     }
 
     #[test]

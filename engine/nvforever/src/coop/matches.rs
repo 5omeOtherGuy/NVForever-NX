@@ -153,7 +153,16 @@ pub(super) fn near(coop: Res<Coop>, player: Option<Res<nvf_play::player::Player>
         if !tables.near.is_empty() {
             tables.near.clear();
         }
+        if !tables.around.is_empty() {
+            tables.around.clear();
+        }
         return;
+    }
+    // In the session and in this place, whatever the distance or the link: a player whose
+    // link dropped for a moment is still around, and its match is not over for that.
+    let around: Vec<u8> = mates.mates.iter().filter(|m| m.here).map(|m| m.id).collect();
+    if tables.around != around {
+        tables.around = around;
     }
     let near: Vec<u8> = mates
         .mates

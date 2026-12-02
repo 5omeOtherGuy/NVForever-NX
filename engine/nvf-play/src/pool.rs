@@ -593,7 +593,7 @@ fn stake_left(p: &mut Pool, gone: usize, rt: Option<&mut crate::script::Runtime>
 
 /// A guest's stake, from the owner's view `b` (as darts' `guest_bets`).
 #[allow(clippy::too_many_arguments)]
-fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
+fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, mut tables: Option<&mut Tables>) {
     if p.stakes.bets.is_none() || (p.stakes.done && b.agreed.is_none()) {
         if !in_it || b.agreed.is_some() {
             return;
@@ -607,7 +607,7 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
     if !ts.funds_in {
         st.funds = caps(rt, sim);
         ts.funds_in = true;
-        if let Some(t) = tables {
+        if let Some(t) = tables.as_deref_mut() {
             t.send(p.table_ref, game::POOL, PoolAction::Bet { funds: st.funds, offer: None }.encode());
         }
         info!("pool: stake: this player has {} caps (sent)", st.funds);
@@ -616,9 +616,12 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
         st.heard(*x, *funds, *offer, false);
     }
     if let (Some(v), true) = (b.agreed, st.open()) {
-        if st.sent != Some(v) || v > st.funds {
-            warn!("pool: stake: {owner} announced {v} caps, which this player did not offer ({:?}, {} caps): leaving, nothing taken", st.sent, st.funds);
+        if !st.offers.contains(&v) || v > st.funds {
+            warn!("pool: stake: {owner} announced {v} caps, which this player did not offer ({:?}, {} caps): leaving, nothing taken", st.offers, st.funds);
             p.stakes = TableStake::default();
+            if let Some(t) = tables.as_deref_mut() {
+                t.send(p.table_ref, game::POOL, PoolAction::Leave.encode());
+            }
             p.leave = true;
             return;
         }
@@ -1301,11 +1304,13 @@ fn multi_notice(m: &MultiGame, mine: usize, shooter: usize, who: &dyn Fn(usize) 
 #[allow(clippy::too_many_arguments)]
 fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Tables>, now: f32, files: &mut MessageWriter<PlayFile>, mut rt: Option<&mut crate::script::Runtime>, sim: &mut SimState) {
     let me = tables.as_deref().and_then(|t| t.me);
-    let Some(r) = watch.0.get(&owner).filter(|r| r.table_ref == p.table_ref) else {
-        if now - p.joined_heard > OWNER_GONE {
+    // The owner said it left this table: its game is over, whatever it opens next.
+    let said_left = tables.as_deref().is_some_and(|t| crate::coop_tables::owner_left(t, owner, p.table_ref));
+    let Some(r) = watch.0.get(&owner).filter(|r| !said_left && r.table_ref == p.table_ref) else {
+        if said_left || now - p.joined_heard > OWNER_GONE {
             // A staked game whose owner only stalled is the owner's to settle (as darts).
             let staked = p.stakes.taken && p.stakes.held > 0 && !p.stakes.done && p.game.winner.is_none();
-            let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner));
+            let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner, p.table_ref));
             if !staked || gone || p.leaving.is_some() {
                 p.status = tr("They have left the table.").into();
                 if staked && gone {
@@ -1327,6 +1332,17 @@ fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Ta
     if let (Some(b), Some(me)) = (v.bets.as_ref(), me) {
         if in_it || p.stakes.bets.is_some() {
             guest_stake(p, b, owner, me, in_it, rt.as_deref_mut(), sim, tables.as_deref_mut());
+        }
+    }
+    // The stake this player was making is no longer the owner's: forgotten (as darts).
+    if let Some(me) = me {
+        if p.stakes.bets.is_some() && !p.stakes.taken && p.leaving.is_none() && (v.bets.is_none() || !v.players.contains(&me)) {
+            p.stakes = TableStake::default();
+            if p.page == Page::Stake {
+                p.page = Page::Main;
+                p.status = tr("The game is over.").into();
+            }
+            info!("pool: the owner's stake is off: this player's is forgotten");
         }
     }
     // Leaving with an offer out: gone once the owner's view answers the Leave (as darts).

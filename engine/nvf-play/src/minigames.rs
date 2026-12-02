@@ -702,7 +702,7 @@ fn bets_left(d: &mut Darts, gone: usize, rt: Option<&mut crate::script::Runtime>
 /// caps sent once, every other seat's offer heard, and the owner's agreement taken (its
 /// caps held); players gone from the staked match leave their stakes to the rest.
 #[allow(clippy::too_many_arguments)]
-fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, tables: Option<&mut Tables>) {
+fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, mut tables: Option<&mut Tables>) {
     // A new staked match (none yet, or the last one settled): this player's stake, from 0.
     if d.bets.is_none() || (d.bets_done && b.agreed.is_none()) {
         if !in_it || b.agreed.is_some() {
@@ -718,7 +718,7 @@ fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u
     if !d.funds_in {
         st.funds = caps(rt, sim);
         d.funds_in = true;
-        if let Some(t) = tables {
+        if let Some(t) = tables.as_deref_mut() {
             t.send(d.board, game::DARTS, DartsAction::Bet { funds: st.funds, offer: None }.encode());
         }
         info!("darts: stake: this player has {} caps (sent)", st.funds);
@@ -727,9 +727,12 @@ fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u
         st.heard(*p, *funds, *offer, false);
     }
     if let (Some(v), true) = (b.agreed, st.open()) {
-        if st.sent != Some(v) || v > st.funds {
-            warn!("darts: stake: {owner} announced {v} caps, which this player did not offer ({:?}, {} caps): leaving, nothing taken", st.sent, st.funds);
+        if !st.offers.contains(&v) || v > st.funds {
+            warn!("darts: stake: {owner} announced {v} caps, which this player did not offer ({:?}, {} caps): leaving, nothing taken", st.offers, st.funds);
             d.bets = None;
+            if let Some(t) = tables.as_deref_mut() {
+                t.send(d.board, game::DARTS, DartsAction::Leave.encode());
+            }
             d.leave = true;
             return;
         }
@@ -1202,14 +1205,16 @@ fn darts_step(
     // At another player's board: their match, as their view has it.
     if let Some(owner) = d.joined {
         let me = tables.as_deref().and_then(|t| t.me);
-        let view = tables.as_deref().and_then(|t| t.view(owner)).filter(|v| v.0 == d.board && v.1 == game::DARTS).and_then(|v| DartsView::decode(v.2));
+        // The owner said it left this board: its match is over, whatever it opens next.
+        let said_left = tables.as_deref().is_some_and(|t| crate::coop_tables::owner_left(t, owner, d.board));
+        let view = tables.as_deref().and_then(|t| t.view(owner)).filter(|v| !said_left && v.0 == d.board && v.1 == game::DARTS).and_then(|v| DartsView::decode(v.2));
         match view {
             Some(v) => {
                 d.joined_heard = now;
                 // This player's seat: in a players' match by the view's players, in a match
                 // of two by the second side.
                 let seat = me.and_then(|me| v.players.iter().position(|p| *p == me));
-                let in_it = seat.is_some() || v.players.is_empty() && v.sides.get(1).is_some_and(|s| Some(s.0) == me);
+                let in_it = seat.is_some() || v.players.is_empty() && !v.open_seat && v.sides.get(1).is_some_and(|s| Some(s.0) == me);
                 d.lobby = v.lobby.clone();
                 if !(v.players.is_empty() && d.bets_taken && !d.bets_done) {
                     d.players = v.players.clone();
@@ -1239,6 +1244,20 @@ fn darts_step(
                 if let (Some(b), Some(me)) = (v.bets.as_ref(), me) {
                     if in_it || d.bets.is_some() {
                         guest_bets(d, b, owner, me, in_it, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim, tables.as_deref_mut());
+                    }
+                }
+                // The stake this player was making is no longer the owner's (the match was
+                // called off, or goes on without this seat): forgotten, nothing was taken.
+                if let Some(me) = me {
+                    if d.bets.is_some() && !d.bets_taken && d.leaving.is_none() && (v.bets.is_none() || !v.players.contains(&me)) {
+                        d.bets = None;
+                        d.funds_in = false;
+                        d.bets_gone.clear();
+                        if d.page == Page::Stake {
+                            d.page = Page::Main;
+                            d.status = tr("The match is over.").into();
+                        }
+                        info!("darts: the owner's stake is off: this player's is forgotten");
                     }
                 }
                 // Leaving with an offer out: gone once the owner's view answers the Leave
@@ -1306,11 +1325,11 @@ fn darts_step(
                     d.status = tr("The match is over.").into();
                 }
             }
-            None if now - d.joined_heard > OWNER_GONE => {
+            None if said_left || now - d.joined_heard > OWNER_GONE => {
                 // A staked match whose owner only stalled (still near, never said it left)
                 // is the owner's to settle: this player waits, and is paid nothing twice.
                 let staked = d.bets_taken && d.held > 0 && !d.bets_done && d.m.winner.is_none();
-                let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner));
+                let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner, d.board));
                 if !staked || gone || d.leaving.is_some() {
                     d.status = tr("They have left the board.").into();
                     if staked && gone {

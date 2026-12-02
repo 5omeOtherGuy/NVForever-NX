@@ -752,6 +752,13 @@ struct Args {
     /// refuses to mix the two.
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_overlay: Option<benchmark::Overlay>,
+    /// Apply the game folder's quality preset (low.ini to VeryHigh.ini; steam-deck: High's
+    /// without sun shadows or smooth terrain) over each look in every scene process, as the
+    /// settings' Quality row sets it (no INI is read or written); a switch given here for a
+    /// row the preset sets keeps its value. Not with --benchmark-settings stored or torture
+    /// scenes; the report records the preset and its rows.
+    #[arg(long, value_enum, requires = "benchmark")]
+    benchmark_quality: Option<benchmark::QualityArg>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1370,6 +1377,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // `--benchmark-settings stored`: the renderer's settings rows and their stored values, as in
     // the game (settings.rs `register_for_benchmark`).
     let stored_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::stored_settings);
+    // `--benchmark-quality`: the same rows with no INI, the quality preset over them
+    // (settings.rs `register_for_benchmark_quality`, benchmark `apply_quality`).
+    let quality_benchmark = benchmark.as_ref().is_some_and(|job| job.quality().is_some());
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -2905,12 +2915,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         };
         app.add_systems(Update, summary);
     }
-    // A stored benchmark says it once the INI is read (`fix_smooth_terrain`).
-    if play.is_none() && !stored_benchmark {
+    // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
+    if play.is_none() && !stored_benchmark && !quality_benchmark {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {
         settings::register_for_benchmark(&mut app);
+    }
+    if quality_benchmark {
+        settings::register_for_benchmark_quality(&mut app);
     }
     if play.is_some() {
         settings::register(&mut app);

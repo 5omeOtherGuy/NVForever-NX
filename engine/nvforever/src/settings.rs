@@ -1026,6 +1026,19 @@ pub(crate) fn register_for_benchmark(app: &mut App) {
     nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile::for_run(false));
 }
 
+/// The rows a benchmark run with `--benchmark-quality` registers (`benchmark/`;
+/// docs/design/benchmark-mode.md, "Quality presets"): the same rows as with stored settings,
+/// with no INI at all, so none is read or written (`nvf_play::settings::setup_rows_only` with
+/// `SettingsFile(None)`); the quality preset then sets its rows over the look's
+/// (`benchmark::runtime::apply_quality`), but those whose switch the command line gives
+/// ([`benchmark_given`]) [design: #5085].
+pub(crate) fn register_for_benchmark_quality(app: &mut App) {
+    let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
+    app.insert_resource(given);
+    register_benchmark_rows(app);
+    nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile(None));
+}
+
 /// [`register_for_benchmark`]'s rows, in `register`'s order: no row of the play mode's.
 fn register_benchmark_rows(app: &mut App) {
     register_picture_rows(app);

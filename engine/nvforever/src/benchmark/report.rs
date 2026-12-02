@@ -97,6 +97,21 @@ pub struct Conditions {
     /// do not compare with runs that draw it.
     #[serde(default)]
     pub overlay: bool,
+    /// With `--benchmark-quality`: the install's quality preset applied over the look, and
+    /// its rows as drawn [design: #5085]. Absent: no preset (as every report written before
+    /// the field), so such reports still compare with runs without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityTier>,
+}
+
+/// A quality preset as a run applied it (`--benchmark-quality`): its name as the settings'
+/// Quality row shows it ("Very High") and each of its rows as the INI would keep it (key,
+/// text), a row kept from the command line with the command line's state. No folder: the
+/// game folder's path is not part of the conditions.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct QualityTier {
+    pub preset: String,
+    pub rows: BTreeMap<String, String>,
 }
 
 /// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
@@ -363,6 +378,14 @@ impl Report {
                 }
                 (None, _) => {}
             }
+            if let Some(q) = &c.quality {
+                let _ = writeln!(
+                    out,
+                    "\nQuality: {} (the quality preset's {} rows over the look, listed in benchmark.json)",
+                    escape(&q.preset),
+                    q.rows.len()
+                );
+            }
             if !c.overlay {
                 out.push_str("
 Drawn without the performance overlay (--benchmark-overlay off).
@@ -425,6 +448,20 @@ Drawn without the performance overlay (--benchmark-overlay off).
                         "{} / {}: one report drew the performance overlay and the other did not (reports from before #5086 load as without it; --benchmark-overlay off draws without it)",
                         before.name, a.path.id
                     ));
+                }
+                if a.path == b.path && a.workload == b.workload && a.conditions.quality != b.conditions.quality {
+                    let name = |q: &Option<QualityTier>| {
+                        q.as_ref().map_or("none (no --benchmark-quality)", |q| q.preset.as_str()).to_owned()
+                    };
+                    let (qa, qb) = (name(&a.conditions.quality), name(&b.conditions.quality));
+                    return Err(if qa == qb {
+                        format!(
+                            "{} / {}: the same quality preset ({qa}) with other rows (an edited preset file, or a row kept from the command line)",
+                            before.name, a.path.id
+                        )
+                    } else {
+                        format!("{} / {}: quality {qa} against {qb}", before.name, a.path.id)
+                    });
                 }
                 if a.path != b.path || a.conditions != b.conditions || a.workload != b.workload {
                     return Err(format!(
@@ -514,6 +551,7 @@ mod tests {
                                 settings: None,
                                 no_stored_rows: false,
                                 overlay: true,
+                                quality: None,
                             },
                             stats: Stats::from_frames([duration_ns]),
                             frames: vec![Frame {
@@ -707,5 +745,50 @@ Drawn without the performance overlay (--benchmark-overlay off).
         }
         assert!(without.compare(&old).is_ok(), "both drawn without it");
         assert!(with.compare(&fixture(&["vanilla"], 20_000_000)).is_ok());
+    }
+
+    /// #5085: the quality preset is recorded with its rows, an older report loads as without
+    /// one, the summary names it, and reports of different presets (or of none) never
+    /// compare, each said so.
+    #[test]
+    fn quality_round_trips_old_reports_load_without_and_different_presets_never_compare() {
+        let tier = |preset: &str, shadows: &str| QualityTier {
+            preset: preset.into(),
+            rows: [("sun-shadows", shadows), ("glow", "0")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        };
+        let with = |t: QualityTier, duration_ns| {
+            let mut report = fixture(&["vanilla"], duration_ns);
+            report.presets[0].scenes[0].conditions.quality = Some(t);
+            report
+        };
+        let none = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(!json.contains("quality"), "a run without a preset writes no field");
+        let old: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.presets[0].scenes[0].conditions.quality, None);
+        assert!(!none.markdown().contains("Quality:"));
+        let low = with(tier("Low", "Off"), 10_000_000);
+        let json = serde_json::to_string(&low).unwrap();
+        assert!(json.contains("\"quality\":{\"preset\":\"Low\",\"rows\":{\"glow\":\"0\",\"sun-shadows\":\"Off\"}}"), "{json}");
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.presets[0].scenes[0].conditions.quality, Some(tier("Low", "Off")));
+        assert!(low
+            .markdown()
+            .contains("\nQuality: Low (the quality preset's 2 rows over the look, listed in benchmark.json)\n"));
+        let high = with(tier("High", "Quality"), 20_000_000);
+        assert_eq!(low.compare(&high).unwrap_err(), "vanilla / goodsprings-day: quality Low against High");
+        assert_eq!(
+            low.compare(&none).unwrap_err(),
+            "vanilla / goodsprings-day: quality Low against none (no --benchmark-quality)"
+        );
+        assert!(none.compare(&low).unwrap_err().contains("quality none (no --benchmark-quality) against Low"));
+        assert!(low
+            .compare(&with(tier("Low", "Quality"), 20_000_000))
+            .unwrap_err()
+            .contains("the same quality preset (Low) with other rows"));
+        assert!(low.compare(&with(tier("Low", "Off"), 20_000_000)).is_ok());
     }
 }

@@ -1,5 +1,5 @@
 use super::path::{Scene, Waypoint};
-use super::report::{self, Conditions, Frame, GpuSample, Process, SceneReport, Stats};
+use super::report::{self, Conditions, Frame, GpuSample, Process, QualityTier, SceneReport, Stats};
 use super::Job;
 use crate::sky::SkyState;
 use crate::world::WorldData;
@@ -146,6 +146,71 @@ pub(super) fn record_settings(world: &mut World) {
     world.insert_resource(StoredSettings(rows, none));
 }
 
+/// With `--benchmark-quality`: the preset applied and its rows as drawn ([`apply_quality`]);
+/// every scene's conditions carry it.
+#[derive(Resource)]
+pub(super) struct QualityApplied(QualityTier);
+
+/// Apply the job's quality preset (`--benchmark-quality`) to the rows registered with no INI
+/// (settings.rs `register_for_benchmark_quality`), at `PostStartup` before the run's smooth
+/// terrain is fixed: each row as the Quality row's pick sets it (quality.rs `apply_preset`),
+/// but a row whose switch the command line gives, which keeps the command line's state
+/// (#1382's rule) [design: #5085]. Then note the preset's rows as they stand (a kept row
+/// with the command line's state), log them, and keep them for the report. A preset the
+/// process cannot find (its file gone since the driver read it) ends the run.
+pub(super) fn apply_quality(world: &mut World) {
+    let Some(label) = world
+        .resource::<Runtime>()
+        .job
+        .quality()
+        .map(|q| q.label.clone())
+    else {
+        return;
+    };
+    let Some(kept) =
+        crate::quality::apply_preset(world, &label, crate::quality::given, true)
+    else {
+        let dir = world
+            .get_resource::<crate::quality::QualityPresets>()
+            .map(|p| p.dir.display().to_string())
+            .unwrap_or_default();
+        error!("benchmark: quality preset {label} not found in {dir}");
+        world.write_message(AppExit::error());
+        return;
+    };
+    for key in &kept {
+        info!("benchmark: quality {label}: {key} kept from the command line");
+    }
+    let keys: Vec<&str> = world
+        .resource::<crate::quality::QualityPresets>()
+        .presets
+        .iter()
+        .find(|p| p.label == label)
+        .map(|p| {
+            p.rows
+                .iter()
+                .map(|(k, _)| *k)
+                .chain(p.choices.iter().map(|(k, _)| *k))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows: std::collections::BTreeMap<String, String> = nvf_play::settings::texts_now(world)
+        .into_iter()
+        .filter(|(k, _)| keys.contains(k))
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+    let listed: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    info!(
+        "benchmark: quality preset {label}: {} rows: {}",
+        rows.len(),
+        listed.join(", ")
+    );
+    world.insert_resource(QualityApplied(QualityTier {
+        preset: label,
+        rows,
+    }));
+}
+
 impl Runtime {
     pub(super) fn measuring(&self) -> bool {
         matches!(self.phase, Phase::Measuring { .. })
@@ -283,6 +348,7 @@ pub(super) struct Inputs<'w, 's> {
     pipelines: Res<'w, crate::pipeline_gate::PipelineGate>,
     simulation: Option<Res<'w, super::torture::Simulation>>,
     stored: Option<Res<'w, StoredSettings>>,
+    quality: Option<Res<'w, QualityApplied>>,
 }
 
 impl Inputs<'_, '_> {
@@ -327,6 +393,7 @@ impl Inputs<'_, '_> {
             settings: self.stored.as_ref().map(|s| s.0.clone()),
             no_stored_rows: self.stored.as_ref().is_some_and(|s| s.1),
             overlay,
+            quality: self.quality.as_ref().map(|q| q.0.clone()),
         })
     }
 }
@@ -384,13 +451,18 @@ pub(super) fn tick(
                     let conditions =
                         inputs.conditions(msaa.samples(), process, ordinal, counter.show)?;
                     info!(
-                        "benchmark {}: multisampling {}x, settings {}",
+                        "benchmark {}: multisampling {}x, settings {}{}",
                         run.scene().id,
                         conditions.msaa_samples,
                         conditions.settings.as_ref().map_or_else(
                             || "from the command line".to_owned(),
                             |rows| format!("stored ({} rows)", rows.len())
-                        )
+                        ),
+                        conditions.quality.as_ref().map_or_else(String::new, |q| format!(
+                            ", quality preset {} ({} rows)",
+                            q.preset,
+                            q.rows.len()
+                        ))
                     );
                     run.conditions = Some(conditions);
                     let start = Instant::now();

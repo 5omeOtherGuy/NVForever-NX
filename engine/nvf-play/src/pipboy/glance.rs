@@ -234,6 +234,7 @@ pub(super) fn update(
     mut control: ResMut<PlayerControl>,
     glance: Res<Glance>,
     mut next: ResMut<NextState<PlayState>>,
+    mut taken: ResMut<super::KeysTaken>,
 ) {
     let locks = gate.locks.as_deref().copied().unwrap_or_default();
     let seated = gate.seat.as_ref().is_some_and(|s| s.hold.is_some());
@@ -263,6 +264,8 @@ pub(super) fn update(
             live.0 = false;
             pip.live = false;
             next.set(PlayState::Menu);
+            // This Tab is spent: `close_keys` runs later this frame and would close what it opened.
+            taken.take();
             // The scripts see the Pip-Boy as a menu now, as when it is opened the usual way.
             if let Some(m) = active.0.as_ref().map(|m| m.mode) {
                 crate::script::engine_menu_opened(script.as_deref_mut(), m);

@@ -353,6 +353,8 @@ struct BenchPress {
     setup: BenchSetup,
     chain: crate::bench::Chain,
     run: BenchRun,
+    /// The scenes the press's finished runs skipped, and why (`bench::skipped`).
+    skips: Vec<(String, String)>,
 }
 
 /// What every run of a press starts with: the same program, mod folders, look and window.
@@ -375,6 +377,9 @@ struct BenchRun {
     lines: Vec<String>,
     out: PathBuf,
     started: std::time::Instant,
+    /// The driver's exit and when it was seen: the run then reads the rest of its lines over
+    /// the next frames (`bench::drained`) before it ends, never blocking the window.
+    ended: Option<(Result<std::process::ExitStatus, String>, std::time::Instant)>,
 }
 
 impl BenchSetup {
@@ -383,7 +388,7 @@ impl BenchSetup {
         let out = crate::bench::out_dir(&self.benchmarks, &self.id, suite);
         let args = crate::bench::Request { suite, look: self.look, window: &self.window, out: &out }.args();
         let (child, rx) = crate::bench::spawn(&self.exe, &args, &self.layers)?;
-        Ok(BenchRun { child, rx, lines: Vec::new(), out, started: std::time::Instant::now() })
+        Ok(BenchRun { child, rx, lines: Vec::new(), out, started: std::time::Instant::now(), ended: None })
     }
 }
 
@@ -909,9 +914,10 @@ impl App {
     /// page's Run: no update being installed, the Mods page's lists stored, the Settings page's
     /// edits saved (a "My settings" benchmark reads them), a game folder known (else its page
     /// asks), the program found. The program, when the start may go ahead.
-    fn ready_to_start(&mut self) -> Option<PathBuf> {
+    fn ready_to_start(&mut self, bench: bool) -> Option<PathBuf> {
         if matches!(self.upd, Upd::Installing | Upd::Closing) {
-            self.message = Some(("The update is being installed: play once it is done.".into(), true));
+            let then = if bench { "run the benchmark" } else { "play" };
+            self.message = Some((format!("The update is being installed: {then} once it is done."), true));
             return None;
         }
         if self.play_dirty_ask {
@@ -919,7 +925,8 @@ impl App {
         } else if self.page_unsaved() {
             self.remember_lists();
             if self.page_unsaved() {
-                self.message = Some(("The mod list could not be stored, so the game was not started.".into(), true));
+                let what = if bench { "the benchmark" } else { "the game" };
+                self.message = Some((format!("The mod list could not be stored, so {what} was not started."), true));
                 return None;
             }
         }
@@ -949,7 +956,7 @@ impl App {
         if self.bench.is_some() {
             return;
         }
-        let Some(exe) = self.ready_to_start() else { return };
+        let Some(exe) = self.ready_to_start(false) else { return };
         let layers = self.home.as_ref().map(|h| plugins::mod_content_layers(&h.mods())).unwrap_or_default();
         match launch::spawn(&exe, &start, &layers) {
             Ok(c) => {
@@ -1008,7 +1015,7 @@ impl App {
         if self.bench.is_some() || self.child.is_some() {
             return;
         }
-        let Some(exe) = self.ready_to_start() else { return };
+        let Some(exe) = self.ready_to_start(true) else { return };
         let Some(home) = self.home.clone() else {
             self.message = Some(("No home folder (Documents) was found, so the benchmark has nowhere to put its result.".into(), true));
             return;
@@ -1025,10 +1032,10 @@ impl App {
             benchmarks: home.root.join(crate::bench::RESULTS_DIR),
             id: uuid::Uuid::new_v4().to_string(),
         };
-        let chain = crate::bench::Chain::new(self.ttw_active() == Some(true));
+        let chain = crate::bench::Chain::new(self.ttw_benchmark());
         match setup.start(chain.suite()) {
             Ok(run) => {
-                self.bench = Some(BenchPress { setup, chain, run });
+                self.bench = Some(BenchPress { setup, chain, run, skips: Vec::new() });
                 self.bench_said = None;
                 self.message = Some((BENCH_STARTED.into(), false));
             }
@@ -1037,26 +1044,44 @@ impl App {
     }
 
     /// Follow the press: the driver's lines, and when a run ends, the next run or the press's
-    /// end. Whether a benchmark still runs.
+    /// end. Whether a benchmark still runs. Never waits: a run that ended reads the rest of
+    /// its lines over the next frames.
     fn poll_benchmark(&mut self) -> bool {
         let Some(press) = &mut self.bench else { return false };
-        while let Ok(line) = press.run.rx.try_recv() {
-            push_bench_line(&mut press.run.lines, line);
+        let mut disconnected = false;
+        loop {
+            match press.run.rx.try_recv() {
+                Ok(line) => push_bench_line(&mut press.run.lines, line),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
         }
-        let ended = match press.run.child.try_wait() {
-            Ok(None) => return true,
-            Ok(Some(status)) => Ok(status),
-            Err(e) => Err(e.to_string()),
-        };
+        match &press.run.ended {
+            None => {
+                match press.run.child.try_wait() {
+                    Ok(None) => return true,
+                    Ok(Some(status)) => press.run.ended = Some((Ok(status), std::time::Instant::now())),
+                    Err(e) => press.run.ended = Some((Err(e.to_string()), std::time::Instant::now())),
+                }
+                // The driver has ended, after its scene processes: the rest of its lines are in
+                // the pipe or on their way, and the reader stops at the pipe's end.
+                if !disconnected {
+                    return true;
+                }
+            }
+            Some((_, at)) if !crate::bench::drained(disconnected, at.elapsed()) => return true,
+            Some(_) => {}
+        }
         let Some(mut press) = self.bench.take() else { return false };
-        // The driver has ended, after its scene processes: the rest of its lines are in the
-        // pipe or on their way, and the reader stops at the pipe's end.
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        while let Ok(line) = press.run.rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            push_bench_line(&mut press.run.lines, line);
-        }
+        let Some((ended, _)) = press.run.ended.take() else { return false };
         let wrote = matches!(&ended, Ok(s) if s.success()) && press.run.out.join(crate::bench::RESULT_FILE).is_file();
         let total = press.chain.total();
+        if wrote {
+            press.skips.extend(crate::bench::skipped(&press.run.lines).into_iter().map(|(id, why)| (id.to_string(), why.to_string())));
+        }
         let end = match press.chain.ended(wrote) {
             crate::bench::Next::Run(next) => match press.setup.start(next) {
                 Ok(run) => {
@@ -1066,12 +1091,15 @@ impl App {
                 }
                 Err(e) => (crate::bench::stopped_message(next, total, &format!("{} could not be started: {e}", press.setup.exe.display()), None), true),
             },
-            crate::bench::Next::Finished => (BENCH_FINISHED.to_string(), false),
+            crate::bench::Next::Finished => (crate::bench::finished_message(&press.skips), !press.skips.is_empty()),
             crate::bench::Next::Stopped(suite) => {
-                let reason = crate::bench::failure(&press.run.lines).map(str::to_string).unwrap_or_else(|| match &ended {
-                    Ok(s) => crate::bench::exit_reason(s.code(), s.success()),
-                    Err(e) => e.clone(),
-                });
+                let reason = match crate::bench::failure(&press.run.lines) {
+                    Some(r) => crate::bench::stop_reason(r, &press.run.out),
+                    None => match &ended {
+                        Ok(s) => crate::bench::exit_reason(s.code(), s.success()),
+                        Err(e) => e.clone(),
+                    },
+                };
                 let kept = press.run.out.is_dir().then_some(press.run.out.as_path());
                 (crate::bench::stopped_message(suite, total, &reason, kept), true)
             }
@@ -1089,7 +1117,7 @@ impl App {
             let found = self.home.as_ref().map(|h| crate::bench::last_press(&h.root.join(crate::bench::RESULTS_DIR))).unwrap_or_default();
             self.bench_results = Some(found.into_iter().filter_map(|f| crate::bench::read_result(&f.dir).map(|text| (f, text))).collect());
         }
-        let ttw = self.ttw_active() == Some(true);
+        let ttw = self.ttw_benchmark();
         let suites = crate::bench::suites(ttw);
         let busy = self.child.is_some() || self.bench.is_some();
         ui.heading("Benchmark");
@@ -1220,7 +1248,13 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.message = Some(("Installing the update: the launcher closes by itself when it is done.".into(), false));
         }
-        if running {
+        if self.bench.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.message = Some((BENCH_NO_CLOSE.into(), true));
+        }
+        if self.bench.as_ref().is_some_and(|b| b.run.ended.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else if running {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         self.top_bar(ui);
@@ -1543,14 +1577,15 @@ const COOP_ABOUT: &str = "Play the Mojave with friends: one player hosts a lobby
 const BENCH_ABOUT: &str = "Measures how smoothly NVForever runs on this PC: a camera flies the same route through each scene while every frame's time is recorded. Close other programs first.";
 /// The fixed look: the benchmark's own window (engine `--size`'s default, checked by a test).
 const BENCH_FIXED: &str = "The same on every PC, in the benchmark's 1280×800 window: compare results between PCs and builds.";
-const BENCH_MINE: &str = "Your Graphics and Display settings from NVForever.ini, at your resolution and full-screen choice. Compares only with runs of the same settings.";
+const BENCH_MINE: &str = "Your Graphics and Display settings from NVForever.ini, in a window of your window size, or, with Full screen on, filling the main display at its own resolution. Compares only with runs of the same settings.";
 /// The stock scenes clear the mod folders and load the base game (engine `Job::builtin`).
 const BENCH_BASE_ONLY: &str = "The New Vegas scenes load the base game only: your mods are not used.";
 const BENCH_TTW_MODS: &str = "The Tale of Two Wastelands scenes use your load order and mods.";
 const BENCH_TIME: &str = "Takes about {n} minutes. The benchmark opens its own window: leave the PC alone while it runs, and close that window to stop it.";
 const BENCH_STOP: &str = "Close the benchmark's window to stop it.";
 const BENCH_STARTED: &str = "The benchmark is starting…";
-const BENCH_FINISHED: &str = "Benchmark finished.";
+/// The launcher stays open while a benchmark runs: it shows the result and starts the TTW run.
+const BENCH_NO_CLOSE: &str = "A benchmark is running: close its window to stop it, then close the launcher.";
 
 /// A page button of the left bar; the open page's has a gold edge and mark.
 fn load_mod_rows(home: &EngineHome) -> Vec<ModRow> {
@@ -2114,6 +2149,16 @@ impl App {
         list.entries.iter().find(|e| e.name.eq_ignore_ascii_case(crate::start::TTW_PLUGIN)).map(|e| e.active)
     }
 
+    /// Whether a benchmark press also runs the TTW scenes: `TaleOfTwoWastelands.esm` and
+    /// `Fallout3.esm` both on in the load order, the masters the engine's TTW scenes need
+    /// (engine `benchmark::ttw_loaded`); read as [`App::ttw_active`] reads the list.
+    fn ttw_benchmark(&mut self) -> bool {
+        if self.ttw_active() != Some(true) {
+            return false;
+        }
+        self.mods.as_ref().is_some_and(|list| list.entries.iter().any(|e| e.active && e.name.eq_ignore_ascii_case(crate::bench::FO3_MASTER)))
+    }
+
     fn ini_form_dirty(&self) -> bool {
         self.ini.trimmed() != IniForm::read(&self.ini_text)
     }
@@ -2331,7 +2376,8 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new("This cannot be undone.").color(BAD));
             if running {
-                ui.label(RichText::new("Close the game first: it holds this PC's report ID while it runs.").small().color(WEAK));
+                let first = if self.bench.is_some() { "Wait for the benchmark to finish first" } else { "Close the game first" };
+                ui.label(RichText::new(format!("{first}: it holds this PC's report ID while it runs.")).small().color(WEAK));
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -6084,7 +6130,8 @@ impl App {
 
     fn roll_back(&mut self, dir: PathBuf, ctx: &egui::Context) {
         if self.running() {
-            self.message = Some(("Close the game first, then roll back.".into(), true));
+            let first = if self.bench.is_some() { "Wait for the benchmark to finish" } else { "Close the game first" };
+            self.message = Some((format!("{first}, then roll back."), true));
             return;
         }
         match update::roll_back(&dir, version(), self.game().as_ref()) {
@@ -6214,7 +6261,11 @@ impl App {
                         }
                     }
                     Upd::Ready(_) => {
-                        ui.label(RichText::new(if running { "Downloaded. It installs as soon as the game is closed." } else { "Downloaded." }).color(GOOD));
+                        ui.label(RichText::new(match (running, self.bench.is_some()) {
+                            (true, true) => "Downloaded. It installs as soon as the benchmark has finished.",
+                            (true, false) => "Downloaded. It installs as soon as the game is closed.",
+                            _ => "Downloaded.",
+                        }).color(GOOD));
                     }
                     Upd::Installing | Upd::Closing => {
                         ui.add(egui::ProgressBar::new(1.0).animate(true).text(Phase::Installing.words()));

@@ -17,6 +17,9 @@ use std::time::{Duration, SystemTime};
 pub const RESULT_FILE: &str = "benchmark.md";
 /// The folder under NVForever's home that holds a folder per run (the driver's own default).
 pub const RESULTS_DIR: &str = "benchmarks";
+/// The other master the TTW scenes need beside `TaleOfTwoWastelands.esm` (engine
+/// `benchmark::ttw_loaded`): without both, the driver skips every TTW scene.
+pub const FO3_MASTER: &str = "Fallout3.esm";
 /// A press's TTW run's folder: the New Vegas run's name with this after it.
 const TTW_SUFFIX: &str = "-ttw";
 /// The most of a summary the page reads; a real one is a few kilobytes.
@@ -252,10 +255,68 @@ fn notice(rest: &str) -> bool {
     ["graphics and display settings from ", "no engine home", "torture scenes "].iter().any(|n| rest.starts_with(n)) || rest.contains(" skipped. ")
 }
 
-/// Why the driver stopped: its last `benchmark: <reason>` line (engine
-/// `benchmark::exit_status`), not a progress line or a notice.
+/// Why the run stopped, from the lines after the last progress line: a scene process's own
+/// `benchmark: <reason>` (engine `benchmark::exit_status`) rather than the driver's
+/// `<label> exited with …` that follows it; that one when the scene said nothing. Progress
+/// lines and notices are never the reason.
 pub fn failure(lines: &[String]) -> Option<&str> {
-    lines.iter().rev().find_map(|l| said(l).filter(|rest| progress(l).is_none() && !notice(rest)))
+    let from = lines.iter().rposition(|l| progress(l).is_some()).map_or(0, |i| i + 1);
+    let reasons: Vec<&str> = lines[from..].iter().filter_map(|l| said(l).filter(|rest| !notice(rest))).collect();
+    reasons.iter().rev().find(|r| !r.contains(" exited with ")).or(reasons.last()).copied()
+}
+
+/// Whether `reason` is the driver failing to read a scene's capture (a hidden
+/// `.<preset>-<scene>.json` in the run's folder `out`): the scene process ended without
+/// writing it, which is what closing the benchmark's window does (benchmark-mode.md "Run
+/// it"; the driver's `report::read_json` says `<path>: <error>`).
+pub fn window_closed(reason: &str, out: &Path) -> bool {
+    let Some(end) = reason.find(".json: ") else { return false };
+    let file = Path::new(&reason[..end + ".json".len()]);
+    let hidden = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+    hidden && file.parent().and_then(Path::file_name).is_some_and(|d| Some(d) == out.file_name())
+}
+
+/// The page's words for why a run stopped: the window closed in our words, else the
+/// driver's reason.
+pub fn stop_reason(reason: &str, out: &Path) -> String {
+    if window_closed(reason, out) {
+        "its window was closed before the scene finished".to_string()
+    } else {
+        reason.to_string()
+    }
+}
+
+/// The scenes a run skipped and why (`benchmark: <id> skipped. <why>`, a TTW scene whose
+/// masters are not in the load order).
+pub fn skipped(lines: &[String]) -> Vec<(&str, &str)> {
+    lines.iter().filter_map(|l| said(l)?.split_once(" skipped. ")).filter(|(id, _)| !id.contains(' ')).collect()
+}
+
+/// The message when every run of a press wrote its result: with the scenes it skipped, if any
+/// (each reason said once), so a run of skipped scenes is not a plain "finished".
+pub fn finished_message(skips: &[(String, String)]) -> String {
+    if skips.is_empty() {
+        return "Benchmark finished.".to_string();
+    }
+    let ids: Vec<&str> = skips.iter().map(|(id, _)| id.as_str()).collect();
+    let mut why: Vec<&str> = Vec::new();
+    for (_, w) in skips {
+        let w = w.trim().trim_end_matches('.');
+        if !why.contains(&w) {
+            why.push(w);
+        }
+    }
+    format!("Benchmark finished, but it skipped {}: {}.", ids.join(", "), why.join("; "))
+}
+
+/// How long a run that ended may wait for the last of its lines (the reader stops at the
+/// pipe's end; a process left holding the pipe would keep it open).
+pub const DRAIN: Duration = Duration::from_secs(1);
+
+/// Whether an ended run is done reading its lines: the reader has stopped (`disconnected`),
+/// or [`DRAIN`] has passed since it ended.
+pub fn drained(disconnected: bool, since_end: Duration) -> bool {
+    disconnected || since_end >= DRAIN
 }
 
 /// What a press does after a run ends.
@@ -519,9 +580,50 @@ mod tests {
             "benchmark: vanilla-strip exited with exit code: 1",
             "benchmark: ttw-dc-ruins skipped. TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order",
         ]);
+        // No scene reason after the last progress line: the driver's.
         assert_eq!(failure(&lines), Some("vanilla-strip exited with exit code: 1"));
         assert_eq!(failure(&lines[..2]), None);
         assert_eq!(failure(&strings(&["benchmark: vanilla / a", "benchmark complete: x"])), None);
+        // The scene's own reason wins over the driver's line after it; a line before the last
+        // progress line is not this scene's reason.
+        let scene = strings(&[
+            "benchmark: vanilla / a",
+            "benchmark: old reason",
+            "benchmark: vanilla / strip",
+            "benchmark: benchmark start cell loading timed out",
+            "benchmark: vanilla-strip exited with exit code: 1",
+        ]);
+        assert_eq!(failure(&scene), Some("benchmark start cell loading timed out"));
+
+        // The window closed: the scene wrote no capture, the driver could not read it.
+        let out = Path::new("home").join("benchmarks").join("abc");
+        let closed = format!("{}: The system cannot find the file specified. (os error 2)", out.join(".vanilla-goodsprings-day.json").display());
+        let lines = vec!["benchmark: vanilla / goodsprings-day".to_string(), format!("benchmark: {closed}")];
+        assert_eq!(failure(&lines), Some(closed.as_str()));
+        assert!(window_closed(&closed, &out));
+        assert_eq!(stop_reason(&closed, &out), "its window was closed before the scene finished");
+        // Another run's folder, a file that is not hidden, or another reason: as the driver said.
+        assert!(!window_closed(&closed, &out.with_file_name("other")));
+        let plain = format!("{}: x", out.join("vanilla.json").display());
+        assert!(!window_closed(&plain, &out));
+        assert_eq!(stop_reason("a scene timed out", &out), "a scene timed out");
+
+        // Skipped scenes are said at the end.
+        let ttw = strings(&[
+            "benchmark: vanilla / ttw-dc-ruins",
+            "benchmark: ttw-dc-ruins skipped. TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order",
+            "benchmark: vanilla / ttw-megaton-night",
+            "benchmark: ttw-megaton-night skipped. TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order",
+        ]);
+        let skips: Vec<(String, String)> = skipped(&ttw).into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        assert_eq!(skips.len(), 2);
+        assert_eq!(finished_message(&[]), "Benchmark finished.");
+        assert_eq!(
+            finished_message(&skips),
+            "Benchmark finished, but it skipped ttw-dc-ruins, ttw-megaton-night: TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order."
+        );
+        assert!(skipped(&strings(&["benchmark: vanilla / a", "benchmark complete: x"])).is_empty());
+        assert!(!drained(false, Duration::from_millis(200)) && drained(true, Duration::ZERO) && drained(false, DRAIN));
 
         let c = Chain::new(true);
         assert_eq!(running_line(&c, Some("vanilla / goodsprings-day"), Duration::from_secs(130)), "Run 1 of 2, New Vegas: measuring vanilla / goodsprings-day…  2 min");
@@ -586,9 +688,9 @@ mod tests {
     #[test]
     fn engine_still_takes_these() {
         let engine = concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/");
-        let read = |p: &str| std::fs::read_to_string(format!("{engine}{p}")).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let read = |p: &str| std::fs::read_to_string(format!("{engine}{p}")).unwrap_or_else(|e| panic!("{p}: {e}")).replace("\r\n", "\n");
         let main = read("nvforever/src/main.rs");
-        for flag in ["benchmark: Option<String>", "benchmark_presets: Vec<graphics::Preset>", "benchmark_out: Option<PathBuf>", "benchmark_settings: Option<benchmark::SettingsSource>", "#[arg(long, default_value = \"1280x800\")]"] {
+        for flag in ["benchmark: Option<String>", "#[arg(long = \"mod-layer\")]\n    mod_layers: Vec<PathBuf>","window: window_mode::WindowChoice,", "benchmark_presets: Vec<graphics::Preset>", "benchmark_out: Option<PathBuf>", "benchmark_settings: Option<benchmark::SettingsSource>", "#[arg(long, default_value = \"1280x800\")]"] {
             assert!(main.contains(flag), "main.rs: {flag}");
         }
         let bench = read("nvforever/src/benchmark/mod.rs");
@@ -596,6 +698,8 @@ mod tests {
             "Preset::Vanilla => \"vanilla\"",
             "Preset::Enhanced => \"enhanced\"",
             "\"ttw\" | ",
+            "fn ttw_loaded(",
+            "[\"Fallout3.esm\", \"TaleOfTwoWastelands.esm\"]",
             "    Stored,",
             "eprintln!(\"benchmark: {name} / {}\", ids.join(\", \"))",
             "eprintln!(\"benchmark complete: {}\", out.display())",
@@ -607,6 +711,9 @@ mod tests {
         ] {
             assert!(bench.contains(s), "benchmark/mod.rs: {s}");
         }
+        assert!(read("nvforever/src/benchmark/path.rs").contains("matches!(selection, \"default\" | \"all\" | \"torture\")"));
+        assert!(read("nvforever/src/benchmark/report.rs").contains("File::open(path).map_err(|e| format!(\"{}: {e}\", path.display()))"));
+        assert!(bench.contains("report::read_json(&scene.report)?") && bench.contains("report: out.join(format!(\".{}.json\", stem(scene)))"));
         assert!(read("nvforever/src/benchmark/runtime.rs").contains("eprintln!(\"benchmark: {e}\")"));
         for (file, suite) in [("vanilla.toml", Suite::NewVegas), ("ttw.toml", Suite::Ttw)] {
             let text = read(&format!("nvforever/src/benchmark/{file}"));

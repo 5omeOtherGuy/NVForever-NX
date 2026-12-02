@@ -252,6 +252,8 @@ mod tests {
                 plugins,
                 process: Process::Fresh,
                 ordinal: 0,
+                settings: None,
+                no_stored_rows: false,
             },
             stats: Stats::from_frames(id_frames.iter().copied()),
             frames: id_frames.iter().copied().map(frame).collect(),

@@ -5,6 +5,7 @@ mod path;
 mod report;
 mod runtime;
 mod torture;
+mod upload;
 
 pub(crate) use report::Process;
 pub(crate) use runtime::{exit_status, Runtime};
@@ -342,6 +343,11 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     }
     println!("{markdown}");
     eprintln!("benchmark complete: {}", out.display());
+    // Only now, with every scene measured and the report written; the children never send
+    // (NVF_REPORTS=0 above), and the decision reads this, the parent's, environment.
+    if args.benchmark_upload {
+        upload::after_run(&report, args.data.is_some(), &install.data, &crate::report_mo2_folders(args));
+    }
     Ok(())
 }
 
@@ -699,6 +705,10 @@ mod tests {
         // with, and clap then drops the requirement), the option needs --benchmark.
         assert!(Args::try_parse_from(["nvforever", "--benchmark-process", "shared"]).is_err());
         assert!(parse(&["--benchmark", "all", "--benchmark-process", "warm"]).is_err());
+        // #5090: the upload is asked for on a benchmark run only.
+        assert!(parse(&["--benchmark", "all", "--benchmark-upload"]).unwrap().benchmark_upload);
+        assert!(!parse(&["--benchmark", "all"]).unwrap().benchmark_upload);
+        assert!(Args::try_parse_from(["nvforever", "--benchmark-upload"]).is_err());
         // The look's source: flags unless asked; stored needs --benchmark like the others.
         assert_eq!(args.benchmark_settings, None);
         let stored = parse(&["--benchmark", "all", "--benchmark-settings", "stored"]).unwrap();

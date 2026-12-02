@@ -189,6 +189,17 @@ pub fn land_texture(lo: &LoadOrder, schema: &Schema, ltex: u32) -> Option<LandTe
     Some(t)
 }
 
+/// The diffuse (TXST TX00, as stored: relative to `textures\`) of every LTEX record the load
+/// order's winning version names, in form-id order; `None` for an LTEX without a texture set
+/// or TX00. The landscape layers' textures: nvforever `terrain::ground_pack_diffuses` (the
+/// test aid's ground pack) and `fnvtool pbr survey` (which pack textures are ground
+/// diffuses) read the same list.
+pub fn ltex_diffuses(lo: &LoadOrder, schema: &Schema) -> Vec<Option<String>> {
+    let mut ids: Vec<u32> = lo.index.iter().filter(|(_, defs)| defs.last().is_some_and(|d| &lo.records[d.plugin as usize][d.ordinal as usize].header.sig == b"LTEX")).map(|(&id, _)| id).collect();
+    ids.sort_unstable();
+    ids.into_iter().map(|id| land_texture(lo, schema, id).and_then(|t| t.diffuse)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

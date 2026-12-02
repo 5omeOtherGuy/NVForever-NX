@@ -118,7 +118,7 @@ impl PartShape {
     }
 
     /// The shape is skin: its shader property has the skin shader type
-    /// (`nif_spawn::SHADER_SKIN`).
+    /// (`fnv_pbr::shape::SHADER_SKIN`).
     pub fn is_skin(&self) -> bool {
         self.props.skin
     }

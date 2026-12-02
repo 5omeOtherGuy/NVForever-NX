@@ -1029,6 +1029,10 @@ diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of
 cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
 
+Extended for #4720 [design]. Directional mesh culling compares squared bounding radii
+and computes each caster's affine transform once. For orthographic cascades it checks
+the caster's projected X/Y bounds conservatively before the full frustum test.
+
 Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
 only for active `Camera3d` views on layers shared with the light. Missing
 `RenderLayers` uses the default layer. The minimap still renders world layer 0

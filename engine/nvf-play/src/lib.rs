@@ -473,9 +473,22 @@ pub struct ItemUsed {
 
 pub struct PlayPlugin(pub PlayData);
 
+/// Inserted before [`PlayPlugin`] when the play mode runs inside a benchmark process
+/// (nvforever's battle scenes, #5421): nothing of the player's is read or written. No INI
+/// ([`settings::SettingsFile`] `None`; nvforever's benchmark registration may read the rows
+/// it reads, once, and never write them), no key bindings read, no launcher page written,
+/// and no save of any kind ([`save::SaveConfig::none`]: no folder, every autosave off).
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct BenchmarkRun;
+
 impl Plugin for PlayPlugin {
     fn build(&self, app: &mut App) {
         let d = self.0;
+        let benchmark = app.world().contains_resource::<BenchmarkRun>();
+        if benchmark {
+            // Before `save::SavePlugin`, whose `init_resource` keeps it.
+            app.insert_resource(save::SaveConfig::none());
+        }
         // Populate `fnv_game::mod_files` read roots before `SimState::new` and
         // `PostStartup` settings load so Stewie modular override folders
         // (`NVSE\Plugins\Tweaks\INIs\*.ini`, `GameSettings\*.ini`) are visible at start.
@@ -571,7 +584,11 @@ impl Plugin for PlayPlugin {
             .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin));
         test_aid::setup(app);
         stress::setup(app);
-        settings::setup(app);
+        if benchmark {
+            settings::setup_for_benchmark(app);
+        } else {
+            settings::setup(app);
+        }
         full_screen_key::setup(app);
     }
 }

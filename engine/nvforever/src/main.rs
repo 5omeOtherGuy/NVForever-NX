@@ -2138,7 +2138,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if stored_benchmark {
         settings::read_ini_in_benchmark();
     }
-    let start_given = if play.is_some() {
+    // The play mode's settings: a `--play` run's, never a benchmark's (a battle scene runs the
+    // play mode in a benchmark process, #5421: it registers and reads as the other benchmark
+    // processes do, and never writes the player's NVForever.ini).
+    let play_settings = play.is_some() && !benchmarking;
+    let start_given = if play_settings {
         Some(settings::given_switches(&args, &command_line()))
     } else {
         stored_benchmark.then(|| settings::benchmark_given(&args, &command_line()))
@@ -2209,7 +2213,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // INI): DLSS Frame Generation stays loaded from the start only for a DLSS choice (dlss/). A
     // benchmark draws none, with stored settings too (`play` only).
     let start_frame_generation = {
-        let given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
+        let given = play_settings.then(|| settings::given_switches(&args, &command_line()));
         let ini = given.as_ref().and_then(|_| settings::settings_text_at_start());
         settings::frame_generation_after_ini(args.frame_generation.unwrap_or_default(), ini.as_deref(), given.as_ref())
     };
@@ -2328,7 +2332,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(distant_lights::DistantLightsPlugin)
     // The switches the settings page weighs against the INI (`--play` only), for the
     // frame split's start-time decision (perf_overlay/split.rs).
-    .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
+    .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play_settings.then(|| settings::given_switches(&args, &command_line()))))
     // Vsync as Bevy's default, off while frame times are measured; no frame-rate cap unless
     // --frame-cap asks for one (a measuring run only: the page's row decides otherwise).
     .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() && !benchmarking { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: args.frame_cap.unwrap_or(0) }))
@@ -2338,7 +2342,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(blit_warm::BlitWarmPlugin)
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
-    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() || stored_benchmark })
+    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play_settings || stored_benchmark })
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
     .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
@@ -2568,6 +2572,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // `--mo2` does not replace `SaveConfig`: the profile's `saves` folder is read for
         // `--load` only (`start_from_save`), and every save NVForever makes goes to its own
         // home folder, never into MO2's (maintainer decision 2026-11-18; #1526 phase 2b).
+        // A benchmark's play mode (battle scenes, #5421) reads and writes nothing of the
+        // player's: no INI, no key bindings, no launcher page, no saves (`BenchmarkRun`).
+        if benchmarking {
+            app.insert_resource(nvf_play::BenchmarkRun);
+        }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             .add_plugins(pipeline_gate::PipelineGatePlugin)
@@ -2917,7 +2926,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Update, summary);
     }
     // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
-    if play.is_none() && !stored_benchmark && !quality_benchmark {
+    // A battle scene's play mode (#5421) does not fix it through the play mode's settings.
+    if (play.is_none() || benchmarking) && !stored_benchmark && !quality_benchmark {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {
@@ -2927,10 +2937,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         settings::register_for_benchmark_quality(&mut app);
     }
     if play.is_some() {
+        // The console's render toggles (`tll` and the like): the game's own state.
+        console_toggles::register(&mut app);
+    }
+    if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
         quality_probe::register(&mut app);
-        console_toggles::register(&mut app);
         app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
         handoff::add_end_now(&mut app);
         // A load's new run lowers the old window's cover (handoff/cover.rs).

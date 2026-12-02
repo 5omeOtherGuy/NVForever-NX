@@ -1,6 +1,7 @@
 //! Serial benchmark orchestration. Each scene starts a fresh engine process, or, with
 //! `--benchmark-process shared`, each preset starts one for all of its world routes.
 
+mod battle;
 mod path;
 mod report;
 mod runtime;
@@ -231,13 +232,23 @@ struct SceneJob {
     screenshot: Option<PathBuf>,
 }
 
-/// The scenes each engine process runs, as ranges of the suite: all of them in one shared
-/// process, else one each.
-fn batches(count: usize, process: Process) -> Vec<Range<usize>> {
-    match process {
-        Process::Shared if count > 0 => std::iter::once(0..count).collect(),
-        _ => (0..count).map(|i| i..i + 1).collect(),
+/// The scenes each engine process runs, as ranges of the suite: in a shared run each stretch
+/// of world routes in one process, else one each. A battle scene always runs alone: its
+/// process is a play-mode one (#5421).
+fn batches(scenes: &[path::Scene], process: Process) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (i, scene) in scenes.iter().enumerate() {
+        let joins = process == Process::Shared
+            && scene.battle.is_none()
+            && out
+                .last()
+                .is_some_and(|r| r.end == i && scenes[r.start].battle.is_none());
+        match out.last_mut() {
+            Some(last) if joins => last.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
     }
+    out
 }
 
 /// The process mode a run uses: torture scenes switch world streaming off and bring their
@@ -365,6 +376,9 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     if process != requested {
         eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
     }
+    if scenes.iter().any(|s| s.battle.is_some()) {
+        eprintln!("benchmark: battle scenes run one process each, in the play mode, with actors whatever --benchmark-actors says");
+    }
     if stored {
         // Whether the file holds any of the rows is known once a process has read it: the
         // process's log and the report say so (runtime.rs `record_settings`).
@@ -383,7 +397,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         let name = preset_name(preset);
         let stem = |scene: &path::Scene| format!("{name}-{}", scene.id);
         let mut results = Vec::new();
-        for batch in batches(scenes.len(), process) {
+        for batch in batches(&scenes, process) {
             let batch = &scenes[batch];
             let ids: Vec<&str> = batch.iter().map(|scene| scene.id.as_str()).collect();
             eprintln!("benchmark: {name} / {}", ids.join(", "));
@@ -550,6 +564,9 @@ impl Job {
             args.npc_packages = vec!["all".into()];
             args.npc_timescale = 0.0;
         }
+        if let Some(spot) = first.player_spot() {
+            battle_args(args, start, spot);
+        }
         args.no_overlay = true;
         args.no_music = true;
         args.no_sound = true;
@@ -576,11 +593,15 @@ impl Job {
         Ok(job)
     }
 
-    /// A job has valid scenes, and only world routes of a shared run share a process.
+    /// A job has valid scenes, and only world routes of a shared run share a process (never a
+    /// battle scene).
     fn check(&self, actors: bool) -> Result<(), String> {
         if self.scenes.is_empty()
             || (self.scenes.len() > 1
-                && (self.process != Process::Shared || self.torture.is_some() || actors))
+                && (self.process != Process::Shared
+                    || self.torture.is_some()
+                    || actors
+                    || self.scenes.iter().any(|s| s.scene.battle.is_some())))
         {
             return Err("invalid benchmark job: these scenes cannot share a process".into());
         }
@@ -597,6 +618,11 @@ impl Job {
 
     pub(crate) fn synthetic(&self) -> bool {
         self.torture.is_some()
+    }
+
+    /// A battle scene's job (#5421): one scene, run in the play mode.
+    pub(crate) fn battle(&self) -> bool {
+        self.scenes.len() == 1 && self.scenes[0].scene.battle.is_some()
     }
 
     /// `--benchmark-settings stored`.
@@ -756,7 +782,52 @@ fn validate_scene(world: &crate::world::WorldData, scene: &path::Scene) -> Resul
             }
         }
     }
+    if let Some(battle) = &scene.battle {
+        // Fighters stand on the worldspace's ground (nvf-play `stage_battle`), so a battle
+        // needs an exterior start cell, and each side and the player a mapped cell.
+        if interior {
+            return Err(format!(
+                "{}: battle: {cell} is an interior cell; a battle needs an exterior scene",
+                scene.id
+            ));
+        }
+        let spots = battle
+            .sides
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("side {}", i + 1), s.x, s.y))
+            .chain(scene.player_spot().map(|p| ("player".to_owned(), p.x, p.y)));
+        for (what, x, y) in spots {
+            if world.grid_cell(fnv_world::cell_of(x, y)).is_none() {
+                return Err(format!(
+                    "{}: battle {what}: {x},{y} is outside mapped cells of {}",
+                    scene.id, scene.world
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// A battle scene's process (#5421): the play mode, which alone runs combat, detection and
+/// AI, with the benchmark holding the view through the free camera (`battle::drive`). The
+/// player stands at `spot` (dropped from the first key's height, then put on the ground when
+/// the battle is staged) with god mode on (`--god`'s state, `nvf_play::combat`); no message
+/// boxes; actors on whatever `--benchmark-actors` says, living by their packages as in any
+/// play run. Detection of the player and the HUD are switched off through the game's own
+/// state once the scripts run (`battle::drive`): the stripped test aids are not used.
+fn battle_args(args: &mut Args, key: path::Waypoint, spot: path::Spot) {
+    args.play = true;
+    args.menu = false;
+    args.new_game = false;
+    args.no_actors = false;
+    // The play mode adds `all` itself when none are given (main.rs).
+    args.npc_packages.clear();
+    args.god = true;
+    args.no_messages = true;
+    args.pos = Some(format!("{},{},{}", spot.x, spot.y, key.z));
+    args.heading = key.yaw;
+    args.pitch = 0.0;
 }
 
 pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
@@ -798,11 +869,32 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
                 .before(nvf_play::settings::fix_smooth_terrain),
         );
     }
-    app.add_plugins(crate::pipeline_gate::PipelineGatePlugin)
-        .init_resource::<runtime::Captured>()
+    // The play mode adds the gate too (a battle scene's process, #5421): a plugin is added
+    // once.
+    if !app.is_plugin_added::<crate::pipeline_gate::PipelineGatePlugin>() {
+        app.add_plugins(crate::pipeline_gate::PipelineGatePlugin);
+    }
+    let battle = job.battle();
+    app.init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
-        .insert_resource(bevy::winit::WinitSettings::continuous())
-        .add_systems(Update, runtime::tick.before(crate::fly::fly));
+        .insert_resource(bevy::winit::WinitSettings::continuous());
+    if battle {
+        // The view goes to the free camera before the play mode's physics set puts it there
+        // (`nvf_play::free_cam::fly`, after `control::place_camera`).
+        app.add_systems(
+            Update,
+            (
+                runtime::tick
+                    .before(crate::fly::fly)
+                    .before(nvf_play::PlaySet::Physics),
+                battle::drive
+                    .after(runtime::tick)
+                    .before(nvf_play::PlaySet::Physics),
+            ),
+        );
+    } else {
+        app.add_systems(Update, runtime::tick.before(crate::fly::fly));
+    }
     if stored {
         // The rows as the INI left them, once read (settings.rs `register_for_benchmark`):
         // nothing in the run changes them after.
@@ -1030,10 +1122,11 @@ mod tests {
 
     #[test]
     fn shared_runs_batch_a_presets_world_routes_and_scale_the_deadline() {
-        assert_eq!(batches(5, Process::Fresh), [0..1, 1..2, 2..3, 3..4, 4..5]);
-        assert_eq!(batches(5, Process::Shared), [Range { start: 0, end: 5 }]);
-        assert_eq!(batches(1, Process::Shared), [Range { start: 0, end: 1 }]);
-        assert!(batches(0, Process::Shared).is_empty());
+        let (stock, _) = path::Suite::load("all").unwrap();
+        assert_eq!(batches(&stock, Process::Fresh), [0..1, 1..2, 2..3, 3..4, 4..5]);
+        assert_eq!(batches(&stock, Process::Shared), [Range { start: 0, end: 5 }]);
+        assert_eq!(batches(&stock[..1], Process::Shared), [Range { start: 0, end: 1 }]);
+        assert!(batches(&[], Process::Shared).is_empty());
         assert_eq!(process_mode(Process::Shared, false, false), Process::Shared);
         assert_eq!(process_mode(Process::Shared, true, false), Process::Fresh);
         assert_eq!(process_mode(Process::Shared, false, true), Process::Fresh);
@@ -1172,5 +1265,58 @@ mod tests {
             assert!(skipped.is_none());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #5421: a battle scene runs alone in a shared run, the world routes on either side of
+    /// it sharing as asked; a job never holds a battle scene with another.
+    #[test]
+    fn battle_scenes_run_alone_and_world_routes_still_share() {
+        let (stock, _) = path::Suite::load("all").unwrap();
+        let battle = path::tests::battle_fixture();
+        let mut scenes = stock[..2].to_vec();
+        scenes.push(battle.clone());
+        scenes.extend(stock[2..].iter().cloned());
+        scenes.push(battle.clone());
+        assert_eq!(batches(&scenes, Process::Shared), [0..2, 2..3, 3..6, 6..7]);
+        assert_eq!(batches(&scenes, Process::Fresh).len(), 7);
+        assert_eq!(batches(&scenes[2..3], Process::Shared), [0..1]);
+        let mut job = test_job("all", Process::Shared);
+        job.scenes[1].scene = battle.clone();
+        assert!(!job.battle());
+        assert!(job.check(false).is_err(), "a battle scene never shares");
+        job.scenes.truncate(2);
+        job.scenes.remove(0);
+        job.process = Process::Fresh;
+        assert!(job.battle());
+        assert!(job.check(false).is_ok());
+        assert!(job.check(true).is_ok(), "one scene: --benchmark-actors changes nothing");
+        // Its payload carries the battle to the scene process.
+        let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert_eq!(decoded.scenes[0].scene.battle, battle.battle);
+        assert!(!test_job("all", Process::Shared).battle());
+    }
+
+    /// #5421: a battle scene's process is the play mode with god mode, no message boxes and
+    /// actors (whatever --benchmark-actors says), the player at its spot.
+    #[test]
+    fn a_battle_job_runs_the_play_mode_with_the_player_out_of_the_picture() {
+        let line = crate::with_default_mode(
+            ["nvforever", "--benchmark", "battle-fixture", "--benchmark-job"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        );
+        let mut args = Args::try_parse_from(line).unwrap();
+        assert!(!args.play && !args.god && !args.no_messages);
+        args.no_actors = true;
+        args.npc_packages = vec!["all".into()];
+        let scene = path::tests::battle_fixture();
+        let key = scene.waypoints[0];
+        battle_args(&mut args, key, scene.player_spot().unwrap());
+        assert!(args.play && !args.menu && !args.new_game);
+        assert!(args.god && args.no_messages);
+        assert!(!args.no_actors && args.npc_packages.is_empty());
+        assert_eq!(args.pos.as_deref(), Some("-69900,1500,9150"));
+        assert_eq!(args.heading, key.yaw);
     }
 }

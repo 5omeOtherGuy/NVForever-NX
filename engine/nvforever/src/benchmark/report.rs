@@ -55,6 +55,74 @@ pub struct SceneReport {
     pub gpu_samples: Vec<GpuSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) workload: Option<super::torture::Descriptor>,
+    /// A battle scene's staging and how it stood (#5421). Absent for every other scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle: Option<BattleOutcome>,
+}
+
+/// What a battle scene staged and how its sides stood over the measured frames [design:
+/// #5421]. The staging (the bases, `asked`, `placed` and `fighters_digest`) is the same in
+/// every run of the same scene file and load order; the standing counts are the fight's
+/// outcome, which varies with frame pacing, and are never a reason to refuse a comparison.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct BattleOutcome {
+    pub sides: Vec<BattleSide>,
+    /// A digest of the placed fighters in order: each one's reference and base FormID
+    /// (FNV-1a 64, hex). Equal digests: the same fighters with the same references, so the
+    /// same carried items (leveled picks follow the reference, `fnv_sim::leveled`).
+    pub fighters_digest: String,
+    /// Actors not placed by the battle that were in a combat state when measuring ended.
+    pub others_in_combat: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct BattleSide {
+    /// As the scene names it.
+    pub base: String,
+    /// The base it resolved to, `0x…` in the load order.
+    pub form: String,
+    pub asked: u32,
+    pub placed: u32,
+    /// Alive when measuring started and when it ended.
+    pub standing_at_start: u32,
+    pub standing_at_end: u32,
+}
+
+impl BattleOutcome {
+    /// Whether two runs staged the same fighters: the same bases, counts asked and placed,
+    /// and digest. Standing counts are not compared.
+    pub fn same_staging(&self, other: &BattleOutcome) -> bool {
+        let staging = |o: &BattleOutcome| {
+            o.sides
+                .iter()
+                .map(|s| (s.base.clone(), s.form.clone(), s.asked, s.placed))
+                .collect::<Vec<_>>()
+        };
+        self.fighters_digest == other.fighters_digest && staging(self) == staging(other)
+    }
+
+    /// Standing at the end of placed, per side: `12/25 · 17/25`.
+    fn standing_at_end(&self) -> String {
+        self.sides
+            .iter()
+            .map(|s| format!("{}/{}", s.standing_at_end, s.placed))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// [`BattleOutcome::fighters_digest`] of fighters as (reference, base) FormIDs, in order.
+pub fn fighters_digest(fighters: impl IntoIterator<Item = (u32, u32)>) -> String {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for (reference, base) in fighters {
+        for byte in reference.to_le_bytes().into_iter().chain(base.to_le_bytes()) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    format!("{hash:016x}")
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -349,6 +417,38 @@ impl Report {
                 );
             }
         }
+        let battles = self.presets.iter().flat_map(|p| {
+            p.scenes
+                .iter()
+                .filter_map(move |s| s.battle.as_ref().map(|b| (p, s, b)))
+        });
+        if battles.clone().next().is_some() {
+            out.push_str("\n## Battles\n\nBattle scenes always have actors (`--benchmark-actors` is for the other routes). Standing: alive when measuring started and when it ended.\n\n| Preset | Scene | Side | Base | Placed | Standing at start | Standing at end |\n");
+            out.push_str("| --- | --- | ---: | --- | ---: | ---: | ---: |\n");
+            for (preset, scene, b) in battles {
+                for (i, side) in b.sides.iter().enumerate() {
+                    let _ = writeln!(
+                        out,
+                        "| {} | {} | {} | {} | {} of {} | {} | {} |",
+                        escape(&preset.name),
+                        escape(&scene.path.id),
+                        i + 1,
+                        escape(&side.base),
+                        side.placed,
+                        side.asked,
+                        side.standing_at_start,
+                        side.standing_at_end
+                    );
+                }
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | — | others in combat at the end | {} | — | — |",
+                    escape(&preset.name),
+                    escape(&scene.path.id),
+                    b.others_in_combat
+                );
+            }
+        }
         if let Some(scene) = self.presets.first().and_then(|p| p.scenes.first()) {
             let c = &scene.conditions;
             let _ = writeln!(
@@ -409,6 +509,7 @@ Drawn without the performance overlay (--benchmark-overlay off).
         {
             return Err("benchmark reports have different run conditions or preset sets".into());
         }
+        let mut outcomes: Vec<(String, String, String, String)> = Vec::new();
         let mut out = String::from("| Preset | Scene | Before FPS | After FPS | Δ FPS | Δ FPS % | Δ p99 ms | Δ 1% low FPS | Δ 0.1% low FPS |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
         for before in &self.presets {
             let next = after
@@ -469,7 +570,33 @@ Drawn without the performance overlay (--benchmark-overlay off).
                         before.name, a.path.id
                     ));
                 }
+                // The same scene staged other fighters (a changed load order, a base that now
+                // resolves elsewhere): not the same load. The outcome alone never refuses.
+                match (&a.battle, &b.battle) {
+                    (Some(x), Some(y)) if !x.same_staging(y) => {
+                        return Err(format!(
+                            "{} / {}: the battle staged other fighters (sides, counts placed or fighters digest differ)",
+                            before.name, a.path.id
+                        ));
+                    }
+                    (Some(_), None) | (None, Some(_)) => {
+                        return Err(format!(
+                            "{} / {}: only one report has the battle's staging",
+                            before.name, a.path.id
+                        ));
+                    }
+                    _ => {}
+                }
                 row(&a.path.id, &a.stats, &b.stats);
+                if let (Some(x), Some(y)) = (&a.battle, &b.battle) {
+                    outcomes.push((before.name.clone(), a.path.id.clone(), x.standing_at_end(), y.standing_at_end()));
+                }
+            }
+        }
+        if !outcomes.is_empty() {
+            out.push_str("\nBattle outcomes (standing at the end of placed, per side; they vary from run to run and are not compared):\n\n| Preset | Scene | Before | After |\n| --- | --- | --- | --- |\n");
+            for (preset, scene, x, y) in outcomes {
+                let _ = writeln!(out, "| {} | {} | {x} | {y} |", escape(&preset), escape(&scene));
             }
         }
         Ok(out)
@@ -567,6 +694,7 @@ mod tests {
                             }],
                             gpu_samples: Vec::new(),
                             workload: None,
+                            battle: None,
                         }],
                     )
                 })
@@ -790,5 +918,68 @@ Drawn without the performance overlay (--benchmark-overlay off).
             .unwrap_err()
             .contains("the same quality preset (Low) with other rows"));
         assert!(low.compare(&with(tier("Low", "Off"), 20_000_000)).is_ok());
+    }
+
+    fn battle_report(standing_end: [u32; 2], digest: &str, duration_ns: u64) -> Report {
+        let mut report = fixture(&["vanilla"], duration_ns);
+        let scene = &mut report.presets[0].scenes[0];
+        scene.path = super::super::path::tests::battle_fixture();
+        let side = |base: &str, form: &str, end| BattleSide {
+            base: base.into(),
+            form: form.into(),
+            asked: 25,
+            placed: 25,
+            standing_at_start: 25,
+            standing_at_end: end,
+        };
+        scene.battle = Some(BattleOutcome {
+            sides: vec![side("SideOneBase", "0x00000F01", standing_end[0]), side("0x00ABCDEF", "0x00ABCDEF", standing_end[1])],
+            fighters_digest: digest.into(),
+            others_in_combat: 3,
+        });
+        report
+    }
+
+    /// #5421: the battle descriptor round-trips, the summary has a Battles table, and compare
+    /// refuses other staging but never another outcome.
+    #[test]
+    fn battles_are_reported_and_compare_refuses_other_staging_not_other_outcomes() {
+        let plain = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("battle"), "a scene without a battle writes none");
+        assert!(!plain.markdown().contains("## Battles"));
+        let digest = fighters_digest([(0xFF00_0001, 0xF01), (0xFF00_0002, 0xF01)]);
+        assert_eq!(digest.len(), 16);
+        assert_ne!(digest, fighters_digest([(0xFF00_0002, 0xF01), (0xFF00_0001, 0xF01)]), "order counts");
+        assert_eq!(digest, fighters_digest([(0xFF00_0001, 0xF01), (0xFF00_0002, 0xF01)]));
+        let a = battle_report([17, 12], &digest, 10_000_000);
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(json.contains("\"fighters_digest\""), "{json}");
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.presets[0].scenes[0].battle, a.presets[0].scenes[0].battle);
+        let md = a.markdown();
+        assert!(md.contains("## Battles"), "{md}");
+        assert!(md.contains("| vanilla | battle-fixture | 1 | SideOneBase | 25 of 25 | 25 | 17 |"), "{md}");
+        assert!(md.contains("| vanilla | battle-fixture | — | others in combat at the end | 3 | — | — |"), "{md}");
+        // Another outcome compares, and the outcomes are printed beside the rows.
+        let b = battle_report([9, 20], &digest, 20_000_000);
+        let diff = a.compare(&b).unwrap();
+        assert!(diff.contains("| vanilla | battle-fixture | 17/25 · 12/25 | 9/25 · 20/25 |"), "{diff}");
+        // Other staging never compares.
+        let other = battle_report([17, 12], &fighters_digest([(1, 2)]), 10_000_000);
+        assert!(a.compare(&other).unwrap_err().contains("the battle staged other fighters"));
+        let mut fewer = battle_report([17, 12], &digest, 10_000_000);
+        fewer.presets[0].scenes[0].battle.as_mut().unwrap().sides[1].placed = 24;
+        assert!(a.compare(&fewer).unwrap_err().contains("the battle staged other fighters"));
+        let mut elsewhere = battle_report([17, 12], &digest, 10_000_000);
+        elsewhere.presets[0].scenes[0].battle.as_mut().unwrap().sides[0].form = "0x00000F02".into();
+        assert!(a.compare(&elsewhere).is_err());
+        let mut missing = battle_report([17, 12], &digest, 10_000_000);
+        missing.presets[0].scenes[0].battle = None;
+        assert!(a.compare(&missing).unwrap_err().contains("only one report has the battle's staging"));
+        // Another battle in the scene file is another path.
+        let mut moved = battle_report([17, 12], &digest, 10_000_000);
+        moved.presets[0].scenes[0].path.battle.as_mut().unwrap().sides[0].x += 100.0;
+        assert!(a.compare(&moved).unwrap_err().contains("different paths or conditions"));
     }
 }

@@ -22,7 +22,53 @@ pub struct Scene {
     pub day: f32,
     pub warmup_secs: f64,
     pub waypoints: Vec<Waypoint>,
+    /// A battle staged in the scene (#5421): the scene runs in a play-mode process of its own.
+    /// Absent in every scene written before the field, which load and save as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle: Option<Battle>,
 }
+
+/// Sides of fighters put down during warm-up, each set on the nearest fighter of another
+/// side (the stress battle aid's staging, nvf-play `stress.rs`) [design: #5421].
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Battle {
+    /// Where the player stands, out of the picture (default: [`PLAYER_BEHIND`] units behind
+    /// the first key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<Spot>,
+    pub sides: Vec<Side>,
+}
+
+/// A point on the ground, game units.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spot {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One side: `count` fighters of `base` (an NPC or creature by Editor ID, or a load-order
+/// FormID `0x…`; no leveled list) in a block centred on (`x`, `y`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Side {
+    pub base: String,
+    pub count: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Sides a battle has, fighters a side has, and fighters in all [our choice: the profile
+/// campaign's largest battle is 50 a side, tools/profile/campaign.toml].
+pub const BATTLE_SIDES: std::ops::RangeInclusive<usize> = 2..=4;
+pub const SIDE_FIGHTERS: std::ops::RangeInclusive<u32> = 1..=64;
+pub const BATTLE_FIGHTERS: u32 = 128;
+/// How far behind the first key the player stands when the battle names no spot, game
+/// units [our choice: out of the picture, inside the loaded cells].
+pub const PLAYER_BEHIND: f32 = 1500.0;
+/// Coordinates beyond this are refused, as the keys' are.
+const FAR: f32 = 10_000_000.0;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -134,7 +180,26 @@ impl Scene {
         {
             return Err(format!("{}: invalid waypoints or path duration", self.id));
         }
+        if let Some(battle) = &self.battle {
+            battle
+                .validate()
+                .map_err(|e| format!("{}: battle {e}", self.id))?;
+        }
         Ok(())
+    }
+
+    /// Where the player stands in a battle scene: the battle's spot, else [`PLAYER_BEHIND`]
+    /// units behind the first key (its heading: 0 north, clockwise).
+    pub fn player_spot(&self) -> Option<Spot> {
+        let battle = self.battle.as_ref()?;
+        Some(battle.player.unwrap_or_else(|| {
+            let key = self.waypoints[0];
+            let (sin, cos) = key.yaw.to_radians().sin_cos();
+            Spot {
+                x: key.x - sin * PLAYER_BEHIND,
+                y: key.y - cos * PLAYER_BEHIND,
+            }
+        }))
     }
 
     pub fn duration(&self) -> f64 {
@@ -165,8 +230,56 @@ impl Scene {
     }
 }
 
+impl Battle {
+    /// The schema's checks, no game data: 2–4 sides, 1–64 fighters a side and at most 128
+    /// in all, a base named, coordinates finite and within reach. Errors name the side
+    /// (1-based) and the field.
+    pub fn validate(&self) -> Result<(), String> {
+        if !BATTLE_SIDES.contains(&self.sides.len()) {
+            return Err(format!(
+                "needs {}–{} sides, has {}",
+                BATTLE_SIDES.start(),
+                BATTLE_SIDES.end(),
+                self.sides.len()
+            ));
+        }
+        let near = |v: f32| v.is_finite() && v.abs() <= FAR;
+        for (i, side) in self.sides.iter().enumerate() {
+            let n = i + 1;
+            if side.base.trim().is_empty() || side.base.len() > 128 {
+                return Err(format!("side {n}: base must name an NPC or creature (1–128 characters)"));
+            }
+            if !SIDE_FIGHTERS.contains(&side.count) {
+                return Err(format!(
+                    "side {n}: count {} ({}–{})",
+                    side.count,
+                    SIDE_FIGHTERS.start(),
+                    SIDE_FIGHTERS.end()
+                ));
+            }
+            if !near(side.x) || !near(side.y) {
+                return Err(format!("side {n}: x and y must be finite game units within ±10,000,000"));
+            }
+        }
+        let fighters = self.fighters();
+        if fighters > BATTLE_FIGHTERS {
+            return Err(format!("has {fighters} fighters (at most {BATTLE_FIGHTERS} in all)"));
+        }
+        if let Some(p) = self.player {
+            if !near(p.x) || !near(p.y) {
+                return Err("player: x and y must be finite game units within ±10,000,000".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fighters(&self) -> u32 {
+        self.sides.iter().map(|s| s.count).sum()
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -193,5 +306,112 @@ mod tests {
             assert_eq!(Suite::load(&scene.id).unwrap().0, [scene]);
         }
         assert!(Suite::load("typo").is_err());
+    }
+
+    /// A made-up battle scene (not a built-in one): two sides by Editor ID.
+    pub(crate) const BATTLE_FIXTURE: &str = r#"
+schema_version = 1
+
+[[scenes]]
+id = "battle-fixture"
+world = "WastelandNV"
+cell = "Goodsprings"
+hour = 12.0
+weather = "NVWastelandClear"
+day = 1.0
+warmup_secs = 12.0
+waypoints = [
+  { x = -69900, y = 3000, z = 9150, yaw = 0, pitch = -13, duration_secs = 0 },
+  { x = -68375, y = 2600, z = 9250, yaw = 0, pitch = -14, duration_secs = 10 },
+]
+
+[scenes.battle]
+sides = [
+  { base = "SideOneBase", count = 25, x = -69375, y = 4800 },
+  { base = "0x00ABCDEF", count = 25, x = -67375, y = 4800 },
+]
+"#;
+
+    pub(crate) fn battle_fixture() -> Scene {
+        let suite: Suite = toml::from_str(BATTLE_FIXTURE).unwrap();
+        suite.scenes.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_battle_parses_validates_and_names_the_field_it_refuses() {
+        let scene = battle_fixture();
+        scene.validate().unwrap();
+        let battle = scene.battle.as_ref().unwrap();
+        assert_eq!((battle.sides.len(), battle.fighters(), battle.player), (2, 50, None));
+        assert_eq!(battle.sides[1].base, "0x00ABCDEF");
+        // The default spot: 1,500 units behind the first key (heading north: south of it).
+        assert_eq!(scene.player_spot(), Some(Spot { x: -69900.0, y: 1500.0 }));
+        let mut east = scene.clone();
+        east.waypoints[0].yaw = 90.0;
+        let spot = east.player_spot().unwrap();
+        assert!((spot.x - (-71400.0)).abs() < 0.01 && (spot.y - 3000.0).abs() < 0.01, "{spot:?}");
+        let refused = |edit: &dyn Fn(&mut Battle)| {
+            let mut s = scene.clone();
+            edit(s.battle.as_mut().unwrap());
+            s.validate().unwrap_err()
+        };
+        assert_eq!(refused(&|b| b.sides.truncate(1)), "battle-fixture: battle needs 2–4 sides, has 1");
+        assert_eq!(
+            refused(&|b| {
+                let s = b.sides[0].clone();
+                b.sides.extend([s.clone(), s.clone(), s]);
+            }),
+            "battle-fixture: battle needs 2–4 sides, has 5"
+        );
+        assert_eq!(refused(&|b| b.sides[1].count = 0), "battle-fixture: battle side 2: count 0 (1–64)");
+        assert_eq!(refused(&|b| b.sides[0].count = 65), "battle-fixture: battle side 1: count 65 (1–64)");
+        assert_eq!(
+            refused(&|b| {
+                let s = b.sides[0].clone();
+                b.sides = vec![s.clone(), s.clone(), s];
+                for s in &mut b.sides {
+                    s.count = 64;
+                }
+            }),
+            "battle-fixture: battle has 192 fighters (at most 128 in all)"
+        );
+        assert!(refused(&|b| b.sides[0].base = " ".into()).starts_with("battle-fixture: battle side 1: base"));
+        assert!(refused(&|b| b.sides[1].x = f32::NAN).starts_with("battle-fixture: battle side 2: x and y"));
+        assert!(refused(&|b| b.sides[1].y = 2.0e7).starts_with("battle-fixture: battle side 2: x and y"));
+        assert!(refused(&|b| b.player = Some(Spot { x: f32::INFINITY, y: 0.0 })).starts_with("battle-fixture: battle player:"));
+        // Four sides of 32 is the most a battle holds.
+        let mut most = scene.clone();
+        let b = most.battle.as_mut().unwrap();
+        let s = b.sides[0].clone();
+        b.sides = vec![s.clone(), s.clone(), s.clone(), s];
+        for s in &mut b.sides {
+            s.count = 32;
+        }
+        most.validate().unwrap();
+        // Unknown fields are refused, in the battle as in the scene.
+        let typo = BATTLE_FIXTURE.replace("count = 25, x = -69375", "cuont = 25, x = -69375");
+        assert!(toml::from_str::<Suite>(&typo).is_err());
+        let seed = BATTLE_FIXTURE.replace("[scenes.battle]
+", "[scenes.battle]
+seed = 4
+");
+        assert!(toml::from_str::<Suite>(&seed).is_err());
+    }
+
+    /// A scene without a battle writes no field, so reports and files from before #5421 read
+    /// and write as they did; one with a battle round-trips.
+    #[test]
+    fn scenes_without_a_battle_round_trip_unchanged() {
+        let (scenes, _) = Suite::load("goodsprings-day").unwrap();
+        let json = serde_json::to_string(&scenes[0]).unwrap();
+        assert!(!json.contains("battle"), "{json}");
+        let back: Scene = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, scenes[0]);
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        let battle = battle_fixture();
+        let json = serde_json::to_string(&battle).unwrap();
+        assert!(json.contains("\"battle\":{\"sides\":[{\"base\":\"SideOneBase\",\"count\":25,"), "{json}");
+        assert!(!json.contains("player"), "no spot given, none written");
+        assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), battle);
     }
 }

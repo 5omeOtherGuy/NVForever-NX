@@ -94,6 +94,10 @@ fn scene(s: &SceneReport) -> Value {
     if let Some(w) = &s.workload {
         v["workload"] = json!(w);
     }
+    // Counts, Editor IDs and FormIDs only: the descriptor holds no position (#5421).
+    if let Some(b) = &s.battle {
+        v["battle"] = json!(b);
+    }
     v
 }
 
@@ -264,6 +268,7 @@ mod tests {
             frames: id_frames.iter().copied().map(frame).collect(),
             gpu_samples: vec![sample(5.0, 1.0), sample(7.0, 3.0), sample(6.0, 2.0)],
             workload: None,
+            battle: None,
         }
     }
 
@@ -418,6 +423,31 @@ mod tests {
         assert_eq!((&c["process"], &c["ordinal"]), (&json!("fresh"), &json!(0)));
         assert_eq!(v["run"]["skipped"], json!([]));
         assert!(v["presets"][0]["scenes"][0].get("workload").is_none());
+        assert!(v["presets"][0]["scenes"][0].get("battle").is_none());
+    }
+
+    /// #5421: a battle scene sends its descriptor, which has no position.
+    #[test]
+    fn a_battle_scene_sends_its_staging_and_outcome_without_positions() {
+        let mut scene = scene_report(&FRAMES, Vec::new());
+        scene.battle = Some(super::super::report::BattleOutcome {
+            sides: vec![super::super::report::BattleSide {
+                base: "SideOneBase".into(),
+                form: "0x00000F01".into(),
+                asked: 25,
+                placed: 25,
+                standing_at_start: 25,
+                standing_at_end: 9,
+            }],
+            fighters_digest: "00000000000000ff".into(),
+            others_in_combat: 2,
+        });
+        let v = payload(&report(vec![scene]), "id-1", false);
+        let b = &v["presets"][0]["scenes"][0]["battle"];
+        assert_eq!(b["sides"][0]["standing_at_end"], json!(9));
+        assert_eq!(b["others_in_combat"], json!(2));
+        let text = b.to_string();
+        assert!(!text.contains("\"x\"") && !text.contains("\"y\""), "{text}");
     }
 
     #[test]

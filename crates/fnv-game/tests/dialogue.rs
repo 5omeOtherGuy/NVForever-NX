@@ -54,6 +54,7 @@ const K_OPEN: u32 = 0xF41;
 const K_REPLY: u32 = 0xF42;
 const K_NOT: u32 = 0xF43;
 const K_LAST: u32 = 0xF44;
+const SAY_TO_DONE_SCRIPT: u32 = 0x9F8;
 const HELLO: u32 = 0x93E;
 const K_HELLO_LINKED: u32 = 0xF45;
 const K_HELLO: u32 = 0xF46;
@@ -3393,7 +3394,11 @@ fn closing_say_to_fixture(target: FormId, topic_id: u32, begin: bool, immediate:
     let evp = [le16(0x1C), le16(5), st(0x105E, &le16(0))].concat();
     let result = unit(0, &[count, say, evp].concat(), &[], &[G_COUNT, NPC2_REF, target.0, topic_id, NPC1_REF]);
     let extra = topic(0x980, "ClosingResult", "", topic_type::TOPIC, 0, 50.0, vec![L { id: 0xF80, quest: QA, end_raw: Some(result), ..L::default() }]);
-    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    // A script with a SayToDone block that counts in its variable 1; no form runs it
+    // unless a test attaches it (`form_script`).
+    let done = set(var(b's', 1), ex(&[var(b's', 1), a("1"), a("+")]));
+    let done_script = record(b"SCPT", 0, SAY_TO_DONE_SCRIPT, &[vec![sub(b"EDID", z("ChatterSayToDone"))], unit(0, &script(&[(0x07, None, done)]), &[(1, "nDone", 1)], &[])].concat());
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra), top(b"SCPT", &done_script)].concat());
     let result = f.data.infos[&FormId(0xF80)].end.unwrap();
     let last = f.data.infos.get_mut(&FormId(K_LAST)).unwrap();
     if begin {
@@ -3441,6 +3446,28 @@ fn linked_closing_lines_same_say_to_plays_once() {
         // The same standalone call can start the topic now that the result script is over.
         assert_eq!(g.say_by_script(speaker, Some(actor()), FormId(T_LAST), true), Some(FormId(K_LAST)));
         assert_eq!(starts(&g), 2);
+    }
+}
+
+/// The SayTo a conversation line's result script asks for its own line is not said again,
+/// but it still ends: the speaker's SayToDone block runs once, in the next frame, so a
+/// script waiting on that topic's SayToDone is not left waiting (#4988 review).
+#[test]
+fn linked_closing_lines_dropped_say_to_still_runs_say_to_done() {
+    let speaker = FormId(NPC2_REF);
+    for (begin, immediate) in [(false, false), (true, false), (false, true)] {
+        let mut f = closing_say_to_fixture(actor(), T_LAST, begin, immediate);
+        f.data.form_script.insert(FormId(NPC2), FormId(SAY_TO_DONE_SCRIPT));
+        let mut g = game(&f);
+        g.walk_up_greets.insert(actor(), None);
+        start_linked_closing_line(&mut g);
+        let done = |g: &Game| g.events.iter().filter(|e| matches!(&e.kind, EventKind::BlockRun { block, on: Some(r), .. } if block == "SayToDone" && *r == speaker)).count();
+        g.speech[0].remaining = 0.0;
+        g.tick();
+        g.tick();
+        assert!(g.speech.is_empty(), "begin {begin}, immediate {immediate}");
+        assert!(g.say_to_unsaid.is_empty(), "begin {begin}, immediate {immediate}");
+        assert_eq!(done(&g), 1, "begin {begin}, immediate {immediate}: one SayToDone for the dropped SayTo");
     }
 }
 

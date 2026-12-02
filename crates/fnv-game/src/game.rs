@@ -2289,7 +2289,8 @@ pub struct Game<'a> {
     /// Dialogue lines being said (SayTo, Say), one per speaker.
     pub speech: Vec<Speech>,
     /// (Speaker, target, topic) of the NPC conversation line whose result script is
-    /// running. Kept during the end result even after the line leaves `speech`. An array, not a tuple: never saved (`SAVE_PAIR_FIELDS`).
+    /// running. Kept during the end result even after the line leaves `speech`. Never
+    /// saved: it is set only while a result script runs, which a save cannot land inside.
     conversation_result_line: Option<[FormId; 3]>,
     /// SayTo calls that found no line the speaker could say, (speaker, topic): their
     /// SayToDone blocks run in the next frame ([`Game::say`]); saved, as a save lands
@@ -6327,8 +6328,11 @@ impl<'a> Game<'a> {
     /// the line, not about 4.9 s after it as o30 measured in the original.
     pub fn say_by_script(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, say_to: bool) -> Option<FormId> {
         // [hypothesis, #4976, docs/spec-notes/dialogue.md §5.1] The conversation
-        // already plays the line that its result script asks the same actor to say.
+        // already plays the line that its result script asks the same actor to say. The
+        // SayTo still ends: its SayToDone blocks run in the next frame, as for a SayTo that
+        // found no line, so a script waiting on them goes on.
         if say_to && target.is_some_and(|target| self.conversation_result_line == Some([speaker, target, topic])) {
+            self.say_to_unsaid.push((speaker, topic));
             return None;
         }
         // A line said through a talking activator is the activator's here ([`Game::say`]).

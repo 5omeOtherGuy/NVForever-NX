@@ -88,7 +88,9 @@
 //! (`crate::settings::StartStates`; without it, as the page was first shown in this run);
 //! on the Controls tab, the controls' keys (or buttons) and the tab's controller rows; on
 //! the Changed list, the rows it lists. On the search it is the global Defaults.
-//! Esc or Backspace go back.
+//! Esc or Backspace go back. With a controller B goes back a step at a time: from the rows
+//! to the rail (on the tab's line), and from the rail to the column (`pause menu: back to
+//! the rail (<line>)`) [design].
 //!
 //! **The search** [design: #1953 point 5]: the rail's Search line (a click, or Enter on it
 //! with the keys on the rail) or Ctrl+F anywhere on the page (not while a key is awaited,
@@ -253,6 +255,8 @@ use crate::settings::{add_choice_list, add_setting, Setting, Settings};
 use crate::settings_layout::{ResolvedLayout, CONTROLS_TAB};
 use crate::settings_view::{ControlRow, Folding, Found, RailItem, RowId, SettingsFocus, SettingsLayout, SettingsScope, ViewEntry, Visibility, NO_ROW_SOUND, SEARCH};
 use fnv_util::words::{tr, tr_str};
+
+mod fos_import;
 use crate::start_menu::{color, highlight_colors, text as sm_text, Faces, Shade, BASE, COLUMN, ITEM, LINE, RIGHT, SUB_RIGHT, SUB_WIDTH};
 use crate::{PlaySet, PlayState};
 use bevy::ecs::system::SystemParam;
@@ -664,21 +668,36 @@ const MODS_LABEL: &str = "Mods";
 /// The Console entry's word [design: our own].
 const CONSOLE_LABEL: &str = "Console";
 
+type PendingThumbTask = (usize, PathBuf, bevy::tasks::Task<Option<(u32, u32, Vec<u8>)>>);
+
 /// The saves the load or save page lists, newest first, and the chosen one's thumbnail.
 #[derive(Resource, Default)]
 struct LoadList {
+    import: fos_import::Import,
     saves: Vec<(PathBuf, SaveHeader)>,
     /// The next numbered slot name shown on the save page's "New Save" row.
     next_name: String,
     /// The thumbnail of the save at this index (None: it has none or it did not decode).
     thumb: Option<(usize, Option<Handle<Image>>)>,
+    /// In-flight background thumbnail read + decode for row `usize` so browsing saves never
+    /// blocks the main thread [design].
+    pending_thumb: Option<PendingThumbTask>,
+    /// Decoded thumbnails cached for the current open of the load/save page [design].
+    thumb_cache: std::collections::HashMap<PathBuf, Option<Handle<Image>>>,
 }
 
 impl LoadList {
     fn open(&mut self, dir: Option<&Path>) {
+        self.import = fos_import::Import::default();
+        self.refresh(dir);
+    }
+
+    fn refresh(&mut self, dir: Option<&Path>) {
         self.saves = dir.map(fnv_save::list).unwrap_or_default();
         self.next_name.clear();
         self.thumb = None;
+        self.pending_thumb = None;
+        self.thumb_cache.clear();
         let names: Vec<String> = self.saves.iter().take(8).map(|(p, h)| format!("{:?} ({})", stem(p), kind_name(h.kind))).collect();
         info!("pause menu: load page: {} save(s), newest first: {}", self.saves.len(), names.join(", "));
     }
@@ -696,17 +715,13 @@ impl LoadList {
             .collect();
         self.next_name = new_save_name(cfg);
         self.thumb = None;
+        self.pending_thumb = None;
+        self.thumb_cache.clear();
         let names: Vec<String> = self.saves.iter().take(8).map(|(p, _)| format!("{:?}", stem(p))).collect();
         info!("pause menu: save page: {} manual save(s), newest first: {}", self.saves.len(), names.join(", "));
     }
 
-    /// Read and decode the thumbnail of save `i` unless it is the one held.
-    fn ensure_thumb(&mut self, i: usize, images: &mut Assets<Image>) {
-        if self.thumb.as_ref().is_some_and(|(t, _)| *t == i) {
-            return;
-        }
-        let Some((path, _)) = self.saves.get(i) else { return };
-        let decoded = fnv_save::read_header(path).ok().and_then(|f| crate::save::decode_thumbnail(&f.shot));
+    fn finish_thumb(&mut self, i: usize, path: &Path, decoded: Option<(u32, u32, Vec<u8>)>, images: &mut Assets<Image>) {
         let handle = decoded.and_then(|(w, h, rgba)| {
             info!("pause menu: load page row {i} {:?}: thumbnail {w}x{h}", stem(path));
             // A broken save's picture is left out rather than handed to the GPU.
@@ -718,7 +733,45 @@ impl LoadList {
         if handle.is_none() {
             info!("pause menu: load page row {i} {:?}: no thumbnail", stem(path));
         }
+        self.thumb_cache.insert(path.to_path_buf(), handle.clone());
         self.thumb = Some((i, handle));
+    }
+
+    /// Read and decode the thumbnail of save `i` unless it is the one held, offloading file
+    /// I/O and decoding to `IoTaskPool` when available so opening or scrolling the Load page
+    /// never hitches the main thread [design].
+    fn ensure_thumb(&mut self, i: usize, images: &mut Assets<Image>) {
+        if self.thumb.as_ref().is_some_and(|(t, _)| *t == i) {
+            return;
+        }
+        let Some((path, _)) = self.saves.get(i) else { return };
+        let path = path.clone();
+        if let Some(cached) = self.thumb_cache.get(&path) {
+            self.pending_thumb = None;
+            self.thumb = Some((i, cached.clone()));
+            return;
+        }
+        if let Some((pi, ppath, mut task)) = self.pending_thumb.take() {
+            if pi == i && ppath == path {
+                if let Some(decoded) = bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task)) {
+                    self.finish_thumb(i, &path, decoded, images);
+                } else {
+                    self.pending_thumb = Some((pi, ppath, task));
+                }
+                return;
+            }
+        }
+        if let Some(pool) = bevy::tasks::IoTaskPool::try_get() {
+            let task_path = path.clone();
+            let task = pool.spawn(async move {
+                fnv_save::read_header(&task_path).ok().and_then(|f| crate::save::decode_thumbnail(&f.shot))
+            });
+            self.thumb = None;
+            self.pending_thumb = Some((i, path, task));
+        } else {
+            let decoded = fnv_save::read_header(&path).ok().and_then(|f| crate::save::decode_thumbnail(&f.shot));
+            self.finish_thumb(i, &path, decoded, images);
+        }
     }
 }
 
@@ -821,6 +874,9 @@ enum PauseButton {
     HeadingStep(i32),
     /// A save's row on the load page (its index in [`LoadList`]).
     LoadRow(usize),
+    OpenImport,
+    BrowseImport,
+    ImportRow(usize),
     /// A row on the save page: 0 is "New Save", 1..=N are the manual saves in [`LoadList`].
     SaveRow(usize),
     /// A slider's arrow: its row and the steps it moves (-1 or 1).
@@ -1027,6 +1083,11 @@ const AUTOMATIC_INPUT_ROW: &str = "Automatic Input Switching";
 const AUTOMATIC_INPUT_NOTE: &str = "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself.";
 /// The Controls tab's last row with a controller chosen (`crate::rumble`).
 const RUMBLE_ROW: &str = "Rumble";
+/// The controller's Hold bindings' time, Double-tap bindings' window and Combo bindings'
+/// window (docs/design/controller.md §2a) [design].
+const HOLD_TIME_ROW: &str = "Hold time";
+const DOUBLE_TAP_ROW: &str = "Double-tap window";
+const COMBO_WINDOW_ROW: &str = "Combo window";
 /// The Controls tab's row after the controls (`bInvertYValues`).
 const INVERT_ROW: &str = "Invert Y";
 /// The Controls tab's slider after Invert Y, with keyboard and mouse and with a controller.
@@ -1635,6 +1696,16 @@ struct Drawn {
     /// Why each control's row is greyed now, in `GAME_CONTROLS`' order
     /// (`crate::stance::binding_greyed`: Sprint with its switch off).
     controls_greyed: Vec<Option<&'static str>>,
+    /// The controller bindings' overlap warning for each control, in `GAME_CONTROLS`' order
+    /// (`crate::bindings::overlap_note`), with a controller.
+    controls_warn: Vec<Option<String>>,
+    /// The controller gesture a waiting row has so far ("Hold X", "LB + A";
+    /// `crate::pad::capture`).
+    capture: Option<String>,
+    /// The Hold time, Double-tap window and Combo window, seconds.
+    hold_time: f32,
+    double_tap: f32,
+    combo_window: f32,
     /// The device in use: its name, and whether it is a controller.
     device: (&'static str, bool),
     automatic_input: bool,
@@ -1700,6 +1771,13 @@ impl Drawn {
         let ControlRow::Binding(k, _) = c else { return None };
         let at = crate::bindings::GAME_CONTROLS.iter().position(|(x, _, _)| *x == k)?;
         self.controls_greyed.get(at).copied().flatten()
+    }
+
+    /// Controller row `c`'s overlap warning; `None`: it has none.
+    fn control_warn(&self, c: ControlRow) -> Option<&str> {
+        let ControlRow::Binding(k, crate::bindings::InputDevice::Controller) = c else { return None };
+        let at = crate::bindings::GAME_CONTROLS.iter().position(|(x, _, _)| *x == k)?;
+        self.controls_warn.get(at).and_then(|w| w.as_deref())
     }
 
     /// Category `p`'s rows shown and whether it is open (unknown: none, open).
@@ -2586,7 +2664,7 @@ fn control_line(d: &Drawn, c: ControlRow) -> (&'static str, String) {
     match c {
         ControlRow::Device => (DEVICE_ROW, device.to_string()),
         ControlRow::AutomaticInput => (AUTOMATIC_INPUT_ROW, on_off(d.automatic_input)),
-        ControlRow::Binding(k, _) if d.listening == Some(k) => (crate::bindings::label(k), (if controller { WAITING_PAD } else { WAITING }).to_string()),
+        ControlRow::Binding(k, _) if d.listening == Some(k) => (crate::bindings::label(k), d.capture.clone().unwrap_or_else(|| (if controller { WAITING_PAD } else { WAITING }).to_string())),
         ControlRow::Binding(k, _) => {
             let at = crate::bindings::GAME_CONTROLS.iter().position(|(x, _, _)| *x == k);
             (crate::bindings::label(k), at.and_then(|i| d.controls.get(i)).cloned().unwrap_or_default())
@@ -2596,6 +2674,9 @@ fn control_line(d: &Drawn, c: ControlRow) -> (&'static str, String) {
         ControlRow::Vertical(_) => (VERTICAL_ROW, crate::bindings::sensitivity_text(d.vertical)),
         ControlRow::AimSensitivity(_) => (AIM_ROW, crate::bindings::sensitivity_text(d.aim)),
         ControlRow::Rumble => (RUMBLE_ROW, on_off(d.rumble)),
+        ControlRow::HoldTime => (HOLD_TIME_ROW, format!("{:.2} s", d.hold_time)),
+        ControlRow::DoubleTap => (DOUBLE_TAP_ROW, format!("{:.2} s", d.double_tap)),
+        ControlRow::ComboWindow => (COMBO_WINDOW_ROW, format!("{:.0} ms", d.combo_window * 1000.0)),
     }
 }
 
@@ -2649,10 +2730,13 @@ fn row_note(list: &[Setting], id: RowId, d: &Drawn) -> String {
             crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)
         ),
         ControlRow::Rumble => format!("A or a click: the controller shakes when you fire, take damage, land a hard fall or an explosion goes off near you. Kept as \"{RUMBLE_ROW}\" in [Controller]."),
+        ControlRow::HoldTime => "Left/Right or A: how long a button is held before a Hold binding acts. Kept as \"Hold Time\" in [Controller].".into(),
+        ControlRow::DoubleTap => "Left/Right or A: how soon the second press of a Double-tap binding must come. Kept as \"Double Tap Window\" in [Controller].".into(),
+        ControlRow::ComboWindow => "Left/Right or A: how far apart a combo's two buttons may go down, in either order; a button in a combo waits this long. Kept as \"Combo Window\" in [Controller].".into(),
         ControlRow::Device => format!("Enter or a click: work the controls with the keyboard and mouse or with a controller. Kept as \"{DEVICE_ROW}\" in [Controls] of NVForever.ini."),
-        ControlRow::Binding(c, _) if d.listening == Some(c) && controller => format!("Press the new controller button for {}. Start cancels.", label(c)),
+        ControlRow::Binding(c, _) if d.listening == Some(c) && controller => format!("Press, hold or double-tap a button for {}, or hold one and press another for a combo. Start cancels.", label(c)),
         ControlRow::Binding(c, _) if d.listening == Some(c) => format!("Press the new key or mouse button for {}. Esc cancels.", label(c)),
-        ControlRow::Binding(c, _) if controller => format!("A or a click: bind a new controller button to {} (a control that had it gets the old one). X or Delete clears it.", label(c)),
+        ControlRow::Binding(c, _) if controller => format!("A or a click: bind a controller button to {} as a press, hold, double tap or combo (a control that had it gets the old one). X or Delete clears it.", label(c)),
         ControlRow::Binding(c, _) => format!("Enter or a click: bind a new key or mouse button to {} (a control that had it gets the old one). Delete clears its key.", label(c)),
     }
 }
@@ -3065,22 +3149,26 @@ fn slider_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, 
 fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: &LoadList, selected: usize, glyphs: &crate::pad::PadGlyphs) {
     let f = &look.faces;
     let panel = |top: f32, height: f32| from_right(RIGHT + COLUMN, top, LOAD_WIDTH, height);
+    if fos_import::draw(root, f, &list.import, d.delete_ask.is_some(), glyphs) {
+        return;
+    }
+    let frame = from_right(RIGHT + COLUMN + LOAD_WIDTH - THUMB_DRAWN.x - 10.0, DETAILS_TOP - THUMB_DRAWN.y - 10.0, THUMB_DRAWN.x, THUMB_DRAWN.y);
+    // The import status uses the thumbnail's space until the player moves on.
+    if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none()) {
+        status.draw_in_thumbnail(root, &f.small, frame);
+    } else if !list.saves.is_empty() {
+        if let Some(img) = list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
+            root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
+        } else {
+            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
+        }
+    }
     if list.saves.is_empty() {
         root.spawn(panel(LOAD_TOP, ITEM)).with_children(|t| sm_text(t, &f.entry, "No saves yet.", 10.0, BASE, color(Shade::Dim)));
         return;
     }
     let n = list.saves.len();
     let first = crate::menu::model::keep_in_view(d.scroll, selected, n, LOAD_ROWS);
-    // The thumbnail, stretched to its frame.
-    let frame = Node { position_type: PositionType::Absolute, right: u(RIGHT + COLUMN + LOAD_WIDTH - THUMB_DRAWN.x - 10.0), top: u(DETAILS_TOP - THUMB_DRAWN.y - 10.0), width: u(THUMB_DRAWN.x), height: u(THUMB_DRAWN.y), ..default() };
-    match list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
-        Some(img) => {
-            root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
-        }
-        None => {
-            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
-        }
-    }
     if let Some((path, h)) = list.saves.get(selected) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let place = if h.location.is_empty() { "Unknown place".to_string() } else { h.location.clone() };
@@ -3093,7 +3181,8 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         for (i, line) in lines.iter().enumerate() {
             let face = if i == 0 { &f.entry } else { &f.small };
             root.spawn((DetailLine, Text::new(line.clone()), Node { display: Display::None, ..default() }));
-            root.spawn(panel(DETAILS_TOP + i as f32 * DETAILS_STEP, DETAILS_STEP)).with_children(|t| sm_text(t, face, line, 10.0, 30.0, color(Shade::Bright)));
+            let words = fit_text(|s| face.font.width(s), line, LOAD_WIDTH - 20.0);
+            root.spawn(panel(DETAILS_TOP + i as f32 * DETAILS_STEP, DETAILS_STEP)).with_children(|t| sm_text(t, face, &words, 10.0, 30.0, color(Shade::Bright)));
         }
     }
     // Delete, right of the thumbnail; asked, the question and its answers under it.
@@ -3119,10 +3208,11 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
     for (row, (i, (path, h))) in list.saves.iter().enumerate().skip(first).take(LOAD_ROWS).enumerate() {
         let node = from_right(RIGHT + COLUMN + LOAD_WIDTH - width, LOAD_TOP + row as f32 * ITEM, width, ITEM);
         root.spawn((Button, PauseButton::LoadRow(i), boxed(node, i == selected))).with_children(|r| {
-            sm_text(r, &f.entry, &stem(path), 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
             let date = format!("{}  {}", kind_name(h.kind), crate::save::game_date(h));
-            let w = f.small.font.width(&date);
-            sm_text(r, &f.small, &date, width - w - 14.0, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
+            let date_left = width - f.small.font.width(&date) - 14.0;
+            let name = fit_text(|s| f.entry.font.width(s), &stem(path), date_left - 24.0);
+            sm_text(r, &f.entry, &name, 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
+            sm_text(r, &f.small, &date, date_left, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
         });
     }
 }
@@ -3371,6 +3461,9 @@ struct ControlState {
     sensitivity: f32,
     vertical: f32,
     aim: f32,
+    hold_time: f32,
+    double_tap: f32,
+    combo_window: f32,
 }
 
 /// Whether row `id` takes A and D as Left and Right (a slider, a list; a switch takes the
@@ -3378,7 +3471,7 @@ struct ControlState {
 fn takes_letters(settings: &Settings, id: RowId) -> bool {
     match id {
         RowId::Setting(i) => settings.choices(i).is_some() || settings.list().get(i).is_some_and(|s| s.slider.is_some()),
-        RowId::Control(c) => matches!(c, ControlRow::Sensitivity(_) | ControlRow::Vertical(_) | ControlRow::AimSensitivity(_)),
+        RowId::Control(c) => matches!(c, ControlRow::Sensitivity(_) | ControlRow::Vertical(_) | ControlRow::AimSensitivity(_) | ControlRow::HoldTime | ControlRow::DoubleTap | ControlRow::ComboWindow),
         RowId::Group => true,
         RowId::Heading(_) => false,
     }
@@ -3444,6 +3537,18 @@ fn act_on_row(id: RowId, action: RowAction, settings: &Settings, view: &mut Paus
             (ControlRow::Rumble, Activate | Step(_)) => {
                 let on = !controls.rumble;
                 commands.queue(move |world: &mut World| crate::bindings::set_rumble(world, on));
+                sounds.write(flipped);
+            }
+            // The timings step through their choices; A steps on, wrapping [design].
+            (ControlRow::HoldTime | ControlRow::DoubleTap | ControlRow::ComboWindow, Activate | Step(_)) => {
+                use crate::bindings::TimingRow;
+                let (row, now) = match c {
+                    ControlRow::HoldTime => (TimingRow::Hold, controls.hold_time),
+                    ControlRow::DoubleTap => (TimingRow::Double, controls.double_tap),
+                    _ => (TimingRow::Combo, controls.combo_window),
+                };
+                let to = step_choice(now, row.choices(), if let Step(s) = action { s } else { 1 }, action == Activate);
+                commands.queue(move |world: &mut World| crate::bindings::set_timing(world, row, to));
                 sounds.write(flipped);
             }
             (ControlRow::Sensitivity(_), Step(s)) => {
@@ -3746,16 +3851,28 @@ fn refresh_search(view: &mut PauseView, layout: &ResolvedLayout, list: &[Setting
     }
 }
 
+/// The choice `step` places from `now` among `choices` (the nearest when `now` is none of
+/// them); past either end it stops, or with `wrap` goes round.
+fn step_choice(now: f32, choices: &[f32], step: i32, wrap: bool) -> f32 {
+    let n = choices.len() as i32;
+    let at = choices.iter().enumerate().min_by(|a, b| (a.1 - now).abs().total_cmp(&(b.1 - now).abs())).map_or(0, |(i, _)| i as i32);
+    let to = if wrap { (at + step).rem_euclid(n) } else { (at + step).clamp(0, n - 1) };
+    choices[to as usize]
+}
+
 /// The search's words for a Controls row: its label and note as the page shows them for
 /// the row's device, and its name in the INI (`Jump`, `Invert Y`) [design: #1953; the
 /// rows are not registered settings, so this stands in for their label and note].
 fn control_words(c: ControlRow) -> String {
     use crate::bindings::InputDevice;
-    let controller = matches!(c, ControlRow::Binding(_, InputDevice::Controller) | ControlRow::Sensitivity(InputDevice::Controller) | ControlRow::Vertical(InputDevice::Controller) | ControlRow::AimSensitivity(InputDevice::Controller) | ControlRow::Rumble);
+    let controller = matches!(c, ControlRow::Binding(_, InputDevice::Controller) | ControlRow::Sensitivity(InputDevice::Controller) | ControlRow::Vertical(InputDevice::Controller) | ControlRow::AimSensitivity(InputDevice::Controller) | ControlRow::Rumble | ControlRow::HoldTime | ControlRow::DoubleTap | ControlRow::ComboWindow);
     let d = Drawn { device: ("", controller), ..default() };
     let (label, _) = control_line(&d, c);
     let key = match c {
         ControlRow::Binding(k, _) => crate::bindings::Bindings::name(k),
+        ControlRow::HoldTime => "Hold Time",
+        ControlRow::DoubleTap => "Double Tap Window",
+        ControlRow::ComboWindow => "Combo Window",
         ControlRow::Device | ControlRow::AutomaticInput | ControlRow::Invert | ControlRow::Sensitivity(_) | ControlRow::Vertical(_) | ControlRow::AimSensitivity(_) | ControlRow::Rumble => label,
     };
     let note = row_note(&[], RowId::Control(c), &d);
@@ -4005,14 +4122,16 @@ fn choose(
         Option<Res<crate::lobby::CoopSwitch>>,
         Option<Res<crate::settings_view::HiddenRows>>,
     ),
-    (meters, pointed, mut tab_store, tweaks, mut report, mut touch, mut photo_ask): (
+    (meters, pointed, mut tab_store, tweaks, mut report, mut capture, mut touch, mut photo_ask, import_context): (
         Query<(&PauseButton, &RelativeCursorPosition)>,
         Query<(&PointerState, &PauseButton)>,
         Option<ResMut<SettingsTabStore>>,
         Option<Res<crate::tweaks::TweakSettings>>,
         Option<ResMut<ReportEntry>>,
+        Option<ResMut<crate::pad::capture::PadCapture>>,
         touch::Input,
         Option<ResMut<crate::photo_mode::PhotoRequest>>,
+        fos_import::Inputs,
     ),
 ) {
     let keys = keys.snapshot();
@@ -4117,14 +4236,31 @@ fn choose(
             continue;
         }
         if let Some(b) = item.strip_prefix("padbind:") {
-            // `padbind:<control>=<button>`: as A on its row and that button.
-            let parsed = b.split_once('=').and_then(|(c, i)| Some((Bindings::by_name(c)?, crate::pad::parse_pad(i)?)));
+            // `padbind:<control>=<binding>`: as A on its row and that gesture (`A`, `Hold X`,
+            // `Double Y`, `LB + A`, `With …` for a split hold's own place).
+            let parsed = b.split_once('=').and_then(|(c, i)| Some((Bindings::by_name(c)?, crate::pad::binding::PadBinding::parse(i).ok()?)));
             match parsed {
                 Some((c, p)) => {
                     show_row(&mut page, &mut view, layout, control(ControlRow::Binding(c, device)));
-                    commands.queue(move |world: &mut World| crate::bindings::rebind_pad(world, c, p));
+                    commands.queue(move |world: &mut World| crate::bindings::rebind_pad_binding(world, c, p));
                 }
-                None => warn!("NVF_PLAY_TEST_SETTINGS: {item:?}: expected padbind:<control>=<controller button name>"),
+                None => warn!("NVF_PLAY_TEST_SETTINGS: {item:?}: expected padbind:<control>=<controller binding> (A, Hold X, Double Y, LB + A)"),
+            }
+            continue;
+        }
+        use crate::bindings::TimingRow;
+        let timing = [("hold-time:", TimingRow::Hold, ControlRow::HoldTime), ("double-tap:", TimingRow::Double, ControlRow::DoubleTap), ("combo-window:", TimingRow::Combo, ControlRow::ComboWindow)]
+            .into_iter()
+            .find_map(|(prefix, row, shown)| item.strip_prefix(prefix).map(|v| (row, shown, v)));
+        if let Some((row, shown, v)) = timing {
+            // `hold-time:<seconds>` / `double-tap:<seconds>` / `combo-window:<seconds>`: the
+            // timing rows set so.
+            match v.trim().parse::<f32>() {
+                Ok(s) if s > 0.0 => {
+                    show_row(&mut page, &mut view, layout, control(shown));
+                    commands.queue(move |world: &mut World| crate::bindings::set_timing(world, row, s));
+                }
+                _ => warn!("NVF_PLAY_TEST_SETTINGS: {item:?}: expected hold-time:, double-tap: or combo-window:<seconds>"),
             }
             continue;
         }
@@ -4333,13 +4469,16 @@ fn choose(
     let mut pressed = Pressed { keys: &keys, extra: Vec::new() };
     for (_, a) in due {
         info!("test aid NVF_PLAY_TEST_PAUSE_MENU: {a}");
-        if a == "shot" {
-            let name = format!("{}pause_{}.png", if under_main { "main_menu_" } else { "" }, match *page {
+        // `shot`, or `shot:<name>` to keep several frames of one page apart (`pause_controls_<name>.png`).
+        if let Some(tag) = (a == "shot").then_some("").or_else(|| a.strip_prefix("shot:")) {
+            let tag = if tag.is_empty() { String::new() } else { format!("_{}", tag.trim()) };
+            let name = format!("{}pause_{}{tag}.png", if under_main { "main_menu_" } else { "" }, match *page {
                 Page::Main if view.confirm.is_some() => "quit",
                 Page::Main => "main",
                 Page::Settings { .. } if view.scope == SettingsScope::Tab(CONTROLS_TAB) => "controls",
                 Page::Settings { .. } => "settings",
                 Page::Save { .. } => "save",
+                Page::Load { .. } if menu.list.import.originals.is_some() => "import",
                 Page::Load { .. } => "load",
                 Page::Mods => "mods",
             });
@@ -4404,7 +4543,13 @@ fn choose(
     }
     let act = |name: &str| acts.iter().any(|a| a == name);
     // A control waiting for its new key takes the next key or mouse button, whatever it
-    // is over (with a controller, the next controller button); Esc (Start) cancels.
+    // is over (with a controller, the gesture made: `crate::pad::capture`); Esc (Start)
+    // cancels.
+    if listening.0.is_none() {
+        if let Some(cap) = capture.as_mut().filter(|c| !c.is_idle()) {
+            cap.reset();
+        }
+    }
     if let Some((c, asked_with)) = listening.0 {
         if !matches!(*page, Page::Settings { .. }) {
             listening.0 = None;
@@ -4419,10 +4564,22 @@ fn choose(
                 sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Back });
                 return;
             }
-            let pad = crate::pad::PAD_NAMES.iter().map(|(p, _)| *p).filter(|p| !crate::pad::RESERVED_PAD.contains(p)).find(|p| match p {
-                PadInput::Button(b) => pads.iter().any(|g| g.just_pressed(*b)),
-                PadInput::Stick(d) => sticks.as_ref().is_some_and(|s| s.just_pressed(*d)),
-            });
+            // A stick direction is taken at once as a press; a button's gesture once it is
+            // decided and every button is up.
+            let buttons: Vec<GamepadButton> = crate::pad::PAD_NAMES.iter().filter_map(|(p, _)| match p {
+                PadInput::Button(b) if !crate::pad::RESERVED_PAD.contains(p) => Some(*b),
+                _ => None,
+            }).collect();
+            let down: Vec<GamepadButton> = buttons.iter().copied().filter(|b| pads.iter().any(|g| g.pressed(*b))).collect();
+            let went: Vec<GamepadButton> = buttons.iter().copied().filter(|b| pads.iter().any(|g| g.just_pressed(*b))).collect();
+            let stick = crate::pad::PAD_NAMES.iter().map(|(p, _)| *p).find(|p| matches!(p, PadInput::Stick(d) if sticks.as_ref().is_some_and(|s| s.just_pressed(*d))));
+            let timing = bindings.as_ref().map_or_else(crate::pad::resolver::Timing::default, |b| b.timing());
+            let dt = time.delta_secs_f64() as f32;
+            let pad = match (stick, capture.as_mut()) {
+                (Some(p), Some(cap)) if cap.is_idle() && down.is_empty() => Some(crate::pad::binding::PadBinding::Press(p)),
+                (_, Some(cap)) if controller => cap.step(&down, &went, timing, dt),
+                _ => None,
+            };
             let input = match key {
                 _ if controller => None,
                 Some(k) if crate::bindings::RESERVED_KEYS.contains(&k) => None,
@@ -4437,8 +4594,11 @@ fn choose(
                 }
                 (None, Some(p)) if controller => {
                     listening.0 = None;
+                    if let Some(cap) = capture.as_mut() {
+                        cap.reset();
+                    }
                     sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Flipped });
-                    commands.queue(move |world: &mut World| crate::bindings::rebind_pad(world, c, p));
+                    commands.queue(move |world: &mut World| crate::bindings::rebind_pad_binding(world, c, p));
                 }
                 _ => {}
             }
@@ -4453,6 +4613,9 @@ fn choose(
         sensitivity: bindings.as_ref().map_or(1.0, |b| b.sensitivity()),
         vertical: bindings.as_ref().map_or(1.0, |b| b.vertical_sensitivity()),
         aim: bindings.as_ref().map_or(1.0, |b| b.aim_sensitivity()),
+        hold_time: bindings.as_ref().map_or(crate::pad::resolver::HOLD_TIME, |b| b.hold_time),
+        double_tap: bindings.as_ref().map_or(crate::pad::resolver::DOUBLE_TAP_WINDOW, |b| b.double_tap),
+        combo_window: bindings.as_ref().map_or(crate::pad::resolver::COMBO_WINDOW, |b| b.combo_window),
     };
     // The settings page made whole for what the aids chose ([`sv::normalize`]).
     let mut rows: Vec<ViewEntry> = Vec::new();
@@ -4483,10 +4646,14 @@ fn choose(
     let drawn = sv::drawn_slots(&rows, view.scroll.min(rows.len().saturating_sub(lines)), lines);
     let on_settings = matches!(*page, Page::Settings { .. });
     let on_save = matches!(*page, Page::Save { .. });
-    let on_load = matches!(*page, Page::Load { .. });
+    let load_selection_before = if let Page::Load { selected } = *page { Some(selected) } else { None };
+    let on_load = load_selection_before.is_some();
+    let import_actions = on_load && view.delete_ask.is_none();
     let in_window = |b: &PauseButton| match b {
         PauseButton::SaveRow(i) => on_save && LOAD_WINDOW.holds(save_first, *i),
-        PauseButton::LoadRow(i) => on_load && LOAD_WINDOW.holds(load_first, *i),
+        PauseButton::LoadRow(i) => on_load && menu.list.import.originals.is_none() && LOAD_WINDOW.holds(load_first, *i),
+        PauseButton::ImportRow(i) => on_load && menu.list.import.contains_row(*i),
+        PauseButton::OpenImport | PauseButton::BrowseImport => import_actions,
         PauseButton::Row(id) | PauseButton::Meter(id) | PauseButton::SliderStep(id, _) => on_settings && sv::slot_of(&rows, *id).is_some_and(|k| drawn.contains(&k)),
         _ => true,
     };
@@ -4527,6 +4694,10 @@ fn choose(
         clicked = Some(b);
     }
     let touch_meter = touch_action.meter.filter(|(id, _)| in_window(&PauseButton::Meter(*id)));
+    let load_selection_after_hover = if let Page::Load { selected } = *page { Some(selected) } else { None };
+    if load_selection_before != load_selection_after_hover {
+        menu.list.import.status = None;
+    }
     // The rail's line under the pointer: boxed unfilled and bright, the focus sound once
     // as the pointer comes onto it (every button looked at: a redrawn page's are new)
     // [design: #1953; docs/design/screen-menu.md §3.1].
@@ -4640,6 +4811,14 @@ fn choose(
         return;
     }
     view.dropdown = None;
+    if let Page::Load { selected } = &mut *page {
+        let import_took_input = view.delete_ask.is_none() && fos_import::choose(
+            &mut menu, &mut view, selected, clicked, &pressed, &act, &import_context, &mut commands, tab_back,
+        );
+        if import_took_input {
+            return;
+        }
+    }
     // "Report a bug": the form opens over the page (nvforever's `reports/form.rs`).
     if clicked == Some(PauseButton::Report) {
         if let Some(r) = report.as_mut().filter(|r| r.shown) {
@@ -4970,7 +5149,18 @@ fn choose(
                 handled = true;
             }
             let back = !in_search && (pressed.any([KeyCode::Escape, KeyCode::Backspace]) || clicked == Some(PauseButton::Back) || act("back"));
+            // With a controller, B goes back a step at a time: from the rows (a tab's, a
+            // Tweaks group's, the Changed list's) to the rail on the tab's line, and from the
+            // rail to the column [design; observed: buckallobill, in game: B left Settings
+            // from a sub menu instead of stepping back]. The keyboard's Esc and a click on Back leave at once.
+            let to_rail = back && controller && clicked.is_none() && matches!(view.focus, SettingsFocus::Rows);
             if !handled { match clicked {
+                _ if to_rail => {
+                    let r = RailItem::of(view.scope);
+                    view.focus = SettingsFocus::Rail(r);
+                    info!("pause menu: back to the rail ({})", r.name());
+                    sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Back });
+                }
                 _ if back => leave = true,
                 Some(PauseButton::Row(id)) => {
                     sel = Some(id);
@@ -5235,8 +5425,10 @@ fn choose(
             let mut pick = None;
             if (keys.just_pressed(KeyCode::Delete) || clicked == Some(PauseButton::Delete) || act("delete")) && *selected < rows {
                 view.delete_ask = Some(*selected);
+                menu.list.import.status = None;
                 info!("pause menu: delete {}?", menu.list.saves.get(*selected).map(|(p, _)| stem(p)).unwrap_or_default());
             } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || tab_back || clicked == Some(PauseButton::Back) || act("back") {
+                info!("pause menu: load page left, back to the column");
                 *page = Page::Main;
             } else if let Some(PauseButton::LoadRow(i)) = clicked {
                 *selected = i;
@@ -5389,6 +5581,9 @@ fn choose(
     }
     if let Page::Load { selected } = *page {
         let SaveMenu { list, images, .. } = &mut menu;
+        if load_selection_after_hover.is_some_and(|before| before != selected) {
+            list.import.status = None;
+        }
         list.ensure_thumb(selected, images);
     }
     // The pointer or the keys moved the first page's choice or the question's: its sound.
@@ -5723,6 +5918,11 @@ fn drawn_now(world: &mut World) -> Drawn {
         thumb,
         controls: world.get_resource::<crate::bindings::Bindings>().map(|b| b.all().map(|(c, _)| b.text_on(c)).collect()).unwrap_or_default(),
         controls_greyed: crate::bindings::GAME_CONTROLS.iter().map(|(c, _, _)| crate::stance::binding_greyed(world, *c)).collect(),
+        controls_warn: world.get_resource::<crate::bindings::Bindings>().map(|b| crate::bindings::GAME_CONTROLS.iter().map(|(c, _, _)| crate::bindings::overlap_note(b, *c)).collect()).unwrap_or_default(),
+        capture: world.get_resource::<crate::bindings::Bindings>().zip(world.get_resource::<crate::pad::capture::PadCapture>()).and_then(|(b, c)| c.shown(b.timing())).and_then(|p| p.shown(crate::pad::pad_labels())),
+        hold_time: world.get_resource::<crate::bindings::Bindings>().map_or(crate::pad::resolver::HOLD_TIME, |b| b.hold_time),
+        double_tap: world.get_resource::<crate::bindings::Bindings>().map_or(crate::pad::resolver::DOUBLE_TAP_WINDOW, |b| b.double_tap),
+        combo_window: world.get_resource::<crate::bindings::Bindings>().map_or(crate::pad::resolver::COMBO_WINDOW, |b| b.combo_window),
         device: world.get_resource::<crate::bindings::Bindings>().map_or(("Keyboard and Mouse", false), |b| (b.device.name(), b.device == crate::bindings::InputDevice::Controller)),
         automatic_input: world.get_resource::<crate::bindings::Bindings>().is_some_and(|b| b.automatic_input_switching),
         rumble: world.get_resource::<crate::bindings::Bindings>().is_some_and(|b| b.rumble),
@@ -5758,7 +5958,7 @@ fn stand_in_name(list: &[Setting], id: RowId) -> String {
     match id {
         RowId::Setting(i) => list.get(i).map_or_else(String::new, |s| tr(s.label).to_string()),
         RowId::Control(c) => {
-            let controller = matches!(c, ControlRow::Binding(_, InputDevice::Controller) | ControlRow::Sensitivity(InputDevice::Controller) | ControlRow::Vertical(InputDevice::Controller) | ControlRow::AimSensitivity(InputDevice::Controller) | ControlRow::Rumble);
+            let controller = matches!(c, ControlRow::Binding(_, InputDevice::Controller) | ControlRow::Sensitivity(InputDevice::Controller) | ControlRow::Vertical(InputDevice::Controller) | ControlRow::AimSensitivity(InputDevice::Controller) | ControlRow::Rumble | ControlRow::HoldTime | ControlRow::DoubleTap | ControlRow::ComboWindow);
             let d = Drawn { device: ("", controller), ..default() };
             let (label, _) = control_line(&d, c);
             match c {
@@ -5785,6 +5985,14 @@ fn note_of(list: &[Setting], id: RowId, d: &Drawn) -> String {
     if let Some(why) = greyed {
         let why = fnv_util::words::trf("Greyed out: {why}", &[("why", &tr(why))]);
         note = if note.is_empty() { why } else { format!("{note} {why}") };
+    }
+    // A controller binding that overlaps another: the warning, after its note [design:
+    // warn of every duplicate or overlap, refuse none].
+    // It stands in for the row's how-to note, which would push it out of the note's lines.
+    if let RowId::Control(c) = id {
+        if let Some(w) = d.control_warn(c).filter(|_| d.listening.is_none()) {
+            note = w.to_string();
+        }
     }
     match d.stand_ins.iter().find(|(by, _)| *by == id) {
         Some((_, names)) => {
@@ -5999,6 +6207,9 @@ fn request_resume(world: &mut World) {
 /// Close the pause menu cleanly from an external toggle (such as tapping the
 /// on-screen Pause touch button while paused), returning from any pause subpage.
 pub fn close_pause(world: &mut World) {
+    if world.get_resource::<LoadList>().is_some_and(|list| list.import.busy()) {
+        return;
+    }
     if !world.get_resource::<Paused>().is_some_and(|p| p.0) {
         return;
     }
@@ -6953,6 +7164,29 @@ mod tests {
     }
 
     #[test]
+    fn a_controllers_b_backs_out_of_the_rows_to_the_rail_and_then_to_the_column() {
+        // Backing out of a sub menu in Settings with the controller.
+        let mut app = search_app(&SEARCHED, "", SettingsFocus::Rows);
+        let mut b = crate::bindings::Bindings::default();
+        b.device = crate::bindings::InputDevice::Controller;
+        app.insert_resource(b);
+        {
+            let mut view = app.world_mut().resource_mut::<PauseView>();
+            view.scope = SettingsScope::Tab("Debug");
+            view.search = SearchState::default();
+        }
+        *app.world_mut().resource_mut::<Page>() = Page::Settings { selected: Some(RowId::Setting(2)) };
+        app.update();
+        app.world_mut().resource_mut::<PauseAid>().actions = vec![(0.0, "back".into())];
+        app.update();
+        assert!(matches!(*app.world().resource::<Page>(), Page::Settings { .. }), "still on the page");
+        assert_eq!(app.world().resource::<PauseView>().focus, SettingsFocus::Rail(RailItem::Tab("Debug")));
+        app.world_mut().resource_mut::<PauseAid>().actions = vec![(0.0, "back".into())];
+        app.update();
+        assert_eq!(*app.world().resource::<Page>(), Page::Main);
+    }
+
+    #[test]
     fn the_tab_is_kept_in_the_ini_and_an_unknown_one_opens_the_first() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-tab-{}", std::process::id()));
         let path = dir.join("NVForever.ini");
@@ -7269,6 +7503,77 @@ mod tests {
     fn a_new_save_takes_the_next_number() {
         assert_eq!(next_save_name([]), "Save 1");
         assert_eq!(next_save_name(["quicksave", "Save 2", "Save 10", "Save x", "autosave"]), "Save 11");
+    }
+
+    #[test]
+    fn import_panel_shows_empty_state_and_error_with_browse_available() {
+        let mut app = App::new();
+        app.init_resource::<crate::pad::PadGlyphs>();
+        let mut list = LoadList::default();
+        list.import.originals = Some(Vec::new());
+        list.import.status = Some(fos_import::Status::Failed);
+        app.insert_resource(list);
+        let drawn = Drawn { page: Page::Load { selected: 0 }, view_w: VIEW_W as u32, ..default() };
+        app.world_mut().run_system_cached_with(|In(d): In<Drawn>, mut commands: Commands, list: Res<LoadList>, glyphs: Res<crate::pad::PadGlyphs>| {
+            spawn_page(&mut commands, &d, &PauseLook::plain(), &[], &list, &glyphs);
+        }, drawn).unwrap();
+        let world = app.world_mut();
+        let mut buttons = world.query::<&PauseButton>();
+        assert!(buttons.iter(world).any(|b| *b == PauseButton::BrowseImport));
+        let mut labels = world.query::<&Text>();
+        let labels: Vec<&str> = labels.iter(world).map(|text| text.0.as_str()).collect();
+        assert!(labels.contains(&"No original saves found. You can browse for a save file."));
+        assert!(labels.contains(&"Could not import the save. See the log for details."));
+    }
+
+    #[test]
+    fn load_import_status_wraps_left_of_delete_and_hides_during_confirmation() {
+        for delete_ask in [None, Some(0)] {
+            let mut app = App::new();
+            app.init_resource::<crate::pad::PadGlyphs>();
+            let mut list = LoadList::default();
+            list.saves.push(("Save 1.nvfsave".into(), SaveHeader::new(SaveKind::Manual)));
+            list.import.status = Some(fos_import::Status::Failed);
+            app.insert_resource(list);
+            let drawn = Drawn { page: Page::Load { selected: 0 }, delete_ask, view_w: VIEW_W as u32, ..default() };
+            app.world_mut().run_system_cached_with(|In(d): In<Drawn>, mut commands: Commands, list: Res<LoadList>, glyphs: Res<crate::pad::PadGlyphs>| {
+                spawn_page(&mut commands, &d, &PauseLook::plain(), &[], &list, &glyphs);
+            }, drawn).unwrap();
+
+            let world = app.world_mut();
+            let mut text = world.query::<(&Text, &ChildOf)>();
+            let status_line = text.iter(world).find(|(text, _)| text.0.starts_with("Could not import the save."));
+            if delete_ask.is_some() {
+                assert!(status_line.is_none());
+                assert!(text.iter(world).any(|(text, _)| text.0 == "Delete this save?"));
+                assert!(text.iter(world).any(|(text, _)| text.0 == "No picture"));
+                continue;
+            }
+
+            let (_, line_parent) = status_line.expect("visible import status");
+            let frame_entity = world.get::<ChildOf>(line_parent.parent()).unwrap().parent();
+            let mut buttons = world.query::<(&PauseButton, &ChildOf)>();
+            let (_, delete_parent) = buttons.iter(world).find(|(button, _)| **button == PauseButton::Delete).unwrap();
+            let delete = world.get::<Node>(delete_parent.parent()).unwrap();
+            let frame = world.get::<Node>(frame_entity).unwrap();
+            assert_eq!(frame.top, u(85.0));
+            assert_eq!(frame.width, u(THUMB_DRAWN.x));
+            assert_eq!(frame.height, u(THUMB_DRAWN.y));
+            let (Val::Vh(status_right), Val::Vh(delete_right), Val::Vh(delete_width)) = (frame.right, delete.right, delete.width) else {
+                panic!("expected viewport-relative Load Game layout");
+            };
+            assert!(status_right > delete_right + delete_width);
+
+            let by_line = world.get::<Children>(frame_entity).unwrap();
+            let lines: Vec<_> = by_line[..].iter().map(|&row| {
+                let child = world.get::<Children>(row).unwrap()[0];
+                world.get::<Text>(child).unwrap().0.as_str()
+            }).collect();
+            assert!(lines.len() > 1);
+            assert_eq!(lines.join(" "), "Could not import the save. See the log for details.");
+            let face = Faces::plain().small;
+            assert!(lines.iter().all(|line| face.font.width(line) <= THUMB_DRAWN.x - 20.0));
+        }
     }
 
     #[test]
@@ -7743,6 +8048,80 @@ mod tests {
         assert!(!drawn.column.iter().any(|(l, _)| l == CONSOLE_LABEL), "{:?}", drawn.column);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_page_only_scans_on_import_and_back_returns_to_load() {
+        let mut app = resume_app();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        assert!(matches!(*app.world().resource::<Page>(), Page::Load { .. }));
+        assert!(app.world().resource::<LoadList>().import.originals.is_none());
+
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        world.spawn((PointerState::Pressed, PauseButton::BrowseImport));
+        app.update();
+        assert_eq!(app.world().resource::<LoadList>().import.status, Some(fos_import::Status::Unavailable));
+
+        let source_dir = tempfile::tempdir().unwrap();
+        let world = app.world_mut();
+        world.resource_mut::<LoadList>().import.test_scan_dir = Some(source_dir.path().to_owned());
+        world.spawn((PointerState::Pressed, PauseButton::OpenImport));
+        app.update();
+        assert!(app.world().resource::<LoadList>().import.originals.is_some());
+        let start = std::time::Instant::now();
+        while app.world().resource::<LoadList>().import.busy() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        let import = &app.world().resource::<LoadList>().import;
+        assert!(import.originals.as_ref().is_some_and(Vec::is_empty));
+        assert_eq!(import.status, None);
+        press_only(&mut app, KeyCode::Escape);
+        app.update();
+        assert!(matches!(*app.world().resource::<Page>(), Page::Load { .. }));
+        assert!(app.world().resource::<LoadList>().import.originals.is_none());
+    }
+
+    #[test]
+    fn load_import_status_clears_on_selection_change_and_delete_confirmation() {
+        let mut app = resume_app();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        let put_status = |app: &mut App| {
+            app.world_mut().resource_mut::<LoadList>().import.status = Some(fos_import::Status::Failed);
+        };
+        app.world_mut().resource_mut::<LoadList>().saves = ["Save 1", "Save 2"].into_iter()
+            .map(|name| (PathBuf::from(format!("{name}.nvfsave")), SaveHeader::new(SaveKind::Manual)))
+            .collect();
+        put_status(&mut app);
+        press_only(&mut app, KeyCode::ArrowUp);
+        app.update();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: 0 });
+        assert_eq!(app.world().resource::<LoadList>().import.status, Some(fos_import::Status::Failed));
+
+        press_only(&mut app, KeyCode::ArrowDown);
+        app.update();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: 1 });
+        assert!(app.world().resource::<LoadList>().import.status.is_none());
+
+        put_status(&mut app);
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        world.insert_resource(bevy::input::mouse::AccumulatedMouseMotion { delta: Vec2::X });
+        let hovered = world.spawn((PointerState::Hovered, PauseButton::LoadRow(0))).id();
+        app.update();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: 0 });
+        assert!(app.world().resource::<LoadList>().import.status.is_none());
+        app.world_mut().despawn(hovered);
+
+        put_status(&mut app);
+        press_only(&mut app, KeyCode::Delete);
+        app.update();
+        assert_eq!(app.world().resource::<PauseView>().delete_ask, Some(0));
+        assert!(app.world().resource::<LoadList>().import.status.is_none());
     }
 
     fn temp_save_dir(tag: &str) -> PathBuf {

@@ -285,6 +285,9 @@ pub enum Note {
 pub struct Settings {
     pub stealing: f64,
     pub killing_evil: f64,
+    /// fKarmaModKillingVeryEvilActor (2.0 in FalloutNV.esm) [observed: 2026-11-25,
+    /// w6d8p4_31c_karma_gmsts_and_extra_kills & w6d8p5_31d_karma_kill_gmsts_all].
+    pub killing_very_evil: f64,
     pub guard_warnings: f64,
     pub warning_timer: f64,
     /// KarmaVeryEvil, KarmaEvil, KarmaGood, KarmaVeryGood.
@@ -298,7 +301,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { stealing: -5.0, killing_evil: 100.0, guard_warnings: 2.0, warning_timer: 5.0, bounds: [-750.0, -250.0, 250.0, 750.0], cool_down_days: 3.0 }
+        Settings { stealing: -5.0, killing_evil: 100.0, killing_very_evil: 2.0, guard_warnings: 2.0, warning_timer: 5.0, bounds: [-750.0, -250.0, 250.0, 750.0], cool_down_days: 3.0 }
     }
 }
 
@@ -310,6 +313,7 @@ impl Settings {
         Settings {
             stealing: s("fKarmaModStealing", d.stealing),
             killing_evil: s("fKarmaModKillingEvilActor", d.killing_evil),
+            killing_very_evil: s("fKarmaModKillingVeryEvilActor", d.killing_very_evil),
             guard_warnings: s("iGuardWarnings", d.guard_warnings),
             warning_timer: s("fAITrespassWarningTimer", d.warning_timer),
             cool_down_days: s("iCoolDownTimerSetting", d.cool_down_days),
@@ -341,19 +345,24 @@ const EXPIRY_SLACK_DAYS: f64 = 1e-4;
 pub const NEUTRAL_MURDER_SHARE: f64 = 0.25;
 
 /// The karma for the player's kill of an actor of `alignment` (the kill's,
-/// [`Game::kill_alignment`]): an Evil or Very Evil NPC gives `fKarmaModKillingEvilActor`
-/// [observed: −500 victims gave +100, capture o6_02 2026-10-31, crime-karma.md §4.1;
-/// Very Evil: hypothesis, the setting's name], a Good or Very Good one takes as much
-/// [observed for Very Good (900): −100, o6_02; Good: hypothesis], a `murder`ed Neutral one a
-/// quarter of it [design]. Creatures give none: their karma includes plain animals (a
-/// dead radroach is Evil in FalloutNV.esm) [design].
+/// [`Game::kill_alignment`]): an Evil NPC gives `fKarmaModKillingEvilActor` (+100), a
+/// Very Evil NPC gives `fKarmaModKillingVeryEvilActor` (+2 in FalloutNV.esm), a Very Good
+/// NPC takes `fKarmaModKillingEvilActor` (−100), and a Good NPC takes half of it (−50)
+/// [observed: capture o6_02 2026-10-31 and 2026-11-25 live probes `w6d8p2_31_kill_karma_all_alignments`
+/// (`vg=-100 g=-50 n=0 e=100 ve=2 cr=0 tpl=0`), `w6d8p4_31c_karma_gmsts_and_extra_kills`
+/// (`gEv=100 gVEv=2 ... doc(k=500,d=-50) ... trHost(d=-50)`), and `w6d8p5_31d_karma_kill_gmsts_all`
+/// (`e=100 ve=2`), crime-karma.md §4]; a `murder`ed Neutral NPC takes a quarter of
+/// `fKarmaModKillingEvilActor` (−25) [design: owner policy preserved; original gave 0 for
+/// `Kill Player` on GSChet]. Creatures give none [observed: `cr=0` for Evil CrRadroach].
 pub fn kill_karma(alignment: Alignment, murder: bool, npc: bool, s: &Settings) -> f64 {
     match alignment {
         _ if !npc => 0.0,
-        a if a.evil() => s.killing_evil,
-        a if a.good() => -s.killing_evil,
-        _ if murder => -s.killing_evil * NEUTRAL_MURDER_SHARE,
-        _ => 0.0,
+        Alignment::VeryEvil => s.killing_very_evil,
+        Alignment::Evil => s.killing_evil,
+        Alignment::VeryGood => -s.killing_evil,
+        Alignment::Good => -s.killing_evil * 0.5,
+        Alignment::Neutral if murder => -s.killing_evil * NEUTRAL_MURDER_SHARE,
+        Alignment::Neutral => 0.0,
     }
 }
 
@@ -561,6 +570,8 @@ impl Game<'_> {
     /// the crime's line (`crate::pickpocket`). Whether it turned now.
     pub(crate) fn crime_turn(&mut self, actor: FormId, kind: Kind) -> bool {
         self.count_crime(actor, kind);
+        let against = factions_of(self, actor);
+        self.crime_blows_disguise(&against, &[actor]);
         self.turn_on_player(actor, kind)
     }
 
@@ -713,6 +724,10 @@ impl Game<'_> {
                 self.say_no_crime(w, kind);
             }
         }
+        // Seen by the owner's people, it ends a disguise as theirs (`crime_blows_disguise`):
+        // an NPC owner's factions, or a faction owner's witnesses' own.
+        let against: Vec<FormId> = if self.is_faction(o.owner) { owners.iter().flat_map(|&w| factions_of(self, w)).collect() } else { factions_of(self, o.owner) };
+        self.crime_blows_disguise(&against, &owners);
         let seen = !seen_by.is_empty();
         self.crimes.notes.push(Note::Crime { kind, victim: Some(o.owner), seen_by, hostile });
         self.crime_infamy(kind, o.owner, seen);
@@ -755,6 +770,13 @@ impl Game<'_> {
         let fights_player = self.awareness.get(victim).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
         let aggressor = self.awareness.forced.contains(&(victim, FormId::PLAYER_REF)) || (!grudge && (fights_player || self.would_attack(victim, FormId::PLAYER_REF)));
         let murder = npc && !alignment.evil() && (!aggressor || self.player.crime_enemies.contains(&victim));
+        // Killing one of a disguise's people seen by another ends the disguise, whatever
+        // its alignment (`crime_blows_disguise`); self-defence does not.
+        if !aggressor {
+            let seen_by: Vec<FormId> = self.crime_witnesses().into_iter().filter(|&w| w != victim).collect();
+            let against = factions_of(self, victim);
+            self.crime_blows_disguise(&against, &seen_by);
+        }
         let name = self.data.name(victim);
         // Karma by the victim's own record (§4.1): murder stays judged by its alignment
         // as scripts read it (GetIsAlignment) [design].
@@ -805,6 +827,34 @@ impl Game<'_> {
         }
         self.crimes.notes.push(Note::Crime { kind: Kind::Murder, victim: Some(victim), seen_by, hostile });
         change
+    }
+
+    /// A crime against the factions `against` seen by `seen_by` ends the player's disguise:
+    /// every one of them that is the player's ally or friend (faction armour's SetAlly
+    /// PlayerFaction ArmorVCaesarsLegionFaction, docs/spec-notes/disguises.md §2) and that
+    /// one of the witnesses is a member of makes the player its enemy, as a crime it
+    /// tracks would ([`Game::make_player_enemy_of`]). The flag on the friendly faction
+    /// itself outranks its friendship (`player_enemy_of_factions`), so its members that
+    /// are no friends of the player otherwise attack [design: owner 2026-12-02, "any crime
+    /// against the faction the player is disguised as, seen by a member of the same
+    /// disguise, ends the disguise"; the original not probed]. The player's own factions
+    /// are left out. Returns how many factions it flagged.
+    pub(crate) fn crime_blows_disguise(&mut self, against: &[FormId], seen_by: &[FormId]) -> usize {
+        if seen_by.is_empty() || against.is_empty() {
+            return 0;
+        }
+        let mine = factions_of(self, FormId::PLAYER_REF);
+        let blown: Vec<FormId> = against
+            .iter()
+            .copied()
+            .filter(|f| !mine.contains(f) && !self.player.enemy_of.contains(f))
+            .filter(|&f| mine.iter().any(|&p| matches!(crate::functions::actor::reaction(self, f, p), ALLY | FRIEND)))
+            .filter(|&f| seen_by.iter().any(|&w| w != FormId::PLAYER_REF && factions_of(self, w).contains(&f)))
+            .collect();
+        for &f in &blown {
+            self.make_player_enemy_of(f);
+        }
+        blown.len()
     }
 
     /// The player is an enemy of `faction` from now on (a crime against it it tracks,
@@ -990,6 +1040,13 @@ impl Game<'_> {
         }
         self.count_crime(victim, Kind::Assault);
         self.crimes.notes.push(Note::Crime { kind: Kind::Assault, victim: Some(victim), seen_by: Vec::new(), hostile: vec![victim] });
+        // The victim saw who hit it; so did those who see the player (`crime_blows_disguise`).
+        let mut seen_by = self.crime_witnesses();
+        if !seen_by.contains(&victim) {
+            seen_by.push(victim);
+        }
+        let against = factions_of(self, victim);
+        self.crime_blows_disguise(&against, &seen_by);
     }
 
     /// The player ate `victim`'s corpse (Cannibal, `crate::activate_choices`): "a crime
@@ -1328,3 +1385,7 @@ mod tests {
         assert!(!CellDef::from_raw(&[sub(b"DATA", vec![0x01])], 0, &Some).matters());
     }
 }
+
+#[cfg(test)]
+#[path = "w6d8_kill_karma_tests.rs"]
+mod w6d8_kill_karma_tests;

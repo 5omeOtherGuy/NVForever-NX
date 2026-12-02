@@ -220,6 +220,30 @@ pub const REJOIN_ENV: &str = "NVF_COOP_REJOIN_HOST";
 /// Env var: a guest's game a load restarts shows the syncing screen until the host's
 /// world is in (`syncing`).
 pub const SYNC_ENV: &str = "NVF_COOP_SYNC_SCREEN";
+/// Env vars: the lobby a guest's run that a load started joins, and its password
+/// ([`carry_join`]): a join from the main menu, or a guest's load while joined.
+pub const JOIN_ENV: &str = "NVF_COOP_JOIN";
+pub const JOIN_PASSWORD_ENV: &str = "NVF_COOP_JOIN_PASSWORD";
+
+/// A load restarts the game (`crate::handoff`), and a guest's link does not go across:
+/// the lobby's code and password go in the environment the new run starts with, which
+/// joins it as it starts ([`carried_join`]), behind the syncing screen [design: a join
+/// from the main menu has no world of its own to play in until a save is loaded; #5019].
+fn carry_join(code: &str, password: &str) {
+    std::env::set_var(JOIN_ENV, code);
+    std::env::set_var(JOIN_PASSWORD_ENV, password);
+    std::env::set_var(SYNC_ENV, "1");
+}
+
+/// The join a load carried to this run ([`carry_join`]), taken out of the environment so
+/// a later run does not join again by itself: the code, and the password.
+fn carried_join() -> Option<(String, String)> {
+    let code = std::env::var(JOIN_ENV).ok().filter(|c| !c.trim().is_empty());
+    let password = std::env::var(JOIN_PASSWORD_ENV).unwrap_or_default();
+    std::env::remove_var(JOIN_ENV);
+    std::env::remove_var(JOIN_PASSWORD_ENV);
+    code.map(|c| (c, password))
+}
 
 /// The port a lobby opens on, UDP [design] (`nvf_coop::code::DEFAULT_PORT`).
 const DEFAULT_PORT: u16 = nvf_coop::code::DEFAULT_PORT;
@@ -283,6 +307,9 @@ pub(crate) struct Coop {
     /// listing (and when it was looked up) and the listing last sent.
     host_options: HostOptions,
     join_password: String,
+    /// The code this guest joined (not split screen's loopback lobby): carried to the run
+    /// a load starts ([`carry_join`]).
+    joined_code: Option<String>,
     browse_job: Option<browse::BrowseJob>,
     browse: Browse,
     browse_at: f32,
@@ -427,6 +454,7 @@ impl Coop {
             handed_off: false,
             host_options: HostOptions::default(),
             join_password: String::new(),
+            joined_code: None,
             browse_job: None,
             browse: Browse::Idle,
             browse_at: f32::NEG_INFINITY,
@@ -496,7 +524,6 @@ impl Coop {
 impl Plugin for CoopPlugin {
     fn build(&self, app: &mut App) {
         net_settings::register(app);
-        test_service::start_local_service();
         let c = &self.0;
         let mut coop = Coop::new(c.name.clone());
         coop.favourites = browse::load_favourites();
@@ -517,6 +544,10 @@ impl Plugin for CoopPlugin {
             coop.start_hosting(port, again);
         } else if let Some(join) = c.join.as_deref() {
             coop.start_joining(join);
+        } else if let Some((code, password)) = carried_join() {
+            info!("co-op: joining {code} again (a load restarted the game)");
+            coop.join_password = password;
+            coop.start_joining(&code);
         }
         // The command line's lobby turns the switch on for this run (not kept).
         let on = coop.link.is_some();
@@ -793,7 +824,7 @@ impl Coop {
                 self.link = Some(link);
                 self.port = port;
                 self.listing_sent = None;
-                let online = nvf_coop::signal_io::service().is_some();
+                let online = test_service::service().is_some();
                 // The address code a load's restart carried (the router's port is still open).
                 let kept = std::env::var(connect::CODE_ENV).ok().and_then(|c| Some((nvf_coop::code::Lobby::decode(&c)?, c))).filter(|(l, _)| l.port == port && !online);
                 match (again, kept) {
@@ -909,6 +940,7 @@ impl Coop {
         }
         match connect::guest_link(at, &self.name, &self.join_password) {
             Ok((link, control)) => {
+                self.joined_code = Some(at.to_string());
                 self.link = Some(link);
                 self.control = Some(control);
                 self.joining = Joining::Finding;
@@ -926,6 +958,7 @@ impl Coop {
     }
 
     fn stop_joining(&mut self) {
+        self.joined_code = None;
         self.link = None;
         self.control = None;
         self.awaiting_host = false;
@@ -1034,6 +1067,7 @@ fn host_progress_rules(mut coop: ResMut<Coop>) {
 }
 
 /// The lobby screens' asks, and what they show.
+#[allow(clippy::too_many_arguments)]
 fn lobby(
     time: Res<Time<Real>>,
     mut coop: ResMut<Coop>,
@@ -1042,6 +1076,7 @@ fn lobby(
     switch: Res<CoopSwitch>,
     split: Option<Res<nvf_play::split_screen::SplitScreen>>,
     (progress, script): (Option<Res<nvf_play::coop_progress::CoopProgress>>, Option<Res<nvf_play::script::ScriptState>>),
+    (main_menu, mut loads): (Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<nvf_play::save::LoadRequest>),
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -1093,6 +1128,17 @@ fn lobby(
             LobbyRequest::Leave => {}
             LobbyRequest::Find { .. } if !switch.on => info!("co-op: the Co-op switch is off: not joining"),
             LobbyRequest::Find { .. } if coop.is_host() => info!("co-op: close your own lobby to join another"),
+            // From the main menu there is no world to join in: the newest save is loaded
+            // and its run joins (#5019); with no save, there is no character to bring.
+            LobbyRequest::Find { code, password } if at_main_menu(main_menu.as_deref()) => match main_menu.as_deref().and_then(|m| m.newest()) {
+                Some(save) => {
+                    info!("co-op: joining {code} from the main menu: loading {} first", save.display());
+                    carry_join(code, password);
+                    coop.joining = Joining::Finding;
+                    loads.write(nvf_play::save::LoadRequest { path: save.to_path_buf() });
+                }
+                None => coop.fail("Joining needs a character: start a New Game, then join from the pause menu's Co-op."),
+            },
             LobbyRequest::Find { code, password } => {
                 coop.join_password = password.clone();
                 coop.stop_joining();
@@ -1243,6 +1289,7 @@ fn track_place(world: &mut World) {
     let mut coop = world.resource_mut::<Coop>();
     coop.place_at = now;
     if coop.place != place {
+        info!("co-op: the lobby listing's place: {}", if place.is_empty() { "(none)" } else { &place });
         coop.place = place;
     }
 }
@@ -1254,6 +1301,25 @@ fn hand_over_on_load(mut coop: ResMut<Coop>, handoff: Option<Res<crate::handoff:
     let coop = &mut *coop;
     if h.leaving() && h.loading() && coop.is_host() && !coop.local_only() && !coop.handed_off {
         connect::hand_over(coop);
+    } else if h.leaving() && h.loading() && coop.is_guest() && !coop.handed_off {
+        // A guest's load: the new run joins the same lobby (the link is let go without a
+        // goodbye, as a host's is, so the host keeps its place a while).
+        if let Some(code) = coop.joined_code.clone() {
+            info!("co-op: a load restarts the game: the new run joins {code} again");
+            carry_join(&code, &coop.join_password);
+            if let Some(link) = coop.link.take() {
+                link.abandon();
+            }
+            coop.control = None;
+            coop.handed_off = true;
+        }
+    } else if !h.leaving() && coop.handed_off && coop.joined_code.is_some() {
+        // The new run did not take over: this one joins again.
+        coop.handed_off = false;
+        let _ = carried_join();
+        let code = coop.joined_code.clone().unwrap_or_default();
+        info!("co-op: the new run did not take over: joining {code} again");
+        coop.start_joining(&code);
     } else if !h.leaving() && coop.handed_off {
         coop.handed_off = false;
         info!("co-op: the new run did not take over: hosting the lobby again");
@@ -4082,6 +4148,28 @@ fn state_line(id: u8, s: &PlayerState) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_plugin_leaves_coop_idle_until_a_lobby_is_requested() {
+        let mut app = App::new();
+        app.add_plugins(CoopPlugin(Config { host: None, join: None, name: "Solo".into() }));
+        let mut coop = app.world_mut().resource_mut::<Coop>();
+        assert!(coop.link.is_none() && coop.control.is_none());
+        assert!(coop.reaching.is_none() && coop.browse_job.is_none());
+        assert!(!coop.online_pending);
+
+        let (port, secret) = coop.host_local(None).expect("an explicit split-screen host");
+        let host = coop.link.as_ref().unwrap().local_addr().unwrap();
+        assert_eq!(host, std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+
+        let mut guest = Coop::new("Guest".into());
+        assert!(guest.link.is_none());
+        guest.start_joining(&crate::split::join_text(port, secret));
+        assert!(guest.link.as_ref().unwrap().local_addr().unwrap().ip().is_loopback());
+        assert!(guest.control.is_none() && coop.control.is_none());
+    }
+
     /// Split screen's lobby is on this PC's loopback: a guest that has its secret is let in
     /// as an ordinary guest, one that has another is not, and an address off this PC is
     /// never a loopback join (no router port is opened for it).
@@ -4119,7 +4207,18 @@ mod tests {
         assert!(!host.local_only() && host.link.is_none());
     }
 
-    use super::*;
+    /// A join carried over a load (#5019): the new run takes the code and password once,
+    /// with the syncing screen marked, and a later run joins nothing by itself.
+    #[test]
+    fn a_join_goes_across_a_load_once() {
+        carry_join("NH0-4SB", "wasteland");
+        let taken = carried_join();
+        let marked = std::env::var_os(SYNC_ENV).is_some();
+        std::env::remove_var(SYNC_ENV);
+        assert_eq!(taken, Some(("NH0-4SB".into(), "wasteland".into())));
+        assert!(marked, "the new run holds the syncing screen");
+        assert_eq!(carried_join(), None, "taken once");
+    }
 
     /// The lobby list's quest sharing (docs/design/coop-quest-sync.md §5): the host sees
     /// which questlines each guest sits out.
@@ -4135,16 +4234,25 @@ mod tests {
         assert_eq!(sharing_label(Some(true), line("house") | line("ncr") | line("legion") | line("cass")), " (sharing quests, sitting out Mr. House, NCR +2)");
     }
 
-    /// Hosting opens a lobby on the internet transport (LAN only here: no service asked),
-    /// and a join of something that is no code says why.
+    /// Explicit hosting opens a lobby on the network transport (LAN only here).
     #[test]
-    fn hosting_opens_a_link_and_a_bad_code_says_why() {
+    #[cfg_attr(windows, ignore = "wildcard UDP can prompt Windows Firewall")]
+    fn hosting_opens_a_network_link() {
+        let previous = nvf_coop::prefs::connection();
         nvf_coop::prefs::set_connection(nvf_coop::prefs::Connection::LanOnly);
         let mut app = App::new();
         app.add_plugins(CoopPlugin(Config { host: Some(0), join: None, name: "Courier".into() }));
         let coop = app.world().resource::<Coop>();
+        // Let LAN-only reach finish before restoring the preference it reads on its thread.
+        let reach = coop.reaching.as_ref().unwrap().lock().unwrap().recv_timeout(std::time::Duration::from_secs(2));
+        nvf_coop::prefs::set_connection(previous);
+        assert!(reach.is_ok());
         assert!(coop.link.as_ref().is_some_and(Link::is_host), "{:?}", coop.note);
         assert!(!coop.online_pending && coop.reaching.is_some(), "LAN only: an address code");
+    }
+
+    #[test]
+    fn a_bad_code_says_why_without_opening_a_link() {
         let mut app = App::new();
         app.add_plugins(CoopPlugin(Config { host: None, join: Some("anything".into()), name: "Courier".into() }));
         let coop = app.world().resource::<Coop>();

@@ -24,6 +24,10 @@ nvf-relay --listen 0.0.0.0:47961
   home.
 - Each player who wants to use it puts `Relay=relay.example.net:47961` under `[Coop]` in their
   settings. One player having it is enough: the other learns the address while connecting.
+- A player on the same network as the relay can set its LAN address
+  (`Relay=192.168.1.10:47961`). The game uses that address itself, but offers the others
+  this network's public address with the same port, so the router must forward that port
+  to the relay. A player's own `Relay=` comes before the one the other side offers.
 - The game uses the relay only when nothing direct answers within a couple of seconds.
 - The relay sees only encrypted packets. It cannot read the game or change it. What it does
   learn is the players' IP addresses.

@@ -1,40 +1,30 @@
-//! Unit tests for [`VisualRootCache`] and [`MirrorIndex::build_from_cache`]:
-//! incremental spawn, despawn, respawn, reparenting, `RefVisual` mutation with child
-//! promotion, `DrawOnly`/`PointLight`/`SpotLight`/`SessionLight` add/remove transitions,
-//! `ScriptState.rt == None` frame gaps, and zero-stale-entity parity with [`root_of`].
+//! Shared visual index controls for mirrored NIF roots, using the live query as an oracle.
 
 use super::*;
+use bevy::ecs::system::RunSystemOnce;
 
 #[derive(Resource, Default)]
 struct TestCache {
-    cache: VisualRootCache,
     rt_active: bool,
     wanted: HashSet<u32>,
     results: HashMap<u32, Option<Entity>>,
     oracle: HashMap<u32, Option<Entity>>,
-    removed_visual_drained: bool,
 }
 
 fn sync_and_query(
     mut state: ResMut<TestCache>,
     rigs: Rigs,
     visuals: Visuals,
-    mut changes: VisualChanges,
+    cache: Res<VisualRootCache>,
     dropped: Dropped,
 ) {
-    // Mirrors `mirror()` / `mirror_game_impl()`: only sync while `rt` is active and
-    // `wanted` is non-empty; otherwise drain `RemovedComponents` and clear `initialized`.
     if !state.rt_active || state.wanted.is_empty() {
-        state.cache.suspend(&mut changes);
-        state.removed_visual_drained = changes.removed_visual.is_empty();
         state.results.clear();
         state.oracle.clear();
         return;
     }
-    state.cache.sync(&visuals, &mut changes);
-    state.removed_visual_drained = changes.removed_visual.is_empty();
     let wanted = state.wanted.clone();
-    let index = MirrorIndex::build_from_cache(&wanted, &rigs, &visuals, &dropped, &mut state.cache);
+    let index = MirrorIndex::build_from_cache(&wanted, &rigs, &visuals, &dropped, &cache);
     state.results.clear();
     state.oracle.clear();
     for r in wanted {
@@ -70,6 +60,7 @@ fn visual_root_cache_tracks_add_remove_respawn_reparent_and_filter_changes() {
     let tracked = [R_A, R_B, R_C, R_D, R_MISSING];
 
     let mut app = App::new();
+    nvf_play::visual_root_cache::install(&mut app);
     app.init_resource::<TestCache>();
     app.add_systems(Update, sync_and_query);
 
@@ -158,6 +149,7 @@ fn visual_root_cache_promotes_children_on_parent_mutation_and_exclusion_and_trac
     ];
 
     let mut app = App::new();
+    nvf_play::visual_root_cache::install(&mut app);
     app.init_resource::<TestCache>();
     app.add_systems(Update, sync_and_query);
 
@@ -252,10 +244,11 @@ fn visual_root_cache_does_not_drop_deltas_while_script_runtime_is_none() {
     let tracked = [R_BEFORE, R_DURING, R_SESSION, R_PROMOTE];
 
     let mut app = App::new();
+    nvf_play::visual_root_cache::install(&mut app);
     app.init_resource::<TestCache>();
     app.add_systems(Update, sync_and_query);
 
-    // Frame 1: rt active, cache initialized.
+    // Frame 1: the script consumer is active.
     let before = app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_BEFORE))).id();
     let sess = app
         .world_mut()
@@ -275,17 +268,13 @@ fn visual_root_cache_does_not_drop_deltas_while_script_runtime_is_none() {
     app.world_mut().despawn(before);
     let during = app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_DURING))).id();
     app.update();
-    assert!(!app.world().resource::<TestCache>().cache.initialized);
-    assert!(app.world().resource::<TestCache>().removed_visual_drained);
 
     app.world_mut().entity_mut(sess).remove::<crate::lights::SessionLight>();
     app.world_mut().entity_mut(p_parent).insert(nvf_play::DrawOnly);
     app.update();
-    assert!(!app.world().resource::<TestCache>().cache.initialized);
 
-    // Frame 4: rt returns; cache must rebuild once and reflect every delta that occurred while rt was None.
+    // Frame 4: resumed mirror lookups see every change that happened without a runtime.
     run_step(&mut app, &tracked);
-    assert!(app.world().resource::<TestCache>().cache.initialized);
     let r = &app.world().resource::<TestCache>().results;
     assert_eq!(r[&R_BEFORE], None);
     assert_eq!(r[&R_DURING], Some(during));
@@ -302,7 +291,7 @@ fn visual_root_cache_does_not_drop_deltas_while_script_runtime_is_none() {
 }
 
 #[test]
-fn visual_root_cache_suspends_when_idle_drains_removals_and_rebuilds_on_resume() {
+fn visual_root_cache_prunes_while_no_nif_consumer_is_active() {
     const R_KEPT: u32 = 0x8001;
     const R_DESPAWNED: u32 = 0x8002;
     const R_SPAWNED_IDLE: u32 = 0x8003;
@@ -310,6 +299,7 @@ fn visual_root_cache_suspends_when_idle_drains_removals_and_rebuilds_on_resume()
     let tracked = [R_KEPT, R_DESPAWNED, R_SPAWNED_IDLE, R_PROMOTED_IDLE];
 
     let mut app = App::new();
+    nvf_play::visual_root_cache::install(&mut app);
     app.init_resource::<TestCache>();
     app.add_systems(Update, sync_and_query);
 
@@ -318,19 +308,17 @@ fn visual_root_cache_suspends_when_idle_drains_removals_and_rebuilds_on_resume()
     let parent = app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_PROMOTED_IDLE))).id();
     let child = app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_PROMOTED_IDLE), ChildOf(parent))).id();
 
-    // Frame 1: active watching initializes the cache.
+    // Frame 1: a mirror consumer uses the shared cache.
     run_step(&mut app, &tracked);
     {
         let state = app.world().resource::<TestCache>();
-        assert!(state.cache.initialized);
         assert_eq!(state.results[&R_KEPT], Some(kept));
         assert_eq!(state.results[&R_DESPAWNED], Some(despawned));
         assert_eq!(state.results[&R_SPAWNED_IDLE], None);
         assert_eq!(state.results[&R_PROMOTED_IDLE], Some(parent));
     }
 
-    // Frame 2: watching stops (`wanted` is empty) while a visual is despawned; cache must
-    // suspend (`initialized = false`), clear cached maps, and drain `RemovedComponents`.
+    // Frame 2: a visual despawns while the mirror is idle.
     app.world_mut().despawn(despawned);
     {
         let mut state = app.world_mut().resource_mut::<TestCache>();
@@ -338,25 +326,19 @@ fn visual_root_cache_suspends_when_idle_drains_removals_and_rebuilds_on_resume()
         state.wanted.clear();
     }
     app.update();
-    {
-        let state = app.world().resource::<TestCache>();
-        assert!(!state.cache.initialized, "idle frame must reset initialized so Added/Changed queries are skipped");
-        assert!(state.cache.roots.is_empty());
-        assert!(state.cache.entity_ref.is_empty());
-        assert!(state.removed_visual_drained, "idle frame must drain RemovedComponents readers");
-    }
+    let cache = app.world().resource::<VisualRootCache>();
+    assert_eq!(cache.entities(R_KEPT), &[kept]);
+    assert!(cache.entities(R_DESPAWNED).is_empty());
 
-    // Frame 3: another idle frame with new spawn + parent exclusion stays suspended.
+    // Frame 3: while idle, spawn a visual and change a parent filter.
     let spawned_idle = app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_SPAWNED_IDLE))).id();
     app.world_mut().entity_mut(parent).insert(nvf_play::DrawOnly);
     app.update();
-    assert!(!app.world().resource::<TestCache>().cache.initialized);
 
-    // Frame 4: watching resumes -> cache rebuilds once and matches the live world.
+    // Frame 4: watching resumes and root lookups match the live world.
     run_step(&mut app, &tracked);
     {
         let state = app.world().resource::<TestCache>();
-        assert!(state.cache.initialized, "resuming watch must rebuild and re-arm the cache");
         assert_eq!(state.results[&R_KEPT], Some(kept));
         assert_eq!(state.results[&R_DESPAWNED], None);
         assert_eq!(state.results[&R_SPAWNED_IDLE], Some(spawned_idle));
@@ -366,13 +348,13 @@ fn visual_root_cache_suspends_when_idle_drains_removals_and_rebuilds_on_resume()
     // Frame 5: incremental updates work normally after rebuild.
     let late = app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_DESPAWNED))).id();
     run_step(&mut app, &tracked);
-    assert!(app.world().resource::<TestCache>().cache.initialized);
     assert_eq!(app.world().resource::<TestCache>().results[&R_DESPAWNED], Some(late));
 }
 
 #[test]
 fn visual_root_cache_handles_thousands_of_undrawn_watched_refs_incrementally() {
     let mut app = App::new();
+    nvf_play::visual_root_cache::install(&mut app);
     app.init_resource::<TestCache>();
     app.add_systems(Update, sync_and_query);
 
@@ -407,4 +389,28 @@ fn visual_root_cache_handles_thousands_of_undrawn_watched_refs_incrementally() {
     run_step(&mut app, &watched);
     assert_eq!(app.world().resource::<TestCache>().results[&drawn_ref], None);
     assert_eq!(app.world().resource::<TestCache>().results[&late_ref], Some(late_entity));
+}
+
+#[test]
+fn root_of_cached_is_available_across_script_start_and_stop() {
+    const R_SHARED: u32 = 0x9001;
+    let mut app = App::new();
+    nvf_play::visual_root_cache::install(&mut app);
+    let root = app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_SHARED))).id();
+    app.world_mut().spawn((Transform::IDENTITY, RefVisual(R_SHARED), ChildOf(root)));
+
+    let root_of_ref = |rigs: Rigs, visuals: Visuals, cache: Res<VisualRootCache>| {
+        root_of_cached(R_SHARED, ModelView::Reference, &rigs, &visuals, Some(&cache))
+    };
+    app.update();
+    assert_eq!(app.world_mut().run_system_once(root_of_ref).unwrap(), Some(root));
+
+    app.insert_resource(nvf_play::script::fixtures::over_plugins(&[]));
+    app.update();
+    assert_eq!(app.world_mut().run_system_once(root_of_ref).unwrap(), Some(root));
+
+    app.world_mut().resource_mut::<ScriptState>().rt = None;
+    app.world_mut().despawn(root);
+    app.update();
+    assert_eq!(app.world_mut().run_system_once(root_of_ref).unwrap(), None);
 }

@@ -99,6 +99,18 @@ reputation.md.
   player and starts fighting sends the assault alarm for all NCR; that, not any
   sight of the disguise from afar, is how the whole dam turns on the player.
 
+- **A seen crime ends it** [design: owner 2026-12-02, after a tester killed Vulpes Inculta
+  at Nipton in Legion armour and no legionary turned]: a crime against a member of a
+  faction that is the player's ally or friend (the disguise faction, ArmorNCRFactionNV,
+  ArmorVCaesarsLegionFaction, …) that another member of that faction sees makes the
+  player its enemy, as SetPCEnemyOfFaction would; the flag on the friendly faction
+  itself outranks its friendship (above), so the disguise no longer shields its people.
+  The crimes: a kill that is not self-defence (whatever the victim's alignment: a
+  legionary's is Evil, so it is no murder), an assault (the victim counts as a witness,
+  it saw who hit it), a seen theft or forced lock of their goods, and a caught
+  pickpocket. Unseen, the disguise holds. `Game::crime_blows_disguise` (crime.rs). The
+  original not probed.
+
 ## 4. Alarms and the disguise [design]
 
 Ours passes an alarm to an actor's allies when it starts fighting and (NVForever's own
@@ -122,3 +134,7 @@ whole faction when a sniffer near the player starts fighting.
   (a turret's or a scripted projectile, or a shooter not in the high process).
 - Reputation's hostility (Vilified NCR attacking on sight) is not built (reputation.md §4);
   when it is, the disguise's reset of the reputations to 0 is what hides it.
+
+## Wave 6D-8 Live Observation (2026-11-25)
+
+- **Multi-faction PC enemy flag interaction (`SetPCEnemyOfFaction` / `GetFactionRelation`)** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probes `w6d8_26_multifaction_precedence_and_disguise_override` (`PROBE|w6d8_26_multifaction_precedence_and_disguise_override|enAl=2 enFr=3 alFr=2 pcFlag=1 pcEnFr=1 pcEnAl=2 pcEnOnly=1 pcClr=0`) and `w6d8p2_26_multifaction_swap_order` (`PROBE|w6d8p2_26_multifaction_swap_order|frAl=2 frPcEn=3 alPcEn=2 sameAlPcEn=1`)]: across two distinct factions (`rF1`, `rF2`), `rF1` Neutral+PC-Enemy paired with `rF2` Friend returned `Enemy (1)` (`pcEnFr=1`), whereas swapping roles (`rF1` Friend, `rF2` Neutral+PC-Enemy) returned `Friend (3)` (`frPcEn=3`, faction-order-dependent); an `Ally (2)` pair on the other faction returned `Ally (2)` in both orders (`pcEnAl=2`, `alPcEn=2`), while setting `Ally` + PC-Enemy on the same faction `rF2` forced `Enemy (1)` (`sameAlPcEn=1`), and `ClearFactionPlayerEnemyFlag` cleared `GetPCEnemyOfFaction` back to `0` (`pcClr=0`).

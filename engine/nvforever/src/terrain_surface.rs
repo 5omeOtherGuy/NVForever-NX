@@ -345,6 +345,40 @@ impl ResolvedDetail {
 pub enum DetailCapture { Layers(Box<QuadrantDetail>), Colour(&'static str) }
 impl Default for DetailCapture { fn default() -> Self { Self::Colour("not-captured") } }
 
+/// [design] A flattened LAND draw belongs to the cell across page bakes.
+pub struct CaptureMesh {
+    storage: Mutex<Option<CaptureMeshStorage>>,
+}
+
+#[allow(clippy::large_enum_variant, reason = "Keep the pending mesh inline to avoid a heap allocation per capture.")]
+enum CaptureMeshStorage {
+    Cpu(Mesh),
+    Gpu(Handle<Mesh>),
+}
+
+impl CaptureMesh {
+    fn new(mesh: Mesh) -> Self {
+        Self { storage: Mutex::new(Some(CaptureMeshStorage::Cpu(mesh))) }
+    }
+
+    fn is_unavailable(&self) -> bool {
+        // An empty slot can only persist if the upload unwinds after taking the mesh.
+        self.storage.is_poisoned() && self.storage.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+    }
+
+    fn upload(&self, meshes: &mut Assets<Mesh>) -> Option<Handle<Mesh>> {
+        let mut storage = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(CaptureMeshStorage::Gpu(handle)) = &*storage {
+            return Some(handle.clone());
+        }
+        let Some(CaptureMeshStorage::Cpu(mut source)) = storage.take() else { return None };
+        source.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        let handle = meshes.add(source);
+        *storage = Some(CaptureMeshStorage::Gpu(handle.clone()));
+        Some(handle)
+    }
+}
+
 #[derive(Component)]
 pub struct SurfaceCell {
     pub world: u32,
@@ -353,7 +387,7 @@ pub struct SurfaceCell {
     /// row-major, rows south to north); published only when that is the run's surface
     /// ([`SurfaceCache::layout`]).
     pub heights: Vec<f32>,
-    pub quadrants: Vec<(Mesh, CaptureDraw)>,
+    pub quadrants: Vec<(CaptureMesh, CaptureDraw)>,
     pub paths: [CapturePath; 4],
     pub content_revision: u64,
     pub sources: Vec<CaptureSource>,
@@ -376,7 +410,7 @@ impl SurfaceCell {
                 CaptureDraw::Folded(mut material) => { bake_copy(&mut material); CaptureDraw::Folded(material) }
                 single => single,
             };
-            self.quadrants.push((flat, draw));
+            self.quadrants.push((CaptureMesh::new(flat), draw));
         }
         self.paths[quadrant as usize] = path;
         self.refresh_dependencies();
@@ -1632,6 +1666,7 @@ pub fn update_cache(
             && (origin.0..origin.0 + 3).contains(&c.grid.0)
             && (origin.1..origin.1 + 3).contains(&c.grid.1)
             && c.heights.len() == layout.side() * layout.side()
+            && !c.quadrants.iter().any(|(mesh, _)| mesh.is_unavailable())
     }).collect();
     resident.sort_by_key(|(_, c)| c.grid);
     let keys: Vec<_> = resident.iter().map(|(entity, c)| {
@@ -1738,8 +1773,9 @@ pub fn update_cache(
         encode_surface_cell(layout, &mut heights, slot, cell, &slots);
         if copied.contains(&cell.grid) { continue; }
         for (mesh, draw) in &cell.quadrants {
+            let Some(handle) = mesh.upload(&mut meshes) else { continue };
             let mut entity = commands.spawn((
-                bevy::render::batching::NoAutomaticBatching, Mesh3d(meshes.add(mesh.clone())),
+                bevy::render::batching::NoAutomaticBatching, Mesh3d(handle),
                 Transform::from_xyz(slot.0 as f32 * 4096.0, slot.1 as f32 * 4096.0, 0.0),
                 RenderLayers::layer(BAKE_LAYER), bevy::light::NotShadowCaster,
                 bevy::light::NotShadowReceiver, ChildOf(root),
@@ -1782,6 +1818,7 @@ pub fn update_cache(
         if !resident.iter().any(|(_, c)| c.grid == (x, y)) {
             let reason = if !streamer.loaded.contains_key(&(x, y)) { "not-loaded" }
                 else if cells.iter().any(|(e, c)| c.grid == (x, y) && c.world == world.world && colour_missing.contains(&e)) { "missing-colour-image" }
+                else if cells.iter().any(|(_, c)| c.grid == (x, y) && c.world == world.world && c.quadrants.iter().any(|(mesh, _)| mesh.is_unavailable())) { "missing-capture-mesh" }
                 else if cells.iter().any(|(_, c)| c.grid == (x, y) && c.world == world.world) { "invalid-prepared-heights" }
                 else { "no-prepared-LAND" };
             excluded.push(format!("({x}, {y}):{reason}"));
@@ -1807,7 +1844,8 @@ pub fn update_cache(
         // render attachment has one level; the published atlas's view has them all), held
         // only by this job: the assembly copies the baked cells' level 0 from it.
         let bake = (!expected.is_empty()).then(|| {
-            let mut target = Image::new_uninit(Extent3d { width, height: width, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba16Float, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD);
+            // Bevy retains the descriptor for the camera; the bake pixels stay on the GPU.
+            let mut target = Image::new_uninit(Extent3d { width, height: width, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba16Float, RenderAssetUsages::RENDER_WORLD);
             target.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
             images.add(target)
         });
@@ -2213,6 +2251,10 @@ pub(crate) mod tests {
             ("terminal", crate::terminal_view::MONITOR_LAYER), ("blackjack", crate::blackjack_view::TABLE_LAYER),
             ("roulette", crate::roulette_view::ROULETTE_LAYER), ("poker", crate::poker_view::POKER_LAYER),
             ("decal", crate::decals::DECAL_LAYER), ("scope", crate::scope_view::SCOPE_LAYER),
+            ("dialogue_pipboy", crate::dialogue_pipboy::LAYER),
+            ("mirror_cloud", crate::reflection::MIRROR_CLOUD_LAYER),
+            ("scope_multiply", crate::scope_view::SCOPE_MULTIPLY_LAYER),
+            ("scope_add", crate::scope_view::SCOPE_ADDITIVE_LAYER),
             ("vigor", nvf_play::chargen::vigor::VIGOR_LAYER), ("creator", crate::creator_view::STUDIO_LAYER),
             ("vats", crate::vats_highlight::MASK_LAYER), ("bake", BAKE_LAYER),
             ("overlay_pre_is", crate::camera_overlay::OVERLAY_PRE_IS_LAYER),
@@ -2395,8 +2437,11 @@ pub(crate) mod tests {
             }
             let biases: Vec<_> = single.iter().filter(|m| m.layer).map(|m| (m.depth_bias, SurfaceCaptureKey::from(*m).raster_bias)).collect();
             assert!(biases.iter().all(|&(sort, raster)| nvf_assets::nif_material::sorts_first(sort) && raster == nvf_assets::nif_material::raster_bias(sort as i32)), "{biases:?}");
-            assert!(surface.quadrants.iter().all(|(mesh, _)| match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
-                Some(VertexAttributeValues::Float32x3(p)) => p.iter().all(|v| v[2] == 0.0),
+            assert!(surface.quadrants.iter().all(|(mesh, _)| match &*mesh.storage.lock().unwrap() {
+                Some(CaptureMeshStorage::Cpu(mesh)) => match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+                    Some(VertexAttributeValues::Float32x3(p)) => p.iter().all(|v| v[2] == 0.0),
+                    _ => false,
+                },
                 _ => false,
             }), "copies are flat");
 
@@ -2457,6 +2502,8 @@ pub(crate) mod tests {
             let view = app.world_mut().query::<&BakeView>().single(app.world()).unwrap();
             let bake = app.world().resource::<Assets<Image>>().get(view.transfers.bake.as_ref().expect("the bake target")).unwrap();
             assert_eq!((bake.texture_descriptor.size.width, bake.texture_descriptor.mip_level_count), (atlas_width(DEFAULT_RESOLUTION), 1));
+            assert_eq!(bake.asset_usage, RenderAssetUsages::RENDER_WORLD);
+            assert!(bake.data.is_none());
             assert!(bake.texture_descriptor.usage.contains(TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC));
             assert_eq!(view.transfers.baked, vec![colour_rectangle(grid, origin, DEFAULT_RESOLUTION)], "the baked cell's level-0 corner, its levels filtered after the copy");
             assert!(view.transfers.cells.is_empty() && view.transfers.source.is_none());
@@ -3012,7 +3059,7 @@ pub(crate) mod tests {
             let diffuse = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
             let mut cell = surface([CapturePath::Fallback { layers: 0 }; 4]);
             cell.grid = (x, y);
-            cell.quadrants.push((Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()),
+            cell.quadrants.push((CaptureMesh::new(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())),
                 CaptureDraw::Single(SurfaceCaptureMaterial::from_standard(&StandardMaterial { base_color_texture: Some(diffuse), ..default() }, false))));
             if detail && y == 0 && (0..2).contains(&x) {
                 let mut images = app.world_mut().resource_mut::<Assets<Image>>();
@@ -3032,6 +3079,87 @@ pub(crate) mod tests {
     pub(crate) fn tick(app: &mut App) {
         use bevy::ecs::system::RunSystemOnce;
         app.world_mut().run_system_once(update_cache).unwrap();
+    }
+    #[test]
+    fn poisoned_capture_mesh_recovers_and_reuses_its_handle() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let source = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]]);
+        let capture = CaptureMesh::new(source);
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let _storage = capture.storage.lock().unwrap();
+            panic!("poison the capture lock before uploading");
+        }));
+        assert!(poisoned.is_err());
+        assert!(capture.storage.is_poisoned());
+        assert!(!capture.is_unavailable());
+
+        let mut meshes = Assets::default();
+        let first = capture.upload(&mut meshes).unwrap();
+        let uploaded = meshes.get(&first).unwrap();
+        assert_eq!(uploaded.count_vertices(), 1);
+        assert_eq!(uploaded.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(capture.upload(&mut meshes), Some(first));
+        assert_eq!(meshes.len(), 1);
+
+        let interrupted = CaptureMesh::new(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()));
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let mut storage = interrupted.storage.lock().unwrap();
+            assert!(storage.take().is_some());
+            panic!("interrupt the upload after taking the source mesh");
+        }));
+        assert!(poisoned.is_err());
+        assert!(interrupted.is_unavailable());
+        assert!(interrupted.upload(&mut meshes).is_none());
+        assert_eq!(meshes.len(), 1);
+    }
+
+    #[test]
+    fn repeated_page_bakes_reuse_the_cell_mesh() {
+        let (mut app, _files) = cache_fixture();
+        let entity = app.world().resource::<Streamer>().loaded[&(0, 0)];
+        let first = {
+            let cell = app.world().get::<SurfaceCell>(entity).unwrap();
+            let storage = cell.quadrants[0].0.storage.lock().unwrap();
+            let Some(CaptureMeshStorage::Gpu(handle)) = &*storage else {
+                panic!("the first bake uploads the capture");
+            };
+            handle.id()
+        };
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let count = meshes.len();
+        assert_eq!(count, 9, "one initial draw per cell in the page");
+        assert_eq!(meshes.get(first).unwrap().asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+        for revision in 1..=2 {
+            app.world_mut().get_mut::<SurfaceCell>(entity).unwrap().content_revision = revision;
+            tick(&mut app);
+            let view = app.world_mut().query::<&BakeView>().single(app.world()).unwrap();
+            assert_eq!(view.expected.len(), 1, "only the changed cell needs baking");
+            let draw = *view.expected.iter().next().unwrap();
+            assert_eq!(app.world().get::<Mesh3d>(draw).unwrap().0.id(), first);
+            assert_eq!(app.world().resource::<Assets<Mesh>>().len(), count);
+            finish(&mut app);
+        }
+    }
+
+    #[test]
+    fn bake_mesh_is_released_after_the_cell_and_its_last_draw_are_gone() {
+        let (mut app, _files) = cache_fixture_with_tracking(true);
+        let entity = app.world().resource::<Streamer>().loaded[&(0, 0)];
+        app.world_mut().get_mut::<SurfaceCell>(entity).unwrap().content_revision += 1;
+        tick(&mut app);
+        let view = app.world_mut().query::<&BakeView>().single(app.world()).unwrap();
+        let draw = *view.expected.iter().next().unwrap();
+        let mesh = app.world().get::<Mesh3d>(draw).unwrap().0.id();
+        finish(&mut app);
+
+        app.update();
+        assert!(app.world().resource::<Assets<Mesh>>().contains(mesh), "the resident cell keeps the asset after the draw retires");
+        app.world_mut().despawn(entity);
+        app.update();
+        assert!(!app.world().resource::<Assets<Mesh>>().contains(mesh), "Bevy collects the asset after the cell retires");
     }
     /// The pending replacement's colour atlas, if one is pending.
     pub(crate) fn job_colour(app: &App) -> Option<Handle<Image>> {
@@ -3144,29 +3272,31 @@ pub(crate) mod tests {
         app.add_systems(Update, update_cache);
         for _ in 0..6 { app.update(); }
         let baseline = app.world().resource::<Assets<Image>>().len();
-        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 0);
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 9);
         assert_eq!(app.world().resource::<Assets<SurfaceCaptureMaterial>>().len(), 0);
         for turn in 0..12 {
+            // The first visit on either side adds three captures to the resident set.
+            let resident_meshes = 9 + 3 * (turn + 1).min(2);
             move_camera(&mut app, (if turn % 2 == 0 { 1 } else { -1 }, 0));
             app.update();
             assert!(app.world().resource::<Assets<Image>>().len() <= baseline + 4);
-            assert!(app.world().resource::<Assets<Mesh>>().len() <= 18);
+            assert_eq!(app.world().resource::<Assets<Mesh>>().len(), resident_meshes);
             assert!(app.world().resource::<Assets<SurfaceCaptureMaterial>>().len() <= 18);
             let cancelled = app.world().resource::<SurfaceCache>().job.as_ref().unwrap().receipt;
             move_camera(&mut app, (0, 0)); app.update();
             assert!(app.world().resource::<Assets<Image>>().len() <= baseline + 4);
-            assert!(app.world().resource::<Assets<Mesh>>().len() <= 18);
+            assert_eq!(app.world().resource::<Assets<Mesh>>().len(), resident_meshes);
             assert!(app.world().resource::<Assets<SurfaceCaptureMaterial>>().len() <= 18);
             *app.world().resource::<SurfaceCache>().submitted.lock().unwrap() = Some(cancelled);
             for _ in 0..6 {
                 app.update();
                 assert!(app.world().resource::<Assets<Image>>().len() <= baseline + 4, "at most three live atlas pairs including retirement");
-                assert!(app.world().resource::<Assets<Mesh>>().len() <= 18);
+                assert_eq!(app.world().resource::<Assets<Mesh>>().len(), resident_meshes);
                 assert!(app.world().resource::<Assets<SurfaceCaptureMaterial>>().len() <= 18);
             }
             assert!(app.world().resource::<SurfaceCache>().job.is_none());
             assert_eq!(app.world().resource::<Assets<Image>>().len(), baseline, "cancelled images retired");
-            assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 0, "cancelled draw meshes retired");
+            assert_eq!(app.world().resource::<Assets<Mesh>>().len(), resident_meshes, "only resident captures survive cancellation");
             assert_eq!(app.world().resource::<Assets<SurfaceCaptureMaterial>>().len(), 0, "cancelled draw materials retired");
         }
         // Finish a genuine replacement, then ensure the old front also retires.
@@ -3178,7 +3308,7 @@ pub(crate) mod tests {
         assert!(cache.job.is_none());
         assert_eq!(cache.published.as_ref().unwrap().origin, (0, -1));
         assert_eq!(app.world().resource::<Assets<Image>>().len(), baseline);
-        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 0);
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 15, "publishing reuses the already baked captures");
         assert_eq!(app.world().resource::<Assets<SurfaceCaptureMaterial>>().len(), 0);
     }
     #[test]
@@ -3584,7 +3714,7 @@ pub(crate) mod tests {
         let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
         let mut cell = surface([CapturePath::Fallback { layers: 0 }; 4]);
         cell.sources.push(CaptureSource::Single(source.clone(), false));
-        cell.quadrants.push((Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()), CaptureDraw::Single(SurfaceCaptureMaterial::from_standard(&StandardMaterial::default(), false))));
+        cell.quadrants.push((CaptureMesh::new(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())), CaptureDraw::Single(SurfaceCaptureMaterial::from_standard(&StandardMaterial::default(), false))));
         let entity = app.world_mut().spawn(cell).id();
         app.world_mut().resource_mut::<Assets<nvf_assets::NifMaterial>>().get_mut(&source).unwrap().base.base_color_texture = Some(image.clone());
         app.world_mut().resource_mut::<Messages<AssetEvent<nvf_assets::NifMaterial>>>().write(AssetEvent::Modified { id: source.id() });
@@ -3891,6 +4021,8 @@ pub(crate) mod tests {
             assert_eq!(captured.colour_mask(), 0xf, "folds={folds}");
             assert!(!captured.quadrants.is_empty());
             for (mesh, _) in &captured.quadrants {
+                let storage = mesh.storage.lock().unwrap();
+                let Some(CaptureMeshStorage::Cpu(mesh)) = &*storage else { panic!("capture has not baked"); };
                 assert_eq!(mesh.count_vertices(), QUAD_SIDE * QUAD_SIDE, "folds={folds}: a bake copy at the LAND grid's resolution");
             }
             for d in &captured.detail {

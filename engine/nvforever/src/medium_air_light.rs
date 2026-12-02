@@ -10,10 +10,11 @@
 //!   at every 0.5 s of real time (medium_air.rs `poll_due`), each text parsed over the start
 //!   tune (`TuneFollower`), its changes logged; the grid follows its `DEPTH` and `GRID`
 //!   (medium_air_grid.rs `prepare_air` makes the volume again when the grid changes);
-//! - **the sunlit share s**: medium_air.rs `scaled_share` from the `Sun` light's
-//!   displayed colour and `illuminance / (PI U)` and the `GlobalAmbientLight`'s colour and
-//!   `brightness / U`, as sky.rs `update_sky` set them this frame (medium_air.rs module doc,
-//!   "What scaled_share's caller passes");
+//! - **the sunlit share s**: medium_air.rs `scaled_share` from the weather's direct light's
+//!   displayed colour and `illuminance / (PI U)` and its ambient's colour and `brightness / U`,
+//!   in display values under both lighting modes, as sky.rs `update_sky` published them this
+//!   frame (`SkyState::display_lights`: under display lighting the `Sun` light's and the
+//!   `GlobalAmbientLight`'s own; medium_air.rs module doc, "What scaled_share's caller passes");
 //! - **the gate** (medium_air.rs `gate`): outdoors, above water, a sun light, a usable fog
 //!   blended in display values, a source (the sun, or the moon where the climate has one, medium_air.rs
 //!   `air_source`), a strength above 0, an effective share above 0. Day is
@@ -146,17 +147,21 @@ pub fn bounds_due(looked: f64, now: f64) -> bool {
     now < looked || now - looked >= medium_air::BOUND_RELOG_SECONDS
 }
 
-/// The scaled share s from the lights as sky.rs set them this frame (medium_air.rs module
-/// doc for the names): 0 without a sun light.
-fn light_share(sun: Option<&DirectionalLight>, ambient: Option<&GlobalAmbientLight>) -> f32 {
-    let Some(sun) = sun else { return 0.0 };
+/// The scaled share s from the weather's lights in display values as sky.rs `update_sky` last
+/// wrote them (`SkyState::display_lights`; medium_air.rs module doc for the names), the same
+/// under both lighting modes: under display lighting bit for bit the `Sun` light's and the
+/// `GlobalAmbientLight`'s own; under Physical lighting not the sun light's linear colour and
+/// physical gain, which the air's constants were not fitted to [design]. 0 without them (no
+/// sun light or no sky).
+fn light_share(lights: Option<&crate::sky::DisplayLights>) -> f32 {
+    let Some(lights) = lights else { return 0.0 };
     let unit = crate::sky::light_unit();
     let rgb = |c: Color| {
         let l = c.to_linear();
         Vec3::new(l.red, l.green, l.blue)
     };
-    let (ambient_luma, ambient_scale) = ambient.map_or((0.0, 0.0), |a| (medium_air::display_luma(rgb(a.color)), a.brightness / unit));
-    medium_air::scaled_share(medium_air::display_luma(rgb(sun.color)), sun.illuminance / (PI * unit), ambient_luma, ambient_scale)
+    let (direct_luma, direct_scale) = (medium_air::display_luma(rgb(lights.sun_color)), lights.sun_illuminance / (PI * unit));
+    medium_air::scaled_share(direct_luma, direct_scale, medium_air::display_luma(rgb(lights.ambient_color)), lights.ambient_brightness / unit)
 }
 
 /// What [`follow_light`] hands on of its gate: this frame's answer and the settled one.
@@ -217,7 +222,8 @@ fn tune_moved(was: &AirTune, now: &AirTune) -> bool {
 fn follow_light(
     (wanted, strength_row, gates): (Option<Res<AirWanted>>, Option<Res<AirStrengthSetting>>, Gates),
     time: Res<Time<Real>>,
-    (sky, submerged, ambient): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>, Option<Res<GlobalAmbientLight>>),
+    streamer: Option<Res<crate::world::Streamer>>,
+    (sky, submerged): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>),
     suns: Query<&DirectionalLight, With<crate::sky::Sun>>,
     mut cams: Query<(&mut AirCamera, &Projection), With<FlyCam>>,
     mut state: Local<LightState>,
@@ -255,9 +261,9 @@ fn follow_light(
     let clip = projection.get_clip_from_view();
     let corner = medium_air::corner_ray_len(clip.x_axis.x, clip.y_axis.y);
     let sun = suns.iter().next();
-    let s = light_share(sun, ambient.as_deref());
+    let s = light_share(sun.and(sky.as_deref()).map(|sky| &sky.display_lights));
     let input = AirGateInput {
-        interior: sky.as_ref().is_none_or(|s| s.interior.is_some()),
+        interior: sky.is_none() || crate::sky::indoors(streamer.as_deref(), sky.as_deref()),
         submerged: submerged.is_some_and(|s| s.0),
         sun: sun.is_some(),
         fog: cam.fog,
@@ -311,6 +317,7 @@ fn follow_light(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sky::DisplayLights;
 
     /// The phase is solved once per change of its four inputs and reused while they stay.
     #[test]
@@ -450,7 +457,8 @@ mod tests {
 
     /// By night the light is the moon's where the climate has one: the gate stays open and its draws stay
     /// (the cores' too), with the moon's values; without a moon it closes. MoonlightNVSE.ini's factor is in the
-    /// light's illuminance, so the share takes it there, once, and from nowhere else.
+    /// display illuminance sky.rs publishes (`sun_illuminance`), so the share takes it there, once, and from
+    /// nowhere else.
     #[test]
     fn by_night_the_air_is_lit_by_the_moon() {
         use crate::solid_cores::tests as cores;
@@ -480,11 +488,10 @@ mod tests {
             assert_eq!((moonlit.tune, moonlit.share), (AirTune { moon: medium_air::MoonTune::START, ..by_day.tune }.lit_by(AirSource::Moon), by_day.share));
             assert_eq!(cores::cores(&mut app).len(), 1, "the cores stay");
         }
-        // The ini's factor: not applied to the share here, but in the illuminance (sky.rs `aim_sun`).
+        // The ini's factor: not applied to the share here, but in the illuminance (sky.rs `sun_illuminance`).
         app.world_mut().resource_mut::<crate::sky::SkyState>().moonlight = Some(crate::sky::MoonlightConfig { phase_brightness: true, phase_mults: [0.5; 5] });
         assert_eq!(step(&mut app).share, by_day.share);
-        let mut lights = app.world_mut().query::<&mut DirectionalLight>();
-        lights.single_mut(app.world_mut()).expect("the sun").illuminance *= 1e-6;
+        app.world_mut().resource_mut::<crate::sky::SkyState>().display_lights.sun_illuminance *= 1e-6;
         let dim = step(&mut app).share;
         assert!(dim > 0.0 && dim < by_day.share, "{dim} against {}", by_day.share);
         // No moon: closed at once, the draws gone once the reason held.
@@ -496,21 +503,17 @@ mod tests {
         assert!(step(&mut app).draws, "back at once");
     }
 
-    /// The share over the horizon, from the light as sky.rs aims it: 0 at the horizon itself, where the source
-    /// changes, next to nothing on both sides, and no step in a sweep of a hundredth of a degree; black and
-    /// broken colours give 0.
+    /// The share over the horizon, from the display light as sky.rs gives it (`sun_illuminance`): 0 at the
+    /// horizon itself, where the source changes, next to nothing on both sides, and no step in a sweep of a
+    /// hundredth of a degree; black and broken colours give 0, and so does no light at all.
     #[test]
     fn the_share_is_nothing_at_the_horizon_on_both_sides() {
-        let mut world = World::new();
-        world.spawn((DirectionalLight::default(), Transform::IDENTITY));
-        let mut lights = world.query::<(&mut DirectionalLight, &mut Transform)>();
         let unit = crate::sky::light_unit();
-        let ambient = GlobalAmbientLight { color: Color::linear_rgb(0.6, 0.6, 0.6), brightness: 0.9 * unit, ..default() };
-        let mut share = |degrees: f32| {
+        let lit = |sun_color: Color, sun_illuminance: f32, ambient_color: Color| DisplayLights { sun_color, sun_illuminance, ambient_color, ambient_brightness: 0.9 * unit };
+        let grey = Color::linear_rgb(0.6, 0.6, 0.6);
+        let share = |degrees: f32| {
             let e = degrees.to_radians();
-            let (mut light, mut t) = lights.single_mut(&mut world).expect("the light");
-            crate::sky::aim_sun(&mut light, &mut t, Vec3::new(e.cos(), e.sin(), 0.0), Vec3::Z, PI * unit, 1.0);
-            light_share(Some(&*light), Some(&ambient))
+            light_share(Some(&lit(Color::WHITE, crate::sky::sun_illuminance(e.sin(), PI * unit, 1.0, false), grey)))
         };
         assert_eq!(share(0.0), 0.0);
         assert!(share(0.01) < 0.003 && share(-0.01) < 0.003 && share(0.01) > 0.0 && share(-0.01) > 0.0);
@@ -521,19 +524,27 @@ mod tests {
             last = now;
         }
         for colour in [Color::BLACK, Color::linear_rgb(f32::NAN, 1.0, 1.0), Color::linear_rgb(f32::INFINITY, 1.0, 1.0)] {
-            let light = DirectionalLight { color: colour, illuminance: PI * unit, ..default() };
-            assert_eq!(light_share(Some(&light), Some(&ambient)), 0.0, "{colour:?}");
+            assert_eq!(light_share(Some(&lit(colour, PI * unit, grey))), 0.0, "{colour:?}");
         }
-        let black = GlobalAmbientLight { color: Color::BLACK, brightness: 0.9 * unit, ..default() };
-        assert_eq!(light_share(Some(&DirectionalLight { color: Color::BLACK, illuminance: PI * unit, ..default() }), Some(&black)), 0.0);
+        assert_eq!(light_share(Some(&lit(Color::BLACK, PI * unit, Color::BLACK))), 0.0);
+        assert_eq!(light_share(Some(&lit(Color::WHITE, f32::NAN, grey))), 0.0, "a broken illuminance");
+        assert_eq!(light_share(None), 0.0, "no sun light or no sky");
     }
 
     /// Closes the gate (true) or opens it again.
     type Close = fn(&mut App, bool);
     /// What closes the gate and opens it again.
-    const CLOSED: [(&str, Close); 3] = [
+    const CLOSED: [(&str, Close); 4] = [
         ("under water", |app, on| app.world_mut().resource_mut::<crate::underwater::CameraSubmerged>().0 = on),
         ("indoors", |app, on| app.world_mut().resource_mut::<crate::sky::SkyState>().interior = on.then(Default::default)),
+        // #5077: an interior cell without lighting of its own, the sky's interior left unset.
+        ("indoors without cell lighting", |app, on| {
+            if on {
+                app.insert_resource(crate::sky::cartographer_live_tests::test_streamer(Some(0x0001_0000)));
+            } else {
+                app.world_mut().remove_resource::<crate::world::Streamer>();
+            }
+        }),
         ("night without a moon", |app, on| app.world_mut().resource_mut::<crate::sky::SkyState>().hour = if on { 1.0 } else { 13.0 }),
     ];
 
@@ -544,6 +555,8 @@ mod tests {
         sky.climate.sunset = (18.0, 19.0);
         sky.hour = 13.0;
         sky.interior = None;
+        // The sun light below as display lighting would publish it, with no ambient.
+        sky.display_lights = DisplayLights { sun_color: Color::WHITE, sun_illuminance: 10_000.0, ..default() };
         app.insert_resource(AirWanted(true))
             .insert_resource(AirStrengthSetting(1.0))
             .init_resource::<AirOpen>()
@@ -574,5 +587,118 @@ mod tests {
         assert_eq!(start_strength(Some(2.0), 0.0), 2.0);
         // Through the tune: held to 0..=2.
         assert_eq!(AirTune::default().with_strength(start_strength(None, 1.5)).strength, 1.5);
+    }
+
+    /// The share as it was taken before LootJunkieAzza/NVForever#5080: of the `Sun` light and the
+    /// `GlobalAmbientLight` as sky.rs set them.
+    fn lights_share(sun: &DirectionalLight, ambient: &GlobalAmbientLight) -> f32 {
+        let unit = crate::sky::light_unit();
+        let rgb = |c: Color| {
+            let l = c.to_linear();
+            Vec3::new(l.red, l.green, l.blue)
+        };
+        medium_air::scaled_share(medium_air::display_luma(rgb(sun.color)), sun.illuminance / (PI * unit), medium_air::display_luma(rgb(ambient.color)), ambient.brightness / unit)
+    }
+
+    /// A sky at `hour` in a climate with a moon, its weather of the classification with the
+    /// sunlight and ambient colours given (records' bytes).
+    fn weather_sky(hour: f32, classification: u8, sunlight: [u8; 3], ambient: [u8; 3]) -> crate::sky::SkyState {
+        use fnv_world::sky::{ColorType, Weather};
+        let mut sky = crate::sky::authored_session_sky();
+        sky.climate.sunrise = (6.0, 7.0);
+        sky.climate.sunset = (18.0, 19.0);
+        sky.climate.moons = 0x83;
+        sky.hour = hour;
+        let mut cols = vec![vec![[0u8; 3]; 4]; 10];
+        cols[ColorType::SkyUpper as usize] = vec![[40, 46, 255]; 4];
+        cols[ColorType::Horizon as usize] = vec![[200, 180, 160]; 4];
+        cols[ColorType::Sunlight as usize] = vec![sunlight; 4];
+        cols[ColorType::Ambient as usize] = vec![ambient; 4];
+        sky.weather = Weather { classification, colors: cols, ..Default::default() };
+        sky
+    }
+
+    /// One frame of sky.rs `update_sky` over `sky` (no screen modifiers): the lights it set and the
+    /// display lights it published.
+    fn run_sky(sky: crate::sky::SkyState) -> (DirectionalLight, GlobalAmbientLight, DisplayLights) {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<crate::sky::SkyMaterial>::default())
+            .insert_resource(ClearColor::default())
+            .insert_resource(GlobalAmbientLight::default())
+            .insert_resource(sky)
+            .add_systems(Update, crate::sky::update_sky);
+        app.world_mut().spawn((Transform::default(), bevy::pbr::DistanceFog::default(), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+        let sun = app.world_mut().spawn((crate::sky::Sun, DirectionalLight::default(), Transform::IDENTITY)).id();
+        app.update();
+        let light = *app.world().get::<DirectionalLight>(sun).expect("the sun");
+        let ambient = app.world().resource::<GlobalAmbientLight>().clone();
+        (light, ambient, app.world().resource::<crate::sky::SkyState>().display_lights)
+    }
+
+    /// The skies the share is checked over: clear, cloudy and rain by day, clear at 17:30, at
+    /// dawn, by night with the moon (also with MoonlightNVSE.ini's factor), in a lightning
+    /// flash, and indoors.
+    fn checked_skies() -> Vec<(&'static str, crate::sky::SkyState)> {
+        let mut skies = vec![
+            ("clear noon", weather_sky(12.0, 1, [255, 240, 220], [120, 110, 100])),
+            ("clear 17:30", weather_sky(17.5, 1, [255, 200, 150], [110, 95, 90])),
+            ("dawn", weather_sky(6.6, 1, [240, 170, 120], [70, 70, 80])),
+            ("cloudy", weather_sky(13.0, 2, [180, 175, 170], [130, 130, 135])),
+            ("rain", weather_sky(15.0, 4, [120, 120, 125], [90, 92, 98])),
+            ("night", weather_sky(1.0, 1, [70, 80, 120], [30, 35, 50])),
+        ];
+        let mut ini = weather_sky(23.0, 1, [70, 80, 120], [30, 35, 50]);
+        ini.moonlight = Some(crate::sky::MoonlightConfig { phase_brightness: true, phase_mults: [0.5; 5] });
+        skies.push(("night with the ini", ini));
+        let mut flash = weather_sky(14.0, 8, [150, 150, 160], [80, 80, 90]);
+        flash.flash = [0.6, 0.6, 0.7];
+        skies.push(("lightning", flash));
+        let mut inside = weather_sky(12.0, 1, [255, 240, 220], [120, 110, 100]);
+        inside.interior = Some(fnv_world::lighting::CellLighting { ambient: [60, 50, 40], directional: [200, 180, 150], directional_fade: 0.7, ..Default::default() });
+        skies.push(("indoors", inside));
+        skies
+    }
+
+    /// Under display lighting (as tests run) the display lights sky.rs publishes are bit for bit the
+    /// lights it set, so the share is the one taken of the lights before #5080, by day, at dusk, by
+    /// night, in a flash and indoors.
+    #[test]
+    fn display_lighting_keeps_the_share_bit_for_bit() {
+        assert!(!nvf_assets::authored::physical_pbr(), "tests run under display lighting");
+        for (what, sky) in checked_skies() {
+            let (light, ambient, published) = run_sky(sky);
+            assert_eq!((published.sun_color, published.sun_illuminance.to_bits()), (light.color, light.illuminance.to_bits()), "{what}: the direct light");
+            assert_eq!((published.ambient_color, published.ambient_brightness.to_bits()), (ambient.color, ambient.brightness.to_bits()), "{what}: the ambient");
+            let (now, was) = (light_share(Some(&published)), lights_share(&light, &ambient));
+            assert_eq!(now.to_bits(), was.to_bits(), "{what}: {now} against {was}");
+            assert!(now > 0.0 && now < 1.0, "{what}: {now}");
+        }
+    }
+
+    /// Under Physical lighting sky.rs gives the sun light the physical colour and gain, and the
+    /// share once taken of it rose (clear noon from about 0.6 to about 0.9); the display lights it
+    /// publishes are those of display lighting (the display colour, `sun_illuminance` without the
+    /// gain), so the share is the display lighting's for the same weather.
+    #[test]
+    fn physical_lighting_takes_the_display_lightings_share() {
+        let unit = crate::sky::light_unit();
+        for (what, sky) in checked_skies().into_iter().filter(|(_, s)| s.interior.is_none()) {
+            let (sunlight, y, full, moon) = (sky.color(fnv_world::sky::ColorType::Sunlight), sky.sun_dir().y, PI * unit * sky.sun_scale(), sky.moon_brightness_multiplier());
+            let physical_colour = sky.physical_sun_color();
+            let (light, ambient, published) = run_sky(sky);
+            let display = light_share(Some(&published));
+            assert_eq!(published.sun_color, crate::lights::display_color(sunlight.map(crate::lights::linear_to_display)), "{what}");
+            assert_eq!(published.sun_illuminance.to_bits(), crate::sky::sun_illuminance(y, full, moon, false).to_bits(), "{what}");
+            // The physical light as sky.rs would set it, and the share once taken of it.
+            let c = physical_colour;
+            let physical = DirectionalLight { color: Color::LinearRgba(LinearRgba::rgb(c[0], c[1], c[2])), illuminance: crate::sky::sun_illuminance(y, full, moon, true), ..light };
+            let raised = lights_share(&physical, &ambient);
+            if what == "clear noon" {
+                assert!(raised > display + 0.15, "the physical light's share rose: {raised} against {display}");
+            }
+            assert_ne!(raised.to_bits(), display.to_bits(), "{what}: the mode changed the lights");
+        }
     }
 }

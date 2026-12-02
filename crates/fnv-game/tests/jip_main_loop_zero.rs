@@ -524,6 +524,46 @@ fn persistent_main_loop_keeps_its_registrar_and_does_not_collide_after_session_h
 }
 
 #[test]
+fn all_due_main_loop_callbacks_run_on_the_first_post_load_tick() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SlowHandlerWarning(Arc<AtomicUsize>);
+
+    impl<S: Subscriber> Layer<S> for SlowHandlerWarning {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            if event.metadata().fields().field("handler_context").is_some() {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                // Delay the first callback's synchronous error reporting beyond the
+                // former 12 ms cutoff without depending on script or machine speed.
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+
+    let f = fixture();
+    let mut original = game(&f);
+    original.run_query(
+        "Begin Function {}\nSetGameMainLoopCallback OwnedFailingLoopFn 1 1 1\nSetGameMainLoopCallback OwnedLoopFn 1 1 1\nEnd",
+        RunCtx::default(),
+    ).unwrap();
+    assert!(script_errors_since(&original, 0).is_empty());
+
+    let mut loaded = game(&f);
+    loaded.put_session(original.take_session());
+    assert_eq!(loaded.world.global(COUNTER).unwrap(), 0.0);
+    let warning_count = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(
+        tracing_subscriber::registry().with(SlowHandlerWarning(Arc::clone(&warning_count))),
+        || loaded.tick(),
+    );
+
+    assert_eq!(loaded.frame, 1);
+    assert_eq!(warning_count.load(Ordering::Relaxed), 1);
+    assert_eq!(script_errors_since(&loaded, 0).len(), 1);
+    assert_eq!(loaded.world.global(COUNTER).unwrap(), 1.0, "the second due callback ran on tick one");
+}
+
+#[test]
 fn main_loop_registrar_provenance_tracks_record_console_and_session_handoff() {
     let f = fixture();
     let mut g1 = game(&f);

@@ -314,8 +314,9 @@ pub struct Awareness {
     #[serde(default)]
     pub rolled_for: Option<FormId>,
     /// Targets a script's StartCombat gave it that the engine has not measured since:
-    /// not being measured yet does not hide them ([`Awareness::lose_unmeasured`]). Saved
-    /// as `GameSnapshot::scripted_combat`.
+    /// not being measured yet does not hide them (see [`Awareness::lose_unmeasured`]).
+    /// A knockout can remove the active target while the order still awaits detection.
+    /// Saved as `GameSnapshot::scripted_combat`.
     #[serde(skip)]
     pub scripted: BTreeSet<FormId>,
 }
@@ -445,9 +446,14 @@ impl Awareness {
 
     /// Forget an actor (dead, gone, no longer hostile).
     pub fn forget(&mut self, who: FormId) {
+        self.forget_target(who);
+        self.scripted.remove(&who);
+    }
+
+    /// Drop active combat and search entries, preserving any pending StartCombat order.
+    fn forget_target(&mut self, who: FormId) {
         self.targets.remove(&who);
         self.shared.remove(&who);
-        self.scripted.remove(&who);
         self.alarms.retain(|a| a.owner != who);
     }
 
@@ -482,20 +488,24 @@ impl Awareness {
     /// Category:Detection; the timers' lengths: [`Timers`]]. `may_alert`: the actor may
     /// become Alert (its package does not forbid it). Returns the change, if any.
     pub fn settle(&mut self, actor: FormId, now: f64, t: &Timers, may_alert: bool) -> Option<Change> {
-        self.alarms.retain(|a| a.expires > now);
+        self.settle_retaining(actor, now, t, may_alert, |_| false)
+    }
+
+    fn settle_retaining(&mut self, actor: FormId, now: f64, t: &Timers, may_alert: bool, retain_order: impl Fn(FormId) -> bool) -> Option<Change> {
+        self.alarms.retain(|a| a.expires > now || (a.cause == Cause::LostTarget && retain_order(a.owner)));
         // [design, #2010] Previously detected targets survive the wait to enter Lost
         // and their active search. Group sightings also retain targets (§3 of
         // docs/spec-notes/combat-groups.md), even with inverted timer overrides.
         let shared = &self.shared;
         let pending_lost = self.state == State::Combat && self.combat_target().is_none();
         self.targets.retain(|id, x| {
-            (pending_lost && x.detected.is_some())
+            retain_order(*id)
+                || (pending_lost && x.detected.is_some())
                 || self.alarms.iter().any(|a| a.owner == *id && a.cause == Cause::LostTarget)
                 || !x.hidden_since.is_some_and(|h| now - h >= t.forget_target)
                 || shared.get(id).is_some_and(|s| now - s < t.forget_target)
         });
         self.shared.retain(|id, _| self.targets.contains_key(id));
-        self.scripted.retain(|id| self.targets.contains_key(id));
         // Called by an ally and not fighting yet: it takes the alarm's owner, the first of
         // the foe's side to start, while it detects it (§2).
         if self.fighting.is_none() {
@@ -540,7 +550,7 @@ impl Awareness {
                 }
             }
             // Every target hidden (or gone) and the alert list empty.
-            (State::Lost, None, None) if self.targets.values().all(|x| x.band == Band::Hidden) => (State::Normal, None, None, None, None),
+            (State::Lost, None, None) if self.targets.iter().all(|(&id, x)| x.band == Band::Hidden && !retain_order(id)) => (State::Normal, None, None, None, None),
             _ => return None,
         };
         if to == from {
@@ -562,7 +572,6 @@ impl Awareness {
             self.fighting = None;
             self.committed = false;
             self.shared.clear();
-            self.scripted.clear();
         }
         Some(Change { actor, from, to, time: now, about, cause, at, value })
     }
@@ -610,11 +619,18 @@ pub struct Awarenesses {
     /// below 1 with a two-handed weapon drawn, or for a creature whose own run is slower
     /// (the owner's playtest list 5 items 61 and 25). Not set: 1.
     pub pace: BTreeMap<FormId, f32>,
-    /// (actor, target) pairs StartCombat made hostile whatever the records say, until
-    /// StopCombat.
+    /// Scripted hostility, including orders whose target is temporarily out of sight
+    /// or unable to fight.
     pub forced: std::collections::BTreeSet<(FormId, FormId)>,
     /// Combat groups' state: strengths, posts, flights, searches (`crate::combat_group`).
     pub tactics: crate::combat_group::Tactics,
+    /// `(actor, target) -> Game::time` until which an unreachable `Cause::Noticed` alarm
+    /// is suppressed after `actor` found no navmesh path to any point of its search
+    /// ([`Game::abandon_unreachable_alert`], #3031) [design: prevents an unseen hostile
+    /// behind a locked door or on another floor from holding an actor in `State::Alert`
+    /// indefinitely; `Band::Detected` clears the entry immediately so real sight enters
+    /// `State::Combat` with no delay].
+    pub unreachable_noticed: BTreeMap<(FormId, FormId), f64>,
     rng: u64,
 }
 
@@ -721,10 +737,11 @@ impl Game<'_> {
     /// by Aggressive and Very Aggressive actors", "Neutrals will be attacked by Very
     /// Aggressive actors", allies and friends are not], the factions combined as
     /// `GetFactionRelation` does; a Frenzied actor attacks anyone [hypothesis]. Neither may
-    /// be dead, disabled, unconscious or restrained, and `actor` not the player's
+    /// be dead, disabled or unconscious, and `actor` not the player's
     /// teammate when `other` is the player. Actors with a faction in common, or of the
     /// same base form, never attack each other [engineering choice: without it Very
     /// Aggressive creatures of one kind, neutral to each other, would fight].
+    /// A restrained actor cannot attack, but StartCombat can target it [design, #4990].
     ///
     /// Nobody attacks a ghost (SetGhost 1): "Enemies of this calling ref will not go into
     /// combat or detect an actor with this flag" [documented: GECK wiki SetGhost notes];
@@ -929,14 +946,18 @@ impl Game<'_> {
         if self.is_fixture(actor) || self.combat_disabled(actor) {
             return Some(Hostile::No);
         }
-        let out = |g: &Game, r: FormId| g.extra.get(&r).is_some_and(|e| e.dead || e.out_cold() || e.restrained);
+        let out = |g: &Game, r: FormId| g.extra.get(&r).is_some_and(|e| e.dead || e.out_cold());
+        let restrained = |r| self.extra.get(&r).is_some_and(|e| e.restrained);
         // A knocked-down player stays a target (unconscious.md §5.4) [design].
         let player_down = other == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.knocked_out.is_some() && !e.unconscious && !e.restrained);
-        if out(self, actor) || (out(self, other) && !player_down) || self.is_dead(other) {
+        if out(self, actor) || restrained(actor) || (out(self, other) && !player_down) || self.is_dead(other) {
             return Some(Hostile::No);
         }
         if self.awareness.forced.contains(&(actor, other)) {
             return Some(Hostile::Forced);
+        }
+        if restrained(other) {
+            return Some(Hostile::No);
         }
         if self.provocations.holds(actor, other) {
             return Some(Hostile::Grudge);
@@ -1050,8 +1071,14 @@ impl Game<'_> {
     /// What others do is no threat; a target it no longer would attack is forgotten.
     pub fn observe_threat(&mut self, detector: FormId, target: FormId, det: &Detection, at: [f32; 3]) {
         if !self.would_attack(detector, target) {
+            let knocked_out = self.knockout(detector).is_some() || self.knockout(target).is_some();
+            self.awareness.unreachable_noticed.remove(&(detector, target));
             if let Some(a) = self.awareness.actors.get_mut(&detector) {
-                a.forget(target);
+                if knocked_out {
+                    a.forget_target(target);
+                } else {
+                    a.forget(target);
+                }
             }
             return;
         }
@@ -1060,6 +1087,20 @@ impl Game<'_> {
         }
         let t = self.awareness_timers();
         let now = self.time;
+        match det.band {
+            Band::Detected => {
+                self.awareness.unreachable_noticed.remove(&(detector, target));
+            }
+            Band::Noticed => {
+                if let Some(&until) = self.awareness.unreachable_noticed.get(&(detector, target)) {
+                    if now < until {
+                        return;
+                    }
+                    self.awareness.unreachable_noticed.remove(&(detector, target));
+                }
+            }
+            Band::Hidden => {}
+        }
         // Nothing to keep for a hidden hostile the actor knows nothing of.
         if det.band == Band::Hidden && !self.awareness.actors.contains_key(&detector) {
             return;
@@ -1068,6 +1109,49 @@ impl Game<'_> {
         let a = self.awareness.actors.entry(detector).or_default();
         a.at = me.or(a.at);
         a.observe(target, det, at, now, &t);
+    }
+
+    /// `actor` finished a search for `about` without finding a navmesh path to any search
+    /// point (#3031) [design]: drop its unreachable alarm and suppress re-raising
+    /// `Cause::Noticed` for `about` for [`Timers::alarm`] seconds so it can return to
+    /// `Normal` and carry out its package. Real detection (`Band::Detected`) clears the
+    /// suppression immediately and enters `Combat`.
+    pub fn abandon_unreachable_alert(&mut self, actor: FormId, about: FormId) {
+        let t = self.awareness_timers();
+        let now = self.time;
+        self.awareness.unreachable_noticed.insert((actor, about), now + t.alarm);
+        let Some(a) = self.awareness.actors.get_mut(&actor) else { return };
+        match a.state {
+            State::Alert => {
+                a.alarms.retain(|x| x.owner != about);
+                self.awareness.tactics.searched.remove(&(actor, about));
+            }
+            State::Lost => {
+                a.alarms.retain(|x| !(x.owner == about && x.cause == Cause::Noticed));
+                if let Some(target) = a.targets.get_mut(&about).filter(|x| x.band == Band::Noticed) {
+                    target.band = Band::Hidden;
+                    target.hidden_since.get_or_insert(now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `actor` was moved to another space (`MoveTo` / `Ai::relocate`, #3031) [design]:
+    /// alarms carry coordinates without a space, so drop alarms from the previous space
+    /// and any unreachable-noticed cooldowns from it.
+    pub fn clear_stale_space_alarms(&mut self, actor: FormId) {
+        let now = self.time;
+        self.awareness.unreachable_noticed.retain(|&(a, _), _| a != actor);
+        if let Some(a) = self.awareness.actors.get_mut(&actor) {
+            a.alarms.clear();
+            for target in a.targets.values_mut() {
+                if target.band == Band::Noticed {
+                    target.band = Band::Hidden;
+                    target.hidden_since.get_or_insert(now);
+                }
+            }
+        }
     }
 
     /// `detector` would attack `target` only as a Very Aggressive actor attacks a
@@ -1148,16 +1232,22 @@ impl Game<'_> {
 
     /// After a round's pairs, before [`Game::settle_awareness`], with the old pairs
     /// forgotten (`Detections::forget_older_than`): a target whose pair is not in the table
-    /// counts as hidden ([`Awareness::lose_unmeasured`]), and a Lost actor that is not
-    /// among `drawn` (the actors this round measured: the loaded area) gives its search up
-    /// in time ([`Awareness::give_up_search`]) (#3390). Only the engine's rounds call this,
+    /// counts as hidden ([`Awareness::lose_unmeasured`]), and a Lost actor outside the
+    /// loaded area gives its search up in time ([`Awareness::give_up_search`], #3390).
+    /// Only the engine's rounds call this,
     /// and a round measures every pair within reach (none waits its turn): without them
     /// (headless runs) nothing is ever measured, and that hides nobody.
     ///
     /// Left as they are: actors with their AI off (SetActorsAI 0, `tai`), which measure
     /// nothing and do not search; and the player as a target while nobody's sight of the
     /// player is measured (`tdetect`, the test aid that leaves the player unseen).
-    pub fn lose_unmeasured(&mut self, drawn: &BTreeSet<FormId>) {
+    pub fn lose_unmeasured(&mut self, loaded: &BTreeSet<FormId>) {
+        // Loaded actors can go unmeasured because of distance or knockout. An
+        // unmeasured initial order can also wait for its first measurement offscreen.
+        let actors = &self.awareness.actors;
+        self.awareness.forced.retain(|(actor, target)| {
+            (loaded.contains(actor) && loaded.contains(target)) || actors.get(actor).is_some_and(|a| a.scripted.contains(target))
+        });
         let t = self.awareness_timers();
         let now = self.time;
         let ids: Vec<FormId> = self.awareness.actors.keys().copied().filter(|&id| !self.ai_off(id)).collect();
@@ -1165,7 +1255,7 @@ impl Game<'_> {
         for id in ids {
             let Some(a) = self.awareness.actors.get_mut(&id) else { continue };
             a.lose_unmeasured(now, |o| (o == FormId::PLAYER_REF && !detection.measures_player) || detection.pairs.contains_key(&(id, o)));
-            if !drawn.contains(&id) {
+            if !loaded.contains(&id) {
                 a.give_up_search(now, &t);
             }
         }
@@ -1178,11 +1268,21 @@ impl Game<'_> {
     pub fn settle_awareness(&mut self) {
         let t = self.awareness_timers();
         let now = self.time;
+        // Knockout and other temporary attack restrictions can empty the target list.
+        // A script's order lives separately so a later detection can resume the fight.
+        let mut forced = std::mem::take(&mut self.awareness.forced);
+        forced.retain(|&(actor, target)| {
+            self.present(actor) && !self.is_dead(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor)
+                && (target == FormId::PLAYER_REF || self.present(target)) && !self.is_dead(target)
+        });
+        self.awareness.forced = forced;
+        self.awareness.unreachable_noticed.retain(|_, until| *until > now);
         self.share_sightings();
         let ids: Vec<FormId> = self.awareness.actors.keys().copied().collect();
         for id in ids {
             if !self.present(id) || self.is_dead(id) || self.extra.get(&id).is_some_and(|e| e.dead) {
                 self.awareness.actors.remove(&id);
+                self.awareness.unreachable_noticed.retain(|&(a, _), _| a != id);
                 self.provocations.calm(id);
                 self.awareness.tactics.calm(id);
                 continue;
@@ -1194,7 +1294,6 @@ impl Game<'_> {
                 if let Some(a) = self.awareness.actors.remove(&id).filter(|a| a.state != State::Normal) {
                     self.awareness.changes.push(Change { actor: id, from: a.state, to: State::Normal, time: now, about: None, cause: None, at: None, value: None });
                 }
-                self.awareness.forced.retain(|(a, _)| *a != id);
                 self.provocations.calm(id);
                 self.awareness.tactics.calm(id);
                 continue;
@@ -1213,11 +1312,15 @@ impl Game<'_> {
                 a.targets.keys().copied().chain(a.alarms.iter().map(|x| x.owner)).filter(|&o| gone(o)).collect()
             };
             let may_alert = !self.no_combat_alert(id);
+            let forced = &self.awareness.forced;
             let a = self.awareness.actors.get_mut(&id).expect("listed");
+            // A knockout can remove the target before the first usable measurement.
+            // The pending marker follows the order's lifetime, even with no active target.
+            a.scripted.retain(|&target| forced.contains(&(id, target)));
             for o in gone {
-                a.forget(o);
+                a.forget_target(o);
             }
-            let change = a.settle(id, now, &t, may_alert);
+            let change = a.settle_retaining(id, now, &t, may_alert, |target| forced.contains(&(id, target)));
             if self.tweaks.hostiles_prefer_player {
                 self.prefer_player(id, change.is_some_and(|c| c.to == State::Combat));
             }
@@ -1250,7 +1353,7 @@ impl Game<'_> {
                     self.detection_bark(id, about, topic);
                 }
             }
-            if state == State::Normal && self.awareness.actors.get(&id).is_some_and(|a| a.alarms.is_empty() && a.targets.is_empty()) {
+            if state == State::Normal && self.awareness.actors.get(&id).is_some_and(|a| a.alarms.is_empty() && a.targets.is_empty() && a.scripted.is_empty()) {
                 self.awareness.actors.remove(&id);
             }
         }
@@ -1442,10 +1545,17 @@ impl Game<'_> {
     /// `Settings::evaluate`) is exactly that only by coincidence. So an enemy a script set
     /// on the player that was measured and then left behind is not taken for one [design].
     pub(crate) fn restore_scripted_combat(&mut self, saved: Option<&BTreeSet<(FormId, FormId)>>) {
+        if let Some(saved) = saved {
+            // A pending order can be saved while knockout keeps its target inactive.
+            for &(actor, target) in saved.intersection(&self.awareness.forced) {
+                self.awareness.actors.entry(actor).or_default().scripted.insert(target);
+            }
+            return;
+        }
         let untouched = |x: &Target| x.band == Band::Detected && x.value == STARTED_VALUE && x.detected.is_some() && x.hidden_since.is_none();
-        for &(actor, target) in saved.unwrap_or(&self.awareness.forced) {
+        for &(actor, target) in &self.awareness.forced {
             let Some(a) = self.awareness.actors.get_mut(&actor) else { continue };
-            if a.targets.get(&target).is_some_and(|x| saved.is_some() || untouched(x)) {
+            if a.targets.get(&target).is_some_and(untouched) {
                 a.scripted.insert(target);
             }
         }
@@ -1458,9 +1568,18 @@ impl Game<'_> {
     /// other (`Awareness::settle`) [engineering choice]. The target's combat group (the
     /// catalogue's second case) is not built: there are no combat groups yet.
     pub fn start_combat(&mut self, actor: FormId, target: FormId) {
-        // A fixture or combat-disabled actor takes no combat target (`Game::is_fixture`,
-        // `Game::combat_disabled`, issue #2431).
-        if actor == FormId::PLAYER_REF || actor == target || self.is_dead(actor) || self.is_dead(target) || self.is_fixture(actor) || self.combat_disabled(actor) {
+        // A fixture, combat-disabled, or restrained actor takes no combat target
+        // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431; SetRestrained 1
+        // blocked StartCombat Player with IsInCombat=0, GetLifeState=5 [observed:
+        // 2026-11-25, FNV 1.4.0.525, w6d8_09_set_restrained_lifestate_and_combat]).
+        if actor == FormId::PLAYER_REF
+            || actor == target
+            || self.is_dead(actor)
+            || self.is_dead(target)
+            || self.is_fixture(actor)
+            || self.combat_disabled(actor)
+            || self.extra.get(&actor).is_some_and(|e| e.restrained)
+        {
             return;
         }
         self.awareness.forced.insert((actor, target));
@@ -1505,6 +1624,7 @@ impl Game<'_> {
     /// StartCombat forced on it is undone. It may start again on what it perceives next.
     pub fn stop_combat(&mut self, actor: FormId) {
         self.awareness.forced.retain(|(a, _)| *a != actor);
+        self.awareness.unreachable_noticed.retain(|&(a, _), _| a != actor);
         self.provocations.calm(actor);
         self.awareness.tactics.calm(actor);
         self.forgive_crimes(actor);
@@ -2009,3 +2129,7 @@ mod tests {
         assert!(State::Lost.in_combat() && !State::Normal.in_combat() && !State::Combat.searching());
     }
 }
+
+#[cfg(test)]
+#[path = "w6d8_restrained_combat_tests.rs"]
+mod w6d8_restrained_combat_tests;

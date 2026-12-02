@@ -503,3 +503,60 @@ condition, if any, is the record's (not looked at beyond its entry).
 
 Checks: `fnv-game` `aid::tests::better_healing_multiplies_restored_health_only` (the
 captured figures); smoke `perk-better-healing`.
+
+### `GetWeaponAnimType` mapping across `DNAM.animation_type` [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p3_30_get_weapon_anim_type_all_14` (`tools/capture/nvse/catalogs/wave6d6_weapon_anim_type.json`)]: Unarmed returns `1`, codes `0..=5` and `7..=12` map to `1,2,3,4,4,5` and `5,7,8,9,10,11`, and code `13` (`OneHandThrown`, `ThrowingKnife` `0x161246`) returns **`9`** (same as `OneHandGrenade` `10`); code `6` (`TwoHandAutomatic`) remains `[hypothesis: 6]`:
+
+```text
+PROBE|w6d6p3_30_get_weapon_anim_type_all_14|un=1|0..6=0:1,1:2,2:3,3:4,4:4,5:5,3:4|7..13=7:5,8:7,9:8,10:9,11:10,12:11,13:9
+```
+
+### Player `AddPerk` rank cap at `DATA.ranks` [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_14_multirank_and_addperk_cap` (`tools/capture/nvse/catalogs/wave6d6_addperk_rank_cap.json`)]: Repeated `Player.AddPerk` calls cap at `PERK.DATA.ranks` (`DemolitionExpert` capped at `3` after 4 calls, `Toughness` capped at `2` after 4 calls, `BloodyMess` capped at `1` after 3 calls):
+
+```text
+PROBE|w6d6p2_14_multirank_and_addperk_cap|dem=100.0,100.0,100.0(rk=3)|tgh=0.0,0.0(rk=2)|sl=10.0,10.0|bmRk=1|npc(has=0,rk=0)
+```
+
+### Equal-priority perk entry LIFO execution order [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6_13_perk_mod_ep34_set_add_mul_order` (`tools/capture/nvse/catalogs/wave6d6_perk_entry_lifo.json`)]: Equal-priority perks execute in **LIFO (reverse `AddPerk`) order** — most recently added perk runs first, oldest added perk runs last (`penStd`: Steady Set 0 -> Penalty +1 = `1.000`; `stdPen`: Penalty +1 -> Steady Set 0 = `0.000`; `penFs+td`: TD `*0.8` -> FS `*1.2` -> Penalty `+1` = `10.600`):
+
+```text
+PROBE|w6d6_13_perk_mod_ep34_set_add_mul_order|penStd=1.000(+fs=1.000)|stdPen=0.000(+fs=0.000)|penFs=13.000(+td=10.600)
+```
+
+[design] `perk_order` records known player acquisition order across snapshots
+and co-op character transfer. Perks with no recorded order follow tracked ones in
+FormID order (including old saves, FOS imports and direct aid grants). Story rollback
+keeps a perk's existing position when available and appends it when restoring a
+removed perk. A rank increase keeps the acquisition position, and requests at or
+above the rank cap retain the saved rank without rerunning the perk's quest stage.
+
+### `GetPerkModifier` tab-0 target actor forwarding (`EP 56/58/1/2`) [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_15_ep56_ep58_and_other_actor` (`tools/capture/nvse/catalogs/wave6d6_getperkmodifier_other.json`)]: `GetPerkModifier` passes the supplied actor reference as `other` for tab-0 conditions (`GetDetected` on `TheProfessional` -> `120.0`, `Ninja` EP 1 -> `11.50` and EP 2 -> `125.0`), and stacks EP 56 (`Toughness +3`, `Stonewall +5`, `HitTheDeck +25`) and EP 58 (`ShotgunSurgeon 10`, `PiercingStrike 15`):
+
+```text
+PROBE|w6d6p2_15_ep56_ep58_and_other_actor|ep56(10,kn,gr,sw)=13.0,18.0,38.0,18.0|ep58(sg,kn,10)=10.0,15.0,0.0|prf=120.0|nnj(1,2)=11.50,125.0
+```
+
+- When both optional form arguments (`tabs[0]` and `tabs[1]`) resolve to actor references (including leveled `LVLN`/`LVLC` and `TempCloneForm` actors), `GetPerkModifier` prefers `tabs[1]` over `tabs[0]` as `other` [design].
+
+### Wave 6D-6 perk entry points, abilities, teammate alt-ranks, and weight perks [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted; `tools/capture/nvse/catalogs/wave6d6_promote_observed.json`), `w6d6p2_03_dt_ammo_mod_and_perk_order`, `w6d6_12_perk_mod_ep0_weapon_target_tabs`, `w6d6_16_perk_mod_combat_utility_eps`, `w6d6p2_17_teammate_npc_and_alt_rank`, `w6d6_19_weight_perks_packrat_heavyweight_hoarder`, `w6d6p2_22_perk_abilities_settled`]:
+  - Hollow Point ammo (`x1.75` damage, `x3` DT) against `DT=5` yields `(38.5 - 15) * 0.75 = 17.625`.
+  - EP 0 weapon + target tab stacking: `ConfirmedBachelor` (`x1.1`) * `Cowboy` (`x1.25`) = `137.50`; omitted target returns base `100.00`.
+  - 13 combat/utility EPs (`6, 22, 36, 37, 38, 40, 43, 53, 54, 57, 59, 72, 73`), weight perks (`PackRat` `2.00 -> 0.50`, `Heavyweight` `12.00 -> 6.00`, `Hoarder` CarryWeight `200 -> 190`), settled abilities (`Finesse +5`, `BuiltToDestroy +3`, `SmallFrame +1 AGI`, `ActionBoy +15/+30 AP`, `Toughness` leaves DT AV `0`), and teammate alt-ranks (`alt=1, all1=1`; NPC `AddPerk` no-op `has=0, rk=0`):
+
+```text
+PROBE|w6d6p2_03_dt_ammo_mod_and_perk_order|std=12.750|hp=17.625|hpTgh=17.625|sgNoSrg=17.625|sgSrg=17.625
+PROBE|w6d6_12_perk_mod_ep0_weapon_target_tabs|noArg=100.00|rev=100.00|las=100.00|flm=100.00|10M=110.00|10F=110.00|revM=137.50
+PROBE|w6d6_16_perk_mod_combat_utility_eps|e6=100.00|e22=125.0|e36=100.0|e37=1.25|e38=1.50|e40=18.0|e43=1.30|e53=2.0|e54=1.0|e57=2.0|e59=1.50|e72=125.0|e73=6.0
+PROBE|w6d6p2_17_teammate_npc_and_alt_rank|p(alt=1,rk=0,all1=1)|tm(0=0.0,1=0.0,nAlt=0)|npcBm(pm=100.00,rk=0,has=0,all0=-1)
+PROBE|w6d6_19_weight_perks_packrat_heavyweight_hoarder|cw(0,hrd)=200.0,190.0|kn2(0,pr)=2.00,0.50|sl(0,hw)=12.00,6.00|sl+amr(hw)=16.00
+PROBE|w6d6p2_22_perk_abilities_settled|cc(0,fin+btd)=5.0,13.0|ag(0,sf)=5.0,6.0|ap(0,ab1,ab2)=80.0,98.0,113.0|dt(0,t1,t2)=0.0,0.0,0.0
+```

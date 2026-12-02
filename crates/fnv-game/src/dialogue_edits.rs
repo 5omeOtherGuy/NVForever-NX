@@ -18,6 +18,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "said_history_tests.rs"]
+mod said_history_tests;
+
 /// The edited copies and what follows from them.
 #[derive(Debug, Clone, Default)]
 pub struct Edited {
@@ -221,12 +225,18 @@ impl<'a> Game<'a> {
         ok
     }
 
-    /// Replace the choice at `position`; false when there is none there [documented:
-    /// TopicInfoReplaceChoice; hypothesis: nothing past the end].
+    /// Replace the choice at `position`; negative positions clamp to index 0 when the
+    /// choice list is non-empty, while positions past the end do nothing [documented:
+    /// TopicInfoReplaceChoice; observed: 2026-11-25, FNV 1.4.0.525 + SUP NVSE 855,
+    /// w6d9p2_16_replace_choice_neg_multi: n(10->10)|neg(chg0=1,chgLast=0)|rest=1;
+    /// design: non-finite positions (NaN/inf) are rejected as no-ops].
     pub(crate) fn replace_choice(&mut self, info: FormId, topic: FormId, position: f64) -> bool {
-        let at = position as i64;
-        let fits = self.dialogue_view().info(&info).is_some_and(|d| at >= 0 && (at as usize) < d.choices.len());
-        fits && self.edit_info(info, |d| d.choices[at as usize] = topic)
+        if !position.is_finite() {
+            return false;
+        }
+        let at = if position < 0.0 { 0usize } else { position as usize };
+        let fits = self.dialogue_view().info(&info).is_some_and(|d| at < d.choices.len());
+        fits && self.edit_info(info, |d| d.choices[at] = topic)
     }
 
     /// Write a line's DATA flags and the two rules read from them (Say Once, Goodbye).
@@ -241,7 +251,7 @@ impl<'a> Game<'a> {
     /// Whether the line has been said, for its Say Once flag: a value a script set first,
     /// else whether any actor said it.
     pub fn said_once(&self, info: FormId) -> bool {
-        self.dialogue_edits.said_once.get(&info).copied().unwrap_or_else(|| self.said.iter().any(|&(_, i)| i == info))
+        self.dialogue_edits.said_once.get(&info).copied().unwrap_or_else(|| self.said.contains_info(info))
     }
 
     /// Set the line's said-once value: `bake` writes it into the said lines the save
@@ -253,10 +263,14 @@ impl<'a> Game<'a> {
             if said {
                 self.said.insert((FormId(0), info));
             } else {
-                self.said.retain(|&(_, i)| i != info);
+                self.said.remove_info(info);
             }
         } else {
             self.dialogue_edits.said_once.insert(info, said);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "w6d9_replace_choice_neg_tests.rs"]
+mod w6d9_replace_choice_neg_tests;

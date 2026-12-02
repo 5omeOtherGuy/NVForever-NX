@@ -6,6 +6,7 @@ use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+
 /// xNVSE's outer list contains one path array per current objective target; each
 /// path ends with the target (GECK wiki GetCurrentQuestObjectiveTeleportLinks).
 /// SUP's Alt interface instead returns the first visible marker of each path.
@@ -50,6 +51,10 @@ pub struct OtherState {
     /// The immutable placed-door graph, built lazily; run-time lock state is read
     /// for every route. Not persisted or rebuilt on each minimap callback.
     pub objective_doors: Option<crate::quest_targets::DoorGraph>,
+    /// Last objective index returned by GetCurrentObjective (0 initially, retained after
+    /// completion or ClearActiveQuest until another active quest has an open objective)
+    /// [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30, w6d9p2_05_getcurrentobjective_details].
+    pub last_current_objective: i32,
     /// The plugin and the script whose code made the extender call now running
     /// (`Exec::ext_call`); "" and `None` for the console, a query or a runtime script.
     pub plugin: String,
@@ -429,9 +434,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: AddSpellNS] AddSpell without its message.
+        // [documented: AddSpellNS] AddSpell without its message, with a void return.
         "addspellns" => {
             let (Some(a), Some(s)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
+            if g.data.sig(g.unclone(s)) != Some(*b"SPEL") {
+                return Some(Ok(zero));
+            }
             if let Err(e) = crate::functions::console::call_words(g, Some(a), "AddSpell", &[format!("{:08X}", s.0)], "AddSpellNS") {
                 return Some(Err(e));
             }
@@ -488,12 +496,20 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             });
             XVal::Ref(hit.and_then(|h| h.form).unwrap_or(0))
         }
-        // [documented: GetCurrentObjective] the active quest's first objective shown and
-        // not done [hypothesis: which objective counts as current], else -1 [hypothesis].
+        // [documented: GetCurrentObjective] the active quest's open displayed objective
+        // [hypothesis: lowest-index tie-break when multiple objectives are displayed, since
+        // w6d9p2_05 displayed 30 then 10 where 10 is both lowest and most-recently-displayed];
+        // 0 before any active objective and retains the last active objective index after all
+        // objectives complete or ClearActiveQuest [observed: 2026-11-25, FNV 1.4.0.525 +
+        // JIP LN 57.30, w6d9p2_05_getcurrentobjective_details:
+        // orig=00000000,co0=0|coF=10,coS=10|d30=10,all=10,clr=10].
         "getcurrentobjective" => {
-            let q = g.ui.active_quest.unwrap_or(FormId(0));
-            let st = g.quest_state(q);
-            XVal::Num(st.objectives.iter().find(|(_, o)| o.displayed && !o.completed).map_or(-1.0, |(&i, _)| f64::from(i)))
+            let cur = g
+                .ui
+                .active_quest
+                .and_then(|q| g.quest_state(q).objectives.iter().find(|(_, o)| o.displayed && !o.completed).map(|(&i, _)| i))
+                .unwrap_or(g.other.last_current_objective);
+            XVal::Num(f64::from(cur))
         }
         // [documented: GetDefaultForms; GetNthDefaultForm; SetNthDefaultForm] the DOBJ
         // list [hypothesis: the game's own systems keep reading the record's].
@@ -633,9 +649,6 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: Sv_Set; observed: nvse-fifth, `Sv_Set "n=%g" 3 sText` leaves the
-        // string empty] it does nothing [hypothesis: the function is left over].
-        "sv_set" => zero,
         // [documented: GetSoldItemInvRef; observed: outside an OnSell 00000000; OnSell is
         // not sent yet].
         "getsolditeminvref" => XVal::Ref(0),
@@ -750,9 +763,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let out = match name {
                 "addpackageat" => {
                     let Some(p) = form(args, 0) else { return Some(Ok(zero)) };
-                    // -1 appends and gives the index of the last package before it; an
-                    // index past the end gives -1 and adds nothing [observed: nvse-seventh,
-                    // Doc's 10 packages: -1 gave 9, 99 gave -1, 0 gave 0].
+                    // Non-PACK forms return 0 without mutating the list, and -1 append on
+                    // an empty list returns 0 (not -1), while on a non-empty list of n it
+                    // returns n - 1 [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30,
+                    // w6d8p2_03_package_list_add_remove_doc: add0=0 cnt1=10 addEnd=9
+                    // cnt2=11 addHi=-1 addBad=0 cntBad=11 emp=0 addEmp=0 cntAE=1].
+                    if g.data.sig(p) != Some(*b"PACK") {
+                        return Some(Ok(zero));
+                    }
                     let i = num(args, 1, -1.0) as i64;
                     let n = list.len();
                     match usize::try_from(i) {
@@ -763,7 +781,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                         Ok(_) => XVal::Num(-1.0),
                         Err(_) => {
                             list.push(p);
-                            XVal::Num(n as f64 - 1.0)
+                            XVal::Num(n.saturating_sub(1) as f64)
                         }
                     }
                 }
@@ -870,6 +888,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                     return Some(Err("model replacement after temporary scene placement is not supported yet".into()));
                 }
                 g.field_overrides.insert((f, format!("{sub}/")), XVal::Str(path));
+                if name == "setmodelpath" {
+                    return Some(Ok(XVal::Num(1.0)));
+                }
             }
             zero
         }
@@ -908,7 +929,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // equipped weapon (1, 2, 4 for mods 1–3).
         "setequippedweaponmodflags" => {
             let a = subject.unwrap_or(FormId(0));
-            let m = (num(args, 0, 0.0) as i64 as u32 & 7) as u8;
+            // Values outside 0..=7 are ignored, preserving existing mod flags
+            // [observed: w6d6p2_29_set_mod_flags_edges].
+            let raw = num(args, 0, -1.0);
+            if !raw.is_finite() || raw.fract() != 0.0 || !(0.0..=7.0).contains(&raw) {
+                return Some(Ok(zero));
+            }
+            let m = raw as u8;
             if let Some(w) = crate::functions::items::equipped_weapon(g, a) {
                 if let Ok(inv) = g.world.inventory_mut(a) {
                     let worn = inv.groups().find(|(i, e, _)| *i == w && e.equipped).map(|(_, e, _)| e);
@@ -923,3 +950,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
     };
     Some(Ok(v))
 }
+
+#[cfg(test)]
+#[path = "w6d8_addpackageat_tests.rs"]
+mod w6d8_addpackageat_tests;

@@ -115,14 +115,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `npc-weapon-mods`: NPC weapon mods
 
-- On the page: On: NPCs have a level-scaled chance (10%-60%, +2%/level) for their main weapon to spawn with random weapon mods. Off: NPC weapons have no extra mods, as in the original.
+- On the page: On: NPCs' main weapons can spawn with random mods, a level-scaled chance (10%-60%, +2%/level).
+  Off: none, as in the original.
 - In full: Off by default. When on, each non-player NPC (`NPC_`, including leveled `LVLN` picks) rolls once when its main weapon is outfitted for a `Min(60, Max(10, Level * 2))`% chance to attach 1-3 random weapon mods from the weapon's valid `WMI1`-`WMI3` slots, without overwriting already-modded weapons or re-rolling across ticks. Never reads `jip_nvse.ini` (`docs/design/extender-compat.md` §8.4). Follows JIP LN NVSE Plugin `57.30` (`https://www.nexusmods.com/newvegas/mods/58277`) `jip_nvse.ini` `[GamePatches]` `bNPCWeaponMods` (`uWMChancePerLevel=2`, `uWMChanceMin=10`, `uWMChanceMax=60`; no DLL or source consulted): "When enabled, all NPCs will have a chance for their main weapon to include weapon mods. The chance is based on each NPC's level - the higher the level, the greater the chance. The type of mod(s) is selected randomly from the ones available for the particular weapon. Weapons have a chance to include multiple mods, though 2 mods is rare, and a fully-modded weapon is uncommon." NVForever's deterministic per-NPC seed, multi-mod probability curve, and single-roll tracking are NVForever's own (`[design]`, `docs/spec-notes/npc-weapon-mods.md`, #3876).
 - Registered in `engine/nvf-play/src/tweaks.rs`
 
 ### `sneak-bounding-box`: Crouch height collision
 
-- On the page: On: crouching shrinks collision height for you and crouching human companions
-  to fit under low spaces, holding sneak if headroom is blocked. Off: fixed standing height.
+- On the page: On: crouching lowers your and human companions' collision to fit under low spaces, holding sneak if
+  the head is blocked. Off: standing height.
 - In full: Default Off (vanilla keeps the standing character collider height while sneaking).
   When On, crouching scales the collision capsule height for the player and crouching human
   companions so they can move under low clearances, and keeps sneak active if overhead
@@ -324,9 +325,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `localized-dt-dr`: Localized armor DT/DR
 
-- On the page: On: head hits use only worn head armor DT/DR and body hits only worn body
-  armor; explosions use all worn armor and innate DT/DR still applies. Off: full worn armor
-  everywhere.
+- On the page: On: head hits use only head armor DT/DR, body hits only body armor; explosions use all armor,
+  innate DT/DR still applies. Off: full worn armor.
 - In full: Default Off (vanilla sums all worn armor DT/DR across head and body slots on
   every hit). When On, head hits benefit only from worn head-slot armor DT/DR and body hits
   benefit only from worn body-slot armor DT/DR, while explosions still apply full worn armor
@@ -339,8 +339,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `quantity-select-short-keys`: Quantity select shortcuts
 
-- On the page: In inventory, container and barter menus, Shift transfers or drops the whole
-  stack, Ctrl acts on one item, and weightless container stacks open the quantity prompt.
+- On the page: In inventory, container and barter menus, Shift transfers or drops the whole stack, Ctrl one item, and
+  weightless container stacks ask a quantity.
 - In full: Off by default (unmodded menu behaviour unchanged). On: in Inventory, Container
   and Barter menus, holding Shift transfers or drops the entire stack and holding Ctrl
   transfers or drops a single item without opening the quantity prompt (Shift takes
@@ -363,7 +363,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `reports-delete`: Reports already sent
 
 - On the page: Delete them now asks the server to delete every report this PC sent (within 7
-  days) and drops unsent ones; later reports get a new ID.
+  days) and drops unsent ones; later reports get a new ID. A report not sent yet that could not
+  be deleted or read is counted, with the folder to remove it from by hand.
 - In full: Delete them now asks the server to delete every report this PC sent (done within
   7 days) and drops the ones not sent yet; later reports, this session's too, get a new ID
 - More: docs/design/player-reports.md
@@ -407,9 +408,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `kill-in-conversation`: Players can kill NPCs in conversation
 
-- On the page: On: a player can hurt and kill an NPC another player is talking to (nothing
-  else can meanwhile). Off: nobody can until the talk ends. The host's choice counts for
-  everyone.
+- On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
+  The host's choice counts for all.
 - Registered in `engine/nvf-play/src/coop_talk.rs`
 
 ### `coop-connection`: Co-op connection
@@ -532,18 +532,19 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `upscaler`: Upscaler
 
-- On the page: FSR 3.1 or NVIDIA DLSS rebuilds the world at display resolution, at the mode
-  below. DLSS needs an NVIDIA RTX card and its files in the dlss folder.
-- In full: Reconstruct the world at display resolution with FSR 3.1 or NVIDIA DLSS, at the
-  Upscaling mode below. Disables MSAA, FXAA, SMAA and TAA while active. Menus stay sharp.
-  Requires Vulkan; unsupported devices keep native rendering. DLSS needs an NVIDIA RTX
+- On the page: SGSR 2, FSR 3.1 and NVIDIA DLSS rebuild the world at display resolution.
+  DLSS needs an NVIDIA RTX card and its files in the dlss folder.
+- In full: Reconstruct the world at display resolution with SGSR 2, FSR 3.1 or NVIDIA DLSS.
+  Off is the default. Upscaling replaces MSAA, FXAA, SMAA and TAA. Menus draw at display
+  resolution. SGSR 2 uses built-in WGSL compute shaders. FSR and DLSS require Vulkan.
+  Unsupported devices keep native rendering. DLSS needs an NVIDIA RTX
   graphics card and NVIDIA's DLSS files in the dlss folder beside nvforever.exe (NVForever
   ships none). With the files there when the game starts, every choice takes effect at once;
   files put there later are found at the next start, so DLSS chosen until then reads DLSS
-  (restart) (loading a save starts the game again). Sharpening controls FSR sharpening.
-  Frame generation needs an upscaler.
+  (restart) (loading a save starts the game again). Sharpening controls FSR and SGSR 2 sharpening.
+  Frame generation works with FSR 3.1 and DLSS according to its own requirements.
 - Command-line switches: `--upscaler`, `--upscaler-quality`, `--fsr`
-- More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md
+- More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `upscaler-quality`: Upscaling mode
@@ -557,7 +558,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   very high resolutions only. Takes effect at once. With Upscaler Off there is nothing to
   set.
 - Command-line switches: `--upscaler-quality`, `--upscaler`, `--fsr`
-- More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md
+- More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `dlss-model`: DLSS model
@@ -596,8 +597,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   1920x1080 on an RTX 4070, 2x added about 0.8 ms a frame, 4x about 1.3 ms and 8x about 2.3
   ms (Goodsprings and Novac at noon); FXAA, SMAA and TAA cost less than 4x. Where the
   processor sets the pace (the Strip at night) the choice costs next to nothing. While an
-  upscaler (FSR 3.1 or DLSS) is on it does the anti-aliasing itself, so this row reads Off
-  (upscaling active); your choice comes back when Upscaler is Off.
+  upscaler is active it handles anti-aliasing. The row is hidden while an upscaler is
+  selected. Your saved choice comes back when Upscaler is Off.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--msaa`, `--graphics-only`
@@ -695,9 +696,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `caravan-tips`: Caravan tips
 
-- On the page: On: the Caravan table says what the chosen card does and why a card can't be
-  played, and the menu has a Tips button. Off: only the game's short messages. Not in
-  the original.
+- On the page: On: the Caravan table explains the chosen card and why one can't be played; the menu has Tips.
+  Off: the game's messages. Not in the original.
 - Registered in `engine/nvf-play/src/caravan.rs`
 
 ### `dynamic-crosshair`: Dynamic crosshair
@@ -720,8 +720,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `location-load-screens`: Location-specific loading screens
 
-- On the page: On: prefer loading screens matching the destination cell or worldspace over
-  generic screens. Off: mix matching and generic loading screens as in the original.
+- On the page: On: prefer loading screens that match the destination cell or worldspace. Off: mix them with
+  generic screens, as in the original.
 - In full: Default Off (vanilla mixes generic loading screens into the same pool as
   location-specific `LSCR` records). When On, destination-matching location-specific `LSCR`
   records are always preferred over generic loading screens, falling back to generic screens
@@ -901,7 +901,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: The upscaler drawing now: its name and mode, and the sizes the world is drawn
   at and rebuilt to. Off and the window's size while nothing upscales.
 - In full: The upscaler that draws now: its name and mode, the size the world is drawn at
-  and the size it is rebuilt to (with FSR 3.1 from its mode, with DLSS the size DLSS chose),
+  and the size it is rebuilt to (with SGSR 2 or FSR 3.1 from its mode, with DLSS the size DLSS chose),
   and with DLSS the model asked for. Reads Off and the window's size while nothing upscales,
   also when the upscaler asked for cannot run on this computer. Follows a change within a
   frame or two, showing the upscaler without sizes until then.
@@ -1020,6 +1020,43 @@ in `engine/nvf-play/src/pause.rs` (`row_note`, `AUTOMATIC_INPUT_NOTE`) and
   fall or an explosion goes off near you. Kept as "Rumble" in [Controller].
 - In full: harder for a heavier weapon. Kept in [Controller] of NVForever.ini.
 
+### Hold time
+
+- On the page: Left/Right or A: how long a button is held before a Hold binding acts. Kept
+  as "Hold Time" in [Controller].
+- In full: 0.25, 0.3, 0.4 (the default), 0.5, 0.6 or 0.8 seconds, for every Hold binding
+  the player makes ("Hold X"); the holds built into another control (holding Menu Mode for
+  the light) keep their own times. With a controller only. docs/design/controller.md §2a.
+
+### Double-tap window
+
+- On the page: Left/Right or A: how soon the second press of a Double-tap binding must come.
+  Kept as "Double Tap Window" in [Controller].
+- In full: 0.2, 0.25, 0.3 (the default), 0.35, 0.4 or 0.5 seconds from the first press to
+  the second. A press sharing its button with a double tap acts when the window ends. With
+  a controller only.
+
+### Combo window
+
+- On the page: Left/Right or A: how far apart a combo's two buttons may go down, in either
+  order; a button in a combo waits this long. Kept as "Combo Window" in [Controller].
+- In full: 50, 75, 100 (the default), 125, 150 or 200 milliseconds. Two buttons of a combo
+  that go down within it, in either order, act as the combo only; neither button's own
+  binding acts. Any button that is part of a combo waits this long before its own binding
+  acts (Sneak on LB with LB + RB bound), or acts late when let go sooner. With a controller
+  only. docs/design/controller.md §2a.
+
+### The controller's bindings and split holds
+
+- A controller row binds a press, a hold, a double tap or a combo by the gesture made (A on
+  the row, then the gesture; Start cancels), kept in [Controller] as `A`, `Hold X`,
+  `Double Y` or `LB + A`. Overlapping bindings are kept and warned of in the row's note.
+- With a controller, Toggle Light stands under Actions after Menu Mode, Holster Weapon
+  under Combat after Ready Item, Grab (Hold) after Activate and Orbit Camera after Toggle
+  POV (Actions), Weapon Wheel last under Hotkeys; each reads "Hold B (Menu Mode)" and the
+  like until bound elsewhere. With the keyboard Toggle Light and Holster Weapon stay with
+  the Tweaks keys and the other three have no row. docs/design/controller.md §2a.
+
 ## Controls › Look
 
 ### Invert Y
@@ -1107,17 +1144,25 @@ below cover them all.
 ### `quality`: Quality preset
 
 - On the page: Sets the rows the quality presets cover to the game folder's low.ini to
-  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Custom: none match.
+  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows
+  or smoothing. Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
   distances. It also sets Smooth terrain, a row of NVForever's own that no preset file
   names [design, #2864]: Off at Low and Medium (on an integrated GPU 4 x 4 costs about 9 ms
   of a 73 ms frame), 4 x 4, the default, at High and Very High; like the row itself the
-  change applies at the next start. Custom: those rows match none of them, Smooth terrain
-  included. A preset whose file is missing is not offered. A fresh install's default stays
-  4 x 4 whatever the Quality row reads. The effects, anti-aliasing and the upscaler keep
-  their own rows (the Enhanced effects row is gone since the menu overhaul).
+  change applies at the next start. Steam Deck [design, #3909], offered whenever high.ini
+  is read: High's values with Sun shadows Off (the original casts none from the world) and
+  Smooth terrain Off, the two that cost a Steam Deck's GPU most. A Steam Deck's first start
+  (no NVForever.ini yet, or one marked FirstStart=1 by whatever made it) takes it, and
+  Anti-aliasing SMAA (a Display row, which no preset sets); rows the command line names
+  keep its values, and so do rows NVForever.ini already holds (set in the launcher before
+  the first start): the preset is not taken when it holds Quality or a row the preset
+  sets. Custom: those rows match none of
+  them. A preset whose file is missing is not offered. Elsewhere a fresh install's default
+  stays 4 x 4 whatever the Quality row reads. The effects, anti-aliasing and the upscaler
+  keep their own rows (the Enhanced effects row is gone since the menu overhaul).
 - More: docs/spec-notes/quality-presets.md
 - Registered in `engine/nvforever/src/quality.rs`
 
@@ -1393,10 +1438,34 @@ below cover them all.
   start: the row changes the next start's lighting. Off by default and in every preset;
   the original's display-value lighting stays the default look. The volumetric clouds and
   Volumetric light run with it, lit by the same sun and sky. With a material pack and
-  Reflections on authored materials, the pack's materials keep their reflections and other
-  surfaces take flat ambient light in place of the sky's.
+  Reflections on authored materials, the pack's materials keep their reflections and every
+  surface takes flat ambient light in place of the sky's; without a pack the sky's light
+  reaches every surface.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
+
+### `subsurface-scattering`: Subsurface scattering (experimental)
+
+- On the page: On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and
+  a restart. Not in the original.
+- In full: Skin takes pre-integrated scattering with per-vertex curvature and a warm shadow
+  edge, and its diffuse light is blurred on the screen; eyes take a cornea clear coat, iris
+  depth and lid occlusion; hair takes a strand BSDF along the texture's painted strands;
+  outfits and armour are shaded as leather, cloth or metal by their texture's path and
+  their normal map's specular mask. Greyed while Physical lighting is off.
+  Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.26
+
+### `ssgi`: Screen-space bounce light (experimental)
+
+- On the page: On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto
+  nearby walls, ceilings and ground seen on screen. Costs frame rate. Not in the original.
+- In full: One bounce of indirect light is gathered on the screen from the lit picture and
+  the depth, denoised, and added before bloom; weaker indoors. Only what is on the screen
+  bounces. Switches at once. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.27
 
 ### `tonemap-preset`: Tonemapping preset
 
@@ -1439,7 +1508,12 @@ below cover them all.
 ### `eye-adaptation`: Eye adaptation
 
 - On the page: On: dark views brighten after a moment, as the eye gets used to the dark, by
-  the place's image space. Needs the light glow.
+  the place's image space. Needs the light glow or Physical lighting.
+- In full: [design, #5135] As on the page. It runs with Light glow on, or with Physical
+  lighting as the game was started with (the view is HDR then); in the game the row is
+  greyed only while neither holds. Known limit of the launcher: it greys the row whenever
+  Light glow is off, Physical lighting or not (its shared rules cannot say "or"); the
+  game's page is right.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
@@ -1614,21 +1688,22 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `terrain-parallax`: Terrain parallax
 
-- On the page: On: ground textures a texture pack gives height maps for (textures\pbr\)
-  show depth near you, for some GPU time. Without such a pack nothing changes.
+- On the page: On: ground with height maps (textures\pbr\ sets or a ground pack's diffuse
+  alpha) shows depth near you, for some GPU time. Not with anti-tiling.
 - In full: [design, #3322] On: where a texture pack gives a landscape layer's texture a
   height map (`_p` in its set under `textures\pbr\`, the format of
   docs/spec-notes/pbr-materials.md), the ground near the camera shows that relief: one
   march over the layers' heights, blended as the layers are, moves the texture coordinate
   every ground texture is read at, fading out by 2048 units; each layer moves as far as its
   own set's depth asks, and so does the base texture of a quadrant (#3846). A base or layer
-  without a height map counts as flat. Not drawn while Terrain anti-tiling is on. The shadows, the depth prepass, the
+  without a height map counts as flat. Not drawn while Terrain anti-tiling is on, so the
+  row is greyed then, in the game and in the launcher (#5135). The shadows, the depth prepass, the
   collision, the mesh terrain blend and the distant landscape keep the plain surface, and
   so do layers drawn on their own (GPUs without bindless textures; a texture repeat that
   does not divide the cell). A layer or base whose texture has no set takes the height from its
   diffuse's alpha where that is a varying DXT5 alpha, as the ground packs for the original's
-  terrain parallax shaders have it (depth 0.03; read only while the switch is on, over some
-  frames when it is switched on in a game). Needs
+  terrain parallax shaders have it (depth 0.03; read only while the switch is on and
+  anti-tiling is off, over some frames when either is switched in a game). Needs
   Authored materials: in the game, as this run has it
   (greyed until a restart when it was off at the start; still available after turning it
   off for the next start); in the launcher, as saved. The original draws no relief on its
@@ -1696,6 +1771,19 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Command-line switches: `--smooth-terrain <off|2x2|4x4|4x4-near>`, `--no-smooth-terrain`
 - More: docs/spec-notes/world.md §3 "Smoothing"
 - Registered in `engine/nvforever/src/settings.rs` (state in `engine/nvf-play/src/smooth_terrain.rs`)
+
+### `decal-limit`: World decal limit
+
+- On the page: Bullet holes, scorch marks and blood splatters kept on the world before the oldest fade out over
+  10 seconds. Higher limits cost GPU time.
+- In full: [design, #3776] A list: `100` (default, matching `uMaxDecals` = 100 observed in
+  the original's `FalloutPrefs.ini`), `200`, `300`, `500`. World decals stay until more than
+  this limit are alive (or their cell unloads), at which point the oldest count down
+  `fDecalLifetime` (10 s) and fade out; a hard ceiling (`limit + max(limit / 4, 32)`) keeps
+  bursts bounded. Decals on actors' bodies always count down from placement. Lowering the
+  limit mid-game does not delete existing decals immediately.
+- More: docs/spec-notes/impact-decals.md §3
+- Registered in `engine/nvforever/src/decals.rs`
 
 ### `object-distance`: Object distance
 
@@ -1846,9 +1934,8 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `PipBoyGlance`: Pip-Boy glance
 
-- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as
-  you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down
-  rows, Enter uses.
+- On the page: On: Pip-Boy Glance key (bind in Controls) raises the arm as you move: live map, wrist inventory,
+  no pause. Left/Right tabs, Up/Down rows, Enter uses.
 - In full: On: the Pip-Boy Glance key raises the arm while you keep moving: a live map and
   a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
   Additional Features). Left and Right change the tab, Up and Down the row (on the map,
@@ -1863,7 +1950,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - On the page: On: in first person the arms and weapon lag behind turns and steps, bob, dip, breathe and recoil, heavier weapons more. Off: they stay still.
 - Command-line switches: `--weapon-sway`, `--no-weapon-sway` (a saved `weapon-sway` is read as this row)
-- Off by default (the owner, 2026-11-16: every Advanced Movement part off by default but Advanced Recoil).
+- On by default (the owner, 2026-11-30, #4682 and #4940: the first-person clips stay as they are and this row bobs the arms where they leave them still; off by default from 2026-11-16).
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `animation-smoothing`: Animation Smoothing

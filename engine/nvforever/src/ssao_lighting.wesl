@@ -24,7 +24,8 @@ struct NvfAmbientOcclusion {
     // x: the strength the factor was made with; y: the weight of the factor on the light of
     // lamps that cast no shadow (0..1, ssao_lighting.rs `LAMPS`; 0 leaves them whole); z: 1
     // for the multi-bounce fit on the ambient (`nvf_ao_multibounce`, ssao_lighting.rs
-    // `MULTIBOUNCE`), 0 for the factor alone; w unused.
+    // `MULTIBOUNCE`), 0 for the factor alone; w: 1 when the texture also holds Physical
+    // lighting's sky visibility (.b) and sun contact shadow (.a) (ssao.rs, ssao.wesl), else 0.
     extra: vec4<f32>,
     // x: the share of the lamps' factor that also reaches the light of lamps whose shadow is
     // looked up at the fragment (0..1, ssao_lighting.rs `SHADOWED_LAMPS`; 0 leaves them
@@ -50,10 +51,13 @@ fn nvf_ao_debug() -> bool {
 }
 
 // The factor on the ambient light of the fragment at `frag` (its position, pixel centres at
-// .5) and view distance `dist` (game units, from its own world position): the 2 x 2 texels
-// around it, each weighed bilinearly and by how near its distance is to `dist`, so a
-// fragment never takes the factor of another surface across a depth edge. 1 beyond the
-// fade, and where no texel matches.
+// .5) and view distance `dist` (game units, from its own world position): the 3 x 3 texels
+// centred on the nearest half-resolution texel, weighed by squared distance in texel space
+// and by how near each texel's distance is to `dist`, so even pixels whose sample-0 texel
+// belongs to the other side of an MSAA cut-out edge still match surrounding same-surface
+// texels without bleeding across depth edges. 1 beyond the fade, and where no texel matches.
+// The 3 x 3 footprint and the Gaussian weight exp2(-2 |offset|^2) in texels are
+// [design: engineering choice].
 fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     // `dist > 0.0` is false for NaN too.
     if !(dist > 0.0) || dist >= nvf_ao.params.z {
@@ -62,20 +66,20 @@ fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     let size = vec2<i32>(textureDimensions(nvf_ao_texture));
     // In texels: the pixel centred at 2q + 0.5 sits on texel q.
     let t = (frag - 0.5) * 0.5;
-    let base = floor(t);
-    let f = t - base;
-    let first = vec2<i32>(base);
+    let center = vec2<i32>(floor(t + 0.5));
     let tolerance = nvf_ao.params.w * dist + 1.0;
     var total = 0.0;
     var weight = 0.0;
-    for (var y = 0; y < 2; y++) {
-        for (var x = 0; x < 2; x++) {
-            let q = clamp(first + vec2(x, y), vec2(0), size - 1);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let offset = center + vec2(dx, dy);
+            let q = clamp(offset, vec2(0), size - 1);
             let texel = textureLoad(nvf_ao_texture, q, 0);
-            let bilinear = select(1.0 - f.x, f.x, x == 1) * select(1.0 - f.y, f.y, y == 1);
+            let dxy = vec2<f32>(offset) - t;
+            let spatial = exp2(-2.0 * dot(dxy, dxy));
             // A texel with no distance (never written) matches nothing.
             let surface = select(0.0, max(1.0 - abs(texel.g - dist) / tolerance, 0.0), texel.g > 0.0);
-            let w = bilinear * surface;
+            let w = spatial * surface;
             total += texel.r * w;
             weight += w;
         }
@@ -148,4 +152,64 @@ fn nvf_specular_visibility(g: f32, n_dot_v: f32, roughness: f32) -> f32 {
     let exponent = exp2(-16.0 * clamp(roughness, 0.0, 1.0) - 1.0);
     let open = clamp(pow(max(n_dot_v, 0.0) + g, exponent) - 1.0 + g, 0.0, 1.0);
     return mix(1.0, open, w);
+}
+
+// Physical lighting (#3828's split, part 2): the local occlusion (.x), the sky visibility
+// (.y) and the sun's contact shadow (.z) at the fragment at `frag` and view distance `dist`,
+// from a 3 x 3 depth-aware tent upsample of the texture. Two depth tolerances: a near one,
+// widening with distance, and a soft one, blended toward where few texels share the
+// fragment's surface (foliage) and with distance (110 to 420 units), so a leaf's factor does
+// not speckle [design: tuned by eye on #3828's branch]. Edges with little weight fade to 1.
+// While `extra.w` is 0 the texture holds no .b and .a, and .y and .z are 1.
+fn nvf_physical_occlusion(frag: vec2<f32>, dist: f32) -> vec3<f32> {
+    if !(dist > 0.0) || dist >= nvf_ao.params.z {
+        return vec3(1.0);
+    }
+    let size = vec2<i32>(textureDimensions(nvf_ao_texture));
+    let t = (frag - 0.5) * 0.5;
+    let center_q = vec2<i32>(round(t));
+    let dist_blur = smoothstep(110.0, 420.0, dist);
+    let tol_near = (0.08 + 0.30 * dist_blur) * dist + 10.0;
+    let tol_soft = 0.60 * dist + 110.0;
+    var sum_near = vec3(0.0);
+    var weight_near = 0.0;
+    var sum_soft = vec3(0.0);
+    var weight_soft = 0.0;
+    var tent_sum = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = clamp(center_q + vec2(dx, dy), vec2(0), size - 1);
+            let texel = textureLoad(nvf_ao_texture, q, 0);
+            let off = abs(vec2<f32>(q) - t);
+            let tent = max(1.5 - off.x, 0.0) * max(1.5 - off.y, 0.0);
+            tent_sum += tent;
+            if texel.g <= 0.0 || texel.g >= 59000.0 {
+                continue;
+            }
+            let gap = abs(texel.g - dist);
+            let wn = tent * max(1.0 - gap / tol_near, 0.0);
+            let ws = tent * max(1.0 - gap / tol_soft, 0.0);
+            let v = vec3(texel.r, texel.b, texel.a);
+            sum_near += v * wn;
+            weight_near += wn;
+            sum_soft += v * ws;
+            weight_soft += ws;
+        }
+    }
+    if !(weight_soft >= NVF_AO_MIN_WEIGHT) {
+        return vec3(1.0);
+    }
+    let avg_soft = sum_soft / weight_soft;
+    let avg_near = select(avg_soft, sum_near / weight_near, weight_near >= NVF_AO_MIN_WEIGHT);
+    let vol_blend = max(dist_blur * 0.85, 1.0 - smoothstep(0.35, 0.90, weight_near / max(tent_sum, 1e-4)));
+    let chosen = mix(avg_near, avg_soft, vol_blend);
+    let edge_conf = smoothstep(NVF_AO_MIN_WEIGHT, 0.12, weight_soft);
+    let safe_ao = select(1.0, clamp(chosen.x, 0.0001, 1.0), chosen.x >= 0.0);
+    let local_ao = pow(safe_ao, nvf_ao.params.x);
+    if !(nvf_ao.extra.w > 0.5) {
+        return vec3(mix(1.0, local_ao, edge_conf), 1.0, 1.0);
+    }
+    let sky_vis = select(1.0, clamp(chosen.y, 0.0, 1.0), chosen.y >= 0.0);
+    let sun_contact = select(1.0, clamp(chosen.z, 0.0, 1.0), chosen.z >= 0.0);
+    return mix(vec3(1.0), vec3(local_ao, sky_vis, sun_contact), edge_conf);
 }

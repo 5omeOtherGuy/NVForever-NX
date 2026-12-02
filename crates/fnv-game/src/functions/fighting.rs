@@ -74,21 +74,35 @@ pub fn get_should_attack(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Str
     yes(g.would_attack(r, target))
 }
 
-/// `actor.ForceFlee [cell] [reference]`: the actor assesses the threats and flees from
-/// one if there is one; with none it goes on with its package; a conversation it is in
-/// ends at once [documented: catalogue summary and notes]. The threat is its combat
-/// target, else the first of its foes ([`Game::foes_of`]) [engineering choice]. The
-/// flight is the combat AI's ([`Game::start_flight`]); given a reference, its spot is
-/// that reference's place, flown to as Away [hypothesis: the AI runs there rather than
-/// to a door or cover]; a cell is not used (the AI picks the spot) [engineering choice:
-/// no way to a cell yet]. Whether the actor stops at the spot is the AI's.
+/// `actor.ForceFlee [cell] [reference]`: ends any conversation the actor is in at once
+/// [documented: catalogue summary and notes] and starts fleeing (`IsFleeing == 1`,
+/// `GetCurrentAIProcedure == 16` `FLEE`) even outside combat [observed: 2026-11-25,
+/// Fallout: New Vegas 1.4.0.525 (`040020D0`) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730),
+/// `w6d8_21_forceflee_and_isfleeing_fleenotcombat`]. The threat is its combat target,
+/// else the first of its foes ([`Game::foes_of`]), else `FormId::PLAYER_REF` when no
+/// combat threat or foe is present [design]. The flight is the combat AI's
+/// ([`Game::start_flight`]); given a reference, its spot is that reference's place,
+/// flown to as Away [hypothesis: the AI runs there rather than to a door or cover]; a
+/// cell is not used (the AI picks the spot) [engineering choice: no way to a cell yet].
+/// Whether the actor stops at the spot is the AI's.
 pub fn force_flee(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    if r == FormId::PLAYER_REF {
+        return none();
+    }
     if g.dialogue.as_ref().is_some_and(|d| d.actor == r) {
         g.end_dialogue();
     }
-    let threat = g.awareness.get(r).and_then(|x| x.combat_target().map(|(t, _)| t)).or_else(|| g.foes_of(r).into_iter().next());
-    let Some(from) = threat else { return none() };
+    // Outside combat, ForceFlee still starts fleeing (IsFleeing=1, procedure 16 FLEE)
+    // [observed: 2026-11-25, FNV 1.4.0.525, w6d8_21_forceflee_and_isfleeing_fleenotcombat:
+    // fl0=0 flP=0 aiP=1 prP=11 flF1=1 prF1=16]. Fall back to fleeing away from the player
+    // when no combat threat is listed [design].
+    let from = g
+        .awareness
+        .get(r)
+        .and_then(|x| x.combat_target().map(|(t, _)| t))
+        .or_else(|| g.foes_of(r).into_iter().next())
+        .unwrap_or(FormId::PLAYER_REF);
     let at = position(g, from).unwrap_or_default();
     g.start_flight(r, from, at);
     if let Some(spot) = a.opt_form(1).and_then(|d| position(g, d)) {
@@ -109,8 +123,10 @@ pub fn get_concussed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String
 /// `actor.GetKnockedState`: −1 knocked out by fatigue, 0 normal, 1 knocked out
 /// (unconscious essentials, paralysis, negative fatigue), 2 knocked down [documented:
 /// GECK wiki GetKnockedState]. Here −1 for a fatigue knockout, 1 for an essential one
-/// (`crate::unconscious`), a paralysis [documented] and SetUnconscious [hypothesis for
-/// SetUnconscious], 2 for an explosion's knockdown, else 0. An actor PushActorAway laid down reads 0 until it is
+/// (`crate::unconscious`) or paralysis [documented], 2 for an explosion's knockdown, else 0.
+/// `SetUnconscious 1` alone reads 0 (`GetUnconscious == 1`, `GetLifeState == 3`) [observed:
+/// 2026-11-25, FNV 1.4.0.525, `w6d8_10_set_unconscious_knocked_lifestate_resurrect`:
+/// `u1=1 k1=0 l1=3 d1=0 u2=1 k2=0 l2=3 d2=0 u3=0 k3=0 l3=0 u4=0`]. An actor PushActorAway laid down reads 0 until it is
 /// up, also when it is knocked out meanwhile [documented: the page's notes]. Getting up
 /// reads 0 [observed: an essential RingoRef knocked out by KillActor read 1 for 10 s and 0
 /// from the sample his get-up began, AI observer campaign `functions_round` 2026-10-19,
@@ -127,11 +143,14 @@ pub fn get_knocked_state(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, St
             Cause::KnockedDown => 2.0,
             Cause::Pushed => 0.0,
         },
-        None if g.extra.get(&r).is_some_and(|e| e.unconscious) => 1.0,
         None => 0.0,
     };
     Ok(Value::Num(state))
 }
+
+#[cfg(test)]
+#[path = "unconscious_knocked_state_tests.rs"]
+mod unconscious_knocked_state_tests;
 
 /// `source.PushActorAway target force`: knocks the target down and throws it away from
 /// the source with the force (towards it when negative; straight up without a source); no
@@ -145,18 +164,19 @@ pub fn push_actor_away(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     none()
 }
 
-/// The GetCauseofDeath code of a death by a weapon of WEAP DNAM animation type
+/// The GetCauseofDeath code of a direct hit by a weapon of WEAP DNAM animation type
 /// `record_type`, or by a hit with no weapon (`None`, a creature's attack or fists).
-/// [documented: catalogue notes, the codes −1 none, 0 explosion, 2 gun, 3 blunt weapon, 4
-/// hand to hand, 5 object impact, 6 poison, 7 radiation; code 1 is not on the page.]
-/// Which weapon types give which code is [hypothesis]: hand to hand (0) and no weapon
-/// 4; melee (1, 2) 3, the page naming no blade; pistols, rifles and Handle (3–8) 2; the
-/// launcher, grenades and mines (9–12) 0; thrown weapons (13) 5.
+/// Direct kills with the 10mm Pistol, Varmint Rifle, Sniper Rifle, and Laser Rifle
+/// return `1` [observed: w6d6_42_live_kill_dismember_no_dismember_and_bm,
+/// w6d6p2_44_cause_of_death_and_beanbag, w6d6p3_44b_cause_of_death_gun_expl_killactor].
+/// Extending `1` to unmeasured gun animation types in `3..=8` is [hypothesis].
+/// The remaining direct-hit mappings (including 0 for types 9..=12) are [hypothesis].
+/// Fatal blasts bypass this table.
 pub fn cause_code(record_type: Option<i64>) -> i32 {
     match record_type {
         None | Some(0) => 4,
         Some(1 | 2) => 3,
-        Some(3..=8) => 2,
+        Some(3..=8) => 1,
         Some(9..=12) => 0,
         Some(13) => 5,
         Some(_) => -1,
@@ -178,6 +198,11 @@ pub fn get_cause_of_death(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
         return Ok(Value::Num(cause as f64));
     }
     let Some(hit) = g.extra.get(&r).and_then(|e| e.killing_hit) else { return Ok(Value::Num(-1.0)) };
+    // The lethal 40 mm blast reported -1 [observed: w6d6p4_44c_cod_40mm_explosion].
+    // Applying this result to fatal blasts in general is [hypothesis].
+    if hit.explosion {
+        return Ok(Value::Num(-1.0));
+    }
     let record_type = match hit.weapon {
         Some(w) => Some(g.data.weapon_anim_types.get(&w).copied().unwrap_or(-1)),
         None => None,
@@ -192,8 +217,11 @@ pub fn is_limb_gone(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     let r = ctx.subject()?;
     let first = a.int(0)?;
     let last = a.int(1).unwrap_or(first);
-    let (lo, hi) = (first.min(last), first.max(last));
-    yes(g.extra.get(&r).is_some_and(|e| e.limbs_gone.range(lo..=hi).next().is_some()))
+    // Reversed ranges (first > last) return 0 [observed: w6d6_41_kill_actor_limb_gone_and_cause_of_death].
+    if first > last {
+        return yes(false);
+    }
+    yes(g.extra.get(&r).is_some_and(|e| e.limbs_gone.range(first..=last).next().is_some()))
 }
 
 /// `actor.GetKillingBlowLimb`: the location of the hit that killed the actor, −1 while it

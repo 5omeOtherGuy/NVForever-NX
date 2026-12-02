@@ -183,6 +183,17 @@ fn record_setters_read_back() {
     assert_eq!(n(&mut g, "GetRace TestNpcA"), f64::from(RACE_B));
     q(&mut g, "TestNpcRef.LNSetActorTemplate TestNpcB");
     assert_eq!(n(&mut g, "GetActorTemplate TestNpcA"), f64::from(NPC_B));
+    // GetActorTemplateFlag accepts explicit baseForm even without TPLT, and
+    // SetActorTemplateFlag accepts multi-bit masks within 0x3FF [observed: w6d2_28, w6d2p2_51].
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 1 TestNpcB"), 0.0);
+    q(&mut g, "SetActorTemplateFlag 3 1 TestNpcB");
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 1 TestNpcB"), 1.0);
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 2 TestNpcB"), 1.0);
+    q(&mut g, "SetActorTemplateFlag 2 0 TestNpcB");
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 3 TestNpcB"), 1.0, "partial mask matches any set bit");
+    q(&mut g, "SetActorTemplateFlag 3 0 TestNpcB");
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 1 TestNpcB"), 0.0);
+    assert_eq!(n(&mut g, "GetActorTemplateFlag 2 TestNpcB"), 0.0);
 }
 
 #[test]
@@ -236,6 +247,26 @@ fn perk_ranks_and_entries() {
     assert_eq!(s(&mut g, "GetNthPerkEntryString TestPerk 1"), "Poke");
     q(&mut g, "SetNthPerkEntryString TestPerk 1 \"Prod\"");
     assert_eq!(s(&mut g, "GetNthPerkEntryString TestPerk 1"), "Prod");
+}
+
+#[test]
+fn set_perk_rank_stops_at_the_lower_session_cap() {
+    let f = fixture();
+    let mut g = game(&f);
+    let perk = FormId(PERK);
+    q(&mut g, "PlayerREF.SetPerkRank TestPerk 2");
+    assert_eq!(n(&mut g, "PlayerREF.GetPerkRank TestPerk"), 2.0);
+
+    // The request admits authored rank 3, but gain_rank uses the session cap of 2.
+    let mut session_perk = g.data.perks[&perk].clone();
+    assert_eq!(session_perk.ranks, 3);
+    session_perk.ranks = 2;
+    g.lu3.perk_edits.insert(perk, session_perk);
+
+    assert_eq!(
+        q(&mut g, "PlayerREF.SetPerkRank TestPerk 3\nSetFunctionValue (PlayerREF.GetPerkRank TestPerk)"),
+        XVal::Num(2.0),
+    );
 }
 
 #[test]

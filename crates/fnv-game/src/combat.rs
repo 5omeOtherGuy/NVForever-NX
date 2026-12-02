@@ -659,6 +659,18 @@ impl Game<'_> {
         }
     }
 
+    /// Whether scripted `DamageActorValue Health` cannot kill `r`: Child races are spared,
+    /// whereas `SetGhost 1` actors still die [observed 2026-11-25:
+    /// w6d7_42_ghost_child_invulnerable_and_damageav_lethal,
+    /// dmg0(d=1,hp=0.0,dNeg=1)|ghost(g=1,d=1,hp=-400.0)|chdD=0|essD=0]; Invulnerable
+    /// creatures remain spared [hypothesis].
+    fn is_damageav_immune(&self, r: FormId) -> bool {
+        let invulnerable = self
+            .base_data_source(r)
+            .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
+        invulnerable || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
+    }
+
     /// A script lowered `r`'s Health (DamageActorValue): at 0 or less it dies, an essential
     /// actor is knocked out [hypothesis: unconscious.md §2.2, observer-checks.md check 89].
     /// Nobody is credited, so no XP, karma or challenge. A god-mode player stands [design], and so does an actor whose record gives
@@ -667,7 +679,7 @@ impl Game<'_> {
     /// hit brings is still the attacker's (the boxing gloves' `DamageAV Health 10`,
     /// unconscious.md §1).
     pub(crate) fn health_lowered(&mut self, r: FormId) {
-        if self.is_dead(r) || self.is_immune(r) || self.hits_running.contains(&r) {
+        if self.is_dead(r) || self.is_damageav_immune(r) || self.hits_running.contains(&r) {
             return;
         }
         let player = r == FormId::PLAYER_REF;
@@ -775,7 +787,7 @@ impl Game<'_> {
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
         }
-        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical };
+        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
         {
             let e = self.extra.entry(target).or_default();
             e.last_hit = Some(this_hit);
@@ -1212,9 +1224,15 @@ impl Game<'_> {
     ///
     /// `None` when the reference has no destruction data or nothing changed hands.
     pub fn damage_object(&mut self, r: FormId, amount: f64) -> Option<DestructionChange> {
+        self.damage_object_inner(r, amount, false)
+    }
+
+    fn damage_object_inner(&mut self, r: FormId, amount: f64, self_damage: bool) -> Option<DestructionChange> {
         let def = base_of(self, r).and_then(|b| self.destruction(b)).cloned()?;
         let e = self.extra.get(&r);
-        if e.is_some_and(|e| e.destroyed) && e.and_then(|e| e.burning).is_none() {
+        // [hypothesis, #4798] Once destroyed, a burning object advances only
+        // through its stage's timed self-damage.
+        if e.is_some_and(|e| e.destroyed) && (!self_damage || e.and_then(|e| e.burning).is_none()) {
             return None;
         }
         let before = crate::functions::objects_destruction_stage(self, r);
@@ -1285,12 +1303,23 @@ impl Game<'_> {
     /// indicator [design: docs/design/tweaks.md].
     pub fn burning_explosives(&self) -> Vec<(FormId, FormId)> {
         let mut out = Vec::new();
-        for (r, _) in self.extra.iter().filter(|(_, e)| e.burning.is_some()) {
-            let Some(def) = base_of(self, *r).and_then(|b| self.destruction(b)) else { continue };
-            let stage = crate::functions::objects_destruction_stage(self, *r);
+        let mut check = |r: FormId| {
+            let Some(def) = base_of(self, r).and_then(|b| self.destruction(b)) else { return };
+            let stage = crate::functions::objects_destruction_stage(self, r);
             let next = def.stages.iter().filter(|s| i32::from(s.index) > stage).filter_map(|s| s.explosion.map(|x| (s.index, x))).min_by_key(|(i, _)| *i);
             if let Some((_, x)) = next {
-                out.push((*r, x));
+                out.push((r, x));
+            }
+        };
+        if self.extra.index.initialized {
+            for &r in self.extra.index.burning.union(self.extra.dirty_refs()) {
+                if self.extra.get(&r).is_some_and(|e| e.burning.is_some()) {
+                    check(r);
+                }
+            }
+        } else {
+            for (&r, _) in self.extra.iter().filter(|(_, e)| e.burning.is_some()) {
+                check(r);
             }
         }
         out
@@ -1299,10 +1328,19 @@ impl Game<'_> {
     /// Advance burning objects (a stage's self-damage per second) by `dt` seconds; the
     /// changes that reached new stages, with their references.
     pub fn destruction_tick(&mut self, dt: f64) -> Vec<(FormId, DestructionChange)> {
-        let burning: Vec<(FormId, f64)> = self.extra.iter().filter_map(|(r, e)| e.burning.map(|d| (*r, d))).collect();
+        self.extra.refresh_index();
+        if self.extra.index.burning.is_empty() {
+            return Vec::new();
+        }
+        let burning: Vec<(FormId, f64)> = self
+            .extra.index
+            .burning
+            .iter()
+            .filter_map(|&r| self.extra.get(&r).and_then(|e| e.burning).map(|d| (r, d)))
+            .collect();
         let mut out = Vec::new();
         for (r, dps) in burning {
-            if let Some(c) = self.damage_object(r, dps * dt) {
+            if let Some(c) = self.damage_object_inner(r, dps * dt, true) {
                 if c.after != c.before {
                     out.push((r, c));
                 }

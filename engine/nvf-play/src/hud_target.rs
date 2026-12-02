@@ -285,7 +285,7 @@ fn aim(
     let aimed = phys.and_then(|mut p| {
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         filter.exclude_layers.insert(layers::TRIGGER);
-        match p.world.queries().ray(eye, dir, AIM_RANGE, &filter)?.owner {
+        match p.world.queries_for_ray(eye, dir, AIM_RANGE, &filter).ray(eye, dir, AIM_RANGE, &filter)?.owner {
             Owner::Actor { form_id, .. } => Some(form_id),
             _ => None,
         }

@@ -50,6 +50,22 @@ png = "0.18"
 # fnv-game already builds (docs/design/dependencies.md), no second copy.
 jiff = "1"
 
+# Reuse fnv-install's known-folder lookup dependency and the engine's tempfile
+# for atomic, no-replace publication of imported saves.
+directories = "6"
+tempfile = "3"
+
+# The console's paste (clipboard.rs) reads the Windows clipboard directly, as Bevy's
+# clipboard is off: the version nvforever already builds (docs/design/dependencies.md).
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory"] }
+
+# Linux: the same crate Bevy's clipboard builds (X11, and Wayland through its data-control
+# feature), no second copy (docs/design/dependencies.md). Text only: no image-data.
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+
 [features]
 # nvforever's `dev-aids`: the developer aids kept out of release builds
 # (`NVF_PLAY_TEST_SHOT_DIFF`, src/test_aid.rs).
@@ -66,5 +82,8 @@ test-support = []
 intro-video = ["dep:infinitier_bik_decoder"]
 
 [dev-dependencies]
+# Arbitrary bytes against the co-op blob decoders (coop_social::wire, world_marks; #4948).
+# MIT/Apache.
+proptest = "1"
 # Exercises the production native-result consumer without creating an OS window.
 bevy_winit = { version = "=0.20.1", features = ["cursor-test-support"] }

@@ -451,7 +451,8 @@ pub fn source_material<'a>(ordinary: Option<&'a MeshMaterial3d<NifMaterial>>, bl
 /// put the landscape palette in the same table row in bindless mode.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(50, NifSurfaceBlendUniform, binding_array(101))]
-#[bindless(limit(512), index_table(range(50..454), binding(100)))]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), bindless(index_table(range(50..454), binding(100))))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), bindless(limit(512), index_table(range(50..454), binding(100))))]
 #[bind_group_data(NifSurfaceBlendKey)]
 pub struct NifSurfaceBlendColour {
     pub falloff: Vec4,
@@ -499,6 +500,8 @@ pub struct NifSurfaceBlendColour {
     /// How that height atlas is packed (the publication's [`HeightLayout`]); no binding,
     /// it reaches the shader through the key ([`NifSurfaceBlendKey`], [`blend_shader_defs`]).
     pub mesh_terrain_layout: HeightLayout,
+    pub skin: bool,
+    pub foliage: bool,
 }
 
 #[derive(Clone, Default, ShaderType)]
@@ -554,6 +557,12 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             // An object blended into the landscape, not a landscape layer: bevy_pbr's rule
             // decides its ambient occlusion.
             terrain_layer: false,
+            skin: s.skin,
+            foliage: s.foliage,
+            eye: false,
+            // Hair is never blended into the landscape.
+            hair: false,
+            outfit: false,
             // A soft distance, as in the ordinary type's key (NVF_SOFT_FADE, #2868).
             soft: s.soft.x > 0.0,
             // HDR output, as in the ordinary type's key (a live switch prepares both again).
@@ -705,6 +714,8 @@ impl NifSurfaceBlendColour {
             mesh_terrain_colour: Some(colour),
             mesh_terrain_height: Some(height.0),
             mesh_terrain_layout: height.1,
+            skin: source.skin,
+            foliage: source.foliage,
         }
     }
 }
@@ -737,6 +748,11 @@ fn blend_interface(descriptor: &mut RenderPipelineDescriptor, layout: HeightLayo
 mod tests {
     use super::*;
     use bevy::render::render_resource::{BindlessDescriptor, BindlessResourceType as R, FragmentState, MultisampleState};
+    #[test]
+    fn blend_keeps_the_ordinary_material_slab_limit() {
+        assert_eq!(NifBlendMaterial::bindless_slot_count().unwrap().resolve(), NifMaterial::bindless_slot_count().unwrap().resolve());
+    }
+
     #[test]
     fn enabled_interface_preserves_descriptors_and_keeps_blend_out_of_prepass() {
         for samples in [1, 4, 8] { for prepass in [false, true] {

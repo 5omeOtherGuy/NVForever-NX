@@ -91,9 +91,8 @@ fn nvf_eon_G(mu: f32) -> f32 {
     return x * (0.0571085289 + x * (0.491881867 + x * (-0.332181442 + x * 0.0714429953)));
 }
 
-/// Directional dielectric specular albedo E_spec(mu) including GGX multiscatter.
-fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f32> {
-    let fab = F_AB(perceptual_roughness, max(mu, 0.0001));
+/// Directional dielectric specular albedo E_spec from a precomputed F_AB(r, mu) pair.
+fn nvf_dielectric_E_from_fab(F0: vec3<f32>, fab: vec2<f32>) -> vec3<f32> {
     let Fss = F0 * fab.x + vec3(fab.y);
     let Ems = max(1.0 - (fab.x + fab.y), 0.0);
     let Favg = F0 + (vec3(1.0) - F0) * (1.0 / 21.0);
@@ -101,17 +100,43 @@ fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f
     return min(Fss + Fms, vec3(0.999));
 }
 
+/// Directional dielectric specular albedo E_spec(mu) including GGX multiscatter.
+fn nvf_dielectric_E(F0: vec3<f32>, perceptual_roughness: f32, mu: f32) -> vec3<f32> {
+    return nvf_dielectric_E_from_fab(F0, F_AB(perceptual_roughness, max(mu, 0.0001)));
+}
+
+/// 3-point Gauss-Legendre on mu in [0, 1] for 2*mu*E_spec(mu).
+fn nvf_eon_spec_avg(F0_dielectric: vec3<f32>, r: f32) -> vec3<f32> {
+    return (5.0 / 18.0) * (2.0 * 0.11270167) * nvf_dielectric_E(F0_dielectric, r, 0.11270167)
+        + (8.0 / 18.0) * (2.0 * 0.5) * nvf_dielectric_E(F0_dielectric, r, 0.5)
+        + (5.0 / 18.0) * (2.0 * 0.88729833) * nvf_dielectric_E(F0_dielectric, r, 0.88729833);
+}
+
+/// View-invariant EON dielectric transmission scale `(1 - E_spec_o) / max(1 - E_spec_avg, 1e-4)`
+/// computed once per fragment before the light loops, reusing the already-computed `F_ab` [design].
+fn nvf_eon_precompute(F0_dielectric: vec3<f32>, perceptual_roughness: f32, F_ab: vec2<f32>) -> vec3<f32> {
+    let r = saturate(perceptual_roughness);
+    let E_spec_o = nvf_dielectric_E_from_fab(F0_dielectric, F_ab);
+    let E_spec_avg = nvf_eon_spec_avg(F0_dielectric, r);
+    return (vec3(1.0) - E_spec_o) / max(vec3(1.0) - E_spec_avg, vec3(1e-4));
+}
+
 /// OpenPBR / Blender 4.3+ Energy-Conserving Oren-Nayar (EON) diffuse BRDF
 /// coupled with reciprocal multi-scatter dielectric Fresnel transmission.
-fn Fd_OrenNayar(
-    input: ptr<function, LightingInput>,
-    derived_input: ptr<function, DerivedLightingInput>,
+fn nvf_diffuse_brdf_with_eon(
     diffuse_color: vec3<f32>,
+    perceptual_roughness: f32,
+    roughness: f32,
+    F0_dielectric: vec3<f32>,
+    NdotV_in: f32,
+    NdotL_in: f32,
+    NdotH: f32,
+    LdotH: f32,
+    eon_o_over_avg: vec3<f32>,
 ) -> vec3<f32> {
-    let r = saturate((*input).layers[LAYER_BASE].perceptual_roughness);
-    let NdotV = max((*input).layers[LAYER_BASE].NdotV, 0.0001);
-    let NdotL = max((*derived_input).NdotL, 0.0001);
-    let LdotH = (*derived_input).LdotH;
+    let r = saturate(perceptual_roughness);
+    let NdotV = max(NdotV_in, 0.0001);
+    let NdotL = max(NdotL_in, 0.0001);
 
     // Fujii-improved qualitative Oren-Nayar single-scatter (trig-free via V.L = 2*(L.H)^2 - 1).
     let VdotL = clamp(2.0 * LdotH * LdotH - 1.0, -1.0, 1.0);
@@ -131,16 +156,50 @@ fn Fd_OrenNayar(
     let ms_factor = select(0.0, (1.0 - E_i) * (1.0 - E_o) / max(1.0 - E_avg, 1e-5), r > 1e-5);
     let f_eon = f_ss + rho_ms * (ms_factor * (1.0 / PI));
 
-    // Reciprocal Kulla-Conty / OpenPBR dielectric specular-diffuse energy coupling.
-    let F0_d = (*input).F0_dielectric;
-    let E_spec_o = nvf_dielectric_E(F0_d, r, NdotV);
-    let E_spec_i = nvf_dielectric_E(F0_d, r, NdotL);
-    // 3-point Gauss-Legendre on mu in [0, 1] for 2*mu*E_spec(mu).
-    let E_spec_avg = (5.0 / 18.0) * (2.0 * 0.11270167) * nvf_dielectric_E(F0_d, r, 0.11270167)
-        + (8.0 / 18.0) * (2.0 * 0.5) * nvf_dielectric_E(F0_d, r, 0.5)
-        + (5.0 / 18.0) * (2.0 * 0.88729833) * nvf_dielectric_E(F0_d, r, 0.88729833);
+    // Opaque base lighting has the per-fragment factor. Skin, hair and
+    // transmissive inputs use their own F0, roughness and view cosine.
+    let E_spec_i = nvf_dielectric_E(F0_dielectric, r, NdotL);
+    if eon_o_over_avg.x > 0.0 {
+        return f_eon * ((vec3(1.0) - E_spec_i) * eon_o_over_avg);
+    }
+    let E_spec_o = nvf_dielectric_E(F0_dielectric, r, NdotV);
+    let E_spec_avg = nvf_eon_spec_avg(F0_dielectric, r);
     let T_d = ((vec3(1.0) - E_spec_i) * (vec3(1.0) - E_spec_o)) / max(vec3(1.0) - E_spec_avg, vec3(1e-4));
     return f_eon * T_d;
+}
+
+fn nvf_diffuse_brdf(
+    diffuse_color: vec3<f32>,
+    perceptual_roughness: f32,
+    roughness: f32,
+    F0_dielectric: vec3<f32>,
+    NdotV_in: f32,
+    NdotL_in: f32,
+    NdotH: f32,
+    LdotH: f32,
+) -> vec3<f32> {
+    return nvf_diffuse_brdf_with_eon(
+        diffuse_color, perceptual_roughness, roughness, F0_dielectric,
+        NdotV_in, NdotL_in, NdotH, LdotH, vec3(0.0),
+    );
+}
+
+fn Fd_OrenNayar(
+    input: ptr<function, LightingInput>,
+    derived_input: ptr<function, DerivedLightingInput>,
+    diffuse_color: vec3<f32>,
+) -> vec3<f32> {
+    return nvf_diffuse_brdf_with_eon(
+        diffuse_color,
+        (*input).layers[LAYER_BASE].perceptual_roughness,
+        (*input).layers[LAYER_BASE].roughness,
+        (*input).F0_dielectric,
+        (*input).layers[LAYER_BASE].NdotV,
+        (*derived_input).NdotL,
+        (*derived_input).NdotH,
+        (*derived_input).LdotH,
+        (*input).nvf_eon_o_over_avg,
+    );
 }
 
 ";
@@ -411,6 +470,7 @@ fn nvf_specular_ao(NdotV: f32, ao: f32, roughness: f32) -> f32 {
     return saturate(pow(max(NdotV + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 }
 
+NVF_FIRST_PERSON_HELPERS
 @if(!PREPASS_FRAGMENT)
 fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
@@ -436,12 +496,35 @@ const PHYSICAL_EDITS: [(&str, &str); 8] = [
     lighting_input.diffuse_color = diffuse_color;",
     ),
     (
-        "        direct_light += light_contrib * shadow;",
-        "        direct_light += light_contrib * shadow; // nvf_physical_point",
+        "    lighting_input.F_ab = F_ab;",
+        "    lighting_input.F_ab = F_ab;
+    lighting_input.nvf_eon_o_over_avg = lighting::nvf_eon_precompute(lighting_input.F0_dielectric, perceptual_roughness, F_ab);",
     ),
     (
         "        direct_light += light_contrib * shadow;",
-        "        direct_light += light_contrib * shadow; // nvf_physical_spot",
+        "        @if(!FIRST_PERSON_DEPTH)
+        direct_light += light_contrib * shadow; // nvf_physical_point
+        @if(FIRST_PERSON_DEPTH)
+        var nvf_fp_contrib = light_contrib;
+        @if(FIRST_PERSON_DEPTH)
+        if nvf_is_flashlight(light_id) {
+            nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, lighting::point_light(light_id, &lighting_input, false, true));
+        }
+        @if(FIRST_PERSON_DEPTH)
+        direct_light += nvf_fp_contrib * shadow; // nvf_physical_point",
+    ),
+    (
+        "        direct_light += light_contrib * shadow;",
+        "        @if(!FIRST_PERSON_DEPTH)
+        direct_light += light_contrib * shadow; // nvf_physical_spot
+        @if(FIRST_PERSON_DEPTH)
+        var nvf_fp_contrib = light_contrib;
+        @if(FIRST_PERSON_DEPTH)
+        if nvf_is_flashlight(light_id) {
+            nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, lighting::spot_light(light_id, &lighting_input, false));
+        }
+        @if(FIRST_PERSON_DEPTH)
+        direct_light += nvf_fp_contrib * shadow; // nvf_physical_spot",
     ),
     (
         "    indirect_light += environment_light.diffuse * diffuse_occlusion;
@@ -488,21 +571,6 @@ const PHYSICAL_EDITS: [(&str, &str); 8] = [
 
     // Total light\n",
     ),
-    (
-        "    if fog_params.mode == mesh_view_types::FOG_MODE_LINEAR {",
-        "    if fog_params.bi.x > 0.5 && fog_params.bi.z <= 0.0 && fog_params.directional_light_color.a <= 0.0 && distance > 1e-4 {
-        let nvf_ray_dir = view_to_world / distance;
-        var nvf_sun_cos = 0.0;
-        var nvf_sun_elev = 0.25;
-        if view_bindings::lights.n_directional_lights > 0u {
-            let nvf_sun_dir = view_bindings::lights.directional_lights[0].direction_to_light.xyz;
-            nvf_sun_cos = dot(nvf_ray_dir, nvf_sun_dir);
-            nvf_sun_elev = nvf_sun_dir.y;
-        }
-        scattering = vec3<f32>(nvf_sun_cos, nvf_sun_elev, nvf_ray_dir.y);
-    }
-    if fog_params.mode == mesh_view_types::FOG_MODE_LINEAR {",
-    ),
 ];
 
 fn apply_sequential(source: &str, edits: &[(&str, &str)], extra_cap: usize) -> Option<String> {
@@ -524,10 +592,49 @@ pub(crate) fn display_patched(source: &str) -> Option<String> {
     apply_sequential(source, &DISPLAY_EDITS, 4096)
 }
 
-/// `source` with [`PHYSICAL_EDITS`] made, each to the first occurrence after the last edit;
-/// `None` when one is missing (Bevy changed).
+/// `source` with [`PHYSICAL_EDITS`] made, each to the first occurrence after the last edit,
+/// and the display sum's first-person flashlight helpers ([`first_person_helpers`]) put in
+/// for `PHYSICAL_HELPERS`' mark; `None` when one is missing (Bevy changed).
 pub(crate) fn physical_patched(source: &str) -> Option<String> {
-    apply_sequential(source, &PHYSICAL_EDITS, 2560)
+    let patched = apply_sequential(source, &PHYSICAL_EDITS, 4096)?;
+    if patched.matches(FIRST_PERSON_MARK).count() != 1 {
+        return None;
+    }
+    Some(patched.replace(FIRST_PERSON_MARK, &first_person_helpers()?))
+}
+
+/// Where [`first_person_helpers`] go in `PHYSICAL_HELPERS`.
+const FIRST_PERSON_MARK: &str = "NVF_FIRST_PERSON_HELPERS\n";
+
+/// The display sum's `nvf_is_flashlight` and `nvf_first_person_diffuse` ([`DISPLAY_HELPERS`],
+/// with their comments and `PREPASS_FRAGMENT` gates): one copy of the flashlight's mark and
+/// its first-person diffuse scale for both looks; then Physical lighting's
+/// `nvf_first_person_physical`, its specular scale [`FIRST_PERSON_FLASHLIGHT_SPECULAR`]
+/// (#5133).
+fn first_person_helpers() -> Option<String> {
+    let start = DISPLAY_HELPERS.find("// Whether a clustered light is the player's flashlight")?;
+    let func = start + DISPLAY_HELPERS[start..].find("fn nvf_first_person_diffuse(")?;
+    let end = func + DISPLAY_HELPERS[func..].find("\n}\n")? + 3;
+    Some(format!(
+        "{}
+// The player's flashlight on first-person shapes takes the display sum's share (#3121,
+// #3280, #5133): Bevy's light_contrib holds a light's diffuse and specular light together
+// here, so the flashlight's specular part is evaluated again alone (`specular`, diffuse
+// off) and the diffuse part takes nvf_first_person_diffuse, the specular part {specular:.2},
+// as DISPLAY_EDITS give them. 1 for every other light and shape.
+@if(!PREPASS_FRAGMENT)
+fn nvf_first_person_physical(light_id: u32, light_contrib: vec3<f32>, specular: vec3<f32>) -> vec3<f32> {{
+    @if(!FIRST_PERSON_DEPTH)
+    let nvf_fp_specular = 1.0;
+    @if(FIRST_PERSON_DEPTH)
+    let nvf_fp_specular = select(1.0, {specular:.2}, nvf_is_flashlight(light_id));
+    return max(light_contrib - specular, vec3(0.0)) * nvf_first_person_diffuse(light_id) + specular * nvf_fp_specular;
+}}
+
+",
+        &DISPLAY_HELPERS[start..end],
+        specular = FIRST_PERSON_FLASHLIGHT_SPECULAR,
+    ))
 }
 
 /// Bevy's shader text with Windows line ends made `\n`: the patches' anchors are written

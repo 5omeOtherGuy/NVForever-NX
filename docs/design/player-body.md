@@ -82,6 +82,34 @@ to the right hip for pistols and across the back for rifles, first person to
 `Bip01 Translate`, out of view). Crouched, the crouched variants are used where they
 exist. The draw/holster timing follows the clips of the rig in view.
 
+The movement clips play at the ground speed over the speed their own strides carry
+(`pose_rig`, clamped to 0.25–2.5) [hypothesis: the game matches the clip's root motion to
+the ground speed]. **First-person pistol pace (#4941).** In the arms rig alone, with a
+pistol drawn (`1hp`, the clips `_1stperson\locomotion\1hp*.kf`), standing, on the adult's
+unhurt clips, they play instead at `pace × speed / full speed`: the full speed is the
+gait's in `MoveSpeeds::OBSERVED` (walk 86.8, run 344 units/s), times
+`1 − back share × (1 − BACK_SPEED_FRACTION)` as `nvf_play::player::velocity` slows a back
+step; the pace is `FIRST_PERSON_PISTOL_WALK_PACE` 1.23 walking and
+`FIRST_PERSON_PISTOL_RUN_PACE` 1.144 running (`first_person_pace`). At full speed that is
+1.94 steps a second walking forward, 2.17 back, 2.05 sideways and 2.86 running, against
+the original's 1.94, 2.18, 1.88–2.06 and 2.81–2.91 [observed: animation.md §9.5; the
+reporter's video of 2026-11-29, 1.88 walking and 2.73–2.93 running]; the ground-speed match
+gave 1.68 and 2.38. A slower or faster player (armour, a sprint) steps in proportion. The
+constants are a fit [design]. The original's own ground speed with the pistol out is lower
+than ours and differs by direction (76.8 forward, 83.1 back, 62.3 sideways, 309.1 running,
+physics.md §6.3), but its step rates go as the clips' cycles in every direction. So at full
+speed the pace is the rate, whatever the speed there (animation.md §9.5). When
+`nvf_play`'s speeds come to follow the original's, the full speed `first_person_pace`
+divides by has to follow them too, or the bob slows with the speed.
+Left on the ground-speed match: the third-person rig, other weapons, fists and a holstered
+pistol (the `mt` clips), sneaking, swimming, limping (`locomotion\hurt\`, whose rate
+already matches the original's) and the toddler. What keeps time with the first-person
+phase speeds up with it: the first-person footsteps (`anim_sounds.rs` reads the arms rig
+while it shows), Weapon Inertia's bob and steps (`view_sway.rs`), Camera Motion's bob
+(`head_bob.rs`) and the sprint view; the original's footsteps keep time with its dips too
+[observed: the reporter's video, 2026-11-29, each walking footstep at the gun's lowest
+point].
+
 ### 1.4 Camera
 
 - First person: at the first-person rig's `Camera1st` node, looking along the view.
@@ -398,7 +426,7 @@ itself turns exactly as the mouse says.
 - It turns and moves `Bip01 Translate` about the eye in the view's frame, after the
   clips are blended, so the camera does not move; it fades out (0.15 s) under the
   Pip-Boy, while an idle drives the view and in third person.
-- A switch, off by default since 2026-11-16 (`--weapon-sway` / `--no-weapon-sway`), Weapon Inertia on the settings page (key
+- A switch, on by default since 2026-11-30 (off from 2026-11-16; `--weapon-sway` / `--no-weapon-sway`), Weapon Inertia on the settings page (key
   `weapon-inertia`, "Weapon sway" and `weapon-sway` until 2026-11-15). The exit summary gives the most turn lag, the deepest bob and the
   deepest jump or landing dip.
 
@@ -613,14 +641,19 @@ three states on the settings page from every part on, then walk, aim, fire, jump
 crouch: the last times must be within the fades after the switch (about 6 s), not during
 the motion after it.
 
-The Global Toggle and Advanced Recoil are on by default; Movement Inertia, Weapon Handling,
-Animation Smoothing, Weapon Inertia and Camera Motion are off (each turned on by its own
-switch, `--movement-inertia`, `--weapon-handling`, `--animation-smoothing`, `--weapon-sway`,
-`--head-bob`, or on the page) [design: the owner, 2026-11-16, "make sure all advanced movement
-features are off by default except the improved/advanced recoil"]. A saved choice in the INI
-stays. At the start and at each change the log says which of the switches kept in
+The Global Toggle, Advanced Recoil and Weapon Inertia are on by default; Movement Inertia,
+Weapon Handling, Animation Smoothing and Camera Motion are off (each turned on by its own
+switch, `--movement-inertia`, `--weapon-handling`, `--animation-smoothing`, `--head-bob`, or
+on the page; Weapon Inertia off by `--no-weapon-sway`) [design: the owner, 2026-11-16, "make
+sure all advanced movement features are off by default except the improved/advanced recoil";
+Weapon Inertia on by default again by the owner's decision of 2026-11-30 on #4682 and #4940:
+the first-person clips stay as they are, nothing bobs by code with the row off, and the
+row's bob is the one shown where the clips leave the arms still (a two-handed weapon on the
+`mt` clips, a crippled leg's root-only `hurt\` clips, animation.md §9.5)]. A saved choice in
+the INI stays. At the start and at each change the log says which of the switches kept in
 `MovementInertia` are on (`advanced movement: Global Toggle on, ...`; smoke
-`advanced-movement-defaults`). Until 2026-11-16 all were on by default.
+`advanced-movement-defaults`), and the exit summary whether Weapon Inertia was (`player body
+summary: weapon sway on`). Until 2026-11-16 all were on by default.
 
 ### 1.4a.4 Advanced Movement: Sprint (#3000)
 

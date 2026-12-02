@@ -1208,6 +1208,25 @@ End
         assert!(entries.iter().any(|r| r["kind"] == "printed" && r["words"].as_str().unwrap().contains("gx-exit-witness")));
         assert!(entries.iter().any(|r| r["kind"] == "printed" && r["words"].as_str().unwrap().contains("gx-late-witness")));
 
+        // `--udf`: every file under NVSE\User_Defined_Functions compiled, none run.
+        let udfs = mods.join("NVSE/User_Defined_Functions/sub");
+        std::fs::create_dir_all(&udfs).unwrap();
+        std::fs::write(udfs.join("unknown.txt"), "Begin Function { }\r\nUdfScanNoSuchFn 1\r\nudfscannosuchfn 2\r\nUdfScanOtherMissing\r\nEnd\r\n").unwrap();
+        std::fs::write(udfs.join("broken.gek"), "Begin Function { }\r\nif (1 +\r\nEnd\r\n").unwrap();
+        std::fs::write(mods.join("NVSE/User_Defined_Functions/clean.txt"), "Begin Function { }\r\nSetFunctionValue 1\r\nEnd\r\n").unwrap();
+        let scan = script_runner(&lo, &root().join("schemas/fnv"), None, vec![mods.clone()], false, false, true, true).unwrap();
+        assert_eq!(scan["udf"]["files"], 3);
+        assert_eq!(scan["udf"]["failed"], 1);
+        let udf_rows = scan["udf"]["rows"].as_array().unwrap();
+        let udf_row = |name: &str| udf_rows.iter().find(|r| r["file"].as_str().unwrap().replace('/', "\\").eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("{name} in {udf_rows:?}"));
+        assert_eq!(udf_row("clean.txt")["ok"], true);
+        assert_eq!(udf_row("clean.txt")["unknown"], json!([]));
+        assert_eq!(udf_row("sub\broken.gek")["ok"], false);
+        assert!(udf_row("sub\broken.gek")["error"].as_str().is_some_and(|e| !e.is_empty()));
+        // The nested path, and each unknown function once whatever the case of the call.
+        assert_eq!(udf_row("sub\unknown.txt")["unknown"], json!(["UdfScanNoSuchFn", "UdfScanOtherMissing"]));
+        assert!(scan.get("ran").is_none(), "--udf runs nothing");
+
         // Absent gx_ files: ran.exit stays empty.
         std::fs::remove_file(scripts.join("gr_start.txt")).unwrap();
         std::fs::remove_file(scripts.join("gx_flush.txt")).unwrap();

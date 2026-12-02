@@ -1693,7 +1693,10 @@ fn step(
     let p = &mut *phys;
     let dt = p.world.params.dt;
     let n = p.stepper.advance(&p.world.params, time.delta_secs());
-    sync_sneak_heights(p, &mut intent, control.as_deref_mut());
+    // A menu has no stance to ask for: the body keeps the height it had.
+    if *state.get() == PlayState::Playing {
+        sync_sneak_heights(p, &mut intent, control.as_deref_mut());
+    }
     let c = p.player.as_mut().expect("placed");
     inertia.check_game_placed(player.placed);
     inertia.check_placed(c.feet);

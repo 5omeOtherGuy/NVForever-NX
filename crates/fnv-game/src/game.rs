@@ -5641,9 +5641,9 @@ impl<'a> Game<'a> {
         // The GameMode pass: the world's scripts. In a co-op game where this player's menu
         // does not stop the world ([`Game::world_runs_in_menu`]) the menu's own MenuMode pass
         // runs as well, as it does under a menu in a single-player game.
-        self.run_frame_blocks(in_menu, dt, world_logic);
+        self.run_frame_blocks(in_menu, dt, world_logic, true);
         if self.world_runs_in_menu && self.in_menu() {
-            self.run_frame_blocks(true, dt, world_logic);
+            self.run_frame_blocks(true, dt, world_logic, false);
         }
         // NVForever's VATS is no menu: its `Begin MenuMode 1056` blocks run beside
         // GameMode while it marks (`menus::VATS`).
@@ -5687,7 +5687,7 @@ impl<'a> Game<'a> {
     /// One frame's per-frame script blocks of the running quests, the references in loaded
     /// cells and the player's carried items: the GameMode blocks, or with `in_menu` the
     /// MenuMode ones (and the quest delays counted apart, [`Game::tick`]).
-    fn run_frame_blocks(&mut self, in_menu: bool, dt: f64, world_logic: bool) {
+    fn run_frame_blocks(&mut self, in_menu: bool, dt: f64, world_logic: bool, guest_timers: bool) {
         let ev = if in_menu { event::MENU_MODE } else { event::GAME_MODE };
         let subject = self.open_menu_code().map(|m| Value::Num(m as f64));
         let data = self.data;
@@ -5731,7 +5731,7 @@ impl<'a> Game<'a> {
         }
         let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
         // A guest's doctor runs here while it sees to the guest (`crate::coop_services`).
-        let own = if scripts { self.guest_own_refs_due(dt) } else { Vec::new() };
+        let own = if scripts && guest_timers { self.guest_own_refs_due(dt) } else { Vec::new() };
         for r in &own {
             if !active.contains(r) {
                 active.push(*r);

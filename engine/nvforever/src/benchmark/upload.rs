@@ -257,6 +257,7 @@ mod tests {
                 ordinal: 0,
                 settings: None,
                 no_stored_rows: false,
+                overlay: true,
             },
             stats: Stats::from_frames(id_frames.iter().copied()),
             frames: id_frames.iter().copied().map(frame).collect(),
@@ -302,6 +303,7 @@ mod tests {
         assert_eq!(s["conditions"]["adapter"], "Some GPU");
         assert_eq!(s["conditions"]["plugins"], json!(["FalloutNV.esm"]));
         assert_eq!(s["conditions"]["process"], "fresh");
+        assert_eq!(s["conditions"]["overlay"], true, "#5086: whether the overlay was drawn");
         assert_eq!(s["stats"]["frames"], 8);
         assert_eq!(s["gpu_wall_ms"], 6.0);
         assert_eq!(s["gpu_passes_ms"], json!({ "main_opaque": 2.0, "shadows": 2.0 }));

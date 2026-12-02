@@ -16,7 +16,9 @@
 //!
 //! The settings page's Frame rate counter switch and `--fps` show it (off by default);
 //! the rows are its own
-//! switches. [design, #2249] Missing CPU/GPU readings say `Not available`; other rows
+//! switches. Every benchmark scene process shows it with the FPS row and the graph alone,
+//! whatever those say (`benchmark::install`, `--benchmark-overlay off` to leave it out)
+//! [design: #5086]. [design, #2249] Missing CPU/GPU readings say `Not available`; other rows
 //! with nothing to read are left out. Nothing is read while the overlay is hidden: the
 //! frame times are kept only while the FPS or the graph row is on, the split's spans
 //! taken only while its row is on, the [`usage`] sampler thread started only once a CPU,

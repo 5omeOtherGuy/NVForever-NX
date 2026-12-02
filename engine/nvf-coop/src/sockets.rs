@@ -264,7 +264,8 @@ impl Sockets {
         if let Some((_, v)) = b.open.iter().find(|(o, _)| *o == owner) {
             return v.iter().map(port_of).collect();
         }
-        let socks: Vec<UdpSocket> = (0..count).filter_map(|_| bind_v4(Ipv4Addr::UNSPECIFIED, 0).ok()).collect();
+        let ip = if self.local_only() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+        let socks: Vec<UdpSocket> = (0..count).filter_map(|_| bind_v4(ip, 0).ok()).collect();
         let ports = socks.iter().map(port_of).collect();
         b.open.push((owner, socks));
         ports
@@ -462,6 +463,7 @@ mod tests {
         let guest = Sockets::guest(&[to_host]).unwrap();
         let ports = guest.open_extras(7, 4);
         assert_eq!(ports.len(), 4);
+        assert!(guest.birthday.borrow().open[0].1.iter().all(|s| s.local_addr().unwrap().ip().is_loopback()));
         assert_eq!(guest.open_extras(7, 4), ports, "asked again: the same sockets");
         guest.send_from(b"probe", Some(ports[2]), to_host);
         let got = drain(&host, 1);
@@ -509,6 +511,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "wildcard UDP can prompt Windows Firewall")]
     fn all_networks_host_takes_one_port_on_both_families() {
         let t = Sockets::host(0, Scope::All).unwrap();
         assert!(!t.local_only());
@@ -533,28 +536,47 @@ mod tests {
     }
 
     #[test]
-    fn guest_reaches_host_over_ipv6() {
+    fn guest_reaches_loopback_host_over_ipv6() {
+        if !has_v6_loopback() {
+            eprintln!("no IPv6 loopback on this machine: skipped");
+            return;
+        }
+        let host = Sockets::guest(&[SocketAddr::from((Ipv6Addr::LOCALHOST, 0))]).unwrap();
+        let at = host.local_addr().unwrap();
+        assert!(host.local_only());
+        round_trip_ipv6(&host, at);
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "wildcard UDP can prompt Windows Firewall")]
+    fn guest_reaches_wildcard_host_over_ipv6() {
         if !has_v6_loopback() {
             eprintln!("no IPv6 loopback on this machine: skipped");
             return;
         }
         let host = Sockets::host(0, Scope::All).unwrap();
-        let Some(v6) = host.local_addr_v6() else {
-            eprintln!("host could not bind IPv6: skipped");
-            return;
-        };
-        let at = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), v6.port());
+        assert!(host.local_addr().unwrap().ip().is_unspecified());
+        let v6 = host.local_addr_v6().expect("a dual-family host on a machine with IPv6");
+        assert!(v6.ip().is_unspecified());
+        assert_eq!(v6.port(), host.local_addr().unwrap().port());
+        round_trip_ipv6(&host, SocketAddr::from((Ipv6Addr::LOCALHOST, v6.port())));
+    }
+
+    fn round_trip_ipv6(host: &Sockets, at: SocketAddr) {
         let guest = Sockets::guest(&[at]).unwrap();
-        assert!(guest.v4.is_none(), "an IPv6-only host needs no IPv4 socket");
+        assert!(guest.local_only());
+        assert!(guest.v4.is_none(), "an IPv6 destination needs no IPv4 guest socket");
         guest.send(b"hello6", at);
-        let got = drain(&host, 1);
+        let got = drain(host, 1);
         assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, b"hello6");
         assert!(got[0].1.is_ipv6());
         host.send(b"welcome6", got[0].1);
         assert_eq!(drain(&guest, 1)[0].0, b"welcome6");
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "wildcard UDP can prompt Windows Firewall")]
     fn rebind_keeps_the_port() {
         let mut t = Sockets::host(0, Scope::Loopback).unwrap();
         let port = t.local_addr().unwrap().port();

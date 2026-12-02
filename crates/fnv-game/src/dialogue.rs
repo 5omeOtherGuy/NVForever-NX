@@ -361,11 +361,21 @@ impl<'a> Game<'a> {
     }
 
     /// The fixed-speaker (ANAM) check alone, from the data: the line names a fixed speaker
-    /// that is neither `speaker` nor its base, and has no condition of its own naming
-    /// who says it (GetIsID, GetInFaction …)
-    /// ([`Game::can_say`]). It does not look at run-time state (Say Once, conditions).
+    /// that is neither `speaker` nor its base, and neither the line nor its quest names who
+    /// says it by a condition on the subject (GetIsID, GetInFaction …) ([`Game::can_say`]).
+    /// It does not look at run-time state (Say Once, conditions). The quest's conditions
+    /// gate every line of the quest and are checked before the line's own [documented:
+    /// Quest Data Tab], so a quest that names its speakers by condition lets them say a
+    /// line whose fixed speaker is someone else [observed: ED-E's log lines
+    /// 0x00157F17/0x00158829 name the recorded voice VHDMikeLawson with no condition of
+    /// their own; their quest vDialogueEDE has GetIsID on the three ED-Es, so its ED-E
+    /// says them].
     pub(crate) fn fixed_speaker_refuses(&self, def: &InfoDef, speaker: FormId) -> bool {
-        def.speaker.is_some_and(|s| !def.conditions.iter().any(is_own_speaker_condition) && s != speaker && Some(s) != crate::functions::base_of(self, speaker))
+        let quest_names = def
+            .quest
+            .and_then(|q| self.data.quests.get(&q))
+            .is_some_and(|q| q.conditions.iter().any(is_own_speaker_condition));
+        def.speaker.is_some_and(|s| !def.conditions.iter().any(is_own_speaker_condition) && !quest_names && s != speaker && Some(s) != crate::functions::base_of(self, speaker))
     }
 
     /// Whether every line of `topic` ([`GameData::lines_tried`]) fails the fixed-speaker
@@ -806,6 +816,14 @@ impl<'a> Game<'a> {
     /// asked for, that moment is when the line is picked; the masters set the flag only
     /// on Radio and Conversation lines].
     fn speak(&mut self, actor: FormId, topic: FormId, info: FormId) {
+        self.speak_from(actor, topic, info, 0);
+    }
+
+    /// [`Game::speak`], starting at response `skip` (in response order): the responses
+    /// before it are passed over ([`repeated_responses`]). With every response passed
+    /// over the line is still said, silently: its scripts run, it counts as said, and it
+    /// ends on the next frame with its follow-ups or choices.
+    fn speak_from(&mut self, actor: FormId, topic: FormId, info: FormId, skip: usize) {
         let dv = self.dialogue_view();
         let Some(def) = dv.info(&info) else { return };
         // A SayTo line the actor was saying stops [hypothesis, as for a second SayTo].
@@ -813,17 +831,21 @@ impl<'a> Game<'a> {
         self.mark_said(actor, info, true);
         let order = def.response_order();
         let seconds = self.line_seconds(actor, info);
-        let first = order.first().map_or(seconds, |&r| self.response_seconds(actor, info, r));
+        let first = if skip == 0 {
+            order.first().map_or(seconds, |&r| self.response_seconds(actor, info, r))
+        } else {
+            order.get(skip).map_or(0.0, |&r| self.response_seconds(actor, info, r))
+        };
         self.emit(EventKind::LineStarted { speaker: actor, target: Some(FormId::PLAYER_REF), topic, info, seconds });
         self.cover_info(info);
         if let Some(c) = self.dialogue.as_mut() {
-            c.line = Some(Line { topic, info, response: 0, remaining: first });
+            c.line = Some(Line { topic, info, response: skip, remaining: first });
             c.choices.clear();
             c.lines += 1;
         }
         // The line is up, whether or not a script of it runs: whoever started it reads it next.
         self.dialogue_transition();
-        self.emit_response(actor, def, info, 0);
+        self.emit_response(actor, def, info, skip);
         self.run_line_result(actor, def, info, false);
         if def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
@@ -883,7 +905,8 @@ impl<'a> Game<'a> {
         line.remaining -= dt;
         // The player's tweak: a response that has run out waits for the player's click
         // (`Game::skip_response`, which calls with no time passing) [design: docs/design/tweaks.md].
-        if self.tweaks.no_auto_continue_dialogue && dt > 0.0 && line.remaining <= 1e-9 {
+        // A line whose responses were all passed over (`Game::speak_from`) has none to hold.
+        if self.tweaks.no_auto_continue_dialogue && dt > 0.0 && line.remaining <= 1e-9 && line.response < order.len() {
             line.remaining = HELD_RESPONSE;
             if let Some(c) = self.dialogue.as_mut() {
                 c.line = Some(line);
@@ -938,7 +961,9 @@ impl<'a> Game<'a> {
     /// 4. otherwise, if the line has follow-up lines (TCFU), the first one the actor can
     ///    say is said next, with no choice by the player [owner statement 2026-10-10:
     ///    follow-ups have no player response, as in Doc Mitchell's farewell; not yet
-    ///    captured; hypothesis: the first sayable of several, dialogue.md §3.4];
+    ///    captured; hypothesis: the first sayable of several, dialogue.md §3.4]; its
+    ///    first responses that only repeat one this line said are passed over
+    ///    ([`repeated_responses`]);
     /// 5. otherwise the player is offered choices ([`Game::build_choices`]); with
     ///    nothing to offer the conversation ends [hypothesis].
     ///
@@ -978,7 +1003,8 @@ impl<'a> Game<'a> {
         }
         if let Some(f) = self.next_follow_up(actor, def) {
             self.drop_held_greet();
-            self.speak(actor, dv.info(&f).and_then(|d| d.topic).unwrap_or(FormId(0)), f);
+            let skip = dv.info(&f).map_or(0, |fd| repeated_responses(def, fd));
+            self.speak_from(actor, dv.info(&f).and_then(|d| d.topic).unwrap_or(FormId(0)), f, skip);
             return;
         }
         let choices = self.build_choices(actor, topic, def);
@@ -1988,6 +2014,26 @@ impl<'a> Game<'a> {
             })
             .unwrap_or(0)
     }
+}
+
+/// How many of a follow-up line's first responses (in response order) only repeat, word
+/// for word, a response the line before it has just said: they are passed over, so a
+/// sentence is not said twice in a row. In FalloutNV.esm two follow-ups do this: Ranger
+/// Ghost's first greeting (INFO 0015E605) says "You a Courier? …" as its second response
+/// and its follow-up 0015E608, which carries her choices and end script, has that one
+/// response again (with its own voice file); Joana's Goodbye "Follow me, hon." (INFO
+/// 0012589A) leads to a Goodbye line of the same words (001263FA) [observed: `fnvtool
+/// dialogue lines --all`, 2026-11-30: of 2,477 follow-up links these are the only two
+/// whose target repeats a response's text]. The other greeting leading to 0015E608
+/// (0015E606, for a sneaking player) does not say the sentence, so 0015E608 keeps it.
+/// [design, issue #5120: the owner heard Ghost say it twice; what the original does
+/// here is not checked.]
+fn repeated_responses(said: &InfoDef, next: &InfoDef) -> usize {
+    let same = |text: &str| {
+        let t = text.trim();
+        !t.is_empty() && said.responses.iter().any(|r| r.text.trim() == t)
+    };
+    next.response_order().iter().take_while(|&&r| same(&next.responses[r].text)).count()
 }
 
 /// Where a topic goes in the topic list ([`Game::build_choices`]): topic priority,

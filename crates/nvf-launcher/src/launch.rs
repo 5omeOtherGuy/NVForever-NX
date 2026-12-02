@@ -20,7 +20,11 @@ pub(crate) fn write_ini(path: &Path, edit: impl FnOnce(String) -> String) -> Res
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    fnv_install::write_whole(path, edit(now).as_bytes()).map_err(|e| e.to_string())
+    // A new INI is one the game has not started with yet (fnv_install::FIRST_START_KEY, #3909).
+    let new = now.trim().is_empty();
+    let text = edit(now);
+    let text = if new { fnv_install::with_first_start(&text) } else { text };
+    fnv_install::write_whole(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]

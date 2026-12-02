@@ -888,6 +888,7 @@ pub struct ViewKey {
     pub hdr: bool,
     pub fsr: Option<crate::upscaler::UpscaleQuality>,
     pub dlss: Option<crate::upscaler::UpscaleQuality>,
+    pub sgsr2: Option<crate::upscaler::UpscaleQuality>,
     pub jitter: bool,
     /// What else of the main view's mesh pipeline key changes in play: the shadow filter, the
     /// depth, normal and motion prepasses (graphics.rs `apply`), the ambient occlusion in the
@@ -898,6 +899,12 @@ pub struct ViewKey {
     pub prepasses: [bool; 3],
     pub occlusion: bool,
     pub sun: [bool; 3],
+    /// The far buffer's scale in force ([`scale_in_force`] of the row's cloud level), as its `f64`
+    /// bits (the key is `Eq`). A level switch changes the size the render world wants; with the
+    /// scale here the epoch moves on the switch's own frame, so that frame hands back instead of
+    /// keeping the last buffer while the trace waits for the new size (#5078). Reference mode keys
+    /// 0: it traces the render size whatever the level.
+    pub buffer_scale: u64,
 }
 
 /// What [`plan`] keeps between frames.
@@ -976,7 +983,9 @@ pub fn plan(prev: Ledger, now: Inputs) -> (Ledger, Plan) {
         return (l, p);
     }
     if key_changed {
-        p.why = Some(HandBack::ViewChanged);
+        // The clouds' level alone (the buffer's scale, #5078): a new far buffer is being made.
+        let scale_only = matches!((prev.key, now.key), (Some(a), Some(b)) if ViewKey { buffer_scale: b.buffer_scale, ..a } == b);
+        p.why = Some(if scale_only { HandBack::NewImage } else { HandBack::ViewChanged });
     }
     if let Some(w) = now.wanted.filter(|w| w.epoch == l.epoch && w.size.x > 0 && w.size.y > 0) {
         if l.image != Some(w.size) {
@@ -1395,7 +1404,7 @@ pub(crate) fn follow_medium(
     frame: Res<FrameCount>,
     cams: Query<
         (
-            (Entity, Option<&Camera>, Option<&Msaa>, Has<bevy::camera::Hdr>, Option<&crate::fsr::FsrUpscaling>, Option<&crate::upscaler::DlssUpscaling>, Has<TemporalJitter>),
+            (Entity, Option<&Camera>, Option<&Msaa>, Has<bevy::camera::Hdr>, Option<&crate::fsr::FsrUpscaling>, Option<&crate::upscaler::DlssUpscaling>, Option<&crate::upscaler::sgsr2::Sgsr2Upscaling>, Has<TemporalJitter>),
             (
                 Option<&bevy::light::ShadowFilteringMethod>,
                 Has<bevy::core_pipeline::prepass::DepthPrepass>,
@@ -1410,17 +1419,20 @@ pub(crate) fn follow_medium(
     mut state: Local<MediumFollow>,
 ) {
     let view = cams.single().ok().map(|c| c.0 .0);
-    let key = cams.single().ok().map(|((_, cam, msaa, hdr, fsr, dlss, jitter), (filter, depth, normal, motion, occlusion))| ViewKey {
+    let key = cams.single().ok().map(|((_, cam, msaa, hdr, fsr, dlss, sgsr2, jitter), (filter, depth, normal, motion, occlusion))| ViewKey {
         viewport: cam.and_then(Camera::physical_viewport_size),
         samples: msaa.map_or(1, |m| m.samples()),
         hdr,
         fsr: fsr.map(|f| f.quality),
         dlss: dlss.map(|d| d.quality),
+        sgsr2: sgsr2.map(|s| s.0),
         jitter,
         shadow_filter: filter.copied(),
         prepasses: [depth, normal, motion],
         occlusion: occlusion.is_some_and(|ao| crate::ssao::in_lighting(ao, crate::ssao_lighting::hook_state())),
         sun: sun.as_ref().map_or([false; 3], |v| [v.active(), v.cloud_on(), v.terrain_on()]),
+        // Reference mode traces the render size whatever the level: its scale changes no buffer.
+        buffer_scale: if *MODE == MediumMode::Reference { 0 } else { scale_in_force(request.level).to_bits() },
     });
     if request.wanted && !state.aids_told {
         state.aids_told = true;
@@ -2227,8 +2239,15 @@ fn prepare_medium(
         buffer.write_buffer(&device, &queue);
         // The march's uniform: written when it changed (the sun's creep within a thousandth is
         // not, as the prototype's material was not rewritten for it).
-        // With the light volume (#3032 stage 2g) its block for this camera (else as it came).
-        let mut lv_clouds = crate::volumetric_clouds_lightvol::gpu::lv_prepare(&mut lv, &trace.clouds, &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate() });
+        // With the light volume (#3032 stage 2g) its block for this camera (else as it came). The
+        // noise views are the trace pass's (`MediumPass::noise`): without them it cannot sweep, so
+        // the light volume holds this frame instead of planning (#5078).
+        let noise = noise_views(trace.noise, |id| images.get(id).map(|g| g.texture_view.clone()));
+        let mut lv_clouds = crate::volumetric_clouds_lightvol::gpu::lv_prepare(
+            &mut lv,
+            &trace.clouds,
+            &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate(), noise: noise.is_some() },
+        );
         // A cast covers the tile this frame, but the history reconstructs its individual texels.
         // The view filters cloud placement and material at that width. Reference mode casts every texel.
         lv_clouds.dshape.w = uniform.tiles.z.max(1.0).recip();
@@ -2279,7 +2298,7 @@ fn prepare_medium(
             views,
             image: image_id,
             far: image.texture_view.clone(),
-            noise: noise_views(trace.noise, |id| images.get(id).map(|g| g.texture_view.clone())),
+            noise,
             size,
             wanted,
             render,
@@ -2461,11 +2480,14 @@ pub(crate) fn medium_trace_pass(
     let history = &mut *history;
     let buffers = (gpu.trace.as_ref(), gpu.clouds.as_ref());
     // The source reads no texture (the cover image is gone), so nothing but the
-    // two uniforms and the extent waits here.
-    let inputs = match (buffers, p.noise.as_ref(), gpu.noise_sampler.as_ref()) {
-        ((Some(t), Some(c)), Some(noise), Some(ns)) if p.size == p.wanted => Some((t, c, noise, ns)),
+    // two uniforms and the extent waits here. The light volume's sweep takes the same inputs
+    // without the extent (#5078): it is world-space, so a frame `prepare_medium` planned is
+    // encoded while the view's buffer is remade (a resize, an upscaler's quality, a cloud level).
+    let sweep_inputs = match (buffers, p.noise.as_ref(), gpu.noise_sampler.as_ref()) {
+        ((Some(t), Some(c)), Some(noise), Some(ns)) => Some((t, c, noise, ns)),
         _ => None,
     };
+    let inputs = sweep_inputs.filter(|_| p.size == p.wanted);
     // The trace's bind group, kept while its buffers, the noise textures' views and their sampler
     // stay the same (the sampler lives as long as the activation).
     let trace_group = inputs.and_then(|(t, c, [nb, ne], ns)| {
@@ -2479,10 +2501,8 @@ pub(crate) fn medium_trace_pass(
     });
     // The light volume's producer on this encoder before the trace (#3032 stage 2g): its trace
     // variant and group when it drew, else the legacy ones (a pipeline compiling, the volume off).
-    let lv_draw = match (inputs, trace_group.is_some()) {
-        (Some((t, c, [nb, ne], ns)), true) => crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics),
-        _ => None,
-    };
+    // It sweeps whether or not the trace draws this frame.
+    let lv_draw = sweep_inputs.and_then(|(t, c, [nb, ne], ns)| crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics));
     let drawn = match (p.mode, trace_group) {
         (MediumMode::Reference, Some(group)) => match trace_draw(lv_draw.as_ref(), pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group) {
             Some(draw) => {
@@ -2651,7 +2671,25 @@ mod tests {
     use super::*;
 
     fn key(w: u32, h: u32) -> Option<ViewKey> {
-        Some(ViewKey { viewport: Some(UVec2::new(w, h)), samples: 4, hdr: true, fsr: None, dlss: None, jitter: false, shadow_filter: None, prepasses: [false; 3], occlusion: false, sun: [false; 3] })
+        level_key(w, h, CloudLevel::Normal)
+    }
+
+    /// [`key`] for the row's cloud level `level` (its buffer scale, [`scale_in_force`]).
+    fn level_key(w: u32, h: u32, level: CloudLevel) -> Option<ViewKey> {
+        Some(ViewKey {
+            viewport: Some(UVec2::new(w, h)),
+            samples: 4,
+            hdr: true,
+            fsr: None,
+            dlss: None,
+            sgsr2: None,
+            jitter: false,
+            shadow_filter: None,
+            prepasses: [false; 3],
+            occlusion: false,
+            sun: [false; 3],
+            buffer_scale: scale_in_force(level).to_bits(),
+        })
     }
 
     /// Runs `plan` with a stand-in render world: it wants `size` for the epoch it last saw and
@@ -3276,29 +3314,61 @@ mod tests {
         }
     }
 
-    /// A live change of the row's level is a change of the size the render world wants for the same
-    /// epoch, as a render size change the view's key does not show: one hand-back, one new image, drawn
-    /// from its first whole write; a quick change and back settles on the last.
+    /// A live change of the row's level is a change of the view's key (its buffer scale) and of the size
+    /// the render world wants: the switch's own frame hands back (#5078: it once kept the last buffer
+    /// frozen while the trace waited for the new size), then one new image, drawn from its first whole
+    /// write; a quick change and back settles on the last.
     #[test]
     fn a_level_change_makes_the_image_again_once() {
         let render = UVec2::new(1280, 720);
-        let size = |l: CloudLevel| buffer_size(render, MediumMode::Default, l.buffer_scale());
+        let size = |l: CloudLevel| buffer_size(render, MediumMode::Default, scale_in_force(l));
         let mut sim = Sim::new();
         for _ in 0..4 {
             sim.frame(true, true, key(1280, 720), size(CloudLevel::Normal), true);
         }
         assert!(sim.frame(true, true, key(1280, 720), size(CloudLevel::Normal), true).ready);
         for level in [CloudLevel::High, CloudLevel::Performance, CloudLevel::Normal] {
-            let plans: Vec<Plan> = (0..8).map(|_| sim.frame(true, true, key(1280, 720), size(level), true)).collect();
+            let plans: Vec<Plan> = (0..8).map(|_| sim.frame(true, true, level_key(1280, 720, level), size(level), true)).collect();
             assert_eq!(plans.iter().filter_map(|p| p.alloc).collect::<Vec<_>>(), [size(level)], "{level:?}: one new image");
             assert!(plans.iter().all(|p| !p.release));
             assert!(plans.iter().skip(2).all(|p| p.ready), "{level:?}: drawn again in the third frame, and from then on");
-            assert_eq!(plans.iter().find_map(|p| p.why), Some(HandBack::NewImage), "{level:?}");
+            assert_eq!((plans[0].ready, plans[0].why), (false, Some(HandBack::NewImage)), "{level:?}: the switch's own frame hands back, a new buffer to come");
+            assert_eq!(plans[1].why, Some(HandBack::NewImage), "{level:?}");
         }
-        sim.frame(true, true, key(1280, 720), size(CloudLevel::High), true);
+        sim.frame(true, true, level_key(1280, 720, CloudLevel::High), size(CloudLevel::High), true);
         let plans: Vec<Plan> = (0..8).map(|_| sim.frame(true, true, key(1280, 720), size(CloudLevel::Normal), true)).collect();
         assert!(plans.last().is_some_and(|p| p.ready));
         assert_eq!(sim.ledger.image, Some(size(CloudLevel::Normal)));
+    }
+
+    /// A switch of the clouds' level changes the view's key and moves the epoch on the switch's own
+    /// frame (#5078), which hands back with the new buffer's reason: the trace waits for the new size
+    /// that frame, and the flat layers show rather than the last buffer, frozen.
+    #[test]
+    fn a_level_switch_moves_the_epoch_on_its_own_frame() {
+        use CloudLevel::{High, Normal, Performance};
+        let render = UVec2::new(1280, 720);
+        let size = |l: CloudLevel| buffer_size(render, MediumMode::Default, scale_in_force(l));
+        for (from, to) in [(Normal, High), (High, Performance), (Performance, Normal)] {
+            assert_ne!(level_key(1280, 720, from), level_key(1280, 720, to), "{from:?} -> {to:?}: the key shows the level");
+            let mut sim = Sim::new();
+            for _ in 0..6 {
+                sim.frame(true, true, level_key(1280, 720, from), size(from), true);
+            }
+            assert!(sim.ledger.ready, "{from:?}: drawn");
+            let epoch = sim.ledger.epoch;
+            let p = sim.frame(true, true, level_key(1280, 720, to), size(to), true);
+            assert_ne!(sim.ledger.epoch, epoch, "{from:?} -> {to:?}: the epoch moves on the switch's frame");
+            assert_eq!((p.ready, p.why, p.alloc), (false, Some(HandBack::NewImage), None), "{from:?} -> {to:?}: a new buffer to come");
+        }
+        // The same level again changes nothing; the level with anything else is a changed view.
+        assert_eq!(level_key(1280, 720, Normal), key(1280, 720));
+        let mut sim = Sim::new();
+        for _ in 0..6 {
+            sim.frame(true, true, key(1280, 720), size(Normal), true);
+        }
+        let p = sim.frame(true, true, level_key(1280, 800, High), size(High), true);
+        assert_eq!((p.ready, p.why), (false, Some(HandBack::ViewChanged)));
     }
 
     /// #3032 stage 2a, step 0: the buffer is the render size over the scale, rounded up, at least
@@ -3548,18 +3618,51 @@ mod tests {
     }
 
     #[test]
-    fn the_cast_pattern_is_the_same_text_in_both_shaders() {
+    fn both_shaders_use_the_same_array_free_cast_pattern() {
+        use wgpu::naga;
+
         let take = |src: &str| {
             let src = src.replace("\r\n", "\n");
             let start = src.find("fn medium_corner(").expect("medium_corner");
-            let end = start + src[start..].find("\n}\n").expect("end");
+            let end = start + src[start..].find("\n}\n").expect("end") + 2;
             src[start..end].to_string()
         };
-        assert_eq!(take(include_str!("medium_trace.wesl")), take(include_str!("medium_resolve.wesl")));
-        // And the CPU mirror's order and checkerboard.
-        let src = include_str!("medium_trace.wesl").replace("\r\n", "\n");
-        assert!(src.contains("let k = (phase + ((tile.x + tile.y) & 1u)) & 3u;"));
-        assert!(src.contains("var order = array<vec2<u32>, 4>(vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));"));
+        let source = take(include_str!("medium_trace.wesl"));
+        assert_eq!(source, take(include_str!("medium_resolve.wesl")));
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module).unwrap();
+        let (_, function) = module.functions.iter().next().expect("medium_corner");
+        assert!(
+            !function.local_variables.iter().any(|(_, local)| matches!(module.types[local.ty].inner, naga::TypeInner::Array { .. })),
+            "tile corner selection needs no addressable scratch arrays",
+        );
+    }
+
+    #[test]
+    fn array_free_corner_matches_the_phase_order_at_every_boundary() {
+        for side in [1, 2] {
+            for width in 1..=5 {
+                for height in 1..=5 {
+                    let size = UVec2::new(width, height);
+                    let tiles = trace_size(size, side);
+                    for y in 0..tiles.y {
+                        for x in 0..tiles.x {
+                            let tile = UVec2::new(x, y);
+                            let extents = (size - side * tile).min(UVec2::splat(side));
+                            for phase in (0u32..=7).chain([u32::MAX - 2, u32::MAX]) {
+                                let k = phase.wrapping_add((x + y) & 1) & 3;
+                                let odd = k & 1;
+                                let row = k >> 1;
+                                let column = if extents.x == 2 { if extents.y == 2 { odd ^ row } else { odd } } else { 0 };
+                                let row = if extents.y == 2 { if extents.x == 2 { row } else { odd } } else { 0 };
+                                assert_eq!(UVec2::new(column, row), corner(tile, size, phase, side), "{tile} of {size} at phase {phase}, side {side}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

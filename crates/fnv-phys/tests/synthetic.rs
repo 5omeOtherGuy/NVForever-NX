@@ -895,6 +895,27 @@ fn a_reference_made_in_the_terrain_shell_is_lifted_onto_it_and_rests() {
     assert_eq!(w.lift_ref(0x77, 1.0), 0, "no such reference");
 }
 
+#[test]
+fn a_reference_body_is_placed_where_another_game_has_it() {
+    // A co-op guest's copy of a box the host moves: put where the host has it, still and
+    // asleep, its collider with it, without building it again.
+    let mut w = ground();
+    w.add_ref(&at(7, [100.0, 100.0, 50.0]), &[object(boxed([5.0, 5.0, 5.0]), Motion::Dynamic)]);
+    let turn = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    assert!(w.place_ref_body(7, [300.0, 120.0, 40.0], &turn));
+    let b = w.ref_bodies(7)[0];
+    assert!(b.sleeping && b.linvel == [0.0; 3], "{b:?}");
+    assert!((b.translation[0] - 300.0).abs() < 1e-3 && (b.translation[1] - 120.0).abs() < 1e-3, "{b:?}");
+    assert!((b.rotation[1] + 1.0).abs() < 1e-5, "{b:?}");
+    let low = w.ref_lowest_z(7).expect("colliders");
+    assert!((low - 35.0).abs() < 0.5, "the collider went with it: lowest {low}");
+    // Asleep, it stays there.
+    w.step();
+    assert!((w.ref_bodies(7)[0].translation[2] - 40.0).abs() < 1e-3);
+    assert!(!w.place_ref_body(0x77, [0.0; 3], &turn), "no such reference");
+    assert!(!w.place_ref_body(7, [0.0; 3], &[2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), "not a rotation");
+}
+
 /// A body moving at `speed` units/s along x from `x0` (game units), stepped for 0.25 s of
 /// game time in steps of `dt`: the share of its way it went.
 fn share_moved(x0: f32, speed: f32, dt: f32) -> f32 {

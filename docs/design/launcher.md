@@ -5,6 +5,12 @@ shows the project's news, starts the game and changes the settings in `NVForever
 starting the game first (owner request, 2026-11-15). The game does not need it: a start
 without the launcher is the same as before.
 
+On Windows, the release launcher and game use the GUI subsystem. Starting the game
+from Explorer or using Play or Continue in the launcher opens no console window.
+To see live output, start the game with `--console`. It uses the parent terminal if one
+is available and opens a console otherwise. Run logs are still written to the NVForever
+home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch-console.md).
+
 ## Pages
 
 - **Home**: news posts. First the site's `https://nv-forever.com/news.json`

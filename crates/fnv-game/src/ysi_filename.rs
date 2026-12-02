@@ -872,8 +872,9 @@ impl Rule {
             let target = FormId(((index as u32) << 24) | local);
             match g.data.sig(target) {
                 Some(sig) if &sig == b"FLST" => {
-                    let members = crate::functions::refs::list_members(g, target);
-                    if members.contains(&item) || (orig_item != item && members.contains(&orig_item)) {
+                    if crate::functions::refs::list_members_contains(g, target, item)
+                        || (orig_item != item && crate::functions::refs::list_members_contains(g, target, orig_item))
+                    {
                         Match::Yes
                     } else {
                         Match::No

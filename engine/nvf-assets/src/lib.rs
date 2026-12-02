@@ -26,6 +26,7 @@ pub mod release;
 pub mod room_rays;
 pub mod nif_material;
 pub mod nif_spawn;
+pub mod skin_curvature;
 pub mod tangents;
 pub mod terrain_sampling;
 pub mod texture;

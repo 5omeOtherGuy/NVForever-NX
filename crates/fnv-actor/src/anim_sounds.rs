@@ -63,6 +63,18 @@ pub enum KeySound<'a> {
     Foley { armor: bool, gait: Gait },
 }
 
+/// Read an NVForever KF `ScriptLine: <command>` key, with a case-insensitive
+/// prefix and a nonempty trimmed command [design, `docs/spec-notes/ext-knvse.md`].
+pub fn parse_script_line(key: &str) -> Option<&str> {
+    let key = key.trim();
+    let (head, rest) = key.split_once(':')?;
+    if !head.trim().eq_ignore_ascii_case("scriptline") {
+        return None;
+    }
+    let cmd = rest.trim();
+    (!cmd.is_empty()).then_some(cmd)
+}
+
 /// Read one text key; `None` for keys that ask for no sound.
 pub fn parse(key: &str) -> Option<KeySound<'_>> {
     let key = key.trim();
@@ -533,5 +545,19 @@ mod tests {
         assert!(foley_for(&heavy, false, Gait::Run).is_none());
         assert_eq!(worn_foley(vec![vec![], cloth.clone(), heavy.clone()]), heavy);
         assert_eq!(worn_foley(vec![cloth.clone()]), cloth);
+    }
+
+    #[test]
+    fn parse_script_line_handles_case_and_whitespace() {
+        assert_eq!(
+            parse_script_line(r#"ScriptLine: FixtureRef.AuxVarSetStr "*_Fixture" "Fixture\Prop.nif""#),
+            Some(r#"FixtureRef.AuxVarSetStr "*_Fixture" "Fixture\Prop.nif""#)
+        );
+        assert_eq!(parse_script_line("scriptLine: Player.Say Hit"), Some("Player.Say Hit"));
+        assert_eq!(parse_script_line("  SCRIPTLINE :  imod MoonshineIS  "), Some("imod MoonshineIS"));
+        assert_eq!(parse_script_line("ScriptLine:   "), None);
+        assert_eq!(parse_script_line("Sound: NPCHumanEatingFoodChewy"), None);
+        assert_eq!(parse_script_line("BlendIn:1"), None);
+        assert_eq!(parse_script_line("start"), None);
     }
 }

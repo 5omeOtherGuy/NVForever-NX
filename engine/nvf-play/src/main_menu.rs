@@ -1,7 +1,7 @@
 //! The main menu (nvforever `--menu`): what the game opens on. Continue loads the newest
 //! save, New Game starts the opening in Doc Mitchell's house, Load Game shows the saves,
-//! Settings the switches, Quit ends the program. Continue and Load Game are greyed while
-//! there is no save.
+//! Settings the switches, Quit ends the program. Continue is greyed while
+//! there is no save. Load Game also offers original save import.
 //!
 //! From the original [observed: its main menu file `menus\options\start_menu.xml` and the
 //! owner's screenshot of its main menu, both in C:\fnv-private]: the entries in a column
@@ -48,7 +48,8 @@
 //! Test aid `NVF_PLAY_TEST_MAIN_MENU=<seconds>:<action>[,…]` (`up`, `down`, `pick`, or an
 //! entry: `continue`, `new`, `load`, `settings`, `quit`; `shot` saves a screenshot
 //! `main_menu.png` in the working folder).
-//! Log: `main menu: open (…)`, `main menu: <entry>`, `main menu: slide <texture>`.
+//! Log: `main menu: open (…)`, `main menu: entries <labels>` (each time the column is drawn
+//! with another Co-op switch), `main menu: <entry>`, `main menu: slide <texture>`.
 //!
 //! **Co-op** (`crate::lobby`): Join Lobby is shown only while the Co-op switch (a row of the
 //! settings page) is on; off, which is the default, it is not shown and takes no room in the
@@ -58,7 +59,7 @@
 //! **Split screen** (`crate::split_screen`): Split Screen, shown with Join Lobby, loads the
 //! newest save as Continue does, straight into split screen [design]. In player 2's game
 //! ([`crate::split_screen::PlayerTwo`]) the menu is only black: no pictures, logo, music or
-//! entries, under the Load Game page, which lists player 2's one save, the character it continues as
+//! entries, under the Load Game page, which lists the premade characters' saves
 //! (nvforever `split.rs`).
 
 use crate::interface::{bc_supported, face, plain_font, set_line, u, Face};
@@ -147,7 +148,7 @@ impl Entry {
 
     /// Whether it can be taken with `saves` saves in the folder and the Co-op switch `coop`.
     pub fn enabled(self, saves: usize, coop: bool) -> bool {
-        self.shown(coop) && (!matches!(self, Entry::Continue | Entry::Load | Entry::Split) || saves > 0)
+        self.shown(coop) && (!matches!(self, Entry::Continue | Entry::Split) || saves > 0)
     }
 }
 
@@ -204,6 +205,9 @@ pub struct MainMenu {
     saves: usize,
     /// The Co-op switch as of this frame (`crate::lobby::CoopSwitch`).
     coop: bool,
+    /// The Co-op switch the entries were last drawn with (none before they are drawn): they
+    /// are drawn again when it differs from [`Self::coop`] (#5136).
+    drawn_coop: Option<bool>,
     newest: Option<PathBuf>,
     /// The loading screens' textures, in the order shown.
     slides: Vec<String>,
@@ -277,11 +281,21 @@ impl Plugin for MainMenuPlugin {
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (open_at_start, follow_coop, choose, slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
+        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose, slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
     }
 }
 
 impl MainMenu {
+    pub(crate) fn update_saves(&mut self, list: &[(PathBuf, fnv_save::SaveHeader)]) {
+        self.saves = list.len();
+        self.newest = list.first().map(|(path, _)| path.clone());
+    }
+
+    /// The newest save in the folder (what Continue loads).
+    pub fn newest(&self) -> Option<&std::path::Path> {
+        self.newest.as_deref()
+    }
+
     /// The entries shown, with their labels and whether each can be taken (the pause menu
     /// draws them under its pages): not Join Lobby while the Co-op switch is off.
     pub fn column(&self) -> Vec<(&'static str, bool)> {
@@ -325,8 +339,7 @@ fn open_at_start(
     }
     commands.remove_resource::<MainMenuStart>();
     let list = cfg.dir.as_deref().map(fnv_save::list).unwrap_or_default();
-    menu.saves = list.len();
-    menu.newest = list.first().map(|(p, _)| p.clone());
+    menu.update_saves(&list);
     // Player 2's game in split screen: a black screen, under the Load Game page.
     if bare.is_some() {
         menu.open = true;
@@ -383,6 +396,10 @@ fn open_at_start(
         menu.logo_hidden = false;
     }
     spawn(&mut commands, &menu, logo, edge, shade, view);
+    if menu.face.is_some() {
+        menu.drawn_coop = Some(menu.coop);
+        info!("main menu: entries {}", column_labels(menu.coop));
+    }
     info!("main menu: open ({} loading screens, {} saves{})", menu.slides.len(), menu.saves, menu.newest.as_ref().map(|p| format!(", newest {}", p.display())).unwrap_or_default());
 }
 
@@ -574,6 +591,19 @@ fn shown_count(coop: bool) -> usize {
     Entry::ALL.iter().filter(|e| e.shown(coop)).count()
 }
 
+/// The labels the column shows with the Co-op switch `coop`, for the log.
+fn column_labels(coop: bool) -> String {
+    Entry::ALL.iter().filter(|e| e.shown(coop)).map(|e| e.label()).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether [`relabel`] draws the entries again. The first time it runs, a menu at 100% or less
+/// keeps the entries [`spawn`] drew, unless they were drawn with another Co-op switch than the
+/// menu's now: a fresh start drew them before the switch read from the settings reached the
+/// menu, and Join Lobby stayed hidden until the switch was flipped (#5136).
+fn redraw_needed(seen_before: bool, scaled: bool, drawn_coop: Option<bool>, coop: bool) -> bool {
+    seen_before || scaled || drawn_coop != Some(coop)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RelabelKey {
     words: u32,
@@ -615,7 +645,11 @@ fn relabel(
     if entries.is_empty() {
         return;
     }
-    if seen.is_some() || scale > 1.0 {
+    let redraw = redraw_needed(seen.is_some(), scale > 1.0, menu.drawn_coop, menu.coop);
+    if redraw {
+        if menu.drawn_coop != Some(menu.coop) {
+            info!("main menu: entries {}", column_labels(menu.coop));
+        }
         if scale > 1.0 {
             let fit = fit_layout(scale, view, max_entry_width(f), shown_count(menu.coop));
             let _units = crate::interface::units_at(fit.draw_scale);
@@ -637,6 +671,9 @@ fn relabel(
                 commands.entity(id).despawn_related::<Children>().insert(entry_node(f, e.0, menu.coop)).with_children(|p| entry_label(p, f, Entry::ALL[e.0]));
             }
         }
+    }
+    if redraw {
+        menu.drawn_coop = Some(menu.coop);
     }
     *seen = Some(now);
 }
@@ -1063,16 +1100,16 @@ mod tests {
     }
 
     #[test]
-    fn without_saves_continue_and_load_are_skipped() {
+    fn without_saves_load_stays_available_for_import() {
         // Co-op off: Join Lobby is not shown, so it is skipped too.
-        assert!(!Entry::Continue.enabled(0, false) && !Entry::Load.enabled(0, false));
+        assert!(!Entry::Continue.enabled(0, false) && Entry::Load.enabled(0, false));
         assert!(Entry::New.enabled(0, false) && Entry::Continue.enabled(1, false));
-        // New Game (1) down: Load is greyed, so Settings (3); up from New: round to Quit.
-        assert_eq!(step(1, 1, 0, false), 3);
+        // New Game (1) down goes to Load (2); up from New goes to Quit.
+        assert_eq!(step(1, 1, 0, false), 2);
         assert_eq!(step(1, -1, 0, false), 6);
         assert_eq!(step(1, -1, 2, false), 0);
         assert_eq!(step(6, 1, 0, false), 1);
-        // Co-op on: Split Screen loads a save, so it is skipped with Load while there is none.
+        // Co-op on: Split Screen loads a save, so it is skipped while there are none.
         assert!(!Entry::Split.enabled(0, true) && Entry::Split.enabled(1, true));
         assert_eq!(step(4, 1, 0, true), 6);
         assert_eq!(step(4, 1, 1, true), 5);
@@ -1107,6 +1144,21 @@ mod tests {
         let on = MainMenu { saves: 3, coop: true, ..default() }.column();
         assert_eq!(on[4], ("Join Lobby", true));
         assert_eq!(on[5], (crate::split_screen::MAIN_MENU_LABEL, true));
+    }
+
+    /// #5136: entries drawn with Co-op off while the switch (read from the settings) is on are
+    /// drawn again on the first relabel, even at 100% scale; entries already drawn with the
+    /// switch as it is are kept.
+    #[test]
+    fn entries_drawn_with_a_stale_co_op_switch_are_drawn_again() {
+        assert!(redraw_needed(false, false, Some(false), true), "a restart with Co-op on");
+        assert!(redraw_needed(false, false, Some(true), false));
+        assert!(!redraw_needed(false, false, Some(true), true), "the first run keeps a matching column");
+        assert!(!redraw_needed(false, false, Some(false), false));
+        assert!(redraw_needed(true, false, Some(true), true), "a later change of words or font redraws");
+        assert!(redraw_needed(false, true, Some(true), true), "above 100% the first run lays it out");
+        assert!(column_labels(true).contains("Join Lobby"));
+        assert!(!column_labels(false).contains("Join Lobby"));
     }
 
     #[test]

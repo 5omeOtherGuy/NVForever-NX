@@ -113,6 +113,7 @@ impl WorldData {
         world: &str,
         bos_sources: Vec<(String, String)>,
         merge_region_lists: bool,
+        bos_seed: Option<u64>,
     ) -> Result<WorldData, String> {
         let schema: &'static EsmSchema =
             Box::leak(Box::new(EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?));
@@ -125,7 +126,7 @@ impl WorldData {
             info!("hNVSE: bMergeRegionLists=1 enabled (merging exterior CELL XCLR region lists across overrides)");
         }
         if !bos_sources.is_empty() {
-            let bos = build_bos_table(lo, &bos_sources, bos_session_seed());
+            let bos = build_bos_table(lo, &bos_sources, bos_seed.unwrap_or_else(bos_session_seed));
             let rep = bos.report();
             if rep.files_loaded > 0 {
                 info!(
@@ -404,6 +405,10 @@ pub fn stream(
     loading: Option<Res<nvf_play::loading::Loading>>,
     children: Query<&Children>,
 ) {
+    // A handoff's new run loads nothing while the old run still holds its game.
+    if !crate::handoff::old_run_gone() {
+        return;
+    }
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     streamer.stats.frames += 1;
     let before = (streamer.stats.actors.equipment_spawns, streamer.stats.actors.record_spawns);
@@ -2494,10 +2499,11 @@ fn spawn_water(
     if !c.has_water() {
         return;
     }
-    let ws = &world.index.worldspaces[&world.world];
+    // A worldspace missing from the index (not expected): the cell's own XCLW and XCWT.
+    let ws = world.index.worldspaces.get(&world.world);
     // The same surface the physics swims in (`Cell::water_surface`, physics.md §6.6).
-    let Some(height) = c.water_surface(ws.default_water_height) else { return };
-    let Some(wid) = c.water_type.or(ws.water) else { return };
+    let Some(height) = c.water_surface(ws.and_then(|w| w.default_water_height)) else { return };
+    let Some(wid) = c.water_type.or(ws.and_then(|w| w.water)) else { return };
     let Some(mat) = water_material(world, wid, true, false, c.grid.map(|grid| cell_water_center(grid, height)), models, water) else { return };
     let s = CELL_SIZE;
     let mesh = water.plane(&mut models.meshes);

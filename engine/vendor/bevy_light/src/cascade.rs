@@ -1,6 +1,6 @@
 //! Provides shadow cascade configuration and construction helpers.
 
-use bevy_camera::{Camera, Projection};
+use bevy_camera::{visibility::RenderLayers, Camera, Camera3d, Projection};
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_math::{ops, Mat4, Vec3A, Vec4};
 use bevy_reflect::prelude::*;
@@ -192,33 +192,46 @@ pub struct Cascade {
     pub texel_size: f32,
 }
 
+/// Leave this camera out of directional shadow mapping while retaining direct lighting.
+/// NVForever (#4931): used by the layer-0 minimap [design].
+#[derive(Component)]
+pub struct NoDirectionalLightCascades;
+
 /// Sets up [`Cascades`] for all shadow mapped [`DirectionalLight`]s.
+///
+/// NVForever (#4931): restricts cascade construction to active `Camera3d` views whose
+/// `RenderLayers` intersect the light's layers and that have not opted out [design].
 pub fn build_directional_light_cascades(
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
-    views: Query<(Entity, &GlobalTransform, &Projection, &Camera)>,
+    views: Query<
+        (Entity, &GlobalTransform, &Projection, &Camera, Option<&RenderLayers>),
+        (With<Camera3d>, Without<NoDirectionalLightCascades>),
+    >,
     mut lights: Query<(
         &GlobalTransform,
         &DirectionalLight,
         &CascadeShadowConfig,
         &mut Cascades,
+        Option<&RenderLayers>,
     )>,
 ) {
     let views = views
         .iter()
-        .filter_map(|(entity, transform, projection, camera)| {
+        .filter_map(|(entity, transform, projection, camera, layers)| {
             if camera.is_active {
-                Some((entity, projection, transform.to_matrix()))
+                Some((entity, projection, transform.to_matrix(), layers))
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
 
-    for (transform, directional_light, cascades_config, mut cascades) in &mut lights {
+    for (transform, directional_light, cascades_config, mut cascades, light_layers) in &mut lights {
         if !directional_light.shadow_maps_enabled {
             continue;
         }
         cascades.cascades.clear();
+        let light_layers = light_layers.unwrap_or_default();
 
         // It is very important to the numerical and thus visual stability of shadows that
         // `world_from_light` has orthogonal upper-left 3x3 and zero translation.
@@ -230,7 +243,10 @@ pub fn build_directional_light_cascades(
         // The transpose is the inverse for orthogonal matrices.
         let light_from_world = world_from_light.transpose();
 
-        for (view_entity, projection, world_from_view) in views.iter().copied() {
+        for (view_entity, projection, world_from_view, view_layers) in views.iter().copied() {
+            if !view_layers.unwrap_or_default().intersects(light_layers) {
+                continue;
+            }
             let light_view_from_camera = light_from_world * world_from_view;
             let overlap_factor = 1.0 - cascades_config.overlap_proportion;
             let far_bounds = cascades_config.bounds.iter();

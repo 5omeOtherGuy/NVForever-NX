@@ -28,6 +28,35 @@ and its model. Code: `crates/fnv-combat/src/data.rs` (`WeaponStats::modded`, the
 item_mod.rs` (the menu), `engine/nvf-play/src/combat.rs` (the player's modded figures),
 `engine/nvforever/src/player_body.rs` (the modded model in hand).
 
+### JohnnyGuitar calculated damage with Split Beam [observed]
+
+The 2026-11-25 capture started in `GSDocMitchellHouse` (`0x00103DF9`) on Hard
+with Fallout: New Vegas `1.4.0.525 (040020D0)`, xNVSE `6.4.9`, JIP LN NVSE `57.30 (5730)`,
+JohnnyGuitarNVSE `528`, and ten official masters. The [Split Beam capture probe](../../tools/capture/nvse/catalogs/wave6d6_split_beam.json)
+contains `w6d6p4_23b_split_beam_slot1`, which produced the line below.
+With no mods, Split Beam, Focus Optics, and both mods, `GetCalculatedWeaponDamage` returned 22.00,
+28.60, 25.00, and 32.50, respectively. Split Beam applied a 1.30 multiplier
+after Focus Optics' additive bonus. `GetCalculatedWeaponDPS` was 67.80 in both
+of the tested configurations.
+
+```text
+PROBE|w6d6p4_23b_split_beam_slot1|v1=(2.00,0.00)|calc(0=22.00/67.80,1=28.60/67.80,4=25.00,5=32.50)|m0(h=16.50,n=1,d=16.50)|m1(h=7.15,n=3,d=21.45)|m5(h=8.12,n=3,d=24.38)
+```
+
+The capture uses this exact console command.
+
+```text
+PrintToConsole "PROBE|w6d6p4_23b_split_beam_slot1|%z|m0(h=%.2f,n=%g,d=%.2f)|m1(h=%.2f,n=%g,d=%.2f)|m5(h=%.2f,n=%g,d=%.2f)" svC fH0 iN0 fD0 fH1 iN1 fD1 fH5 iN5 fD5
+```
+
+The focused [calculated damage and DPS probe](../../tools/capture/nvse/catalogs/wave6d6_split_beam_calculated.json)
+repeats the command queries under a separate probe ID. Its output contains just
+the calculation fields.
+
+```text
+PrintToConsole "PROBE|w6d6_split_beam_calculated|%z" svC
+```
+
 ## 1. Sources
 
 - **The game's interface file** in `Fallout - Misc.bsa`: `menus\item_mod_menu.xml`
@@ -103,7 +132,7 @@ WeaponHasModType's list], with what the values do [documented: GECK wiki Weapon 
 | Increase Max Condition | A: flat bonus to max condition | `health + A`; condition stays a fraction of it |
 | Increase Rate of Fire | A: extra multiplier, 0.2 = 20 % faster | `fire_rate`, `attack_shots_per_sec` and `attack_mult` × (1 + A) [hypothesis: which figures "rate of fire" means] |
 | Increase Zoom | A: flat value subtracted from the zoom field of view | `sight_fov − A`, not below 1 |
-| Split Beam | A: projectiles added (negative: taken); B: min spread multiplier (1 keeps it); "the 30% bonus the modification already applies" | `projectile_count + A` (at least 1), `min_spread × B` when B ≠ 0; the 30 % is not applied [hypothesis: the wiki does not say what it applies to] |
+| Split Beam | A: projectiles added (negative: taken); B: min spread multiplier (1 keeps it); "the 30% bonus the modification already applies" | `projectile_count + A` (at least 1), `min_spread × B` when B ≠ 0; damage × 1.30 after additive damage mods [observed: `w6d6p4_23b_split_beam_slot1`, see the Split Beam capture below] |
 | Silence | no values; "Sets the weapon's Sound Detection Level to Silent and switches to a new set of firing sounds" | `sound_level` "Silent"; detection hears each shot at the level of the weapon as fired, the unit's mod flags carried on the shot (`ShotFired::mods`, nvforever `detection::hear_shot`), the player's and other actors' alike (§7) |
 | Suppressor | "Sets the weapon's Sound Detection Level to Normal and switches to a new set of firing sounds" | as Silence: `sound_level` "Silent" [hypothesis], which detection now hears (#2117). A retained discrepancy with the documented rule (the wiki: Normal; ours: Silent), unchanged here and a separate question |
 | Increase Projectile Speed | A: multiplier of the projectile speed | the shot's speed × A, not for hitscan projectiles ([weapon-data-fields](weapon-data-fields.md) §5) |
@@ -132,6 +161,14 @@ WeaponHasModType's list], with what the values do [documented: GECK wiki Weapon 
   the menu offers no way; the wiki names no function but NVSE's
   SetEquippedWeaponModFlags]; NVForever's mod menu takes one off and gives one unit of
   the mod item back, nothing run either [design: the owner's rule, 2026-10-27].
+- `SetEquippedWeaponModFlags` rejects values outside `0..=7` (`15`, `-1`), preserving the
+  previous mask `5` instead of masking with `& 7`, while `7` still applies even on a
+  weapon without mods (`kn7=7`) [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) +
+  `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse`
+  (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly
+  read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted),
+  `w6d6p2_29_set_mod_flags_edges` (`tools/capture/nvse/catalogs/wave6d6_set_mod_flags_bounds.json`):
+  `PROBE|w6d6p2_29_set_mod_flags_edges|10mm(0,5,15,-1)=0,5,5,5|kn7=7`].
 - A modded weapon's row in the inventory lists reads its name with " +" [hypothesis: the
   GECK wiki's SetItemModFlags calls the flag "the inventory '+'"]; units with other mods
   are their own rows.
@@ -344,6 +381,15 @@ for each effect, and how it fits a long description.
   screen itself was not read [hypothesis that they agree]. NVForever: `Row::mods_value`
   (`FormStore::mods_value`, WEAP WMI1-3) added in `Row::worth`, which the barter prices,
   the item card and the totals read.
+- **JIP `SetWeaponRefModFlags` range validation**: only bitmasks `0..=7` succeed (returning
+  `1`); out-of-range values (`8`, `255`, `-1`) return `0` and leave the weapon's existing mod
+  flags unchanged [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only `PrintToConsole` probes; zero writes to game install or Saves); zero DLL, PDB, or third-party source consulted, JIP LN 57.30, probes
+  `w6d4_01_weapon_ref_mod_flags_edges` (`tools/capture/nvse/catalogs/wave6d4_weapon_ref_mod_flags.json`:
+  `PROBE|w6d4_01_weapon_ref_mod_flags_edges|inv(0,5,7,7,7,7)|eq=0|stim=0|placed(0,0)`)
+  and `w6d4p3_01b_weapon_ref_mod_flags_disambig`:
+  `PROBE|w6d4p3_01b_weapon_ref_mod_flags_disambig|r0=1|0->8(r=0,v=0)|5->8(r=0,v=5)|0->255(r=0,v=0)|0->-1(r=0,v=0)|5->-1(r=0,v=5)`].
+  Truncating fractional inputs toward zero before checking `0..=7` remains [hypothesis];
+  rejecting non-finite floats without mutating is [design].
 - Equip time (no master mod has it) and VATS bonus (unused in game). Increase Projectile
   Speed and both Regenerate Ammo effects are built (weapon-data-fields.md, 2026-10-21).
 - Scripts' view: GetWeaponHasMod-style functions are NVSE/JIP (not vanilla) and not
@@ -423,13 +469,20 @@ for each effect, and how it fits a long description.
 - **The setters**: SetWeaponModel `weapon mask path` sets `MODL` (0) or `MWD1`–`MWD7`
   (1–7) [documented: SetWeaponModel's table]; SetModelPath sets `MODL` [documented];
   SetWeapon1stPersonModel `weapon trait [model]` sets `WNAM` (0) or `WNM1`–`WNM7` (1–7)
-  [documented: SetWeapon1stPersonModel]. With no model it clears that form, so first
-  person draws the third-person model the weapon has for the combination (§2)
+  [documented: SetWeapon1stPersonModel]. With no model it clears that form (`omit=1`), so
+  first person draws the third-person model the weapon has for the combination (§2)
   [hypothesis: WAP Year One's script files set every `MODL`/`MWD` model of a weapon with
   SetWeaponModel and then call SetWeapon1stPersonModel with no model for each of 0–7,
-  which only means something as a clear; observed: its `gr_10mmP.txt`]. A model argument
-  that is no form (an empty reference, a missing master's form) changes nothing
-  [hypothesis: the original's no-op for a form it cannot resolve].
+  which only means something as a clear; observed: its `gr_10mmP.txt`]. Explicit null
+  (`0`, `null=1`) and non-`STAT` replacement forms (`bad=1`) change nothing, out-of-range
+  traits return `0` (`oob=1/1`), and `TempCloneForm` `WEAP` edits stay isolated from the
+  original (`cl=1,orig=1`) [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN
+  57.30 + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10
+  official base masters, isolated clean-room staging copy (read-only probe; zero writes to
+  game install or Saves), `w6d2_01_weapon_1st_person_model_edges`
+  (`tools/capture/nvse/catalogs/wave6d2_set_weapon_1st_person_stat_check.json`):
+  `PROBE|w6d2_01_weapon_1st_person_model_edges|m0z=0,m1z=0,oob=1/1|set=1,null=1,bad=1,omit=1|cl=1,orig=1`;
+  zero DLL, PDB, or third-party source consulted].
 - **Drawn**: the changes hold for the session (`fnv_game::Game::weapon_model_changes`);
   the renderer copies them into its record view (`engine/nvforever/src/weapon_models.rs`),
   so the player's weapon in both views and an NPC's weapon taken up afterwards are drawn
@@ -452,20 +505,26 @@ for each effect, and how it fits a long description.
   Fail, `NAM6` Melee Block, `UNAM` Idle, `NAM9` Equip, `NAM8` Unequip, `WMS1` 0/1 Mod
   Shoot 3D / Shoot Dist, `WMS2` Mod Shoot 2D, `YNAM` Pickup, `ZNAM` Putdown)
   [documented: GECK wiki `GetWeaponSound`, `SetWeaponSound`; xEdit `wbDefinitionsFNV.pas`
-  `WEAP`; observed: `gaps4` for slots 0–3]. Omitting `newSound` or passing null (`0`)
-  clears the slot for the session [documented: GECK wiki `SetWeaponSound`]; invalid slots,
-  non-`WEAP` targets, and non-`SOUN` replacements are rejected without mutating state
-  [design].
+  `WEAP`; observed: `gaps4` for slots 0–3]. Omitting `newSound` clears the slot for the
+  session, whereas explicit null (`0`), non-`SOUN` replacements, and out-of-range slots
+  (`14`) are no-ops that leave the slot intact [observed: Fallout: New Vegas 1.4.0.525 +
+  xNVSE 6.4.9 + JIP LN 57.30, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official
+  base masters, isolated clean-room staging copy (read-only probe; zero writes to game
+  install or Saves), `w6d2_03_weapon_sound_slots_and_clone`
+  (`tools/capture/nvse/catalogs/wave6d2_weapon_sound_null_noop.json`):
+  `PROBE|w6d2_03_weapon_sound_slots_and_clone|s0z=0,pkEq=1/1,oob14=1|set=1,nullEqS=1,nullZ=0,badEqS=1,badZ=0,omitZ=1|sync=1/1|clOk=1,origOk=1`;
+  zero DLL, PDB, or third-party source consulted]; non-`WEAP` targets are also ignored
+  without mutating state [design].
 - **Pickup and putdown sharing**: for `WEAP` records, Lutana's `GetPickupSound` /
   `SetPickupSound` and `GetPutdownSound` / `SetPutdownSound` share live slots 12 (`YNAM`)
   and 13 (`ZNAM`) with `GetWeaponSound` / `SetWeaponSound`, while keeping `SetPickupSound`
   and `SetPutdownSound`'s observed rule that a null sound leaves the existing sound intact
-  [observed: `plugins2`].
+  [observed: `plugins2`; `w6d2_03_weapon_sound_slots_and_clone` `pkEq=1/1`, `sync=1/1`].
 - **`TempCloneForm` isolation**: cloning a `WEAP` carries over any active session
-  overrides (both replacements and clears) onto the clone while later edits on the
-  original or the clone stay isolated, and `TempCloneForm` `SOUN` aliases are accepted
-  as valid replacement sounds [hypothesis: external JIP LN / xNVSE `TempCloneForm`
-  behavior not yet directly probed on `WEAP` sound slots]. NVForever implements this
+  overrides onto the clone while later edits on the original or the clone stay isolated
+  [observed: `w6d2_03_weapon_sound_slots_and_clone` `clOk=1,origOk=1`], and `TempCloneForm`
+  `SOUN` aliases are accepted as valid replacement sounds [hypothesis: `TempCloneForm`
+  `SOUN` alias replacement not yet directly probed]. NVForever implements this
   snapshot internally via `Game::snapshot_weapon_sounds` [design].
 - **Consumer view**: `fnv_game::Game::weapon_sound`, `Game::weapon_sound_override`,
   `Game::set_weapon_sound`, `Game::weapon_sound_changes`, and `Game::weapon_sound_stamp`
@@ -473,3 +532,24 @@ for each effect, and how it fits a long description.
   `Game::weapon_model_changes` / `Game::weapon_model_stamp` (§8) [design]. Engine playback
   consumption over `WeaponFx` and inventory pickup/putdown audio is documented in
   `docs/spec-notes/weapon-sound-bridge.md`.
+
+### Wave 6D-6 multi-stack inv-refs, mod weight/value/DPS, and silencer observations [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probes; zero DLL, PDB, or third-party source consulted; `tools/capture/nvse/catalogs/wave6d6_promote_observed.json`), `w6d6_07_calc_weapon_damage_multi_stack_invref`, `w6d6p3_24_mod_rof_dps_invref`, `w6d6p3_25_mod_weight_max_cond_value`, `w6d6p2_26_suppressor_vs_silencer_sound`]:
+  - `GetInvRefsForItem` produces per-stack references tracking independent condition and mod flags (`u0: hp=0.25, dmg=14.63, m=0` vs `u1: hp=1.00, dmg=22.00, m=7`); per-stack `Extra` in NVForever `Game::temp_refs` remains a tracked follow-up.
+  - `Decrease Weight` reduces Sniper Rifle weight (`8.00 -> 3.00`), `GetCalculatedItemValue` adds attached mod values (`748 -> 2898`, 50% `2415`), and `IsEquippedWeaponSilenced` distinguishes innate (`1`) vs mod (`2`) silencers:
+
+```text
+PROBE|w6d6_07_calc_weapon_damage_multi_stack_invref|sz=2|u0(hp=0.25,dmg=14.63,m=0)|u1(hp=1.00,dmg=22.00,m=7)
+PROBE|w6d6p3_24_mod_rof_dps_invref|mg(0=240.00,7=240.00)|hr(0=49.26,7=49.26)|cr(0=54.15,7=54.15)
+PROBE|w6d6p3_25_mod_weight_max_cond_value|snW(0,7)=8.00,3.00|crHp(0,7)=119.9(1.00),119.9(1.00)|10val(0,7,7h)=748.0,2898.0,2415.0
+PROBE|w6d6p2_26_suppressor_vs_silencer_sound|snEff=11,4,0|snSil(0,7)=0,2|snEq(16:0->0,11:1)|10Sil(0,7)=0,2|10Eq(11=1,3=1)|22Sil=1
+```
+
+### `Split Beam` +30% damage bonus [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, Hard difficulty (`0.75x`), isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p4_23b_split_beam_slot1` (`tools/capture/nvse/catalogs/wave6d6_split_beam.json`)]: Attaching `Split Beam` (slot 1, `+2` projectiles -> 3 beams) multiplies weapon damage by `1.30` after additive `Increase Weapon Damage` (`Focus Optics +3`): `GetCalculatedWeaponDamage` scales `22.00 -> 28.60` (`+30%`) and `25.00 -> 32.50` (`(22+3)*1.30`), while live `FireWeapon` hits deal `3 x 7.15 = 21.45` (`28.60 * 0.75`) and `3 x 8.125 = 24.38` (`32.50 * 0.75`); `GetCalculatedWeaponDPS` stays `67.80`:
+
+```text
+PROBE|w6d6p4_23b_split_beam_slot1|v1=(2.00,0.00)|calc(0=22.00/67.80,1=28.60/67.80,4=25.00,5=32.50)|m0(h=16.50,n=1,d=16.50)|m1(h=7.15,n=3,d=21.45)|m5(h=8.12,n=3,d=24.38)
+```

@@ -9,6 +9,8 @@ on screen).
 
 ## 1. What the data and the documentation say
 
+- **`SetRestrained 1` blocks `StartCombat` and sets `GetLifeState` 5** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8_09_set_restrained_lifestate_and_combat`: `PROBE|w6d8_09_set_restrained_lifestate_and_combat|r0=0 ls0=0 r1=1 ls1=5 cmb=0 ai=0 pr=0 r2=0 ls2=0 plrR=1 plrLs=5`; no DLL, PDB, or third-party source consulted]: both NPCs and the Player report `GetLifeState == 5` while restrained, and calling `StartCombat` on a restrained NPC leaves `IsInCombat == 0`.
+
 - **Essential** is an NPC_/CREA ACBS flag [documented: xEdit flag name]; a script sets
   it on a base (SetEssential) or a reference (SetActorRefEssential) [documented:
   catalogue]. KillActor on an essential actor makes it "temporarily unconscious for a
@@ -97,9 +99,15 @@ on screen).
    Health stays where the damage left it, with no floor of 1, and an essential actor still
    gets up at half its maximum [design].
    The death has no killer: no XP, karma, murder or challenge, and OnDeath's killer is 0
-   [hypothesis]. A ghost, a child or an Invulnerable creature does not die of it, as of a
-   hit [hypothesis], nor a player in god mode, nor an actor whose record gives no Health
-   (no DATA, so its Health is only a stand-in of 1) [design]. While a hit is being applied
+   [hypothesis]. A child does not die of scripted `DamageAV Health`, whereas a `SetGhost 1`
+   actor does [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` +
+   `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`),
+   isolated clean-room staging, committed probe
+   `w6d7_42_ghost_child_invulnerable_and_damageav_lethal` in
+   `tools/capture/nvse/catalogs/wave6d7_ghost_damageav_lethal.json`:
+   `dmg0(d=1,hp=0.0,dNeg=1)|ghost(g=1,d=1,hp=-400.0)|chdD=0|essD=0`]. An Invulnerable creature
+   is also spared [hypothesis], as are a player in god mode and an actor whose record gives no
+   Health (no DATA, so its Health is only a stand-in of 1) [design]. While a hit is being applied
    the hit decides: DamageAV in an OnHit script (the gloves' `DamageAV Health 10`, §1) or
    in the ScriptEffectStart of an effect the hit brings leaves the death to the hit, which
    credits its attacker [design]. A lasting effect's later script ticks and a Paralyzing
@@ -134,9 +142,17 @@ on screen).
    KillAllActors, and no planted explosive), flag or not, unless ToggleTeammateKillable 1
    made it killable [hypothesis: the companions' known behaviour, the data giving no flag;
    observer-checks.md check 165]. In Hardcore a teammate dies, flag or not [documented,
-   above]. Knocked out, it stays a teammate and gets up as row 2 says. IsEssential reads
-   only the flags (`essential_flagged`), so it gives 0 for an unflagged companion, and 0
-   for any teammate in Hardcore as before [hypothesis].
+   above]. Knocked out, it stays a teammate and gets up as row 2 says. `IsEssential` returns `1`
+   for a non-Hardcore teammate (flag or not) and `0` in Hardcore
+   [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` +
+   `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse`
+   (`0x00103DF9`), isolated clean-room staging, committed probe
+   `w6d7_41_essential_teammate_hardcore_and_ref_flag` in
+   `tools/capture/nvse/catalogs/wave6d7_isessential_teammate.json`:
+   `ess(00=0,b0r1=1/1,b1rU=1,b1r0=1)|tm(flag=1,nhEss=1,nhDead=0,hcEss=0,hcDead=1)`]. Returning
+   `0` from `IsEssential` once JIP's `ToggleTeammateKillable 1` makes a teammate killable
+   remains [hypothesis], and `IsActorRefEssential` remains flag-only (`essential_flagged`)
+   pending a dedicated teammate probe [hypothesis].
 3. **Fatigue at zero**: whenever an actor's Fatigue is lowered (DamageAV, a fatigue
    effect) and its current Fatigue is 0 or less, it is knocked out (cause fatigue) and
    says its KOed line [documented: §1 Stats Tab and KOed].
@@ -171,7 +187,11 @@ on screen).
    it (§3); further hits still land (health damage on a fatigue knockout; an essential
    stays at 1).
 8. **Scripts**: GetKnockedState is −1 for a fatigue knockout, 1 for an essential one or
-   SetUnconscious [hypothesis for SetUnconscious, kept from before], else 0; GetUnconscious
+   paralysis, and **0** for `SetUnconscious 1` alone (which sets `GetUnconscious == 1`,
+   `GetLifeState == 3`, clears `GetDetected`, and is cleared by `ResurrectActor 0`)
+   [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8_10_set_unconscious_knocked_lifestate_resurrect`:
+   `PROBE|w6d8_10_set_unconscious_knocked_lifestate_resurrect|u0=0 k0=0 l0=0 u1=1 k1=0 l1=3 d1=0 u2=1 k2=0 l2=3 d2=0 u3=0 k3=0 l3=0 u4=0`;
+   no DLL, PDB, or third-party source consulted]; GetUnconscious
    reads only SetUnconscious; GetDead is 0 for a knocked-out essential; IsFacingUp and
    IsLeftUp read the side the engine saw the body come to rest on (§4), 1 before that
    [hypothesis]. ResurrectActor ends a knockout as well. GetOwnerLastTarget is the actor
@@ -440,3 +460,10 @@ Five pushes: force 10 three times (the session restarted twice for a plugin faul
 - Not measured: an explosion's knockdown (`BLAST_KNOCKDOWN_SPEED` and its lift stay
   design), the distance a body slides on open ground (every push here ended at a wall or
   inside the gas station), a negative force.
+
+### Wave 6D-7 Live Observation (2026-11-25)
+- **`GetLifeState` and `SetUnconscious 1` on dead actors** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_40_set_unconscious_dead_and_get_life_state_all`]: `GetLifeState` returns `0` alive, `2` dead, and `3` unconscious; calling `SetUnconscious 1` on a dead actor transitions it into unconscious state and `Resurrect 0` restores alive state (`ls(init=0,u=3/1,a=0,d=2,td=0.0000,dU=1/3,res=0/0/d=0)`).
+
+## Wave 6D-8 Live Observation (2026-11-25)
+
+- **Non-Hardcore teammate knockout vs killable death** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_15_toggle_teammate_killable_non_hardcore`: `PROBE|w6d8_15_toggle_teammate_killable_non_hardcore|r0=0 aDead=0 aUnc=0 aKnk=0 aLs=6 r1=0 r2=1 bDead=1 bLs=2`]: calling `Kill` on a non-Hardcore unkillable teammate knocks them out into `GetLifeState == 6` (`aDead=0 aLs=6`), while `ToggleTeammateKillable 1` permits death (`bDead=1 bLs=2`).

@@ -241,6 +241,26 @@ fn the_cube_is_made_only_when_every_condition_holds() {
     assert_eq!(decide(true, true, || true, installed, false), Decision::Wait);
 }
 
+/// The run's switch (#5131): the two rows with the display-value lighting, whatever the
+/// mount (the mount is not asked); under Physical lighting also an authored set in the mount,
+/// so without a pack the sky's image-based light reaches every surface.
+#[test]
+fn the_run_switch_needs_an_authored_set_under_physical_lighting_only() {
+    assert!(run_switch(true, true, false, || panic!("not asked")));
+    assert!(!run_switch(false, true, false, || panic!("not asked")));
+    assert!(!run_switch(true, false, false, || panic!("not asked")));
+    assert!(run_switch(true, true, true, || true));
+    assert!(!run_switch(true, true, true, || false));
+    assert!(!run_switch(false, true, true, || panic!("not asked")));
+    assert!(!run_switch(true, false, true, || panic!("not asked")));
+    // On under Physical lighting is exactly the case in which the world camera's cube is made
+    // (once the gate and the camera are there).
+    for has_sets in [false, true] {
+        let on = run_switch(true, true, true, || has_sets);
+        assert_eq!(on, decide(true, true, || has_sets, GateState::Installed, true) == Decision::Allocate);
+    }
+}
+
 fn spawn_world_camera(app: &mut App) -> Entity {
     app.world_mut().spawn((
         FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 },
@@ -870,4 +890,40 @@ fn a_light_of_any_older_cube_is_removed() {
     app.world_mut().entity_mut(back).insert(a_light);
     app.update();
     assert!(app.world().get::<EnvironmentMapLight>(back).is_none(), "the older cube's light goes too");
+}
+
+/// Under Physical lighting sky.rs sets the directional light as a linear colour with the
+/// Physical gain on its illuminance; read back with that gain, a light whose linear colour is
+/// the decoded display colour (the moon's and an interior's are; the sun's is so here, the
+/// weather's sunlight) is the display-value light display lighting sets, with the sun's, the
+/// moon's and an interior's gain (#5133). By day the physical sun's colour is the weather's
+/// sunlight blended toward the atmosphere's (sky.rs `physical_sun_color`), so there the round
+/// trip is close rather than exact, which this test does not cover.
+#[test]
+fn a_physical_light_reads_back_as_the_display_light() {
+    use crate::sky::{physical_directional_gain, INTERIOR_DIRECTIONAL_SHARE, MOON_SHARE, SUN_SHARE};
+    let bytes: [u8; 3] = [214, 168, 96];
+    let t = Transform::IDENTITY.looking_to(-Vec3::new(1.0, 1.0, 0.0).normalize(), Vec3::Y);
+    let full = PI * crate::sky::light_unit();
+    for (interior, sun_up, share) in [(false, true, SUN_SHARE), (false, false, MOON_SHARE), (true, false, INTERIOR_DIRECTIONAL_SHARE)] {
+        let gain = physical_directional_gain(interior, sun_up);
+        let shown = DirectionalLight {
+            color: crate::lights::display_color(bytes.map(|b| b as f32 / 255.0)),
+            illuminance: full * share,
+            ..default()
+        };
+        let lin = bytes.map(fnv_world::sky::srgb_to_linear);
+        let physical = DirectionalLight {
+            color: Color::LinearRgba(LinearRgba::rgb(lin[0], lin[1], lin[2])),
+            illuminance: full * share * gain,
+            ..default()
+        };
+        let (want, want_dir) = directional(Some((&shown, &t)), None);
+        let (got, got_dir) = directional(Some((&physical, &t)), Some(gain));
+        assert!(near(got, want, 1e-3), "interior {interior} sun_up {sun_up}: {got} != {want}");
+        assert_eq!(got_dir, want_dir);
+        // Read as display values (as before #5133) the Physical light is another light.
+        let (raw, _) = directional(Some((&physical, &t)), None);
+        assert!(!near(raw, want, 0.05), "interior {interior} sun_up {sun_up}: the gain and colour must matter");
+    }
 }

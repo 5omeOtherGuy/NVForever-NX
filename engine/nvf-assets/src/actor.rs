@@ -399,7 +399,55 @@ impl ActorParts {
                 textures.offer(t, bytes, now);
             }
         }
+        // Harvest finished background KF clip prefetches into `self.clips` so subsequent
+        // `ActorCtx::clip` calls hit cache with zero main-thread disk I/O [design].
+        let mut clips_done = Vec::new();
+        self.clip_reads.retain(|path, task| match check_ready(task) {
+            Some(read) => {
+                clips_done.push((path.clone(), read));
+                false
+            }
+            None => true,
+        });
+        n += clips_done.len();
+        for (path, read) in clips_done {
+            self.store_clip(path, read);
+        }
         n
+    }
+
+    /// Start reading and parsing the KF clip at `path` on the background read pool if it
+    /// is not already cached or in flight and exists in the VFS [design].
+    pub fn prefetch_clip(&mut self, data: &GameData, path: &str) {
+        let key = fnv_vfs::normalize(path);
+        if self.clips.contains_key(&key) || self.clip_reads.contains_key(&key) {
+            return;
+        }
+        if !data.vfs.exists(&key) {
+            self.clips.insert(key, None);
+            return;
+        }
+        let (data, job) = (data.clone(), key.clone());
+        let task = crate::read_pool::read_pool().spawn(async move { read_clip(&data, &job) });
+        self.clip_reads.insert(key, task);
+    }
+
+    /// Keep a clip read (or its failure) under `key`. A KF file the game does not have is
+    /// no failure: callers ask for clips an actor may or may not have (#2277).
+    fn store_clip(&mut self, key: String, read: Result<Clip, String>) -> Option<Arc<Clip>> {
+        let c = match read {
+            Ok(c) => Some(Arc::new(c)),
+            Err(e) if e == ABSENT => {
+                debug!("{key}: no such clip");
+                None
+            }
+            Err(e) => {
+                crate::guard::failed(&mut self.failures, "actor file", format!("{key}: {e}"));
+                None
+            }
+        };
+        self.clips.insert(key, c.clone());
+        c
     }
 
     /// Where the part (or skeleton) at `path` stands: prepared (or failed to be), read on
@@ -451,6 +499,11 @@ pub struct PartUse {
     /// Attach unskinned shapes by their ancestors' names (creatures) instead of the
     /// part's `Prn` (NPCs).
     pub by_ancestor: bool,
+    /// The part's shapes cast no shadows (`NotShadowCaster`): the parts inside the head
+    /// (mouth, teeth, tongue, eyes), which sit behind the lips and lids and would shade the
+    /// face from a lamp (#3868; nvforever actors.rs `is_internal_head_part`). Set here, where
+    /// the shapes are made, so the first spawn and a re-dress (`spawn_parts`) both keep it.
+    pub no_shadow: bool,
 }
 
 /// Read and parse a NIF or KF; a panic while parsing is this file's failure (guard.rs).
@@ -800,7 +853,7 @@ impl ActorCtx<'_, '_> {
         if let Some(task) = self.cache.clip_reads.get_mut(&key) {
             let Some(read) = check_ready(task) else { return false };
             self.cache.clip_reads.remove(&key);
-            self.take_clip(key, read);
+            self.cache.store_clip(key, read);
             return true;
         }
         let (data, job) = ((*self.models.data).clone(), key.clone());
@@ -809,37 +862,23 @@ impl ActorCtx<'_, '_> {
         false
     }
 
-    /// Keep a clip read (or its failure) under `key`. A KF file the game does not have is
-    /// no failure: callers ask for clips an actor may or may not have (a creature folder's
-    /// `talking.kf`, its unarmed stance, a weapon's sneak clips), and the base archives
-    /// lack most of them too, so it is logged at debug only, not reported as a missing
-    /// file (#2277).
-    fn take_clip(&mut self, key: String, read: Result<Clip, String>) -> Option<Arc<Clip>> {
-        let c = match read {
-            Ok(c) => Some(Arc::new(c)),
-            Err(e) if e == ABSENT => {
-                debug!("{key}: no such clip");
-                None
-            }
-            Err(e) => {
-                crate::guard::failed(&mut self.cache.failures, "actor file", format!("{key}: {e}"));
-                None
-            }
-        };
-        self.cache.clips.insert(key, c.clone());
-        c
-    }
-
     /// The first controller sequence of the KF file at `path` (loaded on first use).
     pub fn clip(&mut self, path: &str) -> Option<Arc<Clip>> {
         let key = fnv_vfs::normalize(path);
         if let Some(c) = self.cache.clips.get(&key) {
             return c.clone();
         }
-        // A read started on a worker thread is not started again here; it is dropped.
+        // Harvest an already-finished background read before falling back to main-thread I/O.
+        if let Some(task) = self.cache.clip_reads.get_mut(&key) {
+            if let Some(read) = check_ready(task) {
+                self.cache.clip_reads.remove(&key);
+                return self.cache.store_clip(key, read);
+            }
+        }
+        // Still in flight on a worker thread: drop it and read synchronously now.
         self.cache.clip_reads.remove(&key);
         let read = read_clip(&self.models.data, &key);
-        self.take_clip(key, read)
+        self.cache.store_clip(key, read)
     }
 
     /// The material of shape `i` of the part at `path` with its base texture replaced by
@@ -1533,6 +1572,9 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                     commands.entity(e).insert((ShapeName(n.to_ascii_lowercase()), Name::new(n.clone()), s.stored_look()));
                 }
                 commands.entity(e).insert(limb.clone());
+                if u.no_shadow {
+                    commands.entity(e).insert(bevy::light::NotShadowCaster);
+                }
                 out.drawn.push(e);
                 out.part_of.push(pi);
                 out.shape_of.push(i);
@@ -1612,7 +1654,7 @@ mod tests {
         skinned.skin = Some((Handle::default(), vec![DEFAULT_RIGID_BONE.into()]));
         let part = PartUse {
             part: Arc::new(PreparedPart { shapes: vec![rigid, skinned], ..Default::default() }),
-            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false,
+            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow: false,
         };
         let mut app = App::new();
         app.add_plugins(bevy::transform::TransformPlugin);
@@ -1672,7 +1714,7 @@ mod tests {
         for root in [Affine3A::IDENTITY, Affine3A::from_scale_rotation_translation(Vec3::splat(1.1), Quat::from_rotation_z(0.2), Vec3::X * 0.4)] {
             let part_use = |shapes| PartUse {
                 part: Arc::new(PreparedPart { shapes, root, ..Default::default() }),
-                materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false,
+                materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow: false,
             };
             let parts = [part_use(vec![cap.clone(), badge.clone()]), part_use(vec![joined.clone()])];
             let mut app = App::new();
@@ -2100,5 +2142,23 @@ mod tests {
         assert_eq!(rigid_local(&skel, 1, &Affine3A::IDENTITY, &shape), shape);
         // A bone the skeleton does not have: the same.
         assert_eq!(rigid_local(&skel, 9, &Affine3A::IDENTITY, &shape), shape);
+    }
+
+    #[test]
+    fn a_no_shadow_part_spawns_its_shapes_as_no_shadow_casters() {
+        let skel = rotated_head();
+        let shape = head_shape(vec![[10.0, -2.0, -3.0], [16.0, 2.0, 3.0], [13.0, 0.0, 0.0]]);
+        let part_use = |no_shadow| PartUse {
+            part: Arc::new(PreparedPart { shapes: vec![shape.clone()], ..Default::default() }),
+            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow,
+        };
+        let mut app = App::new();
+        let parent = app.world_mut().spawn(Transform::IDENTITY).id();
+        // The first spawn (`spawn_actor`), then a re-dress adding parts (`spawn_parts`).
+        let mut spawned = spawn_actor(&mut app.world_mut().commands(), parent, Transform::IDENTITY, &skel, &[part_use(true), part_use(false)]);
+        spawn_parts(&mut app.world_mut().commands(), &skel, &[part_use(true), part_use(false)], &mut spawned);
+        app.world_mut().flush();
+        let casts: Vec<bool> = spawned.drawn.iter().map(|&e| !app.world().entity(e).contains::<bevy::light::NotShadowCaster>()).collect();
+        assert_eq!(casts, [false, true, false, true]);
     }
 }

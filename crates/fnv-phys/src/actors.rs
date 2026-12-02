@@ -173,6 +173,10 @@ impl PhysWorld {
         if let Some(a) = self.actors.get_mut(&form_id) {
             a.colliders = cols;
         }
+        // New or replaced hit-volume colliders must go through a full broad-phase
+        // registration pass on the next cast/step without altering `DirtyBy::HitVolume`
+        // skip semantics for character controllers and no-hitvol queries [design].
+        self.hitvol_colliders_changed = true;
     }
 
     /// Add the single hit capsule of actor reference `form_id`, or move and resize it
@@ -203,9 +207,8 @@ impl PhysWorld {
         a.colliders[0].3 = radius;
         if let Some(co) = self.w.colliders.get_mut(h) {
             co.user_data = owner;
-            if standalone {
-                self.hitvol_pending.push((h, body, local));
-            } else {
+            self.hitvol_pending.push((h, body, local));
+            if !standalone {
                 co.set_position_wrt_parent(local);
             }
             if (old_half - half).abs() > RESIZE || (old_r - radius).abs() > RESIZE {
@@ -266,9 +269,8 @@ impl PhysWorld {
             a.colliders[i].3 = p.radius;
             if let Some(co) = self.w.colliders.get_mut(h) {
                 co.user_data = Owner::Actor { form_id, layer, part: p.part }.encode_segment(i as u16);
-                if standalone {
-                    self.hitvol_pending.push((h, body, local));
-                } else {
+                self.hitvol_pending.push((h, body, local));
+                if !standalone {
                     co.set_position_wrt_parent(local);
                 }
                 if (old_half - half).abs() > RESIZE || (old_r - p.radius).abs() > RESIZE {
@@ -278,6 +280,36 @@ impl PhysWorld {
         }
         self.count_hitvol_writes(parts.len() as u64, 0);
         self.mark_dirty(crate::world::DirtyBy::HitVolume);
+    }
+
+    /// Whether this ray (in Rapier world units) can intersect any current query-only actor
+    /// hit volume, evaluated directly from the latest submitted actor bounds even before
+    /// pending hit-volume poses are flushed into the Rapier query tree [design].
+    pub(crate) fn ray_may_hit_volume(&self, ray: &Ray, reach: f32, filter: &crate::Filter) -> bool {
+        let k = self.k;
+        self.actors.iter().any(|(&id, a)| {
+            if filter.exclude_layers.contains(a.volume.layer())
+                || filter.exclude.contains(&Owner::Actor { form_id: id, layer: a.volume.layer(), part: WHOLE }.key())
+            {
+                return false;
+            }
+            let f = a.volume.feet;
+            let r = a.volume.radius.max(1.0);
+            let h = a.volume.height.max(2.0 * r);
+            let mut mins = Vector::new(f[0] - r, f[1] - r, f[2]) * k;
+            let mut maxs = Vector::new(f[0] + r, f[1] + r, f[2] + h) * k;
+            for p in &a.parts {
+                let pr = p.radius.max(1.0);
+                let pa = Vector::new(p.a[0], p.a[1], p.a[2]);
+                let pb = Vector::new(p.b[0], p.b[1], p.b[2]);
+                let lo = (pa.min(pb) - Vector::splat(pr)) * k;
+                let hi = (pa.max(pb) + Vector::splat(pr)) * k;
+                mins = mins.min(lo);
+                maxs = maxs.max(hi);
+            }
+            let margin = mins.abs().max(maxs.abs()) * (8.0 * f32::EPSILON) + Vector::splat(0.001);
+            Aabb::new(mins - margin, maxs + margin).intersects_local_ray(ray, reach)
+        })
     }
 
     /// Remove an actor's hit volume (it left the loaded area or was disabled).
@@ -321,10 +353,55 @@ impl PhysWorld {
             let Some(body) = self.w.bodies.get(b) else { continue };
             let pose = *body.position() * local;
             if let Some(co) = self.w.colliders.get_mut(c) {
-                co.set_position(pose);
+                // Attached colliders are positioned by rapier's `handle_user_changes_to_colliders`
+                // from their `PARENT` flag; only standalone ones need an explicit `set_position`.
+                if co.parent().is_none() {
+                    co.set_position(pose);
+                }
             }
         }
         self.hitvol_pending = pending;
+    }
+
+    /// Fast O(k log N) broad-phase-only refresh for `NO_CONTACTS` actor hit volumes (both
+    /// standalone and attached): updates each pending collider's world pose and propagates
+    /// its AABB directly in `broad_phase` via `BroadPhaseBvh::set_aabb`, avoiding a full
+    /// zero-dt narrow-phase and island pass when only existing hit volumes moved [design].
+    /// Applying the same path to both representations also avoids a zero-dt `detect()`
+    /// narrow-phase pass refreshing `contact_recycling` state for dynamic bodies on only
+    /// one side. Returns `false` if colliders were added/replaced, the BVH is not built
+    /// yet, or a non-finite AABB requires the normal `detect()` / quarantine path.
+    pub(crate) fn flush_hit_volumes_fast(&mut self) -> bool {
+        if self.hitvol_colliders_changed
+            || self.hitvol_pending.is_empty()
+            || self.w.query_pipeline_with_filter(QueryFilter::default()).bvh.is_empty()
+        {
+            return false;
+        }
+        let _span = tracing::info_span!("phys::hitvol_flush_fast").entered();
+        let mut pending = std::mem::take(&mut self.hitvol_pending);
+        let mut ok = true;
+        for &(c, b, local) in &pending {
+            let Some(body) = self.w.bodies.get(b) else { continue };
+            let pose = *body.position() * local;
+            if let Some(co) = self.w.colliders.get_mut(c) {
+                co.set_position(pose);
+                let aabb = co.compute_broad_phase_aabb(&self.w.integration_parameters, &self.w.bodies);
+                if !(aabb.mins.is_finite() && aabb.maxs.is_finite()) {
+                    ok = false;
+                    break;
+                }
+                self.w.broad_phase.set_aabb(&self.w.integration_parameters, c, aabb);
+            }
+        }
+        if ok {
+            pending.clear();
+            self.hitvol_pending = pending;
+            true
+        } else {
+            self.hitvol_pending = pending;
+            false
+        }
     }
 
     /// The actors that have a hit volume, by FormID.

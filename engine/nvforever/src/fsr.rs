@@ -44,7 +44,7 @@ use wgpu_ffx::{FsrContext, FsrContextFlags, FsrContextInfo, FsrDispatchFlags, Fs
 use crate::upscaler::prep::{self, Allocation, Policy, PreparedUpscale, UpscaleRenderer, UpscaleSettings};
 
 /// AMD's standard fixed-resolution modes. Native AA reconstructs at 1:1. The quality list is
-/// shared with DLSS (`upscaler.rs`); the ratios below are FSR's alone.
+/// shared with DLSS and SGSR 2 (`upscaler.rs`). SGSR 2 uses the fixed ratios below.
 pub type FsrQuality = crate::upscaler::UpscaleQuality;
 
 impl FsrQuality {
@@ -432,7 +432,7 @@ impl PreparedFsr {
     }
 }
 
-fn capture_opaque(view: ViewQuery<(&ViewTarget, &PreparedFsr)>, mut ctx: RenderContext) {
+pub(crate) fn capture_opaque(view: ViewQuery<(&ViewTarget, &PreparedFsr)>, mut ctx: RenderContext) {
     let (target, fsr) = view.into_inner();
     ctx.command_encoder().copy_texture_to_texture(
         target.main_texture().as_image_copy(), fsr.opaque.as_image_copy(),

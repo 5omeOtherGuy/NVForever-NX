@@ -505,8 +505,11 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
   SetStage / SetObjectiveDisplayed never run in the original either. That the in-game
   compiler makes the same bytes as the GECK for this text is a [hypothesis].
 - Comparisons give 1 or 0; `&&` and `||` test for non-zero; arithmetic is in double
-  precision; `/` by 0 gives 0; `%` is the remainder of both operands truncated to
-  integers, 0 for a zero divisor [hypothesis, all of this line].
+  precision [hypothesis]; vanilla `/` by 0 and `%` by 0 return the left-hand dividend
+  (`10 / 0 -> 10.0`, `10 % 0 -> 10.0`) and `%` truncates operands to integers
+  [observed: `w6d5_17_operators_div0_pow_mod_hex_bin_comments` in `ext-syntax.md`];
+  returning `x.trunc()` for fractional dividends or `0 < |y| < 1` divisors where
+  `y.trunc() == 0` is [hypothesis]/[design].
 - **`&&` and `||` do not short-circuit**: both operands are evaluated, calls included
   [observed: o5_01, 2026-10-31, issue #1112: `if 0 && player.ModAV Variable09 10`,
   `if 1 || …`, `if 0 == 1 && … == 0` and five more forms all ran the ModAV;
@@ -625,12 +628,38 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   on the next loop, observer check 43, 2026-11-26, #1113.]
 - **ResetQuest keeps a SetQuestDelay override** and zeroes the variables [observed: o41,
   VMQ03aTimer, layer5-captures.md §5.7]; `reset_quest` keeps it (issue #1109).
-- **ResetQuest from another script stops the quest** [observed: o41, called from a job
-  script: GetQuestRunning 0 after it and no GameMode run until StartQuest,
-  layer5-captures.md §5.7]; `reset_quest` stops it (issue #1232). A reset from the
-  quest's own script or stage result leaves it running [hypothesis, not observed: the
-  Emergency Radio, VEFR01NCRGood2EmergencyRadio, resets itself in its MenuMode and goes
-  on to set up the supply drop; observer check 66].
+- **ResetQuest from another script stops a non-start-enabled quest** [observed: o41,
+  VMQ03aTimer called from a job script: GetQuestRunning 0 after it and no GameMode run
+  until StartQuest, layer5-captures.md §5.7]; `reset_quest` stops it (issue #1232).
+  Separately, mcm976 [observed: menu-xml.md §10.1] recorded a running `MCMList` stopping
+  after external reset and already-stopped `MCMList` and `MCMModList` staying stopped.
+  Those observations do not establish the Start Game Enabled flags of either record.
+- **External ResetQuest on a running Start Game Enabled quest** [observed: 2026-11-30,
+  Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN NVSE 57.30, NVForeverCapture 12,
+  staged profile with all ten official masters]. Start a fresh character with
+  `coc GSProspectorSaloonInterior` and run
+  [`w6d_reset_quest_sge_external`](../../tools/capture/jobs/w6d_reset_quest_sge_external.steps.json).
+  The job returns the sampled states through the capture plugin's query readback.
+  The external job sampled `GetQuestRunning`, started the stopped control, sampled again,
+  called `ResetQuest`, and read back immediately and after two frames. `VDeadSea`
+  (`00125E7E`) and `VFreeformGoodsprings` (`00104C66`) stayed running.
+  The non-Start-Game-Enabled control `VMQ03aTimer` (`001446AF`) stopped.
+
+  ```text
+  PROBE|w6d_reset_quest_sge_external|vdeadsea=1,1,1,1|vffgs=1,1,1,1|ctrl_vmq03a=0,1,0,0
+  ```
+
+  Applying the observed result to other Start Game Enabled quests, including the
+  installed MCM quest in #3916, remains [hypothesis]. NVForever leaves a stopped Start
+  Game Enabled quest stopped on reset [design]. Original-game behavior for that case
+  remains open in the
+  [external reset observer check](../handoff/observer-checks/3916-external-reset-quest.md).
+  MCM Extender's
+  `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`
+  §2.5) without a following `StartQuest`. A reset from the quest's own script or stage
+  result leaves it running [hypothesis, not observed: the Emergency Radio,
+  VEFR01NCRGood2EmergencyRadio, resets itself in its MenuMode and goes on to set up the
+  supply drop; observer check 66].
 - **GetSecondsPassed** returns the game time between the start of the instance's
   previous per-frame run (GameMode, ScriptEffectUpdate) and the start of this one, read
   from a clock with 1/64 s resolution [observed: every drop is a multiple of 0.015625 s;
@@ -826,7 +855,11 @@ test checks the name against `functions.json`). Dispatch is by opcode only.
   Get/SetScale, GetLockLevel, GetInCellParam, GetContainer, SetMinimalUse,
   Set/IsInCriticalStage, Set/GetBroadcastState, SetTalkingActivatorActor); inventories
   (RemoveAllTypedItems, AddItemHealthPercent, Mod/SetWeaponHealthPerc, IsWeaponInList,
-  IsWeaponSkillType, ResetInventory, GetContainerInventoryCount, SetItemValue,
+  IsWeaponSkillType, ResetInventory, GetContainerInventoryCount (counts distinct
+  non-zero item entries like `GetNumItems`, not summed stack quantities
+  [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`, `w6d9_32_container_invcount_numitems_invobj_and_allitems`:
+  `PROBE|w6d9_32_container_invcount_numitems_invobj_and_allitems|0(cic=0,num=0)|1(cic=3,num=3)|ord(0000000F,00015169,0000434F,o3=0,neg=0)|arr(all=3,w40=1,a47=1,refs=3)`;
+  no DLL, PDB, or third-party source consulted]), SetItemValue,
   SetQuestObject); magic (AddSpell, RemoveSpell, CastImmediateOnSelf, Dispel,
   DispelAllSpells, IsSpellTarget, HasMagicEffect, ScriptEffectElapsedSeconds); actors
   and factions (IsChild, GetIsCreatureType, SetEssential, SetActorRefEssential,
@@ -1070,7 +1103,7 @@ the ability ImplantRegenBoost, layer5-captures.md §9.3 b, `L5.quest.effect_star
 - ScriptEffectUpdate runs every frame of game time, with ScriptEffectElapsedSeconds = the
   time since the previous Update (an ability adding Elapsed / 10 health changed it in 59
   of 59 frame steps, at 0.1 HP per second of script time) [also documented: GECK wiki
-  ScriptEffectElapsedSeconds, non-zero only in the update block].
+  ScriptEffectElapsedSeconds, non-zero only in the update block]. Outside a script-effect block `ScriptEffectElapsedSeconds` returns `0.0000`, while `EquipItem` of `NukaCola` grants `+1` cap and `NVAntivenom` dispels `RadScorpion1Poison` synchronously inside the call (`nukaCapDelta=1`, `anti(p0=1,p1=0)`) [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d12_17_script_effect_elapsed_seconds_and_sync_start` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `sees=0.0000,gsp=0.0160|nukaCapDelta=1|anti(p0=1,p1=0)`; no DLL or source consulted].
 - ScriptEffectFinish comes when the duration has passed in script time (the time
   GetSecondsPassed counts): Cateye's 120 s ended 119.82–119.94 s of that time after the
   use (here 120.0 s; the game ends effects up to 0.2 s early, hypothesis on why in
@@ -1559,3 +1592,20 @@ and Trudy's lines in the VCG02 / VCG03 part are still `say_info` / `say_first` i
 - The game clock: `Game::tick` does not move GameHour (the engine and `fnv-sim` own the
   clock); `L5.quest.script_order` showed the game clock advances before object scripts
   run in a frame, which matters once the runner advances it.
+
+### Wave 6D-5 observation: ref/number assignment coercions
+
+- [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), fresh New Game, Fallout: New Vegas 1.4.0.525 (`040020D0`) + xNVSE 6.4.9 with the 10 official base masters, isolated clean-room staging copy, strictly read-only `PrintToConsole` probe in `tools/capture/nvse/catalogs/wave6d5_promote_observed.json`; zero DLL, PDB, or third-party source consulted, `w6d5p2_15_ref_num_coercion_fixed`] Direct `let int := Player` and `let float := Player` fail compilation (`iPl=0,fPl=0`); `let rX := 20` and `set rX to 20` compile (`r20=1, setR=1`), with `rX == Player` evaluating `0`: `PROBE|w6d5p2_15_ref_num_coercion_fixed|cmp(iPl=0,fPl=0,r20=1:0,rFr=1,rNeg=1,setR=1:0)|int(pos=2,neg=-3,ovf=3e+09)`.
+
+## Wave 6D-9 Live Quest, Objective & Container Observations (2026-11-25)
+
+- **External `ResetQuest` clears stages/objectives/vars, stops quest, keeps `SetQuestDelay`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JohnnyGuitarNVSE 528`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_02_quest_reset_stages_objs_delay_and_vars`: `PROBE|w6d9_02_quest_reset_stages_objs_delay_and_vars|pre(st=10,dn=1,ob=1,d=2.50,v=7,rn=1)|post(st=0,dn=0,ob=0,d=2.50,v=0,rn=0)|d0=0.00`]: confirms external `ResetQuest` resets stage, `GetStageDone`, displayed objectives, quest variables, and running state while preserving `SetQuestDelay 2.50`.
+- **Stage ordering and QSDT Complete/Fail flags** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JohnnyGuitarNVSE 528`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_03_quest_stage_order_complete_and_fail_flags`: `PROBE|w6d9_03_quest_stage_order_complete_and_fail_flags|ord(st=20,d10=1,d20=1)|s100(st=100,r=1,c=1,f=0)|s90(st=90,r=1,c=1,f=1)`]: confirms `SetStage 10` after `SetStage 20` keeps `GetStage == 20` with both `GetStageDone` bits set, and QSDT Complete (`100`) vs Fail (`90`) both leave `GetQuestRunning == 1` and `GetQuestCompleted == 1`.
+- **Objective record order, OOB indices & `CompleteAllObjectives`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_04_objectives_display_complete_and_order`: `PROBE|w6d9_04_objectives_display_complete_and_order|vcg2(n=9,10,5,20,neg=0,oob=0)|o10(1:0->1:1)|all(o20=1:1,o30=0:1)`]: confirms `GetNthQuestObjective` iterates QOBJ record order (`10, 5, 20`) with `0` for negative/OOB indices, `SetObjectiveCompleted` keeps `GetObjectiveDisplayed == 1`, and `CompleteAllObjectives` marks undisplayed objectives completed (`o30=0:1`).
+- **`GetInventoryObject` insertion order & `GetAllItems` / `GetAllItemRefs` container queries** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_32_container_invcount_numitems_invobj_and_allitems`: `PROBE|w6d9_32_container_invcount_numitems_invobj_and_allitems|0(cic=0,num=0)|1(cic=3,num=3)|ord(0000000F,00015169,0000434F,o3=0,neg=0)|arr(all=3,w40=1,a47=1,refs=3)`]: confirms `GetInventoryObject` returns items in insertion order (`0000000F, 00015169, 0000434F`) with `0` for OOB and negative indices (`o3=0, neg=0`), and confirms `GetAllItems` (`all=3, w40=1, a47=1`) and `GetAllItemRefs` (`refs=3`) counts.
+
+## Wave 6D-10 Live Clean-Room Time, Time Multiplier & FormList Baselines
+
+- **Calendar globals, `GetCurrentTime` & `GetDayOfWeek`:** verified start calendar (`2281/9/18, h=12.02, dp=5.50, ts=30.0`), `GetCurrentTime` tracks `GameHour` (`12.02 -> 15.50`), and `GetDayOfWeek` advances modulo 7 (`5, +1=6, +7=5`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_19_time_globals_current_time_weekday_and_days_passed` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_19_time_globals_current_time_weekday_and_days_passed|gl(2281/9/18,h=12.02,dp=5.50,ts=30.0)|ct=12.02->15.50|dow(5,+1=6,+7=5)|gdp(0=5.501,oct13=5.501,oct19=-0.499,y82=289.501,h15=5.646)`; zero DLL, PDB, or third-party source consulted].
+- **`GetGlobalTimeMultiplier` / `SetGlobalTimeMultiplier` & `RefreshCurrentClimate`:** `GetGlobalTimeMultiplier`/`SetGlobalTimeMultiplier` round-trip (`1.00, 0.50, 2.00`), and `RefreshCurrentClimate` returns `0` (`ref=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_20_global_time_mult_session_time_and_moon_phase_edges` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_20_global_time_mult_session_time_and_moon_phase_edges|tm(1.00,0.50,2.00)|ref=0|mp(0=2,+3=2,+12=2,inv=2,trq=2)|sess(dt=0.547,gt=1)`; zero DLL, PDB, or third-party source consulted].
+- **`IsInList` / `ListGetFormIndex` / `ListAddForm` / `ListRemoveForm`:** `IsInList` matches a placed `Weap10mmPistol` (`00434F`) reference via its base form in `Repair10mmPistol` (`034232`, `in=1`), whereas `ListGetFormIndex` matches only exact stored forms (`idxB=0, idxR=-1`); calling `ListAddForm` with placed actor ref `DocMitchellREF` (`104C0F`) on `NVLegionBannedList` (`177EDE`) leaves `docIn=0`, `idxD=-1`, and `rem=-1` after `ListRemoveForm` (`doc=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex|rep(in=1,idxB=0,idxR=-1)|ban(in0=0,docIn=0,idxD=-1,rem=-1)|doc=0`; zero DLL, PDB, or third-party source consulted].

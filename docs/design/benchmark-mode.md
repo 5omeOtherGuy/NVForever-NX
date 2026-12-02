@@ -65,8 +65,8 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 ### From the launcher
 
 [design, #5085] The launcher's Benchmark page starts this driver; the engine is unchanged. A
-press of Run is `--benchmark default` and, when TTW is on in the load order, then `--benchmark
-ttw` as a second invocation, each with `--benchmark-out` naming a new folder under the home's
+press of Run is `--benchmark default` and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in
+the load order, then `--benchmark ttw` as a second invocation, each with `--benchmark-out` naming a new folder under the home's
 `benchmarks` and no `--data`. The second starts only after the first wrote its report. Two
 kinds of run:
 

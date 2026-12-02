@@ -108,21 +108,24 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
 - **Benchmark** (#5085, `src/bench.rs`): **Run benchmark** starts the engine's benchmark driver
   ([benchmark mode](benchmark-mode.md#from-the-launcher)) with the same program and mod folders
   as Play and no `--data`, so the player's INI and load order hold. It runs the five New Vegas
-  scenes (`--benchmark default`) and, when `TaleOfTwoWastelands.esm` is on in the load order
-  (read as the Game folder page reads it), then the three TTW scenes (`--benchmark ttw`) as a
+  scenes (`--benchmark default`) and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in the
+  load order (the masters the engine's TTW scenes need; read as the Game folder page reads it), then the three TTW scenes (`--benchmark ttw`) as a
   second driver process with the same look: one press, two runs, each with its own result
   folder that the launcher names (`<home>/benchmarks/<id>` and `<id>-ttw`). The second run
   starts only when the first wrote its `benchmark.md`; a run that fails, or whose window the
-  player closes, ends the press, and the page says why (the driver's last `benchmark:` line) and
-  where its finished scenes are kept. The look: **Fixed look** Vanilla or Enhanced
+  player closes, ends the press, and the page says why (the scene's own `benchmark:` reason, else the
+  driver's; in our words when the window was closed) and where its finished scenes are kept.
+  Scenes the driver skipped are named in the end message. The look: **Fixed look** Vanilla or Enhanced
   (`--benchmark-presets`, the benchmark's own 1280×800 window: comparable between PCs and
   builds), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
-  borderless` when `[Settings] borderless` is on, else the window part of `[Settings]
+  borderless`, the main display at its own resolution, when `[Settings] borderless` is on (a
+  benchmark does not read the Monitor row), else the window part of `[Settings]
   resolution` as `--size`). The stock New Vegas scenes load the base game only, so the
   player's mods are not in them; the TTW scenes use the load order and mods. Run first saves
   the Settings page's edits and checks the game folder as Play does (`ready_to_start`). There
   is no Stop: closing the benchmark's window stops it (stopping the driver would leave its scene
-  process running). The driver's stderr is read for its `benchmark…` lines (progress: "Run 1 of
+  process running), and the launcher refuses to close while a benchmark runs. A run that ended
+  reads its last lines over the next frames (at most a second), so the window never waits. The driver's stderr is read for its `benchmark…` lines (progress: "Run 1 of
   2, New Vegas: measuring vanilla / goodsprings-day…"); its stdout goes nowhere. The
   **Last result** card renders the newest press's `benchmark.md` (both runs' when it ran both)
   with Open folder and All results; `benchmark.json` is never read. Charts, a live HUD and the

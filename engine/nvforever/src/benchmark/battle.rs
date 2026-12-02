@@ -160,12 +160,12 @@ fn free_pose(free: &mut FreeCam, p: Waypoint) {
 pub(super) fn drive(
     mut run: ResMut<Runtime>,
     script: Option<ResMut<ScriptState>>,
-    sim: Option<ResMut<SimState>>,
+    mut sim: Option<ResMut<SimState>>,
     phys: Option<ResMut<PhysState>>,
     player: Option<ResMut<Player>>,
     free: Option<ResMut<FreeCam>>,
     mut exit: MessageWriter<AppExit>,
-    mut asked_camera: Local<bool>,
+    mut clock_set: Local<bool>,
 ) {
     if run.done() {
         return;
@@ -182,12 +182,26 @@ pub(super) fn drive(
     // The game's own switches: nobody detects the player (`tdetect`), no HUD (`tm`).
     rt.game.toggles.detection_off = true;
     rt.game.ui.camera.menus_hidden = true;
+    // The game clock starts at the scene's hour, as the play mode sets it when its sky
+    // follows the clock (main.rs `sky_follows_game`); the sky keeps that hour
+    // (`battle_args`: --still-sky) while the clock runs on for the AI.
+    if !*clock_set {
+        if let Some(sim) = sim.as_mut() {
+            *clock_set = true;
+            let hour = run.scene().hour;
+            if let Some((id, _)) = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) {
+                if let Err(e) = sim.world.set_global(id, hour) {
+                    warn!("benchmark battle: game clock: {e}");
+                }
+            }
+        }
+    }
     if let Some(mut free) = free {
-        if !free.on && !*asked_camera {
-            // The console's `tfc` request: the free camera leaves the player, which is then
-            // shown from outside (`free_cam::take_requests`).
+        // The console's `tfc` request, again whenever none is waiting and the camera is not
+        // on (a request taken in a frame without the camera is lost): the free camera leaves
+        // the player, which is then shown from outside (`free_cam::take_requests`).
+        if !free.on && rt.game.ui.camera.fly_toggles.is_empty() {
             rt.game.ui.camera.fly_toggles.push(0);
-            *asked_camera = true;
         }
         if free.on {
             free.scripted = true;
@@ -208,7 +222,14 @@ pub(super) fn drive(
             let staged = nvf_play::stress::stage_battle(rt, &mut sim, &phys, &groups(&scene), STAGING)
                 .and_then(|(sides, _)| Tally::new(&scene, sides));
             match staged {
-                Ok(tally) => run.battle = Some(tally),
+                Ok(tally) => {
+                    // Every actor's AI held (`tai`'s state) until measuring starts, so each
+                    // run measures from the same point of the fight; the staging stays early
+                    // so the fighters' pipelines are built during warm-up.
+                    rt.game.toggles.actors_ai_off = true;
+                    info!("benchmark battle: actors' AI held until measuring starts");
+                    run.battle = Some(tally);
+                }
                 // A base the load order lacks, a leveled one, nobody placed: a data error.
                 Err(e) => run.fail_or_skip(&mut exit, format!("battle {e}")),
             }
@@ -216,7 +237,8 @@ pub(super) fn drive(
         Phase::Measuring { .. } => {
             if let Some(tally) = run.battle.as_mut().filter(|t| !t.started()) {
                 let standing = tally.standing(|r| rt.game.is_dead(r));
-                info!("benchmark battle: measuring starts with {} standing", list(&standing, tally));
+                rt.game.toggles.actors_ai_off = false;
+                info!("benchmark battle: actors' AI released; measuring starts with {} standing", list(&standing, tally));
                 tally.start = Some(standing);
             }
         }

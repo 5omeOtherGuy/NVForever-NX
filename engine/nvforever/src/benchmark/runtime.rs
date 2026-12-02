@@ -391,6 +391,7 @@ pub(super) struct Inputs<'w, 's> {
     play_loading: Option<Res<'w, nvf_play::loading::Loading>>,
     phys: Option<Res<'w, nvf_play::phys::PhysState>>,
     play_state: Option<Res<'w, State<nvf_play::PlayState>>>,
+    free_cam: Option<Res<'w, nvf_play::free_cam::FreeCam>>,
 }
 
 impl Inputs<'_, '_> {
@@ -497,9 +498,11 @@ pub(super) fn tick(
                 if elapsed > warmup + LOAD_TIMEOUT.as_secs_f64() {
                     return Err("benchmark render pipeline warmup timed out".into());
                 }
-                // A battle scene measures once its battle is staged.
+                // A battle scene measures once its battle is staged and the free camera holds
+                // the view (`battle::drive`).
                 if elapsed >= warmup
-                    && (!run.job.battle() || run.battle.is_some())
+                    && (!run.job.battle()
+                        || (run.battle.is_some() && inputs.free_cam.as_ref().is_some_and(|f| f.on)))
                     && pipelines_ready(
                         inputs.pipelines.frames(),
                         run.gate_frames,

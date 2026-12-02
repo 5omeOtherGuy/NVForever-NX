@@ -885,6 +885,9 @@ fn battle_args(args: &mut Args, key: path::Waypoint, spot: path::Spot) {
     args.npc_packages.clear();
     args.god = true;
     args.no_messages = true;
+    // The sky keeps the scene's hour (the game clock still runs for the AI); the weather is
+    // already held by `--weather`, which the job gives (a pin, sky.rs `pinned`).
+    args.still_sky = true;
     args.pos = Some(format!("{},{},{}", spot.x, spot.y, key.z));
     args.heading = key.yaw;
     args.pitch = 0.0;
@@ -1376,7 +1379,7 @@ mod tests {
         let key = scene.waypoints[0];
         battle_args(&mut args, key, scene.player_spot().unwrap());
         assert!(args.play && !args.menu && !args.new_game);
-        assert!(args.god && args.no_messages);
+        assert!(args.god && args.no_messages && args.still_sky);
         assert!(!args.no_actors && args.npc_packages.is_empty());
         assert_eq!(args.pos.as_deref(), Some("-69900,1500,9150"));
         assert_eq!(args.heading, key.yaw);

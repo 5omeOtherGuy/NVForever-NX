@@ -164,8 +164,9 @@ during warm-up, where the pipeline gate waits for them, not on a measured frame;
 readings and the graph's 5 s are already filled when measuring starts; and nothing switches
 on or off inside the measured interval. It is a live view: the report's statistics are the
 measured frames, not the overlay's readings. Between the scenes of a shared process the
-black cover hides it; its readings carry over, so the 1% low shown early in the next
-scene's warm-up still holds the travel's frames for up to 10 s (the display only). The
+black cover hides it; without `--benchmark-screenshots` its readings carry over, so the 1% low
+shown early in the next scene's warm-up still holds the travel's frames for up to 10 s (the
+display only); with them, the hide for the capture starts the readings afresh. The
 screenshots of `--benchmark-screenshots` leave it out: after the drain, one frame is drawn
 with the overlay hidden, then the capture is taken, then it shows again for the next scene.
 
@@ -184,9 +185,17 @@ a second the panel is set again (its text nodes despawned and spawned) and the g
 rewritten and uploaded. Little GPU work; the render thread's UI extraction and the
 relayout are processor work, which shows most where the processor holds the frame (about 2
 ms on the Ryzen 9 7945HX3D and RTX 5070 Ti in [Shared process](#shared-process), where 0.1
-ms is 5 %). Not measured yet: an A/B of the same build, `--benchmark all` with and without
-`--benchmark-overlay off`, alternated, says whether the difference is outside the spread of
-two equal runs.
+ms is 5 %).
+
+[observed: 2026-12-02, the Radeon 780M laptop (Ryzen 7 8845HS), this branch's build,
+`--benchmark default --size 1280x720`, overlay on and off alternated, three runs each] No cost
+outside the run-to-run spread: the medians of the five scenes' medians sum to 73.18 ms with
+the overlay and 74.61 ms without (-1.9 %), and every scene's difference (-7.1 % to +1.9 %) is
+smaller than the spread of its three runs on one side (Goodsprings without the overlay: 14.67
+to 17.18 ms). That machine is held by its GPU at 12 to 18 ms a frame; a PC held by its
+processor at about 2 ms is not measured, so the comparability rule above stays. Two reports
+of one side cannot be told apart from the other side's by `--benchmark-compare`, which refuses
+the pair: their `benchmark.md` tables are compared by hand.
 
 ## Stored settings
 

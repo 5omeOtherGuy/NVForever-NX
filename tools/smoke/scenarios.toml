@@ -38689,7 +38689,7 @@ expect = [
 ]
 order = [["benchmark saloon-interior: load", "fps counter: off", "benchmark complete:"]]
 forbid = [
-  { text = "fps counter: usage counters", label = "the usage sampler started (no benchmark row reads it; the INI's CPU row is not read)" },
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started (no benchmark row reads it; the INI's CPU row is not read)" },
   { re = '^Drawn without the performance overlay', label = "the summary says the overlay was off" },
   { text = "panicked", label = "a panic" },
 ]
@@ -38709,7 +38709,7 @@ expect = [
 ]
 forbid = [
   { text = "fps counter: first reading", label = "the overlay read frames (--fps must not bring it back)" },
-  { text = "fps counter: usage counters", label = "the usage sampler started" },
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started" },
 ]
 
 [[scenario]]

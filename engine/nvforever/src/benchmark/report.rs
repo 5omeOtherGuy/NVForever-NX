@@ -420,6 +420,12 @@ Drawn without the performance overlay (--benchmark-overlay off).
                     .iter()
                     .find(|b| a.path.id == b.path.id)
                     .ok_or("benchmark scene missing from second report")?;
+                if a.path == b.path && a.workload == b.workload && a.conditions.overlay != b.conditions.overlay {
+                    return Err(format!(
+                        "{} / {}: one report drew the performance overlay and the other did not (reports from before #5086 load as without it; --benchmark-overlay off draws without it)",
+                        before.name, a.path.id
+                    ));
+                }
                 if a.path != b.path || a.conditions != b.conditions || a.workload != b.workload {
                     return Err(format!(
                         "{} / {} has different paths or conditions",
@@ -697,7 +703,7 @@ Drawn without the performance overlay (--benchmark-overlay off).
             assert!(a
                 .compare(b)
                 .unwrap_err()
-                .contains("different paths or conditions"));
+                .contains("one report drew the performance overlay and the other did not"));
         }
         assert!(without.compare(&old).is_ok(), "both drawn without it");
         assert!(with.compare(&fixture(&["vanilla"], 20_000_000)).is_ok());

@@ -286,6 +286,9 @@ pub struct App {
     keep_quit_ok: bool,
     /// The launcher's own close (`close_self`) held while a Downloads copy runs.
     own_close: Option<OwnClose>,
+    /// Why an install's archive was not copied into Downloads, shown after the install's own
+    /// message (`keep_download` runs before `finish_import` writes that).
+    keep_note: Option<String>,
     /// The Tools tab's outside programs, from the home's `tools.txt`.
     tools: Vec<Tool>,
     /// The name typed for a new tool.
@@ -804,6 +807,7 @@ impl App {
             keep_quit_ask: false,
             keep_quit_ok: false,
             own_close: None,
+            keep_note: None,
             tools: Vec::new(),
             tool_name: String::new(),
             tool_edit: None,
@@ -3625,7 +3629,7 @@ impl App {
                         act = Some((name.clone(), false));
                     }
                     if self.library_remove.as_deref() == Some(name.as_str()) {
-                        if ui.button("Remove it?").on_hover_text("Deletes this archive from the downloads folder. Mods made from it stay.").clicked() {
+                        if ui.add_enabled(!copying.contains(name), egui::Button::new("Remove it?")).on_hover_text("Deletes this archive from the downloads folder. Mods made from it stay.").on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
                             act = Some((name.clone(), true));
                         }
                         if ui.small_button("Cancel").clicked() {
@@ -3648,6 +3652,10 @@ impl App {
     /// Deletes one kept archive, after the row asked twice. Mods made from it are not touched.
     fn remove_download(&mut self, dir: &Path, name: &str) {
         let path = dir.join(name);
+        if self.keep_jobs.iter().any(|job| job.dest == path) {
+            self.message = Some((format!("{name} is still being copied into Downloads; remove it when the copy ends."), true));
+            return;
+        }
         if guard_write(&path, self.game().as_ref()).is_err() {
             self.message = Some((format!("{}: the launcher does not delete there.", path.display()), true));
             return;
@@ -3674,8 +3682,12 @@ impl App {
         }
         let Some(name) = path.file_name() else { return };
         let dest = dir.join(name);
+        if self.library_remove.as_deref() == name.to_str() {
+            self.library_remove = None; // a Remove asked for the archive this copy replaces
+        }
         if self.keep_jobs.iter().any(|job| job.dest == dest) {
             self.log_mod(&format!("{} not kept: a copy of that name is still running", name.to_string_lossy()));
+            self.keep_note = Some(format!("{} was not kept in Downloads: a copy of that name is still running.", name.to_string_lossy()));
             return;
         }
         let replaced = dest.exists();
@@ -3702,6 +3714,12 @@ impl App {
     /// without an answer counts as failed, and its `.part` file is removed.
     fn poll_keeps(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
+        if let Some(note) = self.keep_note.take() {
+            self.message = Some(match self.message.take() {
+                Some((said, bad)) => (format!("{said} {note}"), bad),
+                None => (note, false),
+            });
+        }
         if self.keep_jobs.is_empty() {
             return;
         }

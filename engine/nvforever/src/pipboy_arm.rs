@@ -852,7 +852,7 @@ fn follow_pointer(
                 let normal = if normal.dot(to_eye) < 0.0 { -normal } else { normal };
                 let rot = at.rotation();
                 let view = |v: Vec3| [v.dot(rot * Vec3::X), v.dot(rot * Vec3::Y), v.dot(rot * Vec3::Z)];
-                let (mut next, angle) = nvf_play::pipboy::glance::face_step(*face, view(normal), view(to_eye), 0.35);
+                let (mut next, angle) = if up { nvf_play::pipboy::glance::face_step(*face, view(normal), view(to_eye), 0.35) } else { nvf_play::pipboy::glance::face_step_within(*face, view(normal), view(to_eye), 1.0, 1.3) };
                 // The screen's middle in the arm's frame about the eye: x right, y ahead (the view's -z), z up.
                 let c = view(centre - at.translation());
                 next.centre = [c[0], -c[2], c[1]];

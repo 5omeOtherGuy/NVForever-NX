@@ -155,12 +155,18 @@ pub const FACE_STEP: f32 = 0.12;
 /// z towards the eye) of the screen's normal `n` and of the direction `to_eye`, the turn so far, and the new turn
 /// and the angle between the two directions (degrees). The arm turns by `gain` of what is left each frame.
 pub fn face_step(face: GlanceFace, n: [f32; 3], to_eye: [f32; 3], gain: f32) -> (GlanceFace, f32) {
+    face_step_within(face, n, to_eye, gain, FACE_STEP)
+}
+
+/// [`face_step`] with the most it may turn in a frame given: the arm coming up is turned all the way
+/// in each frame, so that it faces the eye when it is in view however slow the frames are.
+pub fn face_step_within(face: GlanceFace, n: [f32; 3], to_eye: [f32; 3], gain: f32, most: f32) -> (GlanceFace, f32) {
     let heading = |v: [f32; 3]| v[0].atan2(v[2]);
     let elevation = |v: [f32; 3]| v[1].atan2(v[0].hypot(v[2]));
     let dot = (n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2]) / ((n[0].powi(2) + n[1].powi(2) + n[2].powi(2)).sqrt() * (to_eye[0].powi(2) + to_eye[1].powi(2) + to_eye[2].powi(2)).sqrt()).max(1e-9);
     let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
     // At most [`FACE_STEP`] a frame: one bad reading (a screen not yet posed) cannot throw the arm out of the view.
-    let step = |d: f32| (gain * d).clamp(-FACE_STEP, FACE_STEP);
+    let step = |d: f32| (gain * d).clamp(-most, most);
     let yaw = (face.yaw + step(heading(to_eye) - heading(n))).clamp(-1.3, 1.3);
     let pitch = (face.pitch + step(elevation(n) - elevation(to_eye))).clamp(-0.9, 0.9);
     (GlanceFace { yaw, pitch, centre: face.centre }, angle)
@@ -406,8 +412,19 @@ mod tests {
     use crate::ItemUsed;
     use fnv_sim::forms::ItemKind;
 
-    /// Q and E step the page, STATS, ITEMS, DATA, going round; the arrows are left to the
-    /// page's own tabs.
+    /// Coming up, the arm is turned all the way at once, wherever it started; in view it turns by a
+    /// small step a frame.
+    #[test]
+    fn the_rising_arm_is_turned_in_one_step() {
+        let n = [0.6, 0.0, 0.8];
+        let to_eye = [0.0, 0.0, 1.0];
+        let (slow, _) = face_step(GlanceFace::default(), n, to_eye, 0.35);
+        assert!((slow.yaw + FACE_STEP).abs() < 1e-5, "{slow:?}");
+        let (full, angle) = face_step_within(GlanceFace::default(), n, to_eye, 1.0, 1.3);
+        assert!((full.yaw + 0.6f32.atan2(0.8)).abs() < 1e-5, "{full:?}");
+        assert!((angle - 36.87).abs() < 0.1, "{angle}");
+    }
+
     #[test]
     fn q_and_e_step_the_page_round() {
         assert_eq!(step_page(Page::Items, -1), Page::Stats);

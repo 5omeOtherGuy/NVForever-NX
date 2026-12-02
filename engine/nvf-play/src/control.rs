@@ -658,6 +658,7 @@ pub fn read_controls(
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     stance: Option<Res<crate::inertia::MovementInertia>>,
     campfire: Option<Res<crate::campfire::SecondAction>>,
+    weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
 ) {
     if let Some(held) = held_sneak.as_deref_mut() {
         control.sneak = held.base(control.sneak);
@@ -775,8 +776,10 @@ pub fn read_controls(
         info!("Lower Weapon pressed: the weapon {}", if c.lowered { "lowered" } else { "raised" });
     }
     // Use draws the weapon when it is away; held with it out, it is the trigger. The
-    // press that draws does not fire.
-    if c.wheel {
+    // press that draws does not fire. A pending hotkey swap owns the holster until
+    // the next weapon is equipped. Ready Item can still explicitly draw and cancel it.
+    let swapping = weapon_wheel.as_deref().is_some_and(crate::weapon_wheel::WeaponWheel::swap_pending);
+    if c.wheel || swapping {
         c.trigger = false;
     } else if input.just_pressed(Control::Use) && !c.weapon_out {
         c.weapon_out = true;
@@ -795,7 +798,7 @@ pub fn read_controls(
             || (crate::bindings::keys_with_pad() && input.physical_pressed(Control::Block))
     } else {input.pressed(Control::Block)} && !c.wheel;
     // The player's tweak: aiming draws the weapon [design: docs/design/tweaks.md].
-    if c.aiming && !c.weapon_out && tweaks.as_ref().is_some_and(|t| t.aiming_draws_weapon) {
+    if c.aiming && !c.weapon_out && !swapping && tweaks.as_ref().is_some_and(|t| t.aiming_draws_weapon) {
         c.weapon_out = true;
         info!("Block/aim held: the weapon drawn (tweak)");
     }

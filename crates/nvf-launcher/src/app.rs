@@ -278,6 +278,8 @@ pub struct App {
     downloads_list: Option<Vec<(String, u64)>>,
     /// The download the Downloads tab is asking to remove.
     library_remove: Option<String>,
+    /// Archive copies into Downloads still running off the UI thread (`keep_download`).
+    keep_jobs: Vec<KeepJob>,
     /// The Tools tab's outside programs, from the home's `tools.txt`.
     tools: Vec<Tool>,
     /// The name typed for a new tool.
@@ -792,6 +794,7 @@ impl App {
             overwrite_list: None,
             downloads_list: None,
             library_remove: None,
+            keep_jobs: Vec::new(),
             tools: Vec::new(),
             tool_name: String::new(),
             tool_edit: None,
@@ -1264,6 +1267,7 @@ impl eframe::App for App {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
         let ctx = &ui.ctx().clone();
         self.poll_news();
+        self.poll_keeps(ctx);
         #[cfg(windows)]
         self.poll_ffx();
         let running = self.running();
@@ -1676,6 +1680,42 @@ fn overwrite_files(dir: &Path) -> Vec<(String, u64)> {
     out
 }
 
+/// One archive copy into the Downloads folder running off the UI thread (`keep_download`).
+struct KeepJob {
+    /// The mod the archive was installed as, for the message when the copy fails.
+    mod_name: String,
+    /// Where the copy goes: `<home>/downloads/<archive name>`.
+    dest: PathBuf,
+    /// A different archive of that name was there before.
+    replaced: bool,
+    /// The copy's result: true when copied, false when an archive of that size was there.
+    rx: Receiver<Result<bool, String>>,
+}
+
+/// `<dest>.part`: where a Downloads copy is written before it is renamed into place.
+fn part_path(dest: &Path) -> PathBuf {
+    let mut part = dest.as_os_str().to_owned();
+    part.push(".part");
+    PathBuf::from(part)
+}
+
+/// Copies `src` to `dest` through `<dest>.part`, renamed into place once the copy is whole,
+/// so a copy cut short is never taken for an archive; a failed copy's `.part` is removed.
+/// A kept file of the same size is taken as the same archive: nothing is copied and the
+/// result is false. A different one (a newer archive under the same name) is replaced, so
+/// Install… installs what was installed last.
+fn keep_copy(src: &Path, dest: &Path) -> Result<bool, String> {
+    let same = dest.metadata().ok().zip(src.metadata().ok()).is_some_and(|(kept, new)| kept.len() == new.len());
+    if same {
+        return Ok(false);
+    }
+    let part = part_path(dest);
+    std::fs::copy(src, &part).and_then(|_| std::fs::rename(&part, dest)).map(|_| true).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("{}: {e}", dest.display())
+    })
+}
+
 /// Every file in a downloads folder, with its size, in name order. Only the folder itself is
 /// read: a subfolder there is not an archive.
 fn download_files(dir: &Path) -> Vec<(String, u64)> {
@@ -1685,7 +1725,7 @@ fn download_files(dir: &Path) -> Vec<(String, u64)> {
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
             if name.to_ascii_lowercase().ends_with(".part") {
-                return None; // a copy cut short (`keep_download`), not an archive
+                return None; // a copy cut short (`keep_copy`), not an archive
             }
             let size = entry.metadata().ok().filter(|m| m.is_file())?.len();
             Some((name, size))
@@ -3458,7 +3498,7 @@ impl App {
 
     /// The buttons under the lists.
     /// The Downloads tab: the archives kept in the launcher's `downloads` folder (plan item 23).
-    /// A copy of each archive is kept when its install starts; nothing is downloaded here.
+    /// A copy of each archive is kept after it installs; nothing is downloaded here.
     fn library_tab(&mut self, ui: &mut egui::Ui) {
         let Some(home) = self.home.clone() else {
             ui.label(RichText::new("No launcher home folder, so no downloads.").small().color(WEAK));
@@ -3470,7 +3510,7 @@ impl App {
         }
         let files = self.downloads_list.clone().unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Downloads").small().color(GOLD)).on_hover_text("Archives whose install was started, kept so they can be installed again. Nothing is downloaded from the internet.");
+            ui.label(RichText::new("Downloads").small().color(GOLD)).on_hover_text("Archives that were installed, kept so they can be installed again. Nothing is downloaded from the internet.");
             let count = if files.len() == 1 { "1 archive".to_string() } else { format!("{} archives", files.len()) };
             ui.label(RichText::new(count).small().color(WEAK));
             if ui.small_button("Reload").clicked() {
@@ -3482,9 +3522,13 @@ impl App {
                 launch::open_folder(&dir);
             }
         });
+        let copying: Vec<String> = self.keep_jobs.iter().filter_map(|job| job.dest.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        for name in &copying {
+            ui.label(RichText::new(format!("Copying {name}…")).small().color(WEAK));
+        }
         if files.is_empty() {
             ui.add_space(6.0);
-            ui.label(RichText::new("Nothing kept yet. A copy of an archive is put here when its install starts, so it can be installed again.").small().color(WEAK));
+            ui.label(RichText::new("Nothing kept yet. A copy of an archive is put here after it installs, so it can be installed again.").small().color(WEAK));
             return;
         }
         // A mod's own record names the archive it came from (`note_install`).
@@ -3514,7 +3558,7 @@ impl App {
                         if ui.small_button("Cancel").clicked() {
                             self.library_remove = None;
                         }
-                    } else if ui.button("Remove").clicked() {
+                    } else if ui.add_enabled(!copying.contains(name), egui::Button::new("Remove")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
                         self.library_remove = Some(name.clone());
                     }
                 });
@@ -3545,9 +3589,11 @@ impl App {
         }
     }
 
-    /// Keeps a copy of an archive whose install starts, so the Downloads tab can install it
-    /// again. A file already in the folder is left as it is.
-    fn keep_download(&mut self, path: &Path) {
+    /// Keeps a copy of an archive whose install succeeded, so the Downloads tab can install it
+    /// again. The copy runs off the UI thread, so a large archive does not freeze the window;
+    /// `poll_keeps` reports how it ended. A file already in the folder with the same size is
+    /// left as it is. While a copy of the same name still runs, this one is skipped.
+    fn keep_download(&mut self, mod_name: &str, path: &Path) {
         let Some(home) = self.home.clone() else { return };
         let dir = home.root.join(DOWNLOADS);
         if path.starts_with(&dir) {
@@ -3555,23 +3601,66 @@ impl App {
         }
         let Some(name) = path.file_name() else { return };
         let dest = dir.join(name);
-        // A kept copy of the same size is taken as the same archive. A different one (a newer
-        // archive under the same name) replaces it, so Install… installs what was installed last.
-        let same = dest.metadata().ok().zip(path.metadata().ok()).is_some_and(|(kept, new)| kept.len() == new.len());
-        if same || guard_write(&dest, self.game().as_ref()).is_err() || std::fs::create_dir_all(&dir).is_err() {
+        if self.keep_jobs.iter().any(|job| job.dest == dest) {
+            self.log_mod(&format!("{} not kept: a copy of that name is still running", name.to_string_lossy()));
             return;
         }
         let replaced = dest.exists();
-        let mut part = dest.clone().into_os_string();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        if let Err(e) = std::fs::copy(path, &part).and_then(|_| std::fs::rename(&part, &dest)) {
-            let _ = std::fs::remove_file(&part);
-            self.message = Some((format!("{}: {e}", dest.display()), true));
+        let (tx, rx) = channel();
+        let ready = guard_write(&dest, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())));
+        match ready {
+            // Sent through the channel too, so the message comes after the install's own.
+            Err(e) => {
+                let _ = tx.send(Err(e));
+            }
+            Ok(()) => {
+                let (src, to) = (path.to_path_buf(), dest.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(keep_copy(&src, &to));
+                });
+            }
+        }
+        self.keep_jobs.push(KeepJob { mod_name: mod_name.to_string(), dest, replaced, rx });
+    }
+
+    /// Picks up the Downloads copies that ended (`keep_download`). A copy whose thread stopped
+    /// without an answer counts as failed, and its `.part` file is removed.
+    fn poll_keeps(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        if self.keep_jobs.is_empty() {
             return;
         }
-        self.downloads_list = None;
-        self.log_mod(&format!("{} {} in downloads", if replaced { "replaced" } else { "kept" }, name.to_string_lossy()));
+        let mut ended = Vec::new();
+        self.keep_jobs.retain(|job| match job.rx.try_recv() {
+            Ok(result) => {
+                ended.push((job.mod_name.clone(), job.dest.clone(), job.replaced, result));
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => {
+                let _ = std::fs::remove_file(part_path(&job.dest));
+                ended.push((job.mod_name.clone(), job.dest.clone(), job.replaced, Err("the copy stopped before it finished".into())));
+                false
+            }
+        });
+        for (mod_name, dest, replaced, result) in ended {
+            let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match result {
+                Ok(true) => {
+                    self.downloads_list = None;
+                    self.log_mod(&format!("{} {name} in downloads", if replaced { "replaced" } else { "kept" }));
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.log_mod(&format!("{name} not kept in downloads: {e}"));
+                    self.message = Some((format!("Added {mod_name}. Its archive was not kept in Downloads: {e}"), true));
+                }
+            }
+        }
+        if !self.keep_jobs.is_empty() {
+            // Nothing else wakes the window when a copy ends.
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 
     /// The Tools tab: outside programs the player sets (plan item 33), each with its own
@@ -4673,7 +4762,8 @@ impl App {
         }
     }
 
-    /// Opens Quick Install. OK and Manual are the only ways anything is copied.
+    /// Opens Quick Install. OK and Manual are the only ways anything is copied; the archive is
+    /// kept in Downloads only once its install succeeds (`note_install`).
     fn begin_install(&mut self, path: PathBuf) {
         if self.wizard.is_some() || self.quick.is_some() || self.manual.is_some() {
             self.message = Some(("Finish the open installer first.".into(), true));
@@ -4682,9 +4772,6 @@ impl App {
         if path.as_os_str().is_empty() || !path.exists() {
             self.message = Some(("That path was not found.".into(), true));
             return;
-        }
-        if path.is_file() {
-            self.keep_download(&path);
         }
         let typed = std::mem::take(&mut self.install_name);
         let stem = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("mod").to_string();
@@ -6361,7 +6448,7 @@ impl App {
         Ok(recycle)
     }
 
-    fn note_install(&self, name: &str, source: &Path) {
+    fn note_install(&mut self, name: &str, source: &Path) {
         if Self::one_name(name).is_err() {
             return;
         }
@@ -6370,6 +6457,9 @@ impl App {
         let _ = std::fs::create_dir_all(&dir);
         let when = backup_stamp();
         let _ = std::fs::write(dir.join("source.txt"), format!("{}\n{when}\n", source.display()));
+        if source.is_file() {
+            self.keep_download(name, source);
+        }
     }
 
     fn prime_wizard(&self, wizard: &mut crate::fomod::Wizard) {
@@ -8432,6 +8522,32 @@ mod tests {
         assert_eq!(only_in_off_folders(&home, &off, &on, elsewhere), HashSet::from(["oldonly.esp".to_string()]));
         // With nothing else serving them, every plugin of a folder that is off is unticked.
         assert_eq!(only_in_off_folders(&home, &off, &HashMap::new(), |_| false).len(), 4);
+    }
+
+    /// Review of #5315: a Downloads copy goes through `.part`, skips a kept file of the same
+    /// size, replaces one of another size, and leaves no `.part` when it fails.
+    #[test]
+    fn keep_copy_writes_through_part_and_cleans_up() {
+        let dir = crate::fomod::make_temp().unwrap();
+        let src = dir.join("Mod.7z");
+        let dest = dir.join("downloads").join("Mod.7z");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&src, b"first").unwrap();
+        assert_eq!(keep_copy(&src, &dest), Ok(true), "a new archive is copied");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
+        assert!(!part_path(&dest).exists());
+        std::fs::write(&src, b"again").unwrap();
+        assert_eq!(keep_copy(&src, &dest), Ok(false), "same size: taken as the same archive");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
+        std::fs::write(&src, b"a newer one").unwrap();
+        assert_eq!(keep_copy(&src, &dest), Ok(true), "another size replaces it");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"a newer one");
+        let missing = dir.join("gone.7z");
+        let gone_dest = dir.join("downloads").join("gone.7z");
+        assert!(keep_copy(&missing, &gone_dest).is_err());
+        assert!(!part_path(&gone_dest).exists(), "a failed copy leaves no .part");
+        assert!(!gone_dest.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// TOCTOU-001: dropped bytes go into a new private folder, not one whose name another user

@@ -33,10 +33,10 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId,
     CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction,
-    DepthStencilState, Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
+    DepthStencilState, Extent3d, FilterMode, FragmentState, PipelineCache,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -754,7 +754,10 @@ fn ssgi_pass(
                 &BindGroupEntries::sequential((prepass_depth_view,)),
             )
         });
-        let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
+        // Every pass here draws a fullscreen triangle with no blend or discard, so it writes
+        // its whole target (the resolve writes every depth texel): nothing to load or clear
+        // (#5222, as ssao.rs).
+        let ops = crate::ssao::overwrite_ops();
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("ssgi_resolve_depth_pass"),
             color_attachments: &[],
@@ -801,13 +804,13 @@ fn ssgi_pass(
                 view: &ssgi.light_levels[0],
                 depth_slice: None,
                 resolve_target: None,
-                ops: Operations::default(),
+                ops: crate::ssao::overwrite_ops(),
             }),
             Some(RenderPassColorAttachment {
                 view: &ssgi.normals.default_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: Operations::default(),
+                ops: crate::ssao::overwrite_ops(),
             }),
         ],
         depth_stencil_attachment: None,
@@ -838,7 +841,7 @@ fn ssgi_pass(
                 view: below,
                 depth_slice: None,
                 resolve_target: None,
-                ops: Operations::default(),
+                ops: crate::ssao::overwrite_ops(),
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
@@ -873,7 +876,7 @@ fn ssgi_pass(
             view: &ssgi.raw.default_view,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
@@ -908,7 +911,7 @@ fn ssgi_pass(
             view: &ssgi.denoised.default_view,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
@@ -943,7 +946,7 @@ fn ssgi_pass(
             view: &ssgi.raw.default_view,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
@@ -979,7 +982,7 @@ fn ssgi_pass(
             view: post.destination,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
@@ -1457,6 +1460,15 @@ mod tests {
         assert!(!source.contains("q * 2 - px"), "tap offsets go through the drawn size");
         assert!(source.contains("let t = vec2<f32>(px) * 0.5 / pitch();"), "the composite's half texel");
         assert_eq!(source.matches("if z >= fade_end() * BEYOND_FADE {").count(), 2, "both denoise stages skip far pixels");
+    }
+
+    #[test]
+    fn every_pass_overwrites_its_target_without_a_load() {
+        let source = include_str!("ssgi.rs").replace("\r\n", "\n");
+        let pass = &source[source.find("fn ssgi_pass(").unwrap()..source.find("#[cfg(test)]").unwrap()];
+        // resolve, prefilter (two targets), downsample, trace, denoise, denoise_wide, composite.
+        assert_eq!(pass.matches("crate::ssao::overwrite_ops()").count(), 8);
+        assert!(!pass.contains("Operations::default()") && !pass.contains("LoadOp::Clear"));
     }
 
     #[test]

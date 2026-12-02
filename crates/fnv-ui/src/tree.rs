@@ -2258,6 +2258,13 @@ impl Ui {
         } else {
             self.reshaped_run = 0;
         }
+        self.update_values()
+    }
+
+    /// The trait pass of [`Ui::update`] without its frame bookkeeping (the count of
+    /// frames that reshaped the tree is left alone). For a script that reads a trait in the
+    /// middle of a frame, right after it changed the tree.
+    pub fn update_values(&mut self) -> usize {
         if !self.dirty {
             return 0;
         }
@@ -2311,7 +2318,10 @@ impl Ui {
             }
         }
         self.dirty_exprs = next_wave;
-        self.warnings.push(format!("update: traits still changing after {MAX_PASSES} passes (a loop?)"));
+        let loop_warning = format!("update: traits still changing after {MAX_PASSES} passes (a loop?)");
+        if self.warnings.last() != Some(&loop_warning) {
+            self.warnings.push(loop_warning);
+        }
         changed
     }
 

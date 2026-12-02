@@ -25,12 +25,13 @@ pub(super) fn sync_extra_games(mut coop: ResMut<Coop>, games: Option<ResMut<Extr
 }
 
 /// What the host sends, and what the game follows: a host sends its own row and follows it; a
-/// guest follows what it heard (nothing yet: its own row, until the host's first word); a game
+/// guest follows what it heard (nothing yet: off, until the host's first word, whatever its
+/// own row says); a game
 /// in no session follows its own row.
 fn target(host: bool, guest: bool, own: bool, heard: Option<bool>) -> (bool, Option<bool>) {
     match (host, guest) {
         (true, _) => (own, None),
-        (_, true) => (own, heard),
+        (_, true) => (own, Some(heard.unwrap_or(false))),
         _ => (own, None),
     }
 }
@@ -43,7 +44,7 @@ mod tests {
     fn a_host_sends_its_own_row_and_a_guest_follows_the_host() {
         assert_eq!(target(true, false, true, Some(false)), (true, None), "the host's row counts for itself");
         assert_eq!(target(false, true, true, Some(false)), (true, Some(false)), "a guest follows what it heard");
-        assert_eq!(target(false, true, false, None), (false, None), "before the host's word: the guest's own row");
+        assert_eq!(target(false, true, true, None), (true, Some(false)), "before the host's word: off, not the guest's own row");
         assert_eq!(target(false, false, true, Some(true)), (true, None), "no session: the game's own row");
     }
 }

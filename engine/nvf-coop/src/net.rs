@@ -82,8 +82,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set).
-pub const VERSION: u8 = 142;
+/// [`flag::LIGHT`] is set). 143 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack.
+pub const VERSION: u8 = 143;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

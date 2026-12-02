@@ -1418,7 +1418,7 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
             v.push(Line(tr("Quest sync is for a guest with a character.").into(), Shade::Dim));
         }
         v.push(Line(tr("Session rules: set by the host.").into(), Shade::Dim));
-        v.push(Off(kill_talk_label(screen.kill_talk)));
+        // The host's kill-in-conversation rule is not replicated to a guest, so no value is shown for it here.
         v.push(Off(extra_games_label(screen.extra_games)));
     } else {
         v.push(Line(tr("Progression: your game is the shared one, so quest progress, rewards and saves follow it.").into(), Shade::Dim));
@@ -2419,14 +2419,14 @@ mod tests {
         assert!(p.contains(&Piece::Button(Act::ExtraGames, "Extra Co-op Games: Off".into())), "off until chosen");
         run_take(&mut screen, &state, &[Act::ExtraGames]);
         assert!(screen.extra_ask, "the host's extra games switch is asked for");
-        // A guest: its own quest sync and questlines; the host's rule greyed, not a button.
+        // A guest: its own quest sync and questlines; the host's rule is not shown.
         let mut guest = opened(Mode::Options);
         guest.sync = QuestSyncView { guest: true, on: Some(true), ..default() };
         guest.kill_talk = false;
         let gs = guest_state();
         assert_eq!(acts(&guest, &gs), vec![Act::Emotes, Act::QuestSync, Act::Questlines, Act::Back]);
         let p = pieces(&guest, &gs);
-        assert!(p.contains(&Piece::Off("Players can kill NPCs in conversation: Off".into())));
+        assert!(!p.iter().any(|x| matches!(x, Piece::Off(t) if t.starts_with("Players can kill"))), "a guest is shown no value for the host's rule");
         assert!(p.contains(&Piece::Button(Act::QuestSync, "Quest Sync: On".into())));
         run_take(&mut guest, &gs, &[Act::KillTalk]);
         assert!(!guest.kill_ask, "a guest cannot change the host's rule");

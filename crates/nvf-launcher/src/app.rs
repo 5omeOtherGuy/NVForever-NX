@@ -284,6 +284,8 @@ pub struct App {
     keep_quit_ask: bool,
     /// The player chose to quit with a Downloads copy still running.
     keep_quit_ok: bool,
+    /// The launcher's own close (`close_self`) held while a Downloads copy runs.
+    own_close: Option<OwnClose>,
     /// The Tools tab's outside programs, from the home's `tools.txt`.
     tools: Vec<Tool>,
     /// The name typed for a new tool.
@@ -801,6 +803,7 @@ impl App {
             keep_jobs: Vec::new(),
             keep_quit_ask: false,
             keep_quit_ok: false,
+            own_close: None,
             tools: Vec::new(),
             tool_name: String::new(),
             tool_edit: None,
@@ -1225,7 +1228,7 @@ impl App {
                 self.child = Some(c);
                 self.message = Some((STARTING.into(), false));
                 if self.launcher_flag("CloseOnPlay", false) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.close_self(ctx, "The game started, and \"Close the launcher when the game starts\" is on.");
                 }
             }
             Err(e) => self.message = Some((format!("{}: {e}", exe.display()), true)),
@@ -1283,7 +1286,10 @@ impl eframe::App for App {
             self.message = Some(("Installing the update: the launcher closes by itself when it is done.".into(), false));
         } else if !self.keep_jobs.is_empty() && !self.keep_quit_ok && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.keep_quit_ask = true;
+            // While the launcher's own close is held, its window already offers Close now.
+            if self.own_close.is_none() {
+                self.keep_quit_ask = true;
+            }
         }
         if running {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -1719,6 +1725,14 @@ impl KeepJob {
         }
         (self.done.load(Ordering::Relaxed) as f64 / self.total as f64).clamp(0.0, 1.0) as f32
     }
+}
+
+/// The launcher's own close held while a Downloads copy runs (`close_self`).
+enum OwnClose {
+    /// Asking the player: close now, or when the copy ends. The text says why it closes.
+    Ask(&'static str),
+    /// Closing when the last copy ends.
+    Wait,
 }
 
 /// `<dest>.part`: where a Downloads copy is written before it is renamed into place.
@@ -3724,45 +3738,106 @@ impl App {
         }
     }
 
-    /// Asks before the window closes while a Downloads copy runs (`keep_download`). The install
-    /// itself is done; quitting only loses the kept copy. The question goes away by itself
-    /// when the copies end.
-    fn keep_quit_window(&mut self, ctx: &egui::Context) {
-        if !self.keep_quit_ask {
-            return;
+    /// Closes the window for the launcher's own reasons (Close the launcher when the game
+    /// starts, an update or roll back that started the other launcher). With a Downloads copy
+    /// running, `keep_quit_window` asks first: close now and lose the copy, or close when it
+    /// ends. Without this the copy's question would cancel the launcher's own close (#3117).
+    fn close_self(&mut self, ctx: &egui::Context, why: &'static str) {
+        if self.keep_jobs.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.keep_quit_ask = false;
+            self.own_close = Some(OwnClose::Ask(why));
         }
+    }
+
+    /// Asks before the window closes while a Downloads copy runs (`keep_download`). The install
+    /// itself is done; quitting only loses the kept copy. The player's question goes away by
+    /// itself when the copies end; a held own close (`close_self`) then closes the window.
+    fn keep_quit_window(&mut self, ctx: &egui::Context) {
         if self.keep_jobs.is_empty() {
             self.keep_quit_ask = false;
+            if self.own_close.take().is_some() {
+                self.keep_quit_ok = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         }
-        let mut open = true;
+        let progress = |ui: &mut egui::Ui, jobs: &[KeepJob]| {
+            for job in jobs {
+                ui.label(RichText::new(format!("{}: {:.0}%", job.name(), job.fraction() * 100.0)).small().color(WEAK));
+            }
+        };
+        let lost = "The mod stays installed. Its archive is not kept in Downloads, and a partly copied file is left in the downloads folder.";
         let mut quit = false;
-        egui::Window::new("A copy is still running")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.label("A copy into Downloads is still running. Quit anyway?");
-                ui.label(RichText::new("The archive stays installed; only the kept copy is lost.").small().color(WEAK));
-                for job in &self.keep_jobs {
-                    ui.label(RichText::new(format!("{}: {:.0}%", job.name(), job.fraction() * 100.0)).small().color(WEAK));
+        match self.own_close {
+            Some(OwnClose::Ask(why)) => {
+                let mut wait = false;
+                egui::Window::new("A copy is still running")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.set_min_width(340.0);
+                        ui.label(why);
+                        ui.label("A copy into Downloads is still running.");
+                        progress(ui, &self.keep_jobs);
+                        ui.horizontal(|ui| {
+                            if ui.button("Close now").on_hover_text(lost).clicked() {
+                                quit = true;
+                            }
+                            if ui.button("Close when the copy ends").on_hover_text("This window stays open until then. Change nothing in it while another launcher is open.").clicked() {
+                                wait = true;
+                            }
+                        });
+                    });
+                if wait {
+                    self.own_close = Some(OwnClose::Wait);
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Quit anyway").clicked() {
-                        quit = true;
-                    }
-                    if ui.button("Keep the launcher open").clicked() {
-                        self.keep_quit_ask = false;
-                    }
-                });
-            });
-        if !open {
-            self.keep_quit_ask = false;
+            }
+            Some(OwnClose::Wait) => {
+                egui::Window::new("Closing when the copy ends")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -12.0))
+                    .show(ctx, |ui| {
+                        ui.label(RichText::new("The launcher closes when the copy into Downloads ends.").small());
+                        progress(ui, &self.keep_jobs);
+                        if ui.button("Close now").on_hover_text(lost).clicked() {
+                            quit = true;
+                        }
+                    });
+            }
+            None if self.keep_quit_ask => {
+                let mut open = true;
+                egui::Window::new("A copy is still running")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.set_min_width(340.0);
+                        ui.label("A copy into Downloads is still running. Quit anyway?");
+                        ui.label(RichText::new(lost).small().color(WEAK));
+                        progress(ui, &self.keep_jobs);
+                        ui.horizontal(|ui| {
+                            if ui.button("Quit anyway").clicked() {
+                                quit = true;
+                            }
+                            if ui.button("Keep the launcher open").clicked() {
+                                self.keep_quit_ask = false;
+                            }
+                        });
+                    });
+                if !open {
+                    self.keep_quit_ask = false;
+                }
+            }
+            None => {}
         }
         if quit {
             self.keep_quit_ask = false;
+            self.own_close = None;
             self.keep_quit_ok = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -7626,7 +7701,7 @@ impl App {
         }
         match update::roll_back(&dir, version(), self.game().as_ref()) {
             Ok(v) => match update::restart(&dir, "--rolled-back") {
-                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Ok(()) => self.close_self(ctx, "The older version is back and its launcher is open, so this one closes."),
                 Err(e) => self.message = Some((format!("Rolled back to v{v}; start the launcher again ({e})."), false)),
             },
             Err(e) => self.message = Some((format!("Roll back failed, nothing was changed: {e}"), true)),
@@ -7653,7 +7728,7 @@ impl App {
                     let restarted = install_dir(self.game().as_ref()).and_then(|d| update::restart(&d, "--updated").map_err(|e| e.to_string()));
                     self.upd = Upd::installed(&restarted);
                     match restarted {
-                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Ok(()) => self.close_self(ctx, "The update is in and the new launcher is open, so this one closes."),
                         Err(e) => {
                             self.latest = None;
                             self.message = Some((format!("Updated to v{v}; start the launcher again ({e})."), false));

@@ -51,7 +51,10 @@ come from MO2; its code does not. Only this page changes.
     the mod each one made. A copy of an archive is put there after its install succeeds; a
     different archive under the same name replaces the kept one. The copy runs off the UI
     thread: the tab shows how far it is with a bar, the Mods toolbar shows its percentage, and
-    closing the window while it runs asks first. Nothing is downloaded from
+    closing the window while it runs asks first. When the launcher closes itself meanwhile
+    (Close the launcher when the game starts, or the other launcher started by an update or a
+    roll back), it asks whether to close now, losing the copy, or when the copy ends. Nothing
+    is downloaded from
     the internet. **Install…** opens the installer with it again, and
     **Remove** deletes the kept copy after a second click (the mods it made stay).
   - Saves.

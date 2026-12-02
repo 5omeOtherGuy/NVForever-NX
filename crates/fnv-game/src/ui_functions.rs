@@ -220,6 +220,13 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
         g.ui_used = true;
         crate::ui_hud::flush(g);
     }
+    // A read sees what the tree works out now: tiles a script just injected, and traits
+    // another script just set, are worked out before the answer instead of at the frame's
+    // end [hypothesis: mod minigames inject a component whose
+    // traits copy the screen's size and read them on the next line].
+    if matches!(lname, "getuifloat" | "getuifloatalt" | "getuifloatinherited" | "getuistring") {
+        g.ui_tree.update_values();
+    }
     Some(Ok(match lname {
         // The extender's own four count `*:N` from the first child, JIP's from the last
         // (`fnv_ui::Count`) [observed: menu-xml.md §10.1; hud.md §14.8; documented: MCM

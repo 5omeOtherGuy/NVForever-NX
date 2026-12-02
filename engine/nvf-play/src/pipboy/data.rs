@@ -4441,10 +4441,15 @@ pub fn wave_moves(time: Res<Time<Real>>, radio: Option<Res<Radio>>, mut scope: R
         let d = b - a;
         let middle = (a + b) / 2.0;
         let length = d.length() + THICK / 2.0;
-        node.left = u(g.left + middle.x - length / 2.0);
-        node.top = u(middle.y - THICK / 2.0);
-        node.width = u(length);
-        *turn = UiTransform::from_rotation(Rot2::radians(d.y.atan2(d.x)));
+        let left = u(g.left + middle.x - length / 2.0);
+        let top = u(middle.y - THICK / 2.0);
+        let width = u(length);
+        if node.left != left || node.top != top || node.width != width {
+            node.left = left;
+            node.top = top;
+            node.width = width;
+        }
+        turn.set_if_neq(UiTransform::from_rotation(Rot2::radians(d.y.atan2(d.x))));
     }
 }
 

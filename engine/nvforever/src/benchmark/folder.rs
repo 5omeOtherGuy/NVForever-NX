@@ -176,7 +176,7 @@ mod tests {
         // `custom` runs them all, an id one alone; the report names the files.
         let all = scan.selection();
         assert_eq!(all.scenes.len(), 4);
-        assert!(!all.builtin && all.from_folder());
+        assert!(!all.builtin && all.folder_scenes());
         assert_eq!(all.files, ["A-first.TOML", "b-second.toml", "d-again.toml", "e-json.json"]);
         let one = scan.take("late-view").unwrap();
         assert_eq!((one.scenes.len(), one.files.as_slice()), (1, ["d-again.toml".to_owned()].as_slice()));
@@ -185,7 +185,7 @@ mod tests {
         let picked = Suite::select("my-view", Some(&dir)).unwrap();
         assert_eq!((picked.scenes[0].id.as_str(), picked.files[0].as_str()), ("my-view", "b-second.toml"));
         let stock = Suite::select("goodsprings-day", Some(&dir)).unwrap();
-        assert!(stock.builtin && !stock.from_folder());
+        assert!(stock.builtin && !stock.folder_scenes());
         assert!(Suite::select("nowhere", Some(&dir)).unwrap_err().contains("unknown benchmark scene \"nowhere\""));
         assert_eq!(Suite::select("custom", Some(&dir)).unwrap().scenes.len(), 4);
         assert!(Suite::select("custom", None).unwrap_err().contains("engine home"));

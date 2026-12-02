@@ -314,7 +314,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         return Err("benchmark runs require the desktop executable".into());
     }
     let selected = path::Suite::select(selection, folder::default_folder().as_deref())?;
-    let from_folder = selected.from_folder();
+    let from_folder = selected.folder_scenes();
     let (scenes, builtin) = (selected.scenes, selected.builtin);
     if from_folder {
         eprintln!(
@@ -1341,7 +1341,7 @@ mod tests {
         scenes.push(battle.clone());
         assert_eq!(batches(&scenes, Process::Shared), [0..2, 2..3, 3..6, 6..7]);
         assert_eq!(batches(&scenes, Process::Fresh).len(), 7);
-        assert_eq!(batches(&scenes[2..3], Process::Shared), [0..1]);
+        assert_eq!(batches(&scenes[2..3], Process::Shared), [Range { start: 0, end: 1 }]);
         let mut job = test_job("all", Process::Shared);
         job.scenes[1].scene = battle.clone();
         assert!(!job.battle());

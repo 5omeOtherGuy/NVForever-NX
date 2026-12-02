@@ -97,7 +97,7 @@ pub struct Selection {
 impl Selection {
     /// Scenes of the scene folder: a scene the load order cannot run is skipped, not a
     /// failed run.
-    pub fn from_folder(&self) -> bool {
+    pub fn folder_scenes(&self) -> bool {
         !self.files.is_empty()
     }
 }

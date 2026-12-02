@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(tally.placed().count(), 25 + 23);
         assert!(tally.outcome().unwrap_err().contains("start of measuring"));
         let mut t = tally.clone();
-        let dead = |r: FormId| r.0 % 5 == 0;
+        let dead = |r: FormId| r.0.is_multiple_of(5);
         t.start = Some(t.standing(|_| false));
         assert!(t.outcome().unwrap_err().contains("end of measuring"));
         t.end = Some((t.standing(dead), 3));

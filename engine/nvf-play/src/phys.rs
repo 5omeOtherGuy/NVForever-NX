@@ -2209,8 +2209,14 @@ fn travel(
     mut phys: ResMut<PhysState>,
     mut player: ResMut<Player>,
     mut location: ResMut<Location>,
+    mut seat: ResMut<crate::furniture::PlayerSeat>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
+    // Furniture holding the player lets go: the body is not on it any more (#5325).
+    if seat.hold.is_some() || seat.on.is_some() {
+        info!("travel: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
+        seat.travelled();
+    }
     let to = t.destination(*location);
     let space = match to.interior {
         Some(id) => Space::Interior(id),

@@ -274,9 +274,9 @@ pub struct App {
     /// The Overwrite tab's files, as paths below the folder and their sizes, read when the tab
     /// opens or Reload is pressed.
     overwrite_list: Option<Vec<(String, u64)>>,
-    /// The Library tab's archives, from the home's `downloads` folder.
+    /// The Downloads tab's archives, from the home's `downloads` folder.
     downloads_list: Option<Vec<(String, u64)>>,
-    /// The download the Library tab is asking to remove.
+    /// The download the Downloads tab is asking to remove.
     library_remove: Option<String>,
     /// The Tools tab's outside programs, from the home's `tools.txt`.
     tools: Vec<Tool>,
@@ -437,7 +437,7 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
     (TAB_OVERWRITE, "Overwrite", "Files written outside any mod."),
-    (TAB_LIBRARY, "Library", "Archives kept from installs."),
+    (TAB_LIBRARY, "Downloads", "Archives kept from installs."),
     (TAB_SAVES, "Saves", "Pick the save Continue uses."),
     (TAB_TOOLS, "Tools", "Outside programs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
@@ -473,7 +473,7 @@ const PROFILE_LOCKS: &str = "locks.txt";
 const MOD_TAGS: &str = "mod-tags.txt";
 /// The Tools tab's outside programs, in the launcher home.
 const TOOLS: &str = "tools.txt";
-/// The Library tab's archives, in the launcher home: a copy of each installed archive.
+/// The Downloads tab's archives, in the launcher home: a copy of each installed archive.
 const DOWNLOADS: &str = "downloads";
 /// The side file of the home list's locked mods, beside `mod-order.txt`.
 const HOME_LOCKS: &str = "mod-locks.txt";
@@ -3420,6 +3420,8 @@ impl App {
                 self.overwrite_list = None;
             }
             if ui.small_button("Open the folder").clicked() {
+                // Made on first use: the system opener refuses a folder that is not there.
+                let _ = std::fs::create_dir_all(&dir);
                 launch::open_folder(&dir);
             }
             let running = self.running();
@@ -3455,7 +3457,7 @@ impl App {
     }
 
     /// The buttons under the lists.
-    /// The Library tab: the archives kept in the launcher's `downloads` folder (plan item 23).
+    /// The Downloads tab: the archives kept in the launcher's `downloads` folder (plan item 23).
     /// A copy of each archive is kept when its install starts; nothing is downloaded here.
     fn library_tab(&mut self, ui: &mut egui::Ui) {
         let Some(home) = self.home.clone() else {
@@ -3543,7 +3545,7 @@ impl App {
         }
     }
 
-    /// Keeps a copy of an archive whose install starts, so the Library tab can install it
+    /// Keeps a copy of an archive whose install starts, so the Downloads tab can install it
     /// again. A file already in the folder is left as it is.
     fn keep_download(&mut self, path: &Path) {
         let Some(home) = self.home.clone() else { return };
@@ -5632,7 +5634,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
             let heading = ui.add(egui::Label::new(RichText::new("Profiles").small().color(GOLD)).sense(Sense::click()));
-            heading.on_hover_text("Right-click the chosen profile.").context_menu(|ui| Self::profile_menu(ui, pick_owned, &mut act));
+            heading.on_hover_text("Pick a profile in the list below; right-click one for the rest.").context_menu(|ui| Self::profile_menu(ui, pick_owned, &mut act));
             ui.horizontal_wrapped(|ui| {
                 let name_w = (ui.available_width() - 120.0).clamp(80.0, 420.0);
                 let name_edit = ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text("Name this profile").desired_width(name_w));
@@ -5654,32 +5656,51 @@ impl App {
                     }
                 });
             }
+            // The Profile tab has the room for a list: a left click picks a profile, a double
+            // click loads it, and the buttons under it act on the picked one (right-click too).
+            if self.profile_choices.is_empty() {
+                ui.label(RichText::new("No profiles yet. Name one above and press Add profile.").small().color(WEAK));
+            }
+            let mut load = false;
+            for (name, owned) in &rows {
+                let resp = ui.selectable_label(self.profile_pick.as_deref() == Some(name.as_str()), name);
+                if resp.clicked() {
+                    self.profile_pick = Some(name.clone());
+                    self.profile_name = name.clone();
+                    self.profile_delete_ask = false;
+                }
+                if resp.double_clicked() {
+                    load = true;
+                }
+                let item_name = name.clone();
+                let item_owned = *owned;
+                resp.on_hover_text("Click to pick, double-click to load. Right-click for the rest.").context_menu(|ui| {
+                    target = Some(item_name);
+                    Self::profile_menu(ui, item_owned, &mut act);
+                });
+            }
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                let shown = self.profile_pick.clone().unwrap_or_else(|| {
-                    if self.profile_choices.is_empty() { "no profiles".into() } else { "choose a profile".into() }
-                });
-                let combo_w = (ui.available_width() - 70.0).clamp(100.0, 240.0);
-                let combo = egui::ComboBox::from_id_salt("profile-which").width(combo_w).selected_text(shown).show_ui(ui, |ui| {
-                    for (name, owned) in &rows {
-                        let resp = ui.selectable_label(self.profile_pick.as_deref() == Some(name.as_str()), name);
-                        if resp.clicked() {
-                            self.profile_pick = Some(name.clone());
-                            self.profile_name = name.clone();
-                            self.profile_delete_ask = false;
-                        }
-                        let item_name = name.clone();
-                        let item_owned = *owned;
-                        resp.context_menu(|ui| {
-                            target = Some(item_name);
-                            Self::profile_menu(ui, item_owned, &mut act);
-                        });
-                    }
-                });
-                combo.response.on_hover_text("Profiles live next to the mods folder. Right-click one.").context_menu(|ui| Self::profile_menu(ui, pick_owned, &mut act));
-                if ui.add_enabled(self.profile_pick.is_some(), egui::Button::new("Load")).on_hover_text("Puts that profile's mod list and load order on the page. Files stay in the mods folder.").clicked() {
-                    self.load_chosen_profile();
+                let picked = self.profile_pick.is_some();
+                if ui.add_enabled(picked, egui::Button::new("Load")).on_hover_text("Puts that profile's mod list and load order on the page. Files stay in the mods folder.").clicked() {
+                    load = true;
+                }
+                if ui.add_enabled(picked, egui::Button::new("Open folder")).clicked() {
+                    act = Some(ProfileAct::Open);
+                }
+                if ui.add_enabled(pick_owned, egui::Button::new("Duplicate")).on_hover_text("Copies the four list files. A dropped folder is left as it was.").clicked() {
+                    act = Some(ProfileAct::Duplicate);
+                }
+                if ui.add_enabled(pick_owned, egui::Button::new("Rename to the typed name")).on_hover_text("Uses the name in the box. A dropped folder is left as it was.").clicked() {
+                    act = Some(ProfileAct::Rename);
+                }
+                if ui.add_enabled(pick_owned, egui::Button::new("Delete…")).on_hover_text("Removes this profile folder. Mod folders stay.").clicked() {
+                    act = Some(ProfileAct::DeleteAsk);
                 }
             });
+            if load && target.is_none() && act.is_none() {
+                self.load_chosen_profile();
+            }
             if let Some(name) = target.take() {
                 self.profile_pick = Some(name);
             }
@@ -7832,7 +7853,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The Library tab lists the archives kept in the folder, in name order, and reads an
+    /// The Downloads tab lists the archives kept in the folder, in name order, and reads an
     /// install record's archive name back out of its line.
     #[test]
     fn the_library_lists_kept_archives() {

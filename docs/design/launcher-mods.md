@@ -47,7 +47,7 @@ come from MO2; its code does not. Only this page changes.
   - Conflicts: which mod wins each file.
   - Overwrite: every file below the launcher home's `overwrite` folder, with its size and a
     **Make a mod from it** button that moves them into a new mod at the top of the list.
-  - Library: the archives kept in the launcher home's `downloads` folder, with their size and
+  - Downloads: the archives kept in the launcher home's `downloads` folder, with their size and
     the mod each one made. A copy of an archive is put there when its install starts; a
     different archive under the same name replaces the kept one. Nothing is downloaded from
     the internet. **Install…** opens the installer with it again, and
@@ -59,7 +59,9 @@ come from MO2; its code does not. Only this page changes.
     sets it again. **Run** starts the program beside the launcher. Programs see the game
     folder's `Data` as it is: the mod list's layers are not visible to them yet. Nothing is
     downloaded, bundled or looked for online.
-  - Profile: the profile row, with every profile action the toolbar does not have.
+  - Profile: the name box and Add profile, then the profiles as a list: a left click picks
+    one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on
+    the picked one (right-click a profile for the same menu).
   - FAQ, Resources and Log.
 
   A tab whose feature has not landed yet says so.

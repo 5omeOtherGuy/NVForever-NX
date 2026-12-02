@@ -56,7 +56,7 @@ keeps three text files in the home:
   whitespace is outside double quotes [design] (code: `crate::tools`,
   `App::run_tool`).
 
-The home also keeps the Library tab's archives in `downloads/`: a copy of each archive
+The home also keeps the Downloads tab's archives in `downloads/`: a copy of each archive
 whose install starts, so it can be installed again. Nothing is downloaded there. The mod
 each archive made is read from the install record in `mod-meta/<mod>/source.txt`
 [design] (code: `App::keep_download`, `App::library_tab`).

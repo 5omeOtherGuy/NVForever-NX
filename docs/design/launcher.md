@@ -77,8 +77,9 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   (NVForever's own `plugins.txt`: turn a plugin on and off with the box or a click on the name;
   FalloutNV.esm stays first; the plugin backup row sits above the list), **Conflicts** (each
   loose file two enabled mods both have, winner and losers, for every mod or the selected ones
-  only, a line expanded to its paths), **Overwrite**, **Library**, **Saves**, **Tools**,
-  **Profile** (the profile row: switch, add, duplicate, rename, delete and back up),
+  only, a line expanded to its paths), **Overwrite**, **Downloads**, **Saves**, **Tools**,
+  **Profile** (the profiles as a list a left click picks from, with add, load, duplicate,
+  rename and delete),
   **FAQ**, **Resources** and **Log**
   (`mods.log`'s newest lines, with Reload and Open logs folder); a tab whose feature has not
   landed yet says so. The new game's start is in the Game folder page's NVForever.ini card

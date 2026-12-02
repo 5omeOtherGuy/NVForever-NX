@@ -1144,17 +1144,25 @@ below cover them all.
 ### `quality`: Quality preset
 
 - On the page: Sets the rows the quality presets cover to the game folder's low.ini to
-  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Custom: none match.
+  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows
+  or smoothing. Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
   distances. It also sets Smooth terrain, a row of NVForever's own that no preset file
   names [design, #2864]: Off at Low and Medium (on an integrated GPU 4 x 4 costs about 9 ms
   of a 73 ms frame), 4 x 4, the default, at High and Very High; like the row itself the
-  change applies at the next start. Custom: those rows match none of them, Smooth terrain
-  included. A preset whose file is missing is not offered. A fresh install's default stays
-  4 x 4 whatever the Quality row reads. The effects, anti-aliasing and the upscaler keep
-  their own rows (the Enhanced effects row is gone since the menu overhaul).
+  change applies at the next start. Steam Deck [design, #3909], offered whenever high.ini
+  is read: High's values with Sun shadows Off (the original casts none from the world) and
+  Smooth terrain Off, the two that cost a Steam Deck's GPU most. A Steam Deck's first start
+  (no NVForever.ini yet, or one marked FirstStart=1 by whatever made it) takes it, and
+  Anti-aliasing SMAA (a Display row, which no preset sets); rows the command line names
+  keep its values, and so do rows NVForever.ini already holds (set in the launcher before
+  the first start): the preset is not taken when it holds Quality or a row the preset
+  sets. Custom: those rows match none of
+  them. A preset whose file is missing is not offered. Elsewhere a fresh install's default
+  stays 4 x 4 whatever the Quality row reads. The effects, anti-aliasing and the upscaler
+  keep their own rows (the Enhanced effects row is gone since the menu overhaul).
 - More: docs/spec-notes/quality-presets.md
 - Registered in `engine/nvforever/src/quality.rs`
 
@@ -1430,8 +1438,9 @@ below cover them all.
   start: the row changes the next start's lighting. Off by default and in every preset;
   the original's display-value lighting stays the default look. The volumetric clouds and
   Volumetric light run with it, lit by the same sun and sky. With a material pack and
-  Reflections on authored materials, the pack's materials keep their reflections and other
-  surfaces take flat ambient light in place of the sky's.
+  Reflections on authored materials, the pack's materials keep their reflections and every
+  surface takes flat ambient light in place of the sky's; without a pack the sky's light
+  reaches every surface.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
@@ -1499,7 +1508,12 @@ below cover them all.
 ### `eye-adaptation`: Eye adaptation
 
 - On the page: On: dark views brighten after a moment, as the eye gets used to the dark, by
-  the place's image space. Needs the light glow.
+  the place's image space. Needs the light glow or Physical lighting.
+- In full: [design, #5135] As on the page. It runs with Light glow on, or with Physical
+  lighting as the game was started with (the view is HDR then); in the game the row is
+  greyed only while neither holds. Known limit of the launcher: it greys the row whenever
+  Light glow is off, Physical lighting or not (its shared rules cannot say "or"); the
+  game's page is right.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
@@ -1674,21 +1688,22 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `terrain-parallax`: Terrain parallax
 
-- On the page: On: ground textures a texture pack gives height maps for (textures\pbr\)
-  show depth near you, for some GPU time. Without such a pack nothing changes.
+- On the page: On: ground with height maps (textures\pbr\ sets or a ground pack's diffuse
+  alpha) shows depth near you, for some GPU time. Not with anti-tiling.
 - In full: [design, #3322] On: where a texture pack gives a landscape layer's texture a
   height map (`_p` in its set under `textures\pbr\`, the format of
   docs/spec-notes/pbr-materials.md), the ground near the camera shows that relief: one
   march over the layers' heights, blended as the layers are, moves the texture coordinate
   every ground texture is read at, fading out by 2048 units; each layer moves as far as its
   own set's depth asks, and so does the base texture of a quadrant (#3846). A base or layer
-  without a height map counts as flat. Not drawn while Terrain anti-tiling is on. The shadows, the depth prepass, the
+  without a height map counts as flat. Not drawn while Terrain anti-tiling is on, so the
+  row is greyed then, in the game and in the launcher (#5135). The shadows, the depth prepass, the
   collision, the mesh terrain blend and the distant landscape keep the plain surface, and
   so do layers drawn on their own (GPUs without bindless textures; a texture repeat that
   does not divide the cell). A layer or base whose texture has no set takes the height from its
   diffuse's alpha where that is a varying DXT5 alpha, as the ground packs for the original's
-  terrain parallax shaders have it (depth 0.03; read only while the switch is on, over some
-  frames when it is switched on in a game). Needs
+  terrain parallax shaders have it (depth 0.03; read only while the switch is on and
+  anti-tiling is off, over some frames when either is switched in a game). Needs
   Authored materials: in the game, as this run has it
   (greyed until a restart when it was off at the start; still available after turning it
   off for the next start); in the launcher, as saved. The original draws no relief on its

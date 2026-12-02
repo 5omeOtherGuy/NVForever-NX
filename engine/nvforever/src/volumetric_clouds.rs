@@ -2466,8 +2466,8 @@ fn follow_volume(
     }
     // Asked for again below once it is known there is something to trace this frame.
     // Indoors by the cell the camera is in (the streamer's), not by whether that cell brought
-    // lighting of its own.
-    let indoors = streamer.as_ref().is_some_and(|s| s.interior.is_some()) || sky.as_deref().is_some_and(|s| s.interior.is_some());
+    // lighting of its own ([`crate::sky::indoors`]).
+    let indoors = crate::sky::indoors(streamer.as_deref(), sky.as_deref());
     // A trace is to come once what it needs is there (the dome, the cover): a loading screen waits
     // for it (medium.rs `clouds_wait`). Under water none is ([`trace_above_water`]), nor without a
     // cloud layer to compose a cover from.
@@ -2800,7 +2800,7 @@ fn count_sky_jumps(
     let mark = crate::medium::SkyMark {
         weather: s.weather.form_id,
         fading_from: s.prev.as_ref().filter(|_| s.fade < 1.0).map(|w| w.form_id),
-        indoors: streamer.as_ref().is_some_and(|st| st.interior.is_some()) || s.interior.is_some(),
+        indoors: crate::sky::indoors(streamer.as_deref(), Some(s)),
         // The simulation's continuous game time (its days passed, a float) where there is one.
         game_hours: sim.as_ref().and_then(|sim| sim.world.calendar().ok()).map(|c| c.days_passed * 24.0),
         hour: s.hour,

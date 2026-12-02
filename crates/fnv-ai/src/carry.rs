@@ -1922,9 +1922,28 @@ impl Ai {
         // Dialogue package that has already started its conversation in place: it would
         // greet a second time (the line that releases the actor is said in that
         // conversation, as in Hardin's power armor training, #2309).
+        //
+        // Not a patrol either: it goes on from the point it was at or walking to. Begun
+        // again, a patrol that does not repeat starts over at its first point, and the
+        // walk of 0 units back to the point it stood on ran that point's arrival script
+        // again. Pete in the Nellis museum restrains himself on each mural marker
+        // (PeteMarkerRef1-8, result script `setrestrained 1` + `sayto`), and his
+        // SayToDone block releases him; restarted, he told part 01 of the story every
+        // 10 s and never left the first marker (#3458) [observed: the records,
+        // NellisPeteSCRIPT, PetePatrol; hypothesis: the original keeps a package's
+        // progress across a restraint, as the markers' chain needs].
         if !restrained && self.restrained.remove(&actor) {
             let a = self.agents.get_mut(&actor).expect("listed");
-            if !matches!(a.talk, Some(Talking::Speaking | Talking::Done)) {
+            if let (Some(package), Some(Goal::Route(route))) = (a.package, a.goal.clone()) {
+                // Stopped on its way (`Activity::Staying`, below): the walk to the
+                // point it was going to is planned again. Waiting at a point, it goes on
+                // once the wait is over (`wait_until`, as when free).
+                if a.activity == Activity::Staying {
+                    if let Some(&(point, place)) = route.points.get(a.route_at) {
+                        self.plan(game, nav, actor, package, place, Some(point));
+                    }
+                }
+            } else if !matches!(a.talk, Some(Talking::Speaking | Talking::Done)) {
                 a.package = None;
             }
         }
@@ -3048,17 +3067,7 @@ impl Ai {
                 }
             }
             Goal::Route(route) => {
-                // A repeatable patrol starts at the nearest point, another at the first
-                // [documented: GECK wiki, Patrol Package].
-                // After a load, where the save had it ([`crate::progress`]).
-                let start = match self.restored_patrol(actor, package, route.points.len()) {
-                    Some(i) => {
-                        self.log(game, actor, AiEvent::Resumed { package, patrol_point: Some(route.points[i].0), sandbox: false });
-                        i
-                    }
-                    None if route.repeatable => nearest_point(route, feet),
-                    None => 0,
-                };
+                let start = self.patrol_start(game, actor, package, route, feet);
                 self.agents.get_mut(&actor).expect("listed").route_at = start;
                 let (point, place) = route.points[start];
                 self.plan(game, nav, actor, package, place, Some(point));
@@ -3086,6 +3095,20 @@ impl Ai {
                 self.log(game, actor, AiEvent::NotCarriedOut { package, why });
             }
             Goal::Missing(why) => self.unreachable(game, actor, package, why.to_string()),
+        }
+    }
+
+    /// The point a patrol taken up begins at: a repeatable patrol starts at the nearest
+    /// point, another at the first [documented: GECK wiki, Patrol Package]; after a load,
+    /// where the save had it ([`crate::progress`]).
+    fn patrol_start(&mut self, game: &mut Game, actor: FormId, package: FormId, route: &Route, feet: Place) -> usize {
+        match self.restored_patrol(actor, package, route.points.len()) {
+            Some(i) => {
+                self.log(game, actor, AiEvent::Resumed { package, patrol_point: Some(route.points[i].0), sandbox: false });
+                i
+            }
+            None if route.repeatable => nearest_point(route, feet),
+            None => 0,
         }
     }
 
@@ -3121,6 +3144,12 @@ impl Ai {
             return;
         }
         let near = at(&goal);
+        // A patrol taken up while restrained starts, once released, where `begin` would
+        // have started it (the release plans the walk to `route_at`).
+        if let Goal::Route(route) = &goal {
+            let start = self.patrol_start(game, actor, package, route, feet);
+            self.agents.get_mut(&actor).expect("listed").route_at = start;
+        }
         self.agents.get_mut(&actor).expect("listed").goal = Some(goal);
         if near {
             self.agents.get_mut(&actor).expect("listed").activity = Activity::There;

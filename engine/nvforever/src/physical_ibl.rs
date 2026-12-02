@@ -69,6 +69,8 @@ struct PhysicalIblState {
     spec_bytes: Vec<u8>,
     /// Incremented on every in-place rebuild after initial `Image` asset creation.
     sent: u64,
+    /// The first camera given the sky's light was logged (once a run).
+    attached_logged: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -650,8 +652,10 @@ fn update_physical_ibl(
         (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
     >,
 ) {
-    // With authored reflections this run, their cube keeps the view's environment map
-    // (lights.rs `gating`): the sky's light is not made or attached.
+    // When this run's world camera gets the reflection cube (under Physical lighting only where
+    // the mount has authored sets, main.rs, reflection_sky.rs `run_switch`), the cube keeps the
+    // view's environment map (lights.rs `gating`): the sky's light is not made or attached.
+    // Otherwise (no pack, reflections or Authored materials off) it is, on every world camera.
     if nvf_assets::reflection_cube::enabled() {
         return;
     }
@@ -685,6 +689,7 @@ fn update_physical_ibl(
     };
     let intensity = light_unit();
 
+    let mut attached = false;
     for (entity, existing) in &mut cameras {
         if let Some(mut env) = existing {
             if env.diffuse_map != *diffuse_map {
@@ -704,7 +709,12 @@ fn update_physical_ibl(
                 rotation: Quat::IDENTITY,
                 affects_lightmapped_mesh_diffuse: true,
             });
+            attached = true;
         }
+    }
+    if attached && !state.attached_logged {
+        state.attached_logged = true;
+        info!("physical PBR: the sky's image-based light is attached to a world camera");
     }
 }
 
@@ -861,6 +871,7 @@ mod tests {
             diff_bytes: vec![0; diff_len],
             spec_bytes: vec![0; spec_len],
             sent: 0,
+            attached_logged: false,
         };
         let mut upload = PhysicalIblUpload::default();
 

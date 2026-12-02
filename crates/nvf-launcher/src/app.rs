@@ -303,6 +303,11 @@ pub struct App {
     /// DLSS: what this PC has (read at start and after a download), and the licence open.
     dlss: crate::dlss::Status,
     dlss_licence: bool,
+    default_network: bool,
+    #[cfg(windows)]
+    ffx_licence: bool,
+    #[cfg(windows)]
+    ffx_rx: Option<Receiver<std::io::Result<()>>>,
     reports_rx: Option<Receiver<Result<crate::reports::Deleted, String>>>,
     // News.
     news: Vec<(Post, Option<Arc<[u8]>>)>,
@@ -525,6 +530,11 @@ impl App {
             reports_confirm: false,
             dlss: crate::dlss::Status::read(None),
             dlss_licence: false,
+            default_network: !std::env::args_os().any(|arg| arg == "--no-default-network"),
+            #[cfg(windows)]
+            ffx_licence: false,
+            #[cfg(windows)]
+            ffx_rx: None,
             reports_rx: None,
             news: Vec::new(),
             news_state: NewsState::Off,
@@ -591,7 +601,7 @@ impl App {
                 app.news_state = NewsState::Shown(Source::Cache);
             }
         }
-        if app.launcher_flag("News", true) {
+        if app.default_network && app.launcher_flag("News", true) {
             app.fetch_news(&cc.egui_ctx);
         }
         // Every write of the launcher's (the INI, the updater's swap) is refused inside the game
@@ -915,6 +925,8 @@ impl eframe::App for App {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
         let ctx = &ui.ctx().clone();
         self.poll_news();
+        #[cfg(windows)]
+        self.poll_ffx();
         let running = self.running();
         self.poll_update(ctx, running);
         if self.upd.refuses_close() && ctx.input(|i| i.viewport().close_requested()) {
@@ -931,6 +943,8 @@ impl eframe::App for App {
         self.update_window(ctx, running);
         self.reports_window(ctx, running);
         self.dlss_licence_window(ctx);
+        #[cfg(windows)]
+        self.ffx_licence_window(ctx);
         self.installer_window(ctx);
         self.take_dropped(ctx);
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| match self.page {
@@ -1652,6 +1666,8 @@ impl App {
             if let Some(tab) = tab {
                 if tab == "Graphics" {
                     self.dlss_card(ui);
+                    #[cfg(windows)]
+                    self.ffx_card(ui);
                 }
                 // A row with no words built in (a Tweaks row before the game wrote its menu) only
                 // while the INI holds it.
@@ -2149,6 +2165,98 @@ impl App {
         if modal.should_close() {
             self.dlss_licence = false;
         }
+    }
+
+    #[cfg(windows)]
+    fn ffx_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("AMD FSR SDK").strong().size(17.0));
+            ui.label(RichText::new("Optional FSR 4 upscaling on supported hardware with Vulkan. Use FSR 3.1 as the Upscaler and Game folder as the FSR library.").small().color(WEAK));
+            if self.ffx_rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Downloading and verifying the AMD files…");
+                });
+            } else {
+                let available = self.default_network && self.exe.is_some();
+                let hint = if !self.default_network {
+                    "Disabled by --no-default-network."
+                } else if self.exe.is_none() {
+                    "Choose the NVForever executable in the Game tab first."
+                } else {
+                    "Review AMD's licence and confirm the download."
+                };
+                if ui.add_enabled(available, gold_button("Download AMD FSR SDK…", available)).on_disabled_hover_text(hint).on_hover_text(hint).clicked() {
+                    self.ffx_licence = true;
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    #[cfg(windows)]
+    fn ffx_licence_window(&mut self, ctx: &egui::Context) {
+        use nvf_dlss_files::ffx;
+        if !self.ffx_licence || !self.default_network || self.ffx_rx.is_some() {
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("ffx-licence")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.label(RichText::new("AMD FSR SDK 2.4.0").size(20.0).strong().color(GOLD));
+            ui.add_space(6.0);
+            ui.label("Download two Vulkan upscaling DLLs (about 35 MiB) from AMD's official GitHub repository. NVForever checks their SHA-256 hashes and AMD signatures before installing them in the ffx folder beside the selected NVForever executable.");
+            ui.add_space(6.0);
+            Frame::new().fill(theme::BG).corner_radius(4).inner_margin(Margin::same(10)).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.label(RichText::new(ffx::LICENCE).small().monospace());
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(gold_button("Accept and download", true)).clicked_by(egui::PointerButton::Primary) {
+                    self.ffx_licence = false;
+                    let result = self.exe.as_ref().ok_or_else(|| "Choose the NVForever executable first.".to_string()).and_then(|exe| {
+                        let exe = std::path::absolute(exe).map_err(|e| e.to_string())?;
+                        let dir = exe.parent().ok_or("The executable has no program folder.")?;
+                        guard_write(&dir.join(ffx::FOLDER_NAME), self.game().as_ref()).map_err(|e| e.to_string())?;
+                        Ok(dir.to_path_buf())
+                    });
+                    match result {
+                        Ok(dir) => {
+                            let (tx, rx) = channel();
+                            let ctx = ctx.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(ffx::download(ffx::LicenceAccepted::by_player(), &dir));
+                                ctx.request_repaint();
+                            });
+                            self.ffx_rx = Some(rx);
+                        }
+                        Err(why) => self.message = Some((why, true)),
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    self.ffx_licence = false;
+                }
+                ui.hyperlink_to("Open on GitHub", ffx::LICENCE_URL);
+            });
+        });
+        if modal.should_close() {
+            self.ffx_licence = false;
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_ffx(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.ffx_rx else { return };
+        self.message = Some(match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => ("The AMD FSR SDK download stopped.".into(), true),
+            Ok(Err(why)) => (format!("The AMD FSR SDK download failed. {why}"), true),
+            Ok(Ok(())) => ("AMD FSR SDK verified and installed. Restart NVForever if it is already running.".into(), false),
+        });
+        self.ffx_rx = None;
     }
 
     /// The value of `key` as the page shows it now: an unsaved change, else the INI's.
@@ -6227,6 +6335,13 @@ mod tests {
         assert!(rule_holds(&rule("frame-generation", &["DLSS"]), None, "dlss", "DLSS"));
         assert!(!rule_holds(&rule("upscaler", &["FSR 3.1", "DLSS"]), None, "Off", "Off"));
         assert!(rule_holds(&rule(nvf_settings_layout::DEVICE_ROW, &["Controller"]), None, "controller", "controller"));
+        // A switch on one of its choices, On or Off, as the INI keeps it (#5135).
+        for kind in [Some(&menu::Kind::Switch), None] {
+            assert!(rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "0", "0"));
+            assert!(rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "", ""), "not in the INI: off");
+            assert!(!rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "1", "1"));
+            assert!(rule_holds(&rule("terrain-anti-tiling", &["On"]), kind, "1", "1"));
+        }
         // Typed into a slider of words: the word's part, else a number.
         let words: Vec<String> = ["Low", "Medium", "High"].map(String::from).to_vec();
         assert_eq!((word_part(&words, " high "), word_part(&words, "medium"), word_part(&words, "0.25")), (Some(1.0), Some(0.5), Some(0.25)));

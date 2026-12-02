@@ -420,7 +420,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // naga checks uniform control flow per function, and a textureSample written
     // directly in fragment() after this discard would fail validation, so water would
     // stop drawing.
-    if hidden_by_scene(in.position) {
+    let hidden = hidden_by_scene(in.position);
+    if hidden {
         discard;
     }
     // Keep the cost at one candidate pixel in 16 per frame. Rotate the grid so a
@@ -634,7 +635,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let world_reflection = textureSampleLevel(reflection_texture, reflection_sampler, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
         let mirror_here = water.reflection_plane.y > 0.5 && abs(pos.y - water.reflection_plane.x) < 2.0;
         sky = select(sky_colour(R.y), world_reflection, mirror_here);
-        if !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
+        // Discarded lanes can keep running as helpers. They need no reflection ray.
+        if !hidden && !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
             traced = ssr(pos, R_level);
             // The hit takes the reflected sky's place by its trust, before the sun's
             // highlight is added and before the shore fade and the fog, as the mirror

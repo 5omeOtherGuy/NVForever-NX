@@ -233,8 +233,8 @@ fn seed_test_preset(dir: &Path) {
     if !std::env::var("NVF_PLAY_TEST_TONE_PRESET").is_ok_and(|v| v.trim() == "1") {
         return;
     }
-    if std::env::var_os("NVFOREVER_HOME").is_none() {
-        warn!("NVF_PLAY_TEST_TONE_PRESET: needs an explicit NVFOREVER_HOME; nothing written");
+    if !explicit_home(std::env::var_os("NVFOREVER_HOME")) {
+        warn!("NVF_PLAY_TEST_TONE_PRESET: needs an explicit, non-empty NVFOREVER_HOME; nothing written");
         return;
     }
     let preset = TonePreset { name: TEST_PRESET_NAME.into(), exposure: 0.5, contrast: 1.1, highlights: 0.3 };
@@ -243,6 +243,13 @@ fn seed_test_preset(dir: &Path) {
         Ok(()) => info!("NVF_PLAY_TEST_TONE_PRESET: wrote {}", path.display()),
         Err(e) => warn!("NVF_PLAY_TEST_TONE_PRESET: {}: {e}", path.display()),
     }
+}
+
+/// Whether `NVFOREVER_HOME`'s value names a home of the run's own: set and not empty.
+/// `fnv_install` takes an empty value for unset, the player's default home [design, #5135;
+/// as nvf_assets `ground_pack_home`].
+fn explicit_home(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| !v.is_empty())
 }
 
 /// Lay the active preset's grading on the world camera when it changes or a new world camera
@@ -268,6 +275,14 @@ fn apply_preset(state: Res<TonePresets>, mut cams: Query<(Ref<FlyCam>, &mut Colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5135: the test preset is written only under a non-empty `NVFOREVER_HOME`; an empty one
+    /// is the player's home.
+    #[test]
+    fn the_test_preset_wants_a_non_empty_home() {
+        assert!(!explicit_home(None) && !explicit_home(Some("".into())));
+        assert!(explicit_home(Some("smoke-home".into())));
+    }
 
     #[test]
     fn default_is_bevys_default_grading() {

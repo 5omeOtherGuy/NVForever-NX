@@ -27,6 +27,9 @@ pub struct LastHit {
     /// 14 weapon [documented: catalogue notes of GetHitLocation].
     pub location: i32,
     pub critical: bool,
+    /// Whether the hit was blast damage, even when a weapon caused the blast.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explosion: bool,
 }
 
 /// The furniture an actor is using (docs/spec-notes/furniture.md).
@@ -841,6 +844,10 @@ pub struct PlayerState {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub perks: BTreeMap<FormId, u8>,
+    /// Insertion order of owned player perks for LIFO equal-priority tie-breaking
+    /// [observed: w6d6_13_perk_mod_ep34_set_add_mul_order].
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub perk_order: Vec<FormId>,
     /// Perks given to the player's teammates (AddPerk with forTeammates).
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub teammate_perks: BTreeSet<FormId>,
@@ -2281,6 +2288,10 @@ pub struct Game<'a> {
     pub answered_boxes: Vec<FormId>,
     /// Dialogue lines being said (SayTo, Say), one per speaker.
     pub speech: Vec<Speech>,
+    /// (Speaker, target, topic) of the NPC conversation line whose result script is
+    /// running. Kept during the end result even after the line leaves `speech`. Never
+    /// saved: it is set only while a result script runs, which a save cannot land inside.
+    conversation_result_line: Option<[FormId; 3]>,
     /// SayTo calls that found no line the speaker could say, (speaker, topic): their
     /// SayToDone blocks run in the next frame ([`Game::say`]); saved, as a save lands
     /// between frames (`GameSnapshot::say_to_unsaid`).
@@ -3193,7 +3204,9 @@ impl<'a> Game<'a> {
             jippp: Default::default(),
             vheyes: Default::default(),
             small: Default::default(),
-            scene: Default::default(),
+            // Created references' trees are told from the first frame when the load
+            // order's scripts use NIF block functions (docs/design/nif-blocks.md, #5247).
+            scene: crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks()),
             input: Default::default(),
             event_names: Vec::new(),
             loaded_seen: BTreeSet::new(),
@@ -3365,6 +3378,7 @@ impl<'a> Game<'a> {
             box_serial: 0,
             answered_boxes: Vec::new(),
             speech: Vec::new(),
+            conversation_result_line: None,
             say_to_unsaid: Vec::new(),
             moving_talkers: BTreeSet::new(),
             coop_talking: BTreeSet::new(),
@@ -4158,7 +4172,18 @@ impl<'a> Game<'a> {
             source: Some(src.to_string()),
         };
         let unit: &'a Compiled = Box::leak(Box::new(Compiled::new(unit, d.program, d.report.raw_total())));
+        self.note_runtime_unit(unit);
         Ok((unit, warnings))
+    }
+
+    /// A unit compiled while the game runs (a Script Runner file, CompileScript, the
+    /// console, a query) that calls a NIF block function has the engine tell created
+    /// references' trees from now on, as a load order with such a script does from the
+    /// start (`SceneMirror::tells_created_trees`, docs/design/nif-blocks.md).
+    pub(crate) fn note_runtime_unit(&mut self, unit: &Compiled) {
+        if !self.scene.tells_created_trees() && crate::nif_blocks::NifCallFinder::new(&self.data.table).program(&unit.program) {
+            self.scene.set_nif_scripts();
+        }
     }
 
     /// Run a unit of [`Game::compile_statements`] now, with temporary locals; its strings
@@ -4264,6 +4289,7 @@ impl<'a> Game<'a> {
     }
 
     fn run_console_unit(&mut self, unit: &'a Compiled, ctx: RunCtx) -> Result<Option<String>, String> {
+        self.note_runtime_unit(unit);
         let data = self.data;
         let mut opts = self.opts();
         opts.strict = true;
@@ -4399,6 +4425,7 @@ impl<'a> Game<'a> {
             };
             // A lambda made by the query may outlive the call.
             let unit: &'a Compiled = Box::leak(Box::new(Compiled::new(unit, d.program, d.report.raw_total())));
+            self.note_runtime_unit(unit);
             unit
         };
         let block = unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK).ok_or("the script has no Function block")?;
@@ -4518,6 +4545,7 @@ impl<'a> Game<'a> {
             source: Some(src),
         };
         let unit: &'a Compiled = Box::leak(Box::new(Compiled::new(unit, d.program, d.report.raw_total())));
+        self.note_runtime_unit(unit);
         self.next_compiled = id + 1;
         self.compiled_slots.insert(id, self.compiled_files.len());
         self.compiled_files.push(unit);
@@ -6315,6 +6343,14 @@ impl<'a> Game<'a> {
     /// takes over, as o30 saw ([`Game::say_line`]). NVForever's talking state ends with
     /// the line, not about 4.9 s after it as o30 measured in the original.
     pub fn say_by_script(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, say_to: bool) -> Option<FormId> {
+        // [hypothesis, #4976, docs/spec-notes/dialogue.md §5.1] The conversation
+        // already plays the line that its result script asks the same actor to say. The
+        // SayTo still ends: its SayToDone blocks run in the next frame, as for a SayTo that
+        // found no line, so a script waiting on them goes on.
+        if say_to && target.is_some_and(|target| self.conversation_result_line == Some([speaker, target, topic])) {
+            self.say_to_unsaid.push((speaker, topic));
+            return None;
+        }
         // A line said through a talking activator is the activator's here ([`Game::say`]).
         if let Some(s) = self.speech.iter().find(|s| s.place() == speaker && s.topic == topic && s.said_by_script()) {
             return Some(s.info);
@@ -6439,7 +6475,6 @@ impl<'a> Game<'a> {
     /// [`Game::say_line`] for a line `speaker` says through the talking activator
     /// `through` ([`Speech::through`], [`Game::say`]), marked before its begin script runs.
     pub(crate) fn say_line_through(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId, kind: LineKind, through: Option<FormId>) {
-        let data = self.data;
         let dv = self.dialogue_view();
         let Some(def) = dv.info(&info) else { return };
         self.cut_line(speaker);
@@ -6476,15 +6511,21 @@ impl<'a> Game<'a> {
         if let Some(&first) = def.response_order().first() {
             self.ask_response_idles(speaker, target, info, first);
         }
+        let conversation_line = conversation.and(target).map(|target| [speaker, target, topic]);
         if let Some(u) = def.begin {
-            self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: Some(speaker) });
-            self.run_result(u, RunCtx { self_ref: Some(speaker), action_ref: None, quest: def.quest });
+            self.run_speech_result(u, speaker, def.quest, conversation_line);
         }
         if let Some(u) = def.end.filter(|_| immediate) {
-            self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: Some(speaker) });
-            self.run_result(u, RunCtx { self_ref: Some(speaker), action_ref: None, quest: def.quest });
+            self.run_speech_result(u, speaker, def.quest, conversation_line);
         }
         self.jip_dialog_topic(speaker, topic, info);
+    }
+
+    fn run_speech_result(&mut self, unit: UnitId, speaker: FormId, quest: Option<FormId>, conversation_line: Option<[FormId; 3]>) {
+        self.emit(EventKind::ResultScript { unit: self.data.unit(unit).key(), on: Some(speaker) });
+        let outer = std::mem::replace(&mut self.conversation_result_line, conversation_line);
+        self.run_result(unit, RunCtx { self_ref: Some(speaker), action_ref: None, quest });
+        self.conversation_result_line = outer;
     }
 
     /// A co-op guest: the lines the host's world is saying now ([`Speech::remote`]), in
@@ -6674,7 +6715,6 @@ impl<'a> Game<'a> {
     /// The line `self.speech[k]` is over, said to the end: its end result script runs on
     /// its speaker, then what follows the kind of line ([`Game::update_speech`]).
     fn end_line(&mut self, k: usize) {
-        let data = self.data;
         let dv = self.dialogue_view();
         let s = self.speech.remove(k);
         let (speaker, info) = (s.speaker, s.info);
@@ -6684,7 +6724,6 @@ impl<'a> Game<'a> {
         let mut then = None;
         if let Some(def) = dv.info(&info) {
             if let Some(u) = def.end.filter(|_| !s.end_ran) {
-                self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: Some(speaker) });
                 // A farewell's end script may ask for the next conversation. The state is
                 // this call's own: a line that ends inside the script (another farewell
                 // its speaker's new line ends) neither sees nor clears the outer one's
@@ -6696,7 +6735,8 @@ impl<'a> Game<'a> {
                     Some(t) => self.talking_through.replace((speaker, t)),
                     None => self.talking_through,
                 };
-                self.run_result(u, RunCtx { self_ref: Some(speaker), action_ref: None, quest: def.quest });
+                let conversation_line = s.conversation.and(s.target).map(|target| [speaker, target, s.topic]);
+                self.run_speech_result(u, speaker, def.quest, conversation_line);
                 self.talking_through = outer_through;
                 then = self.farewell_then.take().filter(|_| s.farewell);
                 (self.farewell_ending, self.farewell_then) = outer;
@@ -9288,6 +9328,19 @@ impl Host for Exec<'_, '_> {
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
+        // JGLegacyWorldToScreen writes into locals of the calling script named by its
+        // first three arguments. The extender chain sees only the game, so this runs
+        // here where the running instance is known (#5151).
+        if name == "jglegacyworldtoscreen" {
+            let (values, on_screen) = crate::nvse_jg_nif::legacy_world_to_screen(self.game.ui.camera.view.as_ref(), args);
+            for (k, value) in values.into_iter().enumerate() {
+                let Some(fnv_script::vm::XVal::Str(var)) = args.get(k) else { continue };
+                if let Some(var) = self.local_var(var) {
+                    let _ = self.set_var(&var, Value::Num(value));
+                }
+            }
+            return Some(Ok(fnv_script::vm::XVal::Num(f64::from(u8::from(on_screen)))));
+        }
         if functions::player_source::handles(name) {
             let source_ctx = Ctx { unit: self.unit.shared_key().clone(), opcode: 0, on: None, self_ref: self.ctx.self_ref,
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };

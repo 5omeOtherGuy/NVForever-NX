@@ -6,8 +6,8 @@ resolution from this frame and its history. It is the temporal follow-up that #1
 (FSR 1, spatial) leaves out of scope: it brings the per-object motion vectors that issue
 names as missing. The upscaler is the MIT-licensed wgpu-ffx port of the FidelityFX SDK 1.1.4
 shaders, as SPIR-V, vendored with its shader sources and compile tool
-(engine/vendor/README.md). No AMD DLL is used or shipped; a player's own FidelityFX API library
-is called when one is in the game's folder ("The FidelityFX API path"). Frame generation,
+(engine/vendor/README.md). NVForever ships no AMD DLL. A player can supply a library in the
+game's folder or download AMD's Vulkan pair in the launcher ("The FidelityFX API path"). Frame generation,
 built on top of it, is
 [frame-generation](frame-generation.md). What FSR
 needs and what the engine gives it: [spec notes](../spec-notes/fsr-upscaling.md). [NVIDIA DLSS](dlss-upscaling.md) and [SGSR 2](sgsr2-upscaling.md) use the same
@@ -365,6 +365,9 @@ keeps the history at 15 frames a second and up (unit test
 worked out at FSR's render size between the depth prepass and the main pass, which draws at
 that size and reads it, so FSR accumulates it with the lit scene. What follows is the picture
 placement, now the fallback (`NVF_PLAY_DEBUG_AO=post`); `NVF_AO_BEFORE_FSR` applies to it only.
+Since #5170 `NVF_AO_BEFORE_FSR` is a developer aid: it is read only in builds with the aids
+(tests, debug builds, the `dev-aids` feature; `crate::dev_aids::var`,
+graphics-enhanced.md §3.23), and a release build always runs the occlusion before FSR.
 
 **Since 2026-11-08 it runs before FSR** (`ssao.rs` `ao_before_fsr`): at FSR's render size,
 from the depth prepass as drawn (before `expand_depth`), at half that size, and multiplied
@@ -375,8 +378,9 @@ scene and smoothed by FSR instead of being worked out again, unsmoothed, on ever
 the upscaled picture. Its largest radius on the screen is scaled to the render size, so it
 covers what it did at the display size. It darkens the HDR light before tonemapping, so
 bright surfaces lose less of their brightness than when it is multiplied into the
-tonemapped picture. `NVF_AO_BEFORE_FSR=0` brings back the way below, for comparisons;
-without FSR the pass is unchanged.
+tonemapped picture. `NVF_AO_BEFORE_FSR=0` brings back the way below, for comparisons (a
+developer aid since #5170, see above; there the occlusion reads the expanded depth at every
+step and its depth pyramid is not built); without FSR the pass is unchanged.
 
 Before: `ssao.wesl` ran after FSR on the expanded depth, where one render texel covers 1.5
 to 3 pixels. It took each normal from the neighbouring pixels, and there it found the same
@@ -525,12 +529,15 @@ returns OK without writing the output. AMD's own `amd_fidelityfx_vk.dll` (SDK 1.
 OptiScaler) [observed 2026-11-13: RTX 5090, 1280x720 and a resize to 4K, Quality]: a context
 at each size, every dispatch ok, alone and with Streamline loaded (DLSS's files in the folder,
 the device made through its interposer); see "Vulkan functions the library asks for" below
-for what it took. Not run: FSR SDK 2.x's library, a change of size or mode in play, the
+for what it took. The downloaded SDK 2.4.0 Vulkan pair ran FSR 3.1 Quality on a GTX 1060
+with stock game data [observed 2026-12-01, #5046]. See the
+[dispatch observation](../spec-notes/fsr-upscaling.md#optional-signed-vulkan-dlls).
+Not run: a change of size or mode in play, the
 Vulkan validation layer, DLSS and XeSS behind OptiScaler, an AMD or Intel GPU. What is said below about those is from the
 libraries' sources and headers.
 
-- **What is loaded.** The first of these that loads, by its bare name, the first time a view
-  uses FSR: `amd_fidelityfx_loader_vk.dll` (FSR SDK 2.x's loader, which finds its upscaler
+- **Manual DLLs.** The first time a view uses FSR, the engine first tries the bare name
+  `amd_fidelityfx_loader_vk.dll` (FSR SDK 2.x's loader, which finds its upscaler
   library `amd_fidelityfx_upscaler_vk.dll` itself: FSR 4 where the GPU runs it), then
   `amd_fidelityfx_vk.dll` (SDK 1.x: FSR 3.1). Only a file that is in the executable's
   folder is asked for, so a file of that name in System32 or on `PATH` is never loaded. The
@@ -544,12 +551,61 @@ libraries' sources and headers.
   and the trust is that of any DLL beside an executable. The bare name is what a tool that
   hooks the load compares [observed 2026-11-12: OptiScaler's source,
   `LibraryLoad_Hooks.cpp`, `DllNames.h`], and such a tool may answer the load with a library
-  of its own. NVForever ships no such file; without one the port runs as before.
+  of its own. When neither manual candidate loads, NVForever tries the verified pair described
+  below. If that is absent or fails to verify or load, the built-in port runs.
+- **Optional download** [design, #5016]. On Windows, the launcher's **Settings > Graphics >
+  Download AMD FSR SDK…** opens a confirmation showing AMD's MIT licence for the two Vulkan DLLs and the download
+  destination. Only **Accept and download** starts the worker. The launcher reports progress
+  and the result. `--no-default-network` disables the action and the launcher's startup news
+  requests. The downloader uses only two bounded HTTPS GETs to the pinned GitHub tag with
+  Windows TLS and redirects disabled. The filenames, exact sizes, SHA-256 pins and signer
+  are in [spec notes](../spec-notes/fsr-upscaling.md#optional-signed-vulkan-dlls).
+- **Verify, then install** [design]. Both files must have the exact size and SHA-256 and
+  pass Windows Authenticode verification with the certificate subject common name
+  `Advanced Micro Devices`. WinTrust uses the local trust cache and the primary signer's
+  certificate. The installer opens each ancestor from the volume root through the program
+  directory, refusing reparse points and holding the directory handles against renames.
+  It refuses reparse points at `ffx` and on the files and uses NVForever's write guard for the
+  original game directories.
+  One `NtCreateFile` call creates the same-volume `.ffx-download-<process id>-<sequence>`
+  directory relative to the held program directory and acquires its handle with rename and
+  delete sharing denied. A name collision advances the sequence. The staging directory becomes
+  `<program folder>\ffx\` in one non-overwriting rename on the verified directory handle
+  using `SetFileInformationByHandle(FileRenameInfo)`. NTFS requires the child handles to
+  close for that operation. The installer reopens the DLLs while still holding the directory
+  and checks their file IDs, sizes, hashes and signatures before reporting success. If
+  that check fails, rollback uses the same handle to move this attempt's directory out of
+  the installed name without overwriting anything when NTFS permits the rename. If an open
+  child blocks rollback, the installer reports both errors. Close the blocking handle and
+  remove any incomplete `ffx` folder before retrying. A valid existing pair needs no
+  download. An invalid existing destination is left in place. Staged writes and cleanup
+  check the directory identity and open each child relative to the held directory with
+  reparse traversal disabled. Cleanup deletes only file identities created by this run,
+  then removes the empty directory through its handle. An abrupt exit can leave a staging
+  folder.
+- **Downloaded fallback** [design]. The engine verifies both downloaded files again before
+  loading and holds the directory chain and the read-shared DLL handles for the lifetime of
+  the loaded library. Both the launcher and engine check for redirection before loading the
+  Windows signature helpers. The engine checks again before each downloaded DLL load.
+  The check refuses either form of `<exe>.local` redirection at the process path or the
+  executable's final path.
+  It passes the final path from the verified file handle and
+  compares the loaded module's final path and file ID against that handle. It refuses
+  unexpected entries in `ffx` and a DLL of either name already loaded in the
+  process. AMD's documented effect search prefers a resident module, then the executable
+  directory, then the loader's directory. NVForever preloads the verified upscaler by full
+  path before opening the verified loader by full path, so a loose effect in the executable
+  folder cannot supersede the pinned effect. Imports use the System32 search flag with the
+  safe-current-directory restriction. Win32 can honor application DLL redirection even
+  for a full path. The marker check and load are separate calls, and the module identity
+  check follows initialization. The player's executable directory is trusted against
+  concurrent writers [design]. The engine path only opens local files. Restart the game
+  after installing the files.
 - **The setting.** Settings > Display > Upscaling and Anti-Aliasing > FSR library (`fsr-library`, under DLSS
   model; dimmed, reading `FSR only`, while FSR is not the upscaler that draws, as DLSS model is
   for DLSS): Built-in, or Game folder, shown with the library found (`Game folder (amd_fidelityfx_vk.dll)`, `(none
   found)`, or the library's name and `failed`). Game folder is the default; with no library
-  there the port runs. Switching makes the view again with the other upscaler, and
+  there the verified download or the built-in port runs. Switching makes the view again with the other upscaler, and
   switching back to Game folder tries a library that failed once more. `NVF_FFX_API=0`
   keeps the port whatever the folder and the setting say, and the row then reads
   `Built-in (NVF_FFX_API=0)`.
@@ -564,8 +620,7 @@ libraries' sources and headers.
   (`0x01000003`; the same three handles), and it is told the upscaler API version the game
   was built against (`ffxCreateContextDescUpscaleVersion`, here 4.1.2, the 2.4.0 header's).
   Those four headers are MIT (each carries the notice and is on the list of the SDK's
-  `docs/license.md`, whose default for everything unlisted is binary-only); nothing else of
-  SDK 2.x was read or used.
+  `docs/license.md`, whose default for everything unlisted is binary-only).
 - **The inputs** are the port's: the colour (the display-sized main texture, the render
   rectangle top-left), Bevy's motion vectors, both masks, the jitter, the motion scale, the
   frame time, the reset, reversed infinite depth. The depth goes as an `R32Float` colour
@@ -613,8 +668,9 @@ libraries' sources and headers.
 - **Frame generation** is unchanged: it works from the engine's depth and motion vectors and
   the upscaled frame, not from the upscaler's own textures
   ([frame-generation](frame-generation.md)).
-- **Licence.** No AMD file is in the build or the package; what a player puts in the folder
-  is theirs. LEGAL.md and [dependencies](dependencies.md) stand as they are.
+- **Licence.** The build and release carry no AMD binaries. The optional pair is obtained
+  directly from AMD after the player accepts the licence. Both DLLs are listed as MIT exceptions
+  in AMD's SDK 2.4.0 licence. See [dependencies](dependencies.md).
 - **Not covered.** The library's GPU memory in the memory budget; translations of the
   settings row; a smoke scenario (it needs a library to load). AMD's backend
   picks its shader variants from what the GPU supports, not from what the device enabled

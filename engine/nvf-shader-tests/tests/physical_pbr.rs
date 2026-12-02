@@ -45,10 +45,7 @@ fn every_world_material_compiles_with_physical_pbr() {
         ("bevy_pbr/render/pbr.wesl", &[][..]),
     ] {
         for env_map in [false, true] {
-            // The ambient occlusion's hook into the physical light loop comes with #3828's
-            // split part 2 (#4287), which makes this a loop over `[false, true]` again.
-            #[allow(clippy::single_element_loop)]
-            for on in [false] {
+            for on in [false, true] {
                 let mut defs = extra.to_vec();
                 defs.push("DISTANCE_FOG");
                 if env_map {
@@ -86,6 +83,17 @@ fn every_world_material_compiles_with_physical_pbr() {
                     has_fn(&compiled, "nvf_physical_occlusion"),
                     on && !first_person,
                     "{shader} {defs:?}: nvf_physical_occlusion present iff NVF_AMBIENT_OCCLUSION && !FIRST_PERSON_DEPTH"
+                );
+                // Physical lighting adds linear light: the plain multi-bounce fit, never the
+                // display-value sum's decoded one (ssao_lighting.wesl, #5169).
+                assert_eq!(
+                    has_fn(&compiled, "nvf_ao_multibounce_linear"),
+                    on,
+                    "{shader} {defs:?}: the linear multi-bounce fit iff NVF_AMBIENT_OCCLUSION"
+                );
+                assert!(
+                    !has_fn(&compiled, "nvf_ao_multibounce_display"),
+                    "{shader} {defs:?}: no display-value multi-bounce under Physical lighting"
                 );
                 assert!(
                     compiled
@@ -194,4 +202,210 @@ fn the_gated_physical_light_loop_compiles_with_and_without_the_opt_in() {
             );
         }
     }
+}
+
+/// #5131: Physical lighting with the reflection cube on the view (the gate after the physical
+/// light loop). The cube's diffuse light is black, so every fragment keeps the flat ambient:
+/// a NIF fragment with the opt-in (every NIF main pass has NVF_PBR_REFLECT in such a run,
+/// authored or not; authoredness is a uniform) as well as one without it and terrain, with
+/// and without ENVIRONMENT_MAP. The ambient call's display-ambient ratio (`nvf_ambient_ratio`,
+/// called only from the flat ambient path) is in the composed module in every case, and in
+/// the patched source the display weights' flat diffuse ambient is under no environment-map
+/// condition.
+#[test]
+fn the_gated_physical_light_loop_keeps_the_flat_ambient_for_every_fragment() {
+    let mut compiler = Compiler::with_physical_pbr_and_gate();
+    for (shader, extra) in [
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT"][..]),
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_PBR_METAL"][..]),
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
+    ] {
+        for env_map in [false, true] {
+            let mut defs = extra.to_vec();
+            defs.push("DISTANCE_FOG");
+            if env_map {
+                defs.push("ENVIRONMENT_MAP");
+            }
+            let compiled = compiler.compile(shader, &defs);
+            assert!(
+                has_fn(&compiled, "nvf_ambient_ratio"),
+                "{shader} {defs:?}: the flat ambient path (nvf_ambient_ratio) is compiled in"
+            );
+        }
+    }
+
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl");
+    let source = support::production_display_shader::unix_lines(&std::fs::read_to_string(path).expect("pbr_functions.wesl"));
+    let physical = support::production_display_shader::physical_patched(&source).expect("physical patch");
+    let gated = support::production_reflection_gate::gate_patched(&physical).expect("gate after the physical patch");
+    let body = &gated[gated.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
+    let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+    assert!(!body.contains("@if(ENVIRONMENT_MAP)") && !body.contains("@if(!ENVIRONMENT_MAP"), "no ambient path depends on the environment map");
+    assert_eq!(body.matches("// nvf_physical_fallback_ambient").count(), 1, "the flat diffuse ambient, once");
+}
+
+/// #5131: Physical lighting with reflections off (no gate, the sky's image-based light on the
+/// view): an authored metal is metallic (nvf-assets authored.rs `authored_metallic`), so the
+/// NIF main pass's metal def (`NVF_PBR_METAL`, nif_material.rs `METAL_DEF`) compiles the
+/// own-cube test and the metal gain's lift (`nvf_view_has_cube`, `nvf_metal_base`) in a view
+/// with an environment map, and the hold alone without one; without the def neither.
+#[test]
+fn physical_lighting_without_reflections_keeps_the_metal_gain() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for (extra, wanted) in [
+        (&["NVF_PHYSICAL_PBR", "NVF_PBR_METAL", "ENVIRONMENT_MAP"][..], true),
+        (&["NVF_PHYSICAL_PBR", "NVF_PBR_METAL", "ENVIRONMENT_MAP", "FIRST_PERSON_DEPTH", "SHADE_LIGHT"][..], true),
+        (&["NVF_PHYSICAL_PBR", "NVF_PBR_METAL"][..], false),
+        (&["NVF_PHYSICAL_PBR", "ENVIRONMENT_MAP"][..], false),
+    ] {
+        let mut defs = extra.to_vec();
+        defs.push("DISTANCE_FOG");
+        let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
+        assert!(
+            compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+            "{defs:?}: a fragment entry point"
+        );
+        assert_eq!(has_fn(&compiled, "nvf_metal_base"), wanted, "{defs:?}: the metal gain's lift");
+        assert_eq!(has_fn(&compiled, "nvf_view_has_cube"), wanted, "{defs:?}: the own-cube test");
+    }
+}
+
+/// Whether a function whose name contains `name_part` holds an `f32` literal equal to
+/// `target` (within `1e-6`); false when no such function is in the module.
+fn function_has_f32_literal(compiled: &Compiled, name_part: &str, target: f32) -> bool {
+    compiled.module.functions.iter().any(|(_, f)| {
+        f.name.as_deref().is_some_and(|n| n.contains(name_part))
+            && f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::Literal(naga::Literal::F32(v)) if (*v - target).abs() < 1e-6))
+    })
+}
+
+/// #5133: under Physical lighting the player's flashlight on first-person shapes
+/// (`FIRST_PERSON_DEPTH`) takes the display sum's share, in the point and the spot light
+/// loop alike: the diffuse part `nvf_first_person_diffuse` (the display helper's own text),
+/// the specular part evaluated again alone and scaled as `DISPLAY_EDITS` scale it; the
+/// subsurface terms (skin, foliage, hair, cloth) take the diffuse scale. Other shapes keep
+/// the plain line.
+#[test]
+fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
+    use support::production_display_shader as shader;
+    let diffuse = shader::FIRST_PERSON_FLASHLIGHT_DIFFUSE;
+    let specular = shader::FIRST_PERSON_FLASHLIGHT_SPECULAR;
+    let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let source = std::fs::read_to_string(engine.join("vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl");
+    let patched = shader::physical_patched(&shader::unix_lines(&source)).expect("physical_patched applies");
+
+    assert!(!patched.contains("NVF_FIRST_PERSON_HELPERS"), "the helpers' mark is replaced");
+    assert_eq!(patched.matches("fn nvf_is_flashlight(").count(), 1, "the flashlight's mark, once");
+    assert_eq!(patched.matches("fn nvf_first_person_diffuse(").count(), 1, "the diffuse scale's helper, once");
+    assert_eq!(
+        patched.matches(&format!("let nvf_fp_scale = select(1.0, {diffuse:.2}, nvf_is_flashlight(light_id));")).count(),
+        1,
+        "the diffuse scale is the Rust constant"
+    );
+    assert_eq!(
+        patched.matches(&format!("let nvf_fp_specular = select(1.0, {specular:.2}, nvf_is_flashlight(light_id));")).count(),
+        1,
+        "the specular scale is the Rust constant"
+    );
+    for (kind, call) in [
+        ("point", "lighting::point_light(light_id, &lighting_input, false, true)"),
+        ("spot", "lighting::spot_light(light_id, &lighting_input, false)"),
+    ] {
+        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the plain line");
+        let scaled = format!("nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, {call});");
+        assert_eq!(patched.matches(&scaled).count(), 1, "{kind}: the flashlight's share on first-person shapes");
+        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * shadow; // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is what is added");
+    }
+
+    let sss = support::production_sss_hook::hook_patched(&patched, true).expect("the subsurface hook applies");
+    for term in [
+        "nvf_skin_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_skin_sp_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_foliage_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_foliage_sp_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_hair_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_hair_sp_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_outfit_pt_ao * nvf_first_person_diffuse(light_id);",
+        "nvf_outfit_sp_ao * nvf_first_person_diffuse(light_id);",
+    ] {
+        // The skin's term and its diffuse share (NVF_SKIN_SPLIT) both.
+        let want = if term.starts_with("nvf_skin") { 2 } else { 1 };
+        assert_eq!(sss.matches(term).count(), want, "{term}");
+    }
+
+    // Composed and validated: the scales are in the first-person shaders and not elsewhere.
+    let mut compiler = Compiler::with_physical_pbr();
+    let mut sss_compiler = Compiler::with_sss(true);
+    for first_person in [false, true] {
+        let mut defs = vec!["NVF_PHYSICAL_PBR", "DISTANCE_FOG"];
+        if first_person {
+            defs.extend(["FIRST_PERSON_DEPTH", "SHADE_LIGHT"]);
+        }
+        let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
+        assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_diffuse", diffuse), first_person, "{defs:?}: diffuse scale");
+        assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_physical", specular), first_person, "{defs:?}: specular scale");
+    }
+
+    // The subsurface hooks' terms call the diffuse scale from the light loop itself (the
+    // point and spot lights' terms; the skin's diffuse share too under NVF_SKIN_SPLIT), on
+    // first-person shapes and elsewhere alike (where it is 1): skin, split skin, hair and
+    // cloth.
+    let textured = ["NVF_PHYSICAL_PBR", "VERTEX_UVS", "VERTEX_UVS_A", "STANDARD_MATERIAL_BASE_COLOR_TEXTURE"];
+    let variants: [(Vec<&'static str>, usize); 4] = [
+        (vec!["NVF_PHYSICAL_PBR", "DISTANCE_FOG", "NVF_SKIN_SSS"], 2),
+        (vec!["NVF_PHYSICAL_PBR", "DISTANCE_FOG", "NVF_SKIN_SSS", "NVF_SKIN_SPLIT", "DEPTH_PREPASS", "NVF_SKIN_ALBEDO"], 4),
+        ([&textured[..], &["NVF_HAIR"][..]].concat(), 2),
+        ([&textured[..], &["NVF_OUTFIT"][..]].concat(), 2),
+    ];
+    for (base, hooked_calls) in variants {
+        for first_person in [false, true] {
+            let mut defs = base.clone();
+            if first_person {
+                defs.extend(["FIRST_PERSON_DEPTH", "SHADE_LIGHT"]);
+            }
+            let compiled = sss_compiler.compile("nvf_assets/nif_material.wesl", &defs);
+            assert!(compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment), "{defs:?}: a fragment entry point");
+            assert_eq!(
+                count_calls_to(&compiled, "nvf_apply_pbr_lighting", "nvf_first_person_diffuse"),
+                hooked_calls,
+                "{defs:?}: the subsurface terms take the flashlight's diffuse scale"
+            );
+            assert_eq!(function_has_f32_literal(&compiled, "nvf_first_person_diffuse", diffuse), first_person, "{defs:?}: the scale is 0.15 on first-person shapes only");
+        }
+    }
+}
+
+/// How many calls functions whose names contain `caller_part` make, directly, to functions
+/// whose names contain `callee_part` (first_person_shade_light.rs has the same walk).
+fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> usize {
+    let callees: Vec<_> = compiled
+        .module
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(callee_part)))
+        .map(|(h, _)| h)
+        .collect();
+    fn walk(block: &naga::Block, callees: &[naga::Handle<naga::Function>]) -> usize {
+        block
+            .iter()
+            .map(|stmt| match stmt {
+                naga::Statement::Call { function, .. } if callees.contains(function) => 1,
+                naga::Statement::Block(b) => walk(b, callees),
+                naga::Statement::If { accept, reject, .. } => walk(accept, callees) + walk(reject, callees),
+                naga::Statement::Switch { cases, .. } => cases.iter().map(|c| walk(&c.body, callees)).sum(),
+                naga::Statement::Loop { body, continuing, .. } => walk(body, callees) + walk(continuing, callees),
+                _ => 0,
+            })
+            .sum()
+    }
+    compiled
+        .module
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(caller_part)))
+        .map(|(_, f)| walk(&f.body, &callees))
+        .sum()
 }

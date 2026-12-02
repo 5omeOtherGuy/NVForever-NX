@@ -974,6 +974,10 @@ impl Default for ReloadPace {
     }
 }
 
+/// The step's settings: the tweaks, the console's control of the player, and what the other
+/// co-op players are doing ([`crate::coop_hold`]).
+type StepSettings<'w> = (Option<Res<'w, crate::tweaks::TweakSettings>>, Option<ResMut<'w, PlayerControl>>, Option<Res<'w, crate::coop_hold::CoopHold>>);
+
 /// What slows or speeds the player's steps: crippled legs, a two-handed weapon's run, the
 /// Modify Run Speed perks, a reload, Speed Mult and body armour, and `SetPCToddler`.
 type Paces<'w> = (
@@ -1578,9 +1582,12 @@ fn step(
     (mut seat, mut landed): (ResMut<crate::furniture::PlayerSeat>, MessageWriter<crate::rumble::Landed>),
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
-    (tweaks, mut control): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<PlayerControl>>),
+    (tweaks, mut control, hold): StepSettings,
 ) {
-    if *state.get() != PlayState::Playing {
+    // The world goes on behind this player's own menu in a co-op game while another player
+    // is in play (`crate::coop_hold`): the bodies step, the player stands (no movement is
+    // asked for in a menu, `read_input`).
+    if !crate::coop_hold::world_goes_on(*state.get(), hold.as_deref().copied().unwrap_or_default()) {
         // No time reaches the stepper while not playing, so nothing steps; its remainder is
         // kept, and with it the share of a step everything is drawn at (`draw_alpha`), so
         // nothing drawn between steps shifts when a menu opens or closes. (Zeroed, it drew

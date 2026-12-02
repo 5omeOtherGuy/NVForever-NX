@@ -5638,6 +5638,56 @@ impl<'a> Game<'a> {
         if !in_menu && self.coop_game {
             self.story_guards_tick(dt);
         }
+        // The GameMode pass: the world's scripts. In a co-op game where this player's menu
+        // does not stop the world ([`Game::world_runs_in_menu`]) the menu's own MenuMode pass
+        // runs as well, as it does under a menu in a single-player game.
+        self.run_frame_blocks(in_menu, dt, world_logic);
+        if self.world_runs_in_menu && self.in_menu() {
+            self.run_frame_blocks(true, dt, world_logic);
+        }
+        // NVForever's VATS is no menu: its `Begin MenuMode 1056` blocks run beside
+        // GameMode while it marks (`menus::VATS`).
+        let held = |g: &Game| !in_menu && g.time_held();
+        if !in_menu && !held(self) && self.side_menu() == Some(menus::VATS) {
+            self.side_blocks(menus::VATS);
+        }
+        // Abilities and worn enchantments follow the loaded actors and what they wear,
+        // menus included (an item equipped in the Pip-Boy).
+        self.sync_loaded_actor_effects();
+        if !in_menu {
+            self.update_effects(dt);
+            self.tick_man_on_fire(dt);
+            self.tick_concussions();
+            self.tick_radiation(dt);
+            self.tick_needs(dt);
+            self.tick_knockouts(dt);
+            self.update_speech(dt);
+            self.apply_rotations(dt);
+            self.companions_sneak();
+        } else {
+            // The companion wheel's reply goes on behind it (`crate::companion_wheel`).
+            self.update_wheel_line(dt);
+        }
+        self.rotations.clear();
+        // The conversation's own lines go on in real time while it pauses the game;
+        // another menu on top of it (a message box) holds it.
+        if self.menu.is_none() {
+            self.update_dialogue(dt);
+        }
+        // The world's own upkeep goes on behind this player's menu when another player is
+        // in play ([`Game::world_runs_in_menu`]), as it does without a menu.
+        if self.menu.is_none() || self.world_runs_in_menu {
+            if world_logic {
+                self.tick_packages();
+            }
+            self.update_image_modifiers(dt);
+        }
+    }
+
+    /// One frame's per-frame script blocks of the running quests, the references in loaded
+    /// cells and the player's carried items: the GameMode blocks, or with `in_menu` the
+    /// MenuMode ones (and the quest delays counted apart, [`Game::tick`]).
+    fn run_frame_blocks(&mut self, in_menu: bool, dt: f64, world_logic: bool) {
         let ev = if in_menu { event::MENU_MODE } else { event::GAME_MODE };
         let subject = self.open_menu_code().map(|m| Value::Num(m as f64));
         let data = self.data;
@@ -5721,49 +5771,6 @@ impl<'a> Game<'a> {
                     self.mark_run(key, Some(script));
                 }
                 self.run_event(key, script, ev, subject, RunCtx { self_ref: None, action_ref: Some(holder), quest: None });
-            }
-        }
-        // NVForever's VATS is no menu: its `Begin MenuMode 1056` blocks run beside
-        // GameMode while it marks (`menus::VATS`).
-        if !in_menu && !held(self) && self.side_menu() == Some(menus::VATS) {
-            self.side_blocks(menus::VATS);
-        }
-        // Abilities and worn enchantments follow the loaded actors and what they wear,
-        // menus included (an item equipped in the Pip-Boy).
-        self.sync_loaded_actor_effects();
-        if !in_menu {
-            self.update_effects(dt);
-            self.tick_man_on_fire(dt);
-            self.tick_concussions();
-            self.tick_radiation(dt);
-            self.tick_needs(dt);
-            self.tick_knockouts(dt);
-            self.update_speech(dt);
-            self.apply_rotations(dt);
-            self.companions_sneak();
-        } else {
-            // The companion wheel's reply goes on behind it (`crate::companion_wheel`).
-            self.update_wheel_line(dt);
-        }
-        self.rotations.clear();
-        // The conversation's own lines go on in real time while it pauses the game;
-        // another menu on top of it (a message box) holds it.
-        if self.menu.is_none() {
-            self.update_dialogue(dt);
-        }
-        // The world's own upkeep goes on behind this player's menu when another player is
-        // in play ([`Game::world_runs_in_menu`]), as it does without a menu.
-        if self.menu.is_none() || self.world_runs_in_menu {
-            if world_logic {
-                self.tick_packages();
-            }
-            self.update_image_modifiers(dt);
-        }
-        // The GameMode blocks run, not the MenuMode ones, while the world goes on behind
-        // an open menu ([`Game::time_held`]); this player's menu still gets its own blocks.
-        if self.world_runs_in_menu {
-            if let Some(code) = self.open_menu_code() {
-                self.side_blocks(code);
             }
         }
     }

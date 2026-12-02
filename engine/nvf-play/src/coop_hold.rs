@@ -49,6 +49,18 @@ pub fn in_menu(paused: bool, state: crate::PlayState, view_only: bool) -> bool {
     !view_only && (paused || matches!(state, crate::PlayState::Menu | crate::PlayState::Dialogue))
 }
 
+/// Whether the shared world's bodies and fights step this frame: the player is playing, or is
+/// in a menu or a conversation of their own while another player is in play. A loading screen
+/// never steps them.
+pub fn world_goes_on(state: crate::PlayState, hold: CoopHold) -> bool {
+    state == crate::PlayState::Playing || (matches!(state, crate::PlayState::Menu | crate::PlayState::Dialogue) && hold.world_runs())
+}
+
+/// [`world_goes_on`] as a run condition (without co-op: playing only).
+pub fn world_steps(state: Res<State<crate::PlayState>>, hold: Option<Res<CoopHold>>) -> bool {
+    world_goes_on(*state.get(), hold.as_deref().copied().unwrap_or_default())
+}
+
 /// The pause symbol's root.
 #[derive(Component)]
 pub struct PauseSymbol;
@@ -113,6 +125,20 @@ mod tests {
         // This player is the one in play: the others' menus stop nothing.
         let h = CoopHold::of(&[true, true], false);
         assert!(!h.all_paused() && !h.world_runs());
+    }
+
+    #[test]
+    fn bodies_and_fights_step_behind_a_menu_only_while_another_player_is_in_play() {
+        let alone = CoopHold::default();
+        let others_play = CoopHold::of(&[false], true);
+        let all_in_menus = CoopHold::of(&[true], true);
+        for menu in [PlayState::Menu, PlayState::Dialogue] {
+            assert!(!world_goes_on(menu, alone), "single player: a menu stops the world");
+            assert!(world_goes_on(menu, others_play), "another player in play: it goes on");
+            assert!(!world_goes_on(menu, all_in_menus), "every player in a menu: it stops");
+        }
+        assert!(world_goes_on(PlayState::Playing, alone) && world_goes_on(PlayState::Playing, all_in_menus));
+        assert!(!world_goes_on(PlayState::Loading, others_play), "a loading screen always stops it");
     }
 
     #[test]

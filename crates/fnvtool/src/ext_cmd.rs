@@ -1221,10 +1221,10 @@ End
         let udf_row = |name: &str| udf_rows.iter().find(|r| r["file"].as_str().unwrap().replace('/', "\\").eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("{name} in {udf_rows:?}"));
         assert_eq!(udf_row("clean.txt")["ok"], true);
         assert_eq!(udf_row("clean.txt")["unknown"], json!([]));
-        assert_eq!(udf_row("sub\broken.gek")["ok"], false);
-        assert!(udf_row("sub\broken.gek")["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert_eq!(udf_row("sub\\broken.gek")["ok"], false);
+        assert!(udf_row("sub\\broken.gek")["error"].as_str().is_some_and(|e| !e.is_empty()));
         // The nested path, and each unknown function once whatever the case of the call.
-        assert_eq!(udf_row("sub\unknown.txt")["unknown"], json!(["UdfScanNoSuchFn", "UdfScanOtherMissing"]));
+        assert_eq!(udf_row("sub\\unknown.txt")["unknown"], json!(["UdfScanNoSuchFn", "UdfScanOtherMissing"]));
         assert!(scan.get("ran").is_none(), "--udf runs nothing");
 
         // Absent gx_ files: ran.exit stays empty.

@@ -513,9 +513,9 @@ fn udf_files_compile_without_running_and_name_what_is_unknown() {
     let row = |name: &str| rows.iter().find(|r| r.path.replace('/', "\\").eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("{name} in {:?}", rows.iter().map(|r| &r.path).collect::<Vec<_>>()));
     assert_eq!(rows.len(), 3);
     assert_eq!(row("clean.txt").result, Ok(vec![]));
-    assert!(row("sub\broken.gek").result.is_err(), "{:?}", row("sub\broken.gek").result);
+    assert!(row("sub\\broken.gek").result.is_err(), "{:?}", row("sub\\broken.gek").result);
     // Named once each, whatever the case of the call.
-    assert_eq!(row("sub\unknown.txt").result, Ok(vec!["UdfScanNoSuchFn".to_string(), "UdfScanOtherMissing".to_string()]));
+    assert_eq!(row("sub\\unknown.txt").result, Ok(vec!["UdfScanNoSuchFn".to_string(), "UdfScanOtherMissing".to_string()]));
 
     std::fs::remove_dir_all(&base).ok();
 }

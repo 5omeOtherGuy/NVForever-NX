@@ -30,7 +30,8 @@ come from MO2; its code does not. Only this page changes.
 - **Mod list.** One table row per mod, with these columns:
   - Mod: a tick box and the mod's name.
   - Type: read from the mod's files (data, game-root or both), or `linked` for a folder
-    added in place.
+    added in place. Mod Organizer 2's own `meta.ini` at the top of a folder is not a
+    game-root file.
   - Tags: the mod's own labels, kept in a launcher-side file that follows a
     renamed mod.
   - Conflicts: how many other mods this one wins and loses files against.

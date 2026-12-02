@@ -1711,7 +1711,7 @@ fn suggested_tags(kind: &str, files: &[String], roots: &[String]) -> Vec<&'stati
     let has = |ends: &[&str]| {
         files.iter().chain(roots.iter()).any(|file| {
             let lower = file.to_ascii_lowercase();
-            ends.iter().any(|end| lower.ends_with(end))
+            !crate::modlist::is_mo2_meta(&lower) && ends.iter().any(|end| lower.ends_with(end))
         })
     };
     let mut out = Vec::new();
@@ -3286,7 +3286,7 @@ impl App {
     fn conflicts_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Winner").small().color(theme::WINNER));
-            ui.label(RichText::new("⟵").small().color(WEAK)).on_hover_text("A lower mod in the list wins a loose file it shares with a higher one. Expand a line for the files.");
+            ui.label(RichText::new("beats").small().color(WEAK)).on_hover_text("A lower mod in the list wins a loose file it shares with a higher one. Expand a line for the files.");
             ui.label(RichText::new("losers").small().color(theme::LOSER));
             ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click picks more than one).");
         });
@@ -3317,7 +3317,7 @@ impl App {
                 shown += 1;
                 let names: Vec<&str> = losers.iter().map(|n| n.other.as_str()).collect();
                 let files: usize = losers.iter().flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
-                let title = RichText::new(format!("{winner}  ⟵  {}", names.join(", "))).color(theme::WINNER);
+                let title = RichText::new(format!("{winner}  beats  {}", names.join(", "))).color(theme::WINNER);
                 let head = egui::CollapsingHeader::new(title).id_salt(("conflict", winner)).show(ui, |ui| {
                     for n in &losers {
                         for f in &n.files {
@@ -8395,6 +8395,7 @@ mod tests {
         assert_eq!(suggested_tags("data", &names(&["meshes/a.nif"]), &names(&["meshes"])), Vec::<&str>::new());
         assert_eq!(suggested_tags("game-root", &[], &names(&["nvse_loader.exe"])), ["root", "engine"]);
         assert_eq!(suggested_tags("data+game-root", &names(&["config.ini"]), &names(&["d3d9.dll", "Data"])), ["root", "ini", "engine"]);
+        assert!(suggested_tags("data", &names(&["meshes/a.nif"]), &names(&["meshes", "meta.ini"])).is_empty());
     }
 
     #[test]

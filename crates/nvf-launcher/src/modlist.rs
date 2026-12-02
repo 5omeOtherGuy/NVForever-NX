@@ -39,11 +39,12 @@ pub fn folder_kind(files: &[String]) -> &'static str {
 /// What a mod's folder holds for the game: `data` for files the game reads below `Data`,
 /// `game-root` for files it reads beside the game's program (a `.dll`, an `.ini`, an `.exe`),
 /// both, or `""` when it holds neither. `files` are the Data-relative keys (`mod_file_keys`),
-/// `roots` the folder's own top-level names.
+/// `roots` the folder's own top-level names. Mod Organizer 2's own `meta.ini` (its notes on
+/// the mod, not a file for the game) is not a game-root file.
 pub fn folder_type(files: &[String], roots: &[String]) -> &'static str {
     let root_file = |name: &str| {
         let lower = name.to_ascii_lowercase();
-        !lower.contains(['/', '\\']) && [".exe", ".dll", ".ini", ".bat", ".lnk"].iter().any(|e| lower.ends_with(e))
+        !lower.contains(['/', '\\']) && !is_mo2_meta(&lower) && [".exe", ".dll", ".ini", ".bat", ".lnk"].iter().any(|e| lower.ends_with(e))
     };
     let data_file = |file: &str| {
         let lower = file.to_ascii_lowercase();
@@ -57,6 +58,12 @@ pub fn folder_type(files: &[String], roots: &[String]) -> &'static str {
         (false, true) => "game-root",
         (false, false) => "",
     }
+}
+
+/// Mod Organizer 2's per-mod `meta.ini` at the top of a mod folder [design: MO2 keeps its
+/// notes on a mod there; the game never reads it].
+pub fn is_mo2_meta(name: &str) -> bool {
+    name.eq_ignore_ascii_case("meta.ini")
 }
 
 /// Archive file names in a mod folder. The mod list does not print them.
@@ -485,6 +492,9 @@ mod tests {
         // A Data folder keeps its contents' keys Data-relative; the .dll beside it is not in them.
         assert_eq!(folder_type(&names(&["textures/a.dds"]), &names(&["Data", "d3d9.dll"])), "data+game-root");
         assert_eq!(folder_type(&names(&["d3d9.dll", "nvse.ini"]), &names(&["d3d9.dll", "nvse.ini"])), "game-root");
+        // MO2's meta.ini beside a mod's Data files is not a game-root file.
+        assert_eq!(folder_type(&names(&["meshes/a.nif", "Mod.esp"]), &names(&["meshes", "Mod.esp", "meta.ini"])), "data");
+        assert_eq!(folder_type(&names(&["Meta.INI"]), &names(&["Meta.INI"])), "");
     }
 
     #[test]

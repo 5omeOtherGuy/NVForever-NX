@@ -756,7 +756,8 @@ struct Args {
     /// without sun shadows or smooth terrain) over each look in every scene process, as the
     /// settings' Quality row sets it (no INI is read or written); a switch given here for a
     /// row the preset sets keeps its value. Not with --benchmark-settings stored or torture
-    /// scenes; the report records the preset and its rows.
+    /// scenes; the report records the preset and its rows. The look's anti-aliasing stays (a
+    /// Deck's first start also takes SMAA, which no switch here sets; --msaa sets multisampling).
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_quality: Option<benchmark::QualityArg>,
     /// Compare two JSON benchmark reports without starting the renderer.

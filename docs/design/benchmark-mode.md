@@ -296,7 +296,10 @@ distances, Mirrored reflections and Light glow from the file's keys, and Smooth 
 (Off at Low, Medium and Steam Deck, 4 x 4 at High and Very High), each through the row's own
 setter. Nothing else: the files' other keys stay unused as in the game (multisampling among
 them: a preset keeps the look's anti-aliasing, 4x by default, until the maintainer decides
-#1966's question), and so do the upscaler, the effects and every row no preset names. The
+#1966's question), and so do the upscaler, the effects and every row no preset names. A
+Steam Deck's first start also turns on SMAA (`take_deck_settings`); `--benchmark-quality
+steam-deck` does not, and no command-line switch sets SMAA (`--msaa` sets multisampling, 1 for
+off), so a benchmark run does not reproduce a Deck's anti-aliasing. The
 preset's Smooth terrain is this run's: it is set before the run's landscape smoothing is
 fixed, so the process logs `quality presets: Low: Smooth terrain Off, for this run` and
 then the `terrain:` line of the surface it draws.

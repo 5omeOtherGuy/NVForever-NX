@@ -427,7 +427,7 @@ pub fn apply_preset(world: &mut World, name: &str, keep: impl Fn(&World, &str) -
     for pass in 0..2 {
         for (key, v) in &rows {
             let Some(i) = world.resource::<Settings>().index(key) else { continue };
-            if keep(&*world, *key) {
+            if keep(world, key) {
                 if pass == 0 {
                     kept.push(*key);
                 }
@@ -452,7 +452,7 @@ pub fn apply_preset(world: &mut World, name: &str, keep: impl Fn(&World, &str) -
     // NVForever's own rows ([`OWN`]): each takes its choice as a pick on the page would.
     for (key, name) in &preset.choices {
         let Some(i) = world.resource::<Settings>().index(key) else { continue };
-        if keep(&*world, *key) {
+        if keep(world, key) {
             kept.push(*key);
             continue;
         }
@@ -938,8 +938,8 @@ mod tests {
     /// switches) as they are and sets the rest; with nothing kept it is `pick_quality`.
     #[test]
     fn a_preset_applied_with_kept_rows_leaves_them_and_sets_the_rest() {
-        let mut app = app(&[("Low", LOW), ("Very High", HIGH)]);
-        let w = app.world_mut();
+        let mut kept_app = app(&[("Low", LOW), ("Very High", HIGH)]);
+        let w = kept_app.world_mut();
         let kept = apply_preset(w, "Low", |_, key| key == "sun-shadows" || key == nvf_play::smooth_terrain::KEY, true);
         assert_eq!(kept, Some(vec!["sun-shadows", nvf_play::smooth_terrain::KEY]));
         let r = w.resource::<Rows>();

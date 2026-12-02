@@ -5750,10 +5750,21 @@ impl<'a> Game<'a> {
         // another menu on top of it (a message box) holds it.
         if self.menu.is_none() {
             self.update_dialogue(dt);
+        }
+        // The world's own upkeep goes on behind this player's menu when another player is
+        // in play ([`Game::world_runs_in_menu`]), as it does without a menu.
+        if self.menu.is_none() || self.world_runs_in_menu {
             if world_logic {
                 self.tick_packages();
             }
             self.update_image_modifiers(dt);
+        }
+        // The GameMode blocks run, not the MenuMode ones, while the world goes on behind
+        // an open menu ([`Game::time_held`]); this player's menu still gets its own blocks.
+        if self.world_runs_in_menu {
+            if let Some(code) = self.open_menu_code() {
+                self.side_blocks(code);
+            }
         }
     }
 

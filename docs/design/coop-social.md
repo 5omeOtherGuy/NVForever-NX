@@ -118,7 +118,7 @@ that are not the connection's or the screen's:
   quest progress also counts in their own save). The host has none to set: its game is the
   shared one.
 - **Players can kill NPCs in conversation** (`kill-in-conversation`, moved here from Settings >
-  Gameplay > Co-op): the host's rule, which counts for every player, so a guest sees it greyed.
+  Gameplay > Co-op): the host's rule, which counts for every player; a guest's page does not show it (the rule is not sent to guests).
   The row is still the same setting, kept in the INI, and not shown on the Settings page.
 - **Extra Co-op Games** (`extra-coop-games`, off by default): the host's switch for every game NVForever
   adds that the original does not have (arm wrestling, the drinking contest, player against player

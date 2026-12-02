@@ -411,7 +411,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
   The host's choice counts for all.
 - Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's
-  to change; a guest sees it greyed). The launcher's page still lists it here.
+  to change; a guest's Lobby page does not show it). The launcher's page still lists it here.
 - Registered in `engine/nvf-play/src/coop_talk.rs`
 
 ### `extra-coop-games`: Extra Co-op Games

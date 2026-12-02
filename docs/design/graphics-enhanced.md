@@ -336,7 +336,8 @@ it unless their constants say otherwise (`grass.rs` `GRASS_READS_AMBIENT_OCCLUSI
 `LEAVES_READ_AMBIENT_OCCLUSION`, both on). Decals are opted in too (#5169) because they lie on
 a surface the prepass holds, so the texels under them are that surface's. These are NIF
 shapes with a decal shader flag (`nvf_assets` `NifSurfaceKey::decal`, docs/spec-notes/nif.md
-§6; blended ones included) and Bevy's forward decals (vendored bevy_pbr `decal/forward.rs`,
+§6; alpha-blended ones included, multiply-blended ones left out: their colour is a factor on
+the surface behind, which already took the occlusion [design]) and Bevy's forward decals (vendored bevy_pbr `decal/forward.rs`,
 engine/vendor/README.md). The aim is that a decal on a crease does not cover the crease's
 occlusion with an unoccluded patch [design]. Other blended shapes do not read it, including those that
 write depth (hair, blended cut-outs). Bevy leaves blended draws out of the depth prepass, so

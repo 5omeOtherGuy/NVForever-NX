@@ -22,7 +22,7 @@
 //! Who reads it (the def's default is the vendored rule: pipelines that write depth): water
 //! and refracting NIF shapes opt out (in no prepass: they would take the bed's or the
 //! wall's occlusion behind them), the landscape's blended layers, NIF surface decals
-//! (`nif_material.rs`) and Bevy forward decals (`decal/forward.rs`) opt in (they project
+//! (`nif_material.rs`; not multiply-blended ones, a factor on the occluded surface behind) and Bevy forward decals (`decal/forward.rs`) opt in (they project
 //! onto the prepass's surface; blended hair/cut-out `depth_write` shapes stay out because
 //! Bevy excludes blended draws from the depth prepass), and grass and leaf cards read it
 //! unless their constants say otherwise (grass.rs `GRASS_READS_AMBIENT_OCCLUSION`, tree.rs

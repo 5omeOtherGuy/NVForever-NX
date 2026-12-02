@@ -460,11 +460,14 @@ pub fn ambient_occlusion_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_
 /// Applies the NIF material's ambient occlusion shader-def policy: refracting shapes opt out,
 /// while landscape layers and surface decals (which lie on the prepass surface) opt in.
 /// Blended `depth_write` shapes (hair, blended cut-outs) stay out because they are not in
-/// Bevy's depth prepass.
+/// Bevy's depth prepass. A multiply-blended shape stays out as well: its colour is a factor
+/// on the surface behind it, which already took the occlusion, so opting in would darken
+/// the crease twice [design].
 fn apply_ambient_occlusion_policy(descriptor: &mut RenderPipelineDescriptor, key: &NifSurfaceKey, mesh_key: MeshPipelineKey) {
+    let multiply = mesh_key & MeshPipelineKey::BLEND_RESERVED_BITS == MeshPipelineKey::BLEND_MULTIPLY;
     if key.refract {
         ambient_occlusion_opt_out(descriptor);
-    } else if key.terrain_layer || key.decal {
+    } else if (key.terrain_layer || key.decal) && !multiply {
         ambient_occlusion_opt_in(descriptor, mesh_key);
     }
 }
@@ -2400,6 +2403,18 @@ mod tests {
             apply_ambient_occlusion_policy(&mut d, &key, ao_key);
             assert!(!d.vertex.shader_defs.contains(&ao_def), "{key:?} vertex opt-out");
             assert!(!d.fragment.as_ref().unwrap().shader_defs.contains(&ao_def), "{key:?} fragment opt-out");
+        }
+
+        // A multiply-blended decal or layer scales the surface behind it, which already took
+        // the occlusion: it stays out. An alpha-blended decal still opts in.
+        for surface in [NifSurface { decal: true, ..default() }, NifSurface { terrain_repeat: 256.0, ..default() }] {
+            let key = NifSurfaceKey::from(&surface);
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key | MeshPipelineKey::BLEND_MULTIPLY);
+            assert!(!has_ao(&d), "{key:?} multiply-blended must stay without AO");
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key | MeshPipelineKey::BLEND_ALPHA);
+            assert!(has_ao(&d), "{key:?} alpha-blended still opts in");
         }
 
         // Plain blended shapes and blended depth-writing shapes (hair, blended cut-outs)

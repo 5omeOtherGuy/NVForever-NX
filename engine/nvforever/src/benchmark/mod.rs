@@ -38,6 +38,30 @@ fn ttw_loaded(plugins: &[String]) -> bool {
 const TTW_REQUIRED: &str =
     "TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order";
 
+/// `--benchmark-settings`: where a run's look comes from beyond its preset.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsSource {
+    /// The preset and the command line alone, with the benchmark's own choices per scene.
+    #[default]
+    Flags,
+    /// The Graphics and Display rows of the player's `NVForever.ini` over the preset, as the
+    /// game applies them; the file is only read (settings.rs `register_for_benchmark`).
+    Stored,
+}
+
+/// The sun shadows a benchmark process starts with: a `--play` run's (`main`:
+/// `sky_state.shadows`), Quality unless a mode is given or `--no-sun-shadows` turns them off.
+/// A benchmark is not a `--play` run, so the mode goes into its arguments.
+fn sun_shadows_at_start(
+    no_sun_shadows: bool,
+    given: Option<crate::shadow_rate::SunShadowMode>,
+) -> Option<crate::shadow_rate::SunShadowMode> {
+    match given {
+        None if !no_sun_shadows => Some(crate::shadow_rate::SunShadowMode::Quality),
+        given => given,
+    }
+}
+
 /// What one engine process runs: one preset's scenes, in order.
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Job {
@@ -54,6 +78,10 @@ pub(crate) struct Job {
     /// The preset's volumetric clouds, before a scene's own choice.
     #[serde(skip)]
     clouds: bool,
+    /// `--benchmark-settings stored`: the player's stored rows stand, and no scene sets a
+    /// choice of its own.
+    #[serde(skip)]
+    stored: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -133,6 +161,10 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         return Err("torture scenes use their own procedural rigs".into());
     }
     let presets = presets(args)?;
+    let stored = args.benchmark_settings == Some(SettingsSource::Stored);
+    if stored && torture::selection(selection) {
+        return Err("torture scenes bring their own graphics; --benchmark-settings stored is for world routes".into());
+    }
     let install = crate::setup::game_install(args.data.as_deref())?;
     let out = match &args.benchmark_out {
         Some(path) => path.clone(),
@@ -176,6 +208,19 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     if process != requested {
         eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
     }
+    if stored {
+        // Whether the file holds any of the rows is known once a process has read it: the
+        // process's log and the report say so (runtime.rs `record_settings`).
+        match nvf_play::settings::SettingsFile::for_run(false).0 {
+            Some(path) => eprintln!(
+                "benchmark: graphics and display settings from {} (read only; a fresh install's where it holds none)",
+                path.display()
+            ),
+            None => eprintln!(
+                "benchmark: no engine home, so no NVForever.ini: graphics and display settings as a fresh install has them"
+            ),
+        }
+    }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     for preset in presets {
         let name = preset_name(preset);
@@ -209,6 +254,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                     .collect(),
                 lamp_shadows: None,
                 clouds: false,
+                stored,
             };
             let mut command = Command::new(&executable);
             command
@@ -320,6 +366,7 @@ impl Job {
         let mut job: Job =
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
         job.check(args.benchmark_actors)?;
+        job.stored = args.benchmark_settings == Some(SettingsSource::Stored);
         let first = &job.scenes[0].scene;
         let start = first.waypoints[0];
         args.world.clone_from(&first.world);
@@ -344,9 +391,9 @@ impl Job {
         args.no_voice = true;
         args.frame_generation = Some(crate::frame_gen::FrameGenKind::Off);
         args.graphics = Some(Preset::from_str(&job.preset, false)?);
-        if !args.no_sun_shadows && args.sun_shadows.is_none() {
-            args.sun_shadows = Some(crate::shadow_rate::SunShadowMode::Quality);
-        }
+        // Both modes: the play mode's start, which a stored Sun shadows row then changes like
+        // any row (it keeps this state only for a shadow switch given on the command line).
+        args.sun_shadows = sun_shadows_at_start(args.no_sun_shadows, args.sun_shadows);
         if job.builtin {
             args.plugins = vec!["FalloutNV.esm".into()];
             args.mo2 = None;
@@ -387,6 +434,11 @@ impl Job {
         self.torture.is_some()
     }
 
+    /// `--benchmark-settings stored`.
+    pub(crate) fn stored_settings(&self) -> bool {
+        self.stored
+    }
+
     /// Without the TTW masters every scene of the job is written as skipped.
     pub(crate) fn skip_if_missing_ttw(&self, plugins: &[String]) -> Option<AppExit> {
         if !self.ttw || ttw_loaded(plugins) {
@@ -399,12 +451,13 @@ impl Job {
     }
 
     /// Lamp shadows for scene `index`: the command line's, else the stock and TTW night
-    /// routes' own.
+    /// routes' own (not with stored settings, where the player's row stands).
     fn lamp_shadows_for(&self, index: usize) -> Option<crate::light_shadows::LightShadowMode> {
         let night = matches!(
             self.scenes[index].scene.id.as_str(),
             "strip-night" | "ttw-megaton-night"
-        ) && (self.builtin || self.ttw);
+        ) && (self.builtin || self.ttw)
+            && !self.stored;
         match self.lamp_shadows {
             None if night => Some(crate::light_shadows::LightShadowMode::Performance),
             given => given,
@@ -412,10 +465,11 @@ impl Job {
     }
 
     /// Volumetric clouds for scene `index`: the preset's, and on for the enhanced stock
-    /// Hoover Dam view.
+    /// Hoover Dam view (not with stored settings, where the player's row stands).
     fn clouds_for(&self, index: usize) -> bool {
         self.clouds
-            || (self.builtin
+            || (!self.stored
+                && self.builtin
                 && self.scenes[index].scene.id == "hoover-vista"
                 && self.preset == "enhanced")
     }
@@ -432,13 +486,17 @@ impl Job {
     }
 
     /// Scene `index`'s own graphics choices, live: what a fresh process sets for it at the
-    /// start, with the previous scene's undone.
+    /// start, with the previous scene's undone. None with stored settings: the player's rows
+    /// stand for every scene.
     fn apply_scene(
         &self,
         index: usize,
         graphics: &mut crate::graphics::Graphics,
         lamps: &mut crate::light_shadows::LightShadows,
     ) {
+        if self.stored {
+            return;
+        }
         let clouds = self.clouds_for(index);
         if graphics.volumetric_clouds != clouds {
             graphics.volumetric_clouds = clouds;
@@ -532,11 +590,20 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
         torture::install(app, workload);
     }
     let shared = job.scenes.len() > 1;
+    let stored = job.stored;
     app.add_plugins(crate::pipeline_gate::PipelineGatePlugin)
         .init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
         .insert_resource(bevy::winit::WinitSettings::continuous())
         .add_systems(Update, runtime::tick.before(crate::fly::fly));
+    if stored {
+        // The rows as the INI left them, once read (settings.rs `register_for_benchmark`):
+        // nothing in the run changes them after.
+        app.add_systems(
+            PostStartup,
+            runtime::record_settings.after(nvf_play::settings::apply_stored),
+        );
+    }
     if shared {
         // The next scene goes in through door travel's reset: `enter_scene` switches the
         // worldspace and sends the travel, `world::travel` drops the loaded cells, and
@@ -572,6 +639,7 @@ fn test_job(selection: &str, process: Process) -> Job {
             .collect(),
         lamp_shadows: None,
         clouds: false,
+        stored: false,
     }
 }
 
@@ -631,6 +699,14 @@ mod tests {
         // with, and clap then drops the requirement), the option needs --benchmark.
         assert!(Args::try_parse_from(["nvforever", "--benchmark-process", "shared"]).is_err());
         assert!(parse(&["--benchmark", "all", "--benchmark-process", "warm"]).is_err());
+        // The look's source: flags unless asked; stored needs --benchmark like the others.
+        assert_eq!(args.benchmark_settings, None);
+        let stored = parse(&["--benchmark", "all", "--benchmark-settings", "stored"]).unwrap();
+        assert_eq!(stored.benchmark_settings, Some(SettingsSource::Stored));
+        let flags = parse(&["--benchmark", "all", "--benchmark-settings=flags"]).unwrap();
+        assert_eq!(flags.benchmark_settings, Some(SettingsSource::Flags));
+        assert!(parse(&["--benchmark", "all", "--benchmark-settings", "ini"]).is_err());
+        assert!(Args::try_parse_from(["nvforever", "--benchmark-settings", "stored"]).is_err());
     }
 
     #[test]
@@ -695,6 +771,66 @@ mod tests {
         assert_eq!(lamps, LightShadows::of(LightShadowMode::Quality));
         job.apply_scene(day, &mut graphics, &mut lamps);
         assert_eq!(lamps, LightShadows::of(LightShadowMode::Quality));
+    }
+
+    /// A benchmark starts its sun shadows as a `--play` run does (main.rs: on when a mode is
+    /// given or `--play` without `--no-sun-shadows`, Performance only when asked), so where
+    /// the INI has no Sun shadows row a stored run draws what the player's game draws.
+    #[test]
+    fn sun_shadows_start_as_in_the_play_mode() {
+        use crate::shadow_rate::sun_shadows_start;
+        use crate::shadow_rate::SunShadowMode::{Performance, Quality};
+        // `--no-sun-shadows` with `--sun-shadows` is refused by the command line
+        // (`conflicts_with`), so that pair is left out.
+        for (no, given) in [
+            (false, None),
+            (false, Some(Performance)),
+            (false, Some(Quality)),
+            (true, None),
+        ] {
+            let start = sun_shadows_at_start(no, given);
+            // A benchmark is not a --play run: its start goes through the mode alone, and
+            // must come out as a --play run's with the same switches (main.rs's rule).
+            assert_eq!(
+                sun_shadows_start(start.is_some(), false, no),
+                sun_shadows_start(given.is_some(), true, no),
+                "--no-sun-shadows {no}, --sun-shadows {given:?}"
+            );
+            // Performance only when asked for, as main.rs's `performance_shadows`.
+            assert_eq!(start == Some(Performance), given == Some(Performance));
+        }
+        assert_eq!(sun_shadows_at_start(false, None), Some(Quality));
+    }
+
+    #[test]
+    fn stored_settings_leave_the_players_rows_standing_in_every_scene() {
+        use crate::light_shadows::{LightShadowMode, LightShadows};
+        let mut job = test_job("all", Process::Shared);
+        job.stored = true;
+        let index = |id: &str| job.scenes.iter().position(|s| s.scene.id == id).unwrap();
+        let (night, vista) = (index("strip-night"), index("hoover-vista"));
+        assert_eq!(job.lamp_shadows_for(night), None, "no night default over the stored row");
+        assert!(!job.clouds_for(vista), "no Hoover Dam clouds over the stored row");
+        let mut graphics = crate::graphics::Graphics::preset(Preset::Enhanced);
+        graphics.volumetric_clouds = false;
+        job.apply_graphics(&mut graphics);
+        assert!(!graphics.volumetric_clouds);
+        // The rows as the INI set them stay as they are, scene after scene.
+        graphics.volumetric_clouds = true;
+        let mut lamps = LightShadows::of(LightShadowMode::Quality);
+        for scene in [night, vista, 0] {
+            job.apply_scene(scene, &mut graphics, &mut lamps);
+            assert!(graphics.volumetric_clouds);
+            assert_eq!(lamps, LightShadows::of(LightShadowMode::Quality));
+        }
+        // A lamp shadow mode given on the command line still holds.
+        job.lamp_shadows = Some(LightShadowMode::Performance);
+        assert_eq!(job.lamp_shadows_for(night), Some(LightShadowMode::Performance));
+        // The flags run keeps its own choices.
+        job.stored = false;
+        job.lamp_shadows = None;
+        assert_eq!(job.lamp_shadows_for(night), Some(LightShadowMode::Performance));
+        assert!(job.clouds_for(vista));
     }
 
     #[test]

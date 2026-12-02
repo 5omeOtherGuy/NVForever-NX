@@ -328,3 +328,94 @@ fn mirror_published_cache_clears_stale_emitter_when_placed_particles_disappear()
     assert!(node_without.info.as_ref().and_then(|i| i.emitter).is_none());
     assert!(app.world().resource::<CacheTestMemory>().0.published_models.contains_key(&(R, ModelView::Reference)));
 }
+
+const CREATED_ACTOR: u32 = 0xFF00_0001;
+
+/// The player's root (watched at startup, as `nvf-play`'s script.rs does before any
+/// script runs) and a created (0xFF) actor's rig; `nif_scripts` is what the load order's
+/// scripts give (`GameData::scripts_use_nif_blocks`, set by `Game::new`).
+fn created_actor_app(nif_scripts: bool) -> App {
+    let mut app = App::new();
+    app.init_resource::<Assets<NifMaterial>>();
+    app.init_resource::<Assets<Mesh>>();
+
+    let forms = Box::leak(Box::<fnv_sim::FormStore>::default());
+    let refs = Box::leak(Box::<fnv_sim::RefTable>::default());
+    let mut game = crate::outfits::tests::game(fnv_sim::World::new(forms, refs, Default::default()));
+    assert!(!game.scene.tells_created_trees(), "an empty load order has no NIF block script");
+    game.scene = fnv_game::nif_blocks::SceneMirror::for_load_order(nif_scripts);
+    game.scene.watch(FormId::PLAYER_REF);
+
+    let player_root = app
+        .world_mut()
+        .spawn((RefVisual(FormId::PLAYER_REF.0), Name::new("PlayerRoot"), Transform::IDENTITY, GlobalTransform::IDENTITY))
+        .id();
+    let _player_child = app
+        .world_mut()
+        .spawn((Name::new("Head"), Transform::IDENTITY, GlobalTransform::IDENTITY, ChildOf(player_root)))
+        .id();
+
+    let created_root = app
+        .world_mut()
+        .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+        .id();
+    let created_bone = app
+        .world_mut()
+        .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY, ChildOf(created_root)))
+        .id();
+    let skel = nvf_assets::actor::PreparedSkeleton {
+        names: vec![Some("Scene Root".into()), Some("Bip01 Head".into())],
+        parents: vec![None, Some(0)],
+        locals: vec![Transform::IDENTITY, Transform::IDENTITY],
+        ..Default::default()
+    };
+    app.world_mut().entity_mut(created_root).insert(ActorRig {
+        reference: CREATED_ACTOR,
+        base: 0x0010_0001,
+        body: 0x0010_0001,
+        skeleton: "test.nif".into(),
+        skel: std::sync::Arc::new(skel),
+        nodes: vec![created_root, created_bone],
+        base_scale: 1.0,
+    });
+
+    app.insert_resource(CacheTestGame(game))
+        .insert_resource(CacheTestMemory::default())
+        .add_systems(Update, produce_with_cache);
+    app
+}
+
+#[test]
+fn load_order_with_nif_scripts_mirrors_created_actor_before_any_script_asks() {
+    let mut app = created_actor_app(true);
+    // Frame 1: no script has called a NIF block function or asked about the created
+    // actor, yet its tree is told, so a script's first read finds it (#2133, #5247).
+    app.update();
+    let game = &app.world().resource::<CacheTestGame>().0;
+    assert!(game.scene.tells_created_trees());
+    assert!(!game.scene.is_watched(FormId(CREATED_ACTOR)), "told without being watched");
+    assert!(game.scene.has_tree(FormId(CREATED_ACTOR), ModelView::Reference));
+    assert!(app.world().resource::<CacheTestMemory>().0.published_models.contains_key(&(CREATED_ACTOR, ModelView::Reference)));
+}
+
+#[test]
+fn load_order_without_nif_scripts_walks_no_created_actor_tree() {
+    let mut app = created_actor_app(false);
+    // Only the player is watched (startup); the created actor's tree is not walked.
+    app.update();
+    app.update();
+    {
+        let game = &app.world().resource::<CacheTestGame>().0;
+        assert!(!game.scene.tells_created_trees());
+        assert!(game.scene.is_watched(FormId::PLAYER_REF));
+        assert!(!game.scene.has_tree(FormId(CREATED_ACTOR), ModelView::Reference));
+        assert!(!app.world().resource::<CacheTestMemory>().0.published_models.contains_key(&(CREATED_ACTOR, ModelView::Reference)));
+    }
+    // A question about it watches it: told from the next frame, as any other reference;
+    // the load order's answer stays.
+    let _ = app.world_mut().resource_mut::<CacheTestGame>().0.scene.node_for_model(FormId(CREATED_ACTOR), ModelView::Reference, "Bip01 Head");
+    app.update();
+    let game = &app.world().resource::<CacheTestGame>().0;
+    assert!(!game.scene.tells_created_trees());
+    assert!(game.scene.has_tree(FormId(CREATED_ACTOR), ModelView::Reference));
+}

@@ -45,6 +45,7 @@ mod observer;
 mod nif_cmd;
 mod pbr_check;
 mod pbr_cmd;
+mod pbr_survey;
 mod phys_cmd;
 mod quest_sweep;
 mod save_cmd;

@@ -215,20 +215,9 @@ fn size_text(n: usize) -> String {
 
 /// Where a hand report goes, or why it cannot go (module notes).
 fn endpoint() -> Result<String, String> {
-    let trimmed = |s: String| s.trim().trim_end_matches('/').to_string();
-    if let Some(e) = std::env::var("NVF_REPORTS_ENDPOINT").ok().filter(|v| !v.trim().is_empty()) {
-        return Ok(trimmed(e));
-    }
-    if let Some(why) = super::forced_off(super::DEVELOPER_DATA.get().copied().unwrap_or(false)) {
-        return Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)"));
-    }
-    if let Some(e) = EngineHome::user().and_then(|h| Reports::load(&h).endpoint) {
-        return Ok(trimmed(e));
-    }
-    if super::OFFICIAL_BUILD || super::production_allowed() {
-        return Ok(upload::DEFAULT_ENDPOINT.to_string());
-    }
-    Err("This build does not send reports: only official releases send to the project's server".to_string())
+    let env = std::env::var("NVF_REPORTS_ENDPOINT").ok();
+    let ini = EngineHome::user().and_then(|h| Reports::load(&h).endpoint);
+    super::hand_destination(env.as_deref(), super::forced_off(super::developer_data()), ini.as_deref(), super::OFFICIAL_BUILD, super::production_allowed())
 }
 
 pub fn add(app: &mut App) {

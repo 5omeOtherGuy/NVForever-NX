@@ -33,6 +33,8 @@ enum Page {
     Game,
     /// Co-op: what it is and Play Co-Op (the game's main menu, where co-op is turned on).
     Coop,
+    /// Benchmark (#5085): runs the engine's benchmark and shows the newest result.
+    Benchmark,
 }
 
 enum NewsState {
@@ -329,9 +331,60 @@ pub struct App {
     newest: Option<NewestSave>,
     exe: Option<PathBuf>,
     child: Option<Child>,
+    // The Benchmark page (#5085, src/bench.rs).
+    /// A press of Run while its runs go; `None` when no benchmark runs.
+    bench: Option<BenchPress>,
+    /// The look picked on the page: "My settings", else the fixed preset.
+    bench_mine: bool,
+    bench_preset: crate::bench::Preset,
+    /// The newest press's results, read when the page opens and after a press (`None`: not
+    /// read yet).
+    bench_results: Option<Vec<(crate::bench::Found, String)>>,
+    /// How the last press ended, shown under Run.
+    bench_said: Option<(String, bool)>,
     /// Test aid: `NVF_LAUNCHER_SHOT=<file.png>[;page]` saves the window once the news has
-    /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop).
+    /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop, benchmark).
     shot: Option<(PathBuf, u32)>,
+}
+
+/// One press of the Benchmark page's Run: what every run of it starts with, its runs and the
+/// one going.
+struct BenchPress {
+    setup: BenchSetup,
+    chain: crate::bench::Chain,
+    run: BenchRun,
+}
+
+/// What every run of a press starts with: the same program, mod folders, look and window.
+struct BenchSetup {
+    exe: PathBuf,
+    layers: Vec<PathBuf>,
+    look: crate::bench::Look,
+    window: Vec<String>,
+    /// `<home>/benchmarks`.
+    benchmarks: PathBuf,
+    /// The press's folder name; each run's folder is made from it (`bench::out_dir`).
+    id: String,
+}
+
+/// One driver process of a press.
+struct BenchRun {
+    child: Child,
+    rx: Receiver<String>,
+    /// The driver's lines so far (the newest 200).
+    lines: Vec<String>,
+    out: PathBuf,
+    started: std::time::Instant,
+}
+
+impl BenchSetup {
+    /// Start the driver for `suite` into its own new folder.
+    fn start(&self, suite: crate::bench::Suite) -> std::io::Result<BenchRun> {
+        let out = crate::bench::out_dir(&self.benchmarks, &self.id, suite);
+        let args = crate::bench::Request { suite, look: self.look, window: &self.window, out: &out }.args();
+        let (child, rx) = crate::bench::spawn(&self.exe, &args, &self.layers)?;
+        Ok(BenchRun { child, rx, lines: Vec::new(), out, started: std::time::Instant::now() })
+    }
 }
 
 /// A row of the mod list (`fnv_install::mod_order`): a mod folder or a separator. A locked
@@ -552,6 +605,11 @@ impl App {
             newest: None,
             exe: None,
             child: None,
+            bench: None,
+            bench_mine: false,
+            bench_preset: crate::bench::Preset::Vanilla,
+            bench_results: None,
+            bench_said: None,
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
         };
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
@@ -559,6 +617,7 @@ impl App {
             Ok("mods") => Page::Mods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
+            Ok("benchmark") => Page::Benchmark,
             Ok("update") => {
                 app.upd_open = true;
                 Page::Home
@@ -815,7 +874,15 @@ impl App {
 
     // ---- Starting ----
 
+    /// Whether the game or a benchmark runs: the starts, Apply, the updater and the reports'
+    /// deletion wait for either.
     fn running(&mut self) -> bool {
+        let game = self.game_running();
+        let bench = self.poll_benchmark();
+        game || bench
+    }
+
+    fn game_running(&mut self) -> bool {
         match &mut self.child {
             Some(c) => match c.try_wait() {
                 Ok(None) => true,
@@ -838,10 +905,14 @@ impl App {
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context, start: Start) {
+    /// The checks before the game or a benchmark starts, shared by Play and the Benchmark
+    /// page's Run: no update being installed, the Mods page's lists stored, the Settings page's
+    /// edits saved (a "My settings" benchmark reads them), a game folder known (else its page
+    /// asks), the program found. The program, when the start may go ahead.
+    fn ready_to_start(&mut self) -> Option<PathBuf> {
         if matches!(self.upd, Upd::Installing | Upd::Closing) {
             self.message = Some(("The update is being installed: play once it is done.".into(), true));
-            return;
+            return None;
         }
         if self.play_dirty_ask {
             self.play_dirty_ask = false;
@@ -849,14 +920,14 @@ impl App {
             self.remember_lists();
             if self.page_unsaved() {
                 self.message = Some(("The mod list could not be stored, so the game was not started.".into(), true));
-                return;
+                return None;
             }
         }
         if !self.edits.is_empty() {
             let r = self.save_settings();
             if r.is_err() {
                 self.after_write(r, None);
-                return;
+                return None;
             }
             self.after_write(r, None);
         }
@@ -865,12 +936,20 @@ impl App {
         if !self.folder_known() {
             self.page = Page::Game;
             self.message = Some((NEEDS_FOLDER_FIRST.into(), true));
+            return None;
+        }
+        let exe = self.exe.clone();
+        if exe.is_none() {
+            self.message = Some((format!("{} was not found beside the launcher: pick it on the Game folder page.", launch::GAME_EXE), true));
+        }
+        exe
+    }
+
+    fn start(&mut self, ctx: &egui::Context, start: Start) {
+        if self.bench.is_some() {
             return;
         }
-        let Some(exe) = self.exe.clone() else {
-            self.message = Some((format!("{} was not found beside the launcher: pick it on the Game folder page.", launch::GAME_EXE), true));
-            return;
-        };
+        let Some(exe) = self.ready_to_start() else { return };
         let layers = self.home.as_ref().map(|h| plugins::mod_content_layers(&h.mods())).unwrap_or_default();
         match launch::spawn(&exe, &start, &layers) {
             Ok(c) => {
@@ -896,7 +975,7 @@ impl App {
         ui.heading("Co-op");
         ui.label(RichText::new(COOP_ABOUT).color(WEAK));
         ui.add_space(8.0);
-        let running = self.child.is_some();
+        let running = self.child.is_some() || self.bench.is_some();
         ui.add_enabled_ui(self.exe.is_some() && !running, |ui| {
             if big_button(ui, "Play Co-Op", "the main menu: then host or join", true, 58.0).clicked() {
                 self.start_coop(ui.ctx());
@@ -911,8 +990,216 @@ impl App {
         }
     }
 
+    // ---- The Benchmark page (#5085, src/bench.rs) ----
+
+    fn bench_look(&self) -> crate::bench::Look {
+        if self.bench_mine {
+            crate::bench::Look::Mine
+        } else {
+            crate::bench::Look::Fixed(self.bench_preset)
+        }
+    }
+
+    /// Run: the New Vegas scenes, then the TTW scenes when TTW is on in the load order, with
+    /// the page's look for both. The launcher stays open (CloseOnPlay is the game's) to show
+    /// the result. There is no Stop: closing the benchmark's window stops it, as stopping the
+    /// driver would leave its scene process running.
+    fn start_benchmark(&mut self) {
+        if self.bench.is_some() || self.child.is_some() {
+            return;
+        }
+        let Some(exe) = self.ready_to_start() else { return };
+        let Some(home) = self.home.clone() else {
+            self.message = Some(("No home folder (Documents) was found, so the benchmark has nowhere to put its result.".into(), true));
+            return;
+        };
+        let look = self.bench_look();
+        // The INI as it is now: the Settings page's edits were saved just before.
+        let ini = std::fs::read_to_string(home.config_file()).unwrap_or_else(|_| self.ini_text.clone());
+        let window = if look == crate::bench::Look::Mine { crate::bench::window_args(&ini) } else { Vec::new() };
+        let setup = BenchSetup {
+            exe,
+            layers: plugins::mod_content_layers(&home.mods()),
+            look,
+            window,
+            benchmarks: home.root.join(crate::bench::RESULTS_DIR),
+            id: uuid::Uuid::new_v4().to_string(),
+        };
+        let chain = crate::bench::Chain::new(self.ttw_active() == Some(true));
+        match setup.start(chain.suite()) {
+            Ok(run) => {
+                self.bench = Some(BenchPress { setup, chain, run });
+                self.bench_said = None;
+                self.message = Some((BENCH_STARTED.into(), false));
+            }
+            Err(e) => self.message = Some((format!("{}: {e}", setup.exe.display()), true)),
+        }
+    }
+
+    /// Follow the press: the driver's lines, and when a run ends, the next run or the press's
+    /// end. Whether a benchmark still runs.
+    fn poll_benchmark(&mut self) -> bool {
+        let Some(press) = &mut self.bench else { return false };
+        while let Ok(line) = press.run.rx.try_recv() {
+            push_bench_line(&mut press.run.lines, line);
+        }
+        let ended = match press.run.child.try_wait() {
+            Ok(None) => return true,
+            Ok(Some(status)) => Ok(status),
+            Err(e) => Err(e.to_string()),
+        };
+        let Some(mut press) = self.bench.take() else { return false };
+        // The driver has ended, after its scene processes: the rest of its lines are in the
+        // pipe or on their way, and the reader stops at the pipe's end.
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while let Ok(line) = press.run.rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            push_bench_line(&mut press.run.lines, line);
+        }
+        let wrote = matches!(&ended, Ok(s) if s.success()) && press.run.out.join(crate::bench::RESULT_FILE).is_file();
+        let total = press.chain.total();
+        let end = match press.chain.ended(wrote) {
+            crate::bench::Next::Run(next) => match press.setup.start(next) {
+                Ok(run) => {
+                    press.run = run;
+                    self.bench = Some(press);
+                    return true;
+                }
+                Err(e) => (crate::bench::stopped_message(next, total, &format!("{} could not be started: {e}", press.setup.exe.display()), None), true),
+            },
+            crate::bench::Next::Finished => (BENCH_FINISHED.to_string(), false),
+            crate::bench::Next::Stopped(suite) => {
+                let reason = crate::bench::failure(&press.run.lines).map(str::to_string).unwrap_or_else(|| match &ended {
+                    Ok(s) => crate::bench::exit_reason(s.code(), s.success()),
+                    Err(e) => e.clone(),
+                });
+                let kept = press.run.out.is_dir().then_some(press.run.out.as_path());
+                (crate::bench::stopped_message(suite, total, &reason, kept), true)
+            }
+        };
+        self.bench_said = Some(end.clone());
+        self.message = Some(end);
+        // Read the newest results again (this press's, when it wrote any).
+        self.bench_results = None;
+        false
+    }
+
+    /// The Benchmark page: what the benchmark does, Run with its look, and the newest result.
+    fn benchmark_page(&mut self, ui: &mut egui::Ui) {
+        if self.bench_results.is_none() {
+            let found = self.home.as_ref().map(|h| crate::bench::last_press(&h.root.join(crate::bench::RESULTS_DIR))).unwrap_or_default();
+            self.bench_results = Some(found.into_iter().filter_map(|f| crate::bench::read_result(&f.dir).map(|text| (f, text))).collect());
+        }
+        let ttw = self.ttw_active() == Some(true);
+        let suites = crate::bench::suites(ttw);
+        let busy = self.child.is_some() || self.bench.is_some();
+        ui.heading("Benchmark");
+        ui.label(RichText::new(BENCH_ABOUT).color(WEAK));
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Run").strong());
+            ui.label(bench_scenes_line(ttw));
+            ui.add_space(6.0);
+            ui.label(RichText::new("Settings").strong());
+            ui.add_enabled_ui(self.bench.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.bench_mine, false, "Fixed look");
+                    ui.add_enabled_ui(!self.bench_mine, |ui| {
+                        for p in [crate::bench::Preset::Vanilla, crate::bench::Preset::Enhanced] {
+                            ui.selectable_value(&mut self.bench_preset, p, p.label());
+                        }
+                    });
+                });
+                ui.label(RichText::new(BENCH_FIXED).small().color(WEAK));
+                ui.radio_value(&mut self.bench_mine, true, "My settings");
+                ui.label(RichText::new(BENCH_MINE).small().color(WEAK));
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new(BENCH_BASE_ONLY).small().color(WEAK));
+            if ttw {
+                ui.label(RichText::new(BENCH_TTW_MODS).small().color(WEAK));
+            }
+            let minutes: u64 = suites.iter().map(|s| s.minutes()).sum();
+            ui.label(RichText::new(BENCH_TIME.replace("{n}", &minutes.to_string())).small().color(WEAK));
+            ui.add_space(8.0);
+            let names: Vec<&str> = suites.iter().map(|s| s.name()).collect();
+            let sub = format!("{} · {}", names.join(" + "), self.bench_look().label());
+            ui.add_enabled_ui(self.exe.is_some() && !busy, |ui| {
+                if big_button(ui, "Run benchmark", &sub, true, 58.0).clicked() {
+                    self.start_benchmark();
+                }
+            });
+            if self.exe.is_none() {
+                ui.label(RichText::new(format!("{} was not found beside the launcher: pick it on the Game folder page.", launch::GAME_EXE)).color(BAD));
+            }
+            if let Some(press) = &self.bench {
+                let progress = press.run.lines.iter().rev().find_map(|l| crate::bench::progress(l));
+                ui.add_space(4.0);
+                ui.label(RichText::new(crate::bench::running_line(&press.chain, progress, press.run.started.elapsed())).color(GOLD));
+                ui.label(RichText::new(BENCH_STOP).small().color(WEAK));
+            } else if let Some((m, bad)) = &self.bench_said {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(m).color(if *bad { BAD } else { GOOD })).wrap());
+            }
+        });
+        ui.add_space(8.0);
+        let benchmarks = self.home.as_ref().map(|h| h.root.join(crate::bench::RESULTS_DIR)).filter(|d| d.is_dir());
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Last result").strong());
+                if let Some(dir) = &benchmarks {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("All results").on_hover_text(dir.display().to_string()).clicked() {
+                            launch::open_folder(dir);
+                        }
+                    });
+                }
+            });
+            let results = self.bench_results.as_deref().unwrap_or_default();
+            if results.is_empty() {
+                ui.label(RichText::new("No result yet.").color(WEAK));
+            }
+            let now = std::time::SystemTime::now();
+            for (i, (found, text)) in results.iter().enumerate() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(found.suite.name()).strong().color(GOLD));
+                    ui.label(RichText::new(crate::bench::age(now, found.when)).small().color(WEAK));
+                    if ui.small_button("Open folder").on_hover_text(found.dir.display().to_string()).clicked() {
+                        launch::open_folder(&found.dir);
+                    }
+                });
+                // The stats table is wide: it scrolls sideways inside the card.
+                egui::ScrollArea::horizontal().id_salt(("bench-result", i)).show(ui, |ui| {
+                    CommonMarkViewer::new().show(ui, &mut self.md, text);
+                });
+            }
+        });
+    }
+
     fn save_settings(&mut self) -> Result<(), String> {
         self.write_ini(|text| catalog::with_edits(text, &self.edits))
+    }
+}
+
+/// Keep the newest 200 of a run's driver lines.
+fn push_bench_line(lines: &mut Vec<String>, line: String) {
+    if lines.len() >= 200 {
+        lines.remove(0);
+    }
+    lines.push(line);
+}
+
+/// The Benchmark page's line on what Run measures: the New Vegas scenes, then the TTW scenes
+/// when TTW is on (no TTW words when it is not).
+fn bench_scenes_line(ttw: bool) -> String {
+    use crate::bench::Suite;
+    let nv = format!("The {} New Vegas scenes", Suite::NewVegas.scenes());
+    if ttw {
+        format!("{nv}, then the {} {} scenes: two runs, one after the other.", Suite::Ttw.scenes(), Suite::Ttw.name())
+    } else {
+        format!("{nv}.")
     }
 }
 
@@ -959,6 +1246,13 @@ impl eframe::App for App {
                 });
             }
             Page::Coop => self.coop_page(ui),
+            Page::Benchmark => {
+                let w = ui.available_width();
+                egui::ScrollArea::vertical().id_salt("benchmark-page").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(w);
+                    self.benchmark_page(ui);
+                });
+            }
         });
         self.separator_window(ctx);
         self.quick_window(ctx);
@@ -1115,12 +1409,16 @@ impl App {
         egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(12))).show(root, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP")] {
+            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP"), (Page::Benchmark, "BENCHMARK")] {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
                     self.message = None;
                     if page == Page::Mods {
                         self.enter_mods();
+                    }
+                    if page == Page::Benchmark {
+                        // Read the results again: a run from the command line adds one too.
+                        self.bench_results = None;
                     }
                 }
             }
@@ -1182,6 +1480,7 @@ impl App {
                             }
                         });
                         let (title, sub, start) = match &self.newest {
+                            _ if running && self.bench.is_some() => ("Benchmarking…".to_string(), "the benchmark window is open".to_string(), None),
                             _ if running => ("Running…".to_string(), "the game is open".to_string(), None),
                             Some(s) => ("Continue".to_string(), format!("{} · {}", s.name, s.detail), Some(Start::Load(s.path.clone()))),
                             None => ("Play".to_string(), "new game from the main menu".to_string(), Some(Start::MainMenu)),
@@ -1239,6 +1538,19 @@ const COOP_START: Start = Start::MainMenu;
 
 /// The Co-op page's text: the game's own menu names (nvf-play `lobby.rs`, `main_menu.rs`, `pause.rs`).
 const COOP_ABOUT: &str = "Play the Mojave with friends: one player hosts a lobby and the others join it with its code. Co-op is off until you turn it on in the game's Settings, under Gameplay, with the Co-op row. The host then loads a game, opens the pause menu's Co-op and picks Create Lobby; friends (they turn Co-op on too) pick Join Lobby on their main menu and type the code.";
+
+/// The Benchmark page's words (#5085): our own, in English as the rest of the launcher.
+const BENCH_ABOUT: &str = "Measures how smoothly NVForever runs on this PC: a camera flies the same route through each scene while every frame's time is recorded. Close other programs first.";
+/// The fixed look: the benchmark's own window (engine `--size`'s default, checked by a test).
+const BENCH_FIXED: &str = "The same on every PC, in the benchmark's 1280×800 window: compare results between PCs and builds.";
+const BENCH_MINE: &str = "Your Graphics and Display settings from NVForever.ini, at your resolution and full-screen choice. Compares only with runs of the same settings.";
+/// The stock scenes clear the mod folders and load the base game (engine `Job::builtin`).
+const BENCH_BASE_ONLY: &str = "The New Vegas scenes load the base game only: your mods are not used.";
+const BENCH_TTW_MODS: &str = "The Tale of Two Wastelands scenes use your load order and mods.";
+const BENCH_TIME: &str = "Takes about {n} minutes. The benchmark opens its own window: leave the PC alone while it runs, and close that window to stop it.";
+const BENCH_STOP: &str = "Close the benchmark's window to stop it.";
+const BENCH_STARTED: &str = "The benchmark is starting…";
+const BENCH_FINISHED: &str = "Benchmark finished.";
 
 /// A page button of the left bar; the open page's has a gold edge and mark.
 fn load_mod_rows(home: &EngineHome) -> Vec<ModRow> {
@@ -6042,6 +6354,19 @@ mod tests {
         let pause = std::fs::read_to_string(format!("{root}pause.rs")).unwrap();
         assert!(lobby.contains("group: crate::pause::GROUP_MENUS"));
         assert!(pause.contains("pub const GROUP_MENUS: &str = \"Gameplay\";") && COOP_ABOUT.contains("Gameplay") && COOP_ABOUT.contains("Settings"));
+    }
+
+    /// #5085: the Benchmark page names TTW only when it runs TTW's scenes, and its fixed look's
+    /// window is the engine's benchmark window (`--size`'s default).
+    #[test]
+    fn benchmark_page_words() {
+        assert_eq!(bench_scenes_line(false), "The 5 New Vegas scenes.");
+        assert!(!bench_scenes_line(false).contains("Tale of Two") && !bench_scenes_line(false).contains("TTW"));
+        assert_eq!(bench_scenes_line(true), "The 5 New Vegas scenes, then the 3 Tale of Two Wastelands scenes: two runs, one after the other.");
+        let main = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/main.rs")).unwrap();
+        let size = main.split_once("\n    size: String,").and_then(|(before, _)| before.lines().last()).and_then(|l| l.split('"').nth(1)).unwrap();
+        assert!(size.contains('x') && BENCH_FIXED.contains(&size.replace('x', "×")), "{size}");
+        assert!(BENCH_TIME.contains("{n}"));
     }
 
     /// #3117: the close guard holds the window only during the swap; once the new launcher

@@ -96,10 +96,19 @@ fn exit_race_aid(value: Option<&str>) -> bool {
 /// NVIDIA's driver, before #1825's fix, the real poller doing this ended every run in SIGSEGV
 /// (the module comment). The smoke scenario `exit-race-aid` runs it.
 fn start_exit_race(device: wgpu::Device) {
-    let spawned = std::thread::Builder::new().name("nvf-test-exit-race".into()).spawn(move || loop {
-        std::thread::sleep(PERIOD);
-        let _gate = GATE.read().unwrap_or_else(PoisonError::into_inner);
-        let _ = device.poll(wgpu::PollType::Poll);
+    let spawned = std::thread::Builder::new().name("nvf-test-exit-race".into()).spawn(move || {
+        let mut said = false;
+        loop {
+            std::thread::sleep(PERIOD);
+            let _gate = GATE.read().unwrap_or_else(PoisonError::into_inner);
+            // It goes on after a failed poll (the device may be lost; the driver is still
+            // there), but says so once: a quiet aid would read as an exit that holds.
+            if let Err(e) = device.poll(wgpu::PollType::Poll) {
+                if !std::mem::replace(&mut said, true) {
+                    warn!("test aid NVF_PLAY_TEST_EXIT_RACE: a poll failed ({e}); polling on");
+                }
+            }
+        }
     });
     match spawned {
         Ok(_) => warn!("test aid: a thread polls the GPU device until the process ends (NVF_PLAY_TEST_EXIT_RACE)"),

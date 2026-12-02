@@ -28,9 +28,10 @@ An expectation is written in the scenario file as a string or as a table:
   (`linux`, `windows`, `macos`). On a platform the table does not name the expectation
   is judged as if it had no mark: a missing line is a failure, and a pass is not
   reported as one to drop.
-- A scenario's `exit_known_failing` (a string or the same platform table) marks its exit
-  code the same way: another code than `exit` is KNOWN where marked (a known crash at exit,
-  #5282), and the right one is reported so the mark can go. A launch error stays a failure.
+- A scenario's `exit_known_failing` (a string or the same platform table) with `known_exit`
+  marks its exit code the same way: exactly `known_exit` (the code the known bug gives, e.g.
+  -11 for a crash at exit, #5282) is KNOWN where marked, any other wrong code still fails, and
+  `exit` is reported so the mark can go. A launch error stays a failure.
 """
 from __future__ import annotations
 

@@ -491,7 +491,8 @@ def judge(s: Scenario, lines: list[str], exit_code: int | None, launch_error: st
     if launch_error:
         outs.append(Outcome(False, None, "launch", launch_error))
     elif exit_code != s.exit:
-        outs.append(Outcome(False, reason_on(s.exit_known_failing, platform), "exit", f"exit code {exit_code}, want {s.exit}",
+        known = reason_on(s.exit_known_failing, platform) if exit_code == s.known_exit else None
+        outs.append(Outcome(False, known, "exit", f"exit code {exit_code}, want {s.exit}",
                             context=[ln for ln in lines if "error" in ln.lower() or "panicked" in ln][-3:]))
     elif reason_on(s.exit_known_failing, platform):
         outs.append(Outcome(True, reason_on(s.exit_known_failing, platform), "ok", f"exit code {s.exit}"))

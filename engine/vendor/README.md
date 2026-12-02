@@ -342,6 +342,18 @@ per-view visibility filter of pending entries were tried with it and dropped: th
 `pipboy-first-open` scenarios passed with a clean first opening without them
 (2026-11-07).
 
+Another change (#5340), in `src/material.rs`, marked `NVForever moving transparent sort`:
+`queue_material_meshes` takes the sort centre of every retained transparent and
+transmissive item again each frame from its mesh's current transform
+(`refresh_sort_center`). Upstream keeps the centre an item was queued with, and a mesh
+that only moves is not queued again, so a moving blended mesh sorted by where it was when
+it was last queued. The sky's parts follow the camera, and a cloud layer is queued again
+whenever its material changes (its scroll, a few times a second), so each layer sorted
+by a different past camera position: walking, a layer fell behind the sky dome for single
+frames (the owner's Lonesome Road capture, 2026-12-02; 300 screenshots 1/60 s apart at the
+spot: 19-26 frames with a whole layer gone before, none after). Drop it when upstream
+refreshes retained sort keys for moved meshes.
+
 Another change (held shadow maps, docs/design/frame-rate-audit.md §9 and §10; the game's
 Sun shadows' Performance mode and staggered cascades, nvforever shadow_rate.rs), marked
 `NVForever held shadow maps`:

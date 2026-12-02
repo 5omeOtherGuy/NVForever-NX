@@ -883,6 +883,10 @@ that also have operators; observer check §8 item 3].
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].
 
+[design] Before dispatching ContainerMenu or BarterMenu open callbacks, NVForever
+builds and evaluates that menu's tiles so the callbacks can read them. The
+ordinary frame update retires closed menu trees.
+
 ### 6.1 Structural `childcount` in expressions
 
 [observed: installed Vanilla UI Plus menu XML, 2026-11-17] Its StartMenu

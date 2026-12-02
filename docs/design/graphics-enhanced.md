@@ -2827,6 +2827,11 @@ culls, extracts and queues every face view every frame.
     NPCs, the player's own body and a re-dress all get this, because the part's `PartUse`
     carries it into `spawn_parts` (`actors::is_internal_head_part`). Outdoors the eyes and
     mouth no longer cast into the sun's map either, a small change to the default look.
+  - The head itself is drawn from both sides in the shadow maps (`NifSurface::shadow_both_sides`),
+    the camera's passes keeping its culling: its mesh is open at the eyes and the mouth
+    [observed: `headhuman.nif`'s open edges], and with the parts behind them out of the maps
+    light came through in the shape of an eye (#5423). The inside of the skull closes them
+    [design].
   - `NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0` draws every map every frame, for comparing.
 
 **Cost** [observed 2026-11-18: RTX 5090, 1280 × 720, the Prospector Saloon at 22:00, 24

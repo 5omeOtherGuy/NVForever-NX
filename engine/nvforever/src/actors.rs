@@ -547,6 +547,15 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
                 }
             }
         }
+        // The head's mesh is open at the eyes and the mouth, and the parts behind cast no
+        // shadow (`is_internal_head_part`): its inside closes the openings in the shadow
+        // maps (#5423). Before the tint, whose copy keeps it.
+        if p.role == "head:head" {
+            let mut cache = world.facegen.lock().expect("facegen cache");
+            for (i, _) in part.shapes.iter().enumerate().filter(|(_, s)| !s.cap) {
+                materials[i] = cache.shadow_closed(&mut ctx.models.materials, &materials[i]);
+            }
+        }
         let mut meshes = vec![None; part.shapes.len()];
         if let Some(shape) = &shape {
             let _span = info_span!("actor::facegen_morph").entered();

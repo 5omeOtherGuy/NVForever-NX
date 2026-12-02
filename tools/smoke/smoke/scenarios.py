@@ -33,14 +33,14 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .expect import Expect, ScenarioError
+from .expect import Expect, ScenarioError, mark
 
 GAME, TOOL = "game", "tool"
 PLATFORMS = ("linux", "windows", "macos")  # what a scenario's `platforms` may name
 SCENARIO_KEYS = {
     "name", "kind", "source", "areas", "paths", "args", "run_seconds", "env", "launch", "offset",
     "expect", "expect_file", "order", "forbid", "manual", "requires", "data_files", "platforms", "commands", "exit", "note",
-    "timeout", "ends", "front", "serve", "messages",
+    "timeout", "ends", "front", "serve", "messages", "exit_known_failing",
 }
 NO_MESSAGES = "--no-messages"  # added to every `--play` game scenario without `messages = true`
 SERVE_KEYS = {"status", "body"}
@@ -81,6 +81,9 @@ class Scenario:
     platforms: list[str] = field(default_factory=list)  # systems it runs on (empty: any)
     commands: list[list[str]] = field(default_factory=list)  # tool scenarios: fnvtool arguments
     exit: int = 0
+    # `known_failing` for the exit code (a crash at exit that is a known bug, #5282): an exit
+    # code other than `exit` is KNOWN where marked, and the right one is reported to drop it.
+    exit_known_failing: str | dict[str, str] | None = None
     note: str = ""
     timeout: float = 0.0  # seconds; 0 = derived from run_seconds
     ends: str = "run finished"  # game scenarios: the line the run ends with (always expected)
@@ -182,6 +185,7 @@ def parse_scenario(d: dict, base: Path | None = None) -> Scenario:
         raise ScenarioError(f"{name}: platforms takes {sorted(PLATFORMS)}, not {bad}")
     s.commands = [[str(a) for a in c] for c in d.get("commands", [])]
     s.exit = int(d.get("exit", 0))
+    s.exit_known_failing = mark(d.get("exit_known_failing"), f"{name}.exit_known_failing")
     s.timeout = float(d.get("timeout", 0))
     front = d.get("front", False)
     if not isinstance(front, bool):

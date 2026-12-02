@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .expect import Outcome, check_forbid, check_one, check_order, clean
+from .expect import Outcome, check_forbid, check_one, check_order, clean, reason_on
 from .front import Front
 from .plan import Launch, fmt
 from .scenarios import GAME, Scenario
@@ -491,8 +491,10 @@ def judge(s: Scenario, lines: list[str], exit_code: int | None, launch_error: st
     if launch_error:
         outs.append(Outcome(False, None, "launch", launch_error))
     elif exit_code != s.exit:
-        outs.append(Outcome(False, None, "exit", f"exit code {exit_code}, want {s.exit}",
+        outs.append(Outcome(False, reason_on(s.exit_known_failing, platform), "exit", f"exit code {exit_code}, want {s.exit}",
                             context=[ln for ln in lines if "error" in ln.lower() or "panicked" in ln][-3:]))
+    elif reason_on(s.exit_known_failing, platform):
+        outs.append(Outcome(True, reason_on(s.exit_known_failing, platform), "ok", f"exit code {s.exit}"))
     outs += [check_one(e, lines, platform) for e in s.expect]
     for seq in s.order:
         outs += check_order(seq, lines, platform)

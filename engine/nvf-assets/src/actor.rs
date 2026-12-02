@@ -2168,7 +2168,7 @@ mod tests {
 
 /// Keep one more string of a node: a node can carry several extra-data strings of one
 /// name, each on a line of its entry [observed 2026-12-02, `fnvtool nif decode` of
-/// `meshes\weaponshandhandle\minigun.nif` in Fallout - Meshes.bsa: its `Backpack` node has two
+/// `meshes\weapons\2handhandle\minigun.nif` in Fallout - Meshes.bsa: its `Backpack` node has two
 /// `UPB` strings, `Bip01 Spine2` and then its collision properties (`ColGroupInfo = ...`);
 /// keeping only the last lost the bone, and the pack was drawn at the weapon node, beside
 /// the hand (#5327)].

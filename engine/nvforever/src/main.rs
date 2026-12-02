@@ -3710,37 +3710,38 @@ mod tests {
         assert_eq!(ScheduleExecutorMode::from_env_val(Some("bogus")), ScheduleExecutorMode::All);
     }
 
-    /// The compute pool for the executor tests, and whether it has the two workers a pair of
-    /// [`overlapping_pair`] needs: the multi-threaded executor runs systems on the pool's
-    /// workers, not on the calling thread. The pool is one for the whole test binary, and
-    /// another test may have made it first with one worker on a machine with few processors.
-    fn pool_runs_two_at_once() -> bool {
+    /// The compute pool for the executor tests, and whether it has a worker thread.
+    ///
+    /// The executor tests tell the two executors apart by the thread a system ran on, not by
+    /// timing: the single-threaded executor runs every system on the thread that runs the
+    /// schedule, while Bevy's multi-threaded executor hands every `Send` system to the pool's
+    /// workers and never runs one on that thread (bevy_ecs 0.20.1
+    /// `schedule/executor/multi_threaded.rs`, `spawn_system_task` and its
+    /// `scope_with_executor(false, ..)`; bevy_tasks 0.20.1 `task_pool.rs`: the calling thread
+    /// ticks the pool's own queue only when the pool has no threads). The systems return at
+    /// once, so a busy pool only delays them; nothing spins. The pool is one for the whole test
+    /// binary, and another test may have made it first.
+    fn pool_has_workers() -> bool {
         let pool = bevy::tasks::ComputeTaskPool::get_or_init(|| bevy::tasks::TaskPoolBuilder::new().num_threads(2).build());
-        if pool.thread_num() < 2 {
-            eprintln!("the compute pool has {} worker: the checks that two systems overlap are left out", pool.thread_num());
+        if pool.thread_num() == 0 {
+            eprintln!("the compute pool has no worker: the checks that a schedule kept the multi-threaded executor are left out");
         }
-        pool.thread_num() >= 2
+        pool.thread_num() > 0
     }
 
-    /// Two systems that each wait (up to ten seconds) for the other to be running too. Only an
-    /// executor that runs systems on more than one thread lets them meet; `met` then turns true.
-    fn overlapping_pair(met: std::sync::Arc<std::sync::atomic::AtomicBool>) -> [impl FnMut() + Send + Sync + 'static; 2] {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let running = std::sync::Arc::new(AtomicUsize::new(0));
-        [(); 2].map(|()| {
-            let (running, met) = (running.clone(), met.clone());
-            move || {
-                running.fetch_add(1, Ordering::SeqCst);
-                let start = std::time::Instant::now();
-                while start.elapsed() < std::time::Duration::from_secs(10) && !met.load(Ordering::SeqCst) {
-                    if running.load(Ordering::SeqCst) >= 2 {
-                        met.store(true, Ordering::SeqCst);
-                    }
-                    std::thread::yield_now();
-                }
-                running.fetch_sub(1, Ordering::SeqCst);
-            }
-        })
+    type Threads = std::sync::Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>;
+
+    /// A system that records the thread it ran on in `threads`.
+    fn record_thread(threads: Threads) -> impl FnMut() + Send + Sync + 'static {
+        move || threads.lock().unwrap().push(std::thread::current().id())
+    }
+
+    /// Whether the one system recorded in `threads` ran on `caller` (so its schedule ran on the
+    /// single-threaded executor) rather than on a pool worker (the multi-threaded one).
+    fn ran_on(threads: &Threads, caller: std::thread::ThreadId) -> bool {
+        let tids = threads.lock().unwrap();
+        assert_eq!(tids.len(), 1, "the schedule's system must run exactly once, got {tids:?}");
+        tids[0] == caller
     }
 
     #[test]
@@ -3748,41 +3749,26 @@ mod tests {
         use super::{ScheduleExecutorMode, SingleThreadedSchedulesPlugin};
         use bevy::prelude::*;
         use bevy::render::{Render, RenderApp};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
 
-        if !pool_runs_two_at_once() {
+        if !pool_has_workers() {
             return;
         }
         let caller = std::thread::current().id();
 
         for mode in [ScheduleExecutorMode::Multi, ScheduleExecutorMode::UpdateOnly] {
-            let update_met = Arc::new(AtomicBool::new(false));
-            let post_update_met = Arc::new(AtomicBool::new(false));
-            let render_met = Arc::new(AtomicBool::new(false));
-            let update_threads = Arc::new(Mutex::new(Vec::new()));
+            let update = Threads::default();
+            let post_update = Threads::default();
+            let render_threads = Threads::default();
 
             let mut app = App::new();
             app.init_schedule(Update);
             app.init_schedule(PostUpdate);
-            if mode == ScheduleExecutorMode::Multi {
-                // The control: under Bevy's default the pair in `Update` meets, so at least one
-                // of the two ran off the calling thread. `All` cannot pass this.
-                let [a, b] = overlapping_pair(update_met.clone());
-                app.add_systems(Update, (a, b));
-            } else {
-                for _ in 0..2 {
-                    let t = update_threads.clone();
-                    app.add_systems(Update, move || t.lock().unwrap().push(std::thread::current().id()));
-                }
-            }
-            let [a, b] = overlapping_pair(post_update_met.clone());
-            app.add_systems(PostUpdate, (a, b));
+            app.add_systems(Update, record_thread(update.clone()));
+            app.add_systems(PostUpdate, record_thread(post_update.clone()));
 
             let mut render = bevy::app::SubApp::new();
             render.init_schedule(Render);
-            let [a, b] = overlapping_pair(render_met.clone());
-            render.add_systems(Render, (a, b));
+            render.add_systems(Render, record_thread(render_threads.clone()));
             app.insert_sub_app(RenderApp, render);
             app.add_plugins(SingleThreadedSchedulesPlugin(mode));
             app.finish();
@@ -3792,14 +3778,14 @@ mod tests {
             app.sub_app_mut(RenderApp).world_mut().run_schedule(Render);
 
             if mode == ScheduleExecutorMode::Multi {
-                assert!(update_met.load(Ordering::SeqCst), "Multi: Update must keep the multi-threaded executor");
+                // The control: under Bevy's default the system in `Update` runs on a pool worker.
+                // `All` and `UpdateOnly` cannot pass this.
+                assert!(!ran_on(&update, caller), "Multi: Update must keep the multi-threaded executor");
             } else {
-                let tids = update_threads.lock().unwrap();
-                assert_eq!(tids.len(), 2);
-                assert!(tids.iter().all(|&id| id == caller), "UpdateOnly: Update must run on the calling thread, got {tids:?}");
+                assert!(ran_on(&update, caller), "UpdateOnly: Update must run on the calling thread");
             }
-            assert!(post_update_met.load(Ordering::SeqCst), "{mode:?}: PostUpdate must keep the multi-threaded executor");
-            assert!(render_met.load(Ordering::SeqCst), "{mode:?}: Render must keep the multi-threaded executor");
+            assert!(!ran_on(&post_update, caller), "{mode:?}: PostUpdate must keep the multi-threaded executor");
+            assert!(!ran_on(&render_threads, caller), "{mode:?}: Render must keep the multi-threaded executor");
         }
     }
 
@@ -3819,7 +3805,7 @@ mod tests {
         // `apply_final_deferred(false)` so extract commands stay deferred for the render thread.
         // On macOS and iOS `Render` keeps Bevy's default (its own test below), so it is left
         // out of this one there.
-        pool_runs_two_at_once();
+        pool_has_workers();
         let render_labels = if cfg!(any(target_os = "macos", target_os = "ios")) { vec![RenderGraph.intern()] } else { vec![Render.intern(), RenderGraph.intern()] };
         let caller = std::thread::current().id();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -3881,32 +3867,24 @@ mod tests {
         use bevy::ecs::schedule::ScheduleLabel;
         use bevy::prelude::*;
         use bevy::render::{Render, renderer::RenderGraph};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
 
-        let two_at_once = pool_runs_two_at_once();
+        let has_workers = pool_has_workers();
         let caller = std::thread::current().id();
-        let kept_met = Arc::new(AtomicBool::new(false));
-        let switched_threads = Arc::new(Mutex::new(Vec::new()));
+        let kept = Threads::default();
+        let switched = Threads::default();
 
         let mut render = bevy::app::SubApp::new();
         render.init_schedule(Render);
         render.init_schedule(RenderGraph);
-        let [a, b] = overlapping_pair(kept_met.clone());
-        render.add_systems(Render, (a, b));
-        for _ in 0..2 {
-            let t = switched_threads.clone();
-            render.add_systems(RenderGraph, move || t.lock().unwrap().push(std::thread::current().id()));
-        }
+        render.add_systems(Render, record_thread(kept.clone()));
+        render.add_systems(RenderGraph, record_thread(switched.clone()));
         set_all_schedules_single_threaded(render.world_mut(), Some(Render.intern()));
 
         render.world_mut().run_schedule(RenderGraph);
-        let tids = switched_threads.lock().unwrap();
-        assert_eq!(tids.len(), 2);
-        assert!(tids.iter().all(|&id| id == caller), "RenderGraph must run on the calling thread, got {tids:?}");
-        if two_at_once {
+        assert!(ran_on(&switched, caller), "RenderGraph must run on the calling thread");
+        if has_workers {
             render.world_mut().run_schedule(Render);
-            assert!(kept_met.load(Ordering::SeqCst), "Render, named to keep the default, must keep the multi-threaded executor");
+            assert!(!ran_on(&kept, caller), "Render, named to keep the default, must keep the multi-threaded executor");
         }
     }
 }

@@ -87,9 +87,8 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
   (`[Launcher] Exe`, else `nvforever(.exe)` beside the launcher, else this checkout's
-  `engine/target/release`), buttons that open the saves, logs, screenshots and settings
-  folders, and the profile row (add, open, duplicate, rename or delete a profile, its own
-  saves, the root picker) with the new-game start. With no usable game folder (none in the INI that holds the game, no Mod
+  `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
+  folders. With no usable game folder (none in the INI that holds the game, no Mod
   Organizer 2 start, no `NVFOREVER_DATA`) the launcher opens on this page and says so
   (#2938). The box then starts on the game's usual place when the game is there (Steam's
   default library: `~/.local/share/Steam` or `~/.steam/steam` on Linux, `C:\Program Files

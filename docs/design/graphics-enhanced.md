@@ -4782,7 +4782,8 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   then one 7 × 7 à-trous pass (`denoise_wide`: 49 taps at a stride of 2 to 4 texels, plus 5
   for the depth test; not separable), blurring more with distance (110 to
   420 units) and over foliage [design]; without the row only the first stage runs, writing
-  the denoised texture itself, so the occlusion costs what it did before. The lighting reads them inside the physical light
+  the denoised texture itself, and the wide stage's pipeline and in-between texture are
+  not made (#5304), so the occlusion costs what it did before. The lighting reads them inside the physical light
   loop (ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl
   `nvf_physical_occlusion`):
   - a 3 × 3 depth-aware tent upsample of the texture, with a near and a soft depth

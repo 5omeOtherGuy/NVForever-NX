@@ -88,6 +88,15 @@ ignored, one the text is "a part of" left out), so every row names the same swit
 before: in a test run a switch given keeps its rows at the command line's state over the
 INI's (`GivenSwitches`, `apply_stored`, `after_ini`), as #1382 has it.
 
+**Outside the play mode** [design: #5085, #5229]: a benchmark run with
+`--benchmark-settings stored` registers the renderer's Graphics and Display rows without the
+page (nvforever `settings::register_for_benchmark`, not the play mode's rows), reads them
+from the INI once through `nvf_play::settings::setup_rows_only` and lets the file go, so it
+never writes it. Its switches given on the command line win as in any measured run. Which
+rows it leaves out and why: `BENCHMARK_ABSENT` and docs/design/benchmark-mode.md, "Stored
+settings". A row added to the Graphics or Display tab is read by such a run unless it is
+added to that list; the test that keeps the list says which.
+
 ## 2. The layout table
 
 **Since the menu overhaul (2026-11-15)** the table is `SECTIONS` (`crates/nvf-settings-layout`

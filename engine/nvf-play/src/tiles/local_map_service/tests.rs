@@ -677,3 +677,58 @@ fn external_sink_write_racing_rebind_restores_unmodified_filename_without_clobbe
     );
     assert!(runtime.get(&first_name).is_none());
 }
+
+#[test]
+fn engine_outline_matches_sample_ray_without_refreshing_actor_volumes() {
+    use bevy::tasks::{ComputeTaskPool, TaskPoolBuilder};
+    use fnv_phys::{Filter, HitVolume, Owner};
+
+    ComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(4).build());
+    let mut phys = PhysState::default();
+    let feet = [128.0, 128.0, 0.0];
+    let cell = phys.cell_at(feet);
+    phys.cells.insert(cell, Default::default());
+    let side = fnv_world::land::SIDE;
+    phys.world.add_terrain((0, 0), &vec![12.5; side * side]);
+    let actor = |x| HitVolume { feet: [x, 128.0, 0.0], radius: 24.0, height: 128.0, dead: false };
+    phys.world.set_actor_volume(42, actor(128.0));
+    phys.world.update_queries();
+    let before = phys.world.refresh_stats().refreshes;
+    phys.world.set_actor_volume(42, actor(192.0));
+
+    let player = Player { heading: 0.0, pitch: 0.0, eye_height: 128.0, feet, body_eye: None, body_view: None, placed: None };
+    let loc = Location { world: 1, interior: None };
+    let mut lands = HashMap::new();
+    let mut land_world = None;
+    {
+        let mut provider = EngineProvider::new(Some(&mut phys), None, Some(&loc), Some(&player), None, None, &mut lands, &mut land_world);
+        assert!(matches!(provider.state(), ProviderState::Ready(_)));
+        let new_outline = || Outline {
+            key: (loc.interior, loc.world, [0; 3]),
+            origin: [-512.0, 512.0],
+            step: 64.0,
+            size: [19, 19],
+            interior: false,
+            feet: feet[2],
+            heights: Vec::new(),
+            image: None,
+        };
+        let mut expected = new_outline();
+        let mut actual = new_outline();
+        expected.advance(usize::MAX, |p, reach| provider.sample_ray(p, reach));
+        for count in [128, 129, usize::MAX] {
+            provider.sample_outline(&mut actual, count);
+        }
+        assert!(actual.done());
+        assert!(actual.heights.iter().any(Option::is_some));
+        assert!(actual.heights.iter().any(Option::is_none));
+        for (actual, expected) in actual.heights.iter().zip(&expected.heights) {
+            assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        }
+    }
+
+    assert_eq!(phys.world.refresh_stats().refreshes, before);
+    let hit = phys.world.queries().ray([192.0, 128.0, 200.0], [0.0, 0.0, -1.0], 200.0, &Filter::default()).unwrap();
+    assert!(matches!(hit.owner, Owner::Actor { form_id: 42, .. }));
+    assert_eq!(phys.world.refresh_stats().refreshes, before + 1);
+}

@@ -1228,6 +1228,8 @@ pub struct GameData {
     /// (`crate::source_compile`): whether it compiled, and the names it calls that
     /// nothing knows. For the engine's log and `fnvtool ext report`.
     pub source_units: Vec<crate::source_compile::SourceUnit>,
+    /// [`GameData::scripts_use_nif_blocks`], found the first time it is asked.
+    nif_block_scripts: OnceLock<bool>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -2137,6 +2139,7 @@ impl GameData {
             issues: Issues::default(),
             read_issues: ReadIssues::default(),
             source_units: Vec::new(),
+            nif_block_scripts: OnceLock::new(),
         };
         // Decode every unit once.
         let mut all_units: Vec<ScriptUnit> = Vec::new();
@@ -2541,6 +2544,19 @@ impl GameData {
 
     pub fn unit(&self, id: UnitId) -> &Compiled {
         &self.units[id]
+    }
+
+    /// Whether any compiled unit of the load order (object, quest and effect scripts,
+    /// user-defined functions, result scripts, the lambdas inside them) calls a NIF block
+    /// function (`crate::nif_blocks::NIF_BLOCK_FUNCTIONS`): the engine then tells created
+    /// references' trees from the game's first frame, so a script's first read finds
+    /// them (docs/design/nif-blocks.md, #5247). Searched once, the first time it is asked
+    /// (`Game::new`), after the load's compile from source.
+    pub fn scripts_use_nif_blocks(&self) -> bool {
+        *self.nif_block_scripts.get_or_init(|| {
+            let finder = crate::nif_blocks::NifCallFinder::new(&self.table);
+            self.units.par_iter().any(|c| finder.program(&c.program))
+        })
     }
 
     /// The SCPT a base form or quest runs, if it is a compiled script.

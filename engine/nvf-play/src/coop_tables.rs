@@ -77,6 +77,8 @@ pub struct Tables {
     pub seen: HashMap<u8, (u32, u8, Vec<u8>, f32)>,
     /// Joined players' bare heartbeats: table, game, when (real seconds); the match owner's proof they are still there.
     pub here: HashMap<u8, (u32, u8, f32)>,
+    /// Players who said they left their table (an empty view), and when; forgotten at their next view.
+    pub left: HashMap<u8, f32>,
     /// The view last sent and when (real seconds).
     pub(crate) sent: Option<(f32, Option<TableView>)>,
 }

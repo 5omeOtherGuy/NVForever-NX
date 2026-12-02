@@ -579,10 +579,12 @@ pub(crate) fn take_views(time: Res<Time<Real>>, mut tables: ResMut<Tables>, open
     for (from, table, blob) in tables.take_actions(game::VIEW) {
         match read_view(&blob) {
             Some(None) => {
+                tables.left.insert(from, now);
                 tables.here.remove(&from);
                 tables.seen.remove(&from);
             }
             Some(Some((g, v))) if v.is_empty() && is_beat_game(g) => {
+                tables.left.remove(&from);
                 tables.seen.remove(&from);
                 tables.here.insert(from, (table, g, now));
             }
@@ -591,12 +593,27 @@ pub(crate) fn take_views(time: Res<Time<Real>>, mut tables: ResMut<Tables>, open
                     heard.push((from, g));
                     info!("co-op matches: {} is at {} ({table:#010X})", tables.name(from), game::word(g));
                 }
+                tables.left.remove(&from);
                 tables.seen.insert(from, (table, g, v.to_vec(), now));
             }
             _ => {}
         }
     }
     heard.retain(|(p, g)| tables.at_table(*p) == Some(*g));
+}
+
+/// Whether a match's owner whose view stopped is gone for good: it said it left its table,
+/// or it is no longer near (it left the session or the place). An owner still near that
+/// said nothing has only stalled: its match is still its own to settle.
+pub fn owner_gone(t: &Tables, owner: u8) -> bool {
+    t.left.contains_key(&owner) || !t.near.contains(&owner)
+}
+
+/// Whether the owner's view answers a joined player's Leave: the stake counts it as gone
+/// (it left a staked match), or its seat is no longer among the players (the match was
+/// called off, or went on without it).
+pub fn leave_told(players: &[u8], bets: Option<&StakeView>, me: u8) -> bool {
+    bets.is_some_and(|b| b.gone.contains(&me)) || !players.contains(&me)
 }
 
 /// The games whose joined players send a bare heartbeat view (the game byte alone: here, nothing to show).
@@ -778,6 +795,27 @@ mod tests {
         assert_eq!(read_view(&blob), Some(Some((game::DARTS, &[][..]))));
         assert!(is_beat_game(game::DARTS) && is_beat_game(game::POOL) && !is_beat_game(game::FILLET));
         assert!(!view_reads(game::DARTS, &[]), "it is no view of a board");
+    }
+
+    #[test]
+    fn a_leaving_player_waits_for_the_owners_word() {
+        let bets = |agreed, gone: Vec<u8>| StakeView { seats: Vec::new(), agreed, gone };
+        assert!(!leave_told(&[0, 1], Some(&bets(None, Vec::new())), 1), "the owner has not heard the Leave yet");
+        assert!(!leave_told(&[0, 1], Some(&bets(Some(50), Vec::new())), 1), "agreed meanwhile: the stake is taken first, then the answer");
+        assert!(leave_told(&[0, 1], Some(&bets(Some(50), vec![1])), 1), "left a staked match: its stake is lost");
+        assert!(leave_told(&[], None, 1), "called off before any stake");
+        assert!(leave_told(&[0, 2], Some(&bets(None, Vec::new())), 1), "its seat is gone");
+    }
+
+    #[test]
+    fn an_owner_that_only_stalled_is_not_gone() {
+        let mut t = Tables { on: true, me: Some(1), near: vec![0], ..Tables::default() };
+        assert!(!owner_gone(&t, 0), "near and silent: stalled");
+        t.left.insert(0, 3.0);
+        assert!(owner_gone(&t, 0), "it said it left its table");
+        t.left.clear();
+        t.near.clear();
+        assert!(owner_gone(&t, 0), "no longer near");
     }
 
     #[test]

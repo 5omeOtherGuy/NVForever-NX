@@ -240,6 +240,9 @@ pub struct Darts {
     /// At another player's board (they keep the match): its owner.
     pub joined: Option<u8>,
     joined_heard: f32,
+    /// A joined player that left with a stake offer out: it waits for the owner's word (was
+    /// the stake agreed meanwhile?) before it goes. `f32::MIN` until the first frame after.
+    leaving: Option<f32>,
     /// Players who asked to throw against this board.
     pub asking: Vec<u8>,
     pub settled: bool,
@@ -537,6 +540,7 @@ fn open(
                 special,
                 joined,
                 joined_heard: now,
+                leaving: None,
                 asking: Vec::new(),
                 settled: true,
                 leave: false,
@@ -834,6 +838,14 @@ fn darts_keys(
                 info!("darts: the players' match called off");
                 d.gather = None;
                 d.page = Page::Main;
+            }
+            _ if d.leaving.is_some() => {}
+            _ if d.joined.is_some() && !d.bets_taken && d.bets.as_ref().is_some_and(|st| st.sent.is_some() && st.open()) => {
+                // An offer is out: the owner may be agreeing to it now. The Leave goes, and
+                // this game stays until the owner's view says how the stake stands.
+                send(&mut tables, d.board, DartsAction::Leave);
+                info!("darts: leaving with a stake offer out: waiting for the owner's word");
+                d.leaving = Some(f32::MIN);
             }
             _ => {
                 if let Some(owner) = d.joined {
@@ -1229,6 +1241,19 @@ fn darts_step(
                         guest_bets(d, b, owner, me, in_it, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim, tables.as_deref_mut());
                     }
                 }
+                // Leaving with an offer out: gone once the owner's view answers the Leave
+                // (the stake taken above first, if it was agreed meanwhile: then it is lost).
+                if let (Some(since), Some(me)) = (d.leaving, me) {
+                    let since = if since == f32::MIN { now } else { since };
+                    d.leaving = Some(since);
+                    if crate::coop_tables::leave_told(&v.players, v.bets.as_ref(), me) || now - since > OWNER_GONE {
+                        if d.bets_taken && !d.bets_done && d.m.winner.is_none() {
+                            info!("darts: left the staked match: {} caps lost", d.held);
+                            d.bets_done = true;
+                        }
+                        d.leave = true;
+                    }
+                }
                 if staking {
                     if d.page != Page::Stake {
                         d.page = Page::Stake;
@@ -1282,17 +1307,17 @@ fn darts_step(
                 }
             }
             None if now - d.joined_heard > OWNER_GONE => {
-                d.status = tr("They have left the board.").into();
-                if d.bets_taken && d.held > 0 && !d.bets_done && d.m.winner.is_none() {
-                    // Its own stake back and no more: the owner may only have stalled, and
-                    // then counts this player as gone and takes the pot itself.
-                    d.bets_done = true;
-                    if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
-                        give_caps(rt, &mut sim, d.held as i64);
+                // A staked match whose owner only stalled (still near, never said it left)
+                // is the owner's to settle: this player waits, and is paid nothing twice.
+                let staked = d.bets_taken && d.held > 0 && !d.bets_done && d.m.winner.is_none();
+                let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner));
+                if !staked || gone || d.leaving.is_some() {
+                    d.status = tr("They have left the board.").into();
+                    if staked && gone {
+                        bets_left(d, 1, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
                     }
-                    info!("darts: the owner went silent in a staked match: this player's {} caps back", d.held);
+                    d.leave = true;
                 }
-                d.leave = true;
             }
             None => {}
         }

@@ -270,6 +270,8 @@ pub struct Pool {
     /// At another player's table (they keep the game): its owner.
     pub joined: Option<u8>,
     joined_heard: f32,
+    /// A joined player that left with a stake offer out (as darts' `leaving`).
+    leaving: Option<f32>,
     /// A joined player's shot sent at this many shots, waiting for the owner to strike it.
     sent_at: Option<(u16, f32)>,
     /// A joined player's white put down from the hand, to send with the shot.
@@ -483,6 +485,7 @@ fn open(
             status: String::new(),
             joined,
             joined_heard: now,
+            leaving: None,
             sent_at: None,
             placed: None,
             last_aim_sent: 0.0,
@@ -758,6 +761,16 @@ fn keys(
             info!("pool: the players' game called off");
             p.gather = None;
             p.page = Page::Main;
+            return;
+        }
+        if p.leaving.is_some() {
+            return;
+        }
+        if p.joined.is_some() && !p.stakes.taken && p.stakes.bets.as_ref().is_some_and(|st| st.sent.is_some() && st.open()) {
+            // An offer is out: the owner may be agreeing to it now (as darts).
+            send(&mut tables, p.table_ref, PoolAction::Leave);
+            info!("pool: leaving with a stake offer out: waiting for the owner's word");
+            p.leaving = Some(f32::MIN);
             return;
         }
         if let Some(owner) = p.joined {
@@ -1290,16 +1303,16 @@ fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Ta
     let me = tables.as_deref().and_then(|t| t.me);
     let Some(r) = watch.0.get(&owner).filter(|r| r.table_ref == p.table_ref) else {
         if now - p.joined_heard > OWNER_GONE {
-            p.status = tr("They have left the table.").into();
-            if p.stakes.taken && p.stakes.held > 0 && !p.stakes.done && p.game.winner.is_none() {
-                // Its own stake back and no more (as darts).
-                p.stakes.done = true;
-                if let Some(rt) = rt.take() {
-                    give_caps(rt, sim, p.stakes.held as i64);
+            // A staked game whose owner only stalled is the owner's to settle (as darts).
+            let staked = p.stakes.taken && p.stakes.held > 0 && !p.stakes.done && p.game.winner.is_none();
+            let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner));
+            if !staked || gone || p.leaving.is_some() {
+                p.status = tr("They have left the table.").into();
+                if staked && gone {
+                    stake_left(p, 1, rt.take(), sim);
                 }
-                info!("pool: the owner went silent in a staked game: this player's {} caps back", p.stakes.held);
+                p.leave = true;
             }
-            p.leave = true;
         }
         return;
     };
@@ -1315,6 +1328,19 @@ fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Ta
         if in_it || p.stakes.bets.is_some() {
             guest_stake(p, b, owner, me, in_it, rt.as_deref_mut(), sim, tables.as_deref_mut());
         }
+    }
+    // Leaving with an offer out: gone once the owner's view answers the Leave (as darts).
+    if let (Some(since), Some(me)) = (p.leaving, me) {
+        let since = if since == f32::MIN { now } else { since };
+        p.leaving = Some(since);
+        if crate::coop_tables::leave_told(&v.players, v.bets.as_ref(), me) || now - since > OWNER_GONE {
+            if p.stakes.taken && !p.stakes.done {
+                info!("pool: left the staked game: {} caps lost", p.stakes.held);
+                p.stakes.done = true;
+            }
+            p.leave = true;
+        }
+        return;
     }
     p.multi = v.multi.clone();
     if let Some(s) = seat {

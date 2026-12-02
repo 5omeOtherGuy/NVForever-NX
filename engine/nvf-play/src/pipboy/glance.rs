@@ -228,7 +228,7 @@ pub(super) fn update(
     input: ControlInput,
     gate: Gate,
     sim: Option<ResMut<SimState>>,
-    script: Option<ResMut<crate::script::ScriptState>>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
     (mut active, mut fresh, mut live): (ResMut<ActiveMenu>, ResMut<FreshMenu>, ResMut<LiveMenu>),
     mut pip: ResMut<PipBoy>,
     mut control: ResMut<PlayerControl>,

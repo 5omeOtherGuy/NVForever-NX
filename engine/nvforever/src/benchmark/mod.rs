@@ -61,6 +61,111 @@ pub(crate) enum Overlay {
     Off,
 }
 
+/// `--benchmark-quality`: the install's quality preset a run applies over each look
+/// (quality.rs, docs/spec-notes/quality-presets.md) [design: #5085].
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QualityArg {
+    Low,
+    Medium,
+    High,
+    #[value(alias = "veryhigh")]
+    VeryHigh,
+    /// High's file without sun shadows or smooth terrain (quality.rs `STEAM_DECK`).
+    SteamDeck,
+}
+
+impl QualityArg {
+    /// The preset's name as the Quality row shows it (quality.rs `PRESETS`, `STEAM_DECK`).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Low => crate::quality::PRESETS[0].0,
+            Self::Medium => crate::quality::PRESETS[1].0,
+            Self::High => crate::quality::PRESETS[2].0,
+            Self::VeryHigh => crate::quality::PRESETS[3].0,
+            Self::SteamDeck => crate::quality::STEAM_DECK,
+        }
+    }
+
+    /// The preset of the file it is read from (Steam Deck: High's), as `PRESETS` names it.
+    fn file(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Low => crate::quality::PRESETS[0],
+            Self::Medium => crate::quality::PRESETS[1],
+            Self::High | Self::SteamDeck => crate::quality::PRESETS[2],
+            Self::VeryHigh => crate::quality::PRESETS[3],
+        }
+    }
+
+    /// The option's value as given on the command line.
+    fn arg(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::VeryHigh => "very-high",
+            Self::SteamDeck => "steam-deck",
+        }
+    }
+}
+
+/// The quality preset every scene process of a run applies: its name and the folder its
+/// files are read from, which the driver found (the scene processes do not see the test
+/// aid `NVF_PLAY_TEST_QUALITY_PRESETS`: `run` takes every `NVF_PLAY_TEST_*` variable out of
+/// their environment) [design: #5085].
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct QualityJob {
+    pub(crate) label: String,
+    pub(crate) dir: PathBuf,
+}
+
+/// The driver's checks of `--benchmark-quality` (`arg`), before anything is written: not with
+/// stored settings, not with torture scenes, and its file in `dir` (quality.rs
+/// `preset_folder`) read and setting at least one row. The job, and what the preset files
+/// hold that is not taken (said as warnings).
+fn quality_job(
+    arg: Option<QualityArg>,
+    stored: bool,
+    torture: bool,
+    dir: &std::path::Path,
+) -> Result<Option<(QualityJob, Vec<String>)>, String> {
+    let Some(arg) = arg else { return Ok(None) };
+    if stored {
+        return Err("--benchmark-quality sets the quality rows itself and --benchmark-settings stored reads the player's own: give one of them".into());
+    }
+    if torture {
+        return Err("torture scenes bring their own graphics; --benchmark-quality is for world routes".into());
+    }
+    let (found, missing) = crate::quality::read_files(dir);
+    let made_from = if arg == QualityArg::SteamDeck {
+        " (the Steam Deck preset is made from High's file)"
+    } else {
+        ""
+    };
+    let (file_label, file) = arg.file();
+    if let Some((_, why)) = missing.iter().find(|(l, _)| *l == file_label) {
+        return Err(format!(
+            "--benchmark-quality {}: {why} in {}{made_from}",
+            arg.arg(),
+            dir.display()
+        ));
+    }
+    let (presets, problems) = crate::quality::build(&found);
+    match presets.iter().find(|p| p.label == arg.label()) {
+        Some(p) if !p.rows.is_empty() => Ok(Some((
+            QualityJob {
+                label: arg.label().to_owned(),
+                dir: dir.to_path_buf(),
+            },
+            problems,
+        ))),
+        _ => Err(format!(
+            "--benchmark-quality {}: {file} in {} sets no row (none of the keys the presets map is in it){made_from}",
+            arg.arg(),
+            dir.display()
+        )),
+    }
+}
+
 /// The overlay's rows in a benchmark: the frame rate (with the 1 % low of the last 10 s) and
 /// the frame-time graph, nothing that starts the usage sampler or reads the frame split the
 /// benchmark's own clock takes [design: #5086].
@@ -113,6 +218,10 @@ pub(crate) struct Job {
     /// `--benchmark-overlay`: the performance overlay is drawn (the default).
     #[serde(skip)]
     overlay: bool,
+    /// `--benchmark-quality`: the preset and the folder of its files, as the driver found
+    /// them (sent: the scene process cannot see the test aid's folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality: Option<QualityJob>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -197,6 +306,23 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         return Err("torture scenes bring their own graphics; --benchmark-settings stored is for world routes".into());
     }
     let install = crate::setup::game_install(args.data.as_deref())?;
+    let quality = quality_job(
+        args.benchmark_quality,
+        stored,
+        torture::selection(selection),
+        &crate::quality::preset_folder(&install.root),
+    )?
+    .map(|(job, problems)| {
+        for p in problems {
+            eprintln!("warning: quality presets: {p}");
+        }
+        eprintln!(
+            "benchmark: quality preset {} from {}",
+            job.label,
+            job.dir.display()
+        );
+        job
+    });
     let out = match &args.benchmark_out {
         Some(path) => path.clone(),
         None => fnv_install::EngineHome::default_root()
@@ -287,6 +413,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 clouds: false,
                 stored,
                 overlay: true,
+                quality: quality.clone(),
             };
             let mut command = Command::new(&executable);
             command
@@ -482,6 +609,11 @@ impl Job {
         self.overlay
     }
 
+    /// `--benchmark-quality`: the quality preset this process applies.
+    pub(crate) fn quality(&self) -> Option<&QualityJob> {
+        self.quality.as_ref()
+    }
+
     /// Without the TTW masters every scene of the job is written as skipped.
     pub(crate) fn skip_if_missing_ttw(&self, plugins: &[String]) -> Option<AppExit> {
         if !self.ttw || ttw_loaded(plugins) {
@@ -648,6 +780,24 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
     } else {
         info!("benchmark: performance overlay off (--benchmark-overlay off)");
     }
+    if let Some(quality) = &job.quality {
+        // The preset files read again, as the game reads them (the driver checked them); the
+        // rows are registered with no INI (main.rs, settings.rs
+        // `register_for_benchmark_quality`), and the preset is applied once they stand, before
+        // the run's smooth terrain is fixed, so its choice is this run's.
+        let (files, _) = crate::quality::read_files(&quality.dir);
+        let (presets, _) = crate::quality::build(&files);
+        app.insert_resource(crate::quality::QualityPresets {
+            dir: quality.dir.clone(),
+            presets,
+        })
+        .add_systems(
+            PostStartup,
+            runtime::apply_quality
+                .after(nvf_play::settings::apply_stored)
+                .before(nvf_play::settings::fix_smooth_terrain),
+        );
+    }
     app.add_plugins(crate::pipeline_gate::PipelineGatePlugin)
         .init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
@@ -698,6 +848,7 @@ fn test_job(selection: &str, process: Process) -> Job {
         clouds: false,
         stored: false,
         overlay: true,
+        quality: None,
     }
 }
 
@@ -778,6 +929,87 @@ mod tests {
         assert_eq!(on.benchmark_overlay, Some(Overlay::On));
         assert!(parse(&["--benchmark", "all", "--benchmark-overlay", "graph"]).is_err());
         assert!(Args::try_parse_from(["nvforever", "--benchmark-overlay", "off"]).is_err());
+    }
+
+    /// #5085: `--benchmark-quality` takes one preset by the names the Quality row shows,
+    /// `veryhigh` as `very-high`, and needs `--benchmark`.
+    #[test]
+    fn the_quality_option_names_the_presets_and_needs_a_benchmark() {
+        let parse = |opts: &[&str]| {
+            let line = std::iter::once("nvforever")
+                .chain(opts.iter().copied())
+                .map(String::from)
+                .collect();
+            Args::try_parse_from(crate::with_default_mode(line))
+        };
+        assert_eq!(parse(&["--benchmark", "all"]).unwrap().benchmark_quality, None);
+        let very = parse(&["--benchmark", "all", "--benchmark-quality", "very-high"]).unwrap();
+        let alias = parse(&["--benchmark", "all", "--benchmark-quality=veryhigh"]).unwrap();
+        assert_eq!(very.benchmark_quality, Some(QualityArg::VeryHigh));
+        assert_eq!(alias.benchmark_quality, very.benchmark_quality);
+        assert!(parse(&["--benchmark", "all", "--benchmark-quality", "ultra"]).is_err());
+        assert!(parse(&["--benchmark", "all", "--benchmark-quality", "low,high"]).is_err(), "one preset a run");
+        assert!(Args::try_parse_from(["nvforever", "--benchmark-quality", "low"]).is_err());
+        // Each value: its own name on the command line, and the Quality row's name and file
+        // (quality.rs), so a renamed preset fails here.
+        let all = [
+            QualityArg::Low,
+            QualityArg::Medium,
+            QualityArg::High,
+            QualityArg::VeryHigh,
+            QualityArg::SteamDeck,
+        ];
+        for q in all {
+            let parsed = parse(&["--benchmark", "all", "--benchmark-quality", q.arg()]).unwrap();
+            assert_eq!(parsed.benchmark_quality, Some(q));
+            assert_eq!(q.to_possible_value().unwrap().get_name(), q.arg());
+        }
+        let labels: Vec<&str> = all.iter().map(|q| q.label()).collect();
+        let mut expected: Vec<&str> = crate::quality::PRESETS.iter().map(|(l, _)| *l).collect();
+        expected.push(crate::quality::STEAM_DECK);
+        assert_eq!(labels, expected);
+        assert_eq!(QualityArg::SteamDeck.file(), QualityArg::High.file(), "made from High's file");
+        for (q, (label, file)) in all.iter().zip(crate::quality::PRESETS) {
+            assert_eq!(q.file(), (label, file));
+        }
+    }
+
+    /// #5085: the driver refuses the preset with stored settings and with torture scenes, and
+    /// one whose file is missing or sets no row, naming the file and the folder; else the
+    /// job carries the preset's name and its folder to every scene process.
+    #[test]
+    fn the_driver_checks_the_quality_preset_before_anything_is_written() {
+        let dir = std::env::temp_dir().join(format!("nvf-bench-quality-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        // Made-up preset files, not any install's values.
+        std::fs::write(dir.join("LOW.INI"), "[Display]\nbDrawShadows=0\n[LOD]\nfLODFadeOutMultObjects=2\n").unwrap();
+        std::fs::write(dir.join("high.ini"), "[Display]\nbDrawShadows=1\n[LOD]\nfLODFadeOutMultObjects=8\n").unwrap();
+        assert_eq!(quality_job(None, true, true, &dir).unwrap(), None, "no preset asked: nothing checked");
+        let stored = quality_job(Some(QualityArg::Low), true, false, &dir).unwrap_err();
+        assert!(stored.contains("--benchmark-settings stored"), "{stored}");
+        let torture = quality_job(Some(QualityArg::Low), false, true, &dir).unwrap_err();
+        assert!(torture.contains("torture scenes"), "{torture}");
+        let (low, problems) = quality_job(Some(QualityArg::Low), false, false, &dir).unwrap().unwrap();
+        assert_eq!(low, QualityJob { label: "Low".into(), dir: dir.clone() });
+        assert!(problems.is_empty(), "{problems:?}");
+        let medium = quality_job(Some(QualityArg::Medium), false, false, &dir).unwrap_err();
+        assert_eq!(medium, format!("--benchmark-quality medium: medium.ini not found in {}", dir.display()));
+        let (deck, _) = quality_job(Some(QualityArg::SteamDeck), false, false, &dir).unwrap().unwrap();
+        assert_eq!(deck.label, crate::quality::STEAM_DECK);
+        std::fs::write(dir.join("VeryHigh.ini"), "; no key a preset maps\n[Display]\niMultiSample=8\n").unwrap();
+        let empty = quality_job(Some(QualityArg::VeryHigh), false, false, &dir).unwrap_err();
+        assert!(empty.starts_with("--benchmark-quality very-high: VeryHigh.ini in ") && empty.contains("sets no row"), "{empty}");
+        std::fs::remove_file(dir.join("high.ini")).unwrap();
+        let no_high = quality_job(Some(QualityArg::SteamDeck), false, false, &dir).unwrap_err();
+        assert!(no_high.starts_with("--benchmark-quality steam-deck: high.ini not found in "), "{no_high}");
+        assert!(no_high.ends_with("(the Steam Deck preset is made from High's file)"), "{no_high}");
+        std::fs::remove_dir_all(dir).unwrap();
+        // The job's payload carries the preset to the scene process; without one, as before.
+        let mut job = test_job("all", Process::Shared);
+        assert!(!serde_json::to_string(&job).unwrap().contains("quality"));
+        job.quality = Some(low.clone());
+        let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert_eq!(decoded.quality(), Some(&low));
     }
 
     /// The benchmark's overlay: the frame rate and the graph, which read the frame times, and

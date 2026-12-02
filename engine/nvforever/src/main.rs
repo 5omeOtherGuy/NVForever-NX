@@ -746,6 +746,12 @@ struct Args {
     /// only read, and switches given here still win); the report lists the rows.
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_settings: Option<benchmark::SettingsSource>,
+    /// on (default): every scene process draws the performance overlay's frame rate row and
+    /// frame-time graph from its first frame, whatever --fps and the settings say. off: drawn
+    /// without it, for measuring what it costs; the report records which, and a comparison
+    /// refuses to mix the two.
+    #[arg(long, value_enum, requires = "benchmark")]
+    benchmark_overlay: Option<benchmark::Overlay>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,

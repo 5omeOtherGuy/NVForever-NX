@@ -50,6 +50,33 @@ pub(crate) enum SettingsSource {
     Stored,
 }
 
+/// `--benchmark-overlay`: whether the scene processes draw the performance overlay.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Overlay {
+    /// The frame rate row and the frame-time graph in every scene process, from its first
+    /// frame, whatever `--fps` and the settings say [design: #5086].
+    #[default]
+    On,
+    /// Drawn without it: the same build's A/B for what the overlay costs.
+    Off,
+}
+
+/// The overlay's rows in a benchmark: the frame rate (with the 1 % low of the last 10 s) and
+/// the frame-time graph, nothing that starts the usage sampler or reads the frame split the
+/// benchmark's own clock takes [design: #5086].
+const OVERLAY_ROWS: crate::perf_overlay::Rows = crate::perf_overlay::Rows {
+    fps: true,
+    graph: true,
+    split: false,
+    cpu: false,
+    gpu: false,
+    vram: false,
+    ram: false,
+    loaded: false,
+    upscale: false,
+    low: crate::perf_overlay::Low::OnePercent,
+};
+
 /// The sun shadows a benchmark process starts with: a `--play` run's (`main`:
 /// `sky_state.shadows`), Quality unless a mode is given or `--no-sun-shadows` turns them off.
 /// A benchmark is not a `--play` run, so the mode goes into its arguments.
@@ -83,6 +110,9 @@ pub(crate) struct Job {
     /// choice of its own.
     #[serde(skip)]
     stored: bool,
+    /// `--benchmark-overlay`: the performance overlay is drawn (the default).
+    #[serde(skip)]
+    overlay: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -256,6 +286,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 lamp_shadows: None,
                 clouds: false,
                 stored,
+                overlay: true,
             };
             let mut command = Command::new(&executable);
             command
@@ -373,6 +404,7 @@ impl Job {
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
         job.check(args.benchmark_actors)?;
         job.stored = args.benchmark_settings == Some(SettingsSource::Stored);
+        job.overlay = args.benchmark_overlay.unwrap_or_default() == Overlay::On;
         let first = &job.scenes[0].scene;
         let start = first.waypoints[0];
         args.world.clone_from(&first.world);
@@ -443,6 +475,11 @@ impl Job {
     /// `--benchmark-settings stored`.
     pub(crate) fn stored_settings(&self) -> bool {
         self.stored
+    }
+
+    /// `--benchmark-overlay`: the performance overlay is drawn.
+    pub(crate) fn overlay(&self) -> bool {
+        self.overlay
     }
 
     /// Without the TTW masters every scene of the job is written as skipped.
@@ -597,6 +634,20 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
     }
     let shared = job.scenes.len() > 1;
     let stored = job.stored;
+    // The performance overlay over the plugin's (`perf_overlay::PerfOverlayPlugin`, built
+    // before): nothing else sets it in a benchmark (the settings' overlay rows are not
+    // registered, settings.rs `BENCHMARK_ABSENT`), so `--fps` and the INI change nothing.
+    // Shown from the first frame: its pipelines are built and its readings filled during
+    // loading and warm-up, and nothing switches inside the measured interval [design: #5086].
+    app.insert_resource(crate::perf_overlay::FpsCounter {
+        show: job.overlay,
+        rows: OVERLAY_ROWS,
+    });
+    if job.overlay {
+        info!("benchmark: performance overlay on (frame rate, frame-time graph)");
+    } else {
+        info!("benchmark: performance overlay off (--benchmark-overlay off)");
+    }
     app.add_plugins(crate::pipeline_gate::PipelineGatePlugin)
         .init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
@@ -646,6 +697,7 @@ fn test_job(selection: &str, process: Process) -> Job {
         lamp_shadows: None,
         clouds: false,
         stored: false,
+        overlay: true,
     }
 }
 
@@ -717,6 +769,31 @@ mod tests {
         assert_eq!(flags.benchmark_settings, Some(SettingsSource::Flags));
         assert!(parse(&["--benchmark", "all", "--benchmark-settings", "ini"]).is_err());
         assert!(Args::try_parse_from(["nvforever", "--benchmark-settings", "stored"]).is_err());
+        // #5086: the overlay is on unless asked off; the option needs --benchmark too.
+        assert_eq!(args.benchmark_overlay, None);
+        assert_eq!(args.benchmark_overlay.unwrap_or_default(), Overlay::On);
+        let off = parse(&["--benchmark", "all", "--benchmark-overlay", "off"]).unwrap();
+        assert_eq!(off.benchmark_overlay, Some(Overlay::Off));
+        let on = parse(&["--benchmark", "all", "--benchmark-overlay=on"]).unwrap();
+        assert_eq!(on.benchmark_overlay, Some(Overlay::On));
+        assert!(parse(&["--benchmark", "all", "--benchmark-overlay", "graph"]).is_err());
+        assert!(Args::try_parse_from(["nvforever", "--benchmark-overlay", "off"]).is_err());
+    }
+
+    /// The benchmark's overlay: the frame rate and the graph, which read the frame times, and
+    /// no row that starts the usage sampler or reads the frame split (#5086).
+    #[test]
+    fn the_overlay_shows_the_frame_rate_and_graph_only() {
+        let rows = OVERLAY_ROWS;
+        assert!(rows.fps && rows.graph && rows.needs_frames());
+        assert!(!(rows.split || rows.cpu || rows.gpu || rows.vram || rows.ram || rows.loaded || rows.upscale));
+        assert_eq!(rows.low, crate::perf_overlay::Low::OnePercent);
+        // The job carries the choice outside its payload, as `stored`: the driver passes the
+        // command line on, and `receive` reads it there.
+        let job = test_job("all", Process::Shared);
+        assert!(job.overlay());
+        let json = serde_json::to_string(&job).unwrap();
+        assert!(!json.contains("overlay"));
     }
 
     #[test]

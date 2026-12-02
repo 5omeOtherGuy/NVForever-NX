@@ -91,6 +91,12 @@ pub struct Conditions {
     /// without them), so `settings` are the rows as a fresh install has them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_stored_rows: bool,
+    /// The performance overlay's frame rate row and frame-time graph were drawn over the
+    /// measured frames (`--benchmark-overlay`, on by default) [design: #5086]. Reports written
+    /// before the field load as `false` (drawn without it, unless `--fps` was given), so they
+    /// do not compare with runs that draw it.
+    #[serde(default)]
+    pub overlay: bool,
 }
 
 /// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
@@ -357,6 +363,11 @@ impl Report {
                 }
                 (None, _) => {}
             }
+            if !c.overlay {
+                out.push_str("
+Drawn without the performance overlay (--benchmark-overlay off).
+");
+            }
         }
         out
     }
@@ -409,6 +420,12 @@ impl Report {
                     .iter()
                     .find(|b| a.path.id == b.path.id)
                     .ok_or("benchmark scene missing from second report")?;
+                if a.path == b.path && a.workload == b.workload && a.conditions.overlay != b.conditions.overlay {
+                    return Err(format!(
+                        "{} / {}: one report drew the performance overlay and the other did not (reports from before #5086 load as without it; --benchmark-overlay off draws without it)",
+                        before.name, a.path.id
+                    ));
+                }
                 if a.path != b.path || a.conditions != b.conditions || a.workload != b.workload {
                     return Err(format!(
                         "{} / {} has different paths or conditions",
@@ -496,6 +513,7 @@ mod tests {
                                 ordinal: 0,
                                 settings: None,
                                 no_stored_rows: false,
+                                overlay: true,
                             },
                             stats: Stats::from_frames([duration_ns]),
                             frames: vec![Frame {
@@ -659,5 +677,35 @@ mod tests {
         assert!(stored.compare(&fresh).is_err());
         // A missing file and one without the rows give the same conditions: they compare.
         assert!(fresh.compare(&fresh_install(20_000_000)).is_ok());
+    }
+
+    /// #5086: the overlay is recorded, an older report loads as drawn without it, and runs
+    /// with and without it never compare.
+    #[test]
+    fn overlay_round_trips_old_reports_load_without_and_never_compare_across() {
+        let with = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains("\"overlay\":true"));
+        assert!(!with.markdown().contains("performance overlay"), "the default says nothing");
+        let old = json.replace(",\"overlay\":true", "");
+        assert!(!old.contains("overlay"));
+        let old: Report = serde_json::from_str(&old).unwrap();
+        assert!(!old.presets[0].scenes[0].conditions.overlay);
+        let mut without = fixture(&["vanilla"], 20_000_000);
+        without.presets[0].scenes[0].conditions.overlay = false;
+        assert!(serde_json::to_string(&without).unwrap().contains("\"overlay\":false"));
+        assert!(without
+            .markdown()
+            .contains("
+Drawn without the performance overlay (--benchmark-overlay off).
+"));
+        for (a, b) in [(&with, &without), (&without, &with), (&with, &old)] {
+            assert!(a
+                .compare(b)
+                .unwrap_err()
+                .contains("one report drew the performance overlay and the other did not"));
+        }
+        assert!(without.compare(&old).is_ok(), "both drawn without it");
+        assert!(with.compare(&fixture(&["vanilla"], 20_000_000)).is_ok());
     }
 }

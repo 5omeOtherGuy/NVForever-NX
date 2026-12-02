@@ -3496,7 +3496,6 @@ impl App {
         });
     }
 
-    /// The buttons under the lists.
     /// The Downloads tab: the archives kept in the launcher's `downloads` folder (plan item 23).
     /// A copy of each archive is kept after it installs; nothing is downloaded here.
     fn library_tab(&mut self, ui: &mut egui::Ui) {
@@ -6534,7 +6533,6 @@ impl App {
         });
     }
 
-    /// Writes the whole tags file, since one file holds every mod's tags.
     /// Writes the whole tags file, since one file holds every mod's tags: a temporary file
     /// beside it is renamed over it, so a failed write leaves the old tags in place.
     fn write_mod_tags(&self) -> Result<(), String> {
@@ -7052,7 +7050,6 @@ impl App {
         }
     }
 
-    /// Lowering the cap asks first. Yes deletes the oldest backups. No leaves the cap alone.
     /// Asks before a start while enabled plugins would be left out for their masters.
     fn master_ask_window(&mut self, ctx: &egui::Context) {
         let Some(start) = self.master_ask.clone() else { return };
@@ -7105,6 +7102,7 @@ impl App {
         }
     }
 
+    /// Lowering the cap asks first. Yes deletes the oldest backups. No leaves the cap alone.
     fn backup_cut_window(&mut self, ctx: &egui::Context) {
         let Some(n) = self.backup_cut else { return };
         let extra = self.home.as_ref().map(|h| plugin_backups(h).len().saturating_sub(n as usize)).unwrap_or(0);

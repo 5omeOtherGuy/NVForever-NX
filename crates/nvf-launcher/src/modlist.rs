@@ -60,8 +60,9 @@ pub fn folder_type(files: &[String], roots: &[String]) -> &'static str {
     }
 }
 
-/// Mod Organizer 2's per-mod `meta.ini` at the top of a mod folder [design: MO2 keeps its
-/// notes on a mod there; the game never reads it].
+/// Mod Organizer 2's per-mod `meta.ini` at the top of a mod folder [observed: each mod folder
+/// of an MO2 instance holds one, whose `[General]` keys are MO2's own, such as `modid`,
+/// `version`, `installationFile` and `notes`] [design: the game never reads it].
 pub fn is_mo2_meta(name: &str) -> bool {
     name.eq_ignore_ascii_case("meta.ini")
 }

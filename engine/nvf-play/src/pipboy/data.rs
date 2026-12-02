@@ -90,6 +90,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
+use bevy::tasks::{ComputeTaskPool, ParallelSlice};
 use fnv_game::quest_targets::{DoorGraph, Place as QuestPlace};
 use fnv_sim::FormId;
 use marker::{CustomMarker, LineTo, Piece};
@@ -3292,6 +3293,53 @@ fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Imag
     }
 }
 
+pub(crate) fn outline_filter(player_key: Option<fnv_phys::Key>) -> fnv_phys::Filter {
+    let mut filter = fnv_phys::Filter {
+        exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
+        no_dynamic: true,
+        ..Default::default()
+    };
+    filter.exclude.extend(player_key);
+    filter
+}
+
+/// Cast independent rays in parallel when there is enough work, then resolve terrain
+/// misses on the calling thread in the outline's row order [design].
+pub(crate) fn advance_outline_batch(
+    outline: &mut Outline,
+    count: usize,
+    queries: &fnv_phys::world::Queries<'_>,
+    filter: &fnv_phys::Filter,
+    mut ground: impl FnMut(f32, f32) -> Option<f32>,
+) {
+    const PARALLEL_MIN: usize = 128;
+    const RAY_CHUNK: usize = 64;
+
+    let start = outline.heights.len();
+    let count = count.min((outline.size[0] * outline.size[1]).saturating_sub(start));
+    let cast = |p, reach| queries.ray(p, [0.0, 0.0, -1.0], reach, filter).map(|hit| hit.point[2]);
+    if let Some(pool) = ComputeTaskPool::try_get().filter(|_| count >= PARALLEL_MIN) {
+        let mut rays = Vec::with_capacity(count);
+        outline.advance(count, |p, reach| {
+            rays.push((p, reach));
+            None
+        });
+        let hits = rays.par_chunk_map(pool, RAY_CHUNK, |_, chunk| {
+            let mut hits = [None; RAY_CHUNK];
+            for (height, &(p, reach)) in hits.iter_mut().zip(chunk) {
+                *height = cast(p, reach);
+            }
+            hits
+        });
+        // Only the last chunk can be short. Zipping with the rays discards padding.
+        for ((height, (p, _)), hit) in outline.heights[start..].iter_mut().zip(rays).zip(hits.into_iter().flatten()) {
+            *height = hit.or_else(|| ground(p[0], p[1]));
+        }
+    } else {
+        outline.advance(count, |p, reach| cast(p, reach).or_else(|| ground(p[0], p[1])));
+    }
+}
+
 /// Cast the outline's rays for up to `budget` (outdoors a ray landing nowhere takes the
 /// cell's landscape height, read once into `lands`).
 fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>, game: &mut Game, budget: std::time::Duration) {
@@ -3311,13 +3359,11 @@ fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_worl
     };
     let Some(phys) = game.phys.as_mut() else { return };
     let player_key = phys.player.as_ref().map(|c| c.key());
-    phys.world.update_queries();
-    let q = phys.world.queries();
-    let mut filter = fnv_phys::Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), no_dynamic: true, ..Default::default() };
-    filter.exclude.extend(player_key);
+    let q = phys.world.queries_no_hitvol();
+    let filter = outline_filter(player_key);
     let started = std::time::Instant::now();
     while !o.done() && started.elapsed() < budget {
-        o.advance(OUTLINE_BATCH, |p, reach| q.ray(p, [0.0, 0.0, -1.0], reach, &filter).map(|h| h.point[2]).or_else(|| ground(p[0], p[1])));
+        advance_outline_batch(o, OUTLINE_BATCH, &q, &filter, &mut ground);
     }
 }
 
@@ -4571,6 +4617,80 @@ pub fn report_local_map_progress_fixture(step: usize) -> DataState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_batches_match_sequential_rays_and_ordered_ground_fallback() {
+        use bevy::tasks::TaskPoolBuilder;
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        use fnv_phys::{PhysWorld, RefPose};
+
+        ComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(4).build());
+        let mut world = PhysWorld::new(Default::default());
+        let side = fnv_world::land::SIDE;
+        let terrain: Vec<_> = (0..side * side).map(|i| i as f32 / 32.0).collect();
+        world.add_terrain((0, 0), &terrain);
+        world.add_ref(
+            &RefPose {
+                form_id: 1,
+                position: [256.0, 512.0, 60.0],
+                rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+            },
+            &[CollisionObject {
+                node: None,
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Static,
+                layer: 1,
+                mass: 0.0,
+                friction: 0.5,
+                restitution: 0.0,
+                shape: Shape::Box { half_extents: [180.0, 180.0, 20.0] }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            }],
+        );
+        let filter = outline_filter(None);
+        for interior in [None, Some(1)] {
+            let new_outline = || Outline {
+                key: (interior, 0, [0; 3]),
+                origin: [-512.0, 896.0],
+                step: 64.0,
+                size: [23, 17],
+                interior: interior.is_some(),
+                feet: 0.0,
+                heights: Vec::new(),
+                image: None,
+            };
+            let mut expected = new_outline();
+            let mut actual = new_outline();
+            let mut expected_misses = Vec::new();
+            let mut actual_misses = Vec::new();
+            let ground = |misses: &mut Vec<_>, x: f32, y: f32| {
+                misses.push([x.to_bits(), y.to_bits()]);
+                (interior.is_none() && y >= 0.0).then(|| -(misses.len() as f32))
+            };
+            let bits = |o: &Outline| o.heights.iter().map(|height| height.map(f32::to_bits)).collect::<Vec<_>>();
+            for count in [0, 31, 129, usize::MAX, 7] {
+                let queries = world.queries();
+                expected.advance(count, |p, reach| {
+                    queries.ray(p, [0.0, 0.0, -1.0], reach, &filter).map(|hit| hit.point[2]).or_else(|| ground(&mut expected_misses, p[0], p[1]))
+                });
+                advance_outline_batch(&mut actual, count, &world.queries_no_hitvol(), &filter, |x, y| ground(&mut actual_misses, x, y));
+                assert_eq!(bits(&actual), bits(&expected));
+                assert_eq!(actual_misses, expected_misses);
+            }
+            assert!(actual.done());
+            assert!(actual.heights.iter().any(|h| h.is_some_and(|z| z > 60.0)));
+            assert!(actual.heights.iter().any(|h| h.is_some_and(|z| (0.0..40.0).contains(&z))));
+            assert!(actual.heights.iter().any(Option::is_none));
+            assert_eq!(actual.heights.iter().any(|h| h.is_some_and(|z| z < 0.0)), interior.is_none());
+            assert_eq!(actual.alpha(), expected.alpha());
+        }
+    }
+
 
     /// Exterior and Interior Door Icons: each kind its picture; off, the plain door.
     #[test]

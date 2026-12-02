@@ -154,7 +154,8 @@ fog takes over). The sky is left alone: the dome is opaque and in the depth prep
 Known limits of the picture placement (stage b's lighting placement removes the first two,
 §3.1.2): it darkens sunlit creases too (a post-process cannot tell ambient from direct
 light); water is not in the depth prepass, so the lake bed's occlusion shows faintly through
-the water surface; the first-person arms take a little occlusion from their own folds.
+the water surface; the first-person arms took a little occlusion from their own folds (until
+#5168, which leaves their depth out of the estimate, §3.1.2 "Who reads it").
 
 While FSR 3.1 upscales (since 2026-11-08) the same pass runs before FSR instead, at FSR's
 render size, multiplied into the HDR picture FSR then accumulates
@@ -197,9 +198,13 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   half the radius (`FALLOFF_START`, a quarter of the squared radius) to the radius, the
   same falloff curve as the old estimate's. So a thin post far in front of a wall does not
   hide the wall's sky. A sample off the screen or on the sky raises nothing.
-- **Bias**: a sample's cosine is lowered by 0.03 (`HORIZON_BIAS`) before it may raise a
-  horizon, so a sample on the pixel's own plane (depth rounding, the normal from
-  neighbouring depths) does not occlude it.
+- **Bias** [design: engineering choice, #5168]: a sample's offset from the pixel is moved
+  away from the camera along the view ray by 0.15 % of the pixel's distance (`DEPTH_BIAS`),
+  at most 5 % of the radius (`DEPTH_BIAS_MAX_RATIO`), before it may raise a horizon, so a
+  sample on the pixel's own plane (depth rounding, the normal from neighbouring depths) does
+  not occlude it. Until #5168 the bias lowered the sample's cosine by 0.03 instead, which
+  capped every horizon at 0.97 and hid the near side's occlusion on floors seen at less
+  than about 14°.
 - **Pattern**: the slice turn from the 4 × 4 ordered pattern per half-resolution texel (as
   before), the steps' offset from the same cell's sixteen values in another order
   (i → 7i + 5 mod 16), so the denoise's 4 × 4 texels hold every turn and every offset
@@ -209,8 +214,14 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   other alpha-tested plants, whose depth has no plane [observed, 2026-11-18, main session's
   runs, 1920 × 1080, MSAA], hence the denoise's fallback below (its effect on plants still to
   be confirmed in pictures).
-- **Denoise** (`openness_at`): the same 4 × 4 texels around each full-size pixel, all of
-  equal spatial weight (so the sixteen turns cancel), each weighted by how far its distance
+- **Denoise** (`openness_at`): the texels around each full-size pixel on a kernel centred on
+  it [design, #5168, own maths]: on an axis where the pixel is even, offsets −2..2 weighted
+  ½, 1, 1, 1, ½; where it is odd, offsets −1..2 weighted 1 each. Both have their centroid at
+  the pixel and give each of the 4 × 4 pattern's sixteen turns a weight of exactly 1 (so
+  the turns cancel); the window it replaced (the 4 × 4 texels from `half − 2 + odd`) sat
+  half a texel off the even pixels, a one-pixel shift of the whole factor. Physical
+  lighting's first denoise stage (§3.25, `denoise_physical_channels`) takes the same kernel
+  for its core. Each texel is further weighted by how far its distance
   lies from the distance this pixel's plane has at that texel: under the reverse-infinite
   projection a plane's depth values (near / distance) are affine in the screen position, so
   the plane is predicted exactly from the depth gradient (on each axis the neighbouring
@@ -289,7 +300,8 @@ before the main pass (where Bevy's own SSAO runs): the occlusion pass as before,
 half-resolution `denoise` pass (`ssao.wesl` `denoise`) that writes, per texel q, the factor of
 full pixel 2q through the apply pass's own filter (`openness_at`, the old estimate and the
 remedies included) with that pixel's distance, into a second two-channel texture. The main
-pass reads it. Under FSR or DLSS the passes run at the render size, the size the main pass
+pass reads it. Under Physical lighting the textures have four channels and a second, wide
+denoise stage follows (`denoise_wide`, §3.25). Under FSR or DLSS the passes run at the render size, the size the main pass
 draws at (`upscaler/prep.rs`), whatever `NVF_AO_BEFORE_FSR` says. Whenever the passes cannot run
 (a pipeline still compiling, the depth's sample count changing for a frame, no uniform) the
 texture is cleared to "open", so the main pass never reads stale or undefined data. Texel q
@@ -313,8 +325,11 @@ compiled is the one before (unit tests). Bevy's own ambient call and `diffuse_oc
 left alone: the NIF and terrain shaders subtract exactly that ambient highlight with the
 un-occluded value.
 
-**The upsample** (`nvf_ambient_visibility`): the 2 × 2 half-resolution texels around the
-fragment, each weighted bilinearly and by how near its distance is to the fragment's own (from
+**The upsample** (`nvf_ambient_visibility`): the 3 × 3 half-resolution texels centred on the
+texel nearest the fragment, each weighted by exp2(−2 d²) of its distance d from the fragment
+in texels [design, #5168: an engineering choice; until then the 2 × 2 texels around it,
+weighted bilinearly, which on even pixels could find only texels of the other side of a
+multisampled cut-out's edge] and by how near its distance is to the fragment's own (from
 its world position, so the first-person arms' squeezed depth does not matter), within 5 % plus
 one unit; 1 where no texel matches, beyond the fade, for a texel never written. Under
 multisampling each sample's fragment reads with its own distance, so a plant's outline does
@@ -327,7 +342,11 @@ at plant outlines].
 NIF objects opaque and alpha-tested, the terrain, grass, trees, skinned actors. The
 first-person shapes (the arms, the weapon, the Pip-Boy: `FIRST_PERSON_DEPTH`) take a factor of
 1 on the ambient and the lamps, so only the world is occluded [design, #3075: "exclude them
-from the calculation so only the environment would be affected"]; their glow in the lamps'
+from the calculation so only the environment would be affected"]. Since #5168 they are left
+out of the estimate too: `depth_at` reads their squeezed depth (`FIRST_PERSON_THRESHOLD`, from
+nvf_assets' `FIRST_PERSON_DEPTH_SHARE`) as sky, so the arms and the weapon cast no occlusion on
+the world behind them (they had darkened it as a near occluder), and under the picture
+placement (`NVF_PLAY_DEBUG_AO=post`) they no longer receive any either; their glow in the lamps'
 colour with lamp shadows on was the shade light's relight (vendored bevy_pbr "no directional
 shadows", engine/vendor/README.md). Opted in: the landscape's blended texture layers (they lie on the prepass's surface;
 `nvf_assets` `NifSurfaceKey::terrain_layer`). Opted out: water and refracting NIF shapes (in no
@@ -391,6 +410,23 @@ default [engineering choice: the player's; `thin+wide+soft` measured a little st
 not played]; the picture placement keeps none, and `NVF_PLAY_DEBUG_AO_VARIANT=none` gives the
 plain estimate in either. The other remedies stay in the aid for comparisons.
 
+Re-measured after #5168's symmetric denoise and 3 × 3 upsample, with the same street, crops,
+24 frames and metric, at 1920 × 1080 with 4x multisampling, on the lighting's own factor
+(`NVF_PLAY_DEBUG_AO=view-lighting`, `--no-grade`, so the upsample is included) [observed
+2026-12-01, the main session's pictures; repeated runs within 2 %]:
+
+| Lighting factor | Bush 1 | Bush 2 |
+|---|---|---|
+| before #5168, `thin+soft` | 0.99 | 2.07 |
+| before #5168, `thin` | 1.14 | 2.50 |
+| #5168, `thin+soft` | 0.93 | 2.05 |
+| #5168, `thin` | 1.07 | 2.60 |
+
+The new denoise and upsample do not stand in for `soft`: `thin` alone still shimmers more, so
+`thin+soft` stays the default [design: the owner's play-tested choice, kept]. On the picture
+placement's occlusion (`view`), the numbers in the table above's terms: `thin+soft` 0.51 / 1.03
+before and 0.52 / 1.15 after, `thin` 0.70 / 1.60 and 0.67 / 1.81.
+
 **Debug and log.** `NVF_PLAY_DEBUG_AO=view-lighting` draws the factor each fragment's ambient
 took in place of its colour, at the very end of the material's colour (after the fog); the
 image-space grade and the light glow's eye adaptation still follow (`--no-grade`, light glow
@@ -409,8 +445,10 @@ failed hook warns once and names the picture placement that runs instead. Smoke 
 pass 0.24 / 0.86, the first stage 0.40 / 0.87, this placement 0.30 / 0.91 (0.25 / 0.87 with the lamp weight at 0); Doc
 Mitchell's house at 2560x1440: 0.34 / 0.46, 0.45 / 0.40, 0.41 / 0.48; Goodsprings at 1920x1080: 0.13 / 0.66, 0.23 / 0.66,
 0.18 / 0.70; Doc Mitchell's house at 1920x1080: 0.18 / 0.28, 0.29 / 0.28, 0.24 / 0.31; Goodsprings under FSR Quality to
-2560x1440: 0.10 / 0.52, 0.20 / 0.52, 0.08 / 0.51-0.54. The main pass reads four texels per shaded fragment (the lamp factor
-is formed from the ambient's read). Not measured: a slower GPU.
+2560x1440: 0.10 / 0.52, 0.20 / 0.52, 0.08 / 0.51-0.54. The main pass reads nine texels per shaded fragment, the 3 × 3 of
+the upsample since #5168 (four, the 2 × 2, when these were measured; the lamp factor is formed from the ambient's read, and
+under Physical lighting the physical loop's own 3 × 3 tent upsample, §3.25, reads nine in its place). Not measured: the main
+pass with nine; a slower GPU.
 
 **Multi-bounce** (2026-11-18): the ambient's factor and the lamps' (those that cast no shadow
 here) take the paper's multi-bounce fit per colour channel from the surface's diffuse colour
@@ -2688,6 +2726,11 @@ culls, extracts and queues every face view every frame.
     a texel), the price of keeping the room from changing as spot lights come and go.
   - Bias: Bevy's defaults. `NVF_LIGHT_SHADOW_BIAS=<depth>,<normal>` and
     `NVF_LIGHT_SHADOW_NEAR=<units>` override them for a run.
+  - The parts inside an actor's head (mouth, teeth, tongue, eyes) cast no shadow, from a
+    lamp or the sun, so none falls through the lips and lids onto the face [design, #3868].
+    NPCs, the player's own body and a re-dress all get this, because the part's `PartUse`
+    carries it into `spawn_parts` (`actors::is_internal_head_part`). Outdoors the eyes and
+    mouth no longer cast into the sun's map either, a small change to the default look.
   - `NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0` draws every map every frame, for comparing.
 
 **Cost** [observed 2026-11-18: RTX 5090, 1280 × 720, the Prospector Saloon at 22:00, 24
@@ -4773,11 +4816,17 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   sun into its alpha (`ssao.wesl`; the texture is `Rgba16Float` under the row). The sky
   visibility counts a quarter indoors; the contact shadow is off indoors and fades in as
   the sun rises from 3 to 14 % above the horizon (ssao.rs `physical_occlusion_vectors`).
-  All three channels go through a two-stage denoise: a 4 × 4 core with a stride-2 ring,
-  then one 7 × 7 à-trous pass (`denoise_wide`: 49 taps at a stride of 2 to 4 texels, plus 5
+  All three channels go through a two-stage denoise: a core on the symmetric kernel of
+  §3.1's denoise (#5168; it replaced a 4 × 4 window that sat a pixel off) with a stride-2
+  ring of texels four out, then one 7 × 7 à-trous pass (`denoise_wide`: 49 taps at a stride of 2 to 4 texels, plus 5
   for the depth test; not separable), blurring more with distance (110 to
   420 units) and over foliage [design]; without the row only the first stage runs, writing
-  the denoised texture itself, so the occlusion costs what it did before. The lighting reads them inside the physical light
+  the denoised texture itself, and the wide stage's pipeline and in-between texture are
+  not made (#5304), so the occlusion costs what it did before. The row's horizon
+  samples follow §3.1's since #5168: the view-ray bias, and no decay of a horizon from a
+  sample off the screen, on the sky, on a first-person shape or in front beyond the radius;
+  every depth read leaves first-person shapes out (first-person-depth.md §3), the contact
+  shadow's march included [design]. The lighting reads them inside the physical light
   loop (ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl
   `nvf_physical_occlusion`):
   - a 3 × 3 depth-aware tent upsample of the texture, with a near and a soft depth
@@ -4812,7 +4861,8 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `PHYSICAL_LIFT_SLOPE`, `PHYSICAL_MAX_LIFT`, `PHYSICAL_DARKEN_SLOPE`, `PHYSICAL_MAX_DARKEN` | 0.68, 2.6, 0.45, 1.4 | [design] |
 | `PHYSICAL_METER_FILTER` | 10-98 % | [design] the display-value meter's 10-100 % (eye_adapt.rs `METER_FILTER`) less the brightest 2 % |
 | `MACRO_RADIUS`, `MACRO_STEPS` (ssao.wesl) | 220 units, 8 | [design] about 3 m of architecture |
-| `MACRO_HORIZON_BIAS`, `MACRO_FALLOFF_START`, `MACRO_THIN_RISE`, `MACRO_THIN_DECAY` | 0.04, 0.35, 0.22, 0.55 | [design] |
+| `MACRO_FALLOFF_START`, `MACRO_THIN_RISE`, `MACRO_THIN_DECAY` | 0.35, 0.22, 0.55 | [design] |
+| the macro horizon's bias | §3.1's view-ray `DEPTH_BIAS` (0.15 % of the distance), at most 5 % of `MACRO_RADIUS` | [design] since #5168, in place of `MACRO_HORIZON_BIAS` (a cosine bias of 0.04) |
 | `MACRO_FADE_START`, `MACRO_FADE_END` | 3,200, 6,500 units | [design] |
 | `CONTACT_STEPS`, `CONTACT_LENGTH`, `CONTACT_FADE_START`, `CONTACT_FADE_END` | 12, 24 units (at most 24 px on screen), 160, 380 units | [design] |
 | sky visibility indoors (ssao.rs) | 0.25 | [design] |
@@ -4975,9 +5025,11 @@ temporal upscaler and before bloom and tonemapping:
    linear picture.
 
 The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
-Whether it should need Physical lighting (it was tuned under it) is open, and it is not to
-run together with the interior bounce light of #3009 (whichever lands second adds the
-exclusion).
+It does not need Physical lighting, though it was tuned under it [design, decided on #4264].
+It is not to run together with the interior bounce light of #3009. RTGI has no settings row
+yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so the exclusion goes in with that
+row. Its four pipelines (resolve, trace, both denoise stages) are queued the first time a
+view has the row on, so with the row off (every preset) nothing is compiled.
 
 | Constant | Value | Tag and basis |
 |---|---|---|
@@ -4990,7 +5042,7 @@ exclusion).
   AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
   without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
   GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
-- **Screenshots**: before and after, for the owner, still to be taken.
+- **Screenshots**: before and after, posted on #4264.
 
 ## 4. Tried and dropped
 

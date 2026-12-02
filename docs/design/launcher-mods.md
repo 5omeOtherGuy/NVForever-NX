@@ -49,7 +49,9 @@ come from MO2; its code does not. Only this page changes.
     **Make a mod from it** button that moves them into a new mod at the top of the list.
   - Downloads: the archives kept in the launcher home's `downloads` folder, with their size and
     the mod each one made. A copy of an archive is put there after its install succeeds; a
-    different archive under the same name replaces the kept one. Nothing is downloaded from
+    different archive under the same name replaces the kept one. The copy runs off the UI
+    thread: the tab shows how far it is with a bar, the Mods toolbar shows its percentage, and
+    closing the window while it runs asks first. Nothing is downloaded from
     the internet. **Install…** opens the installer with it again, and
     **Remove** deletes the kept copy after a second click (the mods it made stay).
   - Saves.

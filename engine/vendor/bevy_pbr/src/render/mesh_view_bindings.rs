@@ -112,6 +112,8 @@ bitflags::bitflags! {
         const NVF_RTGI_VOLUME                  = 1 << 20;
         // NVForever skin colour: binding 51 ([`NvfSkinAlbedoBindings`]).
         const NVF_SKIN_ALBEDO                  = 1 << 21;
+        // NVForever physical aerial perspective LUT: bindings 53-55 ([`NvfAerialLutBindings`]).
+        const NVF_AERIAL_LUT                   = 1 << 22;
     }
 }
 
@@ -206,6 +208,15 @@ pub static NVF_RTGI_VIEW_BIND_GROUPS: AtomicU64 = AtomicU64::new(0);
 pub struct NvfSkinAlbedoBindings {
     pub texture: TextureView,
     pub spec: TextureView,
+}
+
+/// NVForever physical aerial perspective LUT (nvforever `physical_aerial.rs`):
+/// bindings 53 (uniform), 54 (32×16×32 filterable float 3D LUT) and 55 (filtering sampler).
+#[derive(Component, Clone)]
+pub struct NvfAerialLutBindings {
+    pub uniform: Buffer,
+    pub texture: TextureView,
+    pub sampler: Sampler,
 }
 
 impl MeshPipelineViewLayoutKey {
@@ -306,6 +317,9 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         // NVForever skin colour.
         if value.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
             result |= MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO;
+        }
+        if value.contains(MeshPipelineKey::NVF_AERIAL_LUT) {
+            result |= MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
         }
 
         result
@@ -714,6 +728,17 @@ fn layout_entries(
             ),
         ));
     }
+    // NVForever physical aerial perspective LUT ([`NvfAerialLutBindings`]).
+    if layout_key.contains(MeshPipelineViewLayoutKey::NVF_AERIAL_LUT) {
+        entries = entries.extend_with_indices((
+            (53, uniform_buffer_sized(false, None)),
+            (
+                54,
+                texture_3d(TextureSampleType::Float { filterable: true }),
+            ),
+            (55, sampler(SamplerBindingType::Filtering)),
+        ));
+    }
 
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
@@ -889,6 +914,8 @@ pub fn prepare_mesh_view_bind_groups(
             Option<&NvfRtgiVolumeBindings>,
             // NVForever skin colour.
             Option<&NvfSkinAlbedoBindings>,
+            // NVForever physical aerial perspective LUT.
+            Option<&NvfAerialLutBindings>,
         ),
         Has<ExtractedAtmosphere>,
         (
@@ -966,6 +993,7 @@ pub fn prepare_mesh_view_bind_groups(
                 nvf_ambient_occlusion,
                 nvf_rtgi_volume,
                 nvf_skin_albedo,
+                nvf_aerial_lut,
             ),
             has_atmosphere,
             (
@@ -1207,6 +1235,16 @@ pub fn prepare_mesh_view_bind_groups(
             if let Some(skin) = nvf_skin_albedo {
                 layout_key |= MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO;
                 entries = entries.extend_with_indices(((51, &skin.texture), (52, &skin.spec)));
+            }
+
+            // NVForever physical aerial perspective LUT: bindings 53-55.
+            if let Some(aerial) = nvf_aerial_lut {
+                layout_key |= MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
+                entries = entries.extend_with_indices((
+                    (53, aerial.uniform.as_entire_binding()),
+                    (54, &aerial.texture),
+                    (55, &aerial.sampler),
+                ));
             }
 
             let environment_map_bind_group_entries =

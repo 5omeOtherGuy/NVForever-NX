@@ -1,0 +1,174 @@
+// Physical 32×16×32 camera-frustum Aerial Perspective LUT compute pass (physical_aerial.rs;
+// Hillaire, "A Scalable and Production Ready Sky and Atmosphere Rendering Technique", EGSR 2020,
+// §5.5) [documented: cited paper]. Clean-room implementation for Physical lighting only.
+//
+// Each thread (x, y) in 32×16 marches front-to-back across 32 quadratic depth slices up to
+// `params.x` (360,000 game units), sampling the packed 256×96 Hillaire transmittance +
+// multi-scattering LUT from `atmo_luts.rs` with full Cornette-Shanks Mie forward scattering
+// toward the sun, and writes `(inscatter_rgb, mean_transmittance)` to the 3D Rgba16Float LUT.
+// Shared identically by world geometry (pbr_functions.wesl `apply_fog`) and volumetric clouds
+// (medium_trace.wesl at transmittance-weighted `hit_distance`).
+
+struct PhysicalAerialUniform {
+    world_from_clip: mat4x4<f32>,
+    unjittered_clip_from_world: mat4x4<f32>,
+    // xyz: unit sun direction (Bevy world), w: weather clearness [0, 1].
+    sun_dir: vec4<f32>,
+    // x: max_distance (game units), y: km_per_unit, z: phys_weight [0, 1], w: weather fog alpha.
+    params: vec4<f32>,
+    // rgb: weather fog linear colour, w: weather fog near (game units).
+    weather_fog: vec4<f32>,
+    // x: weather fog far (game units), y: weather fog power, z: camera_altitude_km, w: active (>0.5).
+    weather_range: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> aerial: PhysicalAerialUniform;
+@group(0) @binding(1) var atmo_lut_texture: texture_2d<f32>;
+@group(0) @binding(2) var atmo_lut_sampler: sampler;
+@group(0) @binding(3) var aerial_lut_out: texture_storage_3d<rgba16float, write>;
+
+const LUT_X: u32 = 32u;
+const LUT_Y: u32 = 16u;
+const LUT_Z: u32 = 32u;
+
+const ATMO_RE: f32 = 6360.0;
+const ATMO_RA: f32 = 6460.0;
+const ATMO_HR: f32 = 8.0;
+const ATMO_HM: f32 = 1.25;
+const ATMO_SUN_IRRADIANCE: f32 = 9.0;
+const BETA_R: vec3<f32> = vec3<f32>(5.802e-3, 13.558e-3, 33.100e-3);
+const BETA_O: vec3<f32> = vec3<f32>(0.650e-3, 1.881e-3, 0.085e-3);
+const ATMO_LUT_W: f32 = 256.0;
+const ATMO_TRANS_H: f32 = 64.0;
+const ATMO_MS_N: f32 = 32.0;
+const ATMO_LUT_H: f32 = 96.0;
+const SKY_PI: f32 = 3.14159265;
+
+fn ray_sphere_exit(r: f32, mu: f32, rad: f32) -> f32 {
+    let disc = max(r * r * (mu * mu - 1.0) + rad * rad, 0.0);
+    return max(-r * mu + sqrt(disc), 0.0);
+}
+
+fn atmo_sample_transmittance(r_in: f32, mu_s_in: f32) -> vec3<f32> {
+    var earth_vis = 1.0;
+    if mu_s_in < 0.0 {
+        let min_r = r_in * sqrt(max(1.0 - mu_s_in * mu_s_in, 0.0));
+        earth_vis = smoothstep(ATMO_RE - 6.0, ATMO_RE + 1.0, min_r);
+        if earth_vis <= 1e-4 {
+            return vec3<f32>(0.0);
+        }
+    }
+    let r = clamp(r_in, ATMO_RE, ATMO_RA);
+    let mu = clamp(mu_s_in, -1.0, 1.0);
+    let h_top = sqrt(ATMO_RA * ATMO_RA - ATMO_RE * ATMO_RE);
+    let rho = sqrt(max(r * r - ATMO_RE * ATMO_RE, 0.0));
+    let d = ray_sphere_exit(r, mu, ATMO_RA);
+    let d_min = ATMO_RA - r;
+    let d_max = rho + h_top;
+    let u = clamp((d - d_min) / max(d_max - d_min, 1e-6), 0.0, 1.0);
+    let v = clamp(rho / h_top, 0.0, 1.0);
+    let uv = vec2<f32>(
+        (0.5 + u * (ATMO_LUT_W - 1.0)) / ATMO_LUT_W,
+        (0.5 + v * (ATMO_TRANS_H - 1.0)) / ATMO_LUT_H,
+    );
+    return textureSampleLevel(atmo_lut_texture, atmo_lut_sampler, uv, 0.0).rgb * earth_vis;
+}
+
+fn atmo_sample_multiscatter(h: f32, mu_s: f32) -> vec3<f32> {
+    let u = clamp(0.5 * mu_s + 0.5, 0.0, 1.0);
+    let v = clamp(h / (ATMO_RA - ATMO_RE), 0.0, 1.0);
+    let uv = vec2<f32>(
+        (0.5 + u * (ATMO_MS_N - 1.0)) / ATMO_LUT_W,
+        (ATMO_TRANS_H + 0.5 + v * (ATMO_MS_N - 1.0)) / ATMO_LUT_H,
+    );
+    return textureSampleLevel(atmo_lut_texture, atmo_lut_sampler, uv, 0.0).rgb;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= LUT_X || gid.y >= LUT_Y {
+        return;
+    }
+    let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(f32(LUT_X), f32(LUT_Y));
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let p_world = aerial.world_from_clip * vec4<f32>(ndc, 1.0, 1.0);
+    let ray_dir = normalize(p_world.xyz / p_world.w);
+
+    let s = normalize(aerial.sun_dir.xyz);
+    let clearness = clamp(aerial.sun_dir.w, 0.0, 1.0);
+    let d_max = max(aerial.params.x, 1.0);
+    let km_per_unit = max(aerial.params.y, 1e-7);
+    let phys_weight = clamp(aerial.params.z, 0.0, 1.0);
+    let fog_alpha = clamp(aerial.params.w, 0.0, 1.0);
+    let weather_fog_rgb = max(aerial.weather_fog.rgb, vec3<f32>(0.0));
+    let fog_near = aerial.weather_fog.w;
+    let fog_far = max(aerial.weather_range.x, fog_near + 1.0);
+    let fog_power = max(aerial.weather_range.y, 0.01);
+    let h0 = max(aerial.weather_range.z, 0.05);
+
+    let cos_t = clamp(dot(ray_dir, s), -1.0, 1.0);
+    let beta_m_s = mix(18.0e-3, 3.6e-3, clearness);
+    let beta_m_e = beta_m_s * 1.11;
+    let phase_r = (3.0 / (16.0 * SKY_PI)) * (1.0 + cos_t * cos_t);
+    let g = 0.68 + 0.10 * clearness;
+    let hg_d = max(1.0 + g * g - 2.0 * g * cos_t, 0.025);
+    let phase_m = (3.0 / (8.0 * SKY_PI)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * sqrt(hg_d));
+
+    let r0 = ATMO_RE + h0;
+    var accum = vec3<f32>(0.0);
+    var trans_v = vec3<f32>(1.0);
+    var prev_d = 0.0;
+
+    for (var z: u32 = 0u; z < LUT_Z; z++) {
+        let w_end = (f32(z) + 0.5) / f32(LUT_Z);
+        let cur_d = d_max * w_end * w_end;
+        let seg_d = max(cur_d - prev_d, 0.0);
+
+        // Two sub-steps per slice for smooth integration near the horizon.
+        for (var sub: u32 = 0u; sub < 2u; sub++) {
+            let sub_d0 = prev_d + seg_d * (f32(sub) * 0.5);
+            let sub_d1 = prev_d + seg_d * (f32(sub + 1u) * 0.5);
+            let dt_km = (sub_d1 - sub_d0) * km_per_unit;
+            let mid_km = 0.5 * (sub_d0 + sub_d1) * km_per_unit;
+
+            let p = vec3<f32>(ray_dir.x * mid_km, r0 + ray_dir.y * mid_km, ray_dir.z * mid_km);
+            let r = max(length(p), ATMO_RE);
+            let h = max(r - ATMO_RE, 0.0);
+            let rho_r = exp(-h / ATMO_HR);
+            let rho_m = exp(-h / ATMO_HM);
+            let rho_o = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
+            let mu_s = clamp(dot(p, s) / max(r, 1.0), -1.0, 1.0);
+
+            let t_sun = atmo_sample_transmittance(r, mu_s);
+            let psi_ms = atmo_sample_multiscatter(h, mu_s);
+            let scat_r = BETA_R * rho_r;
+            let scat_m = vec3<f32>(beta_m_s * rho_m);
+            let ext = scat_r + vec3<f32>(beta_m_e * rho_m) + BETA_O * rho_o;
+            let step_t = exp(-ext * dt_km);
+
+            let single = t_sun * (scat_r * phase_r + scat_m * phase_m);
+            let multi = (scat_r + scat_m) * psi_ms;
+            let s_tot = single + multi;
+            let integ = (s_tot - s_tot * step_t) / max(ext, vec3<f32>(1e-6));
+            accum += trans_v * integ;
+            trans_v *= step_t;
+        }
+        prev_d = cur_d;
+
+        let phys_l = accum * ATMO_SUN_IRRADIANCE;
+        let phys_t = clamp(dot(trans_v, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+
+        // Weather fog curve for smooth harmonization on hazy/overcast/stormy weathers.
+        let fog_t = clamp((cur_d - fog_near) / max(fog_far - fog_near, 1.0), 0.0, 1.0);
+        let fog_share = select(0.0, pow(fog_t, fog_power), fog_t > 0.0) * fog_alpha;
+        let w_t = clamp(1.0 - fog_share, 0.0, 1.0);
+        let w_l = weather_fog_rgb * fog_share;
+
+        // Blend physical atmospheric transport with weather fog by clearness-derived phys_weight;
+        // also keep any shorter authored weather fog cutoff active so dense fog walls stay respected.
+        let out_t = min(mix(w_t, phys_t, phys_weight), mix(w_t, 1.0, phys_weight * 0.85));
+        let out_l = mix(w_l, phys_l, phys_weight);
+
+        textureStore(aerial_lut_out, vec3<i32>(i32(gid.x), i32(gid.y), i32(z)), vec4<f32>(max(out_l, vec3<f32>(0.0)), out_t));
+    }
+}

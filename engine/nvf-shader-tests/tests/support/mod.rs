@@ -21,6 +21,9 @@ pub mod production_sss_hook;
 #[path = "../../../nvforever/src/lights/reflection_gate.rs"]
 pub mod production_reflection_gate;
 
+#[path = "../../../nvforever/src/physical_aerial_hook.rs"]
+pub mod production_physical_aerial_hook;
+
 pub struct Compiled {
     pub module: naga::Module,
     pub info: naga::valid::ModuleInfo,
@@ -173,6 +176,8 @@ impl Compiler {
                             source = production_ambient_occlusion_hook::physical_hook_patched(&source)
                                 .expect("the physical ambient occlusion hook's anchors match the selected shader");
                         }
+                        source = production_physical_aerial_hook::aerial_lut_patched_standalone(&source)
+                            .expect("the physical aerial LUT hook's anchors match the selected shader");
                     } else {
                         // LightsPlugin prepares this actual module before grass uses it.
                         source = production_display_shader::display_patched(

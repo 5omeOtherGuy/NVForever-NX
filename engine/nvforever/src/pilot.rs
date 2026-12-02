@@ -867,6 +867,10 @@ struct Pilot {
     done: bool,
     /// A co-op guest following the host's player (`--pilot-follow`).
     follow: Option<Follow>,
+    /// A co-op host's wait for its first guest before the first step: when a guest
+    /// was first heard (None: none yet), and whether the wait is over.
+    guest_at: Option<f64>,
+    guest_waited: bool,
 }
 
 impl Pilot {
@@ -952,6 +956,8 @@ impl Pilot {
             findings: Vec::new(),
             done: false,
             follow: None,
+            guest_at: None,
+            guest_waited: false,
         };
         p.next_chain();
         p
@@ -5428,6 +5434,25 @@ fn drive(
         }
         return;
     }
+    // A co-op host starts its first step once its guest is in and synced: a headless
+    // chain of 9-17 s was over, and the host gone, before the guest had joined (three
+    // co-op pilot chains, 2026-12-01 [observed]).
+    if !p.guest_waited {
+        if let Some(c) = coop.as_deref().filter(|c| c.is_host()) {
+            if c.guest_count() > 0 && p.guest_at.is_none() {
+                p.guest_at = Some(p.now);
+                info!("pilot: a guest is in: the first step waits {HOST_GUEST_SYNC_SECS:.0} s while it syncs");
+            }
+            let ready = p.guest_at.is_some_and(|at| p.now - at >= HOST_GUEST_SYNC_SECS);
+            if !ready && p.now < HOST_GUEST_WAIT_SECS {
+                return;
+            }
+            if !ready {
+                p.finding("guest_never_came", format!("no guest was in and synced after {HOST_GUEST_WAIT_SECS:.0} s: the chain runs without"));
+            }
+        }
+        p.guest_waited = true;
+    }
     check_ai_due(p, &mut h, false);
     // Steps that take no time follow one another within the frame.
     for _ in 0..64 {
@@ -5512,6 +5537,11 @@ const FOLLOW_STALL_UNITS: f32 = 100.0;
 /// combat"]. One fought this long without dying is left, and reported (seconds).
 const FOLLOW_FIGHT_NEAR: f32 = 2500.0;
 const FOLLOW_FIGHT_SECS: f64 = 120.0;
+/// How long a co-op host's pilot waits for a guest before its first step, seconds [design].
+const HOST_GUEST_WAIT_SECS: f64 = 120.0;
+/// How long after a guest is in the first step waits, for its syncing [design: the
+/// syncing screen's own give-up is 30 s; a join syncs in a few].
+const HOST_GUEST_SYNC_SECS: f64 = 8.0;
 const FOLLOW_STALL_SECS: f64 = 30.0;
 
 /// The co-op follower's state (`--pilot-follow`): a guest's pilot that keeps by the

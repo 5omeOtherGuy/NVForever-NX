@@ -205,6 +205,7 @@ fn attach(
 
 /// Draw the stance of alerted creatures and of those warning the player, put it away when
 /// they are calm; log each change.
+#[allow(clippy::type_complexity)]
 fn alerted(script: Option<Res<ScriptState>>, coop: Option<Res<crate::coop::Coop>>, mut q: Query<(&ActorRig, &mut CreatureStance, Option<&Name>, Has<crate::coop::Remote>), Without<Dying>>) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     for (rig, mut s, name, remote) in &mut q {

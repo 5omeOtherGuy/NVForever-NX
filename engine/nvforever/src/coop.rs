@@ -812,6 +812,11 @@ impl Coop {
         self.link.as_ref().is_some_and(Link::is_host)
     }
 
+    /// A host's: how many guests are in its game.
+    pub(crate) fn guest_count(&self) -> usize {
+        if self.is_host() { self.peers.len() } else { 0 }
+    }
+
     pub(crate) fn is_guest(&self) -> bool {
         self.link.as_ref().is_some_and(|l| !l.is_host())
     }
@@ -3129,7 +3134,15 @@ fn follow_npcs(
             // it as a hit on a thing that takes no hits (the Ultra-Luxe's bar counter, 47
             // times in one Beyond the Beef run, 2026-12-01 [observed]).
             let scenery = h.location != HitView::OBJECT && !is_puppet(h.target.0) && sim.as_deref().is_some_and(|s| !s.is_actor(h.target.0));
-            if scenery {
+            // Nor is a shot into a static (a wall, a rock): the host takes object hits only
+            // on what can be moved, opened or used (`checks::hit`); 889 were refused in 55
+            // co-op pilot chains, 2026-12-01 [observed].
+            let static_thing = h.location == HitView::OBJECT
+                && sim.as_deref().is_some_and(|s| {
+                    use checks::HostWorld as _;
+                    checks::SimWorld { sim: s, combat: None, phys: None }.thing(h.target.0).is_some_and(|t| matches!(t.kind, checks::ThingKind::Actor | checks::ThingKind::Other))
+                });
+            if scenery || static_thing {
                 continue;
             }
             info!("co-op: the host gets this game's hit on {} for {:.1}", h.target, h.dealt);

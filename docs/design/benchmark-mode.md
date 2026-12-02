@@ -62,6 +62,23 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 | `saloon-interior` | The Prospector Saloon | An aisle sweep across clutter, fixtures and interior lighting |
 | `hoover-vista` | Hoover Dam and Lake Mead | Water, sky and distant canyon terrain |
 
+### From the launcher
+
+[design, #5085] The launcher's Benchmark page starts this driver; the engine is unchanged. A
+press of Run is `--benchmark default` and, when TTW is on in the load order, then `--benchmark
+ttw` as a second invocation, each with `--benchmark-out` naming a new folder under the home's
+`benchmarks` and no `--data`. The second starts only after the first wrote its report. Two
+kinds of run:
+
+- Fixed look: `--benchmark-presets vanilla` or `enhanced`, in the default `--size` window.
+- My settings: `--benchmark-settings stored` ([Stored settings](#stored-settings)) plus the
+  window the player plays in, which a stored run does not read from the INI: `--window
+  borderless` when `[Settings] borderless` is on, else `--size` from the window part of
+  `[Settings] resolution`, else the default window. A non-desktop full-screen size cannot be
+  given (borderless ignores `--size`).
+
+The page shows the newest report's `benchmark.md` (docs/design/launcher.md, "Benchmark").
+
 ## Shared process
 
 [design, #5085] `--benchmark-process fresh` (the default) starts one engine process per

@@ -121,7 +121,9 @@ const DIR_ANCHOR: &str = "        var light_contrib = lighting::directional_ligh
 
 /// Clustered-light AO factor matching `ssao_lighting/hook.rs` (`POINT_LINE_HOOKED` /
 /// `SPOT_LINE_HOOKED`): smoothly fades between `nvf_ao_lamps` and `nvf_ao_shadowed` by
-/// `shadows::nvf_shadow_fade(light_id)` for shadow-casting lamps in display-value lighting.
+/// `shadows::nvf_shadow_fade(light_id)` for shadow-casting lamps, in world views (`nvf_display`).
+/// The game installs this hook only under Physical lighting (`sss_enabled`), where the other
+/// lamps (`PHYSICAL_POINT_LINE_HOOKED`) switch to the shadowed share without the fade.
 const CLUSTERED_AO_FADE: &str = "select(vec3(1.0), mix(nvf_ao_lamps, nvf_ao_shadowed, select(0.0, shadows::nvf_shadow_fade(light_id), (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u)), nvf_display)";
 /// Under Physical lighting the player's flashlight takes the display sum's first-person share
 /// on these terms too (#5133): `nvf_first_person_diffuse` (lights/display_shader.rs, put in

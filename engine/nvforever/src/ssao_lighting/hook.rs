@@ -100,7 +100,8 @@ pub const SPOT_LINE_HOOKED: &str = "        @if(!NVF_AMBIENT_OCCLUSION)
         if nvf_display { direct_light -= light_contrib * (max(shadow, 0.0) * (1.0 - mix(nvf_ao_spec, nvf_ao_spec_shadowed, select(0.0, shadows::nvf_shadow_fade(light_id), (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u)))); }
 ";
 
-/// The environment map light lookup in `apply_pbr_lighting` (bevy_pbr `pbr_functions.wesl`).
+/// The environment map light lookup in `apply_pbr_lighting` [documented:
+/// engine/vendor/bevy_pbr/src/render/pbr_functions.wesl, bevy_pbr 0.20.1].
 pub const ENV_LIGHT_LINE: &str = "    let environment_light = environment_map::environment_map_light(
         environment_map_lighting_input,
         &clusterable_object_index_ranges,

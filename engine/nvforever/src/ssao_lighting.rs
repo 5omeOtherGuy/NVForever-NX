@@ -2,8 +2,9 @@
 //! §3.1.2; the switch's default placement): instead of multiplying the finished picture
 //! (ssao.rs's post passes, now the fallback), the occlusion factor scales the display-value
 //! ambient term of the patched `apply_pbr_lighting` (lights/display_shader.rs `nvf_ambient`)
-//! and the light of lamps that cast no shadow ([`LAMPS`]), so the sun, the moon and every
-//! highlight stay as they are. An engineering choice, not the original game's.
+//! and the light of lamps that cast no shadow ([`LAMPS`]), so the sun and the moon stay as
+//! they are; the lamps' highlights and the environment map's light take the highlights'
+//! factor (`nvf_ao_spec`, [`HIGHLIGHTS`]). An engineering choice, not the original game's.
 //!
 //! The parts, built the way the sun visibility's are (sun_visibility.rs):
 //! - bevy_pbr's view component `NvfAmbientOcclusionBindings` (vendored, engine/vendor/README.md):

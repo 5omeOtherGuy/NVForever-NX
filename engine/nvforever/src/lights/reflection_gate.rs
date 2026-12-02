@@ -25,7 +25,8 @@
 
 /// The edits [documented: engine/vendor/bevy_pbr/src/render/pbr_functions.wesl, bevy_pbr
 /// 0.20.1, after lights/display_shader.rs `DISPLAY_EDITS`, the sun visibility's and the
-/// ambient occlusion's hooks, none of which touches these lines], in order, each at the
+/// ambient occlusion's hooks; the ambient occlusion's hook rewrites the environment map light
+/// lookup (ssao_lighting/hook.rs `ENV_LIGHT_HOOKED`) but keeps these anchors word for word], in order, each at the
 /// first occurrence of its anchor after the last edit: (anchor, replacement).
 pub const GATE_EDITS: [(&str, &str); 4] = [
     (

@@ -334,7 +334,8 @@ shadows", engine/vendor/README.md). Opted in: the landscape's blended texture la
 prepass, the texels under them are the bed's or the wall's behind). Grass and leaf cards read
 it unless their constants say otherwise (`grass.rs` `GRASS_READS_AMBIENT_OCCLUSION`, `tree.rs`
 `LEAVES_READ_AMBIENT_OCCLUSION`, both on). Decals are opted in too (#5169) because they lie on
-a surface the prepass holds, so the texels under them are that surface's. These are NIF
+a surface the prepass holds, so the texels under them are that surface's. The opt-in holds under
+Physical lighting too. These are NIF
 shapes with a decal shader flag (`nvf_assets` `NifSurfaceKey::decal`, docs/spec-notes/nif.md
 §6; alpha-blended ones included, multiply-blended ones left out: their colour is a factor on
 the surface behind, which already took the occlusion [design]) and Bevy's forward decals (vendored bevy_pbr `decal/forward.rs`,
@@ -348,7 +349,9 @@ materials that read it with the def through Bevy's shader cache (`nvf-shader-tes
 **What it scales.** The display-value sum (lights.rs `DISPLAY_HELPERS`): the ambient term, and
 the light of the point and spot lights that cast no shadow at the surface (where bevy_pbr leaves
 their shadow unread: every placed lamp; the Pip-Boy light casts one). Never the directional
-lights (the sun, the moon, an interior's directional light), never a highlight. #2897 asked for
+lights (the sun, the moon, an interior's directional light). Highlights take their own factor,
+`nvf_ao_spec` (ssao_lighting.rs `HIGHLIGHTS`): the lamps' and, since #5169, the environment
+map's reflection (below). #2897 asked for
 the ambient term only; it was widened to the lamps because interiors are lit almost wholly by
 them, and on the ambient alone the occlusion all but vanished indoors: at strength 0.8 and
 exponent 1, Doc Mitchell's house changed 0.7 % of its pixels by more than 2 levels of 255
@@ -456,7 +459,14 @@ At albedo 0.8 a factor of 0.3 gives 0.48 against 0.62, and 0.5 gives 0.73 agains
 At albedo 0.5 a factor of 0.5 gives 0.64 against 0.68. A shallow crease (0.8 at albedo 0.8)
 stays about the same, 0.94 against 0.94, and a dark surface stays about the factor
 [engineering count from the two fits (the unit test's mirror), not a measurement].
-MEASURE-TODO: the effect of the colour-space step in pictures (Doc Mitchell's house at 12:00 and the Goodsprings street at 12:30, enhanced at 1600 x 900, multi-bounce on against `NVF_PLAY_DEBUG_AO_MULTIBOUNCE=0`, as on 2026-11-18) is to be measured by the main session.
+With the decode, multi-bounce on against `NVF_PLAY_DEBUG_AO_MULTIBOUNCE=0` still changes the
+pictures very little [observed 2026-12-02, the 2026-11-18 method: enhanced at 1600 x 900,
+clear weather, the sky still, one picture 10 s after the loading screen]. In Doc Mitchell's
+house at 12:00, 0.04 % of the pixels are lighter by more than 2 levels of 255 and none darker;
+two pictures with it on differ in no pixel by that much. On the Goodsprings street at 12:30
+the change (0.49 % lighter, 0.75 % darker) is below what two pictures with it on already
+differ by there (1.99 % and 1.67 %: plants and people move), so the street shows no
+measurable change; the 2026-11-18 street numbers were likely within that noise as well.
 
 **Shimmer** [observed 2026-11-18, the Goodsprings street at 12:30, standing still, enhanced,
 four pictures 0.05 s apart, pixels changing by more than 8 levels between consecutive pictures]:
@@ -539,16 +549,18 @@ test: "basically not noticeable even at 4k native".
 **Environment-map reflections and the subsurface lamps** (#5169, 2026-12-01).
 - *Environment-map occlusion.* In display-value lighting the hook scales the environment
   map's light (`ENV_LIGHT_HOOKED`) by the highlights' factor `nvf_ao_spec`, both its
-  `.specular` and its `.diffuse`. The hook leaves the surface's diffuse colour at 0 there
-  (lights/display_shader.rs), so `.diffuse` holds only the multi-scatter part of the
+  `.specular` and its `.diffuse`. The display sum's patch sets the surface's diffuse colour to 0
+  there (lights/display_shader.rs `DISPLAY_EDITS`), so `.diffuse` holds only the multi-scatter part of the
   reflection. An authored reflection then dims in a crease as a lamp's highlight does
   [design]. The hook leaves alone `diffuse_occlusion`, `specular_occlusion` (the NIF and
   terrain shaders subtract Bevy's ambient highlight with them), the reflection gate's anchors
   (`lights/reflection_gate.rs`) and every view outside the world (`nvf_display` false).
   Physical lighting is not touched by this step: it already has its own occlusion of the
   sky's reflection (`nvf_ibl_spec_ao`, #4287).
-- *Subsurface lamps.* The clustered lamps of the subsurface hook (`sss/hook.rs`: skin and
-  foliage, and under Physical lighting hair and outfit too) take the lamps' factor as the
+- *Subsurface lamps.* The subsurface hook is installed only under Physical lighting
+  (`nvf_assets::authored::sss_enabled`), so this acts there, in world views (`nvf_display`
+  marks a world view in both sums). Its clustered lamps (`sss/hook.rs`: skin, foliage, hair and
+  outfit) take the lamps' factor as the
   display-value hook's lamps do (`POINT_LINE_HOOKED`). A lamp whose shadow is looked up here
   moves from `nvf_ao_lamps` toward the shadowed share `nvf_ao_shadowed` by what is left of the
   shadow's fade (`shadows::nvf_shadow_fade`). Before this change such a lamp took none of the

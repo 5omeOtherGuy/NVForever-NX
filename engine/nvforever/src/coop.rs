@@ -604,6 +604,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
             // On the slide marker before the camera is placed, so the frame shows its view.
             .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
+            .add_systems(Update, scene::end_own_held_idle)
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
@@ -817,8 +818,46 @@ impl Coop {
         self.link.as_ref().is_some_and(Link::is_host)
     }
 
+    /// A host's: how many guests are in its game.
+    pub(crate) fn guest_count(&self) -> usize {
+        if self.is_host() { self.peers.len() } else { 0 }
+    }
+
     pub(crate) fn is_guest(&self) -> bool {
         self.link.as_ref().is_some_and(|l| !l.is_host())
+    }
+
+    /// A guest's: where the host's player is, as last heard (the quest pilot's follower,
+    /// `pilot.rs`). None while not joined, or the host is lost.
+    pub(crate) fn host_spot(&self) -> Option<(Place, [f32; 3])> {
+        if !self.is_guest() || self.host_lost {
+            return None;
+        }
+        self.host.map(|s| (s.place, s.feet))
+    }
+
+    /// A guest's view of whether the host's NPC `r` has its weapon (a creature, its
+    /// stance) out, by its newest state; None for one the host does not send.
+    pub(crate) fn host_drawn(&self, r: u32) -> Option<bool> {
+        if !self.is_guest() {
+            return None;
+        }
+        self.npcs.get(&r)?.samples.back().map(|(_, s)| s.has(npc_flag::DRAWN))
+    }
+
+    /// A guest's view of the host's foes: the host's NPCs whose newest state says hostile
+    /// to a player, standing (not dead or knocked down), with where they stand and their
+    /// cell or worldspace (`NpcState::space`). Empty for a host or a lost one.
+    pub(crate) fn host_foes(&self) -> Vec<(u32, [f32; 3], u32)> {
+        if !self.is_guest() || self.host_lost {
+            return Vec::new();
+        }
+        self.npcs
+            .iter()
+            .filter_map(|(&r, t)| t.samples.back().map(|(_, s)| (r, *s)))
+            .filter(|(_, s)| s.hostile && !s.has(npc_flag::DEAD) && !s.has(npc_flag::KNOCKED))
+            .map(|(r, s)| (r, s.feet, s.space))
+            .collect()
     }
 
     /// Open a lobby on `port` ([`connect::host_link`]) with the host's choices: an online
@@ -2032,6 +2071,7 @@ fn take_events(
                     _ => Err(nvf_coop::world::why::NO_STATE),
                 };
                 if let Err(why) = verdict {
+                    info!("co-op: player {}'s hit on {} for {:.1} refused: {why}", id + 1, h.target, h.dealt);
                     refused(coop, id, why, now);
                     continue;
                 }
@@ -2538,7 +2578,7 @@ fn stand_ins(
 #[allow(clippy::type_complexity)]
 fn share_npcs(
     mut coop: ResMut<Coop>,
-    actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
+    actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>, Option<&crate::creature_stance::CreatureStance>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     fighters: Res<Fighters>,
     mut attacks: MessageReader<PlayAttack>,
     (mut told, mut sent_at): (Local<usize>, Local<HashMap<u32, [f32; 3]>>),
@@ -2608,7 +2648,7 @@ fn share_npcs(
     // dead are sent as dead, or a guest's copy died with it and was raised again when it
     // stood up, without its get-up.
     let out_cold = |r: u32| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.knockout(FormId(r)).is_some() && !rt.game.is_dead(FormId(r)));
-    for (v, t, lo, hold, dying, seen, on, dressed) in &actors {
+    for (v, t, lo, hold, dying, seen, on, dressed, stance) in &actors {
         // The dead too, out of sight or not: a guest lays its own body down.
         if (!seen.get() && !dying) || is_puppet(v.0) || players.contains(&v.0) || !feet_placed(t.translation.to_array()) {
             continue;
@@ -2617,7 +2657,11 @@ fn share_npcs(
         let pitch = fighters.pitch(r);
         let mut flags = 0;
         flags |= if lo.is_some_and(|l| l.velocity[0].hypot(l.velocity[1]) > 1.0) { npc_flag::MOVING } else { 0 };
-        flags |= if hold.is_some_and(|h| h.drawn) { npc_flag::DRAWN } else { 0 };
+        // A creature holds no weapon: its stance drawn is its weapon out (the guest
+        // plays its attacks only while it is drawn; a deathclaw clawed a guest for 125
+        // a blow while standing still on the guest's screen) [observed: owner, co-op
+        // pilot 2026-12-01].
+        flags |= if hold.is_some_and(|h| h.drawn) || stance.is_some_and(|s| s.drawn) { npc_flag::DRAWN } else { 0 };
         flags |= if lo.is_some_and(|l| l.sneaking) { npc_flag::SNEAKING } else { 0 };
         flags |= if dying && !out_cold(r) { npc_flag::DEAD } else { 0 };
         flags |= if knocked(r) { npc_flag::KNOCKED } else { 0 };
@@ -2686,6 +2730,9 @@ fn share_npcs(
             // One fighting a guest away from the host (`far_combat`): its weapon out.
             let far = coop.far.fighters.get(&r);
             flags |= if far.is_some_and(|f| f.weapon.is_some()) { npc_flag::AIMING } else { 0 };
+            // And drawn, a creature too: the guest plays a fighter's attacks only while
+            // it is drawn (a far deathclaw stood still there as its blows landed).
+            flags |= if far.is_some() && !dead { npc_flag::DRAWN } else { 0 };
             // On the furniture its AI has it on: the crucified at Nipton stay on their
             // crosses on a guest while the host is in the general store (sent
             // as none, they were taken off and put back on at once when it came out).
@@ -3106,6 +3153,21 @@ fn follow_npcs(
     }
     if let (Some(out), Some(link)) = (stats.relay.as_mut(), coop.link.as_ref()) {
         for h in out.drain(..) {
+            // A shot that struck scenery is no hit on anyone: sent as one, the host refused
+            // it as a hit on a thing that takes no hits (the Ultra-Luxe's bar counter, 47
+            // times in one Beyond the Beef run, 2026-12-01 [observed]).
+            let scenery = h.location != HitView::OBJECT && !is_puppet(h.target.0) && sim.as_deref().is_some_and(|s| !s.is_actor(h.target.0));
+            // Nor is a shot into a static (a wall, a rock): the host takes object hits only
+            // on what can be moved, opened or used (`checks::hit`); 889 were refused in 55
+            // co-op pilot chains, 2026-12-01 [observed].
+            let static_thing = h.location == HitView::OBJECT
+                && sim.as_deref().is_some_and(|s| {
+                    use checks::HostWorld as _;
+                    checks::SimWorld { sim: s, combat: None, phys: None }.thing(h.target.0).is_some_and(|t| matches!(t.kind, checks::ThingKind::Actor | checks::ThingKind::Other))
+                });
+            if scenery || static_thing {
+                continue;
+            }
             info!("co-op: the host gets this game's hit on {} for {:.1}", h.target, h.dealt);
             link.send_hit(hit_view(&h));
         }

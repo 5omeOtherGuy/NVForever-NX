@@ -448,7 +448,9 @@ impl HostWorld for SimWorld<'_> {
         if deleted || !w.is_enabled(r).unwrap_or(false) {
             return None;
         }
-        let kind = self.kind_of(base);
+        // A placed actor whose base is a leveled list (ACHR on an LVLN) is an actor too, as
+        // the game's own shots take it (`SimState::is_actor`).
+        let kind = if self.sim.is_actor(reference) { ThingKind::Actor } else { self.kind_of(base) };
         let lock = w.lock_of(r);
         Some(Thing {
             kind,

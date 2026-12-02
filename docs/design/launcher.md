@@ -99,8 +99,6 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   2026-11-24): an **NVForever.ini** card with the new game's start first (below),
   `[Launcher] News`, `CloseOnPlay` and `Exe`
   (empty: the program beside the launcher), the game-written `[Controls] Input Device` shown but not changed, and the file's place. The
-  Mods page's splitter writes its own `[Launcher] ModsSplit` (percent), so it has no row on
-  the card. The
   card's Save writes the keys that changed over the file as it is on disk and leaves every
   other line; only a changed program is checked, so one that went missing does not stop the
   other keys being saved. Each Save on the page (the folder's, the card's) keeps the other's

@@ -1063,7 +1063,8 @@ missing; the pieces, largest first:
   once to one sample would serve it, soft intersections and the water, and replace the
   0.23 ms copy of the multisampled depth. That changes Bevy's prepass textures.
   2026-11-19 (graphics-enhanced.md §3.1.2): the occlusion's passes now read a depth it resolves
-  once itself (sample 0, bit for bit; `NVF_AO_RESOLVE_DEPTH=0` for the old way), not yet
+  once itself (sample 0, bit for bit; `NVF_AO_RESOLVE_DEPTH=0` for the old way, since #5170
+  a developer aid read only in builds with the aids, `crate::dev_aids::var`), not yet
   measured. The copy stays: it is in `bevy_core_pipeline` (not vendored), and the water's edge
   test reads every sample of it.
 - **The main thread** is at 5.4 ms outdoors once the GPU is out of the way.

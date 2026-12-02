@@ -84,6 +84,17 @@ fn every_world_material_compiles_with_physical_pbr() {
                     on && !first_person,
                     "{shader} {defs:?}: nvf_physical_occlusion present iff NVF_AMBIENT_OCCLUSION && !FIRST_PERSON_DEPTH"
                 );
+                // Physical lighting adds linear light: the plain multi-bounce fit, never the
+                // display-value sum's decoded one (ssao_lighting.wesl, #5169).
+                assert_eq!(
+                    has_fn(&compiled, "nvf_ao_multibounce_linear"),
+                    on,
+                    "{shader} {defs:?}: the linear multi-bounce fit iff NVF_AMBIENT_OCCLUSION"
+                );
+                assert!(
+                    !has_fn(&compiled, "nvf_ao_multibounce_display"),
+                    "{shader} {defs:?}: no display-value multi-bounce under Physical lighting"
+                );
                 assert!(
                     compiled
                         .module

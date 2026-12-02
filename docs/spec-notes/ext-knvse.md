@@ -94,7 +94,6 @@ Follow-ups (engine side, slice 2 of knvse-anim.md):
   NPCs, layered `ActivateAnim` sequences on `BlendPlayer::script_layers` with sequence
   priority, weight, ease-in/ease-out, sequence clocks, additive poses (`SetAnimAdditive`),
   and `Game::set_sequence_info` clip metadata publication in `play_npc_sequences`.
-- **`ScriptLine:` text keys** [observed: the keys in Hit - B42 Inject's `.kf` files, e.g. `ScriptLine: Goo1.AuxVarSetFlt "*_InjM" 19`; hypothesis: kNVSE runs the line when the clip passes the key, with the animating actor as the calling reference; the mod's script reads the values the lines store, in its game loop, to attach and detach the item model]: the player's and the actors' playing clips run each line they pass as a one-line function script (`nvforever` `anim_sounds::run_script_lines`); a line that fails is logged once.
 - **Remaining:** runtime text-key triggers (`AddAnimTextKey` / `SetAnimTextKeys`).
 
 ### 4.1 Wave 6D-4 clean-room `[observed]` confirmations
@@ -233,4 +232,4 @@ or source code was inspected or consulted.
   it is up (`nvf_play::pipboy::pipboy_mode`), so a use made from the glance takes the first branch:
   the animation waits until the glance is put down and then plays as from the full Pip-Boy, one
   animation for any number of aid items used meanwhile. The engine holds nothing back and has no
-  knowledge of the mod's folders (owner decision, #5198). Without the mod nothing waits or plays.
+  knowledge of the mod's folders (#5198 review). Without the mod nothing waits or plays.

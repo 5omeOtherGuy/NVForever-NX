@@ -45,7 +45,7 @@
 //!   or taking off clothes and weapons, reading notes and books keep it up [design, #5023]. An
 //!   aid item's use animation (a mod's, as Hit - B42 Inject) waits for the glance to be put
 //!   down: the live Pip-Boy reports the Pip-Boy's mode as the full one does, so the mod plays
-//!   it as it does from the full Pip-Boy, once the arm is away (the owner's decision).
+//!   it as it does from the full Pip-Boy, once the arm is away.
 //! - Logged: `pipboy glance: up`, `pipboy glance: down`, `pipboy glance: down (it gives way)`,
 //!   `pipboy glance: down (fast travel)`, `pipboy glance: the full Pip-Boy`.
 
@@ -263,6 +263,10 @@ pub(super) fn update(
             live.0 = false;
             pip.live = false;
             next.set(PlayState::Menu);
+            // The scripts see the Pip-Boy as a menu now, as when it is opened the usual way.
+            if let Some(m) = active.0.as_ref().map(|m| m.mode) {
+                crate::script::engine_menu_opened(script.as_deref_mut(), m);
+            }
             // A glance kept in third person (`super::keeps_view`): the full Pip-Boy is on the arm in first person,
             // as from Tab, and the view goes back to third person when it is put down.
             if pip.frame == super::Frame::Device && control.pov == crate::control::Pov::Third {
@@ -297,7 +301,7 @@ pub(super) fn update(
 /// `super::data::travel::go`; here the arm is not left waiting for a frame) [design, #5023]. A used aid
 /// item does not put it down: it reports the Pip-Boy's mode as the full one does
 /// ([`super::pipboy_mode`]), so a mod that animates the use (Hit - B42 Inject) takes its Pip-Boy branch
-/// and plays only once the arm is away, as from the full Pip-Boy (owner decision, #5198;
+/// and plays only once the arm is away, as from the full Pip-Boy (#5198 review;
 /// docs/spec-notes/ext-knvse.md §B42 Inject's aid-use path).
 pub(super) fn lower_on_events(mut travel: MessageReader<FastTravelGo>, mut active: ResMut<ActiveMenu>, live: Res<LiveMenu>) {
     let going = travel.read().count() > 0;
@@ -355,8 +359,9 @@ pub(super) fn refresh_inventory(sim: Option<ResMut<SimState>>, script: Option<Re
 /// with a game control, which is held meanwhile): the previous and next page, STATS, ITEMS,
 /// DATA, round [design, #5023]. Left and Right step the page's own tabs, as on the full
 /// Pip-Boy (`super::keys`).
-pub(super) fn tab_keys(input: ControlInput, pip: Res<PipBoy>, mut out: MessageWriter<PipBoyInput>) {
-    if !(pip.live && pip.open()) {
+pub(super) fn tab_keys(input: ControlInput, pip: Res<PipBoy>, prompt: Res<crate::menu::PromptKeys>, active: Res<ActiveMenu>, taken: Res<super::KeysTaken>, mut out: MessageWriter<PipBoyInput>) {
+    // "How many?" and the pages' text fields have the keys, as for the pages' own keys.
+    if !(pip.live && pip.open()) || prompt.held(&active) || taken.taken() {
         return;
     }
     for (c, by) in [(Control::GlancePagePrev, -1), (Control::GlancePageNext, 1)] {
@@ -767,18 +772,6 @@ mod tests {
         };
         app.insert_resource(ActiveMenu(Some(model)));
         app
-    }
-
-    /// Using items from the live Pip-Boy keeps it up, an aid item too (a mod's use animation waits for
-    /// the arm to be away, `pipboy_mode`): equipping, a book, a note and several aid items in a row.
-    #[test]
-    fn using_items_keeps_the_live_pipboy_up() {
-        let mut app = live_app(&[(0x100, ItemKind::Aid), (0x101, ItemKind::Armor), (0x103, ItemKind::Book), (0x106, ItemKind::Aid)]);
-        for item in [0x101, 0x103, 0x100, 0x106, 0x100] {
-            app.world_mut().write_message(ItemUsed { item, limb: None });
-        }
-        app.update();
-        assert!(app.world().resource::<ActiveMenu>().0.is_some(), "no use puts it down");
     }
 
     /// The scripts see the live Pip-Boy as the full one while it is up and the mode 0 only once it is

@@ -21,6 +21,7 @@ nvforever --benchmark ttw --benchmark-out capital
 nvforever --benchmark torture --benchmark-screenshots --benchmark-out stress
 nvforever --benchmark my-route.toml --benchmark-actors --benchmark-out route
 nvforever --benchmark all --benchmark-process shared --benchmark-out one-process
+nvforever --benchmark default --benchmark-upload
 nvforever --benchmark all --benchmark-settings stored --benchmark-out my-settings
 nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 ```
@@ -53,6 +54,15 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
   if an invocation stops midway. Closing a scene window before capture fails the run.
 - [design] `--benchmark-screenshots` saves a PNG per scene and preset, at the last key
   after timing ends. Capture is optional and outside the measured interval.
+- [design, #5090] `--benchmark-upload` sends the finished result once to NVForever's
+  report server after `benchmark complete`: written first to the engine home's
+  `reports/pending` folder, then sent, never during the measurement. It needs reports
+  turned on (Settings > Gameplay > Bug Reports; the result carries the install ID). Without
+  them the run still completes, prints `benchmark upload: not sent: uploads need reports
+  turned on ...` and writes or sends nothing. What is sent (the run, each scene's
+  conditions and statistics, a frame-time histogram and GPU pass medians; not the frames),
+  where it may go and what happens to a result the server did not take:
+  docs/design/player-reports.md §3.4. Results are private; there is no public page.
 
 | Scene | Environment | Workload |
 | --- | --- | --- |

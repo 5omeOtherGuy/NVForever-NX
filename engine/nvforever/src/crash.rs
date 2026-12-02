@@ -133,7 +133,7 @@ fn redact_folders<'a>(text: &'a str, folders: &[String], shown: &str) -> std::bo
 pub(crate) fn redact_folder<'a>(text: &'a str, folder: &str, shown: &str) -> std::borrow::Cow<'a, str> {
     let sep = |c: u8| matches!(c, b'\\' | b'/');
     let (t, f) = (text.as_bytes(), folder.as_bytes());
-    if f.is_empty() {
+    if f.is_empty() || (f.iter().any(|&c| sep(c)) && !t.iter().any(|&c| sep(c))) {
         return std::borrow::Cow::Borrowed(text);
     }
     // Where a match of `folder` that starts at `i` ends in `text`, if there is one.
@@ -575,22 +575,29 @@ fn without_stamp(line: &str) -> &str {
 
 /// What to write for `line` given the last one: nothing (a repeat, counted), or the line,
 /// after a note of how many times the one before it came again.
-fn fold(last: &mut (String, u64), line: &str) -> Option<String> {
+fn fold<'a>(last: &mut (String, u64), line: &'a str) -> Option<std::borrow::Cow<'a, str>> {
     let body = without_stamp(line);
     if !body.trim().is_empty() && body == last.0 {
         last.1 += 1;
         return None;
     }
-    let note = (last.1 > 0).then(|| format!("… the line above repeated {} more time{}
-", last.1, if last.1 == 1 { "" } else { "s" }));
-    last.0 = body.to_string();
+    let out = if last.1 > 0 {
+        let mut s = format!("… the line above repeated {} more time{}\n", last.1, if last.1 == 1 { "" } else { "s" });
+        s.push_str(line);
+        std::borrow::Cow::Owned(s)
+    } else {
+        std::borrow::Cow::Borrowed(line)
+    };
+    last.0.clear();
+    last.0.push_str(body);
     last.1 = 0;
-    Some(note.unwrap_or_default() + line)
+    Some(out)
 }
 
 impl Write for RunLogWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let text = redact(&String::from_utf8_lossy(buf)).into_owned();
+        let raw = String::from_utf8_lossy(buf);
+        let text = redact(&raw);
         let Some(out) = fold(&mut LAST_LINE.lock().unwrap_or_else(|e| e.into_inner()), &text) else {
             return Ok(buf.len());
         };

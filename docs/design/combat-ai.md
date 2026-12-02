@@ -818,7 +818,9 @@ on again. This is in addition to §10.3 (an ally that sees a fight joins it). Lo
   not its target) stands within 40 units of the line from its eyes to its target's chest;
   it steps 128 units aside, away from them. Bystanders do not hold it back (the Fiends'
   brahmin stand among them: with them counted, the troopers held fire 126 times in one
-  fight). Log:
+  fight). A debug line now (`RUST_LOG=nvforever::npc_combat=debug`; not written at the
+  default info level since #5247, where the battle summary still counts `shots held for
+  someone in the line of fire`):
   `holds fire: … stands in its line of fire to …`.
 - **A wall in the way** [design: owner 2026-10-23, NPCs in combat shooting at walls]:
   a gun fires only when the shot can reach. Detection does not decide it: it says whom

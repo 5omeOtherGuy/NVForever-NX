@@ -736,6 +736,11 @@ struct Args {
     /// scenes and --benchmark-actors keep one process per scene).
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_process: Option<benchmark::Process>,
+    /// After the run, send the result to NVForever's report server (#5090): written first to
+    /// the reports folder in the engine home, sent once. Needs reports turned on (Settings >
+    /// Gameplay > Bug Reports); without them nothing is written or sent.
+    #[arg(long, requires = "benchmark")]
+    benchmark_upload: bool,
     /// flags (default): the look is the presets' and the command line's alone. stored: the
     /// Graphics and Display rows of NVForever.ini apply over them as in the game (the file is
     /// only read, and switches given here still win); the report lists the rows.
@@ -3134,6 +3139,7 @@ fn overlay(
     grass: Res<grass::GrassCache>,
     cam: Query<&GlobalTransform, With<FlyCam>>,
     mut text: Query<&mut Text, With<Overlay>>,
+    mut buf: Local<String>,
     play_state: Option<Res<State<nvf_play::PlayState>>>,
     args: Res<Args>,
 ) {
@@ -3144,19 +3150,23 @@ fn overlay(
     let g = world::bevy_to_game(cam.translation());
     let c = fnv_world::cell_of(g.x, g.y);
     let s = &streamer.stats;
-    t.0 = format!(
-        "pos {:.0}, {:.0}, {:.0}  cell {},{}
-cells {} ({} loads, {:.0} ms total)  refs drawn {} (animated {})  disabled {}  not drawn {}  speedtree {}  no model {}  shapes {}
-models {} (failed {})  textures failed {}  terrain layers {}  quadrants without base {}  water {}  {}  lights {}  {}
-{}
-{}",
-        g.x, g.y, g.z, c.0, c.1,
-        streamer.loaded.len(), s.cells_loaded, s.load_ms,
-        s.refs_drawn, s.refs_animated, s.refs_skipped_disabled, s.refs_skipped_type, s.refs_speedtree, s.refs_no_model, s.shapes,
-        models.len(), models.failures.len(), textures.failures.len(), terrain.layers, terrain.quadrants_without_base,
-        s.water_planes, lod.describe(), s.lights, grass.describe(), sky.describe(),
-        if play_state.is_some() { nvf_play::HELP } else { "WASD/QE move  Shift fast  right-drag look  wheel speed  [ ] hour  F12 screenshot  Esc quit" },
+    buf.clear();
+    let _ = std::fmt::Write::write_fmt(
+        &mut *buf,
+        format_args!(
+            "pos {:.0}, {:.0}, {:.0}  cell {},{}\ncells {} ({} loads, {:.0} ms total)  refs drawn {} (animated {})  disabled {}  not drawn {}  speedtree {}  no model {}  shapes {}\nmodels {} (failed {})  textures failed {}  terrain layers {}  quadrants without base {}  water {}  {}  lights {}  {}\n{}\n{}",
+            g.x, g.y, g.z, c.0, c.1,
+            streamer.loaded.len(), s.cells_loaded, s.load_ms,
+            s.refs_drawn, s.refs_animated, s.refs_skipped_disabled, s.refs_skipped_type, s.refs_speedtree, s.refs_no_model, s.shapes,
+            models.len(), models.failures.len(), textures.failures.len(), terrain.layers, terrain.quadrants_without_base,
+            s.water_planes, lod.describe(), s.lights, grass.describe(), sky.describe(),
+            if play_state.is_some() { nvf_play::HELP } else { "WASD/QE move  Shift fast  right-drag look  wheel speed  [ ] hour  F12 screenshot  Esc quit" },
+        ),
     );
+    if t.0 != *buf {
+        t.0.clear();
+        t.0.push_str(&buf);
+    }
 }
 
 fn keys(

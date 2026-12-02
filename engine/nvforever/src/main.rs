@@ -3865,7 +3865,6 @@ mod tests {
         // the label passed in so that every platform runs it.
         use super::set_all_schedules_single_threaded;
         use bevy::ecs::schedule::ScheduleLabel;
-        use bevy::prelude::*;
         use bevy::render::{Render, renderer::RenderGraph};
 
         let has_workers = pool_has_workers();

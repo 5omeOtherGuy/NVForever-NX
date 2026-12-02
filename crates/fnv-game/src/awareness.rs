@@ -1372,7 +1372,7 @@ impl Game<'_> {
     pub fn detection_bark(&mut self, actor: FormId, about: Option<FormId>, topic: &'static str) {
         let warning = topic == "GuardTrespass";
         let hello_only = self.speech.iter().filter(|s| s.speaker == actor).all(|s| s.hello) && !self.dialogue.as_ref().is_some_and(|c| c.actor == actor);
-        if self.time_held() || (self.is_talking(actor) && !(warning && hello_only)) {
+        if self.time_held() || self.talks_with_player(actor) || (self.is_talking(actor) && !(warning && hello_only)) {
             return;
         }
         let data = self.data;

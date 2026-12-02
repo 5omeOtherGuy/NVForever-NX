@@ -6642,6 +6642,12 @@ impl<'a> Game<'a> {
         self.speech.iter().any(|s| s.speaker == actor || s.through == Some(actor)) || self.dialogue.as_ref().is_some_and(|c| c.actor == actor && c.line.is_some())
     }
 
+    /// Whether the player is in a conversation with this actor, also between its lines (while
+    /// the player chooses a reply).
+    pub fn talks_with_player(&self, actor: FormId) -> bool {
+        self.dialogue.as_ref().is_some_and(|c| c.actor == actor)
+    }
+
     /// Whether an actor is saying its Goodbye greeting at the player (the player talked
     /// to it, no conversation: [`Speech::greeting`]). The engine keeps it where it
     /// stands, turned to the player, until the line is over; its package goes on after

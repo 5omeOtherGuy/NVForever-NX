@@ -906,8 +906,8 @@ impl Game<'_> {
         if self.jip.main_loop.is_empty() {
             return;
         }
-        let menu = self.time_held();
-        let want = if menu { 2 } else { 1 };
+        // Behind this player's menu while the world runs (co-op), both passes are due.
+        let want = if self.time_held() { 2 } else if self.in_menu() { 3 } else { 1 };
         let frame = self.frame;
         let due: Vec<(MainLoop, Option<Arc<Registrar>>)> = self
             .jip

@@ -562,7 +562,7 @@ impl Ai {
                 }
                 return;
             }
-            if game.time_held() || game.loading {
+            if game.in_menu() || game.loading {
                 return;
             }
             self.unseen_greets.remove(&actor);

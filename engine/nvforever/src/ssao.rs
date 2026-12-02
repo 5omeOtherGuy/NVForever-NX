@@ -877,9 +877,10 @@ impl AoView {
 /// A view's part of the occlusion in the lighting ([`AoView::lighting`]).
 pub(crate) struct AoLighting {
     denoise: CachedRenderPipelineId,
-    denoise_wide: CachedRenderPipelineId,
-    /// Intermediate texture between Stage 1 (`denoise`) and Stage 2 (`denoise_wide`).
-    mid: CachedTexture,
+    /// The second, wide stage under Physical lighting only: its pipeline and the texture
+    /// between the stages (Stage 1 `denoise` writes it, Stage 2 `denoise_wide` reads it).
+    /// `None` without the row, so vanilla compiles and holds neither (#5207).
+    wide: Option<(CachedRenderPipelineId, CachedTexture)>,
     /// Per half-resolution texel the denoised factor and the distance (ssao.wesl `denoise_wide`).
     denoised: CachedTexture,
 }
@@ -1268,15 +1269,13 @@ fn prepare(
                     id
                 }
             };
-            let denoise_wide = match pipelines.denoise_wide.get(&reads_multi) {
-                Some(id) => *id,
-                None => {
-                    let id = cache.queue_render_pipeline(occlusion_format_pipeline(&pipelines.denoise_wide_base, &pipelines.denoise_layouts[reads_multi as usize], reads_multi));
-                    pipelines.denoise_wide.insert(reads_multi, id);
-                    id
-                }
-            };
-            let mid = textures.get(&device, half("ssao_mid"));
+            let wide = nvf_assets::authored::physical_pbr().then(|| {
+                let p = &mut *pipelines;
+                let id = *p.denoise_wide.entry(reads_multi).or_insert_with(|| {
+                    cache.queue_render_pipeline(occlusion_format_pipeline(&p.denoise_wide_base, &p.denoise_layouts[reads_multi as usize], reads_multi))
+                });
+                (id, textures.get(&device, half("ssao_mid")))
+            });
             let denoised = textures.get(&device, half("ssao_denoised"));
             if b.texture.id() != denoised.default_view.id() {
                 b.texture = denoised.default_view.clone();
@@ -1292,7 +1291,7 @@ fn prepare(
                 }
                 _ => {}
             }
-            AoLighting { denoise, denoise_wide, mid, denoised }
+            AoLighting { denoise, wide, denoised }
         });
         // Said once per change: whether the passes read the depth resolved to one sample.
         if multi && *resolving != Some(resolve.is_some()) {
@@ -1574,13 +1573,15 @@ pub(crate) fn ao_lighting_pass(
     // The second, wide stage only under Physical lighting, whose sky visibility and contact
     // shadow it smooths; otherwise the first stage writes the denoised texture itself and the
     // occlusion costs what it did before the two stages (#4287).
-    let wide = nvf_assets::authored::physical_pbr();
     let ready = prepass.and_then(|p| {
         Some((
             p,
             cache.get_render_pipeline(ao.occlusion)?,
             cache.get_render_pipeline(lighting.denoise)?,
-            if wide { Some(cache.get_render_pipeline(lighting.denoise_wide)?) } else { None },
+            match &lighting.wide {
+                Some((id, mid)) => Some((cache.get_render_pipeline(*id)?, mid)),
+                None => None,
+            },
             uniforms.uniforms().binding()?,
             uniforms.uniforms().buffer()?.id(),
             index?.index(),
@@ -1650,7 +1651,7 @@ pub(crate) fn ao_lighting_pass(
     );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: if wide { &lighting.mid.default_view } else { &lighting.denoised.default_view }, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        color_attachments: &[Some(RenderPassColorAttachment { view: denoise_wide.map_or(&lighting.denoised.default_view, |(_, mid)| &mid.default_view), depth_slice: None, resolve_target: None, ops: Operations::default() })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -1661,15 +1662,15 @@ pub(crate) fn ao_lighting_pass(
     pass.draw(0..3, 0..1);
     drop(pass);
 
-    let Some(denoise_wide) = denoise_wide else {
+    let Some((denoise_wide, mid)) = denoise_wide else {
         bg_cache.denoise_wide = None;
         span.end(ctx.command_encoder());
         return;
     };
     let wide_group = AoBindGroupCache::get_or_replace(
         &mut bg_cache.denoise_wide,
-        (depth.id(), buf_id, lighting.mid.default_view.id(), reads_multi),
-        || device.create_bind_group("ssao_denoise_wide_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &lighting.mid.default_view)))),
+        (depth.id(), buf_id, mid.default_view.id(), reads_multi),
+        || device.create_bind_group("ssao_denoise_wide_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &mid.default_view)))),
     );
     let mut wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_wide_pass"),

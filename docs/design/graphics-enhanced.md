@@ -2726,6 +2726,11 @@ culls, extracts and queues every face view every frame.
     a texel), the price of keeping the room from changing as spot lights come and go.
   - Bias: Bevy's defaults. `NVF_LIGHT_SHADOW_BIAS=<depth>,<normal>` and
     `NVF_LIGHT_SHADOW_NEAR=<units>` override them for a run.
+  - The parts inside an actor's head (mouth, teeth, tongue, eyes) cast no shadow, from a
+    lamp or the sun, so none falls through the lips and lids onto the face [design, #3868].
+    NPCs, the player's own body and a re-dress all get this, because the part's `PartUse`
+    carries it into `spawn_parts` (`actors::is_internal_head_part`). Outdoors the eyes and
+    mouth no longer cast into the sun's map either, a small change to the default look.
   - `NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0` draws every map every frame, for comparing.
 
 **Cost** [observed 2026-11-18: RTX 5090, 1280 × 720, the Prospector Saloon at 22:00, 24
@@ -4816,7 +4821,8 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   ring of texels four out, then one 7 × 7 à-trous pass (`denoise_wide`: 49 taps at a stride of 2 to 4 texels, plus 5
   for the depth test; not separable), blurring more with distance (110 to
   420 units) and over foliage [design]; without the row only the first stage runs, writing
-  the denoised texture itself, so the occlusion costs what it did before. The row's horizon
+  the denoised texture itself, and the wide stage's pipeline and in-between texture are
+  not made (#5304), so the occlusion costs what it did before. The row's horizon
   samples follow §3.1's since #5168: the view-ray bias, and no decay of a horizon from a
   sample off the screen, on the sky, on a first-person shape or in front beyond the radius;
   every depth read leaves first-person shapes out (first-person-depth.md §3), the contact
@@ -5019,9 +5025,11 @@ temporal upscaler and before bloom and tonemapping:
    linear picture.
 
 The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
-Whether it should need Physical lighting (it was tuned under it) is open, and it is not to
-run together with the interior bounce light of #3009 (whichever lands second adds the
-exclusion).
+It does not need Physical lighting, though it was tuned under it [design, decided on #4264].
+It is not to run together with the interior bounce light of #3009. RTGI has no settings row
+yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so the exclusion goes in with that
+row. Its four pipelines (resolve, trace, both denoise stages) are queued the first time a
+view has the row on, so with the row off (every preset) nothing is compiled.
 
 | Constant | Value | Tag and basis |
 |---|---|---|
@@ -5034,7 +5042,7 @@ exclusion).
   AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
   without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
   GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
-- **Screenshots**: before and after, for the owner, still to be taken.
+- **Screenshots**: before and after, posted on #4264.
 
 ## 4. Tried and dropped
 

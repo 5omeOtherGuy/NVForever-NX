@@ -261,6 +261,16 @@ impl Runtime {
         exit.write(exit_status(Err(format!("{id}: {why}"))));
     }
 
+    /// End the run for a data error (`why`): a scene-folder job writes its scene as skipped
+    /// (`Job::skip`, #5088), any other fails.
+    pub(super) fn fail_or_skip(&mut self, exit: &mut MessageWriter<AppExit>, why: String) {
+        if !self.job.skips_data_errors() {
+            return self.fail(exit, why);
+        }
+        self.phase = Phase::Done;
+        exit.write(self.job.skip(&why));
+    }
+
     /// Go on to the next scene: its keys, a new load clock and nothing measured yet;
     /// `gate_frames` is the pipeline gate's render frame count now.
     fn next_scene(&mut self, now: Instant, gate_frames: u32) {

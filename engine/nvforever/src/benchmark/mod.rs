@@ -2,6 +2,7 @@
 //! `--benchmark-process shared`, each preset starts one for all of its world routes.
 
 mod battle;
+mod folder;
 mod path;
 mod report;
 mod runtime;
@@ -223,6 +224,11 @@ pub(crate) struct Job {
     /// them (sent: the scene process cannot see the test aid's folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<QualityJob>,
+    /// Scenes of the scene folder (#5088): a scene the load order cannot run (its
+    /// worldspace, cell or keys, its weather, a battle's base) is written as skipped, with
+    /// the reason beside its capture ([`Job::skip`]), not a failed run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skip_data_errors: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -253,9 +259,10 @@ fn batches(scenes: &[path::Scene], process: Process) -> Vec<Range<usize>> {
 
 /// The process mode a run uses: torture scenes switch world streaming off and bring their
 /// own rigs, and actors build the start worldspace's residents and navmesh once, so both
-/// keep one process per scene.
-fn process_mode(requested: Process, torture: bool, actors: bool) -> Process {
-    if torture || actors {
+/// keep one process per scene; so do scene-folder scenes (`folder`), so that a scene the
+/// load order cannot run is skipped alone (#5088).
+fn process_mode(requested: Process, torture: bool, actors: bool, folder: bool) -> Process {
+    if torture || actors || folder {
         Process::Fresh
     } else {
         requested
@@ -306,7 +313,16 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     if cfg!(target_os = "android") {
         return Err("benchmark runs require the desktop executable".into());
     }
-    let (scenes, builtin) = path::Suite::load(selection)?;
+    let selected = path::Suite::select(selection, folder::default_folder().as_deref())?;
+    let from_folder = selected.from_folder();
+    let (scenes, builtin) = (selected.scenes, selected.builtin);
+    if from_folder {
+        eprintln!(
+            "benchmark: {} scene(s) from the scene folder ({}); scenes the load order cannot run are skipped",
+            scenes.len(),
+            selected.files.join(", ")
+        );
+    }
     let ttw = is_ttw(selection);
     if torture::selection(selection) && args.benchmark_actors {
         return Err("torture scenes use their own procedural rigs".into());
@@ -365,6 +381,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         actors: args.benchmark_actors,
         weather_seed: WEATHER_SEED,
         skipped: Vec::new(),
+        scene_files: selected.files,
         presets: Vec::new(),
     };
     let requested = args.benchmark_process.unwrap_or_default();
@@ -372,9 +389,10 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         requested,
         torture::selection(selection),
         args.benchmark_actors,
+        from_folder,
     );
     if process != requested {
-        eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
+        eprintln!("benchmark: torture scenes, scene-folder scenes and --benchmark-actors run one process per scene");
     }
     if scenes.iter().any(|s| s.battle.is_some()) {
         eprintln!("benchmark: battle scenes run one process each, in the play mode, with actors whatever --benchmark-actors says");
@@ -428,6 +446,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 stored,
                 overlay: true,
                 quality: quality.clone(),
+                skip_data_errors: from_folder,
             };
             let mut command = Command::new(&executable);
             command
@@ -481,10 +500,17 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 let stem = stem(&scene.scene);
                 let result: Option<report::SceneReport> = report::read_json(&scene.report)?;
                 let Some(result) = result else {
-                    if !ttw {
-                        return Err(format!("{stem}: missing scene capture"));
-                    }
-                    report.skipped.push(format!("{stem} — {TTW_REQUIRED}"));
+                    let reason = if ttw {
+                        TTW_REQUIRED.to_owned()
+                    } else {
+                        // A scene-folder scene the load order cannot run (`Job::skip`).
+                        let note = skip_note(&scene.report);
+                        let reason = std::fs::read_to_string(&note)
+                            .map_err(|_| format!("{stem}: missing scene capture"))?;
+                        std::fs::remove_file(&note).map_err(|e| e.to_string())?;
+                        reason.trim().to_owned()
+                    };
+                    report.skipped.push(format!("{stem} — {reason}"));
                     std::fs::remove_file(&scene.report).map_err(|e| e.to_string())?;
                     continue;
                 };
@@ -640,6 +666,28 @@ impl Job {
         self.quality.as_ref()
     }
 
+    /// A scene-folder job (#5088): data errors skip its scenes.
+    pub(crate) fn skips_data_errors(&self) -> bool {
+        self.skip_data_errors
+    }
+
+    /// Write every scene of the job as skipped for `reason` (a scene-folder scene the load
+    /// order cannot run): no capture, and the reason beside it for the driver
+    /// ([`skip_note`]), which lists it in the report's `skipped`. The line said is the one
+    /// the launcher reads (`benchmark: <id> skipped. <reason>`).
+    pub(crate) fn skip(&self, reason: &str) -> AppExit {
+        exit_status(self.scenes.iter().try_for_each(|scene| {
+            let id = &scene.scene.id;
+            let reason = reason.strip_prefix(&format!("{id}: ")).unwrap_or(reason);
+            eprintln!("benchmark: {id} skipped. {reason}");
+            report::write_json(&scene.report, &None::<report::SceneReport>)?;
+            let mut note = report::writer(&skip_note(&scene.report))?;
+            writeln!(note, "{reason}")
+                .and_then(|_| note.flush())
+                .map_err(|e| e.to_string())
+        }))
+    }
+
     /// Without the TTW masters every scene of the job is written as skipped.
     pub(crate) fn skip_if_missing_ttw(&self, plugins: &[String]) -> Option<AppExit> {
         if !self.ttw || ttw_loaded(plugins) {
@@ -751,6 +799,12 @@ impl Job {
         }
         result
     }
+}
+
+/// Beside a scene's capture `report` (`.<preset>-<id>.json`): why the scene was skipped
+/// (`.<preset>-<id>.skip`).
+fn skip_note(report: &std::path::Path) -> PathBuf {
+    report.with_extension("skip")
 }
 
 /// `scene`'s start cell and, outdoors, its keys exist in the worldspace `world` draws.
@@ -941,6 +995,7 @@ fn test_job(selection: &str, process: Process) -> Job {
         stored: false,
         overlay: true,
         quality: None,
+        skip_data_errors: false,
     }
 }
 
@@ -1127,10 +1182,11 @@ mod tests {
         assert_eq!(batches(&stock, Process::Shared), [Range { start: 0, end: 5 }]);
         assert_eq!(batches(&stock[..1], Process::Shared), [Range { start: 0, end: 1 }]);
         assert!(batches(&[], Process::Shared).is_empty());
-        assert_eq!(process_mode(Process::Shared, false, false), Process::Shared);
-        assert_eq!(process_mode(Process::Shared, true, false), Process::Fresh);
-        assert_eq!(process_mode(Process::Shared, false, true), Process::Fresh);
-        assert_eq!(process_mode(Process::Fresh, false, false), Process::Fresh);
+        assert_eq!(process_mode(Process::Shared, false, false, false), Process::Shared);
+        assert_eq!(process_mode(Process::Shared, true, false, false), Process::Fresh);
+        assert_eq!(process_mode(Process::Shared, false, true, false), Process::Fresh);
+        assert_eq!(process_mode(Process::Shared, false, false, true), Process::Fresh);
+        assert_eq!(process_mode(Process::Fresh, false, false, false), Process::Fresh);
         assert_eq!(batch_process(Process::Shared, 5), Process::Shared);
         assert_eq!(batch_process(Process::Shared, 1), Process::Fresh);
         assert_eq!(batch_process(Process::Fresh, 1), Process::Fresh);
@@ -1318,5 +1374,29 @@ mod tests {
         assert!(!args.no_actors && args.npc_packages.is_empty());
         assert_eq!(args.pos.as_deref(), Some("-69900,1500,9150"));
         assert_eq!(args.heading, key.yaw);
+    }
+
+    /// #5088: a scene-folder job writes a scene the load order cannot run as skipped, with
+    /// its reason beside the capture for the driver; other jobs carry no such switch.
+    #[test]
+    fn a_scene_folder_job_writes_skipped_scenes_with_their_reason() {
+        let dir = std::env::temp_dir().join(format!("nvf-bench-skip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut job = test_job("goodsprings-day", Process::Fresh);
+        assert!(!serde_json::to_string(&job).unwrap().contains("skip_data_errors"));
+        job.skip_data_errors = true;
+        let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert!(decoded.skips_data_errors());
+        for scene in &mut job.scenes {
+            scene.report = dir.join(&scene.report);
+        }
+        assert_eq!(job.skip("goodsprings-day: no worldspace Elsewhere"), AppExit::Success);
+        let scene = &job.scenes[0];
+        let capture: Option<report::SceneReport> = report::read_json(&scene.report).unwrap();
+        assert!(capture.is_none());
+        let note = skip_note(&scene.report);
+        assert_eq!(note.file_name().unwrap(), ".enhanced-goodsprings-day.skip");
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "no worldspace Elsewhere\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

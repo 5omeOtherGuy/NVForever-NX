@@ -82,20 +82,115 @@ pub struct Waypoint {
     pub duration_secs: f64,
 }
 
+/// What `--benchmark` selected: the scenes, whether they are the stock suite's (the
+/// stock rules: `FalloutNV.esm` alone), and, for scenes of the engine home's scene folder,
+/// the files they came from (names only) [design: #5088].
+#[derive(Debug)]
+pub struct Selection {
+    pub scenes: Vec<Scene>,
+    pub builtin: bool,
+    /// The scene folder's files the scenes came from, by name; empty for every other
+    /// selection.
+    pub files: Vec<String>,
+}
+
+impl Selection {
+    /// Scenes of the scene folder: a scene the load order cannot run is skipped, not a
+    /// failed run.
+    pub fn from_folder(&self) -> bool {
+        !self.files.is_empty()
+    }
+}
+
+/// `--benchmark custom`: every valid scene of the engine home's scene folder.
+pub const CUSTOM: &str = "custom";
+/// Most scenes a run takes.
+pub const MAX_SCENES: usize = 32;
+
 impl Suite {
+    /// The stock suite, a stock, TTW or torture scene by id, or a scene file: no scene
+    /// folder (the tests).
+    #[cfg(test)]
     pub fn load(selection: &str) -> Result<(Vec<Scene>, bool), String> {
+        Self::select(selection, None).map(|s| (s.scenes, s.builtin))
+    }
+
+    /// [`Suite::load`], and the scene folder `folder` (`<engine home>/benchmark-scenes`):
+    /// `custom` takes its every valid scene, and an id that is no built-in scene's selects
+    /// the folder scene of that id alone (folder.rs).
+    pub fn select(selection: &str, folder: Option<&Path>) -> Result<Selection, String> {
+        if selection == CUSTOM {
+            let folder = folder.ok_or("benchmark scene files need an engine home (set NVFOREVER_HOME)")?;
+            let scan = super::folder::scan(folder);
+            for warning in &scan.warnings {
+                eprintln!("{warning}");
+            }
+            if scan.scenes.is_empty() {
+                return Err(format!("no valid scene files in {}", folder.display()));
+            }
+            return Ok(scan.selection());
+        }
+        if let Some((scenes, builtin)) = Self::stock(selection)? {
+            return Ok(Selection { scenes, builtin, files: Vec::new() });
+        }
+        let Some(folder) = folder else {
+            return Err(format!("unknown benchmark scene {selection:?}"));
+        };
+        let scan = super::folder::scan(folder);
+        match scan.take(selection) {
+            Some(found) => Ok(found),
+            None => {
+                // Why a file there did not give it; nothing when there is no folder.
+                if folder.is_dir() {
+                    for warning in &scan.warnings {
+                        eprintln!("{warning}");
+                    }
+                }
+                Err(format!(
+                    "unknown benchmark scene {selection:?} (no built-in scene, nor a valid scene file in {} has it)",
+                    folder.display()
+                ))
+            }
+        }
+    }
+
+    /// A scene file's suite (`.toml` or `.json`, by its extension), checked: schema 1, 1–32
+    /// valid scenes, unique ids.
+    pub fn read_file(file: &Path) -> Result<Suite, String> {
+        let source =
+            std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        let suite: Suite = if ext.as_deref() == Some("json") {
+            serde_json::from_str(&source).map_err(|e| e.to_string())?
+        } else {
+            toml::from_str(&source).map_err(|e| e.to_string())?
+        };
+        suite.check()?;
+        Ok(suite)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.schema_version != 1 || !(1..=MAX_SCENES).contains(&self.scenes.len()) {
+            return Err("expected camera-path schema 1 and 1–32 scenes".into());
+        }
+        let mut ids = HashSet::new();
+        for scene in &self.scenes {
+            scene.validate()?;
+            if !ids.insert(&scene.id) {
+                return Err(format!("duplicate benchmark scene {}", scene.id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every selection but the scene folder's; `None`: an id no built-in scene has.
+    fn stock(selection: &str) -> Result<Option<(Vec<Scene>, bool)>, String> {
         let file = Path::new(selection);
         let builtin;
         let mut suite: Suite = match file.extension().and_then(|ext| ext.to_str()) {
-            Some(ext @ ("json" | "toml")) => {
-                builtin = false;
-                let source =
-                    std::fs::read_to_string(file).map_err(|e| format!("{selection}: {e}"))?;
-                if ext == "json" {
-                    serde_json::from_str(&source).map_err(|e| e.to_string())?
-                } else {
-                    toml::from_str(&source).map_err(|e| e.to_string())?
-                }
+            Some("json" | "toml") => {
+                let suite = Self::read_file(file)?;
+                return Ok(Some((suite.scenes, false)));
             }
             _ if super::is_ttw(selection) => {
                 builtin = false;
@@ -115,26 +210,31 @@ impl Suite {
             }
             _ => {
                 builtin = true;
-                toml::from_str(include_str!("vanilla.toml")).map_err(|e| e.to_string())?
+                Self::vanilla()?
             }
         };
-        if suite.schema_version != 1 || !(1..=32).contains(&suite.scenes.len()) {
-            return Err("expected camera-path schema 1 and 1–32 scenes".into());
-        }
         if builtin && !matches!(selection, "default" | "all" | "torture") {
             suite.scenes.retain(|scene| scene.id == selection);
             if suite.scenes.is_empty() {
-                return Err(format!("unknown benchmark scene {selection:?}"));
+                return Ok(None);
             }
         }
-        let mut ids = HashSet::new();
-        for scene in &suite.scenes {
-            scene.validate()?;
-            if !ids.insert(&scene.id) {
-                return Err(format!("duplicate benchmark scene {}", scene.id));
-            }
-        }
-        Ok((suite.scenes, builtin))
+        suite.check()?;
+        Ok(Some((suite.scenes, builtin)))
+    }
+
+    fn vanilla() -> Result<Suite, String> {
+        toml::from_str(include_str!("vanilla.toml")).map_err(|e| e.to_string())
+    }
+
+    /// Whether `id` is a built-in scene's (stock, TTW, torture) or a selection's own word
+    /// (`default`, `all`, `torture`, `ttw`, `custom`): a scene file's scene of that id is
+    /// never taken from the scene folder, so a built-in id always means the built-in.
+    pub fn reserved(id: &str) -> bool {
+        matches!(id, "default" | "all" | "torture" | "ttw" | CUSTOM)
+            || super::is_ttw(id)
+            || super::torture::selection(id)
+            || Self::vanilla().is_ok_and(|v| v.scenes.iter().any(|s| s.id == id))
     }
 }
 
@@ -391,11 +491,10 @@ sides = [
         // Unknown fields are refused, in the battle as in the scene.
         let typo = BATTLE_FIXTURE.replace("count = 25, x = -69375", "cuont = 25, x = -69375");
         assert!(toml::from_str::<Suite>(&typo).is_err());
-        let seed = BATTLE_FIXTURE.replace("[scenes.battle]
-", "[scenes.battle]
-seed = 4
-");
-        assert!(toml::from_str::<Suite>(&seed).is_err());
+        // No seed field (#5421 plan, Q4): nothing in the staging takes one.
+        let seed = BATTLE_FIXTURE.replace("sides = [", "seed = 4\nsides = [");
+        assert_ne!(seed, BATTLE_FIXTURE);
+        assert!(toml::from_str::<Suite>(&seed).unwrap_err().to_string().contains("seed"));
     }
 
     /// A scene without a battle writes no field, so reports and files from before #5421 read

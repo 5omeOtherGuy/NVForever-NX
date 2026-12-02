@@ -711,7 +711,9 @@ struct Args {
     /// modes' layouts) and `shadow-thin=<ratio>` change them.
     #[arg(long, requires = "log_frame_times", allow_hyphen_values = true)]
     graphics_cycle: Option<String>,
-    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file.
+    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file; `custom`
+    /// runs every scene file in <engine home>/benchmark-scenes, and a scene of that folder
+    /// runs alone by its id.
     #[arg(long, value_name = "SUITE|SCENE|FILE", conflicts_with_all = [
         "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
         "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
@@ -1767,6 +1769,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let seed = args.weather_seed.unwrap_or(sky::DEFAULT_WEATHER_SEED);
     let mut world = match WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed)) {
         Ok(w) => w,
+        // A scene-folder scene whose worldspace the load order lacks is skipped, not a failed
+        // run (benchmark `Job::skip`, #5088).
+        Err(e) if e.starts_with("no worldspace ") && benchmark.as_ref().is_some_and(benchmark::Job::skips_data_errors) => {
+            return benchmark.as_ref().map_or_else(AppExit::error, |job| job.skip(&e));
+        }
         Err(e) => return fail(e),
     };
     pre_window.index = t0.elapsed().as_secs_f64();
@@ -1807,6 +1814,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let interior = world.index.cell_by_name(&args.cell).filter(|c| c.world.is_none()).map(|c| c.form_id);
     if let Some(job) = &benchmark {
         if let Err(e) = job.validate_world(&mut world) {
+            // A scene-folder scene the load order cannot run: skipped (#5088).
+            if job.skips_data_errors() {
+                return job.skip(&e);
+            }
             return fail(e);
         }
     }

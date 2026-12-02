@@ -19,6 +19,10 @@ pub struct Report {
     pub weather_seed: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// The scene folder's files the run's scenes came from, by name only (`--benchmark
+    /// custom` or a folder scene's id, #5088); empty for every other run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_files: Vec<String>,
     pub presets: Vec<PresetReport>,
 }
 
@@ -300,6 +304,10 @@ impl Report {
             ),
             if self.actors { "on" } else { "off" }
         );
+        if !self.scene_files.is_empty() {
+            let files: Vec<String> = self.scene_files.iter().map(|f| escape(f)).collect();
+            let _ = writeln!(out, "Scenes from the scene folder: {}\n", files.join(", "));
+        }
         for reason in &self.skipped {
             let _ = writeln!(out, "Skipped {}.\n", escape(reason));
         }
@@ -647,6 +655,7 @@ mod tests {
             actors: false,
             weather_seed: 42,
             skipped: Vec::new(),
+            scene_files: Vec::new(),
             presets: presets
                 .iter()
                 .map(|name| {
@@ -981,5 +990,26 @@ Drawn without the performance overlay (--benchmark-overlay off).
         let mut moved = battle_report([17, 12], &digest, 10_000_000);
         moved.presets[0].scenes[0].path.battle.as_mut().unwrap().sides[0].x += 100.0;
         assert!(a.compare(&moved).unwrap_err().contains("different paths or conditions"));
+    }
+
+    /// #5088: a scene-folder run names its files (names only) in the report and the summary;
+    /// other runs write no field.
+    #[test]
+    fn a_scene_folder_run_names_its_files() {
+        let plain = fixture(&["vanilla"], 10_000_000);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("scene_files"));
+        assert!(!plain.markdown().contains("scene folder"));
+        let mut custom = fixture(&["vanilla"], 10_000_000);
+        custom.builtin = false;
+        custom.scene_files = vec!["a-route.toml".into(), "b|odd.json".into()];
+        custom.skipped = vec!["vanilla-far-view — no worldspace Elsewhere".into()];
+        let json = serde_json::to_string(&custom).unwrap();
+        assert!(json.contains("\"scene_files\":[\"a-route.toml\",\"b|odd.json\"]"), "{json}");
+        let back: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.scene_files, custom.scene_files);
+        let md = custom.markdown();
+        assert!(md.contains("Scenes from the scene folder: a-route.toml, b\\|odd.json\n"), "{md}");
+        assert!(md.contains("Skipped vanilla-far-view — no worldspace Elsewhere."), "{md}");
+        assert!(custom.compare(&custom).unwrap_err().contains("skipped scenes"));
     }
 }

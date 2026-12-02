@@ -209,7 +209,8 @@ pub(super) fn drive(
                 .and_then(|(sides, _)| Tally::new(&scene, sides));
             match staged {
                 Ok(tally) => run.battle = Some(tally),
-                Err(e) => run.fail(&mut exit, format!("battle {e}")),
+                // A base the load order lacks, a leveled one, nobody placed: a data error.
+                Err(e) => run.fail_or_skip(&mut exit, format!("battle {e}")),
             }
         }
         Phase::Measuring { .. } => {

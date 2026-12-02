@@ -282,6 +282,7 @@ mod tests {
             actors: false,
             weather_seed: 42,
             skipped: Vec::new(),
+            scene_files: Vec::new(),
             presets: vec![PresetReport::new("vanilla".into(), scenes)],
         }
     }

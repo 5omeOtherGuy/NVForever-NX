@@ -871,6 +871,8 @@ pub const NIF_BLOCK_FUNCTIONS: &[&str] = &[
     "removenifblock",
     "insertnode",
     "attachmodel",
+    "attachlight",
+    "removelight",
     "getmaterialpropertyvalue",
     "setmaterialpropertyvalue",
     "modelhasblock",

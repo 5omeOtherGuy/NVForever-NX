@@ -29,16 +29,19 @@ are known by name only; no memory layout of the original is used (extender-compa
   `SceneMirror::tells_created_trees`): every compiled unit (object, quest and effect
   scripts, user-defined functions, result scripts, the lambdas inside them) is searched
   for a call of one of `nif_blocks::NIF_BLOCK_FUNCTIONS`, the functions here and the
-  others that read or change a tree by node name (SynchronizePosition, MoveToNode,
+  others that read or change a tree by node name (AttachLight, RemoveLight,
+  SynchronizePosition, MoveToNode,
   FireWeaponEx, PlaySound3DNode, AttachFormModel and the runtime-node functions, SUP's
   NifBlockInterpolate… and vertex reads, JohnnyGuitar's NiNode distances, bounds,
   particle, alpha and stencil property and switch-node functions); a unit compiled while
   the game runs (a Script Runner file, CompileScript, the console) that calls one counts
-  from then on [design: #5247]. A load order with none walks no created reference's tree
+  from then on [design: #5247]: such a unit is compiled when it first runs, so its own
+  first read of a created reference in that frame still answers as if the tree were
+  absent, and it is told from the frame after. A load order with none walks no created reference's tree
   [design: #5247]; the player's tree is still told from the start (`SceneMirror::watch`,
   for a new game's first question). FireWeapon, which reads its shooter's
-  `ProjectileNode`, does not count [design]: shipped scripts call it [observed: 15 scripts,
-  the use counts in `schemas/script/functions.json`], and it asks only of its own
+  `ProjectileNode`, does not count [design]: shipped scripts call it [documented: 15
+  scripts, the use counts in `schemas/script/functions.json`], and it asks only of its own
   shooter, read from its next shot (fighting.rs `fire_weapon`). An actor a script creates in view is drawn the frame after, its
   parts read then rather than by the read-ahead (residents.rs `at_once`, #2133). Any
   other reference is told from the frame after a script first asks about it: a first

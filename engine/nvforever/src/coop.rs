@@ -825,6 +825,15 @@ impl Coop {
         self.host.map(|s| (s.place, s.feet))
     }
 
+    /// A guest's view of whether the host's NPC `r` has its weapon (a creature, its
+    /// stance) out, by its newest state; None for one the host does not send.
+    pub(crate) fn host_drawn(&self, r: u32) -> Option<bool> {
+        if !self.is_guest() {
+            return None;
+        }
+        self.npcs.get(&r)?.samples.back().map(|(_, s)| s.has(npc_flag::DRAWN))
+    }
+
     /// A guest's view of the host's foes: the host's NPCs whose newest state says hostile
     /// to a player, standing (not dead or knocked down), with where they stand and their
     /// cell or worldspace (`NpcState::space`). Empty for a host or a lost one.
@@ -2541,7 +2550,7 @@ fn stand_ins(
 #[allow(clippy::type_complexity)]
 fn share_npcs(
     mut coop: ResMut<Coop>,
-    actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
+    actors: Query<(&RefVisual, &Transform, Option<&Locomotion>, Option<&WeaponHold>, Has<Dying>, &InheritedVisibility, Option<&crate::furniture::OnFurniture>, Option<&crate::outfits::Dressed>, Option<&crate::creature_stance::CreatureStance>), (With<crate::limbs::ActorRig>, Without<Puppet>)>,
     fighters: Res<Fighters>,
     mut attacks: MessageReader<PlayAttack>,
     (mut told, mut sent_at): (Local<usize>, Local<HashMap<u32, [f32; 3]>>),
@@ -2611,7 +2620,7 @@ fn share_npcs(
     // dead are sent as dead, or a guest's copy died with it and was raised again when it
     // stood up, without its get-up.
     let out_cold = |r: u32| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.knockout(FormId(r)).is_some() && !rt.game.is_dead(FormId(r)));
-    for (v, t, lo, hold, dying, seen, on, dressed) in &actors {
+    for (v, t, lo, hold, dying, seen, on, dressed, stance) in &actors {
         // The dead too, out of sight or not: a guest lays its own body down.
         if (!seen.get() && !dying) || is_puppet(v.0) || players.contains(&v.0) || !feet_placed(t.translation.to_array()) {
             continue;
@@ -2620,7 +2629,11 @@ fn share_npcs(
         let pitch = fighters.pitch(r);
         let mut flags = 0;
         flags |= if lo.is_some_and(|l| l.velocity[0].hypot(l.velocity[1]) > 1.0) { npc_flag::MOVING } else { 0 };
-        flags |= if hold.is_some_and(|h| h.drawn) { npc_flag::DRAWN } else { 0 };
+        // A creature holds no weapon: its stance drawn is its weapon out (the guest
+        // plays its attacks only while it is drawn; a deathclaw clawed a guest for 125
+        // a blow while standing still on the guest's screen) [observed: owner, co-op
+        // pilot 2026-12-01].
+        flags |= if hold.is_some_and(|h| h.drawn) || stance.is_some_and(|s| s.drawn) { npc_flag::DRAWN } else { 0 };
         flags |= if lo.is_some_and(|l| l.sneaking) { npc_flag::SNEAKING } else { 0 };
         flags |= if dying && !out_cold(r) { npc_flag::DEAD } else { 0 };
         flags |= if knocked(r) { npc_flag::KNOCKED } else { 0 };
@@ -2689,6 +2702,9 @@ fn share_npcs(
             // One fighting a guest away from the host (`far_combat`): its weapon out.
             let far = coop.far.fighters.get(&r);
             flags |= if far.is_some_and(|f| f.weapon.is_some()) { npc_flag::AIMING } else { 0 };
+            // And drawn, a creature too: the guest plays a fighter's attacks only while
+            // it is drawn (a far deathclaw stood still there as its blows landed).
+            flags |= if far.is_some() && !dead { npc_flag::DRAWN } else { 0 };
             // On the furniture its AI has it on: the crucified at Nipton stay on their
             // crosses on a guest while the host is in the general store (sent
             // as none, they were taken off and put back on at once when it came out).

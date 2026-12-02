@@ -621,10 +621,10 @@ pub fn owner_left(t: &Tables, owner: u8, table: u32) -> bool {
 }
 
 /// Whether a seat unheard for [`SEAT_ABSENT`] is counted as left: a player whose link is
-/// only lost for now (around, but not near) is waited for; one that is gone from the
-/// session or the place, or near and silent, has left.
+/// only lost for now is waited for (and its time starts again when it is back); any other
+/// silent seat has left.
 pub fn seat_left(t: &Tables, p: u8) -> bool {
-    !t.around.contains(&p) || t.near.contains(&p)
+    !t.lost.contains(&p)
 }
 
 /// Whether the owner's view answers a joined player's Leave: the stake counts it as gone
@@ -668,6 +668,8 @@ pub(crate) fn presence(mut tables: ResMut<Tables>, real: Res<Time<Real>>, mut mi
     };
     let others = seated_others(&out, tables.me.unwrap_or(0));
     missing.retain(|p, _| others.contains(p));
+    let around = tables.around.clone();
+    tables.dropped.retain(|p| !around.contains(p));
     for p in others {
         let beat = tables.here.get(&p).is_some_and(|(t, g, at)| *t == out.0 && *g == out.1 && now - at < VIEW_STALE);
         let here = beat || tables.view(p).is_some_and(|v| v.0 == out.0 && v.1 == out.1);
@@ -675,9 +677,19 @@ pub(crate) fn presence(mut tables: ResMut<Tables>, real: Res<Time<Real>>, mut mi
             missing.remove(&p);
             continue;
         }
+        // A lost link is waited for, and the seat's time starts again when it is back (its
+        // heartbeat comes a moment after its link).
+        if !seat_left(&tables, p) {
+            missing.insert(p, now);
+            continue;
+        }
         let since = *missing.entry(p).or_insert(now);
-        if now - since >= SEAT_ABSENT && seat_left(&tables, p) {
+        if now - since >= SEAT_ABSENT {
             missing.remove(&p);
+            // Gone from the session without a word: nobody takes its stake.
+            if !around.contains(&p) && !tables.dropped.contains(&p) {
+                tables.dropped.push(p);
+            }
             warn!("co-op matches: {} dropped out of the {} match: counted as left", tables.name(p), game::word(out.1));
             let blob = if out.1 == game::DARTS { DartsAction::Leave.encode() } else { crate::pool::PoolAction::Leave.encode() };
             tables.actions_in.push((p, out.0, out.1, blob));
@@ -845,7 +857,10 @@ mod tests {
         let mut t = Tables { on: true, me: Some(0), near: vec![1], around: vec![1], ..Tables::default() };
         assert!(seat_left(&t, 1), "near and silent");
         t.near.clear();
-        assert!(!seat_left(&t, 1), "around but not near: its link is lost for now");
+        assert!(seat_left(&t, 1), "far and silent: it walked off");
+        t.lost.push(1);
+        assert!(!seat_left(&t, 1), "its link is lost for now");
+        t.lost.clear();
         t.around.clear();
         assert!(seat_left(&t, 1), "gone from the session");
     }

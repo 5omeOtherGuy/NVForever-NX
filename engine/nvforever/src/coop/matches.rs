@@ -156,7 +156,14 @@ pub(super) fn near(coop: Res<Coop>, player: Option<Res<nvf_play::player::Player>
         if !tables.around.is_empty() {
             tables.around.clear();
         }
+        if !tables.lost.is_empty() {
+            tables.lost.clear();
+        }
         return;
+    }
+    let lost: Vec<u8> = mates.mates.iter().filter(|m| m.here && m.lost).map(|m| m.id).collect();
+    if tables.lost != lost {
+        tables.lost = lost;
     }
     // In the session and in this place, whatever the distance or the link: a player whose
     // link dropped for a moment is still around, and its match is not over for that.

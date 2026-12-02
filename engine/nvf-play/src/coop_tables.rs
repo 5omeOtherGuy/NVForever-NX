@@ -83,6 +83,11 @@ pub struct Tables {
     /// The players in the session and in this place, near or far, a lost link or not
     /// ([`Tables::near`] leaves out the far and the lost).
     pub around: Vec<u8>,
+    /// Those of [`Tables::around`] whose link is lost for now (the session waits for them).
+    pub lost: Vec<u8>,
+    /// Seats counted as left because their player is gone from the session without a word
+    /// (`matches::presence`): nobody takes such a player's stake.
+    pub dropped: Vec<u8>,
     /// The view last sent and when (real seconds).
     pub(crate) sent: Option<(f32, Option<TableView>)>,
 }

@@ -591,6 +591,22 @@ fn stake_left(p: &mut Pool, gone: usize, rt: Option<&mut crate::script::Runtime>
     info!("pool: {gone} left the staked game: stake {v}, this player paid {share}");
 }
 
+/// The staked game ended with a player gone from the session without a word: this
+/// player's stake comes back and nobody takes the other's (as darts' `bets_back`).
+fn stake_back(p: &mut Pool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState) {
+    if !p.stakes.taken || p.stakes.done {
+        return;
+    }
+    p.stakes.done = true;
+    if p.stakes.held == 0 {
+        return;
+    }
+    if let Some(rt) = rt {
+        give_caps(rt, sim, p.stakes.held as i64);
+    }
+    info!("pool: a player dropped out of the session: the game is off, this player's {} caps back", p.stakes.held);
+}
+
 /// A guest's stake, from the owner's view `b` (as darts' `guest_bets`).
 #[allow(clippy::too_many_arguments)]
 fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u8, in_it: bool, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, mut tables: Option<&mut Tables>) {
@@ -639,9 +655,19 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
     }
     let new: Vec<u8> = b.gone.iter().copied().filter(|x| *x != me && !p.stakes.gone.contains(x)).collect();
     if !new.is_empty() {
+        let dropped = tables.as_deref().is_some_and(|t| new.iter().any(|x| !t.around.contains(x)));
         p.stakes.gone.extend(new);
-        let gone = p.stakes.gone.len();
-        stake_left(p, gone, Some(rt), sim);
+        if dropped {
+            stake_back(p, Some(rt), sim);
+        } else {
+            let gone = p.stakes.gone.len();
+            stake_left(p, gone, Some(rt), sim);
+        }
+    }
+    // The owner counts this player among the gone: its stake is lost (as darts).
+    if b.gone.contains(&me) && p.stakes.taken && !p.stakes.done {
+        p.stakes.done = true;
+        info!("pool: the owner counted this player as gone: {} caps lost", p.stakes.held);
     }
 }
 
@@ -1116,13 +1142,18 @@ fn step(
                         g.leave(from);
                     }
                     if theirs && p.game.winner.is_none() {
+                        let dropped = t.dropped.contains(&from);
                         if p.stakes.taken {
                             p.stakes.gone.push(from);
-                            let gone = p.stakes.gone.len();
-                            stake_left(p, gone, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
+                            if dropped {
+                                stake_back(p, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
+                            } else {
+                                let gone = p.stakes.gone.len();
+                                stake_left(p, gone, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
+                            }
                         }
                         p.game.winner = Some(0);
-                        if !(p.stakes.taken && p.stakes.held > 0) {
+                        if dropped || !(p.stakes.taken && p.stakes.held > 0) {
                             p.status = trf("{who} left the game.", &[("who", &t.name(from))]);
                         }
                     }
@@ -1313,8 +1344,11 @@ fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Ta
             let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner, p.table_ref));
             if !staked || gone || p.leaving.is_some() {
                 p.status = tr("They have left the table.").into();
-                if staked && gone {
+                if staked && said_left {
                     stake_left(p, 1, rt.take(), sim);
+                } else if staked && gone {
+                    // Gone from the session without a word: its own stake and no more.
+                    stake_back(p, rt.take(), sim);
                 }
                 p.leave = true;
             }

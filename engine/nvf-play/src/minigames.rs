@@ -698,6 +698,23 @@ fn bets_left(d: &mut Darts, gone: usize, rt: Option<&mut crate::script::Runtime>
     info!("darts: {gone} left the staked match: stake {v}, this player paid {share}");
 }
 
+/// The staked match ended with a player gone from the session without a word: nobody takes
+/// that player's stake (its own game, if it still runs, gives it its own back), and this
+/// player's comes back.
+fn bets_back(d: &mut Darts, rt: Option<&mut crate::script::Runtime>, sim: &mut SimState) {
+    if !d.bets_taken || d.bets_done || d.m.winner.is_some() {
+        return;
+    }
+    d.bets_done = true;
+    if d.held == 0 {
+        return;
+    }
+    if let Some(rt) = rt {
+        give_caps(rt, sim, d.held as i64);
+    }
+    info!("darts: a player dropped out of the session: the match is off, this player's {} caps back", d.held);
+}
+
 /// A guest's stake, from the owner's view `b`: its own made when the match is staked, its
 /// caps sent once, every other seat's offer heard, and the owner's agreement taken (its
 /// caps held); players gone from the staked match leave their stakes to the rest.
@@ -749,9 +766,20 @@ fn guest_bets(d: &mut Darts, b: &crate::coop_tables::StakeView, owner: u8, me: u
     }
     let new: Vec<u8> = b.gone.iter().copied().filter(|p| *p != me && !d.bets_gone.contains(p)).collect();
     if !new.is_empty() {
+        let dropped = tables.as_deref().is_some_and(|t| new.iter().any(|p| !t.around.contains(p)));
         d.bets_gone.extend(new);
-        let gone = d.bets_gone.len();
-        bets_left(d, gone, Some(rt), sim);
+        if dropped {
+            bets_back(d, Some(rt), sim);
+        } else {
+            let gone = d.bets_gone.len();
+            bets_left(d, gone, Some(rt), sim);
+        }
+    }
+    // The owner counts this player among the gone: its stake is lost, and the next match's
+    // starts anew.
+    if b.gone.contains(&me) && d.bets_taken && !d.bets_done {
+        d.bets_done = true;
+        info!("darts: the owner counted this player as gone: {} caps lost", d.held);
     }
 }
 
@@ -1332,9 +1360,15 @@ fn darts_step(
                 let gone = tables.as_deref().is_none_or(|t| crate::coop_tables::owner_gone(t, owner, d.board));
                 if !staked || gone || d.leaving.is_some() {
                     d.status = tr("They have left the board.").into();
-                    if staked && gone {
+                    if staked && said_left {
                         bets_left(d, 1, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
+                    } else if staked && gone {
+                        // Gone from the session without a word: it may be paying itself
+                        // back too, so this player takes its own stake and no more.
+                        bets_back(d, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
                     }
+                    // The owner's darts in the air are never heard of again.
+                    d.flights.retain(|f| f.2 < REMOTE);
                     d.leave = true;
                 }
             }
@@ -1400,13 +1434,18 @@ fn darts_step(
                     if let Some(g) = d.gather.as_mut() {
                         g.leave(from);
                     }
+                    let dropped = t.dropped.contains(&from);
                     if theirs && d.bets_taken {
                         d.bets_gone.push(from);
-                        let gone = d.bets_gone.len();
-                        bets_left(d, gone, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
+                        if dropped {
+                            bets_back(d, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
+                        } else {
+                            let gone = d.bets_gone.len();
+                            bets_left(d, gone, script.as_mut().and_then(|s| s.rt.as_mut()), &mut sim);
+                        }
                     }
                     if theirs {
-                        if !(d.bets_taken && d.held > 0) {
+                        if dropped || !(d.bets_taken && d.held > 0) {
                             d.status = trf("{who} left the match.", &[("who", &t.name(from))]);
                         }
                         d.page = Page::Main;

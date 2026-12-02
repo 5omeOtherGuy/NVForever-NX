@@ -3205,8 +3205,8 @@ impl App {
                             ui.close();
                         }
                     }
-                    if ui.button("Profiles…").on_hover_text("Add, open, duplicate, rename or delete a profile, on the Game folder page.").clicked() {
-                        self.page = Page::Game;
+                    if ui.button("Profiles…").on_hover_text("Add, open, duplicate, rename or delete a profile: opens the Profile tab.").clicked() {
+                        self.right_tab = TAB_PROFILE;
                         ui.close();
                     }
                 })
@@ -3244,7 +3244,7 @@ impl App {
                         }
                     })
                     .response
-                    .on_hover_text("Switch profile: puts its mod list and load order on the page. The Game folder page has the rest.");
+                    .on_hover_text("Switch profile: puts its mod list and load order on the page. The Profile tab has the rest.");
             });
         });
         if let Some(name) = switch_to {

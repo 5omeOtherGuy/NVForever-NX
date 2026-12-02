@@ -3204,7 +3204,9 @@ impl<'a> Game<'a> {
             jippp: Default::default(),
             vheyes: Default::default(),
             small: Default::default(),
-            scene: Default::default(),
+            // Created references' trees are told from the first frame when the load
+            // order's scripts use NIF block functions (docs/design/nif-blocks.md, #5247).
+            scene: crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks()),
             input: Default::default(),
             event_names: Vec::new(),
             loaded_seen: BTreeSet::new(),
@@ -4170,7 +4172,18 @@ impl<'a> Game<'a> {
             source: Some(src.to_string()),
         };
         let unit: &'a Compiled = Box::leak(Box::new(Compiled::new(unit, d.program, d.report.raw_total())));
+        self.note_runtime_unit(unit);
         Ok((unit, warnings))
+    }
+
+    /// A unit compiled while the game runs (a Script Runner file, CompileScript, the
+    /// console, a query) that calls a NIF block function has the engine tell created
+    /// references' trees from now on, as a load order with such a script does from the
+    /// start (`SceneMirror::tells_created_trees`, docs/design/nif-blocks.md).
+    pub(crate) fn note_runtime_unit(&mut self, unit: &Compiled) {
+        if !self.scene.tells_created_trees() && crate::nif_blocks::NifCallFinder::new(&self.data.table).program(&unit.program) {
+            self.scene.set_nif_scripts();
+        }
     }
 
     /// Run a unit of [`Game::compile_statements`] now, with temporary locals; its strings
@@ -4276,6 +4289,7 @@ impl<'a> Game<'a> {
     }
 
     fn run_console_unit(&mut self, unit: &'a Compiled, ctx: RunCtx) -> Result<Option<String>, String> {
+        self.note_runtime_unit(unit);
         let data = self.data;
         let mut opts = self.opts();
         opts.strict = true;
@@ -4411,6 +4425,7 @@ impl<'a> Game<'a> {
             };
             // A lambda made by the query may outlive the call.
             let unit: &'a Compiled = Box::leak(Box::new(Compiled::new(unit, d.program, d.report.raw_total())));
+            self.note_runtime_unit(unit);
             unit
         };
         let block = unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK).ok_or("the script has no Function block")?;
@@ -4530,6 +4545,7 @@ impl<'a> Game<'a> {
             source: Some(src),
         };
         let unit: &'a Compiled = Box::leak(Box::new(Compiled::new(unit, d.program, d.report.raw_total())));
+        self.note_runtime_unit(unit);
         self.next_compiled = id + 1;
         self.compiled_slots.insert(id, self.compiled_files.len());
         self.compiled_files.push(unit);

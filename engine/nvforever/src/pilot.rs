@@ -719,6 +719,10 @@ struct Shoot {
     firing: Option<f64>,
     /// The walk is a step back from it, to [`SHOOT_OBJECT_NEAR`] or more.
     backing: bool,
+    /// Spots around it tried for a clear line ([`SHOOT_SPOTS`]).
+    spots: u8,
+    /// The walk is to one of those spots.
+    to_spot: bool,
 }
 
 #[derive(Resource)]
@@ -1998,7 +2002,8 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.dodge = Some((p.now + 1.2, side));
                 h.intent.jump = true;
                 let ahead = door_ahead.map(|d| (d, h.game(|g| where_is(g, FormId(d))).flatten().map(|(_, at)| hdist(feet, at))));
-                info!("pilot: step {}: not moving at ({:.0}, {:.0}, {:.0}): a jump, a step to the {} and a new path ({} of {REPLANS}); the leg's door {ahead:?}", p.i, feet[0], feet[1], feet[2], if side > 0.0 { "right" } else { "left" }, w.replans);
+                let caught_on = caught_on(h, feet);
+                info!("pilot: step {}: not moving at ({:.0}, {:.0}, {:.0}): a jump, a step to the {} and a new path ({} of {REPLANS}); the leg's door {ahead:?}; ahead: {caught_on}", p.i, feet[0], feet[1], feet[2], if side > 0.0 { "right" } else { "left" }, w.replans);
             }
         }
         Steer::OpenDoor { door, .. } => {
@@ -2169,6 +2174,36 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
 
 /// The steps after this one (past notes) deal with a conversation: a talk begun on the
 /// way to this step's place is theirs to answer.
+/// What the player walks into: the first collider a knee-high and a chest-high ray
+/// along its heading meet within 100 units, with the reference's base (the stuck spots
+/// on Lonesome Road's road to the camp barrier gave no clue what held the player).
+fn caught_on(h: &mut Hands, feet: [f32; 3]) -> String {
+    use fnv_phys::world::{Filter, Owner};
+    let dir = [h.player.heading.sin(), h.player.heading.cos(), 0.0];
+    let mut filter = Filter { no_actors: true, ..Default::default() };
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    let mut out = Vec::new();
+    for up in [25.0, 90.0] {
+        let hit = h.phys.ray([feet[0], feet[1], feet[2] + up], dir, 100.0, filter.clone());
+        out.push(match hit.map(|x| (x.owner, x.distance)) {
+            None => "nothing".to_string(),
+            Some((Owner::Ref { form_id, .. }, d)) => {
+                let base = h.game(|g| g.world.placed.get(FormId(form_id)).map(|pl| pl.base)).flatten();
+                format!("{form_id:08X} (base {}) at {d:.0}", base.map_or("?".into(), |b| format!("{:08X}", b.0)))
+            }
+            Some((o, d)) => format!("{o:?} at {d:.0}"),
+        });
+    }
+    format!("knee {}, chest {}", out[0], out[1])
+}
+
+/// Whether the next step (notes aside) is the player's shot at `to` with a weapon.
+fn next_shoots(p: &Pilot, to: &str) -> bool {
+    p.actions.iter().skip(p.i + 1).find(|a| !matches!(a, Action::Note { .. })).is_some_and(|a| {
+        matches!(a, Action::Hit { target, attacker, weapon: Some(_), .. } if target.eq_ignore_ascii_case(to) && attacker.as_deref().is_none_or(|x| x.eq_ignore_ascii_case("player") || x.eq_ignore_ascii_case("playerref")))
+    })
+}
+
 fn next_answers_talk(p: &Pilot) -> bool {
     p.actions.iter().skip(p.i + 1).find(|a| !matches!(a, Action::Note { .. })).is_some_and(|a| matches!(a, Action::WaitTalk { .. } | Action::Choose { .. } | Action::Talk { .. }))
 }
@@ -3355,9 +3390,14 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             if matches!(p.phase, Phase::Begin) {
                 // The steps after the walk deal with a conversation begun on it?
                 let answered = next_answers_talk(p);
+                // A walk to what the next step shoots stops in firing range: the chains
+                // walk to Lonesome Road's camp barrier warhead itself, on top of the
+                // car wrecks it blows up, and the player was caught in the wrecks for
+                // the step's 240 s (sweep 2026-12-02 [observed]).
+                let radius = if next_shoots(p, to) { SHOOT_WALK_NEAR } else { NEAR_MARKER };
                 match h.place_of(to) {
                     Ok((r, place)) => {
-                        let mut w = walk_to(place, Some(r), NEAR_MARKER, p.now, h.feet());
+                        let mut w = walk_to(place, Some(r), radius, p.now, h.feet());
                         w.keep_talk = answered;
                         p.phase = Phase::Walk(w);
                     }
@@ -4857,6 +4897,33 @@ const WALK_REPORT_SECS: f64 = 20.0;
 const SHOOT_OBJECT_NEAR: f32 = 150.0;
 /// How long the player fires at an object before the step is done the headless way.
 const SHOOT_OBJECT_SECS: f64 = 20.0;
+/// How near a walk to an object the next step shoots goes (within [`SHOOT_OBJECT_FROM`]).
+const SHOOT_WALK_NEAR: f32 = 450.0;
+/// How many spots around an object the player tries for a clear line before it fires
+/// from where it stands.
+const SHOOT_SPOTS: u8 = 7;
+/// How far from the object those spots are.
+const SHOOT_SPOT_AWAY: f32 = 350.0;
+
+/// Whether a shot from `eye` to `aim` meets `target` first: no other reference, nor the
+/// ground, in the way (triggers, invisible walls and actors aside). From behind the
+/// camp barrier's car wrecks every detonator shot met the wrecks for 20 s (sweep
+/// 2026-12-02 [observed]).
+fn sees_object(phys: &mut PhysState, eye: [f32; 3], aim: [f32; 3], target: FormId) -> bool {
+    use fnv_phys::world::{Filter, Owner};
+    let d = [aim[0] - eye[0], aim[1] - eye[1], aim[2] - eye[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if len < 1.0 {
+        return true;
+    }
+    let mut filter = Filter { no_actors: true, ..Default::default() };
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter.exclude_layers.insert(fnv_phys::layers::INVISIBLE_WALL);
+    match phys.ray(eye, [d[0] / len, d[1] / len, d[2] / len], len + 50.0, filter) {
+        None => true,
+        Some(hit) => matches!(hit.owner, Owner::Ref { form_id, .. } if form_id == target.0),
+    }
+}
 
 /// A `hit` step the player makes (module notes): the step's weapon in hand, within
 /// [`SHOOT_OBJECT_FROM`] of the object, aimed at it, the trigger held until one of its
@@ -4897,7 +4964,7 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
         let from = h.object_hits.and_then(|m| m.get(&r.0)).copied().unwrap_or(0);
         let mut w = walk_to(place, Some(r), SHOOT_OBJECT_FROM, p.now, h.feet());
         w.stay = true;
-        p.phase = Phase::Shoot(Shoot { target: r, from, firing: None, backing: false }, w);
+        p.phase = Phase::Shoot(Shoot { target: r, from, firing: None, backing: false, spots: 0, to_spot: false }, w);
     }
     let Phase::Shoot(mut s, mut w) = std::mem::replace(&mut p.phase, Phase::Begin) else { return Some(None) };
     let hits = h.object_hits.and_then(|m| m.get(&s.target.0)).copied().unwrap_or(0);
@@ -4915,6 +4982,12 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
     let eye = h.player.eye();
     let away = hdist(eye, pos);
     let in_range = (SHOOT_OBJECT_NEAR..=SHOOT_OBJECT_FROM).contains(&away) && (eye[2] - pos[2]).abs() < 400.0;
+    // At the middle of its collision, as a player aims at what is drawn; its origin can
+    // lie off it (Classic Inspiration's camera targets: a thin wall ~97 units off the
+    // origin, and no photo ever landed, round 13 [observed]). Without collision, just
+    // above the origin.
+    let aim = h.phys.world.ref_collision_middle(s.target.0).unwrap_or([pos[0], pos[1], pos[2] + 20.0]);
+    let clear = s.firing.is_some() || !in_range || sees_object(h.phys, eye, aim, s.target);
     if s.firing.is_none() && away < SHOOT_OBJECT_NEAR && !s.backing {
         // Back along the line from the object through the player (or the way it faces).
         let feet = h.feet();
@@ -4926,10 +4999,33 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
         w.stay = true;
         s.backing = true;
     }
-    if s.firing.is_none() && !in_range {
+    // In range but something else in the line: round it to another spot, as a player
+    // walks round the wrecks to see the warhead.
+    if s.firing.is_none() && in_range && !clear && !s.to_spot && s.spots < SHOOT_SPOTS {
+        s.spots += 1;
+        let feet = h.feet();
+        let from = (feet[1] - pos[1]).atan2(feet[0] - pos[0]);
+        // Either side of where it stands, wider each try, the far side last.
+        let turn = f32::from(s.spots.div_ceil(2)) * std::f32::consts::FRAC_PI_4 * if s.spots % 2 == 1 { 1.0 } else { -1.0 };
+        let a = from + turn;
+        let to = Place { space: space_of(h.location), pos: [pos[0] + a.cos() * SHOOT_SPOT_AWAY, pos[1] + a.sin() * SHOOT_SPOT_AWAY, feet[2]] };
+        info!("pilot: step {}: no clear line to {name} from here: tries spot {} of {SHOOT_SPOTS} ({:.0}, {:.0})", p.i, s.spots, to.pos[0], to.pos[1]);
+        w = walk_to(to, None, 60.0, p.now, feet);
+        w.stay = true;
+        s.to_spot = true;
+    }
+    let ready = in_range && (clear || s.spots >= SHOOT_SPOTS);
+    if s.firing.is_none() && !ready {
         match walk(p, &mut w, h) {
             Walked::Going => {
                 h.control.trigger = false;
+                p.phase = Phase::Shoot(s, w);
+                return None;
+            }
+            // A spot that cannot be reached: the next one.
+            Walked::No(_) if s.to_spot => {
+                h.control.trigger = false;
+                s.to_spot = false;
                 p.phase = Phase::Shoot(s, w);
                 return None;
             }
@@ -4937,17 +5033,19 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
                 h.control.trigger = false;
                 return Some(Some(why));
             }
+            // At a spot: looked from again next frame.
+            Walked::There | Walked::Put if s.to_spot => {
+                h.control.trigger = false;
+                s.to_spot = false;
+                p.phase = Phase::Shoot(s, w);
+                return None;
+            }
             Walked::There | Walked::Put => {}
         }
     }
     (h.intent.forward, h.intent.right) = (0.0, 0.0);
     h.control.weapon_out = true;
     let cross: Option<Crosshair> = h.control.crosshair;
-    // At the middle of its collision, as a player aims at what is drawn; its origin can
-    // lie off it (Classic Inspiration's camera targets: a thin wall ~97 units off the
-    // origin, and no photo ever landed, round 13 [observed]). Without collision, just
-    // above the origin.
-    let aim = h.phys.world.ref_collision_middle(s.target.0).unwrap_or([pos[0], pos[1], pos[2] + 20.0]);
     (h.player.heading, h.player.pitch) = Crosshair::aim_at(cross.as_ref(), eye, aim);
     let since = *s.firing.get_or_insert_with(|| {
         info!("pilot: step {}: fires {weapon} at {name} from {:.0} units (aimed at ({:.0}, {:.0}, {:.0}))", p.i, hdist(eye, pos), aim[0], aim[1], aim[2]);

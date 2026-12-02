@@ -815,9 +815,11 @@ fn set_hook() {
             // here]: the #1825 fault on this route, which `main`'s `gpu_poll::stop` never
             // reaches. The logs are flushed above and the console is unbuffered; the kernel
             // frees the rest. Elsewhere `exit` stays: Windows ends the other threads before
-            // any DLL detaches (gpu_poll.rs), and `libc` is a Linux-only dependency.
+            // any DLL detaches (gpu_poll.rs), and `libc` is a Linux-only dependency. A real
+            // loss reaches here by the same gate (wgpu's loss callback logs Bevy's line before
+            // any panic); the smoke scenario covers the test aid's route, which logs it itself.
             #[cfg(target_os = "linux")]
-            // SAFETY: _exit(2) ends the process at once; nothing after it runs.
+            // SAFETY: libc's `_exit` ends the process at once with status 1; nothing after it runs.
             unsafe {
                 libc::_exit(1)
             }

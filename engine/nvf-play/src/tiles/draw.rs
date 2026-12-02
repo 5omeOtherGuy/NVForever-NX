@@ -415,8 +415,7 @@ impl FontKit<'_> {
     /// menu's symbol, `super::tutorial_menu::write_symbol`).
     pub(crate) fn picture_size(&mut self, path: &str) -> Option<Vec2> {
         let bc = bc_supported(self.formats.as_deref());
-        let data = self.data.as_deref();
-        Pictures::load(data).own_sized(path, data, &mut self.images, bc).map(|(_, _, size)| size)
+        interface::own_texture_size(path, self.data.as_deref()?, bc)
     }
 
     /// Whether the fonts of `tiles` are all the game's own (read, not stand-ins), loading

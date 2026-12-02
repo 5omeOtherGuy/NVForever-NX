@@ -847,6 +847,44 @@ fn decode_texture(bytes: &[u8], bc: bool, decode_dds: fn(&[u8], bool, bool) -> R
     nvf_assets::texture::checked_image(decoded.width, decoded.height, 1, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, decoded.rgba)
 }
 
+const DDS_HEADER_PREFIX: usize = fnv_dds::HEADER_LEN + fnv_dds::DX10_HEADER_LEN;
+
+fn dds_size(bytes: &[u8], bc: bool) -> Option<Vec2> {
+    use fnv_dds::Format;
+    let header = fnv_dds::DdsHeader::parse(bytes).ok()?;
+    let format = header.format().ok()?;
+    let (w, h) = (header.width, header.height);
+    if header.is_cubemap() || header.dx10_refusal().is_some()
+        || !(1..=fnv_dds::MAX_SIDE).contains(&w) || !(1..=fnv_dds::MAX_SIDE).contains(&h)
+        || header.levels() > u32::BITS - w.max(h).leading_zeros()
+    {
+        return None;
+    }
+    match format {
+        Format::Bc4U | Format::Bc4S | Format::Bc5U | Format::Bc5S => return None,
+        Format::Bc7 if !bc || !w.is_multiple_of(4) || !h.is_multiple_of(4) => return None,
+        _ => {}
+    }
+    let needed = header.data_offset().saturating_add(header.expected_size(format));
+    if bytes.len() < needed.min(DDS_HEADER_PREFIX) {
+        return None;
+    }
+    Some(Vec2::new(w as f32, h as f32))
+}
+
+/// Dimensions of a picture's own file. DDS metrics use the header alone, including
+/// the optional DX10 extension (docs/spec-notes/dds.md). Authored TGA files retain
+/// the interface's existing decoder and validation.
+pub(crate) fn own_texture_size(path: &str, data: &GameData, bc: bool) -> Option<Vec2> {
+    let path = own_texture(path);
+    let head = nvf_assets::data::test_broken(&path, data.vfs.read_prefix(&path, DDS_HEADER_PREFIX).ok()?)?;
+    if head.starts_with(b"DDS ") || !tga::recognizable(&head) {
+        return dds_size(&head, bc);
+    }
+    let image = decode_texture(&data.read(&path)?, bc, nvf_assets::texture::dds_image).ok()?;
+    Some(image.size().as_vec2())
+}
+
 /// A font's picture from its `.tex` file, read before the `.dds` (docs/spec-notes/fonts.md
 /// §2.2): a Russian install's fonts describe the letters of their `.tex`, while the `.dds`
 /// beside it is the English one [observed: #1439]; in an English install the two are the

@@ -736,6 +736,11 @@ struct Args {
     /// scenes and --benchmark-actors keep one process per scene).
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_process: Option<benchmark::Process>,
+    /// flags (default): the look is the presets' and the command line's alone. stored: the
+    /// Graphics and Display rows of NVForever.ini apply over them as in the game (the file is
+    /// only read, and switches given here still win); the report lists the rows.
+    #[arg(long, value_enum, requires = "benchmark")]
+    benchmark_settings: Option<benchmark::SettingsSource>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1351,6 +1356,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let stock_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::builtin);
     let ttw_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::ttw);
     let synthetic_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::synthetic);
+    // `--benchmark-settings stored`: the renderer's settings rows and their stored values, as in
+    // the game (settings.rs `register_for_benchmark`).
+    let stored_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::stored_settings);
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1835,7 +1843,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         sky_state.restore_saved(saved);
     }
     sky_state.load_plugin_inis(&game.vfs);
-    sky_state.shadows = (args.sun_shadows.is_some() || (args.play && !args.no_sun_shadows)) && args.shadow_distance > 0.0;
+    sky_state.shadows = shadow_rate::sun_shadows_start(args.sun_shadows.is_some(), args.play, args.no_sun_shadows) && args.shadow_distance > 0.0;
     let performance_shadows = args.sun_shadows == Some(shadow_rate::SunShadowMode::Performance);
     if performance_shadows {
         sky_state.shadow_layout = sky::CascadeLayout::Performance;
@@ -2102,16 +2110,27 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // `fix_smooth_terrain`), still before the first cell.
     nvf_play::smooth_terrain::set_setting(if args.no_smooth_terrain { nvf_play::smooth_terrain::Smoothing::Off } else { args.smooth_terrain.unwrap_or(nvf_play::smooth_terrain::Smoothing::DEFAULT) });
     nvf_play::smooth_terrain::fix();
+    // The switches the renderer's start-time rows weigh against the INI: a --play run's, or a
+    // benchmark's with stored settings (which then reads the INI as a --play run does); `None`:
+    // no settings rows, the INI is not read.
+    if stored_benchmark {
+        settings::read_ini_in_benchmark();
+    }
+    let start_given = if play.is_some() {
+        Some(settings::given_switches(&args, &command_line()))
+    } else {
+        stored_benchmark.then(|| settings::benchmark_given(&args, &command_line()))
+    };
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
     // never mix the two; the page's row changes the next start's.
-    let authored = settings::authored_after_ini(graphics.authored_materials, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    let authored = settings::authored_after_ini(graphics.authored_materials, start_given.as_ref());
     nvf_assets::authored::set_enabled(authored);
     // Physical PBR lighting (graphics-enhanced.md §3.25): the run's state by the same rule,
     // fixed before the first shader hook and material; the page's row changes the next start's.
-    let physical_pbr = settings::physical_pbr_after_ini(graphics.physical_pbr, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    let physical_pbr = settings::physical_pbr_after_ini(graphics.physical_pbr, start_given.as_ref());
     nvf_assets::authored::set_physical_pbr(physical_pbr);
-    let sss = settings::sss_after_ini(graphics.subsurface_scattering, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
     nvf_assets::authored::set_sss_enabled(sss);
     // The screen-space skin pass's developer aid (`NVF_SSSS=0`, only in a build with the aids).
     nvf_assets::authored::set_screen_sss_off(nvf_assets::authored::screen_sss_env_off(dev_aids::var(nvf_assets::authored::SCREEN_SSS_ENV).as_deref()));
@@ -2127,7 +2146,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // (reflection_sky.rs `run_switch`, the predicate its `decide` asks too; #5131).
     // The mount's set index is then built here, before the log is set up, so its line is
     // logged at the start in its place.
-    let reflections = settings::reflections_after_ini(graphics.authored_reflections, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    let reflections = settings::reflections_after_ini(graphics.authored_reflections, start_given.as_ref());
     let mut index_line = None;
     let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
         index_line = Some(game.pbr_index().summary());
@@ -2154,9 +2173,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     });
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
     let start_upscaler = {
-        let given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
-        let ini = given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
-        settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), given.as_ref())
+        let ini = start_given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
+        settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), start_given.as_ref())
     };
     let startup = upscaler::UpscalerStartup::new(start_upscaler, std::env::var_os(upscaler::PRELOAD_ENV).as_deref(), upscaler::platform_supports_dlss(), dlss::bundle_present);
     app.insert_resource(startup);
@@ -2166,7 +2184,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("{}", wine::describe(&v)));
     }
     // The Frame generation choice this run starts with, by the row's rule (command line, then the
-    // INI): DLSS Frame Generation stays loaded from the start only for a DLSS choice (dlss/).
+    // INI): DLSS Frame Generation stays loaded from the start only for a DLSS choice (dlss/). A
+    // benchmark draws none, with stored settings too (`play` only).
     let start_frame_generation = {
         let given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
         let ini = given.as_ref().and_then(|_| settings::settings_text_at_start());
@@ -2297,7 +2316,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(blit_warm::BlitWarmPlugin)
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
-    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() })
+    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() || stored_benchmark })
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
     .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
@@ -2421,7 +2440,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Update, advance_animations)
     .add_systems(Update, particles::sync_idle_materials.after(anim_objects::hold).before(nvf_assets::material_anim::bind_rig_materials))
     // Vertex morphs (waving flags, sagging wires): docs/spec-notes/vertex-morphs.md.
-    .add_systems(Update, nvf_assets::morph::play_vertex_morphs.after(world::stream))
+    // [design, #5231] Written only while a visible entity draws the mesh: after this
+    // frame's visibility propagation, before the asset events that carry it to the GPU.
+    .add_observer(nvf_assets::morph::mark_morph_user)
+    .add_systems(
+        PostUpdate,
+        nvf_assets::morph::play_vertex_morphs
+            .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+            .before(bevy::asset::AssetEventSystems),
+    )
     // [design, #2685] Manager morphs follow the active rig, including restored groups.
     .add_systems(Update, nvf_assets::morph::play_sequence_morphs.after(advance_animations))
     .init_resource::<activators::ActivatorStats>()
@@ -2867,8 +2894,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         };
         app.add_systems(Update, summary);
     }
-    if play.is_none() {
+    // A stored benchmark says it once the INI is read (`fix_smooth_terrain`).
+    if play.is_none() && !stored_benchmark {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
+    }
+    if stored_benchmark {
+        settings::register_for_benchmark(&mut app);
     }
     if play.is_some() {
         settings::register(&mut app);

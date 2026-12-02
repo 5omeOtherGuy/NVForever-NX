@@ -499,6 +499,11 @@ pub struct PartUse {
     /// Attach unskinned shapes by their ancestors' names (creatures) instead of the
     /// part's `Prn` (NPCs).
     pub by_ancestor: bool,
+    /// The part's shapes cast no shadows (`NotShadowCaster`): the parts inside the head
+    /// (mouth, teeth, tongue, eyes), which sit behind the lips and lids and would shade the
+    /// face from a lamp (#3868; nvforever actors.rs `is_internal_head_part`). Set here, where
+    /// the shapes are made, so the first spawn and a re-dress (`spawn_parts`) both keep it.
+    pub no_shadow: bool,
 }
 
 /// Read and parse a NIF or KF; a panic while parsing is this file's failure (guard.rs).
@@ -1567,6 +1572,9 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                     commands.entity(e).insert((ShapeName(n.to_ascii_lowercase()), Name::new(n.clone()), s.stored_look()));
                 }
                 commands.entity(e).insert(limb.clone());
+                if u.no_shadow {
+                    commands.entity(e).insert(bevy::light::NotShadowCaster);
+                }
                 out.drawn.push(e);
                 out.part_of.push(pi);
                 out.shape_of.push(i);
@@ -1646,7 +1654,7 @@ mod tests {
         skinned.skin = Some((Handle::default(), vec![DEFAULT_RIGID_BONE.into()]));
         let part = PartUse {
             part: Arc::new(PreparedPart { shapes: vec![rigid, skinned], ..Default::default() }),
-            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false,
+            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow: false,
         };
         let mut app = App::new();
         app.add_plugins(bevy::transform::TransformPlugin);
@@ -1706,7 +1714,7 @@ mod tests {
         for root in [Affine3A::IDENTITY, Affine3A::from_scale_rotation_translation(Vec3::splat(1.1), Quat::from_rotation_z(0.2), Vec3::X * 0.4)] {
             let part_use = |shapes| PartUse {
                 part: Arc::new(PreparedPart { shapes, root, ..Default::default() }),
-                materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false,
+                materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow: false,
             };
             let parts = [part_use(vec![cap.clone(), badge.clone()]), part_use(vec![joined.clone()])];
             let mut app = App::new();
@@ -2134,5 +2142,23 @@ mod tests {
         assert_eq!(rigid_local(&skel, 1, &Affine3A::IDENTITY, &shape), shape);
         // A bone the skeleton does not have: the same.
         assert_eq!(rigid_local(&skel, 9, &Affine3A::IDENTITY, &shape), shape);
+    }
+
+    #[test]
+    fn a_no_shadow_part_spawns_its_shapes_as_no_shadow_casters() {
+        let skel = rotated_head();
+        let shape = head_shape(vec![[10.0, -2.0, -3.0], [16.0, 2.0, 3.0], [13.0, 0.0, 0.0]]);
+        let part_use = |no_shadow| PartUse {
+            part: Arc::new(PreparedPart { shapes: vec![shape.clone()], ..Default::default() }),
+            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow,
+        };
+        let mut app = App::new();
+        let parent = app.world_mut().spawn(Transform::IDENTITY).id();
+        // The first spawn (`spawn_actor`), then a re-dress adding parts (`spawn_parts`).
+        let mut spawned = spawn_actor(&mut app.world_mut().commands(), parent, Transform::IDENTITY, &skel, &[part_use(true), part_use(false)]);
+        spawn_parts(&mut app.world_mut().commands(), &skel, &[part_use(true), part_use(false)], &mut spawned);
+        app.world_mut().flush();
+        let casts: Vec<bool> = spawned.drawn.iter().map(|&e| !app.world().entity(e).contains::<bevy::light::NotShadowCaster>()).collect();
+        assert_eq!(casts, [false, true, false, true]);
     }
 }

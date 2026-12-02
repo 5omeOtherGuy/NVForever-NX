@@ -106,7 +106,10 @@ const LIGHTING_STRENGTH: f32 = 0.92;
 /// 2026-11-18, the main session's pictures; docs/design/graphics-enhanced.md §3.1.2]; with it
 /// at strength 0.8 the player saw no shimmer and no halos [observed 2026-11-18, the player's
 /// play test]. `thin+wide+soft` measured a little steadier (0.74 / 0.86) but was not the one
-/// played [engineering choice: the player's]. The picture placement keeps none.
+/// played [engineering choice: the player's]. With #5168's denoise and upsample, `thin` alone
+/// shimmers more in the lighting's factor (1.07 / 2.60 against `thin+soft`'s 0.93 / 2.05)
+/// [observed 2026-12-01, graphics-enhanced.md §3.1.2], so `soft` stays. The picture placement
+/// keeps none.
 const LIGHTING_VARIANT: AoVariant = AoVariant { slices: None, steps: None, wide: None, soft: true, thin: true, nearest: false };
 /// Slice directions per pixel and depth samples on each side of a slice: the shader's
 /// `SLICES` and `STEPS` (ssao.wesl; a test keeps them the same), for the log line. Two by
@@ -690,6 +693,7 @@ impl Plugin for SsaoPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<AoLightingGpu>()
+            .init_resource::<AoBindGroupCache>()
             .add_systems(RenderStartup, init_pipelines)
             .add_systems(ExtractSchedule, extract_lighting)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
@@ -873,9 +877,10 @@ impl AoView {
 /// A view's part of the occlusion in the lighting ([`AoView::lighting`]).
 pub(crate) struct AoLighting {
     denoise: CachedRenderPipelineId,
-    denoise_wide: CachedRenderPipelineId,
-    /// Intermediate texture between Stage 1 (`denoise`) and Stage 2 (`denoise_wide`).
-    mid: CachedTexture,
+    /// The second, wide stage under Physical lighting only: its pipeline and the texture
+    /// between the stages (Stage 1 `denoise` writes it, Stage 2 `denoise_wide` reads it).
+    /// `None` without the row, so vanilla compiles and holds neither (#5207).
+    wide: Option<(CachedRenderPipelineId, CachedTexture)>,
     /// Per half-resolution texel the denoised factor and the distance (ssao.wesl `denoise_wide`).
     denoised: CachedTexture,
 }
@@ -1155,6 +1160,7 @@ fn prepare(
     stale: Query<Entity, (With<AoView>, Without<AmbientOcclusion>)>,
     mut orphans: Query<&mut NvfAmbientOcclusionBindings, Without<AmbientOcclusion>>,
     mut gpu: ResMut<AoLightingGpu>,
+    mut bg_cache: ResMut<AoBindGroupCache>,
     zero: Res<FallbackImageZero>,
     mut resolving: Local<Option<bool>>,
 ) {
@@ -1164,6 +1170,9 @@ fn prepare(
     // part (`AoView::lighting`, its texture) goes with it; its bindings go in the extraction.
     for entity in &stale {
         commands.entity(entity).remove::<(AoView, DynamicUniformIndex<AmbientOcclusion>)>();
+    }
+    if !stale.is_empty() || views.is_empty() {
+        bg_cache.clear();
     }
     // Bindings without settings (not met: the extraction takes both away in the same frame)
     // read the zero fallback, which is open, never a texture nothing writes.
@@ -1260,15 +1269,13 @@ fn prepare(
                     id
                 }
             };
-            let denoise_wide = match pipelines.denoise_wide.get(&reads_multi) {
-                Some(id) => *id,
-                None => {
-                    let id = cache.queue_render_pipeline(occlusion_format_pipeline(&pipelines.denoise_wide_base, &pipelines.denoise_layouts[reads_multi as usize], reads_multi));
-                    pipelines.denoise_wide.insert(reads_multi, id);
-                    id
-                }
-            };
-            let mid = textures.get(&device, half("ssao_mid"));
+            let wide = nvf_assets::authored::physical_pbr().then(|| {
+                let p = &mut *pipelines;
+                let id = *p.denoise_wide.entry(reads_multi).or_insert_with(|| {
+                    cache.queue_render_pipeline(occlusion_format_pipeline(&p.denoise_wide_base, &p.denoise_layouts[reads_multi as usize], reads_multi))
+                });
+                (id, textures.get(&device, half("ssao_mid")))
+            });
             let denoised = textures.get(&device, half("ssao_denoised"));
             if b.texture.id() != denoised.default_view.id() {
                 b.texture = denoised.default_view.clone();
@@ -1284,7 +1291,7 @@ fn prepare(
                 }
                 _ => {}
             }
-            AoLighting { denoise, denoise_wide, mid, denoised }
+            AoLighting { denoise, wide, denoised }
         });
         // Said once per change: whether the passes read the depth resolved to one sample.
         if multi && *resolving != Some(resolve.is_some()) {
@@ -1499,6 +1506,44 @@ pub(crate) fn ao_pass(
     span.end(ctx.command_encoder());
 }
 
+/// Single-slot per-pass bind group cache for [`ao_lighting_pass`]: replaces the previous
+/// entry immediately when a texture view or uniform buffer changes (resize, MSAA/upscaler
+/// toggle), and clears inactive slots (`resolve` when MSAA turns off, all slots when lighting
+/// AO disables or is not ready) so dead full-resolution MSAA depth textures are never pinned
+/// in VRAM.
+#[derive(Resource, Default)]
+pub(crate) struct AoBindGroupCache {
+    resolve: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
+    occlusion: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>,
+    denoise: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
+    /// The wide stage's (#4287, under Physical lighting): the first stage's output in place of the occlusion.
+    denoise_wide: Option<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
+}
+
+impl AoBindGroupCache {
+    fn get_or_replace<K: PartialEq, V: Clone>(
+        slot: &mut Option<(K, V)>,
+        key: K,
+        create: impl FnOnce() -> V,
+    ) -> V {
+        if let Some((cached_key, val)) = slot.as_ref() {
+            if *cached_key == key {
+                return val.clone();
+            }
+        }
+        let val = create();
+        *slot = Some((key, val.clone()));
+        val
+    }
+
+    fn clear(&mut self) {
+        self.resolve = None;
+        self.occlusion = None;
+        self.denoise = None;
+        self.denoise_wide = None;
+    }
+}
+
 /// In the lighting: between the depth prepass and the main pass, the occlusion into the
 /// view's texture, then the denoised factor per half-resolution texel with its distance
 /// (ssao.wesl `denoise`) into the texture the view's mesh bind group holds at binding 44.
@@ -1507,33 +1552,6 @@ pub(crate) fn ao_pass(
 /// frame, no uniform), cleared to open, so the main pass never reads a stale or undefined
 /// texture. The settings' uniform offset and the prepass textures are optional here for that
 /// reason: the view is never left out of this system while its bindings point at the texture.
-#[derive(Default)]
-pub(crate) struct AoBindGroupCache {
-    resolve: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId), bevy::render::render_resource::BindGroup)>,
-    occlusion: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bool), bevy::render::render_resource::BindGroup)>,
-    denoise: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
-    /// The wide stage's (#4287, under Physical lighting): the first stage's output in place of the occlusion.
-    denoise_wide: Vec<((bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool), bevy::render::render_resource::BindGroup)>,
-}
-
-impl AoBindGroupCache {
-    fn get_or_insert<K: PartialEq>(
-        cache: &mut Vec<(K, bevy::render::render_resource::BindGroup)>,
-        key: K,
-        create: impl FnOnce() -> bevy::render::render_resource::BindGroup,
-    ) -> bevy::render::render_resource::BindGroup {
-        if let Some((_, bg)) = cache.iter().find(|(k, _)| *k == key) {
-            return bg.clone();
-        }
-        if cache.len() >= 8 {
-            cache.clear();
-        }
-        let bg = create();
-        cache.push((key, bg.clone()));
-        bg
-    }
-}
-
 #[allow(clippy::type_complexity)]
 pub(crate) fn ao_lighting_pass(
     view: ViewQuery<(&AoView, Option<&DynamicUniformIndex<AmbientOcclusion>>, Option<&ViewPrepassTextures>)>,
@@ -1542,23 +1560,28 @@ pub(crate) fn ao_lighting_pass(
     uniforms: Res<ComponentUniforms<AmbientOcclusion>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
-    mut bg_cache: Local<AoBindGroupCache>,
+    mut bg_cache: ResMut<AoBindGroupCache>,
 ) {
     let (ao, index, prepass) = view.into_inner();
-    let Some(lighting) = ao.lighting.as_ref() else { return };
+    let Some(lighting) = ao.lighting.as_ref() else {
+        bg_cache.clear();
+        return;
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_ambient_occlusion");
     // The second, wide stage only under Physical lighting, whose sky visibility and contact
     // shadow it smooths; otherwise the first stage writes the denoised texture itself and the
     // occlusion costs what it did before the two stages (#4287).
-    let wide = nvf_assets::authored::physical_pbr();
     let ready = prepass.and_then(|p| {
         Some((
             p,
             cache.get_render_pipeline(ao.occlusion)?,
             cache.get_render_pipeline(lighting.denoise)?,
-            if wide { Some(cache.get_render_pipeline(lighting.denoise_wide)?) } else { None },
+            match &lighting.wide {
+                Some((id, mid)) => Some((cache.get_render_pipeline(*id)?, mid)),
+                None => None,
+            },
             uniforms.uniforms().binding()?,
             uniforms.uniforms().buffer()?.id(),
             index?.index(),
@@ -1573,7 +1596,7 @@ pub(crate) fn ao_lighting_pass(
             let src_depth = p.depth_only_view()?;
             let pipeline = cache.get_render_pipeline(resolve.pipeline)?;
             let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
-            let bind_group = AoBindGroupCache::get_or_insert(&mut bg_cache.resolve, (src_depth.id(), buf_id), || {
+            let bind_group = AoBindGroupCache::get_or_replace(&mut bg_cache.resolve, (src_depth.id(), buf_id), || {
                 device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((src_depth, binding.clone())))
             });
             let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
@@ -1591,18 +1614,20 @@ pub(crate) fn ao_lighting_pass(
             drop(pass);
             &resolve.texture.default_view
         } else {
+            bg_cache.resolve = None;
             p.depth_only_view().filter(|_| depth_multisampled(p) == Some(ao.multi))?
         };
         Some((depth, occlusion, denoise, denoise_wide, binding, buf_id, index))
     });
     let Some((depth, occlusion, denoise, denoise_wide, binding, buf_id, index)) = ready else {
+        bg_cache.clear();
         clear_open(&mut ctx, &lighting.denoised);
         span.end(ctx.command_encoder());
         return;
     };
     let reads_multi = ao.reads_multi();
     let occ_layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[reads_multi as usize]);
-    let occ_bg = AoBindGroupCache::get_or_insert(&mut bg_cache.occlusion, (depth.id(), buf_id, reads_multi), || {
+    let occ_bg = AoBindGroupCache::get_or_replace(&mut bg_cache.occlusion, (depth.id(), buf_id, reads_multi), || {
         device.create_bind_group("ssao_occlusion_bind_group", &occ_layout, &BindGroupEntries::sequential((depth, binding.clone())))
     });
     {
@@ -1619,14 +1644,14 @@ pub(crate) fn ao_lighting_pass(
         pass.draw(0..3, 0..1);
     }
     let layout = cache.get_bind_group_layout(&pipelines.denoise_layouts[reads_multi as usize]);
-    let bind_group = AoBindGroupCache::get_or_insert(
+    let bind_group = AoBindGroupCache::get_or_replace(
         &mut bg_cache.denoise,
         (depth.id(), buf_id, ao.texture.default_view.id(), reads_multi),
         || device.create_bind_group("ssao_denoise_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding.clone()), (4, &ao.texture.default_view)))),
     );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: if wide { &lighting.mid.default_view } else { &lighting.denoised.default_view }, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        color_attachments: &[Some(RenderPassColorAttachment { view: denoise_wide.map_or(&lighting.denoised.default_view, |(_, mid)| &mid.default_view), depth_slice: None, resolve_target: None, ops: Operations::default() })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -1637,14 +1662,15 @@ pub(crate) fn ao_lighting_pass(
     pass.draw(0..3, 0..1);
     drop(pass);
 
-    let Some(denoise_wide) = denoise_wide else {
+    let Some((denoise_wide, mid)) = denoise_wide else {
+        bg_cache.denoise_wide = None;
         span.end(ctx.command_encoder());
         return;
     };
-    let wide_group = AoBindGroupCache::get_or_insert(
+    let wide_group = AoBindGroupCache::get_or_replace(
         &mut bg_cache.denoise_wide,
-        (depth.id(), buf_id, lighting.mid.default_view.id(), reads_multi),
-        || device.create_bind_group("ssao_denoise_wide_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &lighting.mid.default_view)))),
+        (depth.id(), buf_id, mid.default_view.id(), reads_multi),
+        || device.create_bind_group("ssao_denoise_wide_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &mid.default_view)))),
     );
     let mut wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoise_wide_pass"),
@@ -1680,13 +1706,14 @@ mod tests {
     use super::*;
 
     /// ssao.wesl as the game's WESL loader would hand it to naga for one value of the
-    /// `MULTISAMPLED` condition: the two imports replaced by stand-ins of the same signature
-    /// (Bevy's fullscreen vertex output; nvf_assets' `unsqueeze`, its body left out), the
-    /// conditional bindings resolved.
+    /// `MULTISAMPLED` condition: the imports replaced by stand-ins of the same signature
+    /// (Bevy's fullscreen vertex output; nvf_assets' `unsqueeze`, its body left out, and its
+    /// `FIRST_PERSON_DEPTH_SHARE`), the conditional bindings resolved.
     fn resolved_shader(multisampled: bool) -> String {
         let source = include_str!("ssao.wesl").replace("\r\n", "\n");
-        let mut out = String::from(
-            "struct FullscreenVertexOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, };\nfn unsqueeze(d: f32) -> f32 { return d; }\nconst FIRST_PERSON_DEPTH_SHARE: f32 = 0.015625;\n",
+        let mut out = format!(
+            "struct FullscreenVertexOutput {{ @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, }};\nfn unsqueeze(d: f32) -> f32 {{ return d; }}\nconst FIRST_PERSON_DEPTH_SHARE: f32 = {:?};\n",
+            nvf_assets::nif_material::FIRST_PERSON_DEPTH_SHARE
         );
         for line in source.lines() {
             if line.starts_with("import ") {
@@ -1880,16 +1907,19 @@ mod tests {
 
     /// ssao.wesl `gtao_visibility` for a pixel on an endless plane with normal `n`, seen
     /// along `v` (from the pixel to the camera), with nothing else in the way: each slice's
-    /// horizons raised (or, `thin`, lowered) by samples of the plane itself on both sides at
-    /// the shader's step distances, then the ratio of the visible arcs to the open ones.
-    /// `wall` instead puts a horizon at the view vector on the side towards each slice's
-    /// direction, the depth closing half of every slice there.
-    fn gtao_on_plane(n: Vec3, v: Vec3, slices: u32, turn: f32, offset: f32, thin: bool, wall: bool) -> f32 {
+    /// horizons raised (or, `thin`, decayed) by samples of the plane itself on both sides at
+    /// the shader's step distances with the view-ray `DEPTH_BIAS`, then the ratio of the
+    /// visible arcs to the open ones. `wall` instead puts a horizon at the view vector on the
+    /// side towards each slice's direction, the depth closing half of every slice there.
+    #[allow(clippy::too_many_arguments)]
+    fn gtao_on_plane(n: Vec3, v: Vec3, dist: f32, slices: u32, turn: f32, offset: f32, thin: bool, wall: bool) -> f32 {
         use std::f32::consts::FRAC_PI_2;
-        const HORIZON_BIAS: f32 = 0.03;
+        const DEPTH_BIAS: f32 = 0.0015;
+        const DEPTH_BIAS_MAX_RATIO: f32 = 0.05;
         const FALLOFF_START: f32 = 0.25;
         const THIN_DECAY: f32 = 0.25;
         let steps = 4;
+        let bias = (dist * DEPTH_BIAS).min(RADIUS * DEPTH_BIAS_MAX_RATIO);
         let (mut visible, mut unblocked) = (0.0f32, 0.0f32);
         for k in 0..slices {
             let phi = slice_angle(k, turn, slices);
@@ -1909,17 +1939,25 @@ mod tests {
                 let f = (j as f32 + offset) / steps as f32;
                 // A share of the radius out along the plane, as the screen's step reaches.
                 let share = 0.05 + f * f * 0.9;
+                let step_r = share * RADIUS;
                 let weight = 1.0 - smooth(FALLOFF_START, 1.0, share * share);
-                // ssao.wesl `horizon_cosine`: mix(lowest, cosine - bias, weight).
-                let s_pos = -sin_g + weight * (line.dot(v) - HORIZON_BIAS + sin_g);
-                let s_neg = sin_g + weight * ((-line).dot(v) - HORIZON_BIAS - sin_g);
-                let rise = |h: f32, s: f32, lowest: f32| {
+                let sample = |dir_vec: Vec3, lowest: f32| -> (f32, f32) {
+                    let raw_delta = dir_vec * step_r;
+                    let delta = raw_delta - v * bias;
+                    let cosine = delta.dot(v) / delta.length_squared().max(1e-4).sqrt();
+                    let s = lowest + weight * (cosine - lowest);
+                    let decay = if raw_delta.dot(v) < 0.0 { THIN_DECAY } else { THIN_DECAY * weight };
+                    (s, decay)
+                };
+                let s_pos = sample(line, -sin_g);
+                let s_neg = sample(-line, sin_g);
+                let rise = |h: f32, sample: (f32, f32), lowest: f32| {
                     if !thin {
-                        h.max(s)
-                    } else if s > h {
-                        s
+                        h.max(sample.0)
+                    } else if sample.0 > h {
+                        sample.0
                     } else {
-                        h + (s.max(lowest) - h) * THIN_DECAY
+                        h + (sample.0.max(lowest) - h) * sample.1
                     }
                 };
                 c_pos = rise(c_pos, s_pos, -sin_g);
@@ -1945,32 +1983,34 @@ mod tests {
     #[test]
     fn flat_ground_stays_unshaded_for_every_slice_count() {
         let source = include_str!("ssao.wesl");
-        for line in ["const HORIZON_BIAS: f32 = 0.03;", "const FALLOFF_START: f32 = 0.25;", "const THIN_DECAY: f32 = 0.25;"] {
+        for line in ["const DEPTH_BIAS: f32 = 0.0015;", "const DEPTH_BIAS_MAX_RATIO: f32 = 0.05;", "const FALLOFF_START: f32 = 0.25;", "const THIN_DECAY: f32 = 0.25;"] {
             assert!(source.contains(line), "the mirror's constant: {line}");
         }
         // Views from straight on to grazing, from the screen's centre and its corners
         // (view space, y up, the camera looking down -z: v points back at the camera).
         let views = [Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.4, 0.3, 1.0).normalize(), Vec3::new(-0.6, 0.35, 1.0).normalize()];
         let normals = [Vec3::new(0.0, 1.0, 0.1), Vec3::new(0.0, 0.9, 0.3), Vec3::new(0.7, 0.2, 0.6), Vec3::new(-0.3, -0.5, 0.8), Vec3::new(0.0, 0.0, 1.0)];
-        for slices in [2u32, 3, 4] {
-            for thin in [false, true] {
-                for v in views {
-                    for n in normals {
-                        let n = n.normalize();
-                        // The normal faces the camera (ssao.wesl `normal_at` turns it so).
-                        let n = if n.dot(v) < 0.0 { -n } else { n };
-                        for (i, turn) in pattern_turns().into_iter().enumerate() {
-                            let offset = pattern_turns()[(i * 7 + 5) % 16];
-                            let open = gtao_on_plane(n, v, slices, turn, offset, thin, false);
-                            assert!((open - 1.0).abs() < 1e-4, "{slices} slices, thin {thin}, v {v}, n {n}, turn {turn}: {open}");
+        for dist in [20.0f32, 500.0, 3000.0, 6000.0] {
+            for slices in [2u32, 3, 4] {
+                for thin in [false, true] {
+                    for v in views {
+                        for n in normals {
+                            let n = n.normalize();
+                            // The normal faces the camera (ssao.wesl `normal_at` turns it so).
+                            let n = if n.dot(v) < 0.0 { -n } else { n };
+                            for (i, turn) in pattern_turns().into_iter().enumerate() {
+                                let offset = pattern_turns()[(i * 7 + 5) % 16];
+                                let open = gtao_on_plane(n, v, dist, slices, turn, offset, thin, false);
+                                assert!((open - 1.0).abs() < 1e-4, "dist {dist}, {slices} slices, thin {thin}, v {v}, n {n}, turn {turn}: {open}");
+                            }
                         }
                     }
                 }
+                // Not open by construction: a surface facing the camera with half of every
+                // slice closed keeps half, for every slice count.
+                let half = gtao_on_plane(Vec3::Z, Vec3::Z, dist, slices, 0.25, 0.5, false, true);
+                assert!((half - 0.5).abs() < 1e-4, "dist {dist}, {slices} slices: {half}");
             }
-            // Not open by construction: a surface facing the camera with half of every
-            // slice closed keeps half, for every slice count.
-            let half = gtao_on_plane(Vec3::Z, Vec3::Z, slices, 0.25, 0.5, false, true);
-            assert!((half - 0.5).abs() < 1e-4, "{slices} slices: {half}");
         }
     }
 
@@ -2082,7 +2122,7 @@ mod tests {
     }
 
     /// ssao.wesl `denoise` writes the factor of full pixel 2q through the apply pass's own
-    /// filter, with the occlusion pass's distance.
+    /// filter, with the occlusion pass's distance, and skips pixels past `FADE_END`.
     #[test]
     fn the_denoise_entry_uses_the_apply_filter() {
         let source = include_str!("ssao.wesl").replace("\r\n", "\n");
@@ -2092,8 +2132,11 @@ mod tests {
             "let px = vec2<i32>(floor(in.position.xy)) * 2;",
             "let d = depth_at(px);",
             "return texel(1.0, SKY);",
+            "let dist = ao.params.z / d;",
+            "if dist >= ao.params.w {",
+            "return texel(1.0, dist);",
             "let open = openness_at(px, d);",
-            "return texel(safe, ao.params.z / d);",
+            "return texel(safe, dist);",
         ] {
             assert!(body.contains(line), "{line}");
         }
@@ -2277,6 +2320,148 @@ mod tests {
         assert!(body.contains("var raw = textureLoad(depth, p, 0);") && body.trim_end().ends_with("return raw;"));
         assert!(body.contains("if (u32(ao.variant.z) & VARIANT_NEAREST) != 0u {"));
         assert_eq!(RESOLVED_DEPTH_FORMAT, bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT, "the prepass's format, bit for bit");
+    }
+
+    /// With view-ray `DEPTH_BIAS` (instead of cosine-space `-0.03`), a floor viewed at a
+    /// grazing angle (< 14 deg, gamma > 76 deg) stays unshaded when open and still sees a
+    /// near-side obstacle rising above `sin(gamma)`.
+    #[test]
+    fn grazing_floor_keeps_near_side_occlusion() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let delta = raw_delta - v * bias;"));
+        assert!(!source.contains("HORIZON_BIAS"), "cosine-space bias must stay removed");
+        let dist = 500.0f32;
+        let bias = (dist * 0.0015f32).min(RADIUS * 0.05);
+        // Floor tilted 84 deg from the view vector (6 deg grazing angle: sin(84 deg) = 0.9945 > 0.97).
+        let gamma = 84.0f32.to_radians();
+        let sin_g = gamma.sin();
+        assert!(sin_g > 0.97, "past the old cosine-bias ceiling");
+        let v = Vec3::Z;
+        // Normal tilted toward `+tangent` (`along.y = -sin(phi) < 0`), so `gamma > 0` and
+        // `c_pos` is the broad uphill side where a wall occludes the majority of the hemisphere.
+        let n = Vec3::new(0.0, -gamma.sin(), gamma.cos()).normalize();
+        let open = gtao_on_plane(n, v, dist, 2, 0.25, 0.5, true, false);
+        assert!((open - 1.0).abs() < 1e-4, "open grazing floor stays unshaded: {open}");
+        let occluded = gtao_on_plane(n, v, dist, 2, 0.25, 0.5, true, true);
+        assert!(occluded < 0.5, "grazing floor with wall loses visibility: {occluded}");
+        // A nearer obstacle directly along +v rises above sin(84 deg).
+        let wall_along_v = Vec3::new(0.0, 1.0, 25.0) - v * bias;
+        let cos_wall = wall_along_v.dot(v) / wall_along_v.length();
+        assert!(cos_wall > sin_g, "near-side wall raises horizon above sin(84 deg): {cos_wall} vs {sin_g}");
+    }
+
+    /// `thin_horizon` keeps an established horizon intact when an outer step hits an
+    /// out-of-radius foreground object (e.g. a bush > 64 units in front of a wall) or goes
+    /// off-screen (`decay = 0`), while decaying continuously when a sample lies behind `p`.
+    #[test]
+    fn thin_horizon_ignores_out_of_radius_foreground_and_offscreen() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let decay = select(THIN_DECAY * weight, THIN_DECAY, dot(raw_delta, v) < 0.0);"));
+        assert!(source.contains("return select(mix(h, max(sample.x, lowest), sample.y), sample.x, sample.x > h);"));
+        let lowest = 0.0f32;
+        let wall_h = 0.85f32;
+        let thin = |h: f32, s: f32, decay: f32| if s > h { s } else { h + (s.max(lowest) - h) * decay };
+        // Off-screen or out-of-radius foreground plant: sample = (lowest, 0.0).
+        assert_eq!(thin(wall_h, lowest, 0.0), wall_h, "foreground plant or off-screen must not decay real wall AO");
+        // Strictly behind `p` (open air behind a thin leaf): sample = (lowest, 0.25).
+        let decayed = thin(wall_h, lowest, 0.25);
+        assert!((decayed - wall_h * 0.75).abs() < 1e-6, "gap behind thin leaf still decays: {decayed}");
+    }
+
+    /// `ssao.wesl`'s first-person exclusion threshold is taken from nvf_assets'
+    /// `FIRST_PERSON_DEPTH_SHARE` (first_person_depth.wesl), not a copy of its value.
+    #[test]
+    fn first_person_squeezed_depth_is_excluded() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("import nvf_assets::first_person_depth::{FIRST_PERSON_DEPTH_SHARE, unsqueeze};"));
+        assert!(source.contains("const FIRST_PERSON_THRESHOLD: f32 = 1.0 - FIRST_PERSON_DEPTH_SHARE;"));
+        assert!(source.contains("if raw <= 0.0 || is_first_person_depth(raw) {"));
+    }
+
+    /// The symmetric denoise kernel in `openness_at` has centroid 0 and exact unit weight on
+    /// every 4 x 4 Bayer phase for both even (`denoise`) and odd full-res pixels.
+    #[test]
+    fn symmetric_denoise_preserves_bayer_phases_and_zero_centroid() {
+        let source = include_str!("ssao.wesl");
+        assert!(source.contains("let sy = select(select(1.0, 0.5, dy == -2 || dy == 2), select(1.0, 0.0, dy == -2), odd.y == 1);"));
+        assert!(source.contains("let sx = select(select(1.0, 0.5, dx == -2 || dx == 2), select(1.0, 0.0, dx == -2), odd.x == 1);"));
+        for odd in [0i32, 1] {
+            let mut phase_sum = [0.0f32; 4];
+            let mut centroid = 0.0f32;
+            let mut total = 0.0f32;
+            for dx in -2..=2i32 {
+                let w = if odd == 1 {
+                    if dx == -2 { 0.0 } else { 1.0 }
+                } else if dx == -2 || dx == 2 {
+                    0.5
+                } else {
+                    1.0
+                };
+                // Pixel offset from px = 2 * half + odd to half-res texel (half + dx) at 2*(half + dx):
+                let px_offset = 2 * dx - odd;
+                centroid += px_offset as f32 * w;
+                total += w;
+                phase_sum[(dx.rem_euclid(4)) as usize] += w;
+            }
+            assert!((total - 4.0).abs() < 1e-6, "odd {odd}: total {total}");
+            assert!(centroid.abs() < 1e-6, "odd {odd}: centroid {centroid}");
+            for (p, s) in phase_sum.iter().enumerate() {
+                assert!((s - 1.0).abs() < 1e-6, "odd {odd} phase {p}: {s}");
+            }
+        }
+    }
+
+    /// Single-slot cache replaces stale entries immediately on key change and drops all
+    /// entries on `clear()` so old MSAA depth textures are never pinned across toggles.
+    #[test]
+    fn bind_group_cache_replaces_stale_entry_immediately() {
+        let mut slot: Option<(u32, String)> = None;
+        let mut created = 0u32;
+        let a = AoBindGroupCache::get_or_replace(&mut slot, 1, || {
+            created += 1;
+            "bg1".to_string()
+        });
+        let a2 = AoBindGroupCache::get_or_replace(&mut slot, 1, || {
+            created += 1;
+            "unexpected".to_string()
+        });
+        assert_eq!((a.as_str(), a2.as_str(), created), ("bg1", "bg1", 1));
+        let b = AoBindGroupCache::get_or_replace(&mut slot, 2, || {
+            created += 1;
+            "bg2".to_string()
+        });
+        assert_eq!((b.as_str(), created), ("bg2", 2));
+        assert_eq!(slot.as_ref().map(|(k, v)| (*k, v.as_str())), Some((2, "bg2")));
+        let mut cache = AoBindGroupCache::default();
+        cache.clear();
+        assert!(cache.resolve.is_none() && cache.occlusion.is_none() && cache.denoise.is_none() && cache.denoise_wide.is_none());
+    }
+
+    /// #4287's code under Physical lighting takes this branch's fixes too: its first denoise
+    /// stage the symmetric kernel of `openness_at` (not the window a pixel up and left), its
+    /// depth reads `depth_at` (first-person shapes read as the sky), its macro horizon the
+    /// view-ray bias and the decay weight of `horizon_sample`.
+    #[test]
+    fn physical_channels_take_the_same_fixes() {
+        let source = include_str!("ssao.wesl").replace("\r\n", "\n");
+        let body = |name: &str| {
+            let at = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+            source[at..at + source[at..].find("\n}\n").expect("its end")].to_string()
+        };
+        let stage1 = body("denoise_physical_channels");
+        assert!(!stage1.contains("let first ="), "the shifted 4 x 4 window is gone");
+        for line in [
+            "let sy = select(select(1.0, 0.5, dy == -2 || dy == 2), select(1.0, 0.0, dy == -2), odd.y == 1);",
+            "let sx = select(select(1.0, 0.5, dx == -2 || dx == 2), select(1.0, 0.0, dx == -2), odd.x == 1);",
+            "soft_count += spatial;",
+        ] {
+            assert!(stage1.contains(line), "{line}");
+        }
+        assert!(!source.contains("raw_depth_at") && !source.contains("fn is_first_person("), "every depth read goes through depth_at");
+        let macro_sample = body("macro_horizon_sample");
+        assert!(macro_sample.contains("let delta = raw_delta - v * bias;"));
+        assert!(macro_sample.contains("let decay = select(MACRO_THIN_DECAY * weight, MACRO_THIN_DECAY, dot(raw_delta, v) < 0.0);"));
+        assert!(body("thin_horizon").contains("sample.y * (0.45 / THIN_DECAY)"), "Physical lighting's decay keeps the decay weight");
     }
 
     #[test]

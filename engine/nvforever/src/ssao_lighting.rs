@@ -472,18 +472,19 @@ mod tests {
             return 1.0;
         }
         let t = (frag - 0.5) * 0.5;
-        let base = t.floor();
-        let f = t - base;
-        let first = (base.x as i32, base.y as i32);
+        let center = (t + 0.5).floor();
+        let center_i = (center.x as i32, center.y as i32);
         let tolerance = u.params.w * dist + 1.0;
         let (mut total, mut weight) = (0.0, 0.0);
-        for y in 0..2 {
-            for x in 0..2 {
-                let q = ((first.0 + x).clamp(0, tex.size.0 - 1), (first.1 + y).clamp(0, tex.size.1 - 1));
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let offset = (center_i.0 + dx, center_i.1 + dy);
+                let q = (offset.0.clamp(0, tex.size.0 - 1), offset.1.clamp(0, tex.size.1 - 1));
                 let (open, d) = tex.load(q.0, q.1);
-                let bilinear = (if x == 1 { f.x } else { 1.0 - f.x }) * (if y == 1 { f.y } else { 1.0 - f.y });
+                let dxy = Vec2::new(offset.0 as f32 - t.x, offset.1 as f32 - t.y);
+                let spatial = (-2.0 * dxy.length_squared()).exp2();
                 let surface = if d > 0.0 { (1.0 - (d - dist).abs() / tolerance).max(0.0) } else { 0.0 };
-                let w = bilinear * surface;
+                let w = spatial * surface;
                 total += open * w;
                 weight += w;
             }
@@ -534,16 +535,24 @@ mod tests {
     }
 
     /// Where no texel holds the fragment's surface (something the depth prepass does not
-    /// have: water over the bed, a pole a pixel wide) the factor is 1, not a neighbour's.
+    /// have: water over the bed) the factor is 1, not a neighbour's. On an even pixel whose
+    /// own sample-0 texel holds another surface (e.g. an MSAA cut-out edge), surrounding
+    /// same-surface texels in the 3 x 3 neighbourhood supply the surface's factor instead of
+    /// popping to 1 (a bright outline halo).
     #[test]
     fn no_match_gives_one() {
         let tex = Texels::plane(4, 4, 0.1, 3000.0);
         assert_eq!(upsample(&tex, Vec2::new(3.5, 3.5), 300.0, &uniform()), 1.0);
-        // A texel on the surface but with no bilinear weight (pixel 2q exactly, its own
-        // texel a different surface) does not count either.
-        let mut tex = Texels::plane(4, 4, 0.1, 300.0);
-        tex.set(1, 1, (0.1, 3000.0));
-        assert_eq!(upsample(&tex, Vec2::new(2.5, 2.5), 300.0, &uniform()), 1.0);
+        // An even pixel (2.5, 2.5 -> texel (1, 1)) whose own texel holds another surface
+        // still picks up its surrounding same-surface neighbours instead of falling back to 1.
+        let mut tex = Texels::plane(4, 4, 0.35, 300.0);
+        tex.set(1, 1, (0.9, 3000.0));
+        let g = upsample(&tex, Vec2::new(2.5, 2.5), 300.0, &uniform());
+        assert!((g - 0.35).abs() < 1e-6, "even MSAA edge pixel takes surrounding surface AO: {g}");
+        // And the shader holds the 3 x 3 upsample formula.
+        let src = wesl();
+        assert!(src.contains("let center = vec2<i32>(floor(t + 0.5));"));
+        assert!(src.contains("let spatial = exp2(-2.0 * dot(dxy, dxy));"));
     }
 
     /// From the fade's end on (where the occlusion pass writes 1 anyway) nothing is read.

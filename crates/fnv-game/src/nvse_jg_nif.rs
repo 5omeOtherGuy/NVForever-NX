@@ -400,8 +400,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             };
             outputs(g, 0.0, &p.map(f64::from))
         }
-        // `override x y z`: the third-person camera's place relative to the player (as
-        // GetCameraTranslation 1), or the override cleared with 0 [documented]; the
+        // `override x y z`: the third-person camera's world position, or the override cleared
+        // with 0 [hypothesis: the minigames' Camera.txt place it with world coordinates]; the
         // engine puts the camera there (`nvf_play::script_camera`).
         "setcameratranslate" => {
             g.ui.camera.translate_override = (num(args, 0, 0.0) != 0.0).then(|| [num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32, num(args, 3, 0.0) as f32]);
@@ -419,10 +419,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 // Mode -1 takes the rotation the camera is drawn with now as the base the
                 // axes are measured from, and off lets it go [hypothesis: the minigames'
                 // Camera.txt comments; ext-jg-nif-camera.md §2].
-                cam.rotate_base = on.then(|| match cam.view.filter(|_| !cam.fly_on) {
+                // A second capture while one is held keeps it (the drawn view already has our
+                // own angles in it).
+                let held = cam.rotate_base;
+                cam.rotate_base = on.then(|| held.unwrap_or_else(|| match cam.view.filter(|_| !cam.fly_on) {
                     Some(v) => [-v.pitch.to_degrees(), v.roll.to_degrees(), v.heading.to_degrees()],
                     None => [cam.tfc.angle_x as f32, 0.0, cam.tfc.angle_z as f32],
-                });
+                }));
             } else if let Ok(k @ 0..=2) = usize::try_from(axis - 1) {
                 if on {
                     cam.rotate_override[k] = Some(num(args, 2, 0.0) as f32);

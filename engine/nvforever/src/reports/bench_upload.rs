@@ -722,7 +722,7 @@ mod tests {
         std::fs::write(pending.join("benchmark-20231114-230000-8.endpoint"), "https://e").unwrap();
         std::fs::write(pending.join("benchmark-20231114-230000-2.endpoint"), "https://e").unwrap();
         let got = prune_kept(&pending, &names(&pending), 99, |pid| pid == 2, |f: &Path| *f == old, "id-1", " https://e/ ");
-        assert_eq!(got, [good.clone()], "the same server, trimmed and without the trailing /");
+        assert_eq!(got, std::slice::from_ref(&good), "the same server, trimmed and without the trailing /");
         assert!(running.exists() && endpoint_file(&running).exists(), "a run still going keeps its result");
         assert!(other_server.exists() && endpoint_file(&other_server).exists(), "another server's result is left as it is");
         for gone in [&other_id, &no_server, &old, &emptied] {

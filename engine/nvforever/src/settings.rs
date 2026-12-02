@@ -3012,7 +3012,12 @@ mod fsr_settings_tests {
         let aa = row(&app, "anti-aliasing");
         let aa_hidden = |app: &App| app.world().resource::<Settings>().hidden(app.world()).contains(&(aa, u));
         assert!(!aa_hidden(&app), "AA is shown while Off");
-        for upscaler in [Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2, Upscaler::MetalFx] {
+        // Off macOS MetalFX is listed but out of reach (`metalfx_listed_with_its_reason`).
+        let kinds: &[Upscaler] = if crate::upscaler::metalfx_platform() { &[Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2, Upscaler::MetalFx] } else { &[Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2] };
+        if !crate::upscaler::metalfx_platform() {
+            assert!(!nvf_play::settings::pick(app.world_mut(), u, "MetalFX"), "greyed out off macOS");
+        }
+        for &upscaler in kinds {
             let name = upscaler.name();
             assert!(nvf_play::settings::pick(app.world_mut(), u, name), "{name}");
             assert!(aa_hidden(&app), "AA is hidden with {name}");
@@ -3133,6 +3138,13 @@ mod fsr_settings_tests {
         let u = row(&app, UPSCALER_KEY);
         assert_eq!(upscaler_named("metalfx"), Some(Upscaler::MetalFx), "the INI's name, any case");
         assert_eq!(render_share(Upscaler::MetalFx, UpscaleQuality::Balanced), render_share(Upscaler::Fsr, UpscaleQuality::Balanced));
+        if !crate::upscaler::metalfx_platform() {
+            // Out of reach in the row, but a Mac's INI still loads the request.
+            assert!(!nvf_play::settings::pick(app.world_mut(), u, "MetalFX"), "greyed out off macOS");
+            assert!(load_upscaler(app.world_mut(), "MetalFX"));
+            assert_eq!(requested(&app).upscaler(), Upscaler::MetalFx);
+            return;
+        }
         assert!(nvf_play::settings::pick(app.world_mut(), u, "MetalFX"));
         assert_eq!(requested(&app), UpscalerChoice::MetalFx(UpscaleQuality::Quality));
         assert_eq!(requested(&app).fsr(), None, "not FSR's own request");

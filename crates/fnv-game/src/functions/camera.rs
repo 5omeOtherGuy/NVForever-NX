@@ -50,9 +50,14 @@ pub struct CameraRequests {
     /// The rotation `SetCameraRotate 1 -1 x` captured (X down positive, Y, Z heading, in
     /// degrees): while it stands, the axis angles are added to it and an axis with no
     /// override holds it, instead of the player's own look
-    /// [hypothesis: the Darts and Pool Table minigames' Camera.txt, "Mode -1 captured the
+    /// [hypothesis: Pool Tables Of The Mojave's Camera.txt (Darts and Five Finger Fillet make the same calls), "Mode -1 captured the
     /// rendered parent rotation. Zero Z rotation holds it."].
     pub rotate_base: Option<[f32; 3]>,
+    /// The rotation the engine gave the camera this frame before any script override
+    /// touched it (X down positive, Y, Z heading, degrees); `None` while no engine tells it.
+    /// A capture (`SetCameraRotate 1 -1`) takes this, never the drawn view, which already
+    /// carries the script's own axis angles from earlier frames.
+    pub natural_rotation: Option<[f32; 3]>,
 }
 
 /// The player's camera this frame: its place in game units, its heading (radians,

@@ -422,10 +422,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 // A second capture while one is held keeps it (the drawn view already has our
                 // own angles in it).
                 let held = cam.rotate_base;
-                cam.rotate_base = on.then(|| held.unwrap_or_else(|| match cam.view.filter(|_| !cam.fly_on) {
-                    Some(v) => [-v.pitch.to_degrees(), v.roll.to_degrees(), v.heading.to_degrees()],
-                    None => [cam.tfc.angle_x as f32, 0.0, cam.tfc.angle_z as f32],
-                }));
+                // The view as the engine gave it before our own angles, not as drawn: that
+                // would count an axis set in an earlier frame twice. Without an engine, none.
+                cam.rotate_base = on.then(|| {
+                    held.unwrap_or_else(|| if cam.fly_on { [cam.tfc.angle_x as f32, 0.0, cam.tfc.angle_z as f32] } else { cam.natural_rotation.unwrap_or([0.0; 3]) })
+                });
             } else if let Ok(k @ 0..=2) = usize::try_from(axis - 1) {
                 if on {
                     cam.rotate_override[k] = Some(num(args, 2, 0.0) as f32);

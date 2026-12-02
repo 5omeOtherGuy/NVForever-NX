@@ -32,6 +32,10 @@ pub(crate) fn script_camera(mut script: Option<ResMut<ScriptState>>, control: Re
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let Ok((mut t, projection)) = cams.single_mut() else { return };
     let third = control.third_person_view();
+    {
+        let (yaw, pitch, roll) = t.rotation.to_euler(EulerRot::YXZ);
+        rt.game.ui.camera.natural_rotation = Some([-pitch.to_degrees(), roll.to_degrees(), (-yaw).to_degrees()]);
+    }
     let (fly, over, rot, track) = (rt.game.ui.camera.fly_on, rt.game.ui.camera.translate_override, rt.game.ui.camera.rotate_override, rt.game.ui.camera.rotate_track);
     if third && !fly {
         if let Some(o) = over {

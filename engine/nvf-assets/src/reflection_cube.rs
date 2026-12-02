@@ -4,7 +4,9 @@
 //! specular (docs/design/layer3.md); only authored materials reflect.
 //!
 //! - The run's state ([`enabled`], fixed at the start by [`set_enabled`] from the settings'
-//!   Reflections on authored materials and Authored materials rows, nvforever main.rs). On,
+//!   Reflections on authored materials and Authored materials rows, nvforever main.rs; under
+//!   Physical lighting only where the mount has an authored set, since there the cube takes
+//!   the sky's image-based light's place: nvforever reflection_sky.rs `run_switch`). On,
 //!   every NIF main-pass pipeline gets the opt-in def [`REFLECT_DEF`] (nif_material.rs) and
 //!   authored materials are built with metallic 1 (authored.rs `authored_metallic`);
 //!   nif_material.wesl holds metallic at 0 in a view without a cube, so such views shade as
@@ -53,7 +55,8 @@ static RUN: OnceLock<bool> = OnceLock::new();
 
 /// Fix the run's state, before the first material is made and the first NIF pipeline is
 /// specialized: the settings' Reflections on authored materials row and Authored materials
-/// row both on (nvforever main.rs). Called once at the start; a later call that disagrees is
+/// row both on, and under Physical lighting an authored set in the mount (nvforever main.rs,
+/// reflection_sky.rs `run_switch`). Called once at the start; a later call that disagrees is
 /// refused with a warning.
 pub fn set_enabled(on: bool) {
     if RUN.set(on).is_err() && enabled() != on {

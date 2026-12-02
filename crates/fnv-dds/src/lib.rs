@@ -488,6 +488,14 @@ impl<'a> Dds<'a> {
         if let Some(why) = header.dx10_refusal() {
             return Err(DdsError::Unsupported(why));
         }
+        // A legacy volume (the capability bit, no DX10 header) of more than one slice is
+        // refused like a DX10 one: its layout is not sized here, so its slices would be cut
+        // as the levels of a 2D chain, the top level right and the rest another slice's bytes
+        // (dds.md §3, #5132). One slice has the 2D layout and is read as before. The depth
+        // field alone does not make a volume: some writers fill it on a flat 2D file.
+        if header.dx10.is_none() && header.is_volume() && header.depth > 1 {
+            return Err(DdsError::Unsupported(format!("legacy volume texture of {} slices (only 2D textures are read)", header.depth)));
+        }
         // A side of 0 laid out as 1 wide while the header kept 0; one past the cap gave
         // callers that size the image from the header a 2-billion-wide texture [#1995].
         if !(1..=MAX_SIDE).contains(&header.width) || !(1..=MAX_SIDE).contains(&header.height) {
@@ -897,6 +905,28 @@ mod tests {
         assert_eq!(t.levels[0].iter().map(|l| l.len()).collect::<Vec<_>>(), [16, 8, 8, 8]);
         let short = build(8, 4, 4, PF_FOURCC, b"DXT1", 0, [0; 4], 0, 39);
         assert_eq!(Dds::parse(&short).unwrap_err(), DdsError::SizeMismatch { expected: 40, actual: 39 });
+    }
+
+    /// A legacy volume (`DDSCAPS2_VOLUME`, no DX10 header) of two or more slices is refused,
+    /// with the data of its slices behind it; one of a single slice (depth 1 or 0) has the 2D
+    /// layout and is read; the same file without the bit is read as a flat texture, and a
+    /// depth field alone does not make a volume (#5132).
+    #[test]
+    fn legacy_volumes_are_refused() {
+        let volume = |depth: u32| {
+            let mut d = build(4, 4, 1, PF_FOURCC, b"DXT1", 0, [0; 4], CAPS2_VOLUME, depth.max(1) as usize * 8);
+            d[24..28].copy_from_slice(&depth.to_le_bytes());
+            d
+        };
+        for depth in [2, 4] {
+            assert!(matches!(Dds::parse(&volume(depth)), Err(DdsError::Unsupported(w)) if w.contains("volume")), "depth {depth}");
+        }
+        for depth in [0, 1] {
+            assert_eq!(Dds::parse(&volume(depth)).unwrap().levels[0].len(), 1, "one slice: depth {depth}");
+        }
+        let mut flat = volume(4);
+        flat[112..116].copy_from_slice(&0u32.to_le_bytes());
+        assert!(Dds::parse(&flat).is_ok(), "a depth field without the volume bit is a 2D file");
     }
 
     /// Bytes after the last level the header counts are left alone: a mod's DXT1 with

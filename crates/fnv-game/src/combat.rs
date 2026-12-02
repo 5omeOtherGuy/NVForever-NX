@@ -659,6 +659,18 @@ impl Game<'_> {
         }
     }
 
+    /// Whether scripted `DamageActorValue Health` cannot kill `r`: Child races are spared,
+    /// whereas `SetGhost 1` actors still die [observed 2026-11-25:
+    /// w6d7_42_ghost_child_invulnerable_and_damageav_lethal,
+    /// dmg0(d=1,hp=0.0,dNeg=1)|ghost(g=1,d=1,hp=-400.0)|chdD=0|essD=0]; Invulnerable
+    /// creatures remain spared [hypothesis].
+    fn is_damageav_immune(&self, r: FormId) -> bool {
+        let invulnerable = self
+            .base_data_source(r)
+            .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
+        invulnerable || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
+    }
+
     /// A script lowered `r`'s Health (DamageActorValue): at 0 or less it dies, an essential
     /// actor is knocked out [hypothesis: unconscious.md §2.2, observer-checks.md check 89].
     /// Nobody is credited, so no XP, karma or challenge. A god-mode player stands [design], and so does an actor whose record gives
@@ -667,7 +679,7 @@ impl Game<'_> {
     /// hit brings is still the attacker's (the boxing gloves' `DamageAV Health 10`,
     /// unconscious.md §1).
     pub(crate) fn health_lowered(&mut self, r: FormId) {
-        if self.is_dead(r) || self.is_immune(r) || self.hits_running.contains(&r) {
+        if self.is_dead(r) || self.is_damageav_immune(r) || self.hits_running.contains(&r) {
             return;
         }
         let player = r == FormId::PLAYER_REF;
@@ -775,7 +787,7 @@ impl Game<'_> {
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
         }
-        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical };
+        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
         {
             let e = self.extra.entry(target).or_default();
             e.last_hit = Some(this_hit);

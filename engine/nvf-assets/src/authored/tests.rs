@@ -38,9 +38,6 @@ pub(crate) struct Pack {
 
 impl Pack {
     pub(crate) fn new() -> Pack {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("nvf-authored-{}-{stamp}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let dxt1 = legacy(b"DXT1", 4, 4, &[0xFF, 0xFF, 0, 0, 0, 0, 0, 0]);
         let files: Vec<(&str, Vec<u8>)> = vec![
             // A full set: an 8x8 BC7 `_orm` whose header says sRGB, an 8x4 BC5 `_n`, scalars.
@@ -109,6 +106,14 @@ impl Pack {
             // No set at all.
             ("textures/walls/plain.dds", dxt1),
         ];
+        Pack::of(files)
+    }
+
+    /// A load order of these generated files alone.
+    pub(crate) fn of(files: Vec<(&str, Vec<u8>)>) -> Pack {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-authored-{}-{stamp}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         for (rel, bytes) in files {
             let p = root.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -191,7 +196,7 @@ fn the_synchronous_source_loads_a_set_by_its_exact_member_paths() {
     let resolved = source.texture(r"textures\pbr\walls\xbox\tile_orm.dds", false).unwrap();
     // Every member is in place and in its role.
     let (orm, xbox_orm) = (set.orm.clone(), xbox.orm.clone());
-    let warned = cache.workers.authored.warned.lock().unwrap().clone();
+    let warned: std::collections::HashSet<String> = cache.workers.authored.warned.lock().unwrap().iter().map(|(path, _)| path.clone()).collect();
     assert_eq!(images.get(&orm).unwrap().texture_descriptor.format, TextureFormat::Bc7RgbaUnorm, "linear, whatever the header says");
     assert_eq!(images.get(&orm).unwrap().size(), UVec2::new(8, 8));
     assert_eq!(images.get(&normal).unwrap().texture_descriptor.format, TextureFormat::Bc5RgUnorm);
@@ -256,6 +261,86 @@ fn a_texture_outside_the_shapes_takes_only_its_sets_height_map() {
     for none in ["walls/brick.dds", "walls/flat.dds", "walls/signed.dds", "walls/brokenheight.dds", "walls/plain.dds"] {
         assert!(cache.authored_height_with(true, none, &pack.data, &mut images, None).is_none(), "{none}");
     }
+}
+
+/// #5132: each kind of warning is logged once per file, so the sRGB note of a `_p` (a
+/// BC2_UNORM_SRGB file decoded as DXT3) does not hide its refusal for the same file.
+#[test]
+fn each_warning_kind_is_logged_once_per_file() {
+    let memo = Memo::default();
+    let p = r"textures\pbr\walls\a_p.dds";
+    srgb_warning(&memo, p, TextureUsage::Linear, true);
+    assert!(memo.warned.lock().unwrap().contains(&(p.to_string(), Warned::Srgb)), "the sRGB note is logged");
+    assert!(memo.warn_once(p, Warned::Refused, || "refused".into()), "the refusal is still named");
+    assert!(!memo.warn_once(p, Warned::Refused, || "again".into()), "once per file and kind");
+    assert!(!memo.warn_once(p, Warned::Srgb, || "again".into()));
+    assert!(memo.warn_once(r"textures\pbr\walls\b_p.dds", Warned::Refused, || "another file".into()));
+}
+
+/// #5132: the engine refuses the `_p` formats `fnvtool pbr check` refuses and an `_orm` whose
+/// channels it would misread, a loose file by its header before it is loaded (the load is
+/// never asked for it), one warning naming the file; a BC7 `_orm` is loaded and used.
+#[test]
+fn members_in_formats_the_check_refuses_are_refused_before_they_load() {
+    let dxt1 = legacy(b"DXT1", 4, 4, &[0xFF, 0xFF, 0, 0, 0, 0, 0, 0]);
+    let pack = Pack::of(vec![
+        // A one-channel BC4 `_orm` (it would read as roughness 0) beside a usable `_p`.
+        ("textures/walls/mirror.dds", dxt1.clone()),
+        ("textures/pbr/walls/mirror_orm.dds", legacy(b"BC4U", 4, 4, &[0; 8])),
+        ("textures/pbr/walls/mirror_n.dds", legacy(b"ATI2", 4, 4, &[0; 16])),
+        ("textures/pbr/walls/mirror_p.dds", legacy(b"BC4U", 4, 4, &[0; 8])),
+        // A BC2_UNORM_SRGB (DXT3) `_p` of a height-only set, and a DXT1 one off the block grid.
+        ("textures/walls/srgbdxt3.dds", dxt1.clone()),
+        ("textures/pbr/walls/srgbdxt3_p.dds", dx10(75, 4, 4, &[0; 16])),
+        ("textures/walls/odd.dds", dxt1.clone()),
+        ("textures/pbr/walls/odd_p.dds", legacy(b"DXT1", 3, 3, &[0; 8])),
+        // An allowed BC7 `_orm`.
+        ("textures/walls/good.dds", dxt1),
+        ("textures/pbr/walls/good_orm.dds", dx10(98, 4, 4, &[0; 16])),
+    ]);
+    let memo = Memo::default();
+    let loaded = Mutex::new(Vec::<String>::new());
+    let load = |path: &str, _: TextureUsage| {
+        loaded.lock().unwrap().push(path.to_string());
+        Some((Handle::<Image>::default(), Some(TextureFormat::Bc7RgbaUnorm)))
+    };
+    let warned = |memo: &Memo, path: &str| memo.warned.lock().unwrap().contains(&(path.to_string(), Warned::Refused));
+    assert!(find(&pack.data, true, r"textures\walls\mirror.dds", &memo, load).is_none(), "a BC4 `_orm`: the shape keeps the game's material");
+    assert!(warned(&memo, r"textures\pbr\walls\mirror_orm.dds"));
+    assert!(loaded.lock().unwrap().is_empty(), "nothing of the set is loaded: {:?}", loaded.lock().unwrap());
+    for p in ["srgbdxt3", "odd"] {
+        assert!(find(&pack.data, true, &format!(r"textures\walls\{p}.dds"), &memo, load).is_none(), "{p}");
+        assert!(warned(&memo, &format!(r"textures\pbr\walls\{p}_p.dds")), "{p}");
+    }
+    assert!(loaded.lock().unwrap().is_empty(), "a refused `_p` is never loaded: {:?}", loaded.lock().unwrap());
+    assert!(matches!(find(&pack.data, true, r"textures\walls\good.dds", &memo, load), Some(PbrSet::Authored(_))));
+    assert_eq!(*loaded.lock().unwrap(), [r"textures\pbr\walls\good_orm.dds"]);
+    // The `_orm` refusal by the file's own format, wherever it was learnt.
+    let source = |format| Source { format, width: 4, height: 4 };
+    assert!(orm_refusal(source(fnv_dds::Format::Bc4U)).is_some_and(|w| w.contains("BC4_UNORM")));
+    // Every format whose red, green and blue read right is taken (DXT3 and the uncompressed
+    // colour layouts too, though the check refuses them); those without three colour
+    // channels are refused.
+    for ok in [fnv_dds::Format::Bc7, fnv_dds::Format::Dxt1, fnv_dds::Format::Dxt3, fnv_dds::Format::Dxt5, fnv_dds::Format::A8B8G8R8, fnv_dds::Format::A8R8G8B8] {
+        assert_eq!(orm_refusal(source(ok)), None, "{ok:?}");
+    }
+    for refused in [fnv_dds::Format::Bc4U, fnv_dds::Format::Bc4S, fnv_dds::Format::Bc5U, fnv_dds::Format::Bc5S, fnv_dds::Format::L8, fnv_dds::Format::A8L8] {
+        assert!(orm_refusal(source(refused)).is_some(), "{refused:?}");
+    }
+}
+
+/// #5132: a loose member whose header cannot be read is noted, and its header is not read
+/// again on the next lookup (here: the file made valid afterwards still gives nothing).
+#[test]
+fn an_unreadable_header_is_read_once() {
+    let pack = Pack::of(vec![("textures/pbr/walls/junk_orm.dds", b"not a dds".to_vec())]);
+    let memo = Memo::default();
+    let junk = r"textures\pbr\walls\junk_orm.dds";
+    assert_eq!(header_source(&pack.data, &memo, junk), None);
+    assert!(memo.unread_heads.lock().unwrap().contains(junk));
+    std::fs::write(pack.root.join("textures/pbr/walls/junk_orm.dds"), dx10(98, 4, 4, &[0; 16])).unwrap();
+    assert_eq!(header_source(&pack.data, &memo, junk), None, "not read again");
+    assert!(header_source(&pack.data, &Memo::default(), junk).is_some_and(|s| s.format == fnv_dds::Format::Bc7), "a fresh memo reads it");
 }
 
 #[test]
@@ -480,7 +565,7 @@ fn the_summary_line_names_every_count() {
     s.stems.lock().unwrap().extend(["a".to_string(), "b".to_string()]);
     assert_eq!(
         s.line(),
-        "3 material builds applied an ORM set (2 distinct ORM set stems at build), 11 a height-only set's height map; builds without one: 5 not eligible, 1 on excluded textures; 2 ORM load failures at build or swap; 4 applied without their _n (no tangents); 6 role copies made legacy; 24 retexture calls (7 to an ORM set, 9 to a loaded height-only set (20 with its height map applied), 8 to the legacy look); height maps: 10 material builds applied one; not put on at build or swap: 12 alpha-tested, 21 blended, 13 double-sided, 14 decals, 15 without tangents, 16 unlit, refracting or holed; 17 _p not loaded, 18 _p refused (signed, in no height map's format or a side not a multiple of 4); 19 later copies dropped one"
+        "3 material builds applied an ORM set (2 distinct ORM set stems at build), 11 a height-only set's height map; builds without one: 5 not eligible, 1 on excluded textures; 2 ORM load failures or refusals at build or swap; 4 applied without their _n (no tangents); 6 role copies made legacy; 24 retexture calls (7 to an ORM set, 9 to a loaded height-only set (20 with its height map applied), 8 to the legacy look); height maps: 10 material builds applied one; not put on at build or swap: 12 alpha-tested, 21 blended, 13 double-sided, 14 decals, 15 without tangents, 16 unlit, refracting or holed; 17 _p not loaded, 18 _p refused (signed, in no height map's format or a side not a multiple of 4); 19 later copies dropped one"
     );
 }
 
@@ -502,6 +587,24 @@ fn a_mount_has_sets_only_with_the_setting_on_and_an_active_set() {
     std::fs::write(heights.join("textures/pbr/walls/stone_p.dds"), legacy(b"BC4U", 4, 4, &[0; 8])).unwrap();
     let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(&heights, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
     assert!(mount_has_sets_when(&data, true), "height-only sets count");
+    let _ = std::fs::remove_dir_all(&heights);
+}
+
+/// The reflection cube's reader (#5131): only a set with an `_orm` puts the authored mark on a
+/// material, so a mount of height-only sets has none, and the setting off asks nothing.
+#[test]
+fn a_mount_has_reflecting_sets_only_with_an_orm_set() {
+    let pack = Pack::new();
+    assert!(!mount_has_reflecting_sets_when(&pack.data, false));
+    assert!(!pack.data.pbr_index_built(), "off asks nothing of the index");
+    assert!(pack.data.pbr_index().counts().authored > 0, "the pack has an ORM set");
+    assert!(mount_has_reflecting_sets_when(&pack.data, true));
+    let heights = std::env::temp_dir().join(format!("nvf-authored-reflect-heights-{}", std::process::id()));
+    std::fs::create_dir_all(heights.join("textures/pbr/landscape")).unwrap();
+    std::fs::write(heights.join("textures/pbr/landscape/dirt02_p.dds"), legacy(b"BC4U", 4, 4, &[0; 8])).unwrap();
+    let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(&heights, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
+    assert!(mount_has_sets_when(&data, true), "an active set for the role pass");
+    assert!(!mount_has_reflecting_sets_when(&data, true), "height-only sets put no mark on a material");
     let _ = std::fs::remove_dir_all(&heights);
 }
 
@@ -706,6 +809,19 @@ fn the_grazing_clamp_bounds_the_parallax_shift() {
     }
     let shader = include_str!("../../../vendor/bevy_pbr/src/render/parallax_mapping.wesl");
     assert!(shader.contains(&format!("/ max(view_steepness, {PARALLAX_MIN_STEEPNESS});")), "the vendored march clamps at the same steepness");
+}
+
+/// #5134: a texel at full height is hit at the first tap, so the vendored march returns the
+/// unshifted coordinates before any step (and before the relief refinement's step back), as
+/// the terrain march does.
+#[test]
+fn the_vendored_march_returns_at_once_at_full_height() {
+    let shader = include_str!("../../../vendor/bevy_pbr/src/render/parallax_mapping.wesl");
+    let first_tap = shader.find("var texture_depth = sample_depth_map(uv, material_bind_group_slot);").expect("the first tap");
+    let guard = shader.find("if texture_depth <= 0.0 {").expect("the top guard");
+    assert!(shader[guard..].trim_start_matches("if texture_depth <= 0.0 {").trim_start().starts_with("return original_uv;"));
+    let steep = shader.find("for (var i: i32 = 0; texture_depth > current_layer_depth").expect("the steep march");
+    assert!(first_tap < guard && guard < steep, "the guard sits between the first tap and the march");
 }
 
 /// #2979 review: a material made on a copy of a drawn mesh (an actor's texture set, here one

@@ -2316,6 +2316,64 @@ fn a_patrol_waits_out_a_points_idle_time() {
     assert!(s.game.events.iter().any(|e| said(&e.kind)), "says M2's topic");
 }
 
+/// A patroller restrained on arriving at a point (its result script's `setrestrained 1`
+/// before a line, as Pete's mural markers in the Nellis museum do) and released once the
+/// line is said goes on to the next point: the arrival, its script and its topic happen
+/// once. Before, the release began the package again, a patrol that does not repeat
+/// started over at its first point, and the patroller walked 0 units back to it and
+/// said its line again, forever (#3458).
+#[test]
+fn a_patroller_released_at_a_point_goes_on_and_arrives_there_once() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_PATROL]);
+    let actor = FormId(R_PATROL);
+    let arrivals = |s: &Sim, m: u32| s.events(R_PATROL).iter().filter(|e| matches!(e, AiEvent::Arrived { patrol_point: Some(p), .. } if p.0 == m)).count();
+    let said = |s: &Sim| s.game.events.iter().filter(|e| matches!(&e.kind, fnv_game::trace::EventKind::NoLine { speaker, topic } if speaker.0 == R_PATROL && topic.0 == PATROL_TOPIC)).count();
+    // Walk until it arrives at M2 (the point with a topic and an idle time).
+    for _ in 0..240 {
+        s.run(0.5);
+        if arrivals(&s, M2) > 0 {
+            break;
+        }
+    }
+    assert_eq!(arrivals(&s, M2), 1, "arrived at M2");
+    // The point's script restrains it for a line longer than the idle time.
+    s.game.extra.entry(actor).or_default().restrained = true;
+    s.run(20.0);
+    assert_eq!(arrivals(&s, M3), 0, "a restrained patroller walked on");
+    // Released (SayToDone's `setrestrained 0`): on to M3, never back to M1 or M2.
+    s.game.extra.get_mut(&actor).unwrap().restrained = false;
+    s.run(30.0);
+    assert_eq!(arrivals(&s, M1), 1, "went back to the first point");
+    assert_eq!(arrivals(&s, M2), 1, "arrived at M2 again");
+    assert_eq!(arrivals(&s, M3), 1, "did not go on to M3");
+    assert_eq!(said(&s), 1, "M2's topic said more than once");
+    assert!(dist(s.feet(R_PATROL), [50.0, 350.0, 0.0]) < 20.0, "not at M3: {:?}", s.feet(R_PATROL));
+}
+
+/// Restrained on its way to a point and released, a patroller goes on to that point, not
+/// back to the first one (#3458).
+#[test]
+fn a_patroller_restrained_on_its_way_goes_on_to_the_same_point() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_PATROL]);
+    let actor = FormId(R_PATROL);
+    let arrivals = |s: &Sim, m: u32| s.events(R_PATROL).iter().filter(|e| matches!(e, AiEvent::Arrived { patrol_point: Some(p), .. } if p.0 == m)).count();
+    // Until it has set off from M2 towards M3.
+    for _ in 0..240 {
+        s.run(0.5);
+        if s.events(R_PATROL).iter().any(|e| matches!(e, AiEvent::Trip { patrol_point: Some(p), .. } if p.0 == M3)) {
+            break;
+        }
+    }
+    s.run(1.0);
+    s.game.extra.entry(actor).or_default().restrained = true;
+    s.run(5.0);
+    s.game.extra.get_mut(&actor).unwrap().restrained = false;
+    s.run(30.0);
+    assert_eq!((arrivals(&s, M1), arrivals(&s, M2), arrivals(&s, M3)), (1, 1, 1));
+}
+
 #[test]
 fn a_package_whose_place_is_furniture_gives_it_to_the_actor() {
     let f = fixture();

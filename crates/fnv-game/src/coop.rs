@@ -444,6 +444,8 @@ pub struct Character {
     pub xp: f64,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub perks: BTreeMap<FormId, u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub perk_order: Vec<FormId>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub tag_skills: BTreeSet<u16>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
@@ -486,6 +488,7 @@ impl Character {
             level: p.level,
             xp: p.xp,
             perks: p.perks.clone(),
+            perk_order: p.perk_order.clone(),
             tag_skills: p.tag_skills.clone(),
             tag_slots: p.tag_slots.clone(),
             skill_points: p.skill_points.clone(),
@@ -514,6 +517,7 @@ impl Character {
         p.level = self.level;
         p.xp = self.xp;
         p.perks = self.perks.clone();
+        p.perk_order = self.perk_order.clone();
         p.tag_skills = self.tag_skills.clone();
         p.tag_slots = self.tag_slots.clone();
         p.skill_points = self.skill_points.clone();

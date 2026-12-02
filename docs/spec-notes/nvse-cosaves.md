@@ -4,8 +4,9 @@ Clean-room binary specification of the `.nvse` co-save file written beside a `.f
 save by *Fallout: New Vegas* (`1.4.0.525`) with xNVSE and extender plugins, used by
 the offline `fnvtool save inspect-fos` and `fnvtool save convert` utilities
 (`crates/fnv-save/src/nvse.rs`, `crates/fnv-game/src/fos_convert.rs`, issue #4747).
-The NVForever game runtime remains strictly `.nvfsave`-only (`docs/design/save-load.md`
-§5.7, `docs/design/extender-compat.md` §2).
+The NVForever game reads `.fos` only on explicit import (#4984) and saves in its own
+`.nvfsave` format. Only `fnvtool` reads `.nvse` co-saves (`docs/design/save-load.md`
+§5 item 7, `docs/design/extender-compat.md` §2).
 
 ## Clean-room provenance
 

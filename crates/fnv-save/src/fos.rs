@@ -1,6 +1,5 @@
-//! A reader of the original game's save files (`.fos`), for the extender lab and
-//! offline `fnvtool save` conversion/inspection (issue #1023, docs/spec-notes/save-files.md).
-//! The game runtime itself never loads or writes a `.fos`.
+//! A read-only reader of the original game's save files (`.fos`), for the extender lab,
+//! `fnvtool save` and the in-game importer (docs/spec-notes/save-files.md).
 //!
 //! The layout is in docs/spec-notes/save-files.md; every part read here is tagged there.
 //! Decoded sections: header (including screenshot RGB bytes and play time), plugin list,
@@ -24,6 +23,8 @@
 //! and said-once dialogue lines (`INFO`). Anything else is kept as raw bytes per changed form.
 
 use std::fmt;
+use std::io::Read;
+use std::path::Path;
 
 /// A parse failure: where and what.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -829,6 +830,62 @@ const AV_COUNT: usize = 77;
 /// [`AV_COUNT`] and one more [observed: 232 in every save looked at].
 const AV_ENTRIES: usize = 232;
 
+fn parse_header(bytes: &[u8]) -> Result<FosHeader, FosError> {
+    let mut c = Cur::new(bytes, 0);
+    let mut h = FosHeader::default();
+    c.u32()?;
+    c.bar()?;
+    c.take(64)?;
+    c.bar()?;
+    h.screenshot_width = c.u32()?;
+    c.bar()?;
+    h.screenshot_height = c.u32()?;
+    c.bar()?;
+    h.save_number = c.u32()?;
+    c.bar()?;
+    h.player_name = c.string_field(true)?;
+    h.karma_title = c.string_field(true)?;
+    h.level = c.u32()?;
+    c.bar()?;
+    h.location = c.string_field(true)?;
+    h.play_time = c.string_field(false)?;
+    Ok(h)
+}
+
+fn screenshot_end(header: &FosHeader, start: u64) -> Result<u64, FosError> {
+    u64::from(header.screenshot_width)
+        .checked_mul(u64::from(header.screenshot_height))
+        .and_then(|pixels| pixels.checked_mul(3))
+        .and_then(|size| start.checked_add(size))
+        .ok_or_else(|| FosError("a screenshot size past any file".into()))
+}
+
+/// Read only the original save's header. File length checks reject a truncated
+/// header or screenshot without reading the screenshot or any changed forms.
+pub fn read_header(path: &Path) -> Result<FosHeader, FosError> {
+    // Fixed fields plus four strings whose lengths are each a u16 (§3.1).
+    const MAX_HEADER_FIELDS: usize = 112 + 4 * u16::MAX as usize;
+    let io = |e: std::io::Error| FosError(e.to_string());
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let mut prefix = [0; MAGIC.len() + 4];
+    file.read_exact(&mut prefix).map_err(io)?;
+    if !prefix.starts_with(MAGIC) {
+        return err("not a FO3SAVEGAME file");
+    }
+    let size = Cur::new(&prefix, MAGIC.len()).u32()? as usize;
+    let mut bytes = vec![0; size.min(MAX_HEADER_FIELDS)];
+    file.read_exact(&mut bytes).map_err(io)?;
+    let header = parse_header(&bytes)?;
+    let end = screenshot_end(&header, prefix.len() as u64 + size as u64)?;
+    // A complete header and screenshot must leave room for the form version,
+    // plugin size, plugin count/marker and eight file location fields (§§3.3–4).
+    let tail = file.metadata().map_err(io)?.len().saturating_sub(end);
+    if tail < 1 + 4 + 2 + 8 * 4 {
+        return err("a header or screenshot size past any file");
+    }
+    Ok(header)
+}
+
 impl Fos {
     pub fn parse(b: &[u8]) -> Result<Fos, FosError> {
         if !b.starts_with(MAGIC) {
@@ -837,36 +894,11 @@ impl Fos {
         let mut c = Cur::new(b, MAGIC.len());
         let header_size = c.u32()? as usize;
         let header_start = c.p;
-        let mut h = FosHeader::default();
-        c.u32()?;
-        c.bar()?;
-        c.take(64)?;
-        c.bar()?;
-        let width = c.u32()? as usize;
-        c.bar()?;
-        let height = c.u32()? as usize;
-        c.bar()?;
-        h.screenshot_width = width as u32;
-        h.screenshot_height = height as u32;
-        h.save_number = c.u32()?;
-        c.bar()?;
-        h.player_name = c.string_field(true)?;
-        h.karma_title = c.string_field(true)?;
-        h.level = c.u32()?;
-        c.bar()?;
-        h.location = c.string_field(true)?;
-        h.play_time = c.string_field(false)?;
-        // The screenshot follows the header (§3.2).
-        let shot_start = header_start
-            .checked_add(header_size)
-            .ok_or_else(|| FosError("a header size past any file".into()))?;
-        let shot_len = width
-            .checked_mul(height)
-            .and_then(|n| n.checked_mul(3))
-            .ok_or_else(|| FosError("a screenshot size past any file".into()))?;
-        let shot_end = shot_start
-            .checked_add(shot_len)
-            .filter(|&end| end <= b.len())
+        let header = c.take(header_size)?;
+        let h = parse_header(header)?;
+        let shot_start = header_start + header_size;
+        let shot_end = screenshot_end(&h, shot_start as u64)?;
+        let shot_end = usize::try_from(shot_end).ok().filter(|&end| end <= b.len())
             .ok_or_else(|| FosError("a header or screenshot size past any file".into()))?;
         let screenshot_rgb = b[shot_start..shot_end].to_vec();
         c.p = shot_end;

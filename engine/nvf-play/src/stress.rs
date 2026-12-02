@@ -591,6 +591,12 @@ pub fn stage_battle(rt: &mut crate::script::Runtime, sim: &mut SimState, phys: &
             if let Some((i, Err(e))) = bases.iter().enumerate().find(|(_, b)| b.is_err()) {
                 return Err(format!("{word} {}: {e}", i + 1));
             }
+            // Every fighter on loaded ground, not at the player's height where it is not.
+            for (i, grp) in groups.iter().enumerate() {
+                if let Some(p) = block(grp.at, centre(i), grp.count).into_iter().find(|p| phys.terrain_z(p[0], p[1]).is_none()) {
+                    return Err(format!("{word} {}: no loaded ground at ({:.0}, {:.0}); put the side within the cells loaded around the player's spot", i + 1, p[0], p[1]));
+                }
+            }
         }
         let sides: Vec<Staged> = groups
             .iter()

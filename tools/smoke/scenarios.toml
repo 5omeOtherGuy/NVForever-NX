@@ -38909,7 +38909,7 @@ args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-uplo
 run_seconds = 24
 ends = "benchmark complete:"
 expect = [
-  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
+  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501(: .*)?|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
 ]
 forbid = [
   { text = "benchmark upload: sent to", label = "a result taken by a server that cannot take one" },

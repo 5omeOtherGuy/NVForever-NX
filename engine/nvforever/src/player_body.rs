@@ -269,6 +269,37 @@ const ATTACK_FADE: f32 = 0.03;
 /// The body in first person: how far behind the camera its eyes stand, in the skeleton's
 /// units, so the open neck stays out of the picture looking down [engineering choice].
 const OWN_BODY_BACK: f32 = 4.0;
+/// How much further back it stands with the view straight down, and the pitch (radians
+/// below level) from which that sets in: 4 units keep the neck out of a view up to about
+/// 70 degrees down, but straight down the camera stood over the open neck and saw into
+/// the body through it [observed: owner report 2026-12-02, #5328, Raider Blastmaster
+/// Armor; the same in a frame at 89 degrees down in Goodsprings]. A person looking down
+/// their front sees chest and feet, the neck behind the view [engineering choice].
+const OWN_BODY_BACK_DOWN: f32 = 12.0;
+const OWN_BODY_BACK_DOWN_FROM: f32 = 0.96;
+
+/// How far behind the camera the body's eyes stand in first person at view pitch `pitch`
+/// (radians, negative looks down), in the skeleton's units: [`OWN_BODY_BACK`], eased up
+/// by [`OWN_BODY_BACK_DOWN`] between [`OWN_BODY_BACK_DOWN_FROM`] and straight down.
+fn own_body_back(pitch: f32) -> f32 {
+    let t = ((-pitch - OWN_BODY_BACK_DOWN_FROM) / (std::f32::consts::FRAC_PI_2 - OWN_BODY_BACK_DOWN_FROM)).clamp(0.0, 1.0);
+    OWN_BODY_BACK + OWN_BODY_BACK_DOWN * t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod own_body_back_tests {
+    use super::*;
+
+    #[test]
+    fn the_body_stands_further_back_only_near_straight_down() {
+        assert_eq!(own_body_back(0.4), OWN_BODY_BACK);
+        assert_eq!(own_body_back(0.0), OWN_BODY_BACK);
+        assert_eq!(own_body_back(-50f32.to_radians()), OWN_BODY_BACK);
+        let (a, b) = (own_body_back(-70f32.to_radians()), own_body_back(-80f32.to_radians()));
+        assert!(OWN_BODY_BACK < a && a < b && b < OWN_BODY_BACK + OWN_BODY_BACK_DOWN);
+        assert!((own_body_back(-std::f32::consts::FRAC_PI_2) - (OWN_BODY_BACK + OWN_BODY_BACK_DOWN)).abs() < 1e-4);
+    }
+}
 /// The body in first person on furniture: how far the view turns to either side of the
 /// way the body faces, radians [owner decision 2026-10-10: "limited to a real person's
 /// head movement"; engineering choice: 80 degrees, about what a neck turns].
@@ -2402,7 +2433,7 @@ fn ensure_body(
                 }
                 let mut shapes = 0usize;
                 for s in &pm.shapes {
-                    let bone = s.ancestors.iter().find_map(|a| skel.by_name.get(bones.get(a)?.trim()).copied());
+                    let bone = s.ancestors.iter().find_map(|a| nvf_assets::actor::upb_bone(&bones, a, &skel.by_name));
                     if bone.is_some() && rig.view == View::First {
                         // On the body, behind the first-person view.
                         continue;
@@ -4908,7 +4939,7 @@ fn drive_body(
     // The body in first person stands where its eyes are under the camera (and a little
     // behind), feet on the ground: the view is the arms rig's, the body is moved to it.
     if let (true, Some(cam), Some(head)) = (frame.upright, first_eye, third_eye) {
-        let back = root.rotation * Vec3::new(0.0, OWN_BODY_BACK * root.scale.x, 0.0);
+        let back = root.rotation * Vec3::new(0.0, own_body_back(player.pitch) * root.scale.x, 0.0);
         if let Ok(mut t) = transforms.get_mut(body.third.root) {
             t.translation += Vec3::new(cam.x - head.x - back.x, cam.y - head.y - back.y, 0.0);
         }

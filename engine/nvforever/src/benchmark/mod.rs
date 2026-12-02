@@ -392,7 +392,13 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         from_folder,
     );
     if process != requested {
-        eprintln!("benchmark: torture scenes, scene-folder scenes and --benchmark-actors run one process per scene");
+        // The launcher reads a line starting "torture scenes " as a notice (nvf-launcher
+        // bench.rs `notice`).
+        if from_folder {
+            eprintln!("benchmark: scene-folder scenes run one process per scene");
+        } else {
+            eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
+        }
     }
     if scenes.iter().any(|s| s.battle.is_some()) {
         eprintln!("benchmark: battle scenes run one process each, in the play mode, with actors whatever --benchmark-actors says");

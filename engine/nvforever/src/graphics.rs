@@ -503,7 +503,7 @@ impl Graphics {
             (self.fine_shadows, "longer shadows"),
             (self.bloom, "bloom"),
             (self.glow, "light glow"),
-            (self.glow && !self.eye_adaptation, "no eye adaptation"),
+            ((self.glow || self.physical_pbr) && !self.eye_adaptation, "no eye adaptation"),
             (self.glow && !self.neon_glow, "no neon glow"),
             (self.sharpen, "sharpening"),
             (self.anisotropic, "16x anisotropic filtering"),
@@ -1801,6 +1801,12 @@ mod tests {
         assert_eq!(off.describe(), "vanilla (no engine-level improvements)");
         // Bloom, when on, adds to the glow.
         assert!(Graphics::only(&["bloom".into()]).unwrap().describe().contains("light glow"));
+        // #5135: eye adaptation runs with the glow or under Physical lighting, so its absence
+        // is said under either.
+        let only = |keys: &[&str]| Graphics::only(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap().describe();
+        assert!(only(&["no-glow", "no-eye-adaptation", "physical-pbr"]).contains("no eye adaptation"));
+        assert!(only(&["no-eye-adaptation"]).contains("no eye adaptation"));
+        assert!(!only(&["no-glow", "no-eye-adaptation"]).contains("eye adaptation"), "it would not run anyway");
     }
 
     /// #2661: the mesh terrain blend is off in both looks, so the enhanced look leaves it

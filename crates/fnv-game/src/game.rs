@@ -27,6 +27,9 @@ pub struct LastHit {
     /// 14 weapon [documented: catalogue notes of GetHitLocation].
     pub location: i32,
     pub critical: bool,
+    /// Whether the hit was blast damage, even when a weapon caused the blast.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explosion: bool,
 }
 
 /// The furniture an actor is using (docs/spec-notes/furniture.md).
@@ -841,6 +844,10 @@ pub struct PlayerState {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub perks: BTreeMap<FormId, u8>,
+    /// Insertion order of owned player perks for LIFO equal-priority tie-breaking
+    /// [observed: w6d6_13_perk_mod_ep34_set_add_mul_order].
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub perk_order: Vec<FormId>,
     /// Perks given to the player's teammates (AddPerk with forTeammates).
     #[serde(skip_serializing_if = "BTreeSet::is_empty", default)]
     pub teammate_perks: BTreeSet<FormId>,
@@ -9288,6 +9295,19 @@ impl Host for Exec<'_, '_> {
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
+        // JGLegacyWorldToScreen writes into locals of the calling script named by its
+        // first three arguments. The extender chain sees only the game, so this runs
+        // here where the running instance is known (#5151).
+        if name == "jglegacyworldtoscreen" {
+            let (values, on_screen) = crate::nvse_jg_nif::legacy_world_to_screen(self.game.ui.camera.view.as_ref(), args);
+            for (k, value) in values.into_iter().enumerate() {
+                let Some(fnv_script::vm::XVal::Str(var)) = args.get(k) else { continue };
+                if let Some(var) = self.local_var(var) {
+                    let _ = self.set_var(&var, Value::Num(value));
+                }
+            }
+            return Some(Ok(fnv_script::vm::XVal::Num(f64::from(u8::from(on_screen)))));
+        }
         if functions::player_source::handles(name) {
             let source_ctx = Ctx { unit: self.unit.shared_key().clone(), opcode: 0, on: None, self_ref: self.ctx.self_ref,
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };

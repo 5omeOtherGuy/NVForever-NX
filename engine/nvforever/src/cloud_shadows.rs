@@ -1800,9 +1800,14 @@ fn load_alpha(data: &GameData, path: &str, volume: bool) -> Task<AlphaRead> {
             return (None, volume.then_some(false), 0.0);
         };
         // One parse for the alpha and the volume's checks.
-        let Ok(dds) = fnv_dds::Dds::parse(&bytes) else {
-            info!("cloud shadows: {path}: no alpha channel read: no cover");
-            return (None, volume.then_some(false), 0.0);
+        // A file the parser refuses (a legacy volume of several slices among them, #5132) is
+        // named as refused, not as one without alpha.
+        let dds = match fnv_dds::Dds::parse(&bytes) {
+            Ok(dds) => dds,
+            Err(e) => {
+                info!("cloud shadows: {path}: refused ({e}): no cover");
+                return (None, volume.then_some(false), 0.0);
+            }
         };
         let map = nvf_assets::texture::alpha_map_of(&dds);
         let volume = volume.then(|| volume_alpha_of(&dds, map.as_ref()));

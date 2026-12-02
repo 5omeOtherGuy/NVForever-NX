@@ -1,9 +1,11 @@
 //! Keeps NVForever and the original game apart.
 //!
 //! Policy (docs/design/install-layout.md):
-//! - The original game install is **read-only input**. NVForever never writes into it,
-//!   never runs from inside it, and never touches the original game's per-user folder
-//!   (`Documents\My Games\FalloutNV`: its INIs and saves) or its plugin list
+//! - The original game install is **read-only input**. NVForever never writes into it
+//!   and never runs from inside it. Original saves in the game's per-user folder
+//!   (`Documents\My Games\FalloutNV`) are read on explicit import only, never written
+//!   (owner decision 2026-12-01, #4984). The original INIs remain unused. NVForever
+//!   never writes the original plugin list
 //!   (`%LOCALAPPDATA%\FalloutNV\plugins.txt`).
 //! - Everything NVForever writes (settings, saves, logs, its own mods) lives under its own
 //!   **home** directory, chosen by `NVFOREVER_HOME` or a platform default (Windows:
@@ -275,8 +277,8 @@ impl EngineHome {
 }
 
 /// The original game's per-user folder (INIs, saves; its plugins.txt is in
-/// `%LOCALAPPDATA%\FalloutNV` [observed]). NVForever must not
-/// read or write it. Windows: `Documents\My Games\FalloutNV` [documented: community/xEdit
+/// `%LOCALAPPDATA%\FalloutNV` [observed]). Original saves here are read on explicit import only, never
+/// written (owner decision 2026-12-01, #4984). Windows: `Documents\My Games\FalloutNV` [documented: community/xEdit
 /// docs; verify on the user's PC], where Documents is the Documents known folder, so a
 /// Documents folder redirected (e.g. to OneDrive or another drive) is followed.
 pub fn original_user_dir() -> Option<PathBuf> {

@@ -75,6 +75,23 @@ pub struct Conditions {
     pub fov_degrees: f32,
     pub stream_radius: i32,
     pub plugins: Vec<String>,
+    /// How the scene's engine process was shared; reports written before the field
+    /// existed were all `fresh`.
+    #[serde(default)]
+    pub process: Process,
+    /// The scene's place among the scenes its process ran (0: the first).
+    #[serde(default)]
+    pub ordinal: usize,
+}
+
+/// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
+/// its world routes (`shared`).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Process {
+    #[default]
+    Fresh,
+    Shared,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -449,6 +466,8 @@ mod tests {
                                 fov_degrees: 75.0,
                                 stream_radius: 2,
                                 plugins: vec!["FalloutNV.esm".into()],
+                                process: Process::Fresh,
+                                ordinal: 0,
                             },
                             stats: Stats::from_frames([duration_ns]),
                             frames: vec![Frame {
@@ -524,5 +543,36 @@ mod tests {
             .compare(&after)
             .unwrap_err()
             .contains("different paths or conditions"));
+    }
+
+    #[test]
+    fn process_round_trips_old_reports_load_as_fresh_and_modes_never_compare() {
+        let fresh = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&fresh).unwrap();
+        assert!(json.contains("\"process\":\"fresh\",\"ordinal\":0"));
+        let old = json.replace(",\"process\":\"fresh\",\"ordinal\":0", "");
+        assert!(!old.contains("process"));
+        let decoded: Report = serde_json::from_str(&old).unwrap();
+        let conditions = &decoded.presets[0].scenes[0].conditions;
+        assert_eq!(
+            (conditions.process, conditions.ordinal),
+            (Process::Fresh, 0)
+        );
+        let mut shared = fixture(&["vanilla"], 10_000_000);
+        shared.presets[0].scenes[0].conditions.process = Process::Shared;
+        let json = serde_json::to_string(&shared).unwrap();
+        assert!(json.contains("\"process\":\"shared\""));
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.presets[0].scenes[0].conditions.process,
+            Process::Shared
+        );
+        assert!(fresh
+            .compare(&shared)
+            .unwrap_err()
+            .contains("different paths or conditions"));
+        let mut later = fixture(&["vanilla"], 10_000_000);
+        later.presets[0].scenes[0].conditions.ordinal = 1;
+        assert!(fresh.compare(&later).is_err());
     }
 }

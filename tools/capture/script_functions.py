@@ -561,7 +561,10 @@ PAGELESS += [
     _x("SetMusicTypePath", _JG, "int", [_p("musicType", "form"), _S("path")]),
     _x("SetMediaLocationControllerOverride", _JG, "int", [_p("controller", "form")], aliases=["SetMLCOverride"]),
     _x("ClearMediaLocationControllerOverride", _JG, "int", aliases=["ClearMLCOverride"]),
-    _x("GetPackedPlayerFOV", _JG, "int", list(_ANY)), _x("JGLegacyWorldToScreen", _JG, "int", list(_ANY)),
+    _x("GetPackedPlayerFOV", _JG, "int", list(_ANY)),
+    # The legacy world-to-screen takes the names of three locals, then the point and a
+    # mode; roles from the mods that call it (docs/spec-notes/ext-jg-nif-camera.md §2).
+    _x("JGLegacyWorldToScreen", _JG, "int", [_S("xVar"), _S("yVar"), _S("zVar"), _F("x"), _F("y"), _F("z"), _I("mode")]),
     _x("SetBlockTransform", _JG, "int", list(_ANY)), _x("SetDialogResponseOverrideValues", _JG, "int", list(_ANY)),
     _x("GetWeapAdditionalFloat", _O1, "float", [_p("weapon", "form"), _I("which")]),
     _x("SetWeapAdditionalFloat", _O1, "int", [_p("weapon", "form"), _I("which"), _F("value")]),

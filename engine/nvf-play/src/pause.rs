@@ -255,6 +255,8 @@ use crate::settings::{add_choice_list, add_setting, Setting, Settings};
 use crate::settings_layout::{ResolvedLayout, CONTROLS_TAB};
 use crate::settings_view::{ControlRow, Folding, Found, RailItem, RowId, SettingsFocus, SettingsLayout, SettingsScope, ViewEntry, Visibility, NO_ROW_SOUND, SEARCH};
 use fnv_util::words::{tr, tr_str};
+
+mod fos_import;
 use crate::start_menu::{color, highlight_colors, text as sm_text, Faces, Shade, BASE, COLUMN, ITEM, LINE, RIGHT, SUB_RIGHT, SUB_WIDTH};
 use crate::{PlaySet, PlayState};
 use bevy::ecs::system::SystemParam;
@@ -671,6 +673,7 @@ type PendingThumbTask = (usize, PathBuf, bevy::tasks::Task<Option<(u32, u32, Vec
 /// The saves the load or save page lists, newest first, and the chosen one's thumbnail.
 #[derive(Resource, Default)]
 struct LoadList {
+    import: fos_import::Import,
     saves: Vec<(PathBuf, SaveHeader)>,
     /// The next numbered slot name shown on the save page's "New Save" row.
     next_name: String,
@@ -685,6 +688,11 @@ struct LoadList {
 
 impl LoadList {
     fn open(&mut self, dir: Option<&Path>) {
+        self.import = fos_import::Import::default();
+        self.refresh(dir);
+    }
+
+    fn refresh(&mut self, dir: Option<&Path>) {
         self.saves = dir.map(fnv_save::list).unwrap_or_default();
         self.next_name.clear();
         self.thumb = None;
@@ -866,6 +874,9 @@ enum PauseButton {
     HeadingStep(i32),
     /// A save's row on the load page (its index in [`LoadList`]).
     LoadRow(usize),
+    OpenImport,
+    BrowseImport,
+    ImportRow(usize),
     /// A row on the save page: 0 is "New Save", 1..=N are the manual saves in [`LoadList`].
     SaveRow(usize),
     /// A slider's arrow: its row and the steps it moves (-1 or 1).
@@ -3138,22 +3149,26 @@ fn slider_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, 
 fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: &LoadList, selected: usize, glyphs: &crate::pad::PadGlyphs) {
     let f = &look.faces;
     let panel = |top: f32, height: f32| from_right(RIGHT + COLUMN, top, LOAD_WIDTH, height);
+    if fos_import::draw(root, f, &list.import, d.delete_ask.is_some(), glyphs) {
+        return;
+    }
+    let frame = from_right(RIGHT + COLUMN + LOAD_WIDTH - THUMB_DRAWN.x - 10.0, DETAILS_TOP - THUMB_DRAWN.y - 10.0, THUMB_DRAWN.x, THUMB_DRAWN.y);
+    // The import status uses the thumbnail's space until the player moves on.
+    if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none()) {
+        status.draw_in_thumbnail(root, &f.small, frame);
+    } else if !list.saves.is_empty() {
+        if let Some(img) = list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
+            root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
+        } else {
+            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
+        }
+    }
     if list.saves.is_empty() {
         root.spawn(panel(LOAD_TOP, ITEM)).with_children(|t| sm_text(t, &f.entry, "No saves yet.", 10.0, BASE, color(Shade::Dim)));
         return;
     }
     let n = list.saves.len();
     let first = crate::menu::model::keep_in_view(d.scroll, selected, n, LOAD_ROWS);
-    // The thumbnail, stretched to its frame.
-    let frame = Node { position_type: PositionType::Absolute, right: u(RIGHT + COLUMN + LOAD_WIDTH - THUMB_DRAWN.x - 10.0), top: u(DETAILS_TOP - THUMB_DRAWN.y - 10.0), width: u(THUMB_DRAWN.x), height: u(THUMB_DRAWN.y), ..default() };
-    match list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
-        Some(img) => {
-            root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
-        }
-        None => {
-            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
-        }
-    }
     if let Some((path, h)) = list.saves.get(selected) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let place = if h.location.is_empty() { "Unknown place".to_string() } else { h.location.clone() };
@@ -3166,7 +3181,8 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         for (i, line) in lines.iter().enumerate() {
             let face = if i == 0 { &f.entry } else { &f.small };
             root.spawn((DetailLine, Text::new(line.clone()), Node { display: Display::None, ..default() }));
-            root.spawn(panel(DETAILS_TOP + i as f32 * DETAILS_STEP, DETAILS_STEP)).with_children(|t| sm_text(t, face, line, 10.0, 30.0, color(Shade::Bright)));
+            let words = fit_text(|s| face.font.width(s), line, LOAD_WIDTH - 20.0);
+            root.spawn(panel(DETAILS_TOP + i as f32 * DETAILS_STEP, DETAILS_STEP)).with_children(|t| sm_text(t, face, &words, 10.0, 30.0, color(Shade::Bright)));
         }
     }
     // Delete, right of the thumbnail; asked, the question and its answers under it.
@@ -3192,10 +3208,11 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
     for (row, (i, (path, h))) in list.saves.iter().enumerate().skip(first).take(LOAD_ROWS).enumerate() {
         let node = from_right(RIGHT + COLUMN + LOAD_WIDTH - width, LOAD_TOP + row as f32 * ITEM, width, ITEM);
         root.spawn((Button, PauseButton::LoadRow(i), boxed(node, i == selected))).with_children(|r| {
-            sm_text(r, &f.entry, &stem(path), 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
             let date = format!("{}  {}", kind_name(h.kind), crate::save::game_date(h));
-            let w = f.small.font.width(&date);
-            sm_text(r, &f.small, &date, width - w - 14.0, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
+            let date_left = width - f.small.font.width(&date) - 14.0;
+            let name = fit_text(|s| f.entry.font.width(s), &stem(path), date_left - 24.0);
+            sm_text(r, &f.entry, &name, 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
+            sm_text(r, &f.small, &date, date_left, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
         });
     }
 }
@@ -4105,7 +4122,7 @@ fn choose(
         Option<Res<crate::lobby::CoopSwitch>>,
         Option<Res<crate::settings_view::HiddenRows>>,
     ),
-    (meters, pointed, mut tab_store, tweaks, mut report, mut capture, mut touch, mut photo_ask): (
+    (meters, pointed, mut tab_store, tweaks, mut report, mut capture, mut touch, mut photo_ask, import_context): (
         Query<(&PauseButton, &RelativeCursorPosition)>,
         Query<(&PointerState, &PauseButton)>,
         Option<ResMut<SettingsTabStore>>,
@@ -4114,6 +4131,7 @@ fn choose(
         Option<ResMut<crate::pad::capture::PadCapture>>,
         touch::Input,
         Option<ResMut<crate::photo_mode::PhotoRequest>>,
+        fos_import::Inputs,
     ),
 ) {
     let keys = keys.snapshot();
@@ -4460,6 +4478,7 @@ fn choose(
                 Page::Settings { .. } if view.scope == SettingsScope::Tab(CONTROLS_TAB) => "controls",
                 Page::Settings { .. } => "settings",
                 Page::Save { .. } => "save",
+                Page::Load { .. } if menu.list.import.originals.is_some() => "import",
                 Page::Load { .. } => "load",
                 Page::Mods => "mods",
             });
@@ -4627,10 +4646,14 @@ fn choose(
     let drawn = sv::drawn_slots(&rows, view.scroll.min(rows.len().saturating_sub(lines)), lines);
     let on_settings = matches!(*page, Page::Settings { .. });
     let on_save = matches!(*page, Page::Save { .. });
-    let on_load = matches!(*page, Page::Load { .. });
+    let load_selection_before = if let Page::Load { selected } = *page { Some(selected) } else { None };
+    let on_load = load_selection_before.is_some();
+    let import_actions = on_load && view.delete_ask.is_none();
     let in_window = |b: &PauseButton| match b {
         PauseButton::SaveRow(i) => on_save && LOAD_WINDOW.holds(save_first, *i),
-        PauseButton::LoadRow(i) => on_load && LOAD_WINDOW.holds(load_first, *i),
+        PauseButton::LoadRow(i) => on_load && menu.list.import.originals.is_none() && LOAD_WINDOW.holds(load_first, *i),
+        PauseButton::ImportRow(i) => on_load && menu.list.import.contains_row(*i),
+        PauseButton::OpenImport | PauseButton::BrowseImport => import_actions,
         PauseButton::Row(id) | PauseButton::Meter(id) | PauseButton::SliderStep(id, _) => on_settings && sv::slot_of(&rows, *id).is_some_and(|k| drawn.contains(&k)),
         _ => true,
     };
@@ -4671,6 +4694,10 @@ fn choose(
         clicked = Some(b);
     }
     let touch_meter = touch_action.meter.filter(|(id, _)| in_window(&PauseButton::Meter(*id)));
+    let load_selection_after_hover = if let Page::Load { selected } = *page { Some(selected) } else { None };
+    if load_selection_before != load_selection_after_hover {
+        menu.list.import.status = None;
+    }
     // The rail's line under the pointer: boxed unfilled and bright, the focus sound once
     // as the pointer comes onto it (every button looked at: a redrawn page's are new)
     // [design: #1953; docs/design/screen-menu.md §3.1].
@@ -4784,6 +4811,14 @@ fn choose(
         return;
     }
     view.dropdown = None;
+    if let Page::Load { selected } = &mut *page {
+        let import_took_input = view.delete_ask.is_none() && fos_import::choose(
+            &mut menu, &mut view, selected, clicked, &pressed, &act, &import_context, &mut commands, tab_back,
+        );
+        if import_took_input {
+            return;
+        }
+    }
     // "Report a bug": the form opens over the page (nvforever's `reports/form.rs`).
     if clicked == Some(PauseButton::Report) {
         if let Some(r) = report.as_mut().filter(|r| r.shown) {
@@ -5390,6 +5425,7 @@ fn choose(
             let mut pick = None;
             if (keys.just_pressed(KeyCode::Delete) || clicked == Some(PauseButton::Delete) || act("delete")) && *selected < rows {
                 view.delete_ask = Some(*selected);
+                menu.list.import.status = None;
                 info!("pause menu: delete {}?", menu.list.saves.get(*selected).map(|(p, _)| stem(p)).unwrap_or_default());
             } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || tab_back || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: load page left, back to the column");
@@ -5545,6 +5581,9 @@ fn choose(
     }
     if let Page::Load { selected } = *page {
         let SaveMenu { list, images, .. } = &mut menu;
+        if load_selection_after_hover.is_some_and(|before| before != selected) {
+            list.import.status = None;
+        }
         list.ensure_thumb(selected, images);
     }
     // The pointer or the keys moved the first page's choice or the question's: its sound.
@@ -6168,6 +6207,9 @@ fn request_resume(world: &mut World) {
 /// Close the pause menu cleanly from an external toggle (such as tapping the
 /// on-screen Pause touch button while paused), returning from any pause subpage.
 pub fn close_pause(world: &mut World) {
+    if world.get_resource::<LoadList>().is_some_and(|list| list.import.busy()) {
+        return;
+    }
     if !world.get_resource::<Paused>().is_some_and(|p| p.0) {
         return;
     }
@@ -7464,6 +7506,77 @@ mod tests {
     }
 
     #[test]
+    fn import_panel_shows_empty_state_and_error_with_browse_available() {
+        let mut app = App::new();
+        app.init_resource::<crate::pad::PadGlyphs>();
+        let mut list = LoadList::default();
+        list.import.originals = Some(Vec::new());
+        list.import.status = Some(fos_import::Status::Failed);
+        app.insert_resource(list);
+        let drawn = Drawn { page: Page::Load { selected: 0 }, view_w: VIEW_W as u32, ..default() };
+        app.world_mut().run_system_cached_with(|In(d): In<Drawn>, mut commands: Commands, list: Res<LoadList>, glyphs: Res<crate::pad::PadGlyphs>| {
+            spawn_page(&mut commands, &d, &PauseLook::plain(), &[], &list, &glyphs);
+        }, drawn).unwrap();
+        let world = app.world_mut();
+        let mut buttons = world.query::<&PauseButton>();
+        assert!(buttons.iter(world).any(|b| *b == PauseButton::BrowseImport));
+        let mut labels = world.query::<&Text>();
+        let labels: Vec<&str> = labels.iter(world).map(|text| text.0.as_str()).collect();
+        assert!(labels.contains(&"No original saves found. You can browse for a save file."));
+        assert!(labels.contains(&"Could not import the save. See the log for details."));
+    }
+
+    #[test]
+    fn load_import_status_wraps_left_of_delete_and_hides_during_confirmation() {
+        for delete_ask in [None, Some(0)] {
+            let mut app = App::new();
+            app.init_resource::<crate::pad::PadGlyphs>();
+            let mut list = LoadList::default();
+            list.saves.push(("Save 1.nvfsave".into(), SaveHeader::new(SaveKind::Manual)));
+            list.import.status = Some(fos_import::Status::Failed);
+            app.insert_resource(list);
+            let drawn = Drawn { page: Page::Load { selected: 0 }, delete_ask, view_w: VIEW_W as u32, ..default() };
+            app.world_mut().run_system_cached_with(|In(d): In<Drawn>, mut commands: Commands, list: Res<LoadList>, glyphs: Res<crate::pad::PadGlyphs>| {
+                spawn_page(&mut commands, &d, &PauseLook::plain(), &[], &list, &glyphs);
+            }, drawn).unwrap();
+
+            let world = app.world_mut();
+            let mut text = world.query::<(&Text, &ChildOf)>();
+            let status_line = text.iter(world).find(|(text, _)| text.0.starts_with("Could not import the save."));
+            if delete_ask.is_some() {
+                assert!(status_line.is_none());
+                assert!(text.iter(world).any(|(text, _)| text.0 == "Delete this save?"));
+                assert!(text.iter(world).any(|(text, _)| text.0 == "No picture"));
+                continue;
+            }
+
+            let (_, line_parent) = status_line.expect("visible import status");
+            let frame_entity = world.get::<ChildOf>(line_parent.parent()).unwrap().parent();
+            let mut buttons = world.query::<(&PauseButton, &ChildOf)>();
+            let (_, delete_parent) = buttons.iter(world).find(|(button, _)| **button == PauseButton::Delete).unwrap();
+            let delete = world.get::<Node>(delete_parent.parent()).unwrap();
+            let frame = world.get::<Node>(frame_entity).unwrap();
+            assert_eq!(frame.top, u(85.0));
+            assert_eq!(frame.width, u(THUMB_DRAWN.x));
+            assert_eq!(frame.height, u(THUMB_DRAWN.y));
+            let (Val::Vh(status_right), Val::Vh(delete_right), Val::Vh(delete_width)) = (frame.right, delete.right, delete.width) else {
+                panic!("expected viewport-relative Load Game layout");
+            };
+            assert!(status_right > delete_right + delete_width);
+
+            let by_line = world.get::<Children>(frame_entity).unwrap();
+            let lines: Vec<_> = by_line[..].iter().map(|&row| {
+                let child = world.get::<Children>(row).unwrap()[0];
+                world.get::<Text>(child).unwrap().0.as_str()
+            }).collect();
+            assert!(lines.len() > 1);
+            assert_eq!(lines.join(" "), "Could not import the save. See the log for details.");
+            let face = Faces::plain().small;
+            assert!(lines.iter().all(|line| face.font.width(line) <= THUMB_DRAWN.x - 20.0));
+        }
+    }
+
+    #[test]
     fn the_load_page_says_times_plainly() {
         assert_eq!(play_time(59.0), "0 min");
         assert_eq!(play_time(3.0 * 3600.0 + 7.0 * 60.0), "3 h 07 min");
@@ -7935,6 +8048,80 @@ mod tests {
         assert!(!drawn.column.iter().any(|(l, _)| l == CONSOLE_LABEL), "{:?}", drawn.column);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_page_only_scans_on_import_and_back_returns_to_load() {
+        let mut app = resume_app();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        assert!(matches!(*app.world().resource::<Page>(), Page::Load { .. }));
+        assert!(app.world().resource::<LoadList>().import.originals.is_none());
+
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        world.spawn((PointerState::Pressed, PauseButton::BrowseImport));
+        app.update();
+        assert_eq!(app.world().resource::<LoadList>().import.status, Some(fos_import::Status::Unavailable));
+
+        let source_dir = tempfile::tempdir().unwrap();
+        let world = app.world_mut();
+        world.resource_mut::<LoadList>().import.test_scan_dir = Some(source_dir.path().to_owned());
+        world.spawn((PointerState::Pressed, PauseButton::OpenImport));
+        app.update();
+        assert!(app.world().resource::<LoadList>().import.originals.is_some());
+        let start = std::time::Instant::now();
+        while app.world().resource::<LoadList>().import.busy() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        let import = &app.world().resource::<LoadList>().import;
+        assert!(import.originals.as_ref().is_some_and(Vec::is_empty));
+        assert_eq!(import.status, None);
+        press_only(&mut app, KeyCode::Escape);
+        app.update();
+        assert!(matches!(*app.world().resource::<Page>(), Page::Load { .. }));
+        assert!(app.world().resource::<LoadList>().import.originals.is_none());
+    }
+
+    #[test]
+    fn load_import_status_clears_on_selection_change_and_delete_confirmation() {
+        let mut app = resume_app();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        let put_status = |app: &mut App| {
+            app.world_mut().resource_mut::<LoadList>().import.status = Some(fos_import::Status::Failed);
+        };
+        app.world_mut().resource_mut::<LoadList>().saves = ["Save 1", "Save 2"].into_iter()
+            .map(|name| (PathBuf::from(format!("{name}.nvfsave")), SaveHeader::new(SaveKind::Manual)))
+            .collect();
+        put_status(&mut app);
+        press_only(&mut app, KeyCode::ArrowUp);
+        app.update();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: 0 });
+        assert_eq!(app.world().resource::<LoadList>().import.status, Some(fos_import::Status::Failed));
+
+        press_only(&mut app, KeyCode::ArrowDown);
+        app.update();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: 1 });
+        assert!(app.world().resource::<LoadList>().import.status.is_none());
+
+        put_status(&mut app);
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        world.insert_resource(bevy::input::mouse::AccumulatedMouseMotion { delta: Vec2::X });
+        let hovered = world.spawn((PointerState::Hovered, PauseButton::LoadRow(0))).id();
+        app.update();
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: 0 });
+        assert!(app.world().resource::<LoadList>().import.status.is_none());
+        app.world_mut().despawn(hovered);
+
+        put_status(&mut app);
+        press_only(&mut app, KeyCode::Delete);
+        app.update();
+        assert_eq!(app.world().resource::<PauseView>().delete_ask, Some(0));
+        assert!(app.world().resource::<LoadList>().import.status.is_none());
     }
 
     fn temp_save_dir(tag: &str) -> PathBuf {

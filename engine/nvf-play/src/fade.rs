@@ -175,14 +175,51 @@ impl Fading {
     }
 }
 
-/// Resolve a mesh's own persistent material beneath both a temporary cloak override
-/// (`MaterialOverride`) and any active see-through copy (`Fading`) [design, #3105].
+/// Resolve a mesh's own persistent material beneath a temporary cloak override
+/// (`MaterialOverride`), any active see-through copy (`Fading`) [design, #3105], an effect
+/// shader's holed copy (`HoledCopy`, worn or the see-through copy's original) and an extra
+/// camera's projected copy (`ProjectedCopy`, beneath the holes) [design, #5134].
 pub fn persistent_material<'a>(
     drawn: &'a Handle<NifMaterial>,
     drawing: Option<&'a nvf_assets::nif_material::MaterialOverride>,
     fading: Option<&'a Fading>,
+    holed: Option<&'a nvf_assets::nif_material::HoledCopy>,
+    projected: Option<&'a nvf_assets::nif_material::ProjectedCopy>,
 ) -> &'a Handle<NifMaterial> {
-    fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original)
+    let resolved = fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original);
+    nvf_assets::nif_material::unprojected(nvf_assets::nif_material::unholed(resolved, holed), projected)
+}
+
+/// Put `new` in place of a mesh's own persistent material ([`persistent_material`]; a
+/// `SwapTexture`, a script's material edit), beneath every temporary copy over it: as a
+/// projected copy's source (the extra camera projects it again), else as a holed copy's
+/// source (the effect shader's play copies it again), else beneath a fade ([`queue_retarget`]),
+/// else worn. Under a marked copy nothing worn changes, so no frame shows `new` bare
+/// [design, #5134].
+#[allow(clippy::too_many_arguments)]
+pub fn put_own_material(
+    commands: &mut Commands,
+    e: Entity,
+    new: Handle<NifMaterial>,
+    drawn: &Handle<NifMaterial>,
+    drawing: Option<&nvf_assets::nif_material::MaterialOverride>,
+    fading: Option<&Fading>,
+    holed: Option<&nvf_assets::nif_material::HoledCopy>,
+    projected: Option<&nvf_assets::nif_material::ProjectedCopy>,
+) {
+    use nvf_assets::nif_material::{HoledCopy, ProjectedCopy};
+    let resolved = fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original);
+    let holed = holed.filter(|h| h.copy == *resolved);
+    let beneath = holed.map_or(resolved, |h| &h.source);
+    if let Some(p) = projected.filter(|p| p.copy == *beneath) {
+        commands.entity(e).try_insert(ProjectedCopy { source: new, copy: p.copy.clone() });
+    } else if let Some(h) = holed {
+        commands.entity(e).try_insert(HoledCopy { source: new, copy: h.copy.clone() });
+    } else if fading.is_some() {
+        queue_retarget(commands, e, new);
+    } else {
+        commands.entity(e).try_insert(MeshMaterial3d(new));
+    }
 }
 
 /// Derive the see-through copy of `source` at `factor`, preserving the cut-out rule,

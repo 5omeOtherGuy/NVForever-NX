@@ -80,13 +80,53 @@ fn effective_glow_intensity(base: f32, physical: bool, interior: bool) -> f32 {
 #[derive(Component, Clone, Copy)]
 pub struct ImageSpaceGlow;
 
-/// Bevy's bloom for the light glow: its NATURAL preset (energy-conserving: every pixel
-/// scatters a share of its light, so only what is far brighter than its surroundings,
-/// neon, bulbs, fire, glowing beams, shows a halo) [engineering choice, judged against
-/// the original's frames at night, docs/spec-notes/world.md §6 "HDR and bloom"]; the
-/// strength follows the image space ([`glow_intensity`]).
+/// Bevy's bloom for the light glow: under display-value lighting its NATURAL preset
+/// (energy-conserving, no low-frequency boost so the Strip's night sky stays dark,
+/// docs/spec-notes/world.md §6 "HDR and bloom"); under Physical lighting (`physical_pbr`) an
+/// additive HDR-prefiltered pyramid with low-frequency boost so true super-bright HDR sources
+/// (the sun disc/glare, lamps, Vegas neon) wrap widely without lifting dark night skies or
+/// normal sunlit surfaces [design].
 pub fn glow_bloom() -> bevy::post_process::bloom::Bloom {
-    bevy::post_process::bloom::Bloom { intensity: glow_intensity(&fnv_world::imagespace::Hdr::default()), low_frequency_boost: GLOW_LOW_FREQUENCY_BOOST, ..bevy::post_process::bloom::Bloom::NATURAL }
+    let base = glow_intensity(&fnv_world::imagespace::Hdr::default());
+    bloom_for_mode(base, nvf_assets::authored::physical_pbr(), false)
+}
+
+/// HDR prefilter threshold (post-Karis-average linear HDR brightness) for Physical lighting's
+/// bloom pyramid: normal sunlit sand/walls and dark night skies stay below the soft knee while
+/// the sun disc/glare and bright lamps/neon feed the wide bloom mips [design].
+pub const PHYSICAL_BLOOM_THRESHOLD: f32 = 1.25;
+pub const PHYSICAL_BLOOM_SOFTNESS: f32 = 0.35;
+/// Wide-mip boost under Physical lighting: outdoors creates solar halation wrap around the sun;
+/// indoors stays restrained so lamps do not wash out tight rooms [design].
+pub const PHYSICAL_BLOOM_LOW_FREQ_BOOST: f32 = 0.58;
+pub const PHYSICAL_BLOOM_LOW_FREQ_CURVATURE: f32 = 0.85;
+pub const PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST: f32 = 0.25;
+pub const PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_CURVATURE: f32 = 0.70;
+/// Intensity scale for Additive composite mode under Physical lighting (Additive adds on top
+/// of the full image rather than energy-conserving blending) [design].
+pub const PHYSICAL_BLOOM_ADDITIVE_SCALE: f32 = 0.55;
+
+/// Configure Bevy's [`Bloom`](bevy::post_process::bloom::Bloom) for the active lighting mode.
+/// Display-value lighting (`!physical`) stays bit-identical to `Bloom::NATURAL` with
+/// [`GLOW_LOW_FREQUENCY_BOOST`].
+pub fn bloom_for_mode(intensity: f32, physical: bool, interior: bool) -> bevy::post_process::bloom::Bloom {
+    use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+    if !physical {
+        return Bloom { intensity, low_frequency_boost: GLOW_LOW_FREQUENCY_BOOST, ..Bloom::NATURAL };
+    }
+    let (low_freq, curvature) = if interior {
+        (PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST, PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_CURVATURE)
+    } else {
+        (PHYSICAL_BLOOM_LOW_FREQ_BOOST, PHYSICAL_BLOOM_LOW_FREQ_CURVATURE)
+    };
+    Bloom {
+        intensity: intensity * PHYSICAL_BLOOM_ADDITIVE_SCALE,
+        low_frequency_boost: low_freq,
+        low_frequency_boost_curvature: curvature,
+        prefilter: BloomPrefilter { threshold: PHYSICAL_BLOOM_THRESHOLD, threshold_softness: PHYSICAL_BLOOM_SOFTNESS },
+        composite_mode: BloomCompositeMode::Additive,
+        ..Bloom::NATURAL
+    }
 }
 
 /// Light glow strength at the image space's "Bright Scale" 2 (the Mojave's
@@ -230,9 +270,20 @@ fn image_space_glow(
         info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
         *told = pass.strength;
     }
+    let want_bloom = bloom_for_mode(intensity, physical, interior);
     for (mut b, effects) in &mut cams {
-        if b.intensity != intensity {
-            b.intensity = intensity;
+        let changed = b.intensity != want_bloom.intensity
+            || b.low_frequency_boost != want_bloom.low_frequency_boost
+            || b.low_frequency_boost_curvature != want_bloom.low_frequency_boost_curvature
+            || b.prefilter.threshold != want_bloom.prefilter.threshold
+            || b.prefilter.threshold_softness != want_bloom.prefilter.threshold_softness
+            || b.composite_mode != want_bloom.composite_mode;
+        if changed {
+            b.intensity = want_bloom.intensity;
+            b.low_frequency_boost = want_bloom.low_frequency_boost;
+            b.low_frequency_boost_curvature = want_bloom.low_frequency_boost_curvature;
+            b.prefilter = want_bloom.prefilter.clone();
+            b.composite_mode = want_bloom.composite_mode;
         }
         if let Some(mut e) = effects {
             let params = Vec4::new(pass.threshold, e.params.y, pass.strength, -pass.step);
@@ -560,5 +611,28 @@ mod tests {
         assert!((effective_glow_intensity(0.10, true, true) - 0.06).abs() < 1e-6);
         assert_eq!(effective_glow_intensity(0.10, true, false), 0.10);
         assert_eq!(effective_glow_intensity(0.10, false, true), 0.10);
+    }
+    #[test]
+    fn physical_bloom_uses_hdr_prefilter_and_keeps_vanilla_bit_identical() {
+        use bevy::post_process::bloom::{Bloom, BloomCompositeMode};
+        let vanilla = bloom_for_mode(GLOW_INTENSITY, false, false);
+        assert_eq!(vanilla.intensity, GLOW_INTENSITY);
+        assert_eq!(vanilla.low_frequency_boost, GLOW_LOW_FREQUENCY_BOOST);
+        assert_eq!(vanilla.prefilter.threshold, 0.0);
+        assert_eq!(vanilla.prefilter.threshold_softness, 0.0);
+        assert_eq!(vanilla.composite_mode, BloomCompositeMode::EnergyConserving);
+        assert_eq!(vanilla.low_frequency_boost_curvature, Bloom::NATURAL.low_frequency_boost_curvature);
+
+        let phys_out = bloom_for_mode(GLOW_INTENSITY, true, false);
+        assert_eq!(phys_out.composite_mode, BloomCompositeMode::Additive);
+        assert!(phys_out.prefilter.threshold > 1.0, "only super-bright HDR light feeds wide bloom");
+        assert!(phys_out.prefilter.threshold_softness > 0.0);
+        assert!(phys_out.low_frequency_boost >= 0.45);
+        assert!(phys_out.intensity > 0.0 && phys_out.intensity < GLOW_INTENSITY);
+
+        let phys_in = bloom_for_mode(GLOW_INTENSITY * 0.6, true, true);
+        assert_eq!(phys_in.composite_mode, BloomCompositeMode::Additive);
+        assert!(phys_in.low_frequency_boost < phys_out.low_frequency_boost);
+        assert!(phys_in.intensity < phys_out.intensity);
     }
 }

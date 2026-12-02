@@ -68,7 +68,7 @@ fn start_poll(device: Res<RenderDevice>, mut started: Local<bool>) {
         return;
     }
     let device = device.wgpu_device().clone();
-    let device_for_aid = device.clone();
+    let aid = exit_race_aid(std::env::var("NVF_PLAY_TEST_EXIT_RACE").ok().as_deref()).then(|| device.clone());
     let spawned = Poller::spawn(move || {
         let _gate = GATE.read().unwrap_or_else(PoisonError::into_inner);
         device.poll(wgpu::PollType::Poll).map(drop).map_err(|e| e.to_string())
@@ -77,8 +77,8 @@ fn start_poll(device: Res<RenderDevice>, mut started: Local<bool>) {
         Ok(p) => *POLLER.lock().unwrap_or_else(PoisonError::into_inner) = Some(p),
         Err(e) => warn!("gpu poll: no thread, {e}"),
     }
-    if exit_race_aid(std::env::var("NVF_PLAY_TEST_EXIT_RACE").ok().as_deref()) {
-        start_exit_race(device_for_aid);
+    if let Some(device) = aid {
+        start_exit_race(device);
     }
 }
 

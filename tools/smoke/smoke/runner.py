@@ -482,6 +482,7 @@ class Verdict:
     failures: list[Outcome] = field(default_factory=list)
     xpass: list[str] = field(default_factory=list)  # known-failing marks that now pass
     manual: str = ""
+    xpass_note: str = ""  # said beside each pass to drop (the scenario's `xpass_note`)
     reason: str = ""  # for SKIP / launch errors
 
 
@@ -504,7 +505,7 @@ def judge(s: Scenario, lines: list[str], exit_code: int | None, launch_error: st
     known = [o for o in outs if not o.ok and o.known]
     xpass = [o.label for o in outs if o.ok and o.known]
     status = "FAIL" if hard else ("KNOWN" if known else "PASS")
-    return Verdict(s.name, status, hard + known, xpass, s.manual)
+    return Verdict(s.name, status, hard + known, xpass, s.manual, xpass_note=s.xpass_note)
 
 
 def read_lines(path: Path) -> list[str]:
@@ -794,7 +795,7 @@ def report(v: Verdict, launch: Launch, secs: float | None, log: Path, say=print,
             for c in o.context[:context]:
                 say(f"        > {c}")
     for x in v.xpass:
-        say(f"      now passes, drop its known_failing: {x!r}")
+        say(f"      now passes, drop its known_failing: {x!r}" + (f" ({v.xpass_note})" if v.xpass_note else ""))
     if v.manual and v.status != "PASS":
         say(f"      by hand: {v.manual}")
 

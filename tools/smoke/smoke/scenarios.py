@@ -40,7 +40,7 @@ PLATFORMS = ("linux", "windows", "macos")  # what a scenario's `platforms` may n
 SCENARIO_KEYS = {
     "name", "kind", "source", "areas", "paths", "args", "run_seconds", "env", "launch", "offset",
     "expect", "expect_file", "order", "forbid", "manual", "requires", "data_files", "platforms", "commands", "exit", "note",
-    "timeout", "ends", "front", "serve", "messages", "exit_known_failing", "known_exit",
+    "timeout", "ends", "front", "serve", "messages", "exit_known_failing", "known_exit", "xpass_note",
 }
 NO_MESSAGES = "--no-messages"  # added to every `--play` game scenario without `messages = true`
 SERVE_KEYS = {"status", "body"}
@@ -85,6 +85,7 @@ class Scenario:
     # code other than `exit` is KNOWN where marked, and the right one is reported to drop it.
     exit_known_failing: str | dict[str, str] | None = None
     known_exit: int | None = None  # the one exit code `exit_known_failing` covers
+    xpass_note: str = ""  # printed beside "now passes": when a pass is enough to drop a mark
     note: str = ""
     timeout: float = 0.0  # seconds; 0 = derived from run_seconds
     ends: str = "run finished"  # game scenarios: the line the run ends with (always expected)
@@ -188,6 +189,7 @@ def parse_scenario(d: dict, base: Path | None = None) -> Scenario:
     s.exit = int(d.get("exit", 0))
     s.exit_known_failing = mark(d.get("exit_known_failing"), f"{name}.exit_known_failing")
     s.known_exit = None if d.get("known_exit") is None else int(d["known_exit"])
+    s.xpass_note = str(d.get("xpass_note", ""))
     if (s.exit_known_failing is None) != (s.known_exit is None):
         raise ScenarioError(f"{name}: exit_known_failing and known_exit go together (the mark covers that one exit code)")
     s.timeout = float(d.get("timeout", 0))

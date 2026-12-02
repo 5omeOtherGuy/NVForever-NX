@@ -18,6 +18,8 @@
 #   that driver require it (a pass elsewhere would wrongly say the mark can go).
 # - `exit_known_failing` with `known_exit = <code>`: that exit code is a known bug (KNOWN,
 #   same syntax as `known_failing`); any other wrong code still fails (#5282).
+# - `xpass_note = "…"`: printed beside each "now passes, drop its known_failing" line, for a
+#   check whose mark can pass by chance (how many passes it takes to drop it).
 # - `data_files = ["Mod.esp", …]`: the scenario is skipped unless the Data folder holds these
 #   files (a mod the repository cannot ship, such as Just Assorted Mods; names without case).
 # - NVF_SMOKE_DEV_AIDS=1 says the exe was built with the developer aids (`cargo build --release
@@ -33893,6 +33895,7 @@ env = { NVFOREVER_HOME = "exit-race-aid-home", NVF_PLAY_TEST_EXIT_RACE = "1" }
 args = ["--cell", "Goodsprings"]
 run_seconds = 15
 known_exit = -11
+xpass_note = "one pass is chance: 1 run in 10 passed before the fix; drop the marks only after 10 passes in a row"
 exit_known_failing = { linux = "#5282: exit() runs NVIDIA's teardown under threads still calling the driver (SIGSEGV after the clean-exit line); fixed by an exit without it (#4959 and its follow-up)" }
 expect = [
   "test aid: a thread polls the GPU device until the process ends (NVF_PLAY_TEST_EXIT_RACE)",

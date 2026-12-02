@@ -5,10 +5,13 @@
 //! tonemapping:
 //! 1. If the prepass depth is multisampled, resolves sample 0 once to a single-sampled
 //!    depth target.
-//! 2. `trace`: half-resolution horizon-based diffuse indirect radiance march over nearby lit
-//!    surfaces (`SSGI_RADIUS`, skipping sky, `FIRST_PERSON_DEPTH`, and `SCREEN_MARK`).
-//! 3. `denoise`: half-resolution 4×4 reverse-Z plane-aware bilateral filter matching `ssao.wesl`.
-//! 4. `composite`: full-resolution depth-aware 2×2 upsample modulated by estimated surface
+//! 2. `prefilter` (#5222): per half-resolution texel, the emitter light of its drawn texels
+//!    (skipping sky, `FIRST_PERSON_DEPTH`, and `SCREEN_MARK`) and an emitter normal; then
+//!    `downsample` makes the light's levels ([`LIGHT_MIPS`]).
+//! 3. `trace`: half-resolution horizon-based diffuse indirect radiance march over nearby lit
+//!    surfaces (`SSGI_RADIUS`), reading the prefilter's light and normals at each step.
+//! 4. `denoise`: half-resolution 4×4 reverse-Z plane-aware bilateral filter matching `ssao.wesl`.
+//! 5. `composite`: full-resolution depth-aware 2×2 upsample modulated by estimated surface
 //!    diffuse reflectance and added to the linear HDR picture.
 //!
 //! Controlled by the `ssgi` graphics setting (off in both presets; live-toggled via
@@ -33,7 +36,7 @@ use bevy::render::render_resource::{
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
     ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, UniformBuffer,
+    TextureUsages, TextureViewDescriptor, UniformBuffer,
 };
 use bevy::shader::ShaderCacheError;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -49,6 +52,15 @@ const SSGI_STRENGTH_OUTDOORS: f32 = 2.40;
 const SSGI_STRENGTH_INDOORS: f32 = 0.75;
 const SSGI_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const RESOLVED_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// The prefilter's light levels at most (#5222): the trace's widest emitter footprint, 16 picture
+/// pixels across 1.4 times, is level 3.5 of a native half texel (ssgi.wesl `prefiltered_light`).
+const LIGHT_MIPS: u32 = 5;
+
+/// The light levels a half-resolution target of `size` gets: [`LIGHT_MIPS`], fewer when it is
+/// too small for them (each level halves it, down to 1 texel).
+fn light_mips(size: UVec2) -> u32 {
+    (u32::BITS - size.max_element().max(1).leading_zeros()).min(LIGHT_MIPS)
+}
 
 /// Whether 1-bounce SSGI is active: `NVF_SSGI` env var overrides (`1`/`debug` on,
 /// `0`/`off` off), otherwise follows the `ssgi` graphics setting (off by default).
@@ -136,15 +148,18 @@ struct SsgiUniformBuffers(HashMap<Entity, (UniformBuffer<SsgiUniform>, SsgiUnifo
 #[derive(Resource)]
 struct SsgiPipelines {
     resolve_layout: BindGroupLayoutDescriptor,
+    prefilter_layout: BindGroupLayoutDescriptor,
+    downsample_layout: BindGroupLayoutDescriptor,
     trace_layout: BindGroupLayoutDescriptor,
     denoise_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
-    /// The resolve, trace and two denoise pipelines, queued by [`prepare`] the first time a
-    /// view carries [`ScreenSpaceGi`]: with the row off (every preset) none is compiled.
+    /// The resolve, prefilter, downsample, trace and two denoise pipelines, queued by
+    /// [`prepare`] the first time a view carries [`ScreenSpaceGi`]: with the row off (every
+    /// preset) none is compiled.
     queued: Option<SsgiPipelineIds>,
     /// Their descriptors until then, in that order.
-    pending: [RenderPipelineDescriptor; 4],
+    pending: [RenderPipelineDescriptor; 6],
     composite_base: RenderPipelineDescriptor,
     composite: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
@@ -152,6 +167,8 @@ struct SsgiPipelines {
 #[derive(Clone, Copy)]
 struct SsgiPipelineIds {
     resolve: CachedRenderPipelineId,
+    prefilter: CachedRenderPipelineId,
+    downsample: CachedRenderPipelineId,
     trace: CachedRenderPipelineId,
     denoise: CachedRenderPipelineId,
     denoise_wide: CachedRenderPipelineId,
@@ -161,8 +178,9 @@ impl SsgiPipelines {
     /// The pipeline ids, queueing the pipelines on the first call.
     fn ids(&mut self, cache: &PipelineCache) -> SsgiPipelineIds {
         *self.queued.get_or_insert_with(|| {
-            let [resolve, trace, denoise, denoise_wide] = self.pending.clone().map(|d| cache.queue_render_pipeline(d));
-            SsgiPipelineIds { resolve, trace, denoise, denoise_wide }
+            let [resolve, prefilter, downsample, trace, denoise, denoise_wide] =
+                self.pending.clone().map(|d| cache.queue_render_pipeline(d));
+            SsgiPipelineIds { resolve, prefilter, downsample, trace, denoise, denoise_wide }
         })
     }
 }
@@ -172,6 +190,9 @@ struct SsgiView {
     format: TextureFormat,
     multi: bool,
     resolve: Option<CachedTexture>,
+    /// The prefilter's light (with [`light_mips`] levels) and emitter normals.
+    light: CachedTexture,
+    normals: CachedTexture,
     raw: CachedTexture,
     denoised: CachedTexture,
     composite: CachedRenderPipelineId,
@@ -188,15 +209,37 @@ fn init_pipelines(
         "ssgi_resolve_layout",
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_depth_2d_multisampled(),)),
     );
-    let trace_layout = BindGroupLayoutDescriptor::new(
-        "ssgi_trace_layout",
-        &BindGroupLayoutEntries::sequential(
+    let prefilter_layout = BindGroupLayoutDescriptor::new(
+        "ssgi_prefilter_layout",
+        &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             (
-                texture_depth_2d(),
-                uniform_buffer::<SsgiUniform>(false),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
+                (0, texture_depth_2d()),
+                (1, uniform_buffer::<SsgiUniform>(false)),
+                (2, texture_2d(TextureSampleType::Float { filterable: true })),
+            ),
+        ),
+    );
+    let downsample_layout = BindGroupLayoutDescriptor::new(
+        "ssgi_downsample_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (3, sampler(SamplerBindingType::Filtering)),
+                (7, texture_2d(TextureSampleType::Float { filterable: true })),
+            ),
+        ),
+    );
+    let trace_layout = BindGroupLayoutDescriptor::new(
+        "ssgi_trace_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (0, texture_depth_2d()),
+                (1, uniform_buffer::<SsgiUniform>(false)),
+                (3, sampler(SamplerBindingType::Filtering)),
+                (5, texture_2d(TextureSampleType::Float { filterable: true })),
+                (6, texture_2d(TextureSampleType::Float { filterable: false })),
             ),
         ),
     );
@@ -250,6 +293,16 @@ fn init_pipelines(
     }
 
     let half_target = || vec![Some(ColorTargetState { format: SSGI_FORMAT, blend: None, write_mask: ColorWrites::ALL })];
+    let mut prefilter_desc = base("ssgi_prefilter_pipeline", "prefilter");
+    prefilter_desc.layout = vec![prefilter_layout.clone()];
+    if let Some(f) = prefilter_desc.fragment.as_mut() {
+        f.targets = [half_target(), half_target()].concat();
+    }
+    let mut downsample_desc = base("ssgi_downsample_pipeline", "downsample");
+    downsample_desc.layout = vec![downsample_layout.clone()];
+    if let Some(f) = downsample_desc.fragment.as_mut() {
+        f.targets = half_target();
+    }
     let mut trace_desc = base("ssgi_trace_pipeline", "trace");
     trace_desc.layout = vec![trace_layout.clone()];
     if let Some(f) = trace_desc.fragment.as_mut() {
@@ -271,20 +324,24 @@ fn init_pipelines(
     let mut composite_base = base("ssgi_composite_pipeline", "composite");
     composite_base.layout = vec![composite_layout.clone()];
 
+    // Linear between the light levels too: the trace reads a fractional level (`prefiltered_light`).
     let sampler = device.create_sampler(&SamplerDescriptor {
         mag_filter: FilterMode::Linear,
         min_filter: FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..default()
     });
 
     commands.insert_resource(SsgiPipelines {
         resolve_layout,
+        prefilter_layout,
+        downsample_layout,
         trace_layout,
         denoise_layout,
         composite_layout,
         sampler,
         queued: None,
-        pending: [resolve_desc, trace_desc, denoise_desc, denoise_wide_desc],
+        pending: [resolve_desc, prefilter_desc, downsample_desc, trace_desc, denoise_desc, denoise_wide_desc],
         composite_base,
         composite: HashMap::default(),
     });
@@ -384,6 +441,11 @@ fn prepare(
         };
         let raw = textures.get(&device, half_desc("ssgi_raw"));
         let denoised = textures.get(&device, half_desc("ssgi_denoised"));
+        let normals = textures.get(&device, half_desc("ssgi_emitter_normals"));
+        let light = textures.get(
+            &device,
+            TextureDescriptor { mip_level_count: light_mips(half_size), ..half_desc("ssgi_emitter_light") },
+        );
 
         let render_scale = match upscaled {
             Some((render, output)) if render != output => Vec4::new(
@@ -417,6 +479,8 @@ fn prepare(
             format,
             multi,
             resolve,
+            light,
+            normals,
             raw,
             denoised,
             composite,
@@ -446,7 +510,16 @@ fn ssgi_pass(
     if depth_tex.texture.texture.size() != target.main_texture().size() {
         return;
     }
-    let (Some(trace_pipe), Some(denoise_pipe), Some(denoise_wide_pipe), Some(composite_pipe)) = (
+    let (
+        Some(prefilter_pipe),
+        Some(downsample_pipe),
+        Some(trace_pipe),
+        Some(denoise_pipe),
+        Some(denoise_wide_pipe),
+        Some(composite_pipe),
+    ) = (
+        cache.get_render_pipeline(ids.prefilter),
+        cache.get_render_pipeline(ids.downsample),
         cache.get_render_pipeline(ids.trace),
         cache.get_render_pipeline(ids.denoise),
         cache.get_render_pipeline(ids.denoise_wide),
@@ -454,6 +527,8 @@ fn ssgi_pass(
     ) else {
         if !*error_logged {
             for (name, id) in [
+                ("prefilter", ids.prefilter),
+                ("downsample", ids.downsample),
                 ("trace", ids.trace),
                 ("denoise", ids.denoise),
                 ("denoise_wide", ids.denoise_wide),
@@ -541,13 +616,91 @@ fn ssgi_pass(
     let post = target.post_process_write();
     let uniform_binding = ssgi.uniform.as_entire_binding();
 
+    // Sub-spans (`nvf_ssgi/trace` and so on, logged with `--log-frame-times`): each stage's cost.
+    // The prefilter: the emitter light and normals once per half texel, then the light's levels.
+    let stage = diagnostics.time_span(ctx.command_encoder(), "prefilter");
+    let prefilter_layout = cache.get_bind_group_layout(&pipelines.prefilter_layout);
+    let prefilter_group = device.create_bind_group(
+        "ssgi_prefilter_group",
+        &prefilter_layout,
+        &BindGroupEntries::with_indices(((0, depth_view), (1, uniform_binding.clone()), (2, post.source))),
+    );
+    let level_view = |level: u32| {
+        ssgi.light.texture.create_view(&TextureViewDescriptor {
+            label: Some("ssgi_emitter_light_level"),
+            base_mip_level: level,
+            mip_level_count: Some(1),
+            ..default()
+        })
+    };
+    let top = level_view(0);
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("ssgi_prefilter_pass"),
+        color_attachments: &[
+            Some(RenderPassColorAttachment {
+                view: &top,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            }),
+            Some(RenderPassColorAttachment {
+                view: &ssgi.normals.default_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            }),
+        ],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(prefilter_pipe);
+    pass.set_bind_group(0, &prefilter_group, &[]);
+    pass.draw(0..3, 0..1);
+    drop(pass);
+    let downsample_layout = cache.get_bind_group_layout(&pipelines.downsample_layout);
+    let mut above = top;
+    for level in 1..ssgi.light.texture.mip_level_count() {
+        let below = level_view(level);
+        let group = device.create_bind_group(
+            "ssgi_downsample_group",
+            &downsample_layout,
+            &BindGroupEntries::with_indices(((3, &pipelines.sampler), (7, &above))),
+        );
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("ssgi_downsample_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &below,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(downsample_pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        above = below;
+    }
+    stage.end(ctx.command_encoder());
+
     let trace_layout = cache.get_bind_group_layout(&pipelines.trace_layout);
     let trace_group = device.create_bind_group(
         "ssgi_trace_group",
         &trace_layout,
-        &BindGroupEntries::sequential((depth_view, uniform_binding.clone(), post.source, &pipelines.sampler)),
+        &BindGroupEntries::with_indices((
+            (0, depth_view),
+            (1, uniform_binding.clone()),
+            (3, &pipelines.sampler),
+            (5, &ssgi.light.default_view),
+            (6, &ssgi.normals.default_view),
+        )),
     );
-    // Sub-spans (`nvf_ssgi/trace` and so on, logged with `--log-frame-times`): each stage's cost.
     let stage = diagnostics.time_span(ctx.command_encoder(), "trace");
     let mut trace_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_trace_pass"),
@@ -713,7 +866,7 @@ mod tests {
             let expected: &[&str] = if multisampled {
                 &["resolve_depth"]
             } else {
-                &["trace", "denoise", "denoise_wide", "composite"]
+                &["prefilter", "downsample", "trace", "denoise", "denoise_wide", "composite"]
             };
             for entry in expected {
                 assert!(module.entry_points.iter().any(|e| e.name == *entry), "missing entry point {entry}");
@@ -741,6 +894,29 @@ mod tests {
         assert_eq!(half_size(picture, Some((picture, picture))), UVec2::new(1920, 1080), "native AA: the picture's half");
         assert_eq!(half_size(UVec2::new(1281, 721), None), UVec2::new(641, 361), "odd sizes round up");
         assert_eq!(half_size(UVec2::ZERO, None), UVec2::ONE, "never empty");
+    }
+
+    #[test]
+    fn the_light_gets_its_levels_down_to_one_texel() {
+        assert_eq!(light_mips(UVec2::new(960, 540)), LIGHT_MIPS);
+        assert_eq!(light_mips(UVec2::new(8, 3)), 4, "8, 4, 2, 1");
+        assert_eq!(light_mips(UVec2::new(16, 1)), LIGHT_MIPS);
+        assert_eq!(light_mips(UVec2::ONE), 1);
+        assert_eq!(light_mips(UVec2::ZERO), 1);
+    }
+
+    #[test]
+    fn the_trace_reads_the_prefilter_not_the_picture() {
+        let source = include_str!("ssgi.wesl").replace("
+", "
+");
+        let march = &source[source.find("fn march_slice_side(").unwrap()..source.find("fn resolve_depth(").unwrap()];
+        // #5222: one light read and one normal read a step, from the prefilter's targets.
+        assert!(march.contains("prefiltered_light(st, step_px)") && march.contains("emitter_normal(st, q_pos)"), "{march}");
+        assert!(!march.contains("textureSample") && !march.contains("emitter_normal_at"), "no picture taps or depth normals in the march");
+        assert_eq!(march.matches("raw_depth_at(").count(), 1, "one depth read a step");
+        // The levels the trace may read stay within what prepare makes.
+        assert!(source.contains("let top = f32(textureNumLevels(light_tex) - 1);"));
     }
 
     #[test]

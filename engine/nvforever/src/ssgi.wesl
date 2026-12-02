@@ -24,6 +24,11 @@ struct Ssgi {
 @group(0) @binding(2) var screen: texture_2d<f32>;
 @group(0) @binding(3) var screen_sampler: sampler;
 @group(0) @binding(4) var gi_tex: texture_2d<f32>;
+// The prefilter's half-resolution light (with its mips) and emitter normals, read by the trace.
+@group(0) @binding(5) var light_tex: texture_2d<f32>;
+@group(0) @binding(6) var normal_tex: texture_2d<f32>;
+// The level a light mip is made from.
+@group(0) @binding(7) var mip_src: texture_2d<f32>;
 
 const SKY: f32 = 60000.0;
 const SCREEN_MARK: f32 = 0.25;
@@ -148,41 +153,90 @@ fn step_offset(p: vec2<i32>) -> f32 {
     return (f32((k * 7 + 5) & 15) + 0.5) / 16.0;
 }
 
-fn tap_emitter(pos_px: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
-    if any(pos_px < vec2(0.0)) || any(pos_px >= size) {
+// The light a drawn texel gives off, compressed as the trace has always taken it (1 / (1 + 0.3
+// luma)); none off the picture, without a surface, on a first-person shape or the Pip-Boy screen.
+fn emitter_light(t: vec2<f32>) -> vec3<f32> {
+    let c = texel_centre(t);
+    if any(c < vec2(0.0)) || any(c >= vec2<f32>(dims())) {
         return vec3(0.0);
     }
-    let d = raw_depth_at(vec2<i32>(floor(pos_px)));
+    let p = vec2<i32>(floor(c));
+    let d = raw_depth_at(p);
     if d <= 0.0 || is_first_person(d) {
         return vec3(0.0);
     }
-    let samp = textureSampleLevel(screen, screen_sampler, pos_px / size, 0.0);
-    if abs(samp.a - SCREEN_MARK) < 0.05 {
+    let s = textureLoad(screen, clamp(p, vec2(0), vec2<i32>(textureDimensions(screen)) - 1), 0);
+    if abs(s.a - SCREEN_MARK) < 0.05 {
         return vec3(0.0);
     }
-    let safe_l = select(vec3(0.0), max(samp.rgb, vec3(0.0)), samp.rgb == samp.rgb);
+    let safe_l = select(vec3(0.0), max(s.rgb, vec3(0.0)), s.rgb == s.rgb);
     let lum = dot(safe_l, vec3(0.2126, 0.7152, 0.0722));
     return safe_l / (1.0 + 0.30 * lum);
 }
 
-// 5-tap area-filtered radiance sample scaled to the ray step interval so thin neon strokes
-// and bulbs integrate smoothly instead of point-aliasing.
-fn sample_emitter_radiance(st: vec2<f32>, dir: vec2<f32>, step_px: f32, size: vec2<f32>) -> vec3<f32> {
-    let center_s = textureSampleLevel(screen, screen_sampler, st / size, 0.0);
-    if abs(center_s.a - SCREEN_MARK) < 0.05 {
-        return vec3(0.0);
+// #5222: the trace's emitter reads, made once per half texel instead of at every march step.
+// Target 0 is the mean light of the half texel's drawn texels (the light mips are made from it);
+// target 1 is the emitter normal of its first drawn texel (`emitter_normal_at`), zero without a
+// surface.
+struct Prefiltered {
+    @location(0) light: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+}
+
+@fragment
+fn prefilter(in: FullscreenVertexOutput) -> Prefiltered {
+    let half = vec2<i32>(floor(in.position.xy));
+    let t0 = vec2<f32>(half * 2);
+    var light = vec3(0.0);
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            light += emitter_light(t0 + vec2(f32(x), f32(y)));
+        }
     }
-    let c_safe = select(vec3(0.0), max(center_s.rgb, vec3(0.0)), center_s.rgb == center_s.rgb);
-    let c_lum = dot(c_safe, vec3(0.2126, 0.7152, 0.0722));
-    let c_comp = c_safe / (1.0 + 0.30 * c_lum);
+    var out: Prefiltered;
+    out.light = vec4(light * 0.25, 1.0);
+    out.normal = vec4(0.0);
+    let c = texel_centre(t0);
+    let d = raw_depth_at(vec2<i32>(floor(c)));
+    if d > 0.0 && !is_first_person(d) {
+        out.normal = vec4(emitter_normal_at(c, view_pos(c, d)), 1.0);
+    }
+    return out;
+}
+
+// One light mip from the level above: the bilinear mean at the texel's centre.
+@fragment
+fn downsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return textureSampleLevel(mip_src, screen_sampler, in.uv, 0.0);
+}
+
+// A picture point's place in the half-resolution targets, in half texels.
+fn half_coord(st: vec2<f32>) -> vec2<f32> {
+    return st / pitch() * 0.5;
+}
+
+// The emitter light around a march step at `st`, over about the step's length. The five
+// full-resolution taps this replaces (with the normal's four depth loads, 14 reads a step, #5222)
+// spread `clamp(step_px * 0.55, 2, 16)` pixels along the ray and 0.7 of that across, so that thin
+// neon strokes and bulbs integrate instead of point-aliasing. A light mip whose texel is about
+// 1.4 times that spread wide does the same in one read [engineering choice].
+fn prefiltered_light(st: vec2<f32>, step_px: f32) -> vec3<f32> {
     let spread = clamp(step_px * 0.55, 2.0, 16.0);
-    let along = dir * spread;
-    let perp = vec2(-dir.y, dir.x) * (spread * 0.70);
-    return c_comp * 0.36
-        + tap_emitter(st + along, size) * 0.16
-        + tap_emitter(st - along, size) * 0.16
-        + tap_emitter(st + perp, size) * 0.16
-        + tap_emitter(st - perp, size) * 0.16;
+    let p = pitch();
+    let top = f32(textureNumLevels(light_tex) - 1);
+    let level = clamp(log2(0.7 * spread / max(p.x, p.y)), 0.0, top);
+    let uv = half_coord(st) / vec2<f32>(textureDimensions(light_tex));
+    return textureSampleLevel(light_tex, screen_sampler, uv, level).rgb;
+}
+
+// The emitter normal at a march step, from the prefilter; facing the eye where it has none.
+fn emitter_normal(st: vec2<f32>, p: vec3<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(normal_tex));
+    let n = textureLoad(normal_tex, clamp(vec2<i32>(floor(half_coord(st))), vec2(0), size - 1), 0).xyz;
+    if dot(n, n) < 0.25 {
+        return normalize(-p);
+    }
+    return n;
 }
 
 // Marches one side (`side_sign` in {-1.0, +1.0}) of a slice and accumulates bounded
@@ -243,10 +297,10 @@ fn march_slice_side(
             let d_theta = clamp(step_world * inv_dist, 0.025, 0.32);
             let df = recv_cos * d_theta * vis;
             if df > 1e-5 {
-                let l_clamped = sample_emitter_radiance(st, dir, step_px, size);
+                let l_clamped = prefiltered_light(st, step_px);
                 let max_c = max(l_clamped.r, max(l_clamped.g, l_clamped.b));
                 if max_c > 1e-5 {
-                    let nq = emitter_normal_at(st, q_pos);
+                    let nq = emitter_normal(st, q_pos);
                     let emit_facing = smoothstep(-0.15, 0.25, dot(nq, -wi));
                     let emissive_omni = smoothstep(0.65, 2.0, max_c);
                     let eff_facing = mix(emit_facing, max(emit_facing, 0.78), emissive_omni);

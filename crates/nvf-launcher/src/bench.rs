@@ -59,12 +59,14 @@ impl Suite {
         }
     }
 
-    /// About how long a run takes, in whole minutes [hypothesis: each scene is an 8 s warm-up,
-    /// 10 to 16 s of route and its process's start and load (0 to 11 s a scene in the
-    /// 2026-12-01 runs); a launcher run's wall time is not measured yet].
+    /// About how long a run takes, in whole minutes. New Vegas [observed: the launcher's
+    /// command line, `--benchmark default --benchmark-presets vanilla`, took 113 s from start
+    /// to exit on an RTX 5070 Ti with a Ryzen 9 7945HX3D, 2026-12-02; a slower PC loads and
+    /// draws longer]. TTW [hypothesis: three scenes of the same shape, each an 8 s warm-up,
+    /// 10 to 16 s of route and its process's start and load; not measured, no TTW install].
     pub fn minutes(self) -> u64 {
         match self {
-            Suite::NewVegas => 3,
+            Suite::NewVegas => 2,
             Suite::Ttw => 2,
         }
     }

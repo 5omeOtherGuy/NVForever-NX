@@ -265,6 +265,9 @@ pub const SECTIONS: &[Section] = &[
             // NVForever's own glance key, unbound until the player binds it, in the
             // bindings table's order.
             "controls:bind:Pip-Boy Glance",
+            // Its tab keys (Q and E, read only while the glance is up).
+            "controls:bind:Glance Previous Page",
+            "controls:bind:Glance Next Page",
             "controls:bind:Holster Weapon",
             "controls:bind:Toggle Light",
             "controls:bind:Toggle Crosshair",

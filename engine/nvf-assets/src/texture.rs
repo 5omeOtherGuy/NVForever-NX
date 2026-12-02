@@ -170,8 +170,7 @@ pub(crate) fn worker_texture(
     images: &AssetHandleProvider,
     bc_supported: bool,
 ) -> Option<(Handle<Image>, TextureFormat, bool)> {
-    let (raw, cube) = split_cube(raw_path);
-    let key = (cube_key(resolved_path(raw, |p| data.vfs.exists(p)), cube), usage);
+    let key = (resolved_texture_key(raw_path, |p| data.vfs.exists(p)), usage);
     worker_texture_key(key, data, cached, workers, images, bc_supported)
 }
 
@@ -278,6 +277,20 @@ impl WorkerTextures {
 pub fn resolved_path(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
     let path = fnv_vfs::texture_path(raw_path);
     pc_texture(&path, exists).unwrap_or(path)
+}
+
+fn resolved_texture_key(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
+    let (raw, cube) = split_cube(raw_path);
+    let path = resolved_path(raw, &exists);
+    // [design] Prefer the exact path. For an extensionless cube-map request,
+    // fall back to the same filename with the DDS extension.
+    if cube && !path.rsplit('\\').next().is_some_and(|name| name.contains('.')) && !exists(&path) {
+        let dds = resolved_path(&format!("{path}.dds"), &exists);
+        if exists(&dds) {
+            return cube_key(dds, cube);
+        }
+    }
+    cube_key(path, cube)
 }
 
 /// Anisotropic filtering of the game's textures made from now on (8 unless the
@@ -940,8 +953,7 @@ impl TextureCache {
         images: &mut Assets<Image>,
         formats: Option<&CompressedImageFormatSupport>,
     ) -> Option<(Handle<Image>, bool)> {
-        let (raw, cube) = split_cube(raw_path);
-        let path = cube_key(resolved_path(raw, |p| data.vfs.exists(p)), cube);
+        let path = resolved_texture_key(raw_path, |p| data.vfs.exists(p));
         self.load_key(path, usage, clamp, data, images, formats)
     }
 
@@ -1611,6 +1623,20 @@ mod tests {
         assert_eq!(failures.len(), 1, "a flat slot-4 texture is not");
         assert_eq!(super::split_cube(&super::cube_path("textures\\a_e.dds")), ("textures\\a_e.dds", true));
         assert_eq!(super::split_cube("textures\\a.dds"), ("textures\\a.dds", false));
+    }
+
+    #[test]
+    fn extensionless_cube_requests_resolve_the_existing_dds() {
+        let lookup = |p: &str| matches!(p, "textures\\effects\\sample.dds" | "textures\\effects\\exact" | "textures\\effects\\exact.dds");
+        for (request, expected) in [
+            ("effects/Sample#cube", "textures\\effects\\sample.dds#cube"),
+            ("effects/Sample.dds#cube", "textures\\effects\\sample.dds#cube"),
+            ("effects/Exact#cube", "textures\\effects\\exact#cube"),
+            ("effects/Missing#cube", "textures\\effects\\missing#cube"),
+            ("effects/Sample", "textures\\effects\\sample"),
+        ] {
+            assert_eq!(super::resolved_texture_key(request, lookup), expected);
+        }
     }
 
     /// A block texture whose sides are not multiples of 4 becomes an RGBA image of its

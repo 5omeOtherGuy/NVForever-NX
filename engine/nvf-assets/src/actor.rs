@@ -178,8 +178,9 @@ pub struct PreparedPart {
     /// worker thread, for the same reason as `projectile_nodes` (#3057: 28-30 ms of the
     /// frame an armed NPC was drawn in [observed 2026-11-20, `profile hitch` spans]).
     pub muzzle: Option<Affine3A>,
-    /// The `UPB` string of each node that has one, by node name: the bone a weapon's
-    /// part hangs from (nvforever `weapons::spawn_model`). Read here for the same reason.
+    /// The `UPB` strings of each node that has any, by node name, one a line
+    /// ([`add_node_string`]): the bone a weapon's part hangs from is among them
+    /// ([`upb_bone`]; nvforever `weapons::spawn_model`). Read here for the same reason.
     pub upb: Arc<HashMap<String, String>>,
     /// No shape is skinned and the file has controllers of its own (not driven by a
     /// sequence) that move a node, drive a material or show and hide a node: a creature
@@ -1011,7 +1012,9 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
         let (Some(name), Some(Ok(node))) = (&o.name, dec.blocks.get(o.block)) else { continue };
         for &e in node.refs("extra_data").unwrap_or_default() {
             if let Some(x) = dec.get(e).filter(|x| x.text("name").is_some_and(|n| n.eq_ignore_ascii_case("UPB"))) {
-                upb.extend(x.text("string_data").map(|s| (name.clone(), s.to_string())));
+                if let Some(s) = x.text("string_data") {
+                    add_node_string(&mut upb, name, s);
+                }
             }
         }
     }
@@ -2160,5 +2163,48 @@ mod tests {
         app.world_mut().flush();
         let casts: Vec<bool> = spawned.drawn.iter().map(|&e| !app.world().entity(e).contains::<bevy::light::NotShadowCaster>()).collect();
         assert_eq!(casts, [false, true, false, true]);
+    }
+}
+
+/// Keep one more string of a node: a node can carry several extra-data strings of one
+/// name, each on a line of its entry [observed 2026-12-02, `fnvtool nif decode` of
+/// `meshes\weapons\2handhandle\minigun.nif` in Fallout - Meshes.bsa: its `Backpack` node has two
+/// `UPB` strings, `Bip01 Spine2` and then its collision properties (`ColGroupInfo = ...`);
+/// keeping only the last lost the bone, and the pack was drawn at the weapon node, beside
+/// the hand (#5327)].
+pub fn add_node_string(strings: &mut HashMap<String, String>, node: &str, value: &str) {
+    match strings.get_mut(node) {
+        Some(had) => {
+            had.push('\n');
+            had.push_str(value);
+        }
+        None => {
+            strings.insert(node.to_string(), value.to_string());
+        }
+    }
+}
+
+/// The skeleton bone node `node`'s `UPB` strings name, if any line of them is a bone's
+/// name ([`add_node_string`]; the other lines are property lists).
+pub fn upb_bone(strings: &HashMap<String, String>, node: &str, by_name: &HashMap<String, usize>) -> Option<usize> {
+    strings.get(node)?.lines().find_map(|l| by_name.get(l.trim()).copied())
+}
+
+#[cfg(test)]
+mod upb_tests {
+    use super::*;
+
+    /// The minigun's `Backpack` node as the file has it: the bone, then the collision
+    /// properties (two lines of their own).
+    #[test]
+    fn the_bone_is_found_among_a_nodes_strings() {
+        let mut strings = HashMap::new();
+        add_node_string(&mut strings, "Backpack", "Bip01 Spine2");
+        add_node_string(&mut strings, "Backpack", "ColGroupInfo = 720901\r\nUnyielding = 0\r\n");
+        add_node_string(&mut strings, "Minigun", "ColGroupInfo = 720901\r\nUnyielding = 0\r\n");
+        let by_name: HashMap<String, usize> = [("Bip01 Spine2".to_string(), 7)].into();
+        assert_eq!(upb_bone(&strings, "Backpack", &by_name), Some(7));
+        assert_eq!(upb_bone(&strings, "Minigun", &by_name), None);
+        assert_eq!(upb_bone(&strings, "Barrel", &by_name), None);
     }
 }

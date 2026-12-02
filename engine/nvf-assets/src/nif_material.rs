@@ -438,9 +438,10 @@ pub fn ambient_occlusion_opt_out(descriptor: &mut RenderPipelineDescriptor) {
 
 /// A main-pass pipeline that takes the ambient occlusion although bevy_pbr's rule (depth
 /// written) leaves it out: a blended surface drawn on the surface the depth prepass holds
-/// (the landscape's blended texture layers), whose crease would otherwise show the base's
-/// occlusion through unoccluded patches. Only on a view that has the bindings (the key's
-/// bit), never in a prepass.
+/// (the landscape's blended texture layers and surface decals), whose crease would otherwise
+/// show the base's occlusion through unoccluded patches. Blended depth-writing shapes
+/// (hair, blended cut-outs) stay out because Bevy leaves blended draws out of the depth
+/// prepass. Only on a view that has the bindings (the key's bit), never in a prepass.
 pub fn ambient_occlusion_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
     if !mesh_key.contains(MeshPipelineKey::NVF_AMBIENT_OCCLUSION) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
         return;
@@ -453,6 +454,21 @@ pub fn ambient_occlusion_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_
     }
     if !descriptor.vertex.shader_defs.contains(&def) {
         descriptor.vertex.shader_defs.push(def);
+    }
+}
+
+/// Applies the NIF material's ambient occlusion shader-def policy: refracting shapes opt out,
+/// while landscape layers and surface decals (which lie on the prepass surface) opt in.
+/// Blended `depth_write` shapes (hair, blended cut-outs) stay out because they are not in
+/// Bevy's depth prepass. A multiply-blended shape stays out as well: its colour is a factor
+/// on the surface behind it, which already took the occlusion, so opting in would darken
+/// the crease twice [design].
+fn apply_ambient_occlusion_policy(descriptor: &mut RenderPipelineDescriptor, key: &NifSurfaceKey, mesh_key: MeshPipelineKey) {
+    let multiply = mesh_key & MeshPipelineKey::BLEND_RESERVED_BITS == MeshPipelineKey::BLEND_MULTIPLY;
+    if key.refract {
+        ambient_occlusion_opt_out(descriptor);
+    } else if (key.terrain_layer || key.decal) && !multiply {
+        ambient_occlusion_opt_in(descriptor, mesh_key);
     }
 }
 
@@ -721,7 +737,7 @@ pub struct NifSurface {
     /// The environment mask (texture-set slot 5); `None` when the set has none.
     #[texture(56)]
     pub env_mask: Option<Handle<Image>>,
-    /// The shape uses the game's skin shader (`SHADER_SKIN`). CPU only; enables
+    /// The shape uses the game's skin shader (`fnv_pbr::shape::SHADER_SKIN`). CPU only; enables
     /// `NVF_SKIN_SSS` when `NVF_SSS=1`.
     pub skin: bool,
     /// The shape is placed NIF foliage (`nif_spawn::is_foliage_shape`). CPU only;
@@ -1028,12 +1044,10 @@ impl MaterialExtension for NifSurface {
         }
         // The ambient occlusion in the lighting (module notes of nvforever ssao_lighting.rs):
         // a refracting shape is in no prepass, so the texels under it are the surface behind;
-        // the landscape's blended layers lie on the prepass's surface.
-        if key.bind_group_data.refract {
-            ambient_occlusion_opt_out(descriptor);
-        } else if key.bind_group_data.terrain_layer {
-            ambient_occlusion_opt_in(descriptor, key.mesh_key);
-        }
+        // the landscape's blended layers and surface decals lie on the prepass's surface.
+        // Blended depth-writing shapes (hair, cut-outs) stay out because Bevy leaves blended
+        // draws out of the depth prepass.
+        apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor);
@@ -2342,5 +2356,74 @@ mod tests {
         assert_eq!(blend_colour_scale(1.0), 1.0);
         assert_eq!(blend_colour_scale(0.0), 0.0);
         assert_eq!(blend_colour_scale(2.0), 1.0);
+    }
+
+    #[test]
+    fn ambient_occlusion_policy_opts_in_decals_and_terrain_leaves_hair_out_and_opts_out_refract() {
+        let ao_def = ShaderDefVal::from(AMBIENT_OCCLUSION_DEF);
+        let ao_key = MeshPipelineKey::NVF_AMBIENT_OCCLUSION;
+        let has_ao = |d: &RenderPipelineDescriptor| {
+            d.vertex.shader_defs.contains(&ao_def) && d.fragment.as_ref().is_some_and(|f| f.shader_defs.contains(&ao_def))
+        };
+
+        for surface in [
+            NifSurface { decal: true, ..default() },
+            NifSurface { terrain_repeat: 256.0, ..default() },
+        ] {
+            let key = NifSurfaceKey::from(&surface);
+            // Main pass on a view with AO bindings opts in (and never duplicates).
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert!(has_ao(&d), "{key:?} should opt in to {AMBIENT_OCCLUSION_DEF}");
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert_eq!(d.vertex.shader_defs.iter().filter(|s| **s == ao_def).count(), 1);
+            assert_eq!(d.fragment.as_ref().unwrap().shader_defs.iter().filter(|s| **s == ao_def).count(), 1);
+
+            // Without the view key bit, nothing is added.
+            let mut no_key = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut no_key, &key, MeshPipelineKey::NONE);
+            assert!(!has_ao(&no_key), "{key:?} without view bit");
+
+            // Prepasses never get NVF_AMBIENT_OCCLUSION.
+            let mut prepass = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            prepass.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+            apply_ambient_occlusion_policy(&mut prepass, &key, ao_key);
+            assert!(!has_ao(&prepass), "{key:?} in prepass");
+        }
+
+        // Refracting shapes always opt out, even if already tagged or combined with decal.
+        for surface in [
+            NifSurface { refract: true, ..default() },
+            NifSurface { refract: true, decal: true, ..default() },
+        ] {
+            let key = NifSurfaceKey::from(&surface);
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            d.vertex.shader_defs.push(ao_def.clone());
+            d.fragment.as_mut().unwrap().shader_defs.push(ao_def.clone());
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert!(!d.vertex.shader_defs.contains(&ao_def), "{key:?} vertex opt-out");
+            assert!(!d.fragment.as_ref().unwrap().shader_defs.contains(&ao_def), "{key:?} fragment opt-out");
+        }
+
+        // A multiply-blended decal or layer scales the surface behind it, which already took
+        // the occlusion: it stays out. An alpha-blended decal still opts in.
+        for surface in [NifSurface { decal: true, ..default() }, NifSurface { terrain_repeat: 256.0, ..default() }] {
+            let key = NifSurfaceKey::from(&surface);
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key | MeshPipelineKey::BLEND_MULTIPLY);
+            assert!(!has_ao(&d), "{key:?} multiply-blended must stay without AO");
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key | MeshPipelineKey::BLEND_ALPHA);
+            assert!(has_ao(&d), "{key:?} alpha-blended still opts in");
+        }
+
+        // Plain blended shapes and blended depth-writing shapes (hair, blended cut-outs)
+        // are not in the depth prepass and stay without AO.
+        for surface in [NifSurface::default(), NifSurface { depth_write: true, ..default() }] {
+            let key = NifSurfaceKey::from(&surface);
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert!(!has_ao(&d), "{key:?} must stay without AO");
+        }
     }
 }

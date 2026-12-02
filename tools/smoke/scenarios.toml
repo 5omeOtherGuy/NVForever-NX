@@ -38585,6 +38585,92 @@ expect = [
 ]
 
 [[scenario]]
+name = "benchmark-stored-settings"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings)"
+note = "The fixture home's made-up NVForever.ini sets anti-aliasing=Off; the run must read it, draw without multisampling (the default is --msaa 4) and record the rows"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: graphics and display settings from .*NVForever\.ini \(read only; ', label = "the driver names the INI it reads" },
+  { re = 'settings: 1 of \d+ switch\(es\) read from .*NVForever\.ini, 1 changed: anti-aliasing Off', label = "the run reads the stored row and applies it" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*anti-aliasing=Off', label = "the rows as read are logged" },
+  { text = "benchmark saloon-interior: multisampling 1x, settings stored (", label = "the scene is drawn without multisampling, as stored" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Settings: \d+ stored graphics and display rows of NVForever\.ini', label = "the summary says the stored rows were used" },
+]
+
+[[scenario]]
+name = "benchmark-flags-ignores-stored-settings"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings): without --benchmark-settings stored a benchmark reads no INI"
+note = "The same fixture home as benchmark-stored-settings, without the option: its anti-aliasing=Off is not read"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-home" }
+args = ["--benchmark", "saloon-interior", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark saloon-interior: multisampling 4x, settings from the command line", label = "the command line's multisampling, no stored rows" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+forbid = [
+  { re = 'settings: \d+ of \d+ switch\(es\) read from', label = "the INI was read" },
+  { text = "stored graphics and display rows", label = "stored rows were used" },
+]
+
+[[scenario]]
+name = "benchmark-stored-settings-rows"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings): every kind of row's setter runs in a benchmark process"
+note = "The fixture home's made-up NVForever.ini holds one row of each kind away from its default (switch, list, slider, distance, the upscaler's two rows); the run must apply them at the start, finish and record them as stored. Its reports pile up under the fixture's benchmarks/ (ignored): the scenario syntax has no output placeholder for --benchmark-out"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-rows-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-rows-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = 'settings: 9 of \d+ switch\(es\) read from .*NVForever\.ini, \d+ changed', label = "the nine stored rows are read" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bdistant-lod=0(,|$)', label = "distant-lod off as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bsun-shadows=Performance(,|$)', label = "sun shadows Performance as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bshadow-distance=60%(,|$)', label = "shadow distance 60% as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bobject-distance=0\.70(,|$)', label = "object distance 70% as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bgrass-distance=0\.50(,|$)', label = "grass distance 50% as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\blight-shadows=Performance(,|$)', label = "lamp shadows Performance as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bshadow-resolution=4096(,|$)', label = "shadow resolution 4096 as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bupscaler=SGSR 2(,|$)', label = "upscaler SGSR 2 as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bupscaler-quality=Performance(,|$)', label = "upscaling mode Performance as stored" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+forbid = [
+  { re = 'settings: \[Settings\] .* is not 1 or 0', label = "a stored value the row did not take" },
+  { text = "panicked", label = "a row's setter panicked" },
+]
+
+[[scenario]]
+name = "benchmark-stored-settings-none"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings): an INI holding none of the rows is a fresh install's"
+note = "The fixture home has no NVForever.ini (adopt_legacy is off with NVFOREVER_HOME set and --data skips the folder prompt, so none is written; one that is written stays ignored, and holds none of the rows anyway)"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-none-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-none-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = 'benchmark: a fresh install.s settings: .* holds none of the \d+ graphics and display rows: ', label = "the process says the rows are a fresh install's" },
+  { re = "^Settings: a fresh install's: NVForever\\.ini holds none of the \\d+ graphics and display rows", label = "the summary says so" },
+  { text = "benchmark saloon-interior: multisampling 4x, settings stored (", label = "the scene is drawn at the fresh install's 4x" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+forbid = [
+  { re = 'benchmark: \d+ stored graphics and display rows', label = "reported as stored rows" },
+]
+
+[[scenario]]
 name = "vault3-captives-out-of-the-fight"
 source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
 note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"
@@ -38750,6 +38836,45 @@ order = [[
   "script: NellisPeteREF says 0x00107472",
   "script: NellisPeteREF says 0x00107476",
 ]]
+
+[[scenario]]
+name = "benchmark-upload-reports-off"
+source = "[design, #5090] docs/design/player-reports.md section 3.4; the maintainer's answer 1 on #5219: an upload needs reports on. Without them the run completes, says so in one line, writes nothing to the reports folder and sends nothing (engine/nvforever/src/reports/bench_upload.rs)"
+note = "A fresh NVFOREVER_HOME has no answer in [Reports], so reports are off. NVF_REPORTS_ENDPOINT names port 9 on this machine, which refuses connections: even a wrong decision reaches no server"
+areas = ["benchmark", "reports"]
+paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/main.rs"]
+env = { NVFOREVER_HOME = "benchmark-upload-off-home", NVF_REPORTS_ENDPOINT = "http://127.0.0.1:9" }
+args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-upload"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark upload: not sent: uploads need reports turned on (Settings > Gameplay > Bug Reports)", count = 1, label = "one line: reports must be on, and where to turn them on" },
+]
+forbid = [
+  { text = "benchmark upload: sent to", label = "a result sent without reports on" },
+  { text = "benchmark upload: not sent to", label = "an attempt without reports on" },
+]
+
+[[scenario]]
+name = "benchmark-upload-test-server"
+source = "[design, #5090] docs/design/player-reports.md section 3.4; #5219's wire format: with reports on, the result is written to <home>/reports/pending, /v1/config is asked first and the result is posted once; a result for a test server (NVF_REPORTS_ENDPOINT) from a developer run (--data) that the server did not take is deleted, never kept for a later start (engine/nvforever/src/reports/bench_upload.rs)"
+note = "NVF_REPORTS=1 turns reports on in this home without asking and sends only to NVF_REPORTS_ENDPOINT: the runner's loopback server (serve), never the project's. It answers GET /v1/config with benchmark: true; it has no POST, so Python's server answers the post 501 (or drops it: no answer)"
+areas = ["benchmark", "reports"]
+paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/upload.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/main.rs"]
+serve = { status = 200, body = '{"kill":false,"benchmark":true}' }
+env = { NVFOREVER_HOME = "benchmark-upload-home", NVF_REPORTS = "1", NVF_REPORTS_ENDPOINT = "{serve}" }
+args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-upload"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
+]
+forbid = [
+  { text = "benchmark upload: sent to", label = "a result taken by a server that cannot take one" },
+  { text = "benchmark upload: not sent: ", label = "the upload refused before it was tried" },
+  { text = "(the server could not be reached)", label = "the loopback server's config not read" },
+  { text = "the result waits in", label = "a test server's result kept for a later start" },
+]
 
 [[scenario]]
 name = "coop-lobby-page"

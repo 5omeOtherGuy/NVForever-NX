@@ -939,6 +939,28 @@ pub fn drive_player(
             },
         }
     }
+    // The game moved the player away while on the furniture (a travel): the use is over
+    // at once, with no getting-off clip and the player left where the travel put them
+    // [design: the body cannot be on a seat in the place it left; the original's own
+    // handling is not captured] (#5325: the Anchorage simulation pod's MoveTo left the
+    // player pinned to the pod's position in the simulation's worldspace, still sitting).
+    if std::mem::take(&mut seat.moved_away) {
+        if let Some(u) = st.using.take() {
+            seat.hold = None;
+            seat.bed = false;
+            seat.on = None;
+            seat.seated = false;
+            seat.getting_off = false;
+            seat.leave = false;
+            body.0 = None;
+            st.serial += 1;
+            f.stats.player_stood += 1;
+            f.release(u.plan.furniture, who.reference);
+            info!("furniture: the player was moved away from {:08X}; the use ends without getting off", u.plan.furniture);
+            tell_scripts(&mut script, who.reference, None);
+            return;
+        }
+    }
     let Some(u) = st.using.as_mut() else {
         seat.leave = false;
         return;

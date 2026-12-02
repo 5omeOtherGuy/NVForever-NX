@@ -1097,7 +1097,10 @@ fn mirror_game_impl(
     // Collect watched refs and wanted vertices upfront so a single per-frame pass
     // indexes rigs, flat drops, and RefVisual roots for every ref touched this frame.
     let mut watched: Vec<FormId> = game.scene.watched().collect();
-    if !watched.is_empty() {
+    // The player's and created references' trees, every frame from the first, when the
+    // load order's scripts use NIF block functions; a load order without them walks
+    // only the watched trees (docs/design/nif-blocks.md, #2133, #5247).
+    if game.scene.tells_created_trees() {
         let mut seen_watched: HashSet<u32> = watched.iter().map(|r| r.0).collect();
         let created = rigs.0.iter().map(|(_, a)| a.reference).filter(|r| r >> 24 == 0xFF).chain(dropped.0.iter().map(|(d, _, _)| d.0));
         for r in std::iter::once(FormId::PLAYER_REF.0).chain(created) {

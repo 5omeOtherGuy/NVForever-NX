@@ -243,8 +243,28 @@ pub fn answer(a: Option<(u16, Vec<u8>)>) -> Attempt {
         .filter(|(s, _)| (200..300).contains(s))
         .and_then(|(_, b)| serde_json::from_slice::<serde_json::Value>(b).ok())
         .and_then(|v| v.get("ref").and_then(|r| r.as_str()).map(str::to_string));
-    let why = status.map_or_else(|| "no answer".to_string(), |s| format!("HTTP {s}"));
+    let why = match &a {
+        None => "no answer".to_string(),
+        Some((s, b)) if !(200..300).contains(s) => match server_reason(b) {
+            Some(r) => format!("HTTP {s}: {r}"),
+            None => format!("HTTP {s}"),
+        },
+        Some((s, _)) => format!("HTTP {s}"),
+    };
     Attempt { outcome: upload::outcome(status), why, reference }
+}
+
+/// What a server said when it did not take a result, for the log line: the `error` or
+/// `message` of a JSON answer, else the answer's text; one line of printable characters, at
+/// most 200 of them. `None` when it said nothing usable. [design]
+fn server_reason(body: &[u8]) -> Option<String> {
+    let json = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let text = match json.as_ref().and_then(|v| ["error", "message"].iter().find_map(|k| v.get(*k).and_then(|m| m.as_str()))) {
+        Some(m) => m.to_string(),
+        None => String::from_utf8_lossy(body).into_owned(),
+    };
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(200).collect();
+    (!line.is_empty()).then_some(line)
 }
 
 /// The multipart body of a result (`gz`: the gzip JSON) and its content type.
@@ -653,6 +673,11 @@ mod tests {
         assert_eq!(outcome(Some(503)), Outcome::Stop);
         assert_eq!(answer(Some((400, br#"{"ref":"no"}"#.to_vec()))).reference, None, "a refusal names nothing");
         assert_eq!(answer(None).why, "no answer");
+        assert_eq!(answer(Some((400, br#"{"error":"missing install_id"}"#.to_vec()))).why, "HTTP 400: missing install_id");
+        assert_eq!(answer(Some((400, b"bad\n  part\r\n".to_vec()))).why, "HTTP 400: bad part", "text, on one line");
+        assert_eq!(answer(Some((400, br#"{"ref":"no"}"#.to_vec()))).why, r#"HTTP 400: {"ref":"no"}"#);
+        assert_eq!(answer(Some((503, Vec::new()))).why, "HTTP 503", "nothing said");
+        assert_eq!(answer(Some((413, "x".repeat(500).into_bytes()))).why.len(), "HTTP 413: ".len() + 200);
     }
 
     const JSON: &[u8] = br#"{"schema":"nvf-benchmark/1","install_id":"id-1"}"#;

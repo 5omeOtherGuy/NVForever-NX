@@ -290,6 +290,19 @@ fn init_pipelines(
     });
 }
 
+/// The half-resolution targets' size: half the drawn texels each way. Under an upscaler the
+/// world is drawn at its render size and the depth expanded to the picture's, so the trace and
+/// denoise stages work on the render size's half (#5222: the picture's half cost 2.25 times the
+/// pixels at FSR Quality, 4 times at Performance, for no more drawn detail). `upscaled` is the
+/// upscaler's (render, output) size.
+fn half_size(picture: UVec2, upscaled: Option<(UVec2, UVec2)>) -> UVec2 {
+    let drawn = match upscaled {
+        Some((render, output)) if render != output => render,
+        _ => picture,
+    };
+    ((drawn.max(UVec2::ONE) + UVec2::ONE) / 2).max(UVec2::ONE)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
@@ -357,8 +370,8 @@ fn prepare(
             }
         };
 
-        let picture = view.viewport.zw().max(UVec2::ONE);
-        let half_size = ((picture + UVec2::ONE) / 2).max(UVec2::ONE);
+        let upscaled = upscale.map(|u| (u.render_size, u.output_size));
+        let half_size = half_size(view.viewport.zw(), upscaled);
         let half_desc = |label: &'static str| TextureDescriptor {
             label: Some(label),
             size: Extent3d { width: half_size.x, height: half_size.y, depth_or_array_layers: 1 },
@@ -372,12 +385,12 @@ fn prepare(
         let raw = textures.get(&device, half_desc("ssgi_raw"));
         let denoised = textures.get(&device, half_desc("ssgi_denoised"));
 
-        let render_scale = match upscale {
-            Some(u) if u.render_size != u.output_size => Vec4::new(
-                u.render_size.x.max(1) as f32,
-                u.render_size.y.max(1) as f32,
-                u.output_size.x.max(1) as f32,
-                u.output_size.y.max(1) as f32,
+        let render_scale = match upscaled {
+            Some((render, output)) if render != output => Vec4::new(
+                render.x.max(1) as f32,
+                render.y.max(1) as f32,
+                output.x.max(1) as f32,
+                output.y.max(1) as f32,
             ),
             _ => Vec4::ONE,
         };
@@ -715,6 +728,33 @@ mod tests {
         let at: Vec<usize> = fields.iter().map(|f| source.find(f).unwrap_or_else(|| panic!("{f}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "uniform fields in Rust order");
         assert_eq!(<SsgiUniform as ShaderType>::min_size().get(), 3 * 16);
+    }
+
+    #[test]
+    fn the_half_targets_follow_the_drawn_size() {
+        let picture = UVec2::new(3840, 2160);
+        assert_eq!(half_size(picture, None), UVec2::new(1920, 1080), "native: the picture's half");
+        let quality = Some((UVec2::new(2560, 1440), picture));
+        assert_eq!(half_size(picture, quality), UVec2::new(1280, 720), "FSR Quality: the render size's half");
+        let performance = Some((UVec2::new(1920, 1080), picture));
+        assert_eq!(half_size(picture, performance), UVec2::new(960, 540), "Performance");
+        assert_eq!(half_size(picture, Some((picture, picture))), UVec2::new(1920, 1080), "native AA: the picture's half");
+        assert_eq!(half_size(UVec2::new(1281, 721), None), UVec2::new(641, 361), "odd sizes round up");
+        assert_eq!(half_size(UVec2::ZERO, None), UVec2::ONE, "never empty");
+    }
+
+    #[test]
+    fn the_shader_maps_half_texels_through_the_drawn_size() {
+        let source = include_str!("ssgi.wesl").replace("
+", "
+");
+        // Every stage finds its picture pixel through `half_origin`, and the composite its
+        // half texel through `pitch()`: none may assume the targets are the picture's half.
+        assert_eq!(source.matches("let px = half_origin(half);").count(), 3, "trace, denoise, denoise_wide");
+        assert!(!source.contains("half * 2;"), "no stage takes half * 2 as its picture pixel");
+        assert!(!source.contains("q * 2 - px"), "tap offsets go through the drawn size");
+        assert!(source.contains("let t = vec2<f32>(px) * 0.5 / pitch();"), "the composite's half texel");
+        assert_eq!(source.matches("if z >= fade_end() * BEYOND_FADE {").count(), 2, "both denoise stages skip far pixels");
     }
 
     #[test]

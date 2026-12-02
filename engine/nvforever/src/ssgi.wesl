@@ -1,5 +1,6 @@
 // 1-bounce linear HDR Screen-Space Global Illumination (nvforever ssgi.rs; the `ssgi` row,
-// graphics-enhanced.md §3.27). Runs at half resolution after temporal upscaling and before
+// graphics-enhanced.md §3.27). Runs at half the drawn resolution (the render resolution under an
+// upscaler, not the picture's) after temporal upscaling and before
 // bloom, auto-exposure, and tonemapping: traces indirect diffuse bounce radiance from nearby
 // lit surfaces using horizon-based differential form factors, denoises with a reverse-Z
 // plane-aware bilateral filter, and composites onto world pixels using estimated diffuse
@@ -39,6 +40,11 @@ const SPARSE_FULL: f32 = 3.0;
 const SPARSE_NONE: f32 = 8.0;
 const SOFT_TOLERANCE: f32 = 0.4;
 const SOFT_PULL: f32 = 0.65;
+// [engineering choice] The denoise stages skip pixels this far past the fade end (`fade_end()`):
+// the trace leaves no bounce from the fade end on and the composite draws none there, so only
+// the blur's reach across the fade band could still carry some into these pixels. 1.5 keeps
+// that reach (each stage's widest depth tolerance is under half the pixel's distance).
+const BEYOND_FADE: f32 = 1.5;
 
 @if(MULTISAMPLED) fn depth_samples() -> i32 { return i32(textureNumSamples(depth)); }
 @if(!MULTISAMPLED) fn depth_samples() -> i32 { return 1; }
@@ -53,6 +59,23 @@ fn is_first_person(raw_d: f32) -> bool {
 
 fn raw_depth_at(p: vec2<i32>) -> f32 {
     return textureLoad(depth, clamp(p, vec2(0), dims() - 1), 0);
+}
+
+// Picture pixels per drawn texel: 1 when native, the upscaling ratio under an upscaler.
+fn pitch() -> vec2<f32> {
+    return gi.render_scale.zw / gi.render_scale.xy;
+}
+
+// The picture pixel at the centre of half-resolution texel `half`'s first drawn texel. The
+// half-resolution targets cover the drawn texels (ssgi.rs `half_size`), two per texel each way,
+// so under an upscaler they hold the render resolution's half, not the picture's. Native, this
+// is `half * 2`.
+fn half_origin(half: vec2<i32>) -> vec2<i32> {
+    return vec2<i32>(floor((vec2<f32>(half * 2) + 0.5) * pitch()));
+}
+
+fn fade_end() -> f32 {
+    return max(gi.params.w, gi.proj.w + 1.0);
 }
 
 fn drawn_texel(p: vec2<f32>) -> vec2<f32> {
@@ -254,7 +277,7 @@ fn resolve_depth(in: FullscreenVertexOutput) -> @builtin(frag_depth) f32 {
 @fragment
 fn trace(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let half = vec2<i32>(floor(in.position.xy));
-    let px = half * 2;
+    let px = half_origin(half);
     let raw_d = raw_depth_at(px);
     if raw_d <= 0.0 {
         return vec4(0.0, 0.0, 0.0, SKY);
@@ -265,7 +288,7 @@ fn trace(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let c = vec2<f32>(px) + 0.5;
     let centre = view_pos(texel_centre(drawn_texel(c)), raw_d);
     let dist = -centre.z;
-    let fade_end = max(gi.params.w, gi.proj.w + 1.0);
+    let fade_end = fade_end();
     if dist >= fade_end {
         return vec4(0.0, 0.0, 0.0, min(dist, SKY));
     }
@@ -334,7 +357,7 @@ fn karis_expand(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let half = vec2<i32>(floor(in.position.xy));
-    let px = half * 2;
+    let px = half_origin(half);
     let d = raw_depth_at(px);
     if d <= 0.0 {
         return vec4(0.0, 0.0, 0.0, SKY);
@@ -344,10 +367,14 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let near = gi.params.z;
     let z = near / d;
+    if z >= fade_end() * BEYOND_FADE {
+        return vec4(0.0, 0.0, 0.0, min(z, SKY));
+    }
     let dist_blur = smoothstep(160.0, 650.0, z);
     let grad = depth_gradient(px, d);
     let size = vec2<i32>(textureDimensions(gi_tex));
-    let first = (px >> vec2(1u)) - 2 + (px & vec2(1));
+    let first = half - 2;
+    let to_picture = 2.0 * pitch();
     var total = vec3(0.0);
     var weight = 0.0;
     var dist_total = vec3(0.0);
@@ -370,7 +397,7 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             let tc = karis_compress(t.rgb);
-            let expected = d + dot(grad, vec2<f32>(q * 2 - px));
+            let expected = d + dot(grad, vec2<f32>(q - half) * to_picture);
             let plane = near / max(expected, 1e-7);
             let gap = select(3.4e38, abs(t.a - plane), expected > 0.0);
             let plane_tol = (DENOISE_TOLERANCE + 0.14 * dist_blur) * plane + 1.0 + 18.0 * dist_blur;
@@ -419,7 +446,7 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let half = vec2<i32>(floor(in.position.xy));
-    let px = half * 2;
+    let px = half_origin(half);
     let d = raw_depth_at(px);
     if d <= 0.0 {
         return vec4(0.0, 0.0, 0.0, SKY);
@@ -429,7 +456,11 @@ fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let near = gi.params.z;
     let z = near / d;
+    if z >= fade_end() * BEYOND_FADE {
+        return vec4(0.0, 0.0, 0.0, min(z, SKY));
+    }
     let dist_blur = smoothstep(160.0, 650.0, z);
+    let to_picture = 2.0 * pitch();
     let stride = select(2, 3, z > 200.0) + select(0, 1, z > 500.0);
     let grad = depth_gradient(px, d);
     let size = vec2<i32>(textureDimensions(gi_tex));
@@ -451,7 +482,7 @@ fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             let tc = karis_compress(t.rgb);
-            let expected = d + dot(grad, vec2<f32>(q * 2 - px));
+            let expected = d + dot(grad, vec2<f32>(q - half) * to_picture);
             let plane = near / max(expected, 1e-7);
             let gap = select(3.4e38, abs(t.a - plane), expected > 0.0);
             let plane_tol = (0.045 + 0.22 * dist_blur) * plane + 1.5 + 30.0 * dist_blur;
@@ -486,13 +517,13 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return src;
     }
     let dist = gi.params.z / raw_d;
-    let fade_end = max(gi.params.w, gi.proj.w + 1.0);
-    if dist >= fade_end {
+    if dist >= fade_end() {
         return src;
     }
 
     let gi_size = vec2<i32>(textureDimensions(gi_tex));
-    let t = vec2<f32>(px) * 0.5;
+    // This pixel's place in the half-resolution targets: drawn texels, then halves.
+    let t = vec2<f32>(px) * 0.5 / pitch();
     let center_q = vec2<i32>(round(t));
     let tolerance = 0.06 * dist + 1.5;
     var total = vec3(0.0);

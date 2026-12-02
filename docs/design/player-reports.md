@@ -314,7 +314,8 @@ yet, #5086).
   player's answer: a later run in that home, of a build that is not official too, may then
   send a benchmark result to the project's server.
 - **What is sent**, `nvf-benchmark/1` [documented: `engine/nvforever/src/benchmark/upload.rs`,
-  `payload`], made from the run's `benchmark.json`: `schema`, `install_id`; `build`
+  `payload`], made from the run's `benchmark.json`: `schema`, `install_id`, `result_id` (a random UUID
+  made once per result, so a resent result is stored once); `build`
   (`version`, `revision`, `official`); `run` (`report_schema`, `route` builtin or custom,
   `actors`, `weather_seed`, `skipped`); `presets`, each with its `name`, pooled `overall`
   statistics and `scenes`: the scene `id`, its `conditions` and `stats` as the report has

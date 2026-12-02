@@ -43,6 +43,9 @@ pub(super) fn payload(report: &Report, install_id: &str, official: bool) -> Valu
     json!({
         "schema": bench_upload::SCHEMA,
         "install_id": install_id,
+        // Made once per result: a result kept for a later start is resent as it was written,
+        // so the server stores it once even when an earlier answer was lost (#5219 wire format).
+        "result_id": uuid::Uuid::new_v4().to_string(),
         "build": {
             "version": report.engine_version,
             "revision": report.engine_revision,
@@ -285,6 +288,9 @@ mod tests {
         let v = payload(&r, "id-1", false);
         assert_eq!(v["schema"], "nvf-benchmark/1");
         assert_eq!(v["install_id"], "id-1");
+        let id = v["result_id"].as_str().unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+        assert_ne!(payload(&r, "id-1", false)["result_id"], v["result_id"], "a new result, a new ID");
         assert_eq!(v["build"], json!({ "version": "0.9.0", "revision": "abc1234", "official": false }));
         assert_eq!(v["run"]["route"], "builtin");
         assert_eq!(v["run"]["weather_seed"], 42);

@@ -87,7 +87,9 @@ kinds of run:
   `[Settings] resolution`, else the default window. A non-desktop full-screen size cannot be
   given (borderless ignores `--size`).
 
-The page shows the newest report's `benchmark.md` (docs/design/launcher.md, "Benchmark").
+With "Send the result" ticked (shown only with reports on), every run of the press also
+gets `--benchmark-upload`, and the page shows each run's `benchmark upload: …` line with its
+result. The page shows the newest report's `benchmark.md` (docs/design/launcher.md, "Benchmark").
 
 ## Shared process
 

@@ -342,6 +342,11 @@ pub struct App {
     bench_results: Option<Vec<(crate::bench::Found, String)>>,
     /// How the last press ended, shown under Run.
     bench_said: Option<(String, bool)>,
+    /// "Send the result" ticked (off at each start of the launcher; shown only with reports on).
+    bench_upload: bool,
+    /// The engine's `benchmark upload: …` line of each run of this session, by its folder,
+    /// for the result card.
+    bench_uploads: HashMap<PathBuf, String>,
     /// Test aid: `NVF_LAUNCHER_SHOT=<file.png>[;page]` saves the window once the news has
     /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop, benchmark).
     shot: Option<(PathBuf, u32)>,
@@ -363,6 +368,8 @@ struct BenchSetup {
     layers: Vec<PathBuf>,
     look: crate::bench::Look,
     window: Vec<String>,
+    /// `--benchmark-upload` for every run of the press.
+    upload: bool,
     /// `<home>/benchmarks`.
     benchmarks: PathBuf,
     /// The press's folder name; each run's folder is made from it (`bench::out_dir`).
@@ -386,7 +393,7 @@ impl BenchSetup {
     /// Start the driver for `suite` into its own new folder.
     fn start(&self, suite: crate::bench::Suite) -> std::io::Result<BenchRun> {
         let out = crate::bench::out_dir(&self.benchmarks, &self.id, suite);
-        let args = crate::bench::Request { suite, look: self.look, window: &self.window, out: &out }.args();
+        let args = crate::bench::Request { suite, look: self.look, window: &self.window, out: &out, upload: self.upload }.args();
         let (child, rx) = crate::bench::spawn(&self.exe, &args, &self.layers)?;
         Ok(BenchRun { child, rx, lines: Vec::new(), out, started: std::time::Instant::now(), ended: None })
     }
@@ -615,6 +622,8 @@ impl App {
             bench_preset: crate::bench::Preset::Vanilla,
             bench_results: None,
             bench_said: None,
+            bench_upload: false,
+            bench_uploads: HashMap::new(),
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
         };
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
@@ -1024,11 +1033,15 @@ impl App {
         // The INI as it is now: the Settings page's edits were saved just before.
         let ini = std::fs::read_to_string(home.config_file()).unwrap_or_else(|_| self.ini_text.clone());
         let window = if look == crate::bench::Look::Mine { crate::bench::window_args(&ini) } else { Vec::new() };
+        // Only when ticked, and the box is shown only with reports on: the INI as it is now
+        // still has them on. The engine decides the rest and says so.
+        let upload = self.bench_upload && reports_on(&ini);
         let setup = BenchSetup {
             exe,
             layers: plugins::mod_content_layers(&home.mods()),
             look,
             window,
+            upload,
             benchmarks: home.root.join(crate::bench::RESULTS_DIR),
             id: uuid::Uuid::new_v4().to_string(),
         };
@@ -1077,6 +1090,9 @@ impl App {
         }
         let Some(mut press) = self.bench.take() else { return false };
         let Some((ended, _)) = press.run.ended.take() else { return false };
+        if let Some(line) = crate::bench::upload_line(&press.run.lines) {
+            self.bench_uploads.insert(press.run.out.clone(), line.to_string());
+        }
         let wrote = matches!(&ended, Ok(s) if s.success()) && press.run.out.join(crate::bench::RESULT_FILE).is_file();
         let total = press.chain.total();
         if wrote {
@@ -1149,6 +1165,15 @@ impl App {
             }
             let minutes: u64 = suites.iter().map(|s| s.minutes()).sum();
             ui.label(RichText::new(BENCH_TIME.replace("{n}", &minutes.to_string())).small().color(WEAK));
+            ui.add_space(6.0);
+            if reports_on(&self.ini_text) {
+                ui.add_enabled_ui(self.bench.is_none(), |ui| {
+                    ui.checkbox(&mut self.bench_upload, BENCH_UPLOAD);
+                });
+                ui.label(RichText::new(BENCH_UPLOAD_NOTE).small().color(WEAK));
+            } else {
+                ui.label(RichText::new(BENCH_UPLOAD_OFF).small().color(WEAK));
+            }
             ui.add_space(8.0);
             let names: Vec<&str> = suites.iter().map(|s| s.name()).collect();
             let sub = format!("{} · {}", names.join(" + "), self.bench_look().label());
@@ -1198,6 +1223,9 @@ impl App {
                         launch::open_folder(&found.dir);
                     }
                 });
+                if let Some(line) = self.bench_uploads.get(&found.dir) {
+                    ui.add(egui::Label::new(RichText::new(format!("Upload: {line}")).small().color(WEAK)).wrap());
+                }
                 // The stats table is wide: it scrolls sideways inside the card.
                 egui::ScrollArea::horizontal().id_salt(("bench-result", i)).show(ui, |ui| {
                     CommonMarkViewer::new().show(ui, &mut self.md, text);
@@ -1217,6 +1245,12 @@ fn push_bench_line(lines: &mut Vec<String>, line: String) {
         lines.remove(0);
     }
     lines.push(line);
+}
+
+/// Whether the INI `text` has reports on (`[Reports] Send=1`), as far as the launcher knows:
+/// the engine also checks the consent version, the install ID and its server.
+fn reports_on(text: &str) -> bool {
+    fnv_install::reports::Reports::from_ini(text).send == Some(true)
 }
 
 /// The Benchmark page's line on what Run measures: the New Vegas scenes, then the TTW scenes
@@ -1585,6 +1619,12 @@ const BENCH_TIME: &str = "Takes about {n} minutes. The benchmark opens its own w
 const BENCH_STOP: &str = "Close the benchmark's window to stop it.";
 const BENCH_STARTED: &str = "The benchmark is starting…";
 /// The launcher stays open while a benchmark runs: it shows the result and starts the TTW run.
+/// Sending a result (#5090, engine `reports::bench_upload`): the checkbox, its note, and the
+/// line instead of them while reports are off (the launcher's Settings page has the game's
+/// Bug Reports rows under Gameplay; nvf-settings-layout).
+const BENCH_UPLOAD: &str = "Send the result to NVForever's results";
+const BENCH_UPLOAD_NOTE: &str = "For each run of the press, sent with your reports' install ID. A result from a build that is not an official release is stored as a modified build and kept out of the shared figures. The game decides at the end whether it can send, and what it says is shown with the result.";
+const BENCH_UPLOAD_OFF: &str = "Sending a result needs reports turned on (Settings › Gameplay › Bug Reports).";
 const BENCH_NO_CLOSE: &str = "A benchmark is running: close its window to stop it, then close the launcher.";
 
 /// A page button of the left bar; the open page's has a gold edge and mark.
@@ -6418,6 +6458,12 @@ mod tests {
         let size = main.split_once("\n    size: String,").and_then(|(before, _)| before.lines().last()).and_then(|l| l.split('"').nth(1)).unwrap();
         assert!(size.contains('x') && BENCH_FIXED.contains(&size.replace('x', "×")), "{size}");
         assert!(BENCH_TIME.contains("{n}"));
+        // Where reports are turned on: the Settings page's Gameplay tab, its Bug Reports rows.
+        let layout = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../nvf-settings-layout/src/lib.rs")).unwrap();
+        assert!(layout.contains("section(\"Gameplay\", Some(\"Bug Reports\"), &[\"send-reports\""));
+        assert!(BENCH_UPLOAD_OFF.contains("Settings › Gameplay › Bug Reports"));
+        // The box shows with `[Reports] Send=1` only.
+        assert!(reports_on("[Reports]\nSend=1\n") && !reports_on("[Reports]\nSend=0\n") && !reports_on("") && !reports_on("[Settings]\nSend=1\n"));
     }
 
     /// #3117: the close guard holds the window only during the swap; once the new launcher

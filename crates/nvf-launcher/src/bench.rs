@@ -160,6 +160,10 @@ pub struct Request<'a> {
     /// A folder that does not exist yet ([`out_dir`]): the driver makes it and refuses one
     /// that is there.
     pub out: &'a Path,
+    /// The player ticked "Send the result": `--benchmark-upload`. The engine decides whether it
+    /// can send (reports on for its consent version, its server) and says so in one
+    /// `benchmark upload: …` line ([`upload_line`]).
+    pub upload: bool,
 }
 
 impl Request<'_> {
@@ -177,6 +181,9 @@ impl Request<'_> {
         }
         a.push("--benchmark-out".into());
         a.push(self.out.display().to_string());
+        if self.upload {
+            a.push("--benchmark-upload".into());
+        }
         a
     }
 }
@@ -318,6 +325,16 @@ pub const DRAIN: Duration = Duration::from_secs(1);
 pub fn drained(disconnected: bool, since_end: Duration) -> bool {
     disconnected || since_end >= DRAIN
 }
+
+/// The engine's line on sending a run's result (`--benchmark-upload`, engine
+/// `benchmark::upload::after_run`): sent with its reference, kept for a later start, or not
+/// sent and why. The last one, as the driver prints one a run.
+pub fn upload_line(lines: &[String]) -> Option<&str> {
+    lines.iter().rev().find_map(|l| l.strip_prefix(UPLOAD_PREFIX)).map(str::trim)
+}
+
+/// The start of the engine's upload line.
+const UPLOAD_PREFIX: &str = "benchmark upload: ";
 
 /// What a press does after a run ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,18 +489,34 @@ mod tests {
     #[test]
     fn args_fixed() {
         let o = out();
-        let r = Request { suite: Suite::NewVegas, look: Look::Fixed(Preset::Vanilla), window: &strings(&["--size", "1920x1080"]), out: &o };
+        let r = Request { suite: Suite::NewVegas, look: Look::Fixed(Preset::Vanilla), window: &strings(&["--size", "1920x1080"]), out: &o, upload: false };
         let mut want = strings(&["--benchmark", "default", "--benchmark-presets", "vanilla", "--benchmark-out"]);
         want.push(o.display().to_string());
         assert_eq!(r.args(), want);
-        let r = Request { suite: Suite::Ttw, look: Look::Fixed(Preset::Enhanced), window: &[], out: &o };
+        let r = Request { suite: Suite::Ttw, look: Look::Fixed(Preset::Enhanced), window: &[], out: &o, upload: false };
         let mut want = strings(&["--benchmark", "ttw", "--benchmark-presets", "enhanced", "--benchmark-out"]);
         want.push(o.display().to_string());
         assert_eq!(r.args(), want);
         for suite in [Suite::NewVegas, Suite::Ttw] {
             for look in [Look::Fixed(Preset::Vanilla), Look::Fixed(Preset::Enhanced), Look::Mine] {
-                let a = Request { suite, look, window: &[], out: &o }.args();
+                let a = Request { suite, look, window: &[], out: &o, upload: false }.args();
                 assert!(a.iter().all(|x| x != "--data" && x != "--graphics" && x != "--benchmark-process"), "{a:?}");
+            }
+        }
+    }
+
+    /// #5085: `--benchmark-upload` only when the player chose it, for both suites and both
+    /// looks; the rest of the line is the same.
+    #[test]
+    fn args_upload() {
+        let o = out();
+        for suite in [Suite::NewVegas, Suite::Ttw] {
+            for look in [Look::Fixed(Preset::Vanilla), Look::Mine] {
+                let without = Request { suite, look, window: &[], out: &o, upload: false }.args();
+                let with = Request { suite, look, window: &[], out: &o, upload: true }.args();
+                assert!(!without.iter().any(|a| a == "--benchmark-upload"), "{without:?}");
+                assert_eq!(with.iter().filter(|a| *a == "--benchmark-upload").count(), 1, "{with:?}");
+                assert_eq!(with[..with.len() - 1], without[..]);
             }
         }
     }
@@ -494,13 +527,13 @@ mod tests {
         let o = out();
         let window = strings(&["--window", "borderless"]);
         for suite in [Suite::NewVegas, Suite::Ttw] {
-            let a = Request { suite, look: Look::Mine, window: &window, out: &o }.args();
+            let a = Request { suite, look: Look::Mine, window: &window, out: &o, upload: false }.args();
             let mut want = strings(&["--benchmark", suite.selection(), "--benchmark-settings", "stored", "--window", "borderless", "--benchmark-out"]);
             want.push(o.display().to_string());
             assert_eq!(a, want);
             assert!(!a.iter().any(|x| x == "--benchmark-presets"));
         }
-        let a = Request { suite: Suite::NewVegas, look: Look::Mine, window: &[], out: &o }.args();
+        let a = Request { suite: Suite::NewVegas, look: Look::Mine, window: &[], out: &o, upload: false }.args();
         assert_eq!(&a[..4], ["--benchmark", "default", "--benchmark-settings", "stored"]);
         assert_eq!(a.len(), 6);
     }
@@ -623,6 +656,18 @@ mod tests {
             "Benchmark finished, but it skipped ttw-dc-ruins, ttw-megaton-night: TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order."
         );
         assert!(skipped(&strings(&["benchmark: vanilla / a", "benchmark complete: x"])).is_empty());
+        // The engine's upload line, the last of a run.
+        let up = strings(&[
+            "benchmark: vanilla / goodsprings-day",
+            "benchmark complete: C:\\b\\abc",
+            "benchmark upload: sent to https://example.invalid, reference B-1234; a copy is in C:\\r\\sent\\benchmark-1.json",
+        ]);
+        assert_eq!(upload_line(&up), Some("sent to https://example.invalid, reference B-1234; a copy is in C:\\r\\sent\\benchmark-1.json"));
+        assert_eq!(upload_line(&up[..2]), None);
+        assert_eq!(upload_line(&strings(&["benchmark upload: not sent: uploads need reports turned on"])), Some("not sent: uploads need reports turned on"));
+        // Neither a progress line nor a stop reason.
+        assert_eq!(progress(&up[2]), None);
+        assert_eq!(failure(&up), None);
         assert!(!drained(false, Duration::from_millis(200)) && drained(true, Duration::ZERO) && drained(false, DRAIN));
 
         let c = Chain::new(true);
@@ -714,6 +759,15 @@ mod tests {
         assert!(read("nvforever/src/benchmark/path.rs").contains("matches!(selection, \"default\" | \"all\" | \"torture\")"));
         assert!(read("nvforever/src/benchmark/report.rs").contains("File::open(path).map_err(|e| format!(\"{}: {e}\", path.display()))"));
         assert!(bench.contains("report::read_json(&scene.report)?") && bench.contains("report: out.join(format!(\".{}.json\", stem(scene)))"));
+        // --benchmark-upload, after the summary, and its one line.
+        assert!(main.contains("benchmark_upload: bool"));
+        let after = bench.split_once("eprintln!(\"benchmark complete: {}\", out.display())").map(|(_, a)| a).unwrap_or_default();
+        assert!(after.contains("if args.benchmark_upload {"));
+        let upload = read("nvforever/src/benchmark/upload.rs");
+        assert!(upload.contains("eprintln!(\"{}\", upload(report") && upload.contains("format!(\"benchmark upload: not sent: {why}\")"));
+        let line = read("nvforever/src/reports/bench_upload.rs");
+        assert!(line.contains("format!(\"benchmark upload: sent to {endpoint}, reference {r}\")") && line.contains("format!(\"benchmark upload: not sent to {endpoint} ({})\", a.why)"));
+        assert_eq!(UPLOAD_PREFIX, "benchmark upload: ");
         assert!(read("nvforever/src/benchmark/runtime.rs").contains("eprintln!(\"benchmark: {e}\")"));
         for (file, suite) in [("vanilla.toml", Suite::NewVegas), ("ttw.toml", Suite::Ttw)] {
             let text = read(&format!("nvforever/src/benchmark/{file}"));

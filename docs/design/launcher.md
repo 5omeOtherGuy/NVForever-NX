@@ -129,7 +129,14 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   2, New Vegas: measuring vanilla / goodsprings-day…"); its stdout goes nowhere. The
   **Last result** card renders the newest press's `benchmark.md` (both runs' when it ran both)
   with Open folder and All results; `benchmark.json` is never read. Charts, a live HUD and the
-  in-game results screen are #5086's; sending a result is a later slice (#5371).
+  in-game results screen are #5086's. **Send the result to NVForever's results** (#5090,
+  #5371): a checkbox shown only while the INI has `[Reports] Send=1`, off by default, that adds
+  `--benchmark-upload` to every run of the press (a My settings run too); with reports off the
+  page instead says they must be turned on (Settings › Gameplay › Bug Reports). The engine
+  decides whether it can send (consent version, install ID, its server; a build that is not an
+  official release sends a result marked as modified, kept out of the shared figures) and
+  prints one `benchmark upload: …` line a run, which the card shows under that run's result for
+  the runs of this session.
 - **Website / GitHub**: open nv-forever.com and the repository in the browser.
 
 ## Top and bottom bars

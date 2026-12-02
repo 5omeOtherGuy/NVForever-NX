@@ -6,7 +6,9 @@ preset and scene, in preset order and then scene order. Each process loads its o
 and builds the requested graphics pipelines before the measured route.
 `--benchmark-process shared` runs each preset's world routes in one process instead
 ([Shared process](#shared-process)). `--benchmark-settings stored` adds the player's
-stored Graphics and Display rows to the look ([Stored settings](#stored-settings)). Every
+stored Graphics and Display rows to the look ([Stored settings](#stored-settings)),
+`--benchmark-quality` the game folder's quality preset ([Quality presets](#quality-presets)).
+Every
 scene process draws a small performance overlay, the frame rate and a frame-time graph
 ([Overlay](#overlay)). On-disk shader
 and terrain caches, the OS file cache, driver state and machine load can vary across runs.
@@ -25,6 +27,7 @@ nvforever --benchmark my-route.toml --benchmark-actors --benchmark-out route
 nvforever --benchmark all --benchmark-process shared --benchmark-out one-process
 nvforever --benchmark default --benchmark-upload
 nvforever --benchmark all --benchmark-settings stored --benchmark-out my-settings
+nvforever --benchmark default --benchmark-presets vanilla,enhanced --benchmark-quality low --benchmark-out low
 nvforever --benchmark default --benchmark-overlay off --benchmark-out no-overlay
 nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 ```
@@ -275,6 +278,67 @@ comparison never pairs a stored run with a flags run, nor two stored runs whose 
 differ, nor a fresh install's run with one that read stored rows. `benchmark.md` says when a run
 used stored rows, or a fresh install's.
 
+## Quality presets
+
+[design: #5085] `--benchmark-quality low|medium|high|very-high|steam-deck` (`veryhigh` is
+taken for `very-high`) measures the game at one of the install's quality presets, the
+settings page's Quality row (docs/spec-notes/quality-presets.md): Low, Medium, High and
+Very High from the game folder's own `low.ini`, `medium.ini`, `high.ini` and
+`VeryHigh.ini`, and Steam Deck, High's file with Sun shadows and Smooth terrain off. One
+preset a run; it applies over every look of `--benchmark-presets` (or `--graphics`), in
+every scene process, so `--benchmark-presets vanilla,enhanced --benchmark-quality low`
+measures both looks at Low. A list of presets in one run is not offered: each would need
+its own name in the report.
+
+[design: #5085] What a preset sets is what the Quality row sets in the game, the same
+rows: Shadow distance, Sun shadows, Shadow filtering, the actor, object, item and grass
+distances, Mirrored reflections and Light glow from the file's keys, and Smooth terrain
+(Off at Low, Medium and Steam Deck, 4 x 4 at High and Very High), each through the row's own
+setter. Nothing else: the files' other keys stay unused as in the game (multisampling among
+them: a preset keeps the look's anti-aliasing, 4x by default, until the maintainer decides
+#1966's question), and so do the upscaler, the effects and every row no preset names. The
+preset's Smooth terrain is this run's: it is set before the run's landscape smoothing is
+fixed, so the process logs `quality presets: Low: Smooth terrain Off, for this run` and
+then the `terrain:` line of the surface it draws.
+
+[design: #5085] Where the files come from: the driver reads them from the game folder (the
+install's root, `--data`'s parent), or the test aid `NVF_PLAY_TEST_QUALITY_PRESETS`'s folder
+in the driver's own environment, before anything is written, and refuses a preset whose
+file is missing or unreadable (`benchmark: --benchmark-quality medium: medium.ini not found
+in <folder>`; Steam Deck needs `high.ini`) or sets no row. Other problems of the files print
+as `warning: quality presets: ...`, as the game logs them. It prints `benchmark: quality
+preset Low from <folder>` and hands the preset's name and folder to every scene process in
+its job (the scene processes run without any `NVF_PLAY_TEST_*` variable, so they could not
+see the test aid's folder); each reads the files again as the game does.
+
+[design: #5085] How a scene process applies it: it registers the same Graphics and Display
+rows as a stored run, with no `NVForever.ini` at all (`settings.rs`
+`register_for_benchmark_quality`): none is read, none can be written. At `PostStartup` it
+sets the preset's rows (`quality::apply_preset`) and logs `benchmark: quality preset Low:
+N rows: key=value, ...`, each row as the INI would keep it. A row whose switch is given on
+the benchmark's command line keeps the command line's state, the rule of every measured run
+(#1382): `--no-sun-shadows` or `--smooth-terrain 2x2` win over the preset's row, logged
+`benchmark: quality Low: sun-shadows kept from the command line`, and recorded with that
+state. The look's own per-scene choices stay as in a flags run (the Strip's Performance lamp
+shadows, Hoover Vista's enhanced clouds): no preset row is among them. The sun's shadows
+start at Quality as in every benchmark and the preset's Sun shadows row then sets them.
+
+[design: #5085] Refused: with `--benchmark-settings stored` (`--benchmark-quality sets the
+quality rows itself and --benchmark-settings stored reads the player's own: give one of
+them`: the stored rows may already hold a preset, and mixing them would measure neither),
+and with torture scenes, which bring their own graphics.
+
+[design: #5085] The report: each scene's conditions record `quality`, the preset's name as
+the Quality row shows it (`"Very High"`) and its rows as drawn (`"sun-shadows": "Off"`), not
+the folder. A run without the option records none, as every report written before it, so
+such reports still compare with each other. `--benchmark-compare` refuses two reports of
+different presets, or one with and one without, with its own line (`vanilla / goodsprings-day:
+quality Low against High`), and the same preset with other rows (an edited preset file, or a
+row kept from the command line). `benchmark.md` gets a line `Quality: Low (the quality
+preset's 10 rows over the look, listed in benchmark.json)`. The upload sends `quality` with
+the other conditions, with no code of its own. The launcher's Benchmark page does not offer
+the choice yet: it comes with the page (#5388) in a later change.
+
 ## Optional suites
 
 [design] `--benchmark ttw` selects the three routes below. Each scene can also
@@ -360,7 +424,9 @@ and ordinal ([Shared process](#shared-process)); reports written before those tw
 fields existed load as `fresh` and 0. A run with stored settings adds `settings`, the
 rows it read ([Stored settings](#stored-settings)); without it the run was a flags run.
 `overlay` says whether the performance overlay was drawn ([Overlay](#overlay)); reports
-written before the field load as `false`.
+written before the field load as `false`. A run with `--benchmark-quality` adds `quality`,
+the preset and its rows ([Quality presets](#quality-presets)); without it no preset was
+applied.
 An Auto present mode describes the engine's request to the driver.
 
 [design] Load time starts at child entry (in a shared process, at the travel into the

@@ -481,11 +481,22 @@ pub struct PlayPlugin(pub PlayData);
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct BenchmarkRun;
 
+static BENCHMARK_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process's play mode runs inside a benchmark ([`BenchmarkRun`], set when
+/// [`PlayPlugin`] is built): for what reads or writes the player's files outside the app's
+/// resources (the script runtime's mod-file root, the INI's start keys, the console's output
+/// file, the input held).
+pub fn benchmark_run() -> bool {
+    BENCHMARK_RUN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Plugin for PlayPlugin {
     fn build(&self, app: &mut App) {
         let d = self.0;
         let benchmark = app.world().contains_resource::<BenchmarkRun>();
         if benchmark {
+            BENCHMARK_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
             // Before `save::SavePlugin`, whose `init_resource` keeps it.
             app.insert_resource(save::SaveConfig::none());
         }

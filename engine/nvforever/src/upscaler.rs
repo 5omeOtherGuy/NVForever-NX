@@ -1244,8 +1244,45 @@ mod tests {
             Unavailable::EvaluateFailed,
             Unavailable::FsrUnsupported,
             Unavailable::Sgsr2Unsupported,
+            Unavailable::MetalFxUnsupported,
+            Unavailable::MetalFxFailed,
         ] {
             assert!(!why.words().is_empty() && !why.words().ends_with('.'), "{why:?}");
         }
+    }
+
+    /// The row shows these reasons on every platform, so each language file translates
+    /// every one of them (`lang/*.toml`, beside the others).
+    #[test]
+    fn every_reason_is_in_each_language_file() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lang");
+        let mut files = 0;
+        for entry in std::fs::read_dir(&dir).expect("lang folder") {
+            let path = entry.expect("lang entry").path();
+            if path.extension().is_none_or(|e| e != "toml") {
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read_to_string(&path).expect("language file");
+            for why in [
+                Unavailable::NotWindows,
+                Unavailable::NotVulkan,
+                Unavailable::FilesMissing,
+                Unavailable::UpdaterInFolder,
+                Unavailable::SignatureRejected,
+                Unavailable::StreamlineRefused,
+                Unavailable::DeviceUnsuitable,
+                Unavailable::GpuNotSupported,
+                Unavailable::EvaluateFailed,
+                Unavailable::FsrUnsupported,
+                Unavailable::Sgsr2Unsupported,
+                Unavailable::MetalFxUnsupported,
+                Unavailable::MetalFxFailed,
+            ] {
+                let line = format!("\"{}\" = ", why.words());
+                assert!(text.lines().any(|l| l.starts_with(&line)), "{} has no line for {why:?}", path.display());
+            }
+        }
+        assert!(files > 0, "no language files in {}", dir.display());
     }
 }

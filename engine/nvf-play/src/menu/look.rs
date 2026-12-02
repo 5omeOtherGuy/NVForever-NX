@@ -11,7 +11,7 @@
 
 use super::barter::{self, Flow};
 use crate::pipboy::items::{tiles_in, Info};
-use super::model::{Category, Command, MenuModel, Mode, Quantity, Row, Side};
+use super::model::{Category, Command, Folder, FolderRow, MenuModel, Mode, Quantity, Row, Side};
 use super::{AmountMeter, CategoryTitle, CmdButton, RowButton};
 use crate::interface::{amber, at, face, plain_font, texture, Face, Picture, Pictures};
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
@@ -198,8 +198,9 @@ fn title_case(t: &str) -> String {
 }
 
 /// A row's text: the name, and the count when there is more than one [observed].
+/// ySI folders also show the count when they hold just one row [design].
 pub fn row_text(r: &Row) -> String {
-    if r.count > 1 {
+    if r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_)))) {
         format!("{} ({})", r.name, r.count)
     } else {
         r.name.clone()

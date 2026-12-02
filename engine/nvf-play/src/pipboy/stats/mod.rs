@@ -399,7 +399,7 @@ pub struct Sources<'w> {
 
 #[derive(SystemParam)]
 pub struct Input<'w, 's> {
-    keys: crate::pad::ActionButtons<'w, KeyCode>,
+    keys: crate::pad::PageKeys<'w>,
     wheel: MessageReader<'w, 's, MouseWheel>,
     touch_wheel: Option<Res<'w,super::touch_scroll::WheelFrame>>,
     physical:Option<Res<'w,super::touch_scroll::PhysicalPriority>>,

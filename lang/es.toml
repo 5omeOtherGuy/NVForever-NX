@@ -817,19 +817,14 @@ name = "Español"
 "{a} and {b} are tied at {n}" = "{a} y {b} empatan a {n}"
 "{ties}: a tie sells neither until one is higher. The game ends when all three are sold." = "{ties}: con un empate no se vende ninguna hasta que una sea mayor. La partida termina cuando se venden las tres."
 
-# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own. {n} is a map scale, {weight} and {capacity} carried weight and its limit.
+# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Vistazo al Pip-Boy"
-"On: Pip-Boy Glance key (bind in Controls) raises the arm as you move: live map, wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses." = "Sí: la tecla Vistazo al Pip-Boy (asígnala en la pestaña Controles) levanta el brazo mientras sigues moviéndote: un mapa en vivo y un inventario de muñeca, sin pausa. Izquierda/Derecha pestañas, Arriba/Abajo filas, Intro usa."
-"MAP" = "MAPA"
+"On: the Pip-Boy Glance key (bind in Controls) raises the whole Pip-Boy as you keep moving, no pause. Q/E pages, Left/Right tabs, Tab the full Pip-Boy." = "Sí: la tecla Vistazo al Pip-Boy (asígnala en la pestaña Controles) levanta el Pip-Boy entero mientras sigues moviéndote, sin pausa. Q/E páginas, Izquierda/Derecha pestañas, Tab el Pip-Boy completo."
 "WEAPONS" = "ARMAS"
 "APPAREL" = "ROPA"
 "AID" = "AYUDA"
 "MISC" = "VARIOS"
 "AMMO" = "MUNICIÓN"
-"LOCAL MAP" = "MAPA LOCAL"
-"NOTHING" = "NADA"
-"{n} U/PX" = "{n} U/PX"
-"WG {weight}/{capacity}" = "PESO {weight}/{capacity}"
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Sincronizando..."

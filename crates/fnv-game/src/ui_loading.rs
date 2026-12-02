@@ -93,8 +93,6 @@ fn warning_key(warning: &str) -> String {
 /// The engine calls before scripts, including while its own pause/main menu holds them
 /// [design: ui-tile-tree.md §4.1; owner-review.md item 34]. No side menus or groups.
 pub fn sync(game: &mut Game<'_>, paused: bool, main_menu: bool) -> LifetimeReport {
-    let mut report = LifetimeReport::default();
-    let Some(files) = game.ui_files.as_deref() else { return report };
     // The engine's prompt over the open menu (`Game::ui_prompt`, T15a) builds as well.
     let mut open: BTreeSet<_> = game.menu.into_iter().chain(game.menu_under).chain(game.ui_prompt).collect();
     if game.dialogue.is_some() {
@@ -108,17 +106,31 @@ pub fn sync(game: &mut Game<'_>, paused: bool, main_menu: bool) -> LifetimeRepor
     if game.ui_vats {
         open.insert(menus::VATS);
     }
-    let roots: Vec<_> = game.ui_tree.menus().collect();
-    for root in roots {
-        let tile = game.ui_tree.tile(root);
-        if ALWAYS_LOADED.iter().any(|name| tile.name.eq_ignore_ascii_case(name)) {
-            continue;
-        }
-        if let Some(code) = class_code(&game.ui_tree, root) {
-            if !open.contains(&code) {
-                let _span = tracing::info_span!("tiles::write::menu_drop").entered();
-                game.ui_tree.unload_tile(root);
-                report.changes.push(format!("dropped {}", menu_class_name(code).unwrap()));
+    sync_open(game, open, true)
+}
+
+/// [design] Load the engine menu before its synchronous open callbacks inspect the tree.
+/// Menu retirement still follows the ordinary frame's lifetime synchronization.
+pub fn prepare_opening(game: &mut Game<'_>, code: u16) -> LifetimeReport {
+    sync_open(game, BTreeSet::from([code]), false)
+}
+
+fn sync_open(game: &mut Game<'_>, open: BTreeSet<u16>, retire_closed: bool) -> LifetimeReport {
+    let mut report = LifetimeReport::default();
+    let Some(files) = game.ui_files.as_deref() else { return report };
+    if retire_closed {
+        let roots: Vec<_> = game.ui_tree.menus().collect();
+        for root in roots {
+            let tile = game.ui_tree.tile(root);
+            if ALWAYS_LOADED.iter().any(|name| tile.name.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            if let Some(code) = class_code(&game.ui_tree, root) {
+                if !open.contains(&code) {
+                    let _span = tracing::info_span!("tiles::write::menu_drop").entered();
+                    game.ui_tree.unload_tile(root);
+                    report.changes.push(format!("dropped {}", menu_class_name(code).unwrap()));
+                }
             }
         }
     }

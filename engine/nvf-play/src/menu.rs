@@ -449,6 +449,12 @@ pub(crate) fn open_menus(
     if container.is_none() && !inv && barter.is_none() {
         return;
     }
+    // The live Pip-Boy (the glance) gives way to a container or a barter a script or the world asks
+    // for: it goes down and the request opens (`pipboy::glance`, #5198).
+    if (container.is_some() || barter.is_some()) && live.as_deref().is_some_and(|l| l.0) && active.0.is_some() {
+        info!("menu: the live Pip-Boy goes down for the requested menu");
+        active.0 = None;
+    }
     let talking = *state.get() == PlayState::Dialogue;
     let allowed = *state.get() == PlayState::Playing || (barter.is_some() && talking);
     if !allowed || active.0.is_some() || wait.is_some_and(|w| w.is_open()) {

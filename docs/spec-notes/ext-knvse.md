@@ -212,10 +212,10 @@ or source code was inspected or consulted.
 ## 7. B42 Inject's aid-use path (used by the Pip-Boy glance)
 
 - [documented] Hit - B42 Inject, version 0.15b (Nexus mod 80437; "a framework for item use
-  animations", a script for the script runner and no plugin file). Its own script, read as
-  data on 2026-12-01 and described here in our words, and its mod page. Nothing of the mod is
-  copied into the repository.
-- [documented] A use of an aid item by the player is seen through the use-aid-item event. If an
+  animations", a script for the script runner and no plugin file): the mod page. The rest of
+  this list is what its own script does, read as data and described in our words; nothing of
+  the mod is copied into the repository.
+- [observed: gl_B42Inject.txt, v0.15b, read 2026-12-01] A use of an aid item by the player is seen through the use-aid-item event. If an
   animation (or a ragdoll, or another idle) is already playing when the item is used, or the
   player swims, or wears power armour while the mod's power-armour setting is off, no animation is
   started for that use. Otherwise the mod asks the Pip-Boy mode.
@@ -225,7 +225,7 @@ or source code was inspected or consulted.
     idle again, so one animation plays after the Pip-Boy has gone, the one of the last aid item used.
   - **Pip-Boy mode 0:** the item is kept in a single place, which a later use overwrites, and the
     game loop plays it as soon as no animation is playing.
-- [documented] The item's animation files are in a folder named after the item's editor ID under
+- [observed: gl_B42Inject.txt, v0.15b, read 2026-12-01] The item's animation files are in a folder named after the item's editor ID under
   the mod's idle-animation folder, split by power armour and by first or third person; one file
   of the folder is picked at random.
 - [design] The live Pip-Boy (the glance) reports the Pip-Boy's mode as the full Pip-Boy does while

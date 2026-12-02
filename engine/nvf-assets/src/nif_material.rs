@@ -737,7 +737,7 @@ pub struct NifSurface {
     /// The environment mask (texture-set slot 5); `None` when the set has none.
     #[texture(56)]
     pub env_mask: Option<Handle<Image>>,
-    /// The shape uses the game's skin shader (`SHADER_SKIN`). CPU only; enables
+    /// The shape uses the game's skin shader (`fnv_pbr::shape::SHADER_SKIN`). CPU only; enables
     /// `NVF_SKIN_SSS` when `NVF_SSS=1`.
     pub skin: bool,
     /// The shape is placed NIF foliage (`nif_spawn::is_foliage_shape`). CPU only;

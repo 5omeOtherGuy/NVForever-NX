@@ -47,6 +47,12 @@ pub struct CameraRequests {
     /// reference it keeps looking at.
     pub rotate_override: [Option<f32>; 3],
     pub rotate_track: Option<fnv_sim::FormId>,
+    /// The rotation `SetCameraRotate 1 -1 x` captured (X down positive, Y, Z heading, in
+    /// degrees): while it stands, the axis angles are added to it and an axis with no
+    /// override holds it, instead of the player's own look
+    /// [hypothesis: the Darts and Pool Table minigames' Camera.txt, "Mode -1 captured the
+    /// rendered parent rotation. Zero Z rotation holds it."].
+    pub rotate_base: Option<[f32; 3]>,
 }
 
 /// The player's camera this frame: its place in game units, its heading (radians,

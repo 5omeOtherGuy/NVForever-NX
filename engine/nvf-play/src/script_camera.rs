@@ -38,21 +38,28 @@ pub(crate) fn script_camera(mut script: Option<ResMut<ScriptState>>, control: Re
             // The override is a place in the world [hypothesis: ext-jg-nif-camera.md §2].
             t.translation = space::to_bevy(o);
         }
-        if rot.iter().any(Option::is_some) || track.is_some() {
+        let base = rt.game.ui.camera.rotate_base;
+        if rot.iter().any(Option::is_some) || track.is_some() || base.is_some() {
             let (yaw, mut pitch, mut roll) = t.rotation.to_euler(EulerRot::YXZ);
             let mut heading = -yaw;
+            // A captured rotation (SetCameraRotate 1 -1) is what the axes are added to,
+            // and what an axis with no override holds.
+            if let Some(b) = base {
+                (heading, pitch, roll) = (b[2].to_radians(), -b[0].to_radians(), b[1].to_radians());
+            }
             if let Some(target) = track.and_then(|r| rt.game.ref_pos_rot(r)).map(|(p, _)| p) {
                 (heading, pitch) = aim(space::to_game(t.translation), target);
             }
             // X as the game's angles have it, down positive.
+            let off = base.unwrap_or([0.0; 3]);
             if let Some(x) = rot[0] {
-                pitch = -x.to_radians();
+                pitch = -(off[0] + x).to_radians();
             }
             if let Some(y) = rot[1] {
-                roll = y.to_radians();
+                roll = (off[1] + y).to_radians();
             }
             if let Some(z) = rot[2] {
-                heading = z.to_radians();
+                heading = (off[2] + z).to_radians();
             }
             t.rotation = Quat::from_euler(EulerRot::YXZ, -heading, pitch, roll);
         }

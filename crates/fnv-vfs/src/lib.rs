@@ -12,13 +12,14 @@
 
 use fnv_bsa::Archive;
 use std::collections::HashMap;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// What every [`Vfs`] of the process has read so far (issue #2407): files, stored bytes,
-/// time spent in the reads themselves (the archive's seek and read, a loose file's read;
-/// not inflating) and time spent waiting for another reader's turn on the same archive.
+/// time spent in the reads themselves and time spent waiting for another reader's
+/// turn on the same archive. Streaming prefix reads include the interleaved inflate time.
 /// A loading screen takes the difference over its time: many seconds of reading for few
 /// bytes is a slow or cold disk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -654,6 +655,34 @@ impl Vfs {
     pub fn read(&self, path: &str) -> Option<std::io::Result<Vec<u8>>> {
         let key = normalize(path);
         Some(self.read_at(&key, *self.index.get(&key)?))
+    }
+
+    /// Read up to `limit` decoded bytes from the winning source for `path`.
+    pub fn read_prefix(&self, path: &str, limit: usize) -> Result<Vec<u8>, VfsError> {
+        let key = normalize(path);
+        let at = self.index.get(&key).ok_or_else(|| {
+            VfsError::Io(PathBuf::from(path), io::ErrorKind::NotFound.into())
+        })?;
+        let asked = std::time::Instant::now();
+        match *at {
+            Location::Loose => {
+                let path = &self.loose[&key];
+                let mut bytes = Vec::new();
+                std::fs::File::open(path).and_then(|file| file.take(limit as u64).read_to_end(&mut bytes))
+                    .map_err(|e| VfsError::Io(path.clone(), e))?;
+                count_read(bytes.len(), std::time::Duration::ZERO, asked.elapsed());
+                Ok(bytes)
+            }
+            Location::Archive { archive, folder, file } => {
+                let (name, archive) = &self.archives[archive];
+                let mut archive = archive.lock().unwrap_or_else(|p| p.into_inner());
+                let got = std::time::Instant::now();
+                let record = archive.folders[folder].files[file].clone();
+                let (prefix, bytes) = archive.read_prefix(&record, limit).map_err(|e| VfsError::Bsa(name.clone(), e))?;
+                count_read(bytes as usize, got - asked, got.elapsed());
+                Ok(prefix)
+            }
+        }
     }
 
     /// Decoded contents of the highest archive copy of `path`, also when a loose file

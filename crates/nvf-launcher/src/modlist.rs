@@ -61,7 +61,7 @@ pub fn folder_type(files: &[String], roots: &[String]) -> &'static str {
 }
 
 /// Mod Organizer 2's per-mod `meta.ini` at the top of a mod folder [observed: a Mod Organizer 2
-/// instance's `mods` folder read on 2026-12-02, where 1797 of its 1803 mod folders hold one;
+/// instance's `mods` folder read on 2026-12-02, where 1798 of its 1803 mod folders hold one;
 /// the one opened starts with a `[General]` section holding `modid`, `version`,
 /// `installationFile` and `notes`] [design: the game never reads it].
 pub fn is_mo2_meta(name: &str) -> bool {

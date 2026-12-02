@@ -1232,7 +1232,7 @@ impl App {
                 self.child = Some(c);
                 self.message = Some((STARTING.into(), false));
                 if self.launcher_flag("CloseOnPlay", false) {
-                    self.close_self(ctx, "The game started, and \"Close the launcher when the game starts\" is on.");
+                    self.close_self(ctx, "The game started, and \"Close the launcher when the game starts\" is on.", false);
                 }
             }
             Err(e) => self.message = Some((format!("{}: {e}", exe.display()), true)),
@@ -1293,6 +1293,8 @@ impl eframe::App for App {
             // While the launcher's own close is held, its window already offers Close now.
             if self.own_close.is_none() {
                 self.keep_quit_ask = true;
+            } else {
+                self.message = Some(("The launcher closes when the copy into Downloads ends; Close now closes it sooner.".into(), false));
             }
         }
         if running {
@@ -1734,9 +1736,9 @@ impl KeepJob {
 /// The launcher's own close held while a Downloads copy runs (`close_self`).
 enum OwnClose {
     /// Asking the player: close now, or when the copy ends. The text says why it closes.
-    Ask(&'static str),
-    /// Closing when the last copy ends.
-    Wait,
+    Ask { why: &'static str, other_open: bool },
+    /// Closing when the last copy ends; `other_open` when another launcher already runs.
+    Wait { other_open: bool },
 }
 
 /// `<dest>.part`: where a Downloads copy is written before it is renamed into place.
@@ -1750,8 +1752,8 @@ fn part_path(dest: &Path) -> PathBuf {
 /// so a copy cut short is never taken for an archive; a failed copy's `.part` is removed.
 /// A kept file of the same size is taken as the same archive: nothing is copied and the
 /// result is false, even when its bytes differ. One of another size (a newer archive under
-/// the same name) is replaced, so Install… installs what was installed last. The copy goes 1 MiB at a time and adds each
-/// piece to `done`, so the window can show how far it is.
+/// the same name) is replaced, so Install… installs what was installed last. The copy goes
+/// 1 MiB at a time and adds each piece to `done`, so the window can show how far it is.
 fn keep_copy(src: &Path, dest: &Path, done: &AtomicU64) -> Result<bool, String> {
     let same = dest.metadata().ok().zip(src.metadata().ok()).is_some_and(|(kept, new)| kept.len() == new.len());
     if same {
@@ -3760,12 +3762,14 @@ impl App {
     /// starts, an update or roll back that started the other launcher). With a Downloads copy
     /// running, `keep_quit_window` asks first: close now and lose the copy, or close when it
     /// ends. Without this the copy's question would cancel the launcher's own close (#3117).
-    fn close_self(&mut self, ctx: &egui::Context, why: &'static str) {
+    /// `other_open`: another launcher on this home is already running (update, roll back).
+    fn close_self(&mut self, ctx: &egui::Context, why: &'static str, other_open: bool) {
         if self.keep_jobs.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else {
+        } else if !matches!(self.own_close, Some(OwnClose::Wait { .. })) {
+            // Already waiting: the player chose, so a second own close keeps that choice.
             self.keep_quit_ask = false;
-            self.own_close = Some(OwnClose::Ask(why));
+            self.own_close = Some(OwnClose::Ask { why, other_open });
         }
     }
 
@@ -3789,7 +3793,7 @@ impl App {
         let lost = "The mod stays installed. Its archive is not kept in Downloads, and a partly copied file is left in the downloads folder.";
         let mut quit = false;
         match self.own_close {
-            Some(OwnClose::Ask(why)) => {
+            Some(OwnClose::Ask { why, other_open }) => {
                 let mut wait = false;
                 egui::Window::new("A copy is still running")
                     .collapsible(false)
@@ -3798,28 +3802,31 @@ impl App {
                     .show(ctx, |ui| {
                         ui.set_min_width(340.0);
                         ui.label(why);
-                        ui.label("A copy into Downloads is still running.");
+                        ui.label("A copy into Downloads is still running. If it ends before you choose, the launcher closes then.");
                         progress(ui, &self.keep_jobs);
                         ui.horizontal(|ui| {
                             if ui.button("Close now").on_hover_text(lost).clicked() {
                                 quit = true;
                             }
-                            if ui.button("Close when the copy ends").on_hover_text("This window stays open until then. Change nothing in it while another launcher is open.").clicked() {
+                            if ui.button("Close when the copy ends").on_hover_text("This window stays open until then.").clicked() {
                                 wait = true;
                             }
                         });
                     });
                 if wait {
-                    self.own_close = Some(OwnClose::Wait);
+                    self.own_close = Some(OwnClose::Wait { other_open });
                 }
             }
-            Some(OwnClose::Wait) => {
+            Some(OwnClose::Wait { other_open }) => {
                 egui::Window::new("Closing when the copy ends")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -12.0))
                     .show(ctx, |ui| {
                         ui.label(RichText::new("The launcher closes when the copy into Downloads ends.").small());
+                        if other_open {
+                            ui.label(RichText::new("The other launcher is open on this home: change nothing here, or one may write over the other.").small().color(BAD));
+                        }
                         progress(ui, &self.keep_jobs);
                         if ui.button("Close now").on_hover_text(lost).clicked() {
                             quit = true;
@@ -7719,7 +7726,7 @@ impl App {
         }
         match update::roll_back(&dir, version(), self.game().as_ref()) {
             Ok(v) => match update::restart(&dir, "--rolled-back") {
-                Ok(()) => self.close_self(ctx, "The older version is back and its launcher is open, so this one closes."),
+                Ok(()) => self.close_self(ctx, "The older version is back and its launcher is open, so this one closes.", true),
                 Err(e) => self.message = Some((format!("Rolled back to v{v}; start the launcher again ({e})."), false)),
             },
             Err(e) => self.message = Some((format!("Roll back failed, nothing was changed: {e}"), true)),
@@ -7746,7 +7753,7 @@ impl App {
                     let restarted = install_dir(self.game().as_ref()).and_then(|d| update::restart(&d, "--updated").map_err(|e| e.to_string()));
                     self.upd = Upd::installed(&restarted);
                     match restarted {
-                        Ok(()) => self.close_self(ctx, "The update is in and the new launcher is open, so this one closes."),
+                        Ok(()) => self.close_self(ctx, "The update is in and the new launcher is open, so this one closes.", true),
                         Err(e) => {
                             self.latest = None;
                             self.message = Some((format!("Updated to v{v}; start the launcher again ({e})."), false));

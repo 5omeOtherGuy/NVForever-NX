@@ -57,7 +57,8 @@ keeps three text files in the home:
   `App::run_tool`).
 
 The home also keeps the Downloads tab's archives in `downloads/`: a copy of each archive
-whose install succeeded, so it can be installed again. The copy is made off the window's
+(or single file, such as a plugin, installed by itself) whose install succeeded, so it can
+be installed again. The copy is made off the window's
 thread after the install. Nothing is downloaded there. The mod
 each archive made is read from the install record in `mod-meta/<mod>/source.txt`
 [design] (code: `App::keep_download`, `App::library_tab`).

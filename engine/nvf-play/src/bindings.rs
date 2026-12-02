@@ -1772,7 +1772,7 @@ impl ControlHold {
             || (self.glance && !Self::glance_keeps(c))
     }
 
-    /// What the glance's input mode leaves to the game: walking and looking, the glance
+    /// What the glance's input mode leaves to the game: walking (the mouse is free for the pages), the glance
     /// key itself, the Pip-Boy (which takes the arm over), and the keys that leave the game
     /// or save a picture [design]. The glance's own controls are read only by the glance.
     pub fn glance_keeps(c: Control) -> bool {

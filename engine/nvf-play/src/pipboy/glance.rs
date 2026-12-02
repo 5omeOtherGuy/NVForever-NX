@@ -2,7 +2,7 @@
 //! Pip-Boy Map, Real Time Equipment and Holo Panel mods, which need a script extender and
 //! fight the Pip-Boy menus]): the Pip-Boy Glance control (unbound until the player binds it on
 //! the Controls tab, `crate::bindings`) raises the **whole Pip-Boy** while the player keeps
-//! walking and looking around, with no pause. Tab (Menu Mode) stays the full, paused Pip-Boy.
+//! walking, with no pause. Tab (Menu Mode) stays the full, paused Pip-Boy.
 //!
 //! - **It is the full Pip-Boy.** The glance opens the player's inventory model as the full
 //!   Pip-Boy does (`crate::menu::ActiveMenu`, `Mode::Inventory`) but marks it live
@@ -245,6 +245,11 @@ pub(super) fn update(
     // The live menu is over once the arm is down again; a menu opened the usual way
     // (`crate::menu::open_menus`) cleared it already.
     if live.0 && active.0.is_none() && pip.phase == Phase::Down {
+        live.0 = false;
+    }
+    // A menu that is not the glance's inventory (a co-op trade's barter screen, opened while the
+    // arm lowers) is not the live one either.
+    if live.0 && active.0.as_ref().is_some_and(|m| m.mode != Mode::Inventory) {
         live.0 = false;
     }
     if pip.live != live.0 {

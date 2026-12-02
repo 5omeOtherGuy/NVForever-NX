@@ -140,12 +140,31 @@ struct SsgiPipelines {
     denoise_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
+    /// The resolve, trace and two denoise pipelines, queued by [`prepare`] the first time a
+    /// view carries [`ScreenSpaceGi`]: with the row off (every preset) none is compiled.
+    queued: Option<SsgiPipelineIds>,
+    /// Their descriptors until then, in that order.
+    pending: [RenderPipelineDescriptor; 4],
+    composite_base: RenderPipelineDescriptor,
+    composite: HashMap<TextureFormat, CachedRenderPipelineId>,
+}
+
+#[derive(Clone, Copy)]
+struct SsgiPipelineIds {
     resolve: CachedRenderPipelineId,
     trace: CachedRenderPipelineId,
     denoise: CachedRenderPipelineId,
     denoise_wide: CachedRenderPipelineId,
-    composite_base: RenderPipelineDescriptor,
-    composite: HashMap<TextureFormat, CachedRenderPipelineId>,
+}
+
+impl SsgiPipelines {
+    /// The pipeline ids, queueing the pipelines on the first call.
+    fn ids(&mut self, cache: &PipelineCache) -> SsgiPipelineIds {
+        *self.queued.get_or_insert_with(|| {
+            let [resolve, trace, denoise, denoise_wide] = self.pending.clone().map(|d| cache.queue_render_pipeline(d));
+            SsgiPipelineIds { resolve, trace, denoise, denoise_wide }
+        })
+    }
 }
 
 #[derive(Component)]
@@ -162,7 +181,6 @@ struct SsgiView {
 fn init_pipelines(
     mut commands: Commands,
     device: Res<RenderDevice>,
-    cache: Res<PipelineCache>,
     assets: Res<AssetServer>,
     fullscreen: Res<FullscreenShader>,
 ) {
@@ -230,7 +248,6 @@ fn init_pipelines(
     if let Some(f) = resolve_desc.fragment.as_mut() {
         f.shader_defs.push("MULTISAMPLED".into());
     }
-    let resolve = cache.queue_render_pipeline(resolve_desc);
 
     let half_target = || vec![Some(ColorTargetState { format: SSGI_FORMAT, blend: None, write_mask: ColorWrites::ALL })];
     let mut trace_desc = base("ssgi_trace_pipeline", "trace");
@@ -238,21 +255,18 @@ fn init_pipelines(
     if let Some(f) = trace_desc.fragment.as_mut() {
         f.targets = half_target();
     }
-    let trace = cache.queue_render_pipeline(trace_desc);
 
     let mut denoise_desc = base("ssgi_denoise_pipeline", "denoise");
     denoise_desc.layout = vec![denoise_layout.clone()];
     if let Some(f) = denoise_desc.fragment.as_mut() {
         f.targets = half_target();
     }
-    let denoise = cache.queue_render_pipeline(denoise_desc);
 
     let mut denoise_wide_desc = base("ssgi_denoise_wide_pipeline", "denoise_wide");
     denoise_wide_desc.layout = vec![denoise_layout.clone()];
     if let Some(f) = denoise_wide_desc.fragment.as_mut() {
         f.targets = half_target();
     }
-    let denoise_wide = cache.queue_render_pipeline(denoise_wide_desc);
 
     let mut composite_base = base("ssgi_composite_pipeline", "composite");
     composite_base.layout = vec![composite_layout.clone()];
@@ -269,10 +283,8 @@ fn init_pipelines(
         denoise_layout,
         composite_layout,
         sampler,
-        resolve,
-        trace,
-        denoise,
-        denoise_wide,
+        queued: None,
+        pending: [resolve_desc, trace_desc, denoise_desc, denoise_wide_desc],
         composite_base,
         composite: HashMap::default(),
     });
@@ -300,6 +312,9 @@ fn prepare(
         commands.entity(entity).remove::<SsgiView>();
     }
     uniform_buffers.0.retain(|e, _| views.contains(*e));
+    if !views.is_empty() {
+        pipelines.ids(&cache);
+    }
 
     for (entity, view, msaa, gi, camera, upscale) in &views {
         let proj_x = view.clip_from_view.x_axis.x;
@@ -408,6 +423,7 @@ fn ssgi_pass(
     mut error_logged: Local<bool>,
 ) {
     let (target, prepass, ssgi) = view.into_inner();
+    let Some(ids) = pipelines.queued else { return };
     if !crate::ssao::format_matches(target, ssgi.format)
         || crate::ssao::depth_multisampled(prepass) != Some(ssgi.multi)
     {
@@ -418,16 +434,16 @@ fn ssgi_pass(
         return;
     }
     let (Some(trace_pipe), Some(denoise_pipe), Some(denoise_wide_pipe), Some(composite_pipe)) = (
-        cache.get_render_pipeline(pipelines.trace),
-        cache.get_render_pipeline(pipelines.denoise),
-        cache.get_render_pipeline(pipelines.denoise_wide),
+        cache.get_render_pipeline(ids.trace),
+        cache.get_render_pipeline(ids.denoise),
+        cache.get_render_pipeline(ids.denoise_wide),
         cache.get_render_pipeline(ssgi.composite),
     ) else {
         if !*error_logged {
             for (name, id) in [
-                ("trace", pipelines.trace),
-                ("denoise", pipelines.denoise),
-                ("denoise_wide", pipelines.denoise_wide),
+                ("trace", ids.trace),
+                ("denoise", ids.denoise),
+                ("denoise_wide", ids.denoise_wide),
                 ("composite", ssgi.composite),
             ] {
                 if let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(id) {
@@ -448,9 +464,9 @@ fn ssgi_pass(
         if resolve.texture.size() != depth_tex.texture.texture.size() {
             return;
         }
-        let Some(pipe) = cache.get_render_pipeline(pipelines.resolve) else {
+        let Some(pipe) = cache.get_render_pipeline(ids.resolve) else {
             if !*error_logged {
-                if let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(pipelines.resolve) {
+                if let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(ids.resolve) {
                     if !matches!(
                         err,
                         ShaderCacheError::ShaderImportNotYetAvailable | ShaderCacheError::ShaderNotLoaded(_)

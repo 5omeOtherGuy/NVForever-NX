@@ -51,10 +51,13 @@ fn nvf_ao_debug() -> bool {
 }
 
 // The factor on the ambient light of the fragment at `frag` (its position, pixel centres at
-// .5) and view distance `dist` (game units, from its own world position): the 2 x 2 texels
-// around it, each weighed bilinearly and by how near its distance is to `dist`, so a
-// fragment never takes the factor of another surface across a depth edge. 1 beyond the
-// fade, and where no texel matches.
+// .5) and view distance `dist` (game units, from its own world position): the 3 x 3 texels
+// centred on the nearest half-resolution texel, weighed by squared distance in texel space
+// and by how near each texel's distance is to `dist`, so even pixels whose sample-0 texel
+// belongs to the other side of an MSAA cut-out edge still match surrounding same-surface
+// texels without bleeding across depth edges. 1 beyond the fade, and where no texel matches.
+// The 3 x 3 footprint and the Gaussian weight exp2(-2 |offset|^2) in texels are
+// [design: engineering choice].
 fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     // `dist > 0.0` is false for NaN too.
     if !(dist > 0.0) || dist >= nvf_ao.params.z {
@@ -63,20 +66,20 @@ fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     let size = vec2<i32>(textureDimensions(nvf_ao_texture));
     // In texels: the pixel centred at 2q + 0.5 sits on texel q.
     let t = (frag - 0.5) * 0.5;
-    let base = floor(t);
-    let f = t - base;
-    let first = vec2<i32>(base);
+    let center = vec2<i32>(floor(t + 0.5));
     let tolerance = nvf_ao.params.w * dist + 1.0;
     var total = 0.0;
     var weight = 0.0;
-    for (var y = 0; y < 2; y++) {
-        for (var x = 0; x < 2; x++) {
-            let q = clamp(first + vec2(x, y), vec2(0), size - 1);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let offset = center + vec2(dx, dy);
+            let q = clamp(offset, vec2(0), size - 1);
             let texel = textureLoad(nvf_ao_texture, q, 0);
-            let bilinear = select(1.0 - f.x, f.x, x == 1) * select(1.0 - f.y, f.y, y == 1);
+            let dxy = vec2<f32>(offset) - t;
+            let spatial = exp2(-2.0 * dot(dxy, dxy));
             // A texel with no distance (never written) matches nothing.
             let surface = select(0.0, max(1.0 - abs(texel.g - dist) / tolerance, 0.0), texel.g > 0.0);
-            let w = bilinear * surface;
+            let w = spatial * surface;
             total += texel.r * w;
             weight += w;
         }

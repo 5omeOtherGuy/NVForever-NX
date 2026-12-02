@@ -211,7 +211,9 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   the far steps' memory reads; the steps nearer than 8 pixels (the contact shadows) keep the
   full resolution. Each coarser texel holds the second smallest of the four depths beneath it
   (`second_smallest`, reverse z: the second farthest), a depth one of them really has, never
-  a blend across a silhouette, so a one-pixel leaf does not grow in the coarser levels. Its
+  a blend across a silhouette; a nearer surface covering at most two of the four (a lone
+  pixel, a one-pixel twig across the block) is dropped, so thin leaves do not grow in the
+  coarser levels. Its
   first level reads through `depth_at`, so the sky and first-person shapes stay out of it.
   Under an upscaler's expanded depth (`NVF_AO_BEFORE_FSR=0`, the drawn and the picture's
   sizes differ) the full resolution is read at every step, and the pyramid's passes are
@@ -219,9 +221,10 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   Physical lighting's macro horizon (§3.25, `macro_sky_visibility`) takes the pyramid by the
   same rule and condition. Where a step reads the pyramid, the Physical erosion's two diagonal
   taps (`horizon_sample` 2 texels out, `macro_horizon_sample` 3) are the pyramid level's own
-  texels one out on the diagonal (`pyramid_depth_checked`): 2 pixels at the first level, 4
-  and 8 at the coarser ones, whose texels already dropped a lone nearest depth [design:
-  engineering choice, #5170]. The sun's contact-shadow march (at most 24 pixels) keeps the
+  texels one out on the diagonal (`pyramid_depth_checked`), 2 pixels, at the first level only.
+  The coarser levels take no taps: one texel there is 4 or 8 pixels, so the taps would erase
+  a post many pixels wide, and their texels already dropped what covers at most half a
+  block [design: engineering choice, #5170]. The sun's contact-shadow march (at most 24 pixels) keeps the
   full resolution.
 - **Pattern**: the slice turn from the 4 × 4 ordered pattern per half-resolution texel (as
   before), the steps' offset from the same cell's sixteen values in another order
@@ -321,7 +324,9 @@ old estimate too until #5170) with that pixel's distance, into a second two-chan
 pass reads it. Under Physical lighting the textures have four channels and a second, wide
 denoise stage follows (`denoise_wide`, §3.25). Both stages, the occlusion pass and the
 depth pyramid's passes write every texel of their targets and skip the load (`LoadOp::DontCare`,
-ssao.rs `overwrite_ops`, #5170). Under FSR or DLSS the passes run at the render size, the size the main pass
+ssao.rs `overwrite_ops`, #5170). wgpu refuses such a load when `WGPU_STRICT_WEBGPU_COMPLIANCE`
+is set [documented: wgpu-core 30.0.2 `command/render.rs`, the `DontCare` errors under
+`InstanceFlags::STRICT_WEBGPU_COMPLIANCE`], so the AO passes do not run under that flag. Under FSR or DLSS the passes run at the render size, the size the main pass
 draws at (`upscaler/prep.rs`), whatever `NVF_AO_BEFORE_FSR` says. Whenever the passes cannot run
 (a pipeline still compiling, the depth's sample count changing for a frame, no uniform) the
 texture is cleared to "open", so the main pass never reads stale or undefined data. Texel q

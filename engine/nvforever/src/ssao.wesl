@@ -186,8 +186,10 @@ fn depth_at(p: vec2<i32>) -> f32 {
 
 // Second-smallest of four values (branchless 4-element sorting network) [engineering
 // choice, #5170]: in reverse-Z, selects an actual surface depth from the 2 x 2 block
-// (avoiding mid-air depth averages across silhouettes) while dropping any single nearest
-// 1-pixel outlier so thin foliage does not dilate into coarser pyramid mips.
+// (avoiding mid-air depth averages across silhouettes), the second farthest. A nearer
+// surface covering at most two of the four texels (a lone pixel, or a 1-pixel-wide twig
+// across the block) is dropped, so thin foliage does not dilate into coarser pyramid mips;
+// one covering three or four is kept.
 fn second_smallest(a: f32, b: f32, c: f32, d: f32) -> f32 {
     let lo0 = min(a, b);
     let hi0 = max(a, b);
@@ -535,17 +537,19 @@ fn horizon_sample(q: vec2<f32>, p: vec3<f32>, v: vec3<f32>, bias: f32, lowest: f
     // Under Physical lighting (#4287) the farther of the sample and two diagonal neighbours
     // two texels away, so a twig or blade a texel or two wide does not stand for a wall;
     // neighbours outside the drawn viewport are skipped, as in `normal_at`. From the depth
-    // pyramid the neighbours are its own texels one away on the diagonal (two pixels at its
-    // first level, as at full resolution; farther at the coarser ones, whose texels already
-    // dropped a lone nearest depth, `second_smallest`) [engineering choice, #5170].
+    // pyramid's first level the neighbours are its own texels one away on the diagonal (two
+    // pixels, as at full resolution). The coarser levels take no taps: one texel there is 4 or
+    // 8 pixels, so the taps would erase a post many pixels wide, and their texels already
+    // dropped every surface covering at most half a block (`second_smallest`) [engineering
+    // choice, #5170].
     var eff_d = qd;
     if physical {
-        var d_p: f32;
-        var d_n: f32;
-        if mip > 0 {
+        var d_p = 0.0;
+        var d_n = 0.0;
+        if mip == 1 {
             d_p = pyramid_depth_checked(mp + vec2(1, 1), level);
             d_n = pyramid_depth_checked(mp - vec2(1, 1), level);
-        } else {
+        } else if mip == 0 {
             let max_t = drawn_max();
             d_p = texel_depth_checked(dq + vec2(2.0, 2.0), max_t);
             d_n = texel_depth_checked(dq - vec2(2.0, 2.0), max_t);
@@ -627,16 +631,16 @@ fn macro_horizon_sample(q: vec2<f32>, p: vec3<f32>, v: vec3<f32>, bias: f32, low
         return vec2(lowest, 0.0);
     }
     // Erode isolated foreground twigs/blades via two symmetric neighbor taps; neighbours
-    // outside the drawn viewport are skipped, as in `normal_at`. From the depth pyramid the
-    // taps are its own texels one away on the diagonal, as in `horizon_sample` [engineering
-    // choice, #5170: 2 pixels at its first level against 3 at full resolution, 4 and 8 at the
-    // coarser ones, whose texels already dropped a lone nearest depth, `second_smallest`].
-    var d_p: f32;
-    var d_n: f32;
-    if mip > 0 {
+    // outside the drawn viewport are skipped, as in `normal_at`. At the depth pyramid's first
+    // level the taps are its own texels one away on the diagonal, and the coarser levels take
+    // none, as in `horizon_sample` [engineering choice, #5170: 2 pixels at the first level
+    // against 3 at full resolution].
+    var d_p = 0.0;
+    var d_n = 0.0;
+    if mip == 1 {
         d_p = pyramid_depth_checked(mp + vec2(1, 1), level);
         d_n = pyramid_depth_checked(mp - vec2(1, 1), level);
-    } else {
+    } else if mip == 0 {
         let max_t = drawn_max();
         d_p = texel_depth_checked(dq + vec2(3.0, 3.0), max_t);
         d_n = texel_depth_checked(dq - vec2(3.0, 3.0), max_t);

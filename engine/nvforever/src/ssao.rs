@@ -617,7 +617,11 @@ static AO_DEBUG: std::sync::LazyLock<AoDebug> = std::sync::LazyLock::new(|| {
     let raw_mode = if crate::dev_aids::ON {
         std::env::var("NVF_PLAY_DEBUG_AO").ok()
     } else {
-        std::env::var("NVF_PLAY_DEBUG_AO").ok().filter(|v| v.trim().eq_ignore_ascii_case("post"))
+        let raw = std::env::var("NVF_PLAY_DEBUG_AO").ok();
+        if let Some(v) = raw.as_deref().filter(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("post")) {
+            warn!("debug switch NVF_PLAY_DEBUG_AO={v}: the views need a build with the developer aids (--features dev-aids); the default (in the lighting) runs");
+        }
+        raw.filter(|v| v.trim().eq_ignore_ascii_case("post"))
     };
     let mut debug = match AoDebug::parse(raw_mode.as_deref()) {
         Ok(debug) => debug,
@@ -899,6 +903,8 @@ const OPEN_TEXEL: wgpu::Color = wgpu::Color { r: 1.0, g: 60000.0, b: 1.0, a: 1.0
 
 /// Render-pass operations for fullscreen passes that unconditionally overwrite every texel of
 /// their attachment [engineering choice, #5170: skips redundant tile/attachment clears].
+/// wgpu rejects the `DontCare` load under `WGPU_STRICT_WEBGPU_COMPLIANCE` [documented:
+/// wgpu-core 30.0.2 `command/render.rs`]; the game leaves that flag to the environment.
 fn overwrite_ops<V>() -> Operations<V> {
     // SAFETY: Every pass using `overwrite_ops` draws a fullscreen triangle covering 100% of
     // the render target with blend disabled and no fragment discard, overwriting every texel.
@@ -1492,6 +1498,16 @@ fn resolve_depth<'a>(
     Some(&resolve.texture.default_view)
 }
 
+/// The depth pyramid's two pipelines ([`build_depth_pyramid`]) when the occlusion reads the
+/// pyramid this frame: `Some(None)` when it does not (an upscaler's expanded depth), so the
+/// passes do not wait for pipelines they will not use; `None` while they still compile.
+fn pyramid_pipelines<'a>(cache: &'a PipelineCache, ao: &AoView) -> Option<Option<(&'a RenderPipeline, &'a RenderPipeline)>> {
+    if !ao.reads_pyramid {
+        return Some(None);
+    }
+    Some(Some((cache.get_render_pipeline(ao.downsample0)?, cache.get_render_pipeline(ao.downsample_mip)?)))
+}
+
 /// Build the half/quarter/eighth-resolution `R32Float` reverse-Z depth pyramid
 /// (`downsample_depth_0` + `downsample_depth_mip`) so outer GTAO horizon steps stay
 /// cache-friendly without dilating thin foliage. Nothing is drawn while the occlusion pass
@@ -1504,8 +1520,7 @@ fn build_depth_pyramid(
     device: &RenderDevice,
     pipelines: &AoPipelines,
     cache: &PipelineCache,
-    downsample0: &RenderPipeline,
-    downsample_mip: &RenderPipeline,
+    downsample: Option<(&RenderPipeline, &RenderPipeline)>,
     depth: &TextureView,
     binding: BindingResource<'_>,
     index: u32,
@@ -1513,9 +1528,7 @@ fn build_depth_pyramid(
     reads_multi: bool,
     mut cached_ds0: Option<(&mut AoBindGroupCache, bevy::render::render_resource::BufferId)>,
 ) {
-    if !ao.reads_pyramid {
-        return;
-    }
+    let Some((downsample0, downsample_mip)) = downsample.filter(|_| ao.reads_pyramid) else { return };
     let Some(mip0_view) = ao.pyramid_views.first() else { return };
     let ds0_layout = cache.get_bind_group_layout(&pipelines.downsample0_layouts[reads_multi as usize]);
     let ds0_bg = match cached_ds0.as_mut() {
@@ -1634,13 +1647,12 @@ pub(crate) fn ao_before_fsr(
     let Some(depth) = prepass.depth_only_view() else { return };
     let Some(multiply) = pipelines.multiply.and_then(|id| cache.get_render_pipeline(id)) else { return };
     let Some(occlusion) = cache.get_render_pipeline(ao.occlusion) else { return };
-    let Some(downsample0) = cache.get_render_pipeline(ao.downsample0) else { return };
-    let Some(downsample_mip) = cache.get_render_pipeline(ao.downsample_mip) else { return };
+    let Some(downsample) = pyramid_pipelines(&cache, ao) else { return };
     let Some(binding) = uniforms.uniforms().binding() else { return };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_ambient_occlusion");
-    build_depth_pyramid(&mut ctx, &device, &pipelines, &cache, downsample0, downsample_mip, depth, binding.clone(), index.index(), ao, false, None);
+    build_depth_pyramid(&mut ctx, &device, &pipelines, &cache, downsample, depth, binding.clone(), index.index(), ao, false, None);
     let layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[0]);
     occlusion_pass(&mut ctx, &device, &layout, occlusion, depth, binding.clone(), index.index(), ao);
     let layout = cache.get_bind_group_layout(&pipelines.multiply_layout);
@@ -1688,11 +1700,10 @@ pub(crate) fn ao_pass(
     if !format_matches(target, ao.format) {
         return;
     }
-    let (Some(occlusion), Some(apply), Some(downsample0), Some(downsample_mip)) = (
+    let (Some(occlusion), Some(apply), Some(downsample)) = (
         cache.get_render_pipeline(ao.occlusion),
         cache.get_render_pipeline(ao.apply),
-        cache.get_render_pipeline(ao.downsample0),
-        cache.get_render_pipeline(ao.downsample_mip),
+        pyramid_pipelines(&cache, ao),
     ) else {
         return;
     };
@@ -1706,7 +1717,7 @@ pub(crate) fn ao_pass(
         return;
     };
     let reads_multi = ao.reads_multi();
-    build_depth_pyramid(&mut ctx, &device, &pipelines, &cache, downsample0, downsample_mip, depth, binding.clone(), index.index(), ao, reads_multi, None);
+    build_depth_pyramid(&mut ctx, &device, &pipelines, &cache, downsample, depth, binding.clone(), index.index(), ao, reads_multi, None);
     let layout = cache.get_bind_group_layout(&pipelines.occlusion_layouts[reads_multi as usize]);
     occlusion_pass(&mut ctx, &device, &layout, occlusion, depth, binding.clone(), index.index(), ao);
     let post = target.post_process_write();
@@ -1770,10 +1781,17 @@ impl AoBindGroupCache {
     }
 
     fn clear(&mut self) {
+        self.clear_lighting();
+        self.pyramid_views = None;
+    }
+
+    /// The lighting passes' slots only. The pyramid's mip views stay: `prepare` makes them
+    /// for the picture placement's passes too, so clearing them while those run would
+    /// rebuild them every frame.
+    fn clear_lighting(&mut self) {
         self.resolve = None;
         self.downsample0 = None;
         self.downsample_mip = None;
-        self.pyramid_views = None;
         self.occlusion = None;
         self.denoise = None;
         self.denoise_wide = None;
@@ -1801,7 +1819,7 @@ pub(crate) fn ao_lighting_pass(
 ) {
     let (ao, index, prepass) = view.into_inner();
     let Some(lighting) = ao.lighting.as_ref() else {
-        bg_cache.clear();
+        bg_cache.clear_lighting();
         return;
     };
     let diagnostics = ctx.diagnostic_recorder();
@@ -1819,14 +1837,13 @@ pub(crate) fn ao_lighting_pass(
                 Some((id, mid)) => Some((cache.get_render_pipeline(*id)?, mid)),
                 None => None,
             },
-            cache.get_render_pipeline(ao.downsample0)?,
-            cache.get_render_pipeline(ao.downsample_mip)?,
+            pyramid_pipelines(&cache, ao)?,
             uniforms.uniforms().binding()?,
             uniforms.uniforms().buffer()?.id(),
             index?.index(),
         ))
     });
-    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, downsample0, downsample_mip, binding, buf_id, index)| {
+    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, downsample, binding, buf_id, index)| {
         let depth = if let Some(resolve) = ao.resolve.as_ref() {
             let source = p.depth.as_ref()?;
             if source.texture.texture.sample_count() <= 1 || source.texture.texture.size() != resolve.texture.texture.size() {
@@ -1856,9 +1873,9 @@ pub(crate) fn ao_lighting_pass(
             bg_cache.resolve = None;
             p.depth_only_view().filter(|_| depth_multisampled(p) == Some(ao.multi))?
         };
-        Some((depth, occlusion, denoise, denoise_wide, downsample0, downsample_mip, binding, buf_id, index))
+        Some((depth, occlusion, denoise, denoise_wide, downsample, binding, buf_id, index))
     });
-    let Some((depth, occlusion, denoise, denoise_wide, downsample0, downsample_mip, binding, buf_id, index)) = ready else {
+    let Some((depth, occlusion, denoise, denoise_wide, downsample, binding, buf_id, index)) = ready else {
         bg_cache.clear();
         clear_open(&mut ctx, &lighting.denoised);
         span.end(ctx.command_encoder());
@@ -1870,8 +1887,7 @@ pub(crate) fn ao_lighting_pass(
         &device,
         &pipelines,
         &cache,
-        downsample0,
-        downsample_mip,
+        downsample,
         depth,
         binding.clone(),
         index,
@@ -2735,8 +2751,8 @@ mod tests {
     }
 
     /// Mirror of `ssao.wesl` `second_smallest`: returns the exact 2nd-smallest of 4 values
-    /// across every permutation, never blending across depth edges and dropping a single
-    /// nearest 1-pixel foliage outlier in reverse-Z.
+    /// across every permutation, never blending across depth edges, and in reverse-Z dropping
+    /// a nearer surface that covers at most two of the four texels (kept from three).
     #[test]
     fn second_smallest_drops_single_nearest_outlier_and_picks_real_depth() {
         let second_smallest = |a: f32, b: f32, c: f32, d: f32| {
@@ -2766,6 +2782,12 @@ mod tests {
         assert_eq!(second_smallest(0.5, 0.02, 0.02, 0.02), 0.02);
         // 3 foreground wall pixels (0.5) + 1 background sky pixel (0.0) -> foreground wall (0.5).
         assert_eq!(second_smallest(0.0, 0.5, 0.5, 0.5), 0.5);
+        // A 1-pixel-wide twig across the block (two texels at 0.5) is dropped too, in every
+        // arrangement; three are kept.
+        for (a, b, c, d) in [(0.5, 0.5, 0.02, 0.02), (0.5, 0.02, 0.5, 0.02), (0.5, 0.02, 0.02, 0.5), (0.02, 0.5, 0.5, 0.02)] {
+            assert_eq!(second_smallest(a, b, c, d), 0.02);
+        }
+        assert_eq!(second_smallest(0.5, 0.5, 0.5, 0.02), 0.5);
     }
 
     /// Depth-pyramid mip selection in `ssao.wesl`: inner contact steps (< 8 px) always sample
@@ -2790,6 +2812,9 @@ mod tests {
             assert!(body.contains("mip: i32) -> vec2<f32> {"), "{sampler} takes the level");
             assert!(body.contains("qd = textureLoad(depth_pyramid, mp, level).r;"), "{sampler} reads the pyramid");
             assert!(body.contains("d_p = pyramid_depth_checked(mp + vec2(1, 1), level);"), "{sampler}: the erosion's taps at the pyramid's level");
+            // Taps only at the first level (2 pixels); the coarser levels (4, 8) take none.
+            let taps_at_first_level = ["        ", "    "].iter().any(|i| body.contains(&format!("{i}if mip == 1 {{\n{i}    d_p = pyramid_depth_checked(mp + vec2(1, 1), level);")));
+            assert!(taps_at_first_level && body.contains("} else if mip == 0 {") && body.matches("pyramid_depth_checked(").count() == 2, "{sampler}: no erosion taps at the coarser levels");
         }
         let select_mip = |reach: f32, pyramid_mips: i32| ((reach * 0.25).max(1.0).log2().floor() as i32).clamp(0, pyramid_mips);
         assert_eq!(select_mip(1.0, 3), 0);

@@ -1212,7 +1212,7 @@ End
         let udfs = mods.join("NVSE/User_Defined_Functions/sub");
         std::fs::create_dir_all(&udfs).unwrap();
         std::fs::write(udfs.join("unknown.txt"), "Begin Function { }\r\nUdfScanNoSuchFn 1\r\nudfscannosuchfn 2\r\nUdfScanOtherMissing\r\nEnd\r\n").unwrap();
-        std::fs::write(udfs.join("broken.gek"), "Begin Function { }\r\nif (1 +\r\nEnd\r\n").unwrap();
+        std::fs::write(udfs.join("broken.gek"), "int x\nbegin GameMode\nlet x <<= 2\nend\n").unwrap();
         std::fs::write(mods.join("NVSE/User_Defined_Functions/clean.txt"), "Begin Function { }\r\nSetFunctionValue 1\r\nEnd\r\n").unwrap();
         let scan = script_runner(&lo, &root().join("schemas/fnv"), None, vec![mods.clone()], false, false, true, true).unwrap();
         assert_eq!(scan["udf"]["files"], 3);

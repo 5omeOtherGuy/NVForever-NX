@@ -500,9 +500,9 @@ fn udf_files_compile_without_running_and_name_what_is_unknown() {
     let sub = base.join("NVSE/User_Defined_Functions/sub");
     std::fs::create_dir_all(&sub).unwrap();
     // A file calling a function nothing knows (twice, in two cases, and another once), a
-    // .gek file the compiler refuses, and a clean one a folder up.
+    // .gek file the compiler refuses (`<<=`, which xNVSE has not), and a clean one a folder up.
     std::fs::write(sub.join("unknown.txt"), "Begin Function { }\r\nUdfScanNoSuchFn 1\r\nudfscannosuchfn 2\r\nUdfScanOtherMissing\r\nEnd\r\n").unwrap();
-    std::fs::write(sub.join("broken.gek"), "Begin Function { }\r\nif (1 +\r\nEnd\r\n").unwrap();
+    std::fs::write(sub.join("broken.gek"), "int x\nbegin GameMode\nlet x <<= 2\nend\n").unwrap();
     std::fs::write(base.join("NVSE/User_Defined_Functions/clean.txt"), "Begin Function { }\r\nSetFunctionValue 1\r\nEnd\r\n").unwrap();
     set_roots(Roots { read: vec![base.clone()], ..Roots::default() });
     let f = fixture();

@@ -285,6 +285,7 @@ fn which_surfaces_read() {
             anti_tiling: on(10),
             soft: on(11),
             hdr: on(12),
+            shadow_both_sides: false,
             skin: false,
             foliage: false,
             eye: false,

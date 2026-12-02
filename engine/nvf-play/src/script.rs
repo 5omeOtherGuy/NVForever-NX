@@ -482,7 +482,17 @@ fn secs(since: Instant) -> f64 {
 /// (`Game::open_menu`), MenuMode 1008 / 1002 from the next frame.
 pub fn engine_menu_opened(script: Option<&mut ScriptState>, mode: Mode) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
-        rt.game.open_menu(menu_code(mode));
+        let code = menu_code(mode);
+        if matches!(mode, Mode::Barter(_) | Mode::Container(_)) {
+            let report = fnv_game::ui_loading::prepare_opening(&mut rt.game, code);
+            for change in report.changes {
+                info!("ui: {change}");
+            }
+            for warning in report.warnings {
+                warn!("ui: {warning}");
+            }
+        }
+        rt.game.open_menu(code);
         // The container's OnOpen, next frame with the world in place (`Game::queue_ref_event`).
         if let Mode::Container(c) = mode {
             rt.game.queue_ref_event(c, event::ON_OPEN, Some(FormId::PLAYER_REF));
@@ -3253,6 +3263,9 @@ pub fn report_progress_fixture(menu: u16) -> ScriptState {
 #[cfg(test)]
 #[path = "script_hand_tests.rs"]
 mod hand_tests;
+
+#[cfg(test)]
+mod menu_open_tests;
 
 #[cfg(test)]
 mod restore_tests {

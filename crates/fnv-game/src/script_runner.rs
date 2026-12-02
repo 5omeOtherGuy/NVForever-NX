@@ -252,9 +252,6 @@ impl<'a> Game<'a> {
     pub fn compile_udf_files(&mut self) -> Vec<UdfRow> {
         let mut rows = Vec::new();
         for rel in crate::mod_files::files_under(UDF_FOLDER) {
-            if !rel.to_ascii_lowercase().ends_with(".txt") {
-                continue;
-            }
             let Some(bytes) = crate::mod_files::read_data_file(&format!("{UDF_FOLDER}\\{rel}")) else {
                 rows.push(UdfRow { path: rel, result: Err("the file could not be read".into()) });
                 continue;

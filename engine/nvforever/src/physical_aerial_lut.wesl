@@ -20,6 +20,8 @@ struct PhysicalAerialUniform {
     weather_fog: vec4<f32>,
     // x: weather fog far (game units), y: weather fog power, z: camera_altitude_km, w: active (>0.5).
     weather_range: vec4<f32>,
+    // x: overcast [0, 1], y: rain [0, 1], z: mist extinction (km^-1), w: mist scale height (km).
+    mist: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> aerial: PhysicalAerialUniform;
@@ -105,18 +107,25 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fog_far = max(aerial.weather_range.x, fog_near + 1.0);
     let fog_power = max(aerial.weather_range.y, 0.01);
     let h0 = max(aerial.weather_range.z, 0.05);
+    let overcast_amt = clamp(aerial.mist.x, 0.0, 1.0);
+    let rain_amt = clamp(aerial.mist.y, 0.0, 1.0);
+    let mist_density = max(aerial.mist.z, 0.0);
+    let mist_scale_h = max(aerial.mist.w, 0.15);
 
     let cos_t = clamp(dot(ray_dir, s), -1.0, 1.0);
     let beta_m_s = mix(18.0e-3, 3.6e-3, clearness);
     let beta_m_e = beta_m_s * 1.11;
     let phase_r = (3.0 / (16.0 * SKY_PI)) * (1.0 + cos_t * cos_t);
-    let g = 0.68 + 0.10 * clearness;
+    let g = mix(0.68 + 0.10 * clearness, 0.35, overcast_amt);
     let hg_d = max(1.0 + g * g - 2.0 * g * cos_t, 0.025);
     let phase_m = (3.0 / (8.0 * SKY_PI)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * sqrt(hg_d));
+    // Under heavy overcast/storm decks the direct solar beam is diffused behind clouds.
+    let direct_vis = 1.0 - 0.70 * clamp(overcast_amt + 0.5 * rain_amt, 0.0, 1.0);
 
     let r0 = ATMO_RE + h0;
     var accum = vec3<f32>(0.0);
     var trans_v = vec3<f32>(1.0);
+    var mist_od = 0.0;
     var prev_d = 0.0;
 
     for (var z: u32 = 0u; z < LUT_Z; z++) {
@@ -146,12 +155,16 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ext = scat_r + vec3<f32>(beta_m_e * rho_m) + BETA_O * rho_o;
             let step_t = exp(-ext * dt_km);
 
-            let single = t_sun * (scat_r * phase_r + scat_m * phase_m);
+            let single = t_sun * (scat_r * phase_r + scat_m * phase_m) * direct_vis;
             let multi = (scat_r + scat_m) * psi_ms;
             let s_tot = single + multi;
             let integ = (s_tot - s_tot * step_t) / max(ext, vec3<f32>(1e-6));
             accum += trans_v * integ;
             trans_v *= step_t;
+
+            // Height-stratified overcast/rain horizon mist optical depth (0 on clear skies).
+            let rho_mist = exp(-max(h - h0, 0.0) / mist_scale_h);
+            mist_od += mist_density * rho_mist * dt_km;
         }
         prev_d = cur_d;
 
@@ -165,9 +178,16 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         let w_l = weather_fog_rgb * fog_share;
 
         // Blend physical atmospheric transport with weather fog by clearness-derived phys_weight;
-        // also keep any shorter authored weather fog cutoff active so dense fog walls stay respected.
-        let out_t = min(mix(w_t, phys_t, phys_weight), mix(w_t, 1.0, phys_weight * 0.85));
-        let out_l = mix(w_l, phys_l, phys_weight);
+        // also keep any shorter authored weather fog cutoff active with energy-conserving mist fill.
+        let blended_t = mix(w_t, phys_t, phys_weight);
+        let base_t = min(blended_t, mix(w_t, 1.0, phys_weight * 0.85));
+        let extra_ext = max(blended_t - base_t, 0.0);
+        let base_l = mix(w_l, phys_l, phys_weight) + weather_fog_rgb * extra_ext;
+
+        // Layer overcast/rain horizon mist cleanly on top (identity when mist_density == 0).
+        let mist_t = exp(-mist_od);
+        let out_t = base_t * mist_t;
+        let out_l = base_l * mist_t + weather_fog_rgb * (1.0 - mist_t);
 
         textureStore(aerial_lut_out, vec3<i32>(i32(gid.x), i32(gid.y), i32(z)), vec4<f32>(max(out_l, vec3<f32>(0.0)), out_t));
     }

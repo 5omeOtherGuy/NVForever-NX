@@ -70,7 +70,7 @@ pub fn shader_in_place() -> bool {
 }
 
 /// Uniform uploaded for both the compute pass (`physical_aerial_lut.wesl`) and fragment/cloud
-/// readers (`physical_aerial.wesl`, `medium_trace.wesl`). Layout: 192 bytes (std140).
+/// readers (`physical_aerial.wesl`, `medium_trace.wesl`). Layout: 208 bytes (std140).
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct PhysicalAerialUniform {
     pub world_from_clip: Mat4,
@@ -79,6 +79,8 @@ pub struct PhysicalAerialUniform {
     pub params: Vec4,
     pub weather_fog: Vec4,
     pub weather_range: Vec4,
+    /// x: overcast [0, 1], y: rain/precip [0, 1], z: mist extinction (km^-1), w: mist scale height (km).
+    pub mist: Vec4,
 }
 
 #[derive(Resource, Default, Clone)]
@@ -171,9 +173,32 @@ pub fn effective_km_per_unit(fog_far: f32) -> f32 {
     AERIAL_KM_PER_UNIT * scale
 }
 
+/// Derive generic WTHR overcast/rain horizon mist parameters `(overcast, rain, density, scale_h)`.
+/// Clear desert skies evaluate to `density = 0.0` so sunlit vistas stay crisp; overcast cloud
+/// decks (detected via `mean_cover > 0.55` or cloudy WTHR classification) and rainy weathers add
+/// low-altitude horizon mist that softens distant ridge cutouts into the cloud deck (Bauer 2019,
+/// slide 19). Uses only generic WTHR/cloud-cover metrics, never weather EDIDs.
+pub fn mist_params(clearness: f32, mean_cover: f32, classification: u8, rainy: bool, has_precip: bool) -> Vec4 {
+    let cloudy = if (classification & 2) != 0 { 1.0 } else { 0.0 };
+    let cover_overcast = smoothstep(0.55, 0.86, mean_cover.clamp(0.0, 1.0));
+    let rain_amt = if rainy || (classification & 4) != 0 {
+        1.0
+    } else if has_precip {
+        0.55
+    } else {
+        0.0
+    };
+    let overcast_amt = (((1.0 - clearness.clamp(0.0, 1.0)) * 0.65 + cloudy * 0.50 + rain_amt * 0.35).max(cover_overcast)).clamp(0.0, 1.0);
+    let mist_on = smoothstep(0.32, 0.85, overcast_amt.max(rain_amt));
+    let density = mist_on * (0.056 * overcast_amt + 0.036 * rain_amt);
+    let scale_h = 0.48 + 0.14 * rain_amt;
+    Vec4::new(overcast_amt, rain_amt, density, scale_h)
+}
+
 fn update_physical_aerial(
     sky: Option<Res<SkyState>>,
     atmo_lut: Option<Res<AtmoLutState>>,
+    cover: Option<Res<crate::cloud_shadows::CloudCoverPublished>>,
     cams: Query<(&GlobalTransform, &Projection, Option<&DistanceFog>), With<FlyCam>>,
     mut out: ResMut<MainPhysicalAerial>,
 ) {
@@ -216,6 +241,26 @@ fn update_physical_aerial(
     let fog_power = extinction.z.max(0.01);
     let fog_alpha = fog.color.to_linear().alpha.clamp(0.0, 1.0);
     let weather_fog_rgb = Vec3::from_array(sky.physical_horizon_color());
+    let mean_cover = cover.as_deref().and_then(|p| p.0.as_ref()).map_or(0.0, |c| c.mean_cover.clamp(0.0, 1.0));
+    let mist_cur = mist_params(
+        clearness,
+        mean_cover,
+        sky.weather.classification,
+        sky.weather.rainy,
+        sky.weather.precipitation_model.is_some(),
+    );
+    let mist = if let Some(prev) = sky.prev.as_ref().filter(|_| sky.fade < 1.0) {
+        let mist_prev = mist_params(
+            clearness,
+            mean_cover,
+            prev.classification,
+            prev.rainy,
+            prev.precipitation_model.is_some(),
+        );
+        mist_prev.lerp(mist_cur, sky.fade.clamp(0.0, 1.0))
+    } else {
+        mist_cur
+    };
 
     out.active = true;
     out.atmo_lut = Some(lut_handle);
@@ -226,6 +271,7 @@ fn update_physical_aerial(
         params: Vec4::new(AERIAL_MAX_DISTANCE, effective_km_per_unit(fog_far), phys_weight, fog_alpha),
         weather_fog: weather_fog_rgb.extend(fog_near),
         weather_range: Vec4::new(fog_far, fog_power, ATMO_H0, 1.0),
+        mist,
     };
 }
 
@@ -452,8 +498,20 @@ mod tests {
     use bevy::render::render_resource::ShaderSize;
 
     #[test]
-    fn uniform_layout_is_192_bytes() {
-        assert_eq!(PhysicalAerialUniform::SHADER_SIZE.get(), 2 * 64 + 4 * 16);
+    fn uniform_layout_is_208_bytes() {
+        assert_eq!(PhysicalAerialUniform::SHADER_SIZE.get(), 2 * 64 + 5 * 16);
+    }
+
+    #[test]
+    fn mist_params_stay_zero_on_clear_sky_and_rise_for_overcast_and_rain() {
+        let clear = mist_params(0.92, 0.29, 1, false, false);
+        assert_eq!(clear.z, 0.0, "clear sky stays free of overcast mist: {clear:?}");
+        let deck_overcast = mist_params(0.85, 0.88, 1, false, false);
+        assert!(deck_overcast.z > 0.04, "heavy cloud deck triggers horizon mist even without cloudy bit: {deck_overcast:?}");
+        let overcast = mist_params(0.18, 0.80, 2, false, false);
+        assert!(overcast.z > 0.04, "overcast adds horizon mist: {overcast:?}");
+        let rain = mist_params(0.15, 0.90, 4, true, true);
+        assert!(rain.z > overcast.z, "rain thickens mist beyond dry overcast: {rain:?}");
     }
 
     #[test]

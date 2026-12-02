@@ -10,6 +10,7 @@ struct NvfPhysicalAerialUniform {
     params: vec4<f32>,
     weather_fog: vec4<f32>,
     weather_range: vec4<f32>,
+    mist: vec4<f32>,
 }
 
 @group(0) @binding(53) var<uniform> nvf_aerial: NvfPhysicalAerialUniform;

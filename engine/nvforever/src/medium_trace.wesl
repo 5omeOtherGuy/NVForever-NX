@@ -49,6 +49,7 @@ struct NvfCloudAerial {
     params: vec4<f32>,
     weather_fog: vec4<f32>,
     weather_range: vec4<f32>,
+    mist: vec4<f32>,
 }
 @if(NVF_AERIAL_LUT)
 @group(1) @binding(0) var<uniform> nvf_aerial: NvfCloudAerial;

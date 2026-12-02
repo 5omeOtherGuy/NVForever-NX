@@ -1822,7 +1822,7 @@ pub(crate) mod tests {
         let nif = standard + textures(&unix_lines(include_str!("../../nvf-assets/src/nif_material.rs")), "pub struct NifSurface {", "\n}\n");
         let folded = standard + textures(&unix_lines(include_str!("terrain.rs")), "pub struct TerrainLayers {", "\n}\n");
         let sky = standard + textures(&unix_lines(include_str!("sky.rs")), "pub struct SkyDisplay {", "\n}\n");
-        assert_eq!((standard, nif, folded, sky), (8, 12, 28, 10));
+        assert_eq!((standard, nif, folded, sky), (8, 12, 28, 11));
         // Not bindless: the folded terrain is not drawn; with a reflection cube (no binding arrays)
         // 27 with the arrays, 31 with the margin.
         let others = [nif, standard + 2, standard, sky];
@@ -1832,11 +1832,11 @@ pub(crate) mod tests {
         assert!(!CloudVolumeRoom::new(30, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
         assert!(CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES, material, false).fits);
         assert!(CloudVolumeRoom::new(29, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
-        // Bindless, the cubes in binding arrays: 23 with the arrays, 27 with the margin. A bindless
+        // Bindless, the cubes in binding arrays: 24 with the arrays, 28 with the margin. A bindless
         // terrain counts with what it keeps outside them.
-        assert_eq!((most_textures((0, true), &[0, 0, 0, sky]), most_textures((folded, true), &others)), (10, 28));
+        assert_eq!((most_textures((0, true), &[0, 0, 0, sky]), most_textures((folded, true), &others)), (11, 28));
         let view = FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES;
-        assert!(!CloudVolumeRoom::new(26, view, sky, true).fits && CloudVolumeRoom::new(27, view, sky, true).fits);
+        assert!(!CloudVolumeRoom::new(27, view, sky, true).fits && CloudVolumeRoom::new(28, view, sky, true).fits);
         assert!(CloudVolumeRoom::new(1 << 20, FULLEST_VIEW_TEXTURES, 28, false).fits, "a desktop adapter's limit");
         // The views that take the arrays are HDR, so none tonemaps in the shader; the cube is
         // counted with the others.

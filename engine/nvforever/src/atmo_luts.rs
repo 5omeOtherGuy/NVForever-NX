@@ -1,0 +1,613 @@
+//! Hillaire (EGSR 2020) physically based atmosphere transmittance and isotropic multi-scattering
+//! LUTs for the Physical lighting sky dome (`sky.wesl`, `sky.rs`), IBL (`physical_ibl.rs`),
+//! and aerial perspective (`physical_aerial.rs`) [documented: Sébastien Hillaire, "A Scalable
+//! and Production Ready Sky and Atmosphere Rendering Technique", EGSR 2020].
+//!
+//! Clean-room implementation from the published equations; nothing from any other project.
+//!
+//! Packed into a single `256 × 96` `Rgba16Float` 2D texture so the sky material adds only one
+//! texture/sampler binding pair (`@binding(105)/(106)` on `SkyDisplay`) and Slice 3b's aerial
+//! perspective compute pass shares the exact same GPU texture:
+//! - Rows `0..64` (`256 × 64`): Transmittance LUT `T(r, mu_s)` using Hillaire's horizon-focused
+//!   spherical parameterization (40-step quadrature per texel).
+//! - Rows `64..96`, columns `0..32` (`32 × 32`): Isotropic multi-scattering transfer `Psi_ms(h, mu_s)`
+//!   (64 Fibonacci-sphere directions × 20 steps per texel, with Mojave desert ground bounce).
+//!
+//! Recomputed on the CPU only when `clearness` moves past [`CLEARNESS_STEP`] (~2–4 ms once on
+//! load and occasionally during weather transitions) and streamed in-place into the existing
+//! GPU texture via `RenderQueue::write_texture`, matching `physical_ibl.rs`. Under display-value
+//! lighting (`!physical_pbr`), no GPU texture or update runs.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::{
+    Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect,
+    TextureDimension, TextureFormat, TextureUsages,
+};
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::GpuImage;
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use fnv_world::sky::smoothstep;
+use half::f16;
+use std::f32::consts::PI;
+use std::sync::{Arc, Mutex};
+
+/// Packed LUT dimensions (`256 × 96` `Rgba16Float`, 196 KiB).
+pub const LUT_WIDTH: u32 = 256;
+pub const TRANS_HEIGHT: u32 = 64;
+pub const MS_SIZE: u32 = 32;
+pub const LUT_HEIGHT: u32 = TRANS_HEIGHT + MS_SIZE;
+const BYTES_PER_TEXEL: u32 = 8;
+
+/// Spherical planet & atmosphere geometry (km) [documented: Hillaire 2020, Table 1; H0 = Mojave].
+pub const ATMO_RE: f32 = 6360.0;
+pub const ATMO_RA: f32 = 6460.0;
+pub const ATMO_H0: f32 = 1.1;
+pub const ATMO_HR: f32 = 8.0;
+/// Arid desert aerosol scale height (km) [design: slightly lofted desert boundary layer].
+pub const ATMO_HM: f32 = 1.25;
+/// Top-of-atmosphere solar spectral irradiance multiplier calibrated to NVForever's Physical
+/// exposure and `physical_ibl.rs` [design].
+pub const ATMO_SUN_IRRADIANCE: f32 = 9.0;
+/// Rayleigh scattering coefficients (km⁻¹) [documented: Hillaire 2020, Table 1].
+pub const BETA_R: Vec3 = Vec3::new(5.802e-3, 13.558e-3, 33.100e-3);
+/// Ozone Chappuis-band absorption coefficients (km⁻¹) [documented: Hillaire 2020, Table 1].
+pub const BETA_O: Vec3 = Vec3::new(0.650e-3, 1.881e-3, 0.085e-3);
+/// Sunlit Mojave sand/ochre ground albedo feeding multi-scattering ground bounce [design].
+pub const MOJAVE_GROUND_ALBEDO: Vec3 = Vec3::new(0.32, 0.24, 0.16);
+/// Re-bake threshold for weather clearness changes [design].
+const CLEARNESS_STEP: f32 = 0.02;
+
+/// Arid desert Mie scattering coefficient (km⁻¹) as a function of weather `clearness` in `0..=1`:
+/// keeps realistic desert aerosols (`3.6e-3`) on clear days so the horizon stays luminous and
+/// warm instead of dropping into a vacuum-like dark blue, rising to `18.0e-3` in hazy/stormy
+/// weather [design].
+#[inline]
+pub fn mie_scattering(clearness: f32) -> f32 {
+    let c = clearness.clamp(0.0, 1.0);
+    18.0e-3 + (3.6e-3 - 18.0e-3) * c
+}
+
+/// Mie extinction coefficient (km⁻¹): slight desert dust absorption (single-scattering albedo ~0.90).
+#[inline]
+pub fn mie_extinction(clearness: f32) -> f32 {
+    mie_scattering(clearness) * 1.11
+}
+
+/// Forward scattering asymmetry parameter `g` for Cornette-Shanks Mie phase.
+#[inline]
+pub fn mie_g(clearness: f32) -> f32 {
+    let c = clearness.clamp(0.0, 1.0);
+    0.68 + 0.10 * c
+}
+
+/// Distance along a ray starting at radius `r` with zenith cosine `mu` to exit sphere `rad`.
+#[inline]
+pub fn ray_sphere_exit(r: f32, mu: f32, rad: f32) -> f32 {
+    let disc = (r * r * (mu * mu - 1.0) + rad * rad).max(0.0);
+    (-r * mu + disc.sqrt()).max(0.0)
+}
+
+/// Distance to intersect planet surface `ATMO_RE` from `(r, mu)`, or `None` if ray misses ground.
+#[inline]
+fn ray_sphere_ground(r: f32, mu: f32) -> Option<f32> {
+    if mu >= 0.0 {
+        return None;
+    }
+    let disc = r * r * (mu * mu - 1.0) + ATMO_RE * ATMO_RE;
+    if disc < 0.0 {
+        return None;
+    }
+    let t = -r * mu - disc.sqrt();
+    (t >= 0.0).then_some(t)
+}
+
+/// Atmospheric medium densities `(rho_r, rho_m, rho_o)` at altitude `h` (km).
+#[inline]
+pub fn medium_densities(h: f32) -> (f32, f32, f32) {
+    let h = h.max(0.0);
+    let rho_r = (-h / ATMO_HR).exp();
+    let rho_m = (-h / ATMO_HM).exp();
+    let rho_o = (1.0 - (h - 25.0).abs() / 15.0).max(0.0);
+    (rho_r, rho_m, rho_o)
+}
+
+/// Map `(r, mu)` to normalized transmittance LUT coordinates `(u, v)` in `[0, 1]^2`
+/// [documented: Bruneton 2008 / Hillaire 2020 §5.1].
+#[inline]
+pub fn transmittance_uv(r: f32, mu: f32) -> (f32, f32) {
+    let r = r.clamp(ATMO_RE, ATMO_RA);
+    let mu = mu.clamp(-1.0, 1.0);
+    let h_top = (ATMO_RA * ATMO_RA - ATMO_RE * ATMO_RE).sqrt();
+    let rho = (r * r - ATMO_RE * ATMO_RE).max(0.0).sqrt();
+    let d = ray_sphere_exit(r, mu, ATMO_RA);
+    let d_min = ATMO_RA - r;
+    let d_max = rho + h_top;
+    let u = ((d - d_min) / (d_max - d_min).max(1e-6)).clamp(0.0, 1.0);
+    let v = (rho / h_top).clamp(0.0, 1.0);
+    (u, v)
+}
+
+/// Inverse of [`transmittance_uv`]: `(u, v)` in `[0, 1]^2` to `(r, mu)`.
+#[inline]
+fn uv_to_transmittance_params(u: f32, v: f32) -> (f32, f32) {
+    let h_top = (ATMO_RA * ATMO_RA - ATMO_RE * ATMO_RE).sqrt();
+    let rho = v.clamp(0.0, 1.0) * h_top;
+    let r = (rho * rho + ATMO_RE * ATMO_RE).sqrt().clamp(ATMO_RE, ATMO_RA);
+    let d_min = ATMO_RA - r;
+    let d_max = rho + h_top;
+    let d = d_min + u.clamp(0.0, 1.0) * (d_max - d_min);
+    let mu = if d <= 1e-6 {
+        1.0
+    } else {
+        ((h_top * h_top - rho * rho - d * d) / (2.0 * r * d)).clamp(-1.0, 1.0)
+    };
+    (r, mu)
+}
+
+/// Precomputed CPU Hillaire 2020 Transmittance + Multi-Scattering tables for one `clearness`.
+#[derive(Clone)]
+pub struct AtmoLuts {
+    pub trans: Vec<Vec3>,
+    pub ms: Vec<Vec3>,
+}
+
+impl AtmoLuts {
+    /// Bake the `256 × 64` transmittance LUT and `32 × 32` isotropic multi-scattering LUT
+    /// for weather `clearness`.
+    pub fn bake(clearness: f32) -> Self {
+        let c = clearness.clamp(0.0, 1.0);
+        let beta_m_s = mie_scattering(c);
+        let beta_m_e = mie_extinction(c);
+
+        // 1. Transmittance LUT (256 × 64, 40 steps per texel).
+        let tw = LUT_WIDTH as usize;
+        let th = TRANS_HEIGHT as usize;
+        let mut trans = vec![Vec3::ZERO; tw * th];
+        for y in 0..th {
+            let v = (y as f32 + 0.5) / th as f32;
+            for x in 0..tw {
+                let u = (x as f32 + 0.5) / tw as f32;
+                let (r, mu) = uv_to_transmittance_params(u, v);
+                trans[y * tw + x] = integrate_transmittance(r, mu, beta_m_e);
+            }
+        }
+
+        // 2. Multi-Scattering LUT (32 × 32, 64 Fibonacci-sphere directions × 20 steps).
+        let ms_w = MS_SIZE as usize;
+        let mut ms = vec![Vec3::ZERO; ms_w * ms_w];
+        let dirs = fibonacci_sphere_dirs::<64>();
+        let inv_4pi = 1.0 / (4.0 * PI);
+        let sphere_weight = (4.0 * PI) / (dirs.len() as f32);
+
+        for y in 0..ms_w {
+            let v = (y as f32 + 0.5) / ms_w as f32;
+            let h = v * (ATMO_RA - ATMO_RE);
+            let r0 = ATMO_RE + h.max(0.01);
+            for x in 0..ms_w {
+                let u = (x as f32 + 0.5) / ms_w as f32;
+                let mu_s = u * 2.0 - 1.0;
+                let sun_dir = Vec3::new((1.0 - mu_s * mu_s).max(0.0).sqrt(), mu_s, 0.0);
+
+                let mut l_2nd = Vec3::ZERO;
+                let mut f_ms = Vec3::ZERO;
+
+                for &d in &dirs {
+                    let hit_ground = ray_sphere_ground(r0, d.y);
+                    let t_max = hit_ground.unwrap_or_else(|| ray_sphere_exit(r0, d.y, ATMO_RA));
+                    let steps = 20usize;
+                    let dt = t_max / steps as f32;
+                    let mut throughput = Vec3::ONE;
+                    let mut ray_l = Vec3::ZERO;
+                    let mut ray_f = Vec3::ZERO;
+
+                    for i in 0..steps {
+                        let t = (i as f32 + 0.5) * dt;
+                        let p = Vec3::new(d.x * t, r0 + d.y * t, d.z * t);
+                        let r = p.length();
+                        let (rho_r, rho_m, rho_o) = medium_densities(r - ATMO_RE);
+                        let scat = BETA_R * rho_r + Vec3::splat(beta_m_s * rho_m);
+                        let ext = BETA_R * rho_r + Vec3::splat(beta_m_e * rho_m) + BETA_O * rho_o;
+                        let step_t = Vec3::new((-ext.x * dt).exp(), (-ext.y * dt).exp(), (-ext.z * dt).exp());
+                        let integ_factor = (Vec3::ONE - step_t) / ext.max(Vec3::splat(1e-6));
+
+                        let mu_local_s = (p.dot(sun_dir) / r.max(1.0)).clamp(-1.0, 1.0);
+                        let sun_vis = if ray_sphere_ground(r, mu_local_s).is_some() { 0.0 } else { 1.0 };
+                        let t_sun = sample_2d(&trans, tw, th, transmittance_uv(r, mu_local_s)) * sun_vis;
+
+                        // Isotropic phase 1 / (4π) for multi-scattering transfer (Hillaire 2020 §5.3).
+                        ray_l += throughput * (t_sun * scat * inv_4pi) * integ_factor;
+                        ray_f += throughput * scat * integ_factor;
+                        throughput *= step_t;
+                    }
+
+                    // Ground reflection contribution (sunlit Mojave ground bounce).
+                    if hit_ground.is_some() {
+                        let p_g = Vec3::new(d.x * t_max, r0 + d.y * t_max, d.z * t_max);
+                        let n_g = p_g.normalize_or(Vec3::Y);
+                        let n_dot_l = n_g.dot(sun_dir).max(0.0);
+                        if n_dot_l > 0.0 {
+                            let t_g = sample_2d(&trans, tw, th, transmittance_uv(ATMO_RE + 0.01, n_dot_l));
+                            ray_l += throughput * t_g * MOJAVE_GROUND_ALBEDO * (n_dot_l / PI);
+                        }
+                    }
+
+                    l_2nd += ray_l * (sphere_weight * inv_4pi);
+                    f_ms += ray_f * (sphere_weight * inv_4pi);
+                }
+
+                // Infinite-order geometric series Psi_ms = L_2nd / (1 - f_ms).
+                let denom = (Vec3::ONE - f_ms).max(Vec3::splat(0.05));
+                ms[y * ms_w + x] = (l_2nd / denom).clamp(Vec3::ZERO, Vec3::splat(8.0));
+            }
+        }
+
+        Self { trans, ms }
+    }
+
+    /// Sample transmittance `T(r, mu_s)` from the precomputed LUT with smooth horizon shadow.
+    #[inline]
+    pub fn sample_transmittance(&self, r: f32, mu_s: f32) -> Vec3 {
+        let mut earth_vis = 1.0f32;
+        if mu_s < 0.0 {
+            let min_r = r * (1.0 - mu_s * mu_s).max(0.0).sqrt();
+            earth_vis = smoothstep(ATMO_RE - 6.0, ATMO_RE + 1.0, min_r);
+            if earth_vis <= 1e-4 {
+                return Vec3::ZERO;
+            }
+        }
+        sample_2d(&self.trans, LUT_WIDTH as usize, TRANS_HEIGHT as usize, transmittance_uv(r, mu_s)) * earth_vis
+    }
+
+    /// Sample isotropic multi-scattering transfer `Psi_ms(h, mu_s)` from the precomputed LUT.
+    #[inline]
+    pub fn sample_multiscatter(&self, h: f32, mu_s: f32) -> Vec3 {
+        let u = (0.5 * mu_s + 0.5).clamp(0.0, 1.0);
+        let v = (h / (ATMO_RA - ATMO_RE)).clamp(0.0, 1.0);
+        sample_2d(&self.ms, MS_SIZE as usize, MS_SIZE as usize, (u, v))
+    }
+
+    /// Pack both tables into a `256 × 96` `Rgba16Float` byte buffer (`8` bytes/texel).
+    /// Rows `0..64` hold Transmittance (`256 × 64`); rows `64..96`, cols `0..32` hold
+    /// Multi-Scattering (`32 × 32`) with edge replication at col `32` so bilinear filtering
+    /// stays clean at the border.
+    pub fn pack_rgba16f(&self, out: &mut Vec<u8>) {
+        let total = (LUT_WIDTH * LUT_HEIGHT * BYTES_PER_TEXEL) as usize;
+        out.clear();
+        out.resize(total, 0);
+        let write_px = |buf: &mut [u8], x: usize, y: usize, c: Vec3| {
+            let off = (y * LUT_WIDTH as usize + x) * BYTES_PER_TEXEL as usize;
+            let vals = [
+                f16::from_f32(c.x.clamp(0.0, 65000.0)).to_le_bytes(),
+                f16::from_f32(c.y.clamp(0.0, 65000.0)).to_le_bytes(),
+                f16::from_f32(c.z.clamp(0.0, 65000.0)).to_le_bytes(),
+                f16::from_f32(1.0).to_le_bytes(),
+            ];
+            for (k, b) in vals.iter().enumerate() {
+                buf[off + k * 2] = b[0];
+                buf[off + k * 2 + 1] = b[1];
+            }
+        };
+        for y in 0..TRANS_HEIGHT as usize {
+            for x in 0..LUT_WIDTH as usize {
+                write_px(out, x, y, self.trans[y * LUT_WIDTH as usize + x]);
+            }
+        }
+        for y in 0..MS_SIZE as usize {
+            for x in 0..MS_SIZE as usize {
+                write_px(out, x, TRANS_HEIGHT as usize + y, self.ms[y * MS_SIZE as usize + x]);
+            }
+            // Clamp padding column 32 to col 31 so hardware bilinear never samples zero at u=31.5.
+            let edge = self.ms[y * MS_SIZE as usize + (MS_SIZE as usize - 1)];
+            write_px(out, MS_SIZE as usize, TRANS_HEIGHT as usize + y, edge);
+        }
+    }
+}
+
+fn integrate_transmittance(r: f32, mu: f32, beta_m_e: f32) -> Vec3 {
+    let t_max = ray_sphere_exit(r, mu, ATMO_RA);
+    let steps = 40usize;
+    let dt = t_max / steps as f32;
+    let (mut od_r, mut od_m, mut od_o) = (0.0f32, 0.0f32, 0.0f32);
+    for i in 0..steps {
+        let t = (i as f32 + 0.5) * dt;
+        let h = ((r * r + t * t + 2.0 * r * t * mu).max(0.0).sqrt() - ATMO_RE).max(0.0);
+        let (rho_r, rho_m, rho_o) = medium_densities(h);
+        od_r += rho_r * dt;
+        od_m += rho_m * dt;
+        od_o += rho_o * dt;
+    }
+    let tau = BETA_R * od_r + Vec3::splat(beta_m_e * od_m) + BETA_O * od_o;
+    Vec3::new((-tau.x).exp(), (-tau.y).exp(), (-tau.z).exp())
+}
+
+fn fibonacci_sphere_dirs<const N: usize>() -> [Vec3; N] {
+    let golden = PI * (3.0 - 5.0f32.sqrt());
+    std::array::from_fn(|i| {
+        let y = 1.0 - (2.0 * (i as f32 + 0.5)) / N as f32;
+        let rad = (1.0 - y * y).max(0.0).sqrt();
+        let theta = golden * i as f32;
+        let (s, c) = theta.sin_cos();
+        Vec3::new(c * rad, y, s * rad)
+    })
+}
+
+#[inline]
+fn sample_2d(data: &[Vec3], w: usize, h: usize, (u, v): (f32, f32)) -> Vec3 {
+    let fx = u.clamp(0.0, 1.0) * (w as f32 - 1.0);
+    let fy = v.clamp(0.0, 1.0) * (h as f32 - 1.0);
+    let x0 = (fx.floor() as usize).min(w - 1);
+    let y0 = (fy.floor() as usize).min(h - 1);
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let c00 = data[y0 * w + x0];
+    let c10 = data[y0 * w + x1];
+    let c01 = data[y1 * w + x0];
+    let c11 = data[y1 * w + x1];
+    c00.lerp(c10, tx).lerp(c01.lerp(c11, tx), ty)
+}
+
+static CPU_LUT_CACHE: Mutex<Option<(u32, Arc<AtmoLuts>)>> = Mutex::new(None);
+
+/// Cached CPU Hillaire 2020 LUTs for `clearness`, shared across `sky::eval_physical_sky`,
+/// `sky::physical_sun_transmittance`, `physical_ibl`, and unit tests.
+pub fn cached_luts(clearness: f32) -> Arc<AtmoLuts> {
+    let key = (clearness.clamp(0.0, 1.0) * 100.0).round() as u32;
+    if let Ok(guard) = CPU_LUT_CACHE.lock() {
+        if let Some((k, ref luts)) = *guard {
+            if k == key {
+                return Arc::clone(luts);
+            }
+        }
+    }
+    let luts = Arc::new(AtmoLuts::bake(key as f32 / 100.0));
+    if let Ok(mut guard) = CPU_LUT_CACHE.lock() {
+        *guard = Some((key, Arc::clone(&luts)));
+    }
+    luts
+}
+
+/// Evaluate the 16-step Hillaire 2020 physical sky radiance on the CPU (matching `sky.wesl`
+/// `eval_physical_sky` 1:1).
+pub fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
+    let d = dir.normalize_or(Vec3::Y);
+    let s = sun_dir.normalize_or(Vec3::Y);
+    let c_clamped = clearness.clamp(0.0, 1.0);
+    let d_sky = if d.y < 0.004 {
+        let h2 = d.x * d.x + d.z * d.z;
+        let h_dir = if h2 > 1e-8 { Vec3::new(d.x, 0.0, d.z) / h2.sqrt() } else { Vec3::X };
+        (h_dir + Vec3::new(0.0, 0.004, 0.0)).normalize()
+    } else {
+        d
+    };
+    let mu_v = d_sky.y.max(0.004);
+    let cos_t = d_sky.dot(s).clamp(-1.0, 1.0);
+
+    let luts = cached_luts(c_clamped);
+    let beta_m_s = mie_scattering(c_clamped);
+    let beta_m_e = mie_extinction(c_clamped);
+    let phase_r = (3.0 / (16.0 * PI)) * (1.0 + cos_t * cos_t);
+    let g = mie_g(c_clamped);
+    let hg_d = (1.0 + g * g - 2.0 * g * cos_t).max(0.025);
+    let phase_m = (3.0 / (8.0 * PI)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * hg_d.sqrt());
+
+    let r0 = ATMO_RE + ATMO_H0;
+    let t_max = ray_sphere_exit(r0, mu_v, ATMO_RA);
+    let mut accum = Vec3::ZERO;
+    let mut trans_v = Vec3::ONE;
+    let mut prev_t = 0.0f32;
+    const STEPS: usize = 16;
+    for i in 0..STEPS {
+        let u = (i + 1) as f32 / STEPS as f32;
+        let cur_t = t_max * u * u;
+        let dt = cur_t - prev_t;
+        let mid_t = 0.5 * (prev_t + cur_t);
+        prev_t = cur_t;
+
+        let p = Vec3::new(d_sky.x * mid_t, r0 + d_sky.y * mid_t, d_sky.z * mid_t);
+        let r = p.length();
+        let h = (r - ATMO_RE).max(0.0);
+        let (rho_r, rho_m, rho_o) = medium_densities(h);
+        let mu_s = (p.dot(s) / r.max(1.0)).clamp(-1.0, 1.0);
+
+        let t_sun = luts.sample_transmittance(r, mu_s);
+        let psi_ms = luts.sample_multiscatter(h, mu_s);
+        let scat_r = BETA_R * rho_r;
+        let scat_m = Vec3::splat(beta_m_s * rho_m);
+        let ext = scat_r + Vec3::splat(beta_m_e * rho_m) + BETA_O * rho_o;
+        let step_t = Vec3::new((-ext.x * dt).exp(), (-ext.y * dt).exp(), (-ext.z * dt).exp());
+
+        let single = t_sun * (scat_r * phase_r + scat_m * phase_m);
+        let multi = (scat_r + scat_m) * psi_ms;
+        let s_tot = single + multi;
+        let integ = (s_tot - s_tot * step_t) / ext.max(Vec3::splat(1e-6));
+        accum += trans_v * integ;
+        trans_v *= step_t;
+    }
+
+    let night = Vec3::new(0.0007, 0.0016, 0.0040) * (0.6 + 0.5 * (1.0 - mu_v).powi(2));
+    let mut sky = accum * ATMO_SUN_IRRADIANCE + night;
+    if d.y < 0.0 {
+        let ground_tint = smoothstep(0.0, 0.15, -d.y);
+        sky = sky.lerp(sky * Vec3::new(0.30, 0.24, 0.17), ground_tint);
+    }
+    sky
+}
+
+/// GPU resource holding the packed `256 × 96` `Rgba16Float` Hillaire 2020 atmosphere LUT
+/// handle shared by `SkyDisplay` (`sky.wesl`) and `PhysicalAerialPlugin`.
+#[derive(Resource, Default)]
+pub struct AtmoLutState {
+    pub handle: Option<Handle<Image>>,
+    last_clearness: Option<f32>,
+    bytes: Vec<u8>,
+    sent: u64,
+}
+
+#[derive(Resource, Default)]
+struct AtmoLutUpload {
+    pending: Option<(Handle<Image>, Vec<u8>)>,
+    last_sent: u64,
+}
+
+pub struct AtmoLutsPlugin;
+
+impl Plugin for AtmoLutsPlugin {
+    fn build(&self, app: &mut App) {
+        if !nvf_assets::authored::physical_pbr() {
+            return;
+        }
+        app.init_resource::<AtmoLutState>()
+            .add_systems(Startup, init_atmo_lut_image)
+            .add_systems(Update, update_atmo_lut.after(crate::sky::update_sky));
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render
+                .init_resource::<AtmoLutUpload>()
+                .add_systems(ExtractSchedule, extract_atmo_lut)
+                .add_systems(Render, write_atmo_lut.in_set(RenderSystems::PrepareResources));
+        }
+    }
+}
+
+fn init_atmo_lut_image(mut state: ResMut<AtmoLutState>, mut images: ResMut<Assets<Image>>) {
+    let luts = cached_luts(1.0);
+    luts.pack_rgba16f(&mut state.bytes);
+    let mut img = Image::new(
+        Extent3d { width: LUT_WIDTH, height: LUT_HEIGHT, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        state.bytes.clone(),
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Nearest,
+        ..Default::default()
+    });
+    state.handle = Some(images.add(img));
+    state.last_clearness = Some(1.0);
+}
+
+fn update_atmo_lut(
+    sky: Option<Res<crate::sky::SkyState>>,
+    mut state: ResMut<AtmoLutState>,
+    mut mats: ResMut<Assets<crate::sky::SkyMaterial>>,
+    sky_parts: Query<&MeshMaterial3d<crate::sky::SkyMaterial>>,
+) {
+    let Some(sky) = sky else { return };
+    let Some(handle) = state.handle.clone() else { return };
+    // Ensure every SkyMaterial binds the shared packed atmosphere LUT.
+    for mat_h in &sky_parts {
+        if let Some(mat) = mats.get(&mat_h.0) {
+            if mat.extension.atmo_lut.as_ref() != Some(&handle) {
+                if let Some(mut m) = mats.get_mut(&mat_h.0) {
+                    m.extension.atmo_lut = Some(handle.clone());
+                }
+            }
+        }
+    }
+    let clearness = sky.physical_sky_clearness();
+    if state.last_clearness.is_some_and(|prev| (prev - clearness).abs() < CLEARNESS_STEP) {
+        return;
+    }
+    let luts = cached_luts(clearness);
+    luts.pack_rgba16f(&mut state.bytes);
+    state.last_clearness = Some(clearness);
+    state.sent += 1;
+}
+
+fn extract_atmo_lut(state: Extract<Option<Res<AtmoLutState>>>, mut upload: ResMut<AtmoLutUpload>) {
+    let Some(state) = state.as_deref() else { return };
+    if state.sent == upload.last_sent {
+        return;
+    }
+    if let Some(handle) = state.handle.clone() {
+        upload.pending = Some((handle, state.bytes.clone()));
+        upload.last_sent = state.sent;
+    }
+}
+
+fn write_atmo_lut(
+    mut upload: ResMut<AtmoLutUpload>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+    queue: Res<RenderQueue>,
+) {
+    let Some((handle, bytes)) = upload.pending.take() else { return };
+    let Some(gpu) = gpu_images.get(handle.id()) else {
+        upload.pending = Some((handle, bytes));
+        return;
+    };
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            texture: &gpu.texture,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        &bytes,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(LUT_WIDTH * BYTES_PER_TEXEL),
+            rows_per_image: Some(LUT_HEIGHT),
+        },
+        Extent3d { width: LUT_WIDTH, height: LUT_HEIGHT, depth_or_array_layers: 1 },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transmittance_uv_round_trips_above_horizon() {
+        for r in [ATMO_RE + 0.1, ATMO_RE + 10.0, ATMO_RE + 60.0] {
+            let mu_horizon = -((r * r - ATMO_RE * ATMO_RE).max(0.0).sqrt() / r);
+            for mu in [mu_horizon + 0.01, 0.0, 0.25, 0.7, 1.0] {
+                let (u, v) = transmittance_uv(r, mu);
+                let (r2, mu2) = uv_to_transmittance_params(u, v);
+                assert!((r - r2).abs() < 1e-2, "r {r} -> {r2}");
+                assert!((mu - mu2).abs() < 1e-2, "r={r} mu {mu} -> {mu2}");
+            }
+        }
+    }
+
+    #[test]
+    fn hillaire_luts_produce_physical_desert_transmittance_and_multiscatter() {
+        let luts = AtmoLuts::bake(1.0);
+        let t_zenith = luts.sample_transmittance(ATMO_RE + ATMO_H0, 1.0);
+        let t_low = luts.sample_transmittance(ATMO_RE + ATMO_H0, 0.08);
+        assert!(t_zenith.x > 0.7 && t_zenith.z > 0.4, "clear overhead transmittance: {t_zenith:?}");
+        assert!(t_low.x > t_low.y && t_low.y > t_low.z, "sunset reddening: {t_low:?}");
+
+        let ms_day = luts.sample_multiscatter(ATMO_H0, 0.5);
+        let ms_night = luts.sample_multiscatter(ATMO_H0, -0.6);
+        assert!(ms_day.x > 0.01 && ms_day.z > ms_day.x, "daytime sky multi-scattering: {ms_day:?}");
+        assert!(ms_night.length() < ms_day.length() * 0.1, "night multi-scattering fades: {ms_night:?}");
+
+        // Clear afternoon desert sky invariants (matching sky.rs desert optics test).
+        let sun = Vec3::new(0.0, 0.5, -0.866).normalize();
+        let zenith = eval_physical_sky(Vec3::Y, sun, 1.0);
+        let horizon = eval_physical_sky(Vec3::new(0.0, 0.05, -1.0).normalize(), sun, 1.0);
+        let luma = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        assert!(zenith.z > zenith.y * 2.0 && zenith.y > zenith.x * 2.0 && zenith.z > zenith.x * 4.0, "cobalt desert zenith: {zenith:?}");
+        assert!(luma(zenith) < luma(horizon), "luminous horizon > zenith: zenith={zenith:?} horizon={horizon:?}");
+    }
+
+    #[test]
+    fn packed_lut_has_expected_rgba16f_size_and_finite_texels() {
+        let luts = AtmoLuts::bake(0.8);
+        let mut bytes = Vec::new();
+        luts.pack_rgba16f(&mut bytes);
+        assert_eq!(bytes.len(), (LUT_WIDTH * LUT_HEIGHT * BYTES_PER_TEXEL) as usize);
+        for chunk in bytes.as_chunks::<2>().0 {
+            let v = f16::from_le_bytes(*chunk).to_f32();
+            assert!(v.is_finite() && v >= 0.0);
+        }
+    }
+}

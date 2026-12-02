@@ -365,25 +365,14 @@ pub(crate) fn physical_directional_gain(interior: bool, sun_up: bool) -> f32 {
     }
 }
 
-/// Earth atmosphere constants (Hillaire EGSR 2020 / Nishita, km) tuned for Mojave elevation (~1.1 km).
-const ATMO_RE: f32 = 6360.0;
-const ATMO_RA: f32 = 6460.0;
-const ATMO_H0: f32 = 1.1;
-const ATMO_HR: f32 = 8.0;
-const ATMO_HM: f32 = 1.0;
-const BETA_R: Vec3 = Vec3::new(4.60e-3, 13.00e-3, 35.50e-3);
-const BETA_O: Vec3 = Vec3::new(1.10e-3, 2.35e-3, 0.06e-3);
-const ATMO_SUN_IRRADIANCE: f32 = 8.2;
-
-fn ray_sphere_exit(r: f32, mu: f32, rad: f32) -> f32 {
-    let disc = (r * r * (mu * mu - 1.0) + rad * rad).max(0.0);
-    (-r * mu + disc.sqrt()).max(0.0)
-}
+/// Earth atmosphere constants (Hillaire EGSR 2020, km) shared with `atmo_luts.rs`.
+const ATMO_RE: f32 = crate::atmo_luts::ATMO_RE;
+const ATMO_RA: f32 = crate::atmo_luts::ATMO_RA;
+const ATMO_H0: f32 = crate::atmo_luts::ATMO_H0;
 
 /// Mojave aerosol Mie scattering coefficient (`/km`) modulated by weather clearness `[0, 1]`.
 pub(crate) fn physical_mie_coeff(clearness: f32) -> f32 {
-    let c = clearness.clamp(0.0, 1.0);
-    14.0e-3 + (1.0e-3 - 14.0e-3) * c
+    crate::atmo_luts::mie_scattering(clearness)
 }
 
 /// Spherical Rayleigh + Mie + Chappuis ozone transmittance from radial altitude `r` (km) toward sun cosine `mu_s`.
@@ -396,82 +385,25 @@ pub(crate) fn physical_sun_transmittance(r: f32, mu_s: f32, beta_m_ext: f32) -> 
             return Vec3::ZERO;
         }
     }
-    let t_max = ray_sphere_exit(r, mu_s, ATMO_RA);
-    let (mut od_r, mut od_m, mut od_o, mut prev_t) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    for j in 0..4 {
-        let u = (j + 1) as f32 / 4.0;
-        let cur_t = t_max * u * u;
-        let dt = cur_t - prev_t;
-        let mid_t = 0.5 * (prev_t + cur_t);
-        prev_t = cur_t;
+    let t_max = crate::atmo_luts::ray_sphere_exit(r, mu_s, ATMO_RA);
+    let steps = 16usize;
+    let dt = t_max / steps as f32;
+    let (mut od_r, mut od_m, mut od_o) = (0.0f32, 0.0f32, 0.0f32);
+    for j in 0..steps {
+        let mid_t = (j as f32 + 0.5) * dt;
         let h = ((r * r + mid_t * mid_t + 2.0 * r * mid_t * mu_s).max(0.0).sqrt() - ATMO_RE).max(0.0);
-        od_r += (-h / ATMO_HR).exp() * dt;
-        od_m += (-h / ATMO_HM).exp() * dt;
-        od_o += (1.0 - (h - 25.0).abs() / 15.0).max(0.0) * dt;
+        let (rho_r, rho_m, rho_o) = crate::atmo_luts::medium_densities(h);
+        od_r += rho_r * dt;
+        od_m += rho_m * dt;
+        od_o += rho_o * dt;
     }
-    let tau = BETA_R * od_r + Vec3::splat(beta_m_ext * od_m) + BETA_O * od_o;
+    let tau = crate::atmo_luts::BETA_R * od_r + Vec3::splat(beta_m_ext * od_m) + crate::atmo_luts::BETA_O * od_o;
     Vec3::new((-tau.x).exp(), (-tau.y).exp(), (-tau.z).exp()) * earth_vis
 }
 
-/// 8-step quadratic spherical Rayleigh/Mie/Ozone sky radiance matching `sky.wesl` `eval_physical_sky`.
+/// 16-step Hillaire 2020 multi-scattering spherical sky radiance matching `sky.wesl` `eval_physical_sky`.
 pub(crate) fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
-    let d = dir.normalize_or(Vec3::Y);
-    let s = sun_dir.normalize_or(Vec3::Y);
-    let c_clamped = clearness.clamp(0.0, 1.0);
-    let d_sky = if d.y < 0.004 {
-        let h2 = d.x * d.x + d.z * d.z;
-        let h_dir = if h2 > 1e-8 { Vec3::new(d.x, 0.0, d.z) / h2.sqrt() } else { Vec3::X };
-        (h_dir + Vec3::new(0.0, 0.004, 0.0)).normalize()
-    } else {
-        d
-    };
-    let mu_v = d_sky.y.max(0.004);
-    let cos_t = d_sky.dot(s).clamp(-1.0, 1.0);
-
-    let beta_m_s = physical_mie_coeff(c_clamped);
-    let beta_m_e = beta_m_s * 1.11;
-    let phase_r = (3.0 / (16.0 * PI)) * (1.0 + cos_t * cos_t);
-    let g = 0.68 + 0.14 * c_clamped;
-    let hg_d = (1.0 + g * g - 2.0 * g * cos_t).max(0.025);
-    let phase_m = (3.0 / (8.0 * PI)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * hg_d.sqrt());
-
-    let r0 = ATMO_RE + ATMO_H0;
-    let t_max = ray_sphere_exit(r0, mu_v, ATMO_RA);
-    let mut accum = Vec3::ZERO;
-    let mut trans_v = Vec3::ONE;
-    let mut prev_t = 0.0f32;
-    for i in 0..8 {
-        let u = (i + 1) as f32 / 8.0;
-        let cur_t = t_max * u * u;
-        let dt = cur_t - prev_t;
-        let mid_t = 0.5 * (prev_t + cur_t);
-        prev_t = cur_t;
-        let p = Vec3::new(d_sky.x * mid_t, r0 + d_sky.y * mid_t, d_sky.z * mid_t);
-        let r = p.length();
-        let h = (r - ATMO_RE).max(0.0);
-        let rho_r = (-h / ATMO_HR).exp();
-        let rho_m = (-h / ATMO_HM).exp();
-        let rho_o = (1.0 - (h - 25.0).abs() / 15.0).max(0.0);
-        let mu_s = (p.dot(s) / r.max(1.0)).clamp(-1.0, 1.0);
-        let t_sun = physical_sun_transmittance(r, mu_s, beta_m_e);
-        let ext = BETA_R * rho_r + Vec3::splat(beta_m_e * rho_m) + BETA_O * rho_o;
-        let step_t = Vec3::new((-ext.x * dt).exp(), (-ext.y * dt).exp(), (-ext.z * dt).exp());
-        let ms_sun = smoothstep(-0.10, 0.20, mu_s);
-        let scat = BETA_R * (rho_r * phase_r) + Vec3::splat(beta_m_s * rho_m * phase_m);
-        let ms = (BETA_R * rho_r + Vec3::splat(beta_m_s * rho_m)) * (0.022 / (4.0 * PI) * ms_sun);
-        let s_tot = t_sun * scat + ms;
-        let integ = (s_tot - s_tot * step_t) / ext.max(Vec3::splat(1e-6));
-        accum += trans_v * integ;
-        trans_v *= step_t;
-    }
-
-    let night = Vec3::new(0.0007, 0.0016, 0.0040) * (0.6 + 0.5 * (1.0 - mu_v).powi(2));
-    let mut sky = accum * ATMO_SUN_IRRADIANCE + night;
-    if d.y < 0.0 {
-        let ground_tint = smoothstep(0.0, 0.15, -d.y);
-        sky = sky.lerp(sky * Vec3::new(0.30, 0.24, 0.17), ground_tint);
-    }
-    sky
+    crate::atmo_luts::eval_physical_sky(dir, sun_dir, clearness)
 }
 
 /// Light level that makes a colour of 1.0 light a white surface to 1.0 on screen: the
@@ -498,6 +430,10 @@ pub struct SkyDisplay {
     #[texture(103)]
     #[sampler(104)]
     pub glare_texture: Option<Handle<Image>>,
+    /// Packed 256×96 Rgba16Float Hillaire 2020 transmittance + multi-scattering LUT (atmo_luts.rs).
+    #[texture(105)]
+    #[sampler(106)]
+    pub atmo_lut: Option<Handle<Image>>,
 }
 
 /// What the sky's parts take besides their own colour (sky.wesl): the sky level, linear

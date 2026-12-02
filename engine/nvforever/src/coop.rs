@@ -213,6 +213,9 @@ pub const FRIENDLY_FIRE_ENV: &str = "NVF_COOP_FRIENDLY_FIRE";
 /// Another player up within this distance (same place) can come and revive a downed one
 /// [design].
 const ALONE_NEAR: f32 = 8192.0;
+/// How long a knocked-down body is left to get up once its player's does (seconds): the
+/// get-up clip is about 2 s, and the ragdoll may take a moment to start it [design].
+const KNOCK_GETUP_SECS: f32 = 6.0;
 /// A puppet holds its aim this long after an attack, aimed or not (seconds).
 const AIM_AFTER_ATTACK: f32 = 1.5;
 /// Env var: a guest's game a load restarts goes to its host again (`rejoin`).
@@ -364,6 +367,8 @@ pub(crate) struct Coop {
     /// References whose every body in the world is taken away on the next frame ([`draw`]:
     /// players who left), and when the bodies were last checked for strays.
     strays: Vec<u32>,
+    /// References of players who left while knocked down: their knock-out is cleared.
+    unknock: Vec<u32>,
     swept_at: f32,
     /// A guest's: its own actors near the host that the host's world does not have, since
     /// when each has not been heard of, and those it disabled ([`not_in_hosts_world`]).
@@ -485,6 +490,7 @@ impl Coop {
             revive_offer: None,
             revived_by: None,
             strays: Vec::new(),
+            unknock: Vec::new(),
             swept_at: 0.0,
             unheard: HashMap::new(),
             hidden: HashSet::new(),
@@ -601,7 +607,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
-            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
+            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
             .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
     }
 }
@@ -1389,6 +1395,11 @@ struct Peer {
     actor: Option<FormId>,
     /// Down, as last seen ([`downed`]); drawn anew (standing) on the next frame.
     down: bool,
+    /// Its body is drawn knocked down here (a duel's loser, a push), not dead.
+    knocked: bool,
+    /// Until when (seconds of `Time`) a knocked-down body is left to get up (its get-up
+    /// clip is not cut short by drawing the player standing).
+    getup_until: f32,
     redraw: bool,
     /// Every body of this player in the world is taken away before it is drawn again
     /// ([`Peer::undraw`]).
@@ -1497,6 +1508,8 @@ struct Doing<'w> {
     /// The furniture holding the player (`nvf_play::furniture`).
     seat: Option<Res<'w, nvf_play::furniture::PlayerSeat>>,
     knockdown: Option<Res<'w, crate::player_knockdown::PlayerKnockdown>>,
+    /// This player's Pip-Boy: up or not goes out in its state (the others raise its puppet's arm).
+    pipboy: Option<Res<'w, nvf_play::pipboy::PipBoy>>,
     /// The emote this player plays (`emote_play`).
     emote: Option<Res<'w, crate::emote_play::LocalEmote>>,
 }
@@ -1546,6 +1559,7 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
         s.light = doing.flashlight_look.as_deref().copied().unwrap_or_default().wire(nvf_play::interface::pipboy_rgb());
     }
     s.flags = flags;
+    s.pipboy = if doing.pipboy.as_deref().is_some_and(|p| p.open()) { PIPBOY_UP } else { 0 };
     if doing.phys.as_ref().and_then(|p| p.player.as_ref()).is_some_and(|c| c.swimming) {
         s.more |= net::more_flag::SWIMMING;
     }
@@ -1930,6 +1944,9 @@ fn take_events(
                         commands.entity(e).despawn();
                     }
                     coop.strays.extend(p.references(id));
+                    if p.knocked {
+                        coop.unknock.extend(p.references(id));
+                    }
                     if id != 0 {
                         notes.push(trf("{name} left", &[("name", &label(id, &p.name))]));
                     }
@@ -2238,7 +2255,7 @@ fn draw(
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<crate::furniture::OnFurniture>>,
     mut holds: Query<&mut WeaponHold>,
     dressed: Query<(Option<&PuppetEquipment>, Has<Puppet>)>,
-    (mut fighters, mut attacks, main_menu, mut shots): (ResMut<Fighters>, MessageWriter<PlayAttack>, Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<PuppetShot>),
+    (mut fighters, mut attacks, main_menu, mut shots, mut fired, combat): (ResMut<Fighters>, MessageWriter<PlayAttack>, Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<PuppetShot>, MessageWriter<nvf_play::combat::ShotFired>, Option<Res<nvf_play::combat::Combat>>),
     (sfx, listener, mut sounds, lying, seats, second): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Query<(), Or<(With<Dying>, With<crate::ragdoll::Corpse>)>>, Query<(Has<crate::furniture::SitOn>, Has<crate::furniture::OnFurniture>, Has<crate::furniture::GetUp>)>, Option<Res<SecondListener>>),
 ) {
     let (Ok(world_root), Some(loc)) = (root.single(), loc) else { return };
@@ -2284,7 +2301,7 @@ fn draw(
         if p.rising.is_some() && p.root.is_some() && !p.redraw {
             continue;
         }
-        if std::mem::take(&mut p.redraw) || (lies && !newest.has(flag::DOWN)) {
+        if std::mem::take(&mut p.redraw) || (lies && !newest.has(flag::DOWN) && !newest.has(flag::LYING) && now >= p.getup_until) {
             if lies {
                 info!("co-op: {} is up: drawn standing", label(id, &p.name));
             }
@@ -2348,6 +2365,12 @@ fn draw(
         }
         if let Some(weapon) = act(&mut commands, e, reference, p, newest, now, actor_world.as_deref(), &mut actors, &mut holds, &dressed, &mut fighters, &mut attacks) {
             shots.write(PuppetShot { shooter: FormId(reference), weapon });
+            // Its muzzle flash and light, drawn from the weapon's own projectile as an
+            // NPC's shot is (`shot_fx`): only the look, the shot itself is its game's.
+            if let Some(projectile) = combat.as_deref().and_then(|c| c.forms.chain(weapon, None)?.projectile) {
+                let (eye, dir) = shot_ray(feet, newest.yaw, newest.pitch);
+                fired.write(nvf_play::combat::ShotFired { projectile, weapon, shooter: FormId(reference), at: Some(eye), dir: Some(dir), mods: 0 });
+            }
             if let Some(s) = shot_sound(sfx.as_deref(), listener.as_deref(), second.as_deref(), weapon, feet) {
                 debug!("co-op: {} fires {weapon}: sound {}", label(id, &p.name), s.sound);
                 sounds.write(s);
@@ -3182,10 +3205,8 @@ fn follow_npcs(
             // fired here, the host's hit comes as the host deals it.
             let projectile = weapon.filter(|_| !melee).and_then(|w| combat.as_deref()?.forms.chain(w, None)?.projectile);
             if let (Some(w), Some(projectile)) = (weapon, projectile) {
-                let eye = [s.feet[0], s.feet[1], s.feet[2] + 100.0];
-                let (sy, cy) = s.heading.sin_cos();
-                let (sp, cp) = s.pitch.sin_cos();
-                fired.write(nvf_play::combat::ShotFired { projectile, weapon: w, shooter: FormId(r), at: Some(eye), dir: Some([sy * cp, cy * cp, -sp]), mods: 0 });
+                let (eye, dir) = shot_ray(s.feet, s.heading, s.pitch);
+                fired.write(nvf_play::combat::ShotFired { projectile, weapon: w, shooter: FormId(r), at: Some(eye), dir: Some(dir), mods: 0 });
             }
         }
     }
@@ -3756,6 +3777,28 @@ fn lines_in(lines: &[net::LineView], ago: f32, me: Option<u8>) -> Vec<fnv_game::
 #[derive(Resource, Default, Debug, PartialEq)]
 pub struct LitPuppets(pub std::collections::HashSet<u32>);
 
+/// [`PlayerState::pipboy`] of a Pip-Boy that is up (the full one).
+const PIPBOY_UP: u8 = 2;
+
+/// The puppets whose players have their Pip-Boy up and are in this place: their arms are
+/// raised (`puppet_pipboy.rs`). Not one that is down or lost.
+fn peer_pipboys(coop: Res<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<crate::puppet_pipboy::PeerPipboys>>) {
+    let Some(mut out) = out else { return };
+    let here = loc.as_deref().map(place_of);
+    let mut want: Vec<u32> = coop
+        .peers
+        .iter()
+        .filter_map(|(&id, p)| {
+            let s = p.samples.back().map(|&(_, s)| s)?;
+            (Some(s.place) == here && !p.lost && s.pipboy == PIPBOY_UP && !s.has(flag::DOWN)).then(|| p.reference(id))
+        })
+        .collect();
+    want.sort_unstable();
+    if out.0 != want {
+        out.0 = want;
+    }
+}
+
 /// Each other player's flashlight, on their puppet where its eyes are (`flashlight.rs`),
 /// while it is on and the player is in this place, with their own look
 /// (`PlayerState::light`; made again when it changes).
@@ -3921,6 +3964,12 @@ fn downed_body(
             c.push(n.into());
         }
     };
+    // Players who left while knocked down: the reference is no longer knocked out.
+    for r in std::mem::take(&mut coop.unknock) {
+        let e = g.extra.entry(FormId(r)).or_default();
+        e.unconscious = false;
+        e.knocked_out = None;
+    }
     // The others' puppets: down, they lie down as the dead do; up, they are drawn anew.
     for (&id, p) in coop.peers.iter_mut() {
         let Some(&(_, s)) = p.samples.back() else { continue };
@@ -3928,6 +3977,33 @@ fn downed_body(
         // A player up is never dead here, whatever happened while it was down.
         if !down && !p.down && g.is_dead(FormId(p.reference(id))) {
             g.extra.entry(FormId(p.reference(id))).or_default().dead = false;
+        }
+        // Knocked down, not down: its game says its body lies (`flag::LYING`; a duel's loser
+        // thrown, a push), so its body lies here too, as a knocked-out actor's does
+        // (`knockouts.rs` draws the fall), and gets up here when its own does
+        // [observed: buckallobill, in game, FNV 1.4.0.525: the loser's game ragdolled it,
+        // the others saw it standing].
+        // Not while it is being revived (`revive`): its game keeps saying lying then too.
+        let lying = s.has(flag::LYING) && !down && !p.down && p.rising.is_none();
+        if lying != p.knocked {
+            p.knocked = lying;
+            if !lying {
+                p.getup_until = now + KNOCK_GETUP_SECS;
+            }
+            let r = FormId(p.reference(id));
+            let at = g.time;
+            let e = g.extra.entry(r).or_default();
+            if lying {
+                e.knocked_out = Some(fnv_game::unconscious::KnockOut { cause: fnv_game::unconscious::Cause::KnockedDown, at, facing_up: None, held: false, rising: None, pushed: false, shove: None });
+                e.unconscious = true;
+                info!("co-op: {} lies knocked down: its body falls here too", label(id, &p.name));
+            } else {
+                e.unconscious = false;
+                if let Some(k) = e.knocked_out.as_mut().filter(|k| k.lying()) {
+                    k.rising = Some(at);
+                    info!("co-op: {} gets up from being knocked down: its body gets up here too", label(id, &p.name));
+                }
+            }
         }
         if down == p.down {
             continue;
@@ -4057,6 +4133,15 @@ fn unlock(sim: &mut nvf_play::sim::SimState, g: &mut fnv_game::Game, r: FormId, 
     locked
 }
 
+/// Where a shot of an actor standing at `feet`, facing the compass `heading` and looking
+/// `pitch` (positive up, as `PlayerState` has it; an NPC's passes its own) leaves, and its way (unit, game space): the eyes' height above
+/// the feet, along the look. Only for the flash drawn when no marker is found.
+fn shot_ray(feet: [f32; 3], heading: f32, pitch: f32) -> ([f32; 3], [f32; 3]) {
+    let (sy, cy) = heading.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    ([feet[0], feet[1], feet[2] + 100.0], [sy * cp, cy * cp, sp])
+}
+
 /// Make a drawn puppet do what its player's newest state says (module notes). A new
 /// attack with a gun gives the gun, for the shot to be heard.
 #[allow(clippy::too_many_arguments)]
@@ -4149,6 +4234,15 @@ fn state_line(id: u8, s: &PlayerState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_leaves_the_eyes_along_the_compass_heading_and_pitch() {
+        let (eye, dir) = shot_ray([10.0, 20.0, 30.0], std::f32::consts::FRAC_PI_2, 0.0);
+        assert_eq!(eye, [10.0, 20.0, 130.0]);
+        assert!((dir[0] - 1.0).abs() < 1e-5 && dir[1].abs() < 1e-5 && dir[2].abs() < 1e-5, "east: {dir:?}");
+        let (_, down) = shot_ray([0.0; 3], 0.0, std::f32::consts::FRAC_PI_4);
+        assert!(down[2] > 0.7 && down[1] > 0.7, "looking up: {down:?}");
+    }
 
     #[test]
     fn solo_plugin_leaves_coop_idle_until_a_lobby_is_requested() {
@@ -4325,6 +4419,37 @@ mod tests {
 
     fn lit(look: net::LightLook) -> PlayerState {
         PlayerState { flags: flag::LIGHT, light: look, ..PlayerState::at(Place::Exterior(0xA001), [0.0, 0.0, 0.0], 0.0) }
+    }
+
+    /// The puppets whose players have their Pip-Boy up are the ones whose arms are raised:
+    /// not one that is away, down, lost or has it down.
+    #[test]
+    fn a_players_pipboy_up_raises_their_puppets_arm_here_only() {
+        let mut app = App::new();
+        app.init_resource::<crate::puppet_pipboy::PeerPipboys>();
+        app.insert_resource(Location { world: 0xA001, interior: None });
+        app.insert_resource(Coop::new("A".into()));
+        app.add_systems(Update, peer_pipboys);
+        let up = PlayerState { pipboy: PIPBOY_UP, ..PlayerState::at(Place::Exterior(0xA001), [0.0; 3], 0.0) };
+        let wants = |app: &App| app.world().resource::<crate::puppet_pipboy::PeerPipboys>().0.clone();
+        set_peer(&mut app, Some(up));
+        app.update();
+        assert_eq!(wants(&app), vec![PUPPET_REF + 1], "up and here: raised");
+        for not in [
+            PlayerState { pipboy: 0, ..up },
+            PlayerState { pipboy: 1, ..up },
+            PlayerState { place: Place::Exterior(0xB002), ..up },
+            PlayerState { flags: flag::DOWN, ..up },
+        ] {
+            set_peer(&mut app, Some(not));
+            app.update();
+            assert!(wants(&app).is_empty(), "{not:?}");
+        }
+        set_peer(&mut app, Some(up));
+        app.update();
+        app.world_mut().resource_mut::<Coop>().peers.get_mut(&1).unwrap().lost = true;
+        app.update();
+        assert!(wants(&app).is_empty(), "lost");
     }
 
     #[test]

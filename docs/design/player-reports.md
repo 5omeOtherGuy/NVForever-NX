@@ -324,7 +324,9 @@ yet, #5086).
   procedural scene's `workload`. Not the per-frame list, the raw GPU samples or the
   route's camera keys. The conditions are hardware, driver and setting names and numbers
   (with `--benchmark-settings stored`, also the Graphics and Display rows read from
-  `NVForever.ini` as key and value, `settings`, and `no_stored_rows`; benchmark-mode.md),
+  `NVForever.ini` as key and value, `settings`, and `no_stored_rows`; whether the
+  performance overlay was drawn, `overlay`; with `--benchmark-quality`, the quality preset's
+  name and its rows as key and value, `quality`; benchmark-mode.md),
   and the plugins, each cut to its file name (a `--plugins` given with a path sends only
   the name; §3.1 `load_order` names plugins so). A custom route's scene ids are the
   player's own text, limited to 1-48 characters of `a-z`, `0-9` and `-`. The whole text then

@@ -740,7 +740,8 @@ pub(crate) fn update_grade(
         info!("motion blur: {text}");
         mods.motion_shown = text;
     }
-    let pipboy = pip.filter(|p| p.on_arm()).map_or(0.0, |p| crate::player_body::pipboy_ease(p.clip_time));
+    // The live Pip-Boy (the glance) keeps the world sharp [design, #5023].
+    let pipboy = pip.filter(|p| p.on_arm() && !p.live).map_or(0.0, |p| crate::player_body::pipboy_ease(p.clip_time));
     let (pip_blur, sharp) = match near {
         Some(n) if pipboy > 0.0 => (PIPBOY_BLUR * pipboy, n / PIPBOY_SHARP),
         _ => (0.0, 0.0),

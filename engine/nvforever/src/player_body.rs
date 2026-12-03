@@ -2392,10 +2392,7 @@ fn ensure_body(
                 // move its parts [observed: the clips' tracks on `##Slide`, `##Clip`,
                 // `##MinigunBarrel` name nodes of the weapon models; animation.md §9.8].
                 let local = |a: &Affine3A| Transform::from_matrix(Mat4::from(*a));
-                let part_nodes: Vec<Entity> = pm.nodes.iter().map(|n| commands.spawn((local(&n.local), Visibility::Inherited)).id()).collect();
-                for (n, e) in pm.nodes.iter().zip(&part_nodes) {
-                    commands.entity(n.parent.map_or(holder, |p| part_nodes[p])).add_child(*e);
-                }
+                let part_nodes = spawn_weapon_nodes(&mut commands, holder, &pm.nodes);
                 let mut extra: Vec<ExtraNode> = Vec::new();
                 // Each node's place among the extra nodes, if it has a name.
                 let extra_of: Vec<Option<usize>> = pm
@@ -2482,6 +2479,23 @@ fn ensure_body(
             None => warn!("player weapon {path}: model not loaded"),
         }
     }
+}
+
+/// Keep the authored transform tree under its weapon holder. The animator and
+/// the scene mirror use the same entities [design, #5524].
+pub(super) fn spawn_weapon_nodes(commands: &mut Commands, holder: Entity, nodes: &[nvf_assets::model::ModelNode]) -> Vec<Entity> {
+    let entities: Vec<_> = nodes.iter().map(|node| {
+        let transform = Transform::from_matrix(Mat4::from(node.local));
+        let mut entity = commands.spawn((transform, Visibility::Inherited));
+        if let Some(name) = &node.name {
+            entity.insert(Name::new(name.clone()));
+        }
+        entity.id()
+    }).collect();
+    for (node, &entity) in nodes.iter().zip(&entities) {
+        commands.entity(node.parent.map_or(holder, |parent| entities[parent])).add_child(entity);
+    }
+    entities
 }
 
 /// Summary line logged when a player weapon model is attached (#3282).

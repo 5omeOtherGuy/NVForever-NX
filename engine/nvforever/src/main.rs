@@ -2267,6 +2267,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
         // The console's lines go to the run log too (crash.rs).
         .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
+        // A handoff's wait before the GPU device, logged before the renderer opens it.
+        .add_after::<bevy::log::LogPlugin>(handoff::BeforeGpuLogPlugin)
         .set(WindowPlugin {
             // Desktop screenshots use exact pixels; Android UI follows its display density.
             primary_window: Some(Window {
@@ -2955,7 +2957,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 Some(Err(e)) => warn!("handoff: started as the new run, but cannot tell the old run so ({}: {e}); it ends after {} s", handoff::started_marker(&file).display(), handoff::JOIN_WAIT_SECS),
                 _ => info!("handoff: started as the new run (ready file {})", file.display()),
             }
-            app.insert_resource(handoff::Hidden::new(file, args.window_maximized)).add_systems(First, handoff::watch_old_run).add_systems(Startup, handoff::log_before_gpu);
+            app.insert_resource(handoff::Hidden::new(file, args.window_maximized)).add_systems(First, handoff::watch_old_run);
             // The save waits from the first frame, not only once `hold_restore` has run:
             // the first frame's Update takes seconds (7.2 s observed), long enough for the
             // script data to come in during it, and `run_scripts` took it, putting the

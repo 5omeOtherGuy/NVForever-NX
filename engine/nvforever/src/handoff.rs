@@ -761,7 +761,19 @@ pub fn before_gpu(file: &Path) {
     *BEFORE_GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
 }
 
-/// Log what [`before_gpu`] came to (a startup system: the log is not up before).
+/// Logs what [`before_gpu`] came to as soon as the log is up: added right after Bevy's
+/// `LogPlugin` and so before `RenderPlugin`, whose device (and its `AdapterInfo` line) comes
+/// after. In the log the wait's line then stands before the device it held back, as it
+/// happened; logged from a startup system it came after the adapter line (#5533).
+pub struct BeforeGpuLogPlugin;
+
+impl Plugin for BeforeGpuLogPlugin {
+    fn build(&self, _app: &mut App) {
+        log_before_gpu();
+    }
+}
+
+/// Log what [`before_gpu`] came to (once: it is taken).
 pub fn log_before_gpu() {
     match BEFORE_GPU.lock().unwrap_or_else(|e| e.into_inner()).take() {
         Some((true, n)) => info!("handoff: {n}"),

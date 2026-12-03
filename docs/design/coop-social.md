@@ -114,6 +114,10 @@ that are not the connection's or the screen's:
 
 - **Emotes**: the wheel's eight slots, a slot then its emote (each player's own, kept in their
   home: `crate::emotes::EmoteSlots`).
+  The list of emotes for a slot scrolls with the cursor (Up/Down, Page Up/Down, Home/End, the mouse
+  wheel; the window always holds the cursor), marks the emote now in the slot "(this slot)" and
+  any other slot that has an emote (choosing it swaps the two); one press assigns and returns to
+  the slots, Back/Esc steps out one level.
 - **Progression**: a guest's Quest Sync and Questlines (each player's own: whether the host's
   quest progress also counts in their own save). The host has none to set: its game is the
   shared one.

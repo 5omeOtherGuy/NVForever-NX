@@ -2426,6 +2426,7 @@ name = "简体中文"
 "Slot {n}: {name}. Choose its emote:" = "栏位 {n}:{name}。选择它的表情:"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "表情轮盘的栏位。先选一个栏位,再选放进去的表情。"
 "slot" = "栏位"
+"this slot" = "此栏位"
 # [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra Co-op Games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
 "Extra Co-op Games" = "额外合作游戏"
 "On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "开:显示 NVForever 新增、原版没有的游戏(掰手腕、拼酒、与玩家对战的卡拉万)。关:一个也不显示。主机的选择对所有人生效。"

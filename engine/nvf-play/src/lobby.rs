@@ -800,7 +800,9 @@ fn input(
     sync: Option<Res<QuestSyncView>>,
     mut split: Option<ResMut<crate::split_screen::SplitScreen>>,
     (mut loadout, book, talk, extra): (Option<ResMut<crate::emotes::EmoteSlots>>, Option<Res<crate::emotes::EmoteBook>>, Option<Res<crate::coop_talk::TalkGuard>>, Option<Res<crate::extra_games::ExtraGames>>),
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
 ) {
+    let wheel_notches: f32 = wheel.read().map(|w| if w.unit == bevy::input::mouse::MouseScrollUnit::Line { w.y } else { w.y / 40.0 }).sum();
     screen.frame = frames.map_or(screen.frame.wrapping_add(1), |f| f.0);
     if let Some(l) = loadout.as_deref() {
         if screen.loadout != l.slots {
@@ -1064,6 +1066,18 @@ fn input(
     }
     if keys.any_just_pressed([KeyCode::ArrowDown, KeyCode::ArrowRight]) {
         screen.selected = (screen.selected + 1) % list.len();
+    }
+    // The Emotes menu's long lists: Page Up and Down, Home and End, and the mouse wheel move
+    // the cursor too, and the window follows it [design].
+    if screen.mode == Some(Mode::Options) && screen.emotes.is_some() {
+        for (key, jump) in [(KeyCode::PageUp, EmoteJump::PageUp), (KeyCode::PageDown, EmoteJump::PageDown), (KeyCode::Home, EmoteJump::Home), (KeyCode::End, EmoteJump::End)] {
+            if keys.just_pressed(key) {
+                screen.selected = emote_jump(screen.selected, list.len(), jump);
+            }
+        }
+        if wheel_notches.abs() >= 1.0 {
+            screen.selected = emote_wheel(screen.selected, list.len(), -wheel_notches.round() as i32);
+        }
     }
     if keys.just_pressed(KeyCode::Escape) {
         chosen = Some(Act::Back);
@@ -1351,6 +1365,49 @@ fn coop_label(on: bool) -> String {
     trf("Co-op: {state}", &[("state", &on_off(on))])
 }
 
+/// How far a jump key moves the cursor in the Emotes menu's lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmoteJump {
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+/// The cursor after a jump key in a list of `len` rows: a page is the rows shown less two
+/// kept for context, and the ends stop the cursor (no wrap) [design].
+fn emote_jump(selected: usize, len: usize, jump: EmoteJump) -> usize {
+    let last = len.saturating_sub(1);
+    let page = EMOTE_ROWS - 2;
+    match jump {
+        EmoteJump::PageUp => selected.saturating_sub(page),
+        EmoteJump::PageDown => (selected + page).min(last),
+        EmoteJump::Home => 0,
+        EmoteJump::End => last,
+    }
+}
+
+/// The cursor after the mouse wheel turned `down` rows (negative: up), stopping at the ends.
+fn emote_wheel(selected: usize, len: usize, down: i32) -> usize {
+    (selected as i64 + i64::from(down)).clamp(0, len.saturating_sub(1) as i64) as usize
+}
+
+/// The first row of the window of [`EMOTE_ROWS`] over `total` rows that has row `at` in the
+/// middle (or as near as the ends allow): the cursor is always inside it.
+fn emote_window(at: usize, total: usize) -> usize {
+    at.saturating_sub(EMOTE_ROWS / 2).min(total.saturating_sub(EMOTE_ROWS))
+}
+
+/// What the emote list says of an emote in the loadout: the slot being set, or another slot
+/// that has it (choosing it there swaps the two).
+fn emote_held(loadout: &[Option<usize>], e: usize, slot: usize) -> String {
+    match loadout.iter().position(|s| *s == Some(e)) {
+        Some(k) if k == slot => format!("   ({})", tr("this slot")),
+        Some(k) => format!("   ({} {})", tr("slot"), k + 1),
+        None => String::new(),
+    }
+}
+
 /// The Emotes menu: the wheel's slots, or (`slot` chosen) the emotes for it by category, a
 /// window of [`EMOTE_ROWS`] round the one chosen.
 fn emote_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, slot: Option<usize>) {
@@ -1372,15 +1429,15 @@ fn emote_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, slot: Option<usize>) {
             if std::mem::take(&mut first) {
                 rows.push(Piece::Line(c.label().to_string(), Shade::Dim));
             }
-            let held = screen.loadout.iter().position(|s| *s == Some(e)).map_or(String::new(), |k| format!("   ({} {})", tr("slot"), k + 1));
+            let held = emote_held(&screen.loadout, e, n);
             rows.push(Piece::Row(Act::Equip(e), format!("  {}{held}", CATALOG[e].name)));
         }
     }
     rows.push(Piece::Row(Act::EmptySlot, format!("  {}", tr("Empty this slot"))));
     let chosen = screen.installed.get(screen.selected).map(|&e| Act::Equip(e)).or((screen.selected == screen.installed.len()).then_some(Act::EmptySlot));
     let at = rows.iter().position(|r| matches!(r, Piece::Row(a, _) if Some(*a) == chosen)).unwrap_or(0);
-    let first = at.saturating_sub(EMOTE_ROWS / 2).min(rows.len().saturating_sub(EMOTE_ROWS));
     let total = rows.len();
+    let first = emote_window(at, total);
     if first > 0 {
         v.push(Piece::Line(trf("  ({n} more above: Up and Down scroll)", &[("n", &first)]), Shade::Dim));
     }
@@ -2473,5 +2530,28 @@ mod tests {
         assert_eq!((screen.emotes, screen.mode), (None, Some(Mode::Options)));
         run_take(&mut screen, &state, &[Act::Back]);
         assert!(!screen.is_open());
+    }
+
+    /// The Emotes list: the window always holds the cursor, jump keys and the wheel stop at the
+    /// ends, and the list says which slot an emote is in.
+    #[test]
+    fn the_emote_list_follows_the_cursor_and_marks_the_slot() {
+        for total in [1, EMOTE_ROWS, EMOTE_ROWS + 1, 40] {
+            for at in 0..total {
+                let first = emote_window(at, total);
+                assert!((first..first + EMOTE_ROWS.min(total)).contains(&at), "row {at} of {total} in view");
+                assert!(first + EMOTE_ROWS <= total.max(EMOTE_ROWS));
+            }
+        }
+        assert_eq!(emote_jump(0, 30, EmoteJump::PageUp), 0);
+        assert_eq!(emote_jump(0, 30, EmoteJump::PageDown), EMOTE_ROWS - 2);
+        assert_eq!(emote_jump(28, 30, EmoteJump::PageDown), 29);
+        assert_eq!((emote_jump(12, 30, EmoteJump::Home), emote_jump(12, 30, EmoteJump::End)), (0, 29));
+        assert_eq!((emote_wheel(0, 30, -3), emote_wheel(28, 30, 5), emote_wheel(4, 30, 2)), (0, 29, 6));
+        assert_eq!(emote_wheel(0, 0, 1), 0);
+        let loadout = [Some(5), None, Some(7)];
+        assert!(emote_held(&loadout, 5, 0).contains(&tr("this slot").to_string()));
+        assert!(emote_held(&loadout, 7, 0).contains('3'), "held by another slot");
+        assert_eq!(emote_held(&loadout, 9, 0), "");
     }
 }

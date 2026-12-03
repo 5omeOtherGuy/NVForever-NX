@@ -1607,6 +1607,28 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   of the weapons' shapes are such shapes, 88.9 % of those masked. 337 lit files set Env
   Map Fade, among them `clutter\junk\sodabottle01.nif` (gap audit §2.1).
 
+  Extensionless slot-4 paths [observed: read-only Fallout: New Vegas 1.4.0.525
+  data scan, 2026-12-02]. A scan of `BSShaderTextureSet` slot 4 in 86,735
+  archived and loose NIF entries and `TX04` in 3,277 plugin `TXST` records found
+  no extensionless path in the base-game or official FNV DLC archives and masters.
+  The [Nova Arizona](https://www.nexusmods.com/newvegas/mods/85915) archive
+  `NovaArizona - Main.bsa` contains
+  `meshes\aznovaarizona\architecture\dolansprings\azdolanspringsstorewindow.nif`.
+  In that model, `NV_GenStoreWindow:6` uses shader block 13 with Environment_Mapping
+  set and texture-set block 14, whose slot 4 names `textures\effects\shinybright_e`.
+  A loose `meshes\clutter\junk\toolbox01.nif` of unattributed origin names
+  `textures\effects\shinydull_e` in blocks 22 and 28, both linked to
+  Environment_Mapping shaders. Both corresponding `.dds` files in the installed
+  data and in the base-game archive Fallout - Textures2.bsa declare all six cube
+  faces. These paths and shader links can be reproduced
+  with `fnvtool nif decode --schema schemas/nif` on each NIF (use `--path` for the
+  archive member). The installed Nova Arizona release number was unverified.
+
+  These examples require the environment-cube lookup in slot 4. The adjacent
+  slot-5 mask and the diffuse and normal paths in these texture sets are already
+  empty or have extensions. Whether the original game tries `.dds` for the
+  extensionless cube path is [hypothesis]. The scan reads asset data only.
+
   What captures of the original showed (jobs envmap, envmap2 … envmap5, run 2026-11-16 at
   Primm, first person, 1280 × 720; measured in linear light; the pictures stay private).
   Exteriors only: interior shots fail in the capture setup, so nothing here is observed

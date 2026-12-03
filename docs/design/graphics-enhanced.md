@@ -2815,11 +2815,12 @@ culls, extracts and queues every face view every frame.
   fade scales the shadow in shadows.wesl.
 - **Maps.**
   - A point light's cube has 512² faces with Shadow resolution 2048, and 1024² with 4096
-    (`PointLightShadowMap`): 6 or 24 MiB a light. The cube texture's room grows in fours
-    while a mode stays on.
+    (`PointLightShadowMap`): 6 or 24 MiB a light. After fades finish, the point pools shrink
+    in groups of four to fit the peak of a rolling 10-second window, and drop to a
+    1×1 cube when empty.
   - A spot light draws one layer of the sun's shadow texture, at the sun's side: each slot
     of the spot room (in fours) costs a layer of 2048² or 4096² (16 or 64 MiB at 32 bits
-    a texel), the price of keeping the room from changing as spot lights come and go.
+    a texel). The spot room stays grow-only.
   - Bias: Bevy's defaults. `NVF_LIGHT_SHADOW_BIAS=<depth>,<normal>` and
     `NVF_LIGHT_SHADOW_NEAR=<units>` override them for a run.
   - The parts inside an actor's head (mouth, teeth, tongue, eyes) cast no shadow, from a
@@ -2827,6 +2828,11 @@ culls, extracts and queues every face view every frame.
     NPCs, the player's own body and a re-dress all get this, because the part's `PartUse`
     carries it into `spawn_parts` (`actors::is_internal_head_part`). Outdoors the eyes and
     mouth no longer cast into the sun's map either, a small change to the default look.
+  - The head itself is drawn from both sides in the shadow maps (`NifSurface::shadow_both_sides`),
+    the camera's passes keeping its culling: its mesh is open at the eyes and the mouth
+    [observed: `headhuman.nif`'s open edges], and with the parts behind them out of the maps
+    light came through in the shape of an eye (#5423). The inside of the skull closes them
+    [design].
   - `NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0` draws every map every frame, for comparing.
 
 **Cost** [observed 2026-11-18: RTX 5090, 1280 × 720, the Prospector Saloon at 22:00, 24

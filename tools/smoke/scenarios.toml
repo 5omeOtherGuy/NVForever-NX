@@ -36130,11 +36130,11 @@ expect = [
 [[scenario]]
 name = "roy-say-pause-resume"
 source = "[documented: #2714, spooknik's 2026-11-15 record audit] Roy's SCPT 0x00113643 calls plain Say 0x001135FA; INFO 0x0011361F has no Wayne reply. [design: docs/design/dialogue.md section 8] Its remaining time, voice and subtitle survive the pause menu and the line ends once."
-note = "[design, #2714] Start near Roy in FreesideFortWorld; call the same plain Say with no target at 10 s, press Escape at 11 and 16 s (a hold longer than the reported 2.24 s line), then hear it out. Say and both key presses share the world-aid clock, including a late script start; the required voice hold/resume order guards the mid-line pause. This is an unrun engine/audio acceptance check."
+note = "[design, #2714] Start near Roy in FreesideFortWorld (about 400 units from where he walks at noon, (6601, 1929): within the subtitle's hearing, #5335); call the same plain Say with no target at 10 s, press Escape at 11 and 16 s (a hold longer than the reported 2.24 s line), then hear it out. Say and both key presses share the world-aid clock, including a late script start; the required voice hold/resume order guards the mid-line pause. This is an unrun engine/audio acceptance check."
 areas = ["dialogue", "voice", "menus"]
 paths = ["crates/fnv-game/src/game.rs", "crates/fnv-game/tests/synthetic.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/voice.rs", "engine/nvf-play/src/script_hud.rs", "engine/nvf-play/src/pause.rs", "docs/design/dialogue.md"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_NEAR = "0011365D", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "10:call:VFSRoyREF:Say:0x001135FA", NVF_PLAY_TEST_KEYS = "11:esc,16:esc" }
-args = ["--play", "--world", "FreesideFortWorld", "--pos=7915,2120,1000", "--heading", "0", "--hour", "12", "--no-messages"]
+args = ["--play", "--world", "FreesideFortWorld", "--pos=7000,2000,1000", "--heading", "0", "--hour", "12", "--no-messages"]
 run_seconds = 24
 order = [[
   { re = 'voice: playing \S+0011361f_1\.ogg .*VFSRoyREF line 0x0011361F response 1 at ', label = "Roy's response starts audibly in the world" },
@@ -38124,21 +38124,105 @@ manual = "glance_up.png: no crosshair over the world above the raised Pip-Boy; g
 
 [[scenario]]
 name = "pipboy-glance-tabs"
-source = "[design, #4748] engine/nvf-play/src/pipboy/glance.rs: the glance comes up on its live map, Right steps to the wrist inventory's Weapons and Apparel tabs, and its key puts it down; the stills show the screen (the review of 2026-11-27 asked for them)"
-note = "First person in NCR trooper armour on the Goodsprings road at noon. The glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s; G at 6 s, Right at 8.5 and 10.5 s, G at 12.5 s"
+source = "[design, #4748, #5023: Q and E change the page, the arrows only the tabs] engine/nvf-play/src/pipboy/glance.rs: the glance is the real Pip-Boy held live: it comes up on the page the Pip-Boy last showed (ITEMS), Q (the glance's previous-page key) shows STATS, E (next page) ITEMS again, Right the Apparel tab, E DATA, and its key puts it down; the stills show the screen"
+note = "First person in NCR trooper armour on the Goodsprings road at noon. The glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s; G at 6 s, Q at 8 s, E at 9.5 s, Right at 11 s, E at 11.8 s, G at 12.5 s. Q is Auto Move and E Activate in the game and both idle while the glance is up. The words are the Pip-Boy's own tab names (the game's strings where it defines them), so the expectations ignore case. The state stays Playing: the full Pip-Boy's open line (`menu: open`) never appears"
 areas = ["pipboy", "hud"]
-paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy/data.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g,8.5:right,10.5:right,12.5:g", NVF_PLAY_TEST_SHOTS = "8:glance_map.png,10:glance_weapons.png,12:glance_apparel.png,14.5:glance_put_away.png" }
+paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/bindings.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g,8:q,9.5:e,11:right,11.8:e,12.5:g", NVF_PLAY_TEST_SHOTS = "7.5:glance_items.png,9:glance_stats.png,10.5:glance_weapons.png,11.5:glance_apparel.png,12.2:glance_map.png,14.5:glance_put_away.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
 run_seconds = 16
 expect = [
-  { text = "pipboy glance: up, MAP", label = "the glance comes up on its map" },
-  { text = "pipboy glance: WEAPONS", label = "Right steps to the wrist inventory" },
-  { text = "pipboy glance: APPAREL", label = "and on to Apparel" },
+  { re = '(?i)pipboy glance: up, items weapons', label = "the glance comes up on the ITEMS page" },
+  { re = '(?i)pipboy: stats ', label = "Q shows the STATS page (previous page)" },
+  { re = '(?i)pipboy: items weapons', label = "E shows the ITEMS page again (next page)" },
+  { re = '(?i)pipboy: items apparel', label = "Right steps the ITEMS page's tab to Apparel" },
+  { re = '(?i)pipboy: data ', label = "E shows the DATA page" },
   { re = 'pipboy glance: down(?! \()', label = "its key puts it down" },
 ]
-order = [["pipboy glance: up, MAP", "pipboy glance: WEAPONS", "pipboy glance: APPAREL", "pipboy glance: down"]]
-manual = "glance_map.png: the raised Pip-Boy's live map around the player; glance_weapons.png / glance_apparel.png: the wrist inventory's rows with weight; glance_put_away.png: the arm down, the crosshair back"
+forbid = ["menu: open Inventory"]
+manual = "glance_items.png: the ITEMS page's list and the selected item's card on the raised Pip-Boy; glance_stats.png: the STATS page; glance_map.png: the DATA page; glance_put_away.png: the arm down, the crosshair back"
+
+[[scenario]]
+name = "pipboy-glance-live"
+source = "[design, #5023: the whole Pip-Boy usable while walking] engine/nvf-play/src/pipboy/glance.rs: the glance is the whole Pip-Boy, live. STATS and its tabs open, DATA's Quests tab opens and a quest is selected, the map is dragged by the pointer, an item is equipped, W held moves the player while it is up, the game is never paused, and Tab makes it the full, paused Pip-Boy"
+note = "First person on the Goodsprings road at noon, looking east (heading 90) so W walks +X. The settings aid binds the glance to G (pause 2 to 4 s); G at 6 s, W held 6.5 to 11 s. The Pip-Boy aid then shows STATS (F1) and its Skills tab, DATA's Quests tab (a click on its name at the foot, then Down and Use: the active quest), the World Map (tab 1) dragged by (-150, 60), ITEMS' Apparel tab with a use of the first row (an equip: no aid item is used, so the glance stays up), then Tab at 12.5 s makes it the full Pip-Boy (the state goes to Menu: its `menu: close` follows Esc at 14.5 s). X before and after the walk are printed on the console"
+areas = ["pipboy"]
+paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy.rs", "engine/nvf-play/src/menu.rs", "engine/nvf-play/src/pad/device.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/stats/mod.rs", "engine/nvf-play/src/pipboy/items.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_LOOK = "5:90:0", NVF_PLAY_TEST_CONSOLE = "5.5:PrintC \"nvf glance x0 %g\", player.GetPos X;5.7:close;11.5:PrintC \"nvf glance x1 %g\", player.GetPos X;11.7:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:4.5,7:f1,12.5:tab,14.5:esc", NVF_PLAY_TEST_PIPBOY = "7.3:tab=2,7.6:page=data,7.9:tab=2,8.2:key=down,8.5:key=use,8.8:tab=1,9.1:drag=-150:60,9.6:page=items,9.9:tab=1,10.2:key=use", NVF_PLAY_TEST_SHOTS = "7.2:live_stats.png,8.3:live_quests.png,9.4:live_map_dragged.png,10.8:live_apparel.png,13:live_full.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 16
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { re = '(?i)pipboy: stats ', label = "F1 shows STATS" },
+  { re = '(?i)pipboy: stats skills', label = "STATS' Skills tab is reachable" },
+  { re = '(?i)pipboy: data quests', label = "DATA's Quests tab is reachable" },
+  { re = 'pipboy data: active quest', label = "a quest is selected and made the active one" },
+  { re = '(?i)pipboy: data world map', label = "the World Map is shown" },
+  { re = 'pipboy data: map dragged by \(-150, 60\)', label = "the map is panned" },
+  { re = '(?i)pipboy: items apparel', label = "ITEMS' Apparel tab, and an item used on it while walking" },
+  { re = 'nvf glance x0 (?P<n>-?[\d.]+)', range = [-67950, -67850], label = "the walk starts at the start" },
+  { re = 'nvf glance x1 (?P<n>-?[\d.]+)', above = 'nvf glance x0 (?P<n>-?[\d.]+)', label = "W held while the Pip-Boy is up moved the player east" },
+  { re = 'pipboy glance: the full Pip-Boy', label = "Tab makes it the full Pip-Boy" },
+]
+forbid = ["menu: open Inventory", "Caught rendering error"]
+manual = "live_stats.png / live_quests.png / live_map_dragged.png / live_apparel.png: each page on the raised Pip-Boy, lower in the view than the full one, the world visible and moving over it; live_full.png: the full Pip-Boy, the arm up to the full hold"
+
+[[scenario]]
+name = "pipboy-glance-third-person"
+source = "[design, #5023: in third person the glance stays a glance] engine/nvf-play/src/pipboy.rs `keeps_view`, `flat_screen`: the glance raised in third person keeps the third-person camera, the body plays the game's own PipboyExamine idle (`idleanims/pipboyexamine.kf`), the screen is drawn small in the lower left over a world that is not darkened, and W walks"
+note = "Third person in NCR trooper armour on the Goodsprings road at noon (the settings aid binds the glance to G during a pause from 2 to 4 s; the view switch at 4.5 s). G at 6 s, W held 6.5 to 10 s, the ITEMS Apparel tab at 8 s, G again at 11 s"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvf-play/src/pipboy.rs", "engine/nvf-play/src/pipboy/glance.rs", "engine/nvforever/src/pipboy_check.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONTROL = "4.5:view", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:3.5,11:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.3:tab=1", NVF_PLAY_TEST_SHOTS = "7.5:third_glance_up.png,9:third_glance_apparel.png,12.5:third_glance_down.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { text = "pipboy glance: third person kept", label = "the camera stays third person" },
+  { text = "Third rig: PipBoyCheck plays", label = "the body raises its arm (PipboyExamine)" },
+  { text = "pipboy glance: the screen small in the lower left", label = "the screen is the small one, not the full-screen menu" },
+  { re = '(?i)pipboy: items apparel', label = "the small screen's pages work" },
+  { re = 'pipboy glance: down(?! \()', label = "G puts it down" },
+]
+forbid = ["menu: open Inventory", "Caught rendering error"]
+manual = "third_glance_up.png / third_glance_apparel.png: the third-person camera, the body walking with its left arm raised to look at the wrist, the Pip-Boy's screen small above the health bar in the lower left, the world not darkened; third_glance_down.png: the arm down, no screen"
+
+[[scenario]]
+name = "pipboy-glance-free-camera"
+source = "[design, #5023] engine/nvf-play/src/bindings.rs `free_cam_passes`: under the console's free camera (`tfc`) the glance key still raises the glance; its menu parks the camera (`free_cam::fly`), the glance stays a third-person one, and the player walks while the camera watches"
+note = "Goodsprings road at noon in NCR trooper armour; the settings aid binds the glance to G during a pause from 2 to 4 s. tfc at 5 s, G at 6.5 s, W held 7 to 10 s, G at 11 s, tfc again at 12.5 s"
+areas = ["pipboy", "console"]
+paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/free_cam.rs", "engine/nvf-play/src/pipboy.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:tfc;5.2:close;12.5:tfc;12.7:close", NVF_PLAY_TEST_KEYS = "6.5:g,7:w:3,11:g", NVF_PLAY_TEST_SHOTS = "8.5:tfc_glance_up.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { text = "free camera: on", label = "the free camera flies" },
+  { re = 'pipboy glance: up', label = "G raises the glance under it" },
+  { text = "pipboy glance: third person kept", label = "the view is the outside one" },
+  { re = 'pipboy glance: down(?! \()', label = "G puts it down" },
+]
+order = [["free camera: on", "pipboy glance: up", "pipboy glance: down"]]
+forbid = ["menu: open Inventory"]
+manual = "tfc_glance_up.png: the parked free camera watching the player walk with the arm raised, the small screen in the lower left"
+
+[[scenario]]
+name = "pipboy-glance-equip-holds-arm"
+source = "[observed: a recording]: an outfit put on from ITEMS > Apparel while the glance was up rebuilt the arm (`player_body::ensure_body`), and the new arm's screen, read before it was posed, threw the screen-facing turn out: the arm vanished and jumped for a third of a second. engine/nvforever/src/pipboy_arm.rs `FaceSettle`, nvf-play glance `FACE_STEP`: the turn holds until the new arm is posed"
+note = "First person in NCR trooper armour on the Goodsprings road at noon (the settings aid binds G during a pause from 2 to 4 s; the outfit is added by the console). G at 6 s, W held 6.5 to 12 s, Apparel at 8.4 s, the second row put on at 10 s, G at 13 s; shots at every tenth of a second around the equip"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvforever/src/pipboy_arm.rs", "engine/nvforever/src/player_body.rs", "engine/nvf-play/src/pipboy/glance.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:player.additem OutfitMerc01 1;5.3:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:5.5,13:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.4:tab=1,9:key=down,10:key=use", NVF_PLAY_TEST_SHOTS = "9.8:equip_before.png,10.1:equip_1.png,10.2:equip_2.png,10.3:equip_3.png,10.5:equip_5.png,11:equip_after.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { re = 'menu: One: Equipped', label = "an outfit is put on from the glance" },
+  { text = "player body: rebuilt", label = "the body and the arm are built again" },
+  { text = "pipboy glance: the arm was built again; its turn is kept until the new screen is posed", label = "the screen-facing turn holds through the rebuild" },
+  { re = 'pipboy glance: the screen.s normal is (?P<n>[\d.]+) degrees off', range = [0, 15], all = true, label = "the screen faces the eye every time it is measured" },
+]
+forbid = ["menu: open Inventory", "pipboy glance: down ("]
+manual = "equip_*.png: the arm and its Pip-Boy in the same place in the lower left in every shot, the sleeve changing with the outfit; no frame without the arm, none with it larger or moved"
 
 [[scenario]]
 name = "pipboy-check-lets-go"
@@ -38671,6 +38755,96 @@ forbid = [
 ]
 
 [[scenario]]
+name = "benchmark-overlay"
+source = "[design, #5086] docs/design/benchmark-mode.md (Overlay): every scene process draws the performance overlay's frame rate row and frame-time graph from its first frame, whatever --fps and the settings say, and leaves it out of the screenshot"
+note = "The fixture home's made-up NVForever.ini turns the overlay, its frame rate and graph rows off and its CPU row on; with stored settings the run reads the INI and must still draw the benchmark's two rows, start no usage sampler, and hide the overlay only after measuring, for the screenshot. Its reports and screenshots pile up under the fixture's benchmarks/ (ignored)"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/perf_overlay/**", "engine/nvforever/src/settings.rs", "tools/smoke/fixtures/benchmark-overlay-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-overlay-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--benchmark-screenshots", "--size", "960x540"]
+run_seconds = 30
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark: performance overlay on (frame rate, frame-time graph)", count = 1, label = "the scene process forces the overlay on" },
+  { re = 'fps counter: first reading \d+ fps, [\d.]+ ms, slowest [\d.]+ ms, 1% low [\d.]+ ms', label = "the frame rate row reads, though the INI turns it off" },
+  { re = 'fps counter: first graph drawn \(\d+ x \d+ pixels\)', label = "the frame-time graph is drawn, though the INI turns it off" },
+  { text = "fps counter: off", count = 1, label = "hidden once, for the screenshot" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+order = [["benchmark saloon-interior: load", "fps counter: off", "benchmark complete:"]]
+forbid = [
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started (no benchmark row reads it; the INI's CPU row is not read)" },
+  { re = '^Drawn without the performance overlay', label = "the summary says the overlay was off" },
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "benchmark-overlay-off"
+source = "[design, #5086] docs/design/benchmark-mode.md (Overlay): --benchmark-overlay off draws the scenes without the performance overlay, even with --fps, and the summary says so"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/perf_overlay/**"]
+args = ["--benchmark", "saloon-interior", "--benchmark-overlay", "off", "--fps", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark: performance overlay off (--benchmark-overlay off)", count = 1, label = "the scene process leaves the overlay out" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Drawn without the performance overlay \(--benchmark-overlay off\)\.$', label = "the summary says the overlay was off" },
+]
+forbid = [
+  { text = "fps counter: first reading", label = "the overlay read frames (--fps must not bring it back)" },
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started" },
+]
+
+[[scenario]]
+name = "benchmark-quality-low"
+source = "[design, #5085] docs/design/benchmark-mode.md (Quality presets): --benchmark-quality applies the game folder's quality preset over the look in every scene process, with no INI read or written, and records it"
+note = "The presets are the made-up files of tools/smoke/fixtures/quality-presets (NVF_PLAY_TEST_QUALITY_PRESETS in the driver's environment; the driver hands the folder to the scene process, whose environment has no test aid). Low sets the file's nine rows and Smooth terrain Off, as in settings-quality-presets"
+areas = ["benchmark", "settings"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/quality.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/quality-presets/"]
+env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets" }
+args = ["--benchmark", "saloon-interior", "--benchmark-quality", "low", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: quality preset Low from .*quality-presets$', count = 1, label = "the driver names the preset and the folder it found" },
+  { re = 'quality presets: Low from .*quality-presets: 10 row\(s\) set', count = 1, label = "the scene process sets Low's ten rows: the file's nine and Smooth terrain" },
+  { text = "quality presets: Low: Smooth terrain Off, for this run", label = "Smooth terrain Off in this run, not from the next start" },
+  { re = 'benchmark: quality preset Low: 10 rows: .*\bsun-shadows=Off(,|$)', label = "the rows as drawn are logged: Sun shadows off" },
+  { re = 'benchmark: quality preset Low: 10 rows: .*\bsmooth-terrain=off(,|$)', label = "and Smooth terrain off" },
+  { re = 'terrain: mode=stored subdiv=1 bound=0 land-shift=0; drawing, collision and queries use this surface \(smoothing off', count = 1, label = "the run draws the landscape unsmoothed, said once" },
+  { text = "benchmark saloon-interior: multisampling 4x, settings from the command line, quality preset Low (10 rows)", label = "the scene names the preset; anti-aliasing is not a preset's row" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Quality: Low \(', label = "the summary names the preset" },
+]
+order = [["quality presets: Low from", "terrain: mode=stored", "benchmark saloon-interior: load"]]
+forbid = [
+  { re = 'settings: \d+ of \d+ switch\(es\) read from', label = "an INI was read" },
+  { text = "kept from the command line", label = "no switch of a preset row was given" },
+  { re = 'settings: (anti-aliasing|upscaler|ambient-occlusion|bloom) ', label = "a preset touches no anti-aliasing, upscaler or effect" },
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "benchmark-quality-missing"
+source = "[design, #5085] docs/design/benchmark-mode.md (Quality presets): a preset whose file the game folder lacks is refused before any scene process starts, naming the file and the folder"
+note = "tools/smoke/fixtures/quality-presets-part holds only the made-up low.ini and high.ini"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/quality.rs", "tools/smoke/fixtures/quality-presets-part/"]
+env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets-part" }
+args = ["--benchmark", "saloon-interior", "--benchmark-quality", "medium"]
+run_seconds = 10
+exit = 1
+ends = "benchmark: --benchmark-quality medium: medium.ini not found in"
+expect = [
+  { re = '^benchmark: --benchmark-quality medium: medium\.ini not found in .*quality-presets-part$', count = 1, label = "refused, naming the file and the folder" },
+]
+forbid = [
+  { re = '^benchmark: vanilla / ', label = "a scene process started" },
+  { text = "benchmark complete:", label = "a report was written" },
+]
+
+[[scenario]]
 name = "vault3-captives-out-of-the-fight"
 source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
 note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"
@@ -38804,6 +38978,23 @@ forbid = [
 note = "Written 2026-11-26 (#4287, the occlusion's hook for the physical loop); first run 2026-11-26 on vanilla data: PASS."
 
 [[scenario]]
+name = "pipboy-glance-container-request"
+source = "[design, #5198: a menu the world asks for is not dropped under the live Pip-Boy] engine/nvf-play/src/menu.rs `open_menus`: a container (or barter) request that arrives while the glance is up puts the glance down and opens the menu; barter is covered by the unit test `a_container_or_barter_request_puts_the_live_pipboy_down_and_opens`."
+note = "A house in Goodsprings (GSHouseInterior03), first person. The settings aid binds the glance to G during a pause from 2 to 4 s; G at 6 s raises it; the menu test aid opens the refrigerator (a container request) at 9 s, with the glance up."
+areas = ["pipboy", "menus"]
+paths = ["engine/nvf-play/src/menu.rs", "engine/nvf-play/src/pipboy/glance.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g", NVF_PLAY_TEST_MENU = "00105658", NVF_PLAY_TEST_DELAY = "9" }
+args = ["--cell", "GSHouseInterior03", "--play", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { text = "menu: the live Pip-Boy goes down for the requested menu", label = "the container request puts the glance down" },
+  { re = 'menu: open Container\(', label = "the container opens over the glance" },
+]
+order = [["pipboy glance: up", "menu: the live Pip-Boy goes down for the requested menu", "menu: open Container("]]
+forbid = ["menu request ignored", "Caught rendering error"]
+
+[[scenario]]
 name = "nellis-pete-mural-story"
 source = "issue #3458 (crates/fnv-ai/src/carry.rs, the release of a restrained actor): Pete in the Nellis museum (NellisPeteREF 0x000FF26C) tells the Boomers' story on his PetePatrol package (0x00107DB9, a patrol that does not repeat; condition VFreeformNellis.iPeteLecture == 1). Each mural marker's result script restrains him and says one part (PeteMarkerRef1 01, Ref2 02, Ref5 05, Ref8 08); NellisPeteSCRIPT's SayToDone blocks chain 02-03, 05-07 and 08-10 and release him after 01, 03, 07 and 10, and 10 sets VFreeformNellis.iHeardStory to 1 [observed: the records]. The release began his package again, the patrol started over at Ref1 (0 units away) and he said part 01 every 10 s for good"
 note = "iPeteLecture is set and his package evaluated at 3 s, as the topic VFreeformNellisNellisPeteTopic005 starts the lecture. The chain from Ref1 is Ref1 -> Ref2 -> Ref5 -> Ref8; no marker on it says part 04 (Ref4 0x00107DB2 links to Ref5, but nothing links to Ref4) [observed: the records], so 04 is not expected. INFOs: 01 0x00107473, 02 0x00107479, 03 0x00107475, 05 0x00107478, 06 0x00107474, 07 0x0010747A, 08 0x00107477, 09 0x00107472, 10 0x00107476."
@@ -38867,7 +39058,7 @@ args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-uplo
 run_seconds = 24
 ends = "benchmark complete:"
 expect = [
-  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
+  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501(: .*)?|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
 ]
 forbid = [
   { text = "benchmark upload: sent to", label = "a result taken by a server that cannot take one" },

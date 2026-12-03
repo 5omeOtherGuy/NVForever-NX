@@ -140,7 +140,7 @@ impl Upd {
 }
 
 /// The Mods page's work-in-progress notice (#ISSUE).
-const MODS_NOTICE: &str = "The Mods page is still being built. Installing, ordering and profiles may not work as expected, and the page changes between releases as it is updated and fixed. Keep a copy of anything you cannot reinstall, and report problems on GitHub.";
+const MODS_NOTICE: &str = "We're still building the mod manager, and we're updating and fixing it all the time. Some things might not work quite right yet, and parts of it may change from one update to the next.\n\nBack up any mods you can't easily get again, and if something breaks, please let us know on GitHub.";
 /// `[Launcher]` key: the launcher version whose Mods notice was acknowledged.
 const MODS_NOTICE_KEY: &str = "ModsNoticeSeen";
 
@@ -2598,7 +2598,7 @@ impl App {
         }
         egui::Modal::new(egui::Id::unique("mods-notice")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new("The mod manager is a work in progress").size(20.0).strong().color(GOLD));
+            ui.label(RichText::new("Heads up: the mod manager is still early").size(20.0).strong().color(GOLD));
             ui.add_space(6.0);
             ui.label(MODS_NOTICE);
             ui.add_space(10.0);

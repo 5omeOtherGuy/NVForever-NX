@@ -5212,7 +5212,9 @@ impl<'a> Game<'a> {
             // Group 4 belongs to startup, not every pause page sharing code 1013
             // (script-language.md, Title-start MenuMode group 4).
             return (self.start_frames && want.num() == f64::from(menus::TITLE) && subject.num() == f64::from(menus::START))
-                || menus::answers(want.num() as u16, subject.num() as u16);
+                || menus::answers(want.num() as u16, subject.num() as u16)
+                || (subject.num() == f64::from(menus::MESSAGE)
+                    && self.pipboy_under_message().is_some_and(|code| menus::answers(want.num() as u16, code)));
         }
         match (want.as_form(), subject.as_form()) {
             // A form list as the parameter accepts any of its members [hypothesis, fit
@@ -6069,9 +6071,9 @@ impl<'a> Game<'a> {
         self.jip_event(event, None, vec![fnv_script::vm::XVal::Num(f64::from(code))]);
     }
 
-    /// `ShowMessage` of a message box: it opens at once when no menu is open, otherwise
-    /// it waits until the open menu and the boxes shown before it are closed
-    /// [hypothesis]. While it is open, game time stops and MenuMode 1001 runs [observed:
+    /// `ShowMessage` of a message box: it opens at once in play or over the Pip-Boy
+    /// [design: message-menu.md §4]. In other menus it waits its turn [hypothesis].
+    /// While it is open, game time stops and MenuMode 1001 runs [observed:
     /// the pack plugins' boxes held GameMode, VCG00's countdown and the world clock,
     /// layer5-captures.md §10.1].
     pub fn show_box(&mut self, message: FormId) {
@@ -6090,9 +6092,21 @@ impl<'a> Game<'a> {
         let entry = self.next_queued(Some(buttons));
         self.queued.push(entry);
         self.boxes.push(message);
+        self.open_waiting_box();
+    }
+
+    fn open_waiting_box(&mut self) {
+        if self.menu_under.is_none() && self.menu.is_some_and(menus::is_pipboy) {
+            self.menu_under = self.menu.take();
+        }
         if self.menu.is_none() {
             self.open_menu(menus::MESSAGE);
         }
+    }
+
+    /// The Pip-Boy page which remains open beneath the current message.
+    pub fn pipboy_under_message(&self) -> Option<u16> {
+        self.menu_under.filter(|&code| self.menu == Some(menus::MESSAGE) && menus::is_pipboy(code))
     }
 
     /// With [`GameConfig::answer_ok_boxes`], a box a script shows that asks nothing
@@ -6158,7 +6172,10 @@ impl<'a> Game<'a> {
         if !self.tutorial.contains(&message) {
             self.tutorial.push(message);
         }
-        if self.menu != Some(menus::TUTORIAL) {
+        // The message-close callback can run between two boxes, with the Pip-Boy
+        // still covered and no top menu until the next box opens.
+        let covered_by_boxes = self.menu_under.is_some_and(menus::is_pipboy) && !self.boxes.is_empty();
+        if self.menu != Some(menus::TUTORIAL) && !covered_by_boxes {
             self.menu_under = self.menu.take();
             self.open_menu(menus::TUTORIAL);
         }
@@ -6174,6 +6191,9 @@ impl<'a> Game<'a> {
             true
         } else if let Some(m) = self.menu_under.filter(|&m| menus::same_menu(m, code)) {
             self.menu_under = None;
+            if menus::is_pipboy(m) {
+                self.emit(EventKind::MenuClosed { menu: m });
+            }
             self.jip_menu_event("menuclose", m);
             true
         } else {
@@ -6259,10 +6279,16 @@ impl<'a> Game<'a> {
             // ShowBarberMenuEx's filter is that menu's alone (#2018).
             self.other.jg10.barber_filter = None;
         }
+        if m == menus::MESSAGE && self.boxes.is_empty() {
+            self.menu = self.menu_under.take();
+        }
         self.emit(EventKind::MenuClosed { menu: m });
         self.jip_menu_event("menuclose", m);
         if !self.boxes.is_empty() {
-            self.open_menu(menus::MESSAGE);
+            self.open_waiting_box();
+        } else if let Some(&tutorial) = self.tutorial.first().filter(|_| m == menus::MESSAGE) {
+            // A synchronous menu-close handler may already have opened it.
+            self.show_tutorial(tutorial);
         }
         Some(m)
     }
@@ -6272,9 +6298,15 @@ impl<'a> Game<'a> {
     /// MenuMode 0 after ShowTutorialMenu over a menu already open, capture mh1_tutorial,
     /// docs/spec-notes/tutorial-menu.md §4]. Returns the menus closed.
     pub fn close_all_menus(&mut self) -> Vec<u16> {
+        let covered = self.pipboy_under_message();
+        if covered.is_some() {
+            self.tutorial.clear();
+        }
         let mut closed: Vec<u16> = self.close_menu().into_iter().collect();
         if closed == [menus::TUTORIAL] && self.menu.is_some() {
             closed.extend(self.close_menu());
+        } else if let Some(code) = covered.filter(|&code| self.engine_menu_closed(code)) {
+            closed.push(code);
         }
         closed
     }

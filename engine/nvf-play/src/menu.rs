@@ -819,20 +819,31 @@ fn menu_mouse(
     }
 }
 
+fn quantity_input_held(
+    script: Option<&crate::script::ScriptState>,
+    taken: Option<&crate::pipboy::KeysTaken>,
+) -> bool {
+    let game = script.and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    taken.is_some_and(crate::pipboy::KeysTaken::held_for_message)
+        || crate::pipboy::box_holds_keys(game, None)
+}
+
 /// The "How many?" prompt's keys, while it is open (see the module's notes).
-fn quantity_keys(
+pub(crate) fn quantity_keys(
     keys: crate::pad::PageKeys,
     active: Res<ActiveMenu>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    script: Option<Res<crate::script::ScriptState>>,
+    taken: Option<Res<crate::pipboy::KeysTaken>>,
     mut held: ResMut<PromptKeys>,
     mut out: MessageWriter<MenuInput>,
 ) {
-    let keys = keys.snapshot();
     use KeyCode::*;
     held.0 = active.0.as_ref().is_some_and(|m| m.quantity.is_some());
-    if !held.0 {
+    if !held.0 || quantity_input_held(script.as_deref(), taken.as_deref()) {
         return;
     }
+    let keys = keys.snapshot();
     let wasd = tweaks.as_ref().is_some_and(|t| t.game.wasd_as_arrow_keys);
     let ok: &[KeyCode] = if wasd { &[Enter, NumpadEnter, Space] } else { &[KeyA, Enter, NumpadEnter, Space] };
     let left: &[KeyCode] = if wasd { &[ArrowLeft, KeyA] } else { &[ArrowLeft] };
@@ -937,6 +948,20 @@ pub(crate) fn retire_physical_quantity_paint(world:&mut World) {
     for mut paint in paints.iter_mut(world) {paint.stamp=None;paint.style=None;paint.requested=None;paint.accepted=None;}
 }
 
+#[cfg(test)]
+pub(crate) fn schedule_quantity_pointer_test(app: &mut App) {
+    app.insert_resource(SimState::over_placed([]))
+        .insert_resource(State::new(PlayState::Menu))
+        .init_resource::<NextState<PlayState>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_message::<RefChanged>()
+        .add_message::<ItemUsed>()
+        .add_message::<crate::ui_sounds::UiSound>()
+        .add_message::<crate::crime::ItemsTaken>()
+        .add_message::<crate::pickpocket::Pickpocketed>()
+        .add_systems(Update, (quantity_mouse, apply_input).chain().in_set(PlaySet::Ui));
+}
+
 /// The prompt's pointer: a press or drag on the meter sets the amount under it, the
 /// arrows and buttons act, the wheel moves the amount (up: more).
 fn quantity_mouse(
@@ -946,8 +971,17 @@ fn quantity_mouse(
     mut wheel: MessageReader<MouseWheel>,
     mut lines: Local<f32>,
     mut out: MessageWriter<MenuInput>,
-    (environment,script):(PhysicalMeterEnvironment,Option<Res<crate::script::ScriptState>>),
+    (environment, script, taken): (
+        PhysicalMeterEnvironment,
+        Option<Res<crate::script::ScriptState>>,
+        Option<Res<crate::pipboy::KeysTaken>>,
+    ),
 ) {
+    if quantity_input_held(script.as_deref(), taken.as_deref()) {
+        wheel.clear();
+        *lines = 0.0;
+        return;
+    }
     let Some(q) = active.0.as_ref().and_then(|m| m.quantity) else {
         *lines = 0.0;
         return;

@@ -1231,6 +1231,10 @@ quests run in FormID order, 5 s (their quest delay 0) after the game starts: Cla
 Mercenary, Caravan, Tribal. In the game the next box came 0.45–1.4 s after a close
 [observed, §10.2]; here 1 frame (they were all due) — a difference.
 
+[design, #5265] NVForever's Pip-Boy is an exception to the queueing rule above.
+A scripted message can open over the current page and own its input while the page
+stays open. See [message-menu.md §4](message-menu.md#4-what-nvforever-does).
+
 **Dialogue lines** (`Game::say`, `Game::speech`). `speaker.SayTo target topic` and
 `speaker.Say topic` say the topic's first line the speaker can say. SayTo's
 `noTargetLookFlag` (4th parameter) is read for who turns to whom (the original turns a

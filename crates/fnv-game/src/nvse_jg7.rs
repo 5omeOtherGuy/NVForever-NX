@@ -450,9 +450,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // TogglePipBoy; hypothesis: the tab it last closed on is not kept, the inventory
         // stands for it].
         "togglepipboy" => {
-            if g.menu_open(menus::PIPBOY) {
-                g.close_menu();
-            } else {
+            if !g.engine_menu_closed(menus::INVENTORY) {
                 let tab = match int(args, 0) {
                     Some(1003) => menus::STATS,
                     Some(1023) => menus::MAP,

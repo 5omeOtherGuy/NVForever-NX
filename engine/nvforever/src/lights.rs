@@ -116,6 +116,16 @@ pub fn physical_tony() -> bool {
     nvf_assets::authored::physical_pbr()
 }
 
+/// Whether the main view runs a linear-light tonemapper curve (Physical lighting or
+/// `NVF_TONEMAP=tony`) rather than the display-value clip (`GAME_CLIP` / `GAME_HDR`).
+/// Visual preset curve overrides (`tone_presets.rs`) only swap Bevy's `Tonemapping` LUT
+/// when this is true, so display-value scenes are never double-curved and HDR output's
+/// unclipped `GAME_HDR` headroom is preserved.
+pub fn linear_tonemap_active() -> bool {
+    static FORCE_TONY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    physical_tony() || *FORCE_TONY.get_or_init(|| std::env::var("NVF_TONEMAP").is_ok_and(|v| v.eq_ignore_ascii_case("tony")))
+}
+
 pub struct LightsPlugin;
 
 impl Plugin for LightsPlugin {

@@ -14710,7 +14710,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15352,7 +15352,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15426,7 +15426,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -38060,6 +38060,40 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-vo
 run_seconds = 14
 expect = [{ text = "tonemapping presets: Smoke Dusk (exposure +0.50 EV, contrast 1.10, highlights 0.30)", count = 1, label = "the saved pick is the active preset after a restart" }]
 forbid = [{ text = "tonemapping presets: Default", label = "the saved pick not read" }, { text = "Caught rendering error", label = "a rendering (validation) error" }]
+
+[[scenario]]
+name = "visual-preset-builtins"
+source = "docs/design/tonemapping-presets.md: under Physical lighting, built-in opt-in looks AgX Neutral and Mojave Filmic switch Bevy's Tonemapping curve, grading, and bloom/halation live, and Default restores neutral values"
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/tone_presets.rs", "engine/nvforever/src/post.rs", "engine/nvforever/src/lights.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "8:15", NVF_PLAY_TEST_SETTINGS = "9:page,10:tonemap-preset=AgX Neutral,11.5:tonemap-preset=Mojave Filmic,13:tonemap-preset=Default" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--graphics-only", "physical-pbr,glow,bloom", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 18
+order = [[
+  { text = "tonemapping presets: AgX Neutral (curve agx, exposure +0.00 EV, contrast 1.00, highlights 0.00)", label = "AgX Neutral applies AgX under Physical lighting" },
+  { text = "tonemapping presets: Mojave Filmic (curve agx, exposure +0.00 EV, contrast 1.00, highlights 0.08, bloom x1.08 halation 0.15)", label = "Mojave Filmic applies AgX, grading, and halation" },
+  { text = "tonemapping presets: Default (exposure +0.00 EV, contrast 1.00, highlights 0.00)", label = "Default restores neutral grading and curve" },
+]]
+forbid = [
+  { text = "display clip kept", label = "curve override should not be held under Physical lighting" },
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+]
+
+[[scenario]]
+name = "visual-preset-display-guard"
+source = "docs/design/tonemapping-presets.md: in display-value mode, picking an AgX preset keeps the display clip instead of double-curving, and Toggle Visual Preset switches A/B between the active preset and Default"
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/tone_presets.rs", "engine/nvforever/src/lights.rs", "engine/nvf-play/src/bindings.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "8:13", NVF_PLAY_TEST_SETTINGS = "9:page,10:tonemap-preset=Mojave Filmic,11:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "15:f11,17:f11" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 20
+order = [[
+  { text = "tonemapping presets: Mojave Filmic (curve agx (display clip kept), exposure +0.00 EV, contrast 1.00, highlights 0.08, bloom x1.08 halation 0.15)", label = "display-value mode holds the curve on display clip while applying grading" },
+  { text = "tonemapping presets: Mojave Filmic bypassed (showing Default)", label = "Toggle Visual Preset bypasses to Default" },
+  { text = "tonemapping presets: Default (exposure +0.00 EV, contrast 1.00, highlights 0.00)", label = "bypass applies Default to the world camera" },
+  { text = "tonemapping presets: Mojave Filmic restored", label = "second press restores the active preset" },
+]]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error" }]
 
 [[scenario]]
 name = "occlusion-culling-row-pick"

@@ -8,6 +8,9 @@ use crate::common;
 #[path = "combat_transitions/start_combat.rs"]
 mod start_combat;
 
+#[path = "combat_transitions/unloaded_search.rs"]
+mod unloaded_search;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::awareness::State;
@@ -28,6 +31,7 @@ const QUEST: u32 = 0x910;
 const RAIDER: u32 = 0x830;
 const WATCHMAN: u32 = 0x831;
 const CELL: u32 = 0x200;
+const SAFE_CELL: u32 = 0x201;
 const RAIDER_REF: u32 = 0x320;
 const WATCHMAN_REF: u32 = 0x321;
 
@@ -107,6 +111,7 @@ fn plugin_bytes() -> Vec<u8> {
         record(b"ACHR", 0, id, &[sub(b"NAME", u32b(base)), sub(b"DATA", data)])
     };
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("FightCell"))]);
+    let safe = record(b"CELL", 0, SAFE_CELL, &[sub(b"EDID", z("SafeCell"))]);
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[placed(RAIDER_REF, RAIDER, 0.0), placed(WATCHMAN_REF, WATCHMAN, 500.0)].concat()));
     [
         tes4(),
@@ -114,7 +119,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"NPC_", &npcs),
         top(b"QUST", &quest),
         top(b"DIAL", &dial),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, safe].concat()))),
     ]
     .concat()
 }

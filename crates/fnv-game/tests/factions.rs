@@ -3,6 +3,9 @@
 
 use crate::common;
 
+#[path = "factions/local_allies.rs"]
+mod local_allies;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::actor_values as av;
@@ -73,6 +76,7 @@ const HOUND_REF: u32 = 0x331;
 const PELT: u32 = 0x880;
 
 const CELL: u32 = 0x200;
+const OTHER_CELL: u32 = 0x201;
 const LEADER_REF: u32 = 0x320;
 const MEMBER_REF: u32 = 0x321;
 const SECOND_REF: u32 = 0x322;
@@ -221,6 +225,7 @@ fn plugin_bytes() -> Vec<u8> {
     ]
     .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
+    let other = record(b"CELL", 0, OTHER_CELL, &[sub(b"EDID", z("OtherCell"))]);
     let mut refs = [
         placed(b"ACHR", LEADER_REF, LEADER),
         placed(b"ACHR", MEMBER_REF, MEMBER),
@@ -266,7 +271,7 @@ fn plugin_bytes() -> Vec<u8> {
         ),
         top(b"CREA", &creatures),
         top(b"LVLC", &lists),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, other].concat()))),
     ]
     .concat()
 }

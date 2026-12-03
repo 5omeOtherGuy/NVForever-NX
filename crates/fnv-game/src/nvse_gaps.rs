@@ -1981,7 +1981,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             yes(g.senses.anim.get(&a).and_then(|s| s.action).is_some_and(|x| matches!(x, AnimAction::Attack | AnimAction::FollowThrough | AnimAction::AttackReturn)))
         }
         // [documented: IsPCInCombat] the player is hunted (`awareness`).
-        "ispcincombat" => yes(g.awareness.hunted(FormId::PLAYER_REF)),
+        "ispcincombat" => yes(g.player_in_combat()),
         // `[equipSlot]`: reloads the calling actor's equipped weapon/armour 3D models on
         // the next engine frame (all slots `0..=19` when omitted; single biped slot bit
         // when `0..=19` is given; alias `ReloadModels`) [documented: ReloadEquippedModels].

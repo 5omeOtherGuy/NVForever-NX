@@ -4405,6 +4405,17 @@ fn worth_taking(g: &Game, body: FormId) -> Vec<(FormId, i32)> {
     inv.iter().filter(|&(item, n)| n > 0 && (g.world.is_quest_item(item) || g.world.forms.item(item).is_some_and(|it| it.kind == fnv_sim::forms::ItemKind::Key))).collect()
 }
 
+/// Transfer a stack taken by an errand and run its item script before
+/// `Runtime::player_action` snapshots the player's inventory.
+fn take_from_inventory(g: &mut Game, from: FormId, item: FormId, count: i32) -> i32 {
+    let player = FormId::PLAYER_REF;
+    let moved = g.world.transfer(from, player, item, count).unwrap_or(0);
+    if moved > 0 {
+        g.item_event(player, item, fnv_game::game::event::ON_ADD, Some(fnv_script::vm::Value::Ref(player.0)));
+    }
+    moved
+}
+
 /// Who holds `item` in the cells the game has materialised, nearest first, or where it
 /// lies: the holder (or the item's own reference), its cell and place, and whether it
 /// lies in the world.
@@ -4497,7 +4508,10 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
             let body = *body;
             let taken = h.game(|g| {
                 let take = worth_taking(g, body);
-                take.iter().filter(|(item, n)| g.world.remove_item(body, *item, *n).is_ok() && g.world.add_item(FormId::PLAYER_REF, *item, *n).is_ok()).map(|(item, n)| format!("{n} {}", g.data.name(*item))).collect::<Vec<_>>()
+                take.into_iter().filter_map(|(item, count)| {
+                    let moved = take_from_inventory(g, body, item, count);
+                    (moved > 0).then(|| format!("{moved} {}", g.data.name(item)))
+                }).collect::<Vec<_>>()
             });
             let taken = taken.unwrap_or_default();
             if !taken.is_empty() {
@@ -4513,12 +4527,9 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
                 let done = h.activate(from);
                 info!("pilot: step {}: picks up {name} where it lies: {}", p.i, outcome(done.as_ref()));
             } else {
-                let ok = h.game(|g| {
-                    let have = g.world.item_count(from, item).unwrap_or(0).min(count.max(1));
-                    have > 0 && g.world.remove_item(from, item, have).is_ok() && g.world.add_item(FormId::PLAYER_REF, item, have).is_ok()
-                });
+                let moved = h.game(|g| take_from_inventory(g, from, item, count.max(1))).unwrap_or(0);
                 let holder = h.game(|g| g.data.name(from)).unwrap_or_default();
-                info!("pilot: step {}: takes {name} from {holder}: {}", p.i, if ok == Some(true) { "taken" } else { "not there any more" });
+                info!("pilot: step {}: takes {name} from {holder}: {}", p.i, if moved > 0 { "taken" } else { "not there any more" });
             }
             true
         }
@@ -5946,3 +5957,7 @@ mod tests {
         assert!(!same(&json!("a"), &json!("b")));
     }
 }
+
+#[cfg(test)]
+#[path = "pilot/loot_tests.rs"]
+mod loot_tests;

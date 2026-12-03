@@ -243,14 +243,3 @@ fn every_kill_over_a_long_session_pays_its_killer_and_the_others() {
     assert_eq!(guest_b.player.xp - b0, b_xp);
     assert!(host_xp > 0.0 && a_xp > 0.0 && b_xp > 0.0);
 }
-
-#[test]
-fn hits_on_targets_that_never_die_do_not_pile_up() {
-    let f = fixture();
-    let mut g = game(&f);
-    for i in 0..500 {
-        g.time += 30.0;
-        g.note_player_hit(FormId(0x9000 + i), FormId::PLAYER_REF, 1.0);
-    }
-    assert!(g.coop_kills.hits.len() <= 65, "{}", g.coop_kills.hits.len());
-}

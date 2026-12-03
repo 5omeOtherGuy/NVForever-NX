@@ -653,6 +653,7 @@ struct Walk {
     /// Since when a travel a script asked for has been waited for.
     travel_since: Option<f64>,
     /// Seconds stood watching scenes on this walk, and when a scene's line was last seen.
+    scene_last_speaker: Option<FormId>,
     scene_held: f64,
     scene_last: Option<f64>,
     /// Said that the actor walked to is talking (once a conversation).
@@ -1344,8 +1345,14 @@ enum Walked {
 
 /// One frame of a walk.
 fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
+    walk_with_foe(p, w, h, None)
+}
+
+fn walk_with_foe(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>) -> Walked {
     let feet = h.feet();
     let here = h.here();
+    let hostile_target = w.target.filter(|&target| h.game(|g| scene_foe(g, target)) == Some(true));
+    let excludes = |speaker| foe == Some(speaker) || hostile_target == Some(speaker);
     // A script has moved the player to another space and the travel has not happened yet
     // (Lonesome Road's narrator moves the player from the end slides to the Canyon
     // Wreckage): planned from where the player was, the way was "unreachable". Waited for,
@@ -1393,7 +1400,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     }
     // To a switch for a locked door first; then the walk goes on with a new path.
     if let Some((switch, door, mut side)) = w.side.take() {
-        match walk(p, &mut side, h) {
+        match walk_with_foe(p, &mut side, h, foe.or(hostile_target)) {
             Walked::Going => {
                 w.side = Some((switch, door, side));
                 w.seen = (p.now, feet);
@@ -1413,7 +1420,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     // player walks up SSHQ01's stairs. Not put: the player's own physics has to take it.
     if let Some(mut st) = w.step.take() {
         match st.since {
-            None => match walk(p, &mut st.walk, h) {
+            None => match walk_with_foe(p, &mut st.walk, h, foe.or(hostile_target)) {
                 Walked::Going => {
                     w.step = Some(st);
                     w.seen = (p.now, feet);
@@ -1492,29 +1499,27 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             .game(|g| {
                 let here_cell = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
                 g.speech.iter().find(|sp| {
-                    (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
+                    !excludes(sp.speaker) && (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
                         && fnv_game::functions::base_of(g, sp.speaker).and_then(|b| g.data.sig(b)).is_some_and(|s| [b"NPC_", b"CREA", b"LVLN", b"LVLC"].contains(&&s))
                         && where_is(g, sp.speaker).is_some_and(|(c, at)| c == here_cell && hdist(at, feet) < SCENE_RANGE)
                 }).map(|sp| sp.speaker)
             })
-            .flatten()
-            // Not the one the walk goes to: a player does not stand and watch the man it
-            // is fighting. Joe Cobb's scene with Trudy held the Goodsprings fight's walk to
-            // him while the saloon shot at the player (pilot-goodsprings-fight, the merge's
-            // smoke run 2026-11-23 [observed]).
-            .filter(|who| Some(*who) != w.target);
+            .flatten();
+        if w.scene_last_speaker.is_some_and(excludes) {
+            w.scene_last = None;
+            w.scene_last_speaker = None;
+        }
         if let Some(who) = scene {
+            w.scene_last = Some(p.now);
+            w.scene_last_speaker = Some(who);
             if w.scene_held == 0.0 {
                 let name = h.game(|g| g.data.name(who)).unwrap_or_default();
                 info!("pilot: step {}: a scene plays near the player ({name} speaking): the player stops and watches", p.i);
             }
-            w.scene_last = Some(p.now);
         }
-        // Between its lines a scene goes on (Jean-Baptiste walks to fetch a volunteer
-        // after Gloria's last line): the player keeps watching while a line was said in the
-        // last [`SCENE_GAP`] s.
+        // Keep watching between a qualifying speaker's lines.
         if w.scene_last.is_some_and(|t| p.now - t < SCENE_GAP) {
-            w.scene_held += h.dt as f64;
+            w.scene_held += f64::from(h.dt);
             (h.intent.forward, h.intent.right) = (0.0, 0.0);
             w.seen = (p.now, feet);
             return Walked::Going;
@@ -2209,7 +2214,7 @@ fn next_answers_talk(p: &Pilot) -> bool {
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
 
 /// How long after trying a locked door the player picks its lock.
@@ -2629,6 +2634,17 @@ fn new_walk(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f
     Phase::Walk(walk_to(goal, target, radius, now, feet))
 }
 
+#[cfg(test)]
+mod scene_watch_tests;
+
+/// A target fighting the player or currently willing to attack them is no scene speaker.
+fn scene_foe(g: &mut Game, target: FormId) -> bool {
+    let player = FormId::PLAYER_REF;
+    g.combat_target_of(target) == Some(player)
+        || fnv_game::functions::base_of(g, target).is_some_and(|base| fnv_game::ai::is_actor_base(g.world.forms, base))
+            && g.hostility_reason(target, player).is_some()
+}
+
 /// The nearest living actor in combat whose target is the player or `friend`, within
 /// [`THREAT_RANGE`] of `feet`, and where it is.
 fn threat(g: &Game, friend: Option<FormId>, feet: [f32; 3], given_up: &[FormId]) -> Option<(FormId, Option<FormId>, [f32; 3])> {
@@ -2830,7 +2846,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
             hdist(eye, at) <= reach && (eye[2] - at[2]).abs() < rise && crate::combat_tactics::shot_clear(Some(&mut *h.phys), eye, None, at, [at[0], at[1], at[2] + 40.0]).is_some()
         })
     };
-    let walked = if in_range(h, reach, rise) { Walked::There } else { walk(p, w, h) };
+    let walked = if in_range(h, reach, rise) { Walked::There } else { walk_with_foe(p, w, h, Some(target)) };
     match walked {
         Walked::No(why) => {
             f.shooting = None;

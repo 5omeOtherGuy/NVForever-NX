@@ -786,6 +786,9 @@ impl Game<'_> {
         let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a) || self.is_coop_actor(a));
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
+            if target == FormId::PLAYER_REF && self.awareness.forced.contains(&(a, target)) {
+                self.awareness.hit_player_under_order.insert(a);
+            }
         }
         let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
         {

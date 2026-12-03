@@ -267,13 +267,16 @@ impl Game<'_> {
         if mates.is_empty() {
             return 0;
         }
-        let foes: BTreeMap<FormId, [f32; 3]> = self
+        let mut foes: BTreeMap<FormId, [f32; 3]> = self
             .awareness
             .actors
             .iter()
             .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && !self.is_teammate(**id))
             .filter_map(|(id, _)| self.world.peek(*id).map(|s| s.pos).or_else(|| self.world.placed.get(*id).map(|p| p.pos)).map(|p| (*id, p)))
             .collect();
+        foes.retain(|&foe, _| {
+            self.present(foe) && (self.hit_player_under_order(foe) || !self.unprovoked_scripted_fight(foe, FormId::PLAYER_REF))
+        });
         let pos = |g: &Self, r: FormId| g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
         let within = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) <= ALARM_RADIUS;
         let player_at = self.space_of(FormId::PLAYER_REF).zip(pos(self, FormId::PLAYER_REF));

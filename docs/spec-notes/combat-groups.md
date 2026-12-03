@@ -41,6 +41,18 @@ town's side.
   direct assistance (such as Gibson's dogs helping mole rats, §4), and direct assaults
   (`Why::Assault`) unchanged.
 
+- **Script-only player fights** [design, #5181]: Only present actors can
+  recruit assistance from a combat state. An unprovoked scripted order
+  against the player stays local to that pair. It supplies no defense target
+  to the player's companions and no derived enemy for the ordered actor to
+  attack on the player's side. An independently hostile actor, a direct
+  order against a companion, or a participant's real hit still supplies
+  its own reason for assistance. A hit on the player during that order
+  lets the player's companions defend the player. Escorts ignore absent or
+  disabled attackers even while their combat targets are still recorded.
+  The reported NVForever reproduction is
+  [issue #5181](https://github.com/LootJunkieAzza/NVForever/issues/5181).
+
 ## 2. Joiners fight the first of the foes to start
 
 - **The original** [observed: §3.5]: the first OnStartCombat events were Gangers 3, 6, 2

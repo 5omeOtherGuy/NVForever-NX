@@ -506,7 +506,14 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
     /// Whether `other` fights the player or one of the player's teammates now: in a combat
     /// state with one of them on its target list.
     pub fn fights_the_players_side(&self, other: FormId) -> bool {
-        self.awareness.get(other).is_some_and(|a| a.state.in_combat() && a.targets.keys().any(|t| *t == FormId::PLAYER_REF || self.is_teammate(*t)))
+        self.fights_player_side(other, true)
+    }
+
+    pub(crate) fn fights_player_side(&self, other: FormId, include_player: bool) -> bool {
+        self.awareness.get(other).is_some_and(|a| {
+            a.state.in_combat()
+                && a.targets.keys().any(|&target| (include_player && target == FormId::PLAYER_REF) || self.is_teammate(target))
+        })
     }
 
     /// Whether `actor`'s current package (as last chosen) follows the player.

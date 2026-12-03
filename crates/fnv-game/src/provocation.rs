@@ -512,7 +512,7 @@ impl Game<'_> {
             .awareness
             .actors
             .iter()
-            .filter(|(_, a)| a.state.in_combat())
+            .filter(|(id, a)| a.state.in_combat() && self.present(**id))
             .map(|(id, a)| {
                 let mut foes: Vec<(FormId, [f32; 3])> = a.targets.iter().map(|(t, x)| (*t, x.at)).collect();
                 for al in a.alarms.iter().filter(|x| x.cause == Cause::Hurt) {
@@ -532,7 +532,7 @@ impl Game<'_> {
             .awareness
             .actors
             .iter()
-            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && !self.is_teammate(**id))
+            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && self.present(**id) && !self.is_teammate(**id))
             .filter_map(|(id, _)| pos(self, *id).map(|p| (*id, p)))
             .collect();
         if !player_foes.is_empty() {
@@ -557,7 +557,13 @@ impl Game<'_> {
         // 2026-11-07, #1799].
         let mut attacks: HashMap<(FormId, FormId), bool> = HashMap::new();
         for (victim, mut foes) in fights {
-            foes.retain(|&(foe, _)| !self.allies_stay_out(victim, foe));
+            foes.retain(|&(foe, _)| {
+                if victim == FormId::PLAYER_REF {
+                    !self.unprovoked_scripted_fight(foe, victim)
+                } else {
+                    !self.allies_stay_out(victim, foe)
+                }
+            });
             if foes.is_empty() {
                 continue;
             }
@@ -664,7 +670,7 @@ impl Game<'_> {
                 continue;
             }
             for (attacker, at) in self.attackers_of(charge) {
-                if attacker == escort || self.is_dead(attacker) {
+                if attacker == escort || self.is_dead(attacker) || !self.present(attacker) {
                     continue;
                 }
                 let knows = self.awareness.get(escort).is_some_and(|a| a.targets.contains_key(&attacker) || a.alarms.iter().any(|x| x.owner == attacker));

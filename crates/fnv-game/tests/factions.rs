@@ -2648,3 +2648,5 @@ fn hostility_text_names_every_grudge_kind_and_neutral_aggression() {
     let aggro_text = g.hostility_text(lurker, player).expect("aggro grudge");
     assert!(aggro_text.contains("stayed inside its aggro radius"), "{aggro_text}");
 }
+
+mod silver_rush_tests;

@@ -492,3 +492,5 @@ fn the_reason_a_stranger_attacks_the_companion_names_the_player() {
     assert_eq!(g.hostility_reason(c, other), Some(Hostile::DefendsThePlayer));
     assert_eq!(g.would_attack(c, other), g.hostility_reason(c, other).is_some());
 }
+
+mod scripted_combat_tests;

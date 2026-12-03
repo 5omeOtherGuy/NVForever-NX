@@ -594,6 +594,7 @@ struct Walk {
     follower: Option<Follower>,
     /// Since when the door at the end of the leg, or the one in the way, is waited for.
     door_since: Option<f64>,
+    opening_door: Option<OpeningDoorWait>,
     /// Where the player stood when it went through the door at the end of the leg: a load
     /// door into the same space (the Strip's gates) shows only as a jump from here.
     door_from: [f32; 3],
@@ -1342,6 +1343,58 @@ enum Walked {
     No(String),
 }
 
+/// Even a malformed animation that reports progress cannot hold the walk forever.
+const DOOR_ANIMATION_CAP: f64 = 60.0;
+
+struct OpeningDoorWait {
+    door: u32,
+    started: f64,
+    progressed: f64,
+    time: Option<f32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InPlaceDoorAction {
+    Pass,
+    Activate,
+    Wait,
+    CheckAttempt,
+    Recover,
+}
+
+fn in_place_door_action(wait: &mut Option<OpeningDoorWait>, door: u32, motion: Option<fnv_collide::anim::DoorMotion>, sim_open: bool, since: Option<f64>, now: f64) -> InPlaceDoorAction {
+    use fnv_collide::anim::DoorPhase;
+
+    if motion.is_some_and(|m| m.is_open()) {
+        *wait = None;
+        return InPlaceDoorAction::Pass;
+    }
+    let time = motion.filter(|m| m.phase == DoorPhase::Opening).map(|m| m.time);
+    // The simulation can request opening before an animation is registered or updated.
+    if time.is_none() && !sim_open {
+        *wait = None;
+        return if since.is_some() { InPlaceDoorAction::CheckAttempt } else { InPlaceDoorAction::Activate };
+    }
+    if since.is_none() || wait.as_ref().is_some_and(|w| w.door != door) {
+        *wait = None;
+    }
+    let started = since.unwrap_or(now);
+    let wait = wait.get_or_insert(OpeningDoorWait { door, started, progressed: if time.is_some() { now } else { started }, time });
+    if now - wait.progressed >= LOCKED_SECS || now - wait.started >= DOOR_ANIMATION_CAP {
+        return InPlaceDoorAction::Recover;
+    }
+    if let Some(time) = time.filter(|&time| wait.time.is_none_or(|last| time > last)) {
+        wait.time = Some(time);
+        wait.progressed = now;
+    }
+    InPlaceDoorAction::Wait
+}
+
+/// A recovery switch starts its own wait, even if it was used right beside the door.
+fn restart_in_place_door_attempt(w: &mut Walk, now: f64) {
+    (w.door_since, w.opening_door) = (Some(now), None);
+}
+
 /// One frame of a walk.
 fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     let feet = h.feet();
@@ -1890,7 +1943,11 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         }
         return Walked::Going;
     }
-    match f.steer(feet) {
+    let steer = f.steer(feet);
+    if !matches!(steer, Steer::OpenDoor { .. }) {
+        w.opening_door = None;
+    }
+    match steer {
         Steer::Arrived => return Walked::There,
         Steer::OffPath => {
             w.follower = None;
@@ -2007,55 +2064,62 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
         }
         Steer::OpenDoor { door, .. } => {
-            if h.doors.is_open(door) == Some(true) || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
+            let motion = h.doors.get(door).map(|d| d.motion);
+            let sim_open = h.sim.world.peek(FormId(door)).is_some_and(|d| d.open);
+            let action = in_place_door_action(&mut w.opening_door, door, motion, sim_open, w.door_since, p.now);
+            let attempted = action == InPlaceDoorAction::CheckAttempt;
+            let timed_out = action == InPlaceDoorAction::Recover || (attempted && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS));
+            if action == InPlaceDoorAction::Pass || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
                 f.door_opened();
                 w.door_since = None;
-            } else if w.door_since.is_none() {
+            } else if action == InPlaceDoorAction::Wait {
+                w.door_since.get_or_insert(p.now);
+            } else if action == InPlaceDoorAction::Activate {
                 w.door_since = Some(p.now);
                 let r = h.activate(FormId(door));
                 info!("pilot: step {}: opens door {door:08X}: {}", p.i, outcome(r.as_ref()));
-            } else if h.locks.movement || h.locks.fighting {
+            } else if attempted && (h.locks.movement || h.locks.fighting) {
                 // A script holds the player's controls (The Pitt's Hole: the arena's script
                 // takes fighting and the Pip-Boy, `DisablePlayerControls 0 1 1 0 0 0 0`, while
                 // the announcer speaks, then opens the player's gate): what it is doing is
                 // waited for, so the door's time counts from when they are back.
                 w.door_since = Some(p.now);
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
+            } else if attempted && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
                 // Picked: the next frame opens it, as the menu activates the door it opened.
                 w.door_since = None;
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target) {
-                w.door_since = Some(p.now);
+            } else if lock_words(nav, door).is_some() && timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target) {
+                restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
+            } else if lock_words(nav, door).is_some() && timed_out && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
                 (w.follower, w.door_since) = (None, None);
                 return Walked::Going;
-            } else if let Some(owner) = (lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS)).then(|| owner_opens(p, &mut w.owner_wait, h, door)).flatten() {
+            } else if let Some(owner) = (lock_words(nav, door).is_some() && timed_out).then(|| owner_opens(p, &mut w.owner_wait, h, door)).flatten() {
                 // Its owner, near, may open it (Wernher's escort through his fence gate at
                 // The Pitt): the player keeps by the owner, as a player follows the one who
                 // leads it (an escort waits while the one it leads is more than its radius
                 // away, 750 units for Wernher's, PKE2), and goes through when it is open.
                 w.owner_door = Some(door);
                 keep_by(h, feet, owner);
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && pick_lock(p, h, door, true) {
+            } else if attempted && lock_words(nav, door).is_some() && timed_out && pick_lock(p, h, door, true) {
                 // A lock past the character's skill, only after a switch beside it, its key
                 // and its owner were tried: picked at once, Hidden Valley's bunker door let the
                 // player in past its intercom, and Ramos's intruder talk took Veronica's
                 // escort another way (sweep 2 [observed]).
                 w.door_since = None;
-            } else if let Some(lock) = lock_words(nav, door).filter(|_| w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS)) {
-                info!("pilot: step {}: door {door:08X} on the way is {lock} and nothing opened it in {LOCKED_SECS:.0} s after the player tried it: another way round", p.i);
+            } else if let Some(lock) = lock_words(nav, door).filter(|_| timed_out) {
+                info!("pilot: step {}: door {door:08X} on the way is {lock} and the opening wait expired: another way round", p.i);
                 w.tried.push((door, lock));
                 (w.follower, w.door_since) = (None, None);
                 return Walked::Going;
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target) {
+            } else if timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target) {
                 // Not locked, but opened from elsewhere: the Fort's Securitron Vault hatch
                 // opens from the weather station's console ("Insert the Platinum Chip"),
                 // whose script names the hatch.
-                w.door_since = Some(p.now);
+                restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) {
+            } else if timed_out {
                 let parents = h.game(|g| g.world.placed.get(FormId(door)).map(|r| r.activate_parents.len())).flatten().unwrap_or(0);
-                p.finding("door", format!("door {door:08X} on the way, not locked, did not open in {LOCKED_SECS:.0} s ({parents} activate parents, none taken): walks on as if it had"));
+                p.finding("door", format!("door {door:08X} on the way, not locked, the opening wait expired ({parents} activate parents, none taken): walks on as if it had"));
                 f.door_opened();
                 w.door_since = None;
             }
@@ -2209,7 +2273,7 @@ fn next_answers_talk(p: &Pilot) -> bool {
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { goal, target, radius, follower: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
 
 /// How long after trying a locked door the player picks its lock.
@@ -5944,5 +6008,77 @@ mod tests {
         assert!(!same(&json!(10), &json!(20)));
         assert!(same(&json!(true), &json!(true)));
         assert!(!same(&json!("a"), &json!("b")));
+    }
+}
+
+#[cfg(test)]
+mod in_place_door_progress_tests {
+    use super::{DOOR_ANIMATION_CAP, InPlaceDoorAction, LOCKED_SECS, Place, Space, in_place_door_action, restart_in_place_door_attempt, walk_to};
+    use fnv_collide::anim::DoorMotion;
+
+    #[test]
+    fn slow_opening_outlasts_the_lock_timeout_and_passes_when_open() {
+        let mut motion = DoorMotion::new(false, 13.5, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, None, 0.0), InPlaceDoorAction::Wait);
+        for second in 1..=13 {
+            let _ = motion.update(1.0);
+            assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), f64::from(second)), InPlaceDoorAction::Wait);
+        }
+        let _ = motion.update(1.0);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), 14.0), InPlaceDoorAction::Pass);
+    }
+
+    #[test]
+    fn stalled_registered_opening_reaches_recovery() {
+        let mut motion = DoorMotion::new(false, 20.0, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, None, 0.0), InPlaceDoorAction::Wait);
+        let _ = motion.update(1.0);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), 1.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), LOCKED_SECS + 0.75), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), LOCKED_SECS + 1.0), InPlaceDoorAction::Recover);
+    }
+
+    #[test]
+    fn pending_unregistered_opening_reaches_recovery_without_activation() {
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, None, 0.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, Some(0.0), LOCKED_SECS - 0.25), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, Some(0.0), LOCKED_SECS), InPlaceDoorAction::Recover);
+        assert_eq!(in_place_door_action(&mut wait, 2, None, false, None, LOCKED_SECS), InPlaceDoorAction::Activate);
+    }
+
+    #[test]
+    fn a_nearby_switch_gets_a_fresh_wait_before_its_door_starts_opening() {
+        let mut walk = walk_to(Place { space: Space::Interior(1), pos: [0.0; 3] }, None, 64.0, 0.0, [0.0; 3]);
+        walk.door_since = Some(0.0);
+        let mut motion = DoorMotion::new(false, 12.0, 0.1);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, 0.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS), InPlaceDoorAction::Recover);
+
+        // try_beside uses a nearby switch inline. The new request is still pending
+        // on the next tick, before the registered animation sees it.
+        restart_in_place_door_attempt(&mut walk, LOCKED_SECS);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 0.25), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 2.0), InPlaceDoorAction::Wait);
+        assert!(motion.set_open(true));
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 3.0), InPlaceDoorAction::Wait);
+        let _ = motion.update(12.0);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 15.0), InPlaceDoorAction::Pass);
+    }
+
+    #[test]
+    fn continuous_progress_has_an_absolute_cap() {
+        let mut motion = DoorMotion::new(false, 100.0, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        for second in 0..DOOR_ANIMATION_CAP as u32 {
+            let _ = motion.update(1.0);
+            assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), f64::from(second)), InPlaceDoorAction::Wait);
+        }
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), DOOR_ANIMATION_CAP), InPlaceDoorAction::Recover);
     }
 }

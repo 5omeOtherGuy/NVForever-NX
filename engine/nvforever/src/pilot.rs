@@ -650,8 +650,8 @@ struct Walk {
     owner_door: Option<u32>,
     /// When the walk last said where the player is on its path (every [`WALK_REPORT_SECS`]).
     reported: f64,
-    /// Since when a travel a script asked for has been waited for.
-    travel_since: Option<f64>,
+    /// The wait for script travel, including the door that requested it if known.
+    travel_since: Option<TravelWait>,
     /// Seconds stood watching scenes on this walk, and when a scene's line was last seen.
     scene_held: f64,
     scene_last: Option<f64>,
@@ -1161,6 +1161,217 @@ fn fast_travel_to(here: Space, to: Space) -> bool {
     }
 }
 
+/// Cut the last outdoor stretch, without skipping a scripted load door on the way.
+fn fast_travel_leg(path: &fnv_nav::Path, scripted: impl Fn(u32) -> bool) -> Option<usize> {
+    let last = path.legs.iter().rposition(|l| matches!(l.space, Space::World(_)))?;
+    let barrier = path.legs[..last].iter().position(|l| l.door.is_some_and(|d| scripted(d.door)));
+    match barrier {
+        Some(i) => matches!(path.legs[i].space, Space::World(_)).then_some(i),
+        None => Some(last),
+    }
+}
+
+/// An observed load-door crossing advances its leg or starts a new plan on the far side.
+fn crossed_load_door(w: &mut Walk, scripted: bool, same_space: bool, now: f64, feet: [f32; 3]) {
+    if scripted {
+        // A cut up to this door only served the route before it. Plan again even if
+        // there was no cut there (an indoor scripted door can prevent one altogether).
+        w.cut = false;
+    }
+    if scripted || same_space {
+        w.follower = None;
+    } else if let Some(follower) = &mut w.follower {
+        follower.door_used();
+    }
+    (w.door_since, w.seen) = (None, (now, feet));
+}
+
+struct ScriptedDoorAttempt {
+    door: u32,
+    from: Place,
+    activated_at: f64,
+    travel_serial: u64,
+}
+
+#[derive(Default)]
+struct TravelWait {
+    since: Option<f64>,
+    door: Option<ScriptedDoorAttempt>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WalkTravel {
+    Continue,
+    Waiting { to: Space, first: bool },
+    Crossed(u32),
+}
+
+fn remember_scripted_load_door(w: &mut Walk, door: u32, from: Place, now: f64, travel_serial: u64, result: Option<&Result<ByHand, String>>) {
+    if matches!(result, Some(Ok(ByHand::Script))) {
+        w.travel_since = Some(TravelWait { since: None, door: Some(ScriptedDoorAttempt { door, from, activated_at: now, travel_serial }) });
+    }
+}
+
+fn update_walk_travel(w: &mut Walk, here: Place, moving_to: Option<Space>, now: f64, travel_serial: u64) -> WalkTravel {
+    // Physics confirms arrival even when the simulation and the player stay in
+    // the same nav space and the move is too short to infer from position.
+    if let Some(attempt) = w.travel_since.as_ref().and_then(|t| t.door.as_ref())
+        .filter(|attempt| attempt.travel_serial != travel_serial)
+    {
+        let door = attempt.door;
+        w.travel_since = None;
+        crossed_load_door(w, true, false, now, here.pos);
+        return WalkTravel::Crossed(door);
+    }
+    if let Some(to) = moving_to {
+        let travel = w.travel_since.get_or_insert_with(TravelWait::default);
+        let first = travel.since.is_none();
+        let since = *travel.since.get_or_insert(now);
+        if now - since < TRAVEL_WAIT {
+            // The current route starts in a stale space. Keep the activation
+            // across this reset, so arrival can release the cut from that door.
+            w.follower = None;
+            w.seen = (now, here.pos);
+            return WalkTravel::Waiting { to, first };
+        }
+        return WalkTravel::Continue;
+    }
+    if let Some(TravelWait { since, door: Some(attempt) }) = &w.travel_since {
+        if here.space != attempt.from.space || hdist(here.pos, attempt.from.pos) > DOOR_JUMP {
+            let door = attempt.door;
+            w.travel_since = None;
+            crossed_load_door(w, true, false, now, here.pos);
+            return WalkTravel::Crossed(door);
+        }
+        // If the simulation moved and then reverted without the engine following,
+        // discard that attempt. An inline or delayed script can otherwise still move us.
+        if since.is_none() && now - w.door_since.unwrap_or(attempt.activated_at) < TRAVEL_WAIT {
+            return WalkTravel::Continue;
+        }
+    }
+    w.travel_since = None;
+    WalkTravel::Continue
+}
+
+#[cfg(test)]
+mod scripted_door_travel_tests {
+    use super::{ByHand, Follower, MOJAVE, Place, Space, WALK_MAX, WalkTravel, crossed_load_door, fast_travel_leg, fast_travel_to, remember_scripted_load_door, update_walk_travel, walk_to};
+    use fnv_nav::{Leg, Path, graph::DoorEdge};
+
+    const SCRIPTED: u32 = 1;
+
+    fn route(first: Space) -> Path {
+        let leg = |space, start, end, door| Leg {
+            space, points: vec![[start, 0.0, 0.0], [end, 0.0, 0.0]],
+            corridor: Vec::new(), door, door_stops: Vec::new(), hops: Vec::new(),
+        };
+        let door = DoorEdge { door: SCRIPTED, to_door: 2, arrival: [0.0; 3], arrival_heading: 0.0, to: 0, door_at: None };
+        Path {
+            legs: vec![leg(first, 0.0, 5000.0, Some(door)), leg(Space::World(MOJAVE), 0.0, WALK_MAX * 2.0, None)],
+            length: 5000.0 + WALK_MAX * 2.0, expanded: 0, start_snap: 0.0, goal_snap: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_scripted_door_bounds_the_cut_to_its_own_side() {
+        let scripted = |door| door == SCRIPTED;
+        assert_eq!(fast_travel_leg(&route(Space::World(10)), scripted), Some(0));
+        assert_eq!(fast_travel_leg(&route(Space::Interior(10)), scripted), None);
+        assert_eq!(fast_travel_leg(&route(Space::World(10)), |_| false), Some(1));
+    }
+
+    #[test]
+    fn a_scripted_crossing_restores_travel_on_the_remaining_route() {
+        for first in [Space::World(10), Space::Interior(10)] {
+            let mut path = route(first);
+            let mut walk = walk_to(Place { space: Space::World(MOJAVE), pos: path.end().unwrap() }, None, 64.0, 0.0, [0.0; 3]);
+            walk.cut = fast_travel_leg(&path, |door| door == SCRIPTED).is_some();
+            walk.follower = Some(Follower::new(path.clone()));
+            walk.door_since = Some(0.0);
+
+            crossed_load_door(&mut walk, true, false, 1.0, [0.0; 3]);
+
+            assert!(walk.follower.is_none());
+            assert!(!walk.cut);
+            assert_eq!(walk.door_since, None);
+            path.legs.remove(0);
+            path.length -= 5000.0;
+            let cut = fast_travel_leg(&path, |door| door == SCRIPTED).unwrap();
+            assert!(path.length > WALK_MAX);
+            assert!(fast_travel_to(Space::World(MOJAVE), path.legs[cut].space));
+        }
+    }
+
+    #[test]
+    fn delayed_scripted_crossing_releases_the_cut_after_the_follower_is_dropped() {
+        let from = Place { space: Space::World(10), pos: [0.0; 3] };
+        let arrived = Place { space: Space::World(MOJAVE), pos: [0.0; 3] };
+        let path = route(from.space);
+        let mut walk = walk_to(arrived, None, 64.0, 0.0, from.pos);
+        walk.cut = true;
+        walk.door_since = Some(0.0);
+        walk.follower = Some(Follower::new(path));
+
+        remember_scripted_load_door(&mut walk, SCRIPTED, from, 0.0, 0, Some(&Ok(ByHand::Script)));
+        assert_eq!(update_walk_travel(&mut walk, from, Some(arrived.space), 1.0, 0), WalkTravel::Waiting { to: arrived.space, first: true });
+        assert_eq!(update_walk_travel(&mut walk, from, Some(arrived.space), 2.0, 0), WalkTravel::Waiting { to: arrived.space, first: false });
+        assert!(walk.follower.is_none());
+        assert!(walk.cut);
+        assert_eq!(update_walk_travel(&mut walk, arrived, None, 3.0, 0), WalkTravel::Crossed(SCRIPTED));
+        assert!(!walk.cut);
+        assert_eq!(walk.door_since, None);
+        assert_eq!(update_walk_travel(&mut walk, arrived, None, 4.0, 0), WalkTravel::Continue);
+    }
+
+    #[test]
+    fn scripted_crossing_replans_when_the_actual_destination_differs() {
+        let from = Place { space: Space::World(10), pos: [0.0; 3] };
+        let arrived = Place { space: Space::World(20), pos: [32.0, 0.0, 0.0] };
+        let path = route(from.space);
+        assert_ne!(path.legs[1].space, arrived.space);
+        let mut walk = walk_to(Place { space: Space::World(MOJAVE), pos: path.end().unwrap() }, None, 64.0, 0.0, from.pos);
+        walk.cut = true;
+        walk.follower = Some(Follower::new(path));
+
+        remember_scripted_load_door(&mut walk, SCRIPTED, from, 0.0, 0, Some(&Ok(ByHand::Script)));
+        assert_eq!(update_walk_travel(&mut walk, arrived, None, 1.0, 0), WalkTravel::Crossed(SCRIPTED));
+        assert!(walk.follower.is_none());
+        assert!(!walk.cut);
+        assert_eq!(walk.seen, (1.0, arrived.pos));
+    }
+
+    #[test]
+    fn short_same_space_scripted_arrival_drops_the_old_route() {
+        let from = Place { space: Space::World(10), pos: [0.0; 3] };
+        let arrived = Place { pos: [256.0, 0.0, 0.0], ..from };
+        let path = route(from.space);
+        assert_ne!(path.legs[1].space, arrived.space);
+        let mut walk = walk_to(Place { space: Space::World(MOJAVE), pos: path.end().unwrap() }, None, 64.0, 0.0, from.pos);
+        walk.cut = true;
+        walk.follower = Some(Follower::new(path));
+
+        remember_scripted_load_door(&mut walk, SCRIPTED, from, 0.0, 7, Some(&Ok(ByHand::Script)));
+        assert_eq!(update_walk_travel(&mut walk, arrived, None, 0.5, 7), WalkTravel::Continue);
+        assert!(walk.cut);
+        assert!(walk.follower.is_some());
+        assert_eq!(update_walk_travel(&mut walk, arrived, None, 1.0, 8), WalkTravel::Crossed(SCRIPTED));
+        assert!(!walk.cut);
+        assert!(walk.follower.is_none());
+        assert_eq!(walk.seen, (1.0, arrived.pos));
+    }
+
+    #[test]
+    fn an_ordinary_crossing_keeps_the_existing_plan_and_cut() {
+        let path = route(Space::World(10));
+        let mut walk = walk_to(Place { space: Space::World(MOJAVE), pos: path.end().unwrap() }, None, 64.0, 0.0, [0.0; 3]);
+        walk.cut = true;
+        walk.follower = Some(Follower::new(path));
+        crossed_load_door(&mut walk, false, false, 1.0, [0.0; 3]);
+        assert!(walk.cut);
+        assert_eq!(walk.follower.unwrap().leg, 1);
+    }
+}
+
 /// The point `tail` units before the end of a leg's points.
 fn tail_point(points: &[[f32; 3]], tail: f32) -> [f32; 3] {
     let mut left = tail;
@@ -1351,18 +1562,18 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     // Wreckage): planned from where the player was, the way was "unreachable". Waited for,
     // up to [`TRAVEL_WAIT`].
     let moving_to = h.game(|g| g.cell_of(FormId::PLAYER_REF)).flatten().and_then(|c| crate::nav::space_of_cell(h.world, c.0)).filter(|s| *s != here.space);
-    match moving_to {
-        Some(to) if w.travel_since.is_none_or(|t| p.now - t < TRAVEL_WAIT) => {
-            if w.travel_since.is_none() {
-                info!("pilot: step {}: a script has moved the player to {to:?}: waits for the travel", p.i);
-                w.travel_since = Some(p.now);
+    match update_walk_travel(w, here, moving_to, p.now, h.phys.travel_serial) {
+        WalkTravel::Waiting { to, first } => {
+            if first {
+                info!("pilot: step {}: a script has moved the player to {:?}: waits for the travel", p.i, to);
             }
-            w.follower = None;
-            w.seen = (p.now, feet);
             return Walked::Going;
         }
-        None => w.travel_since = None,
-        Some(_) => {}
+        WalkTravel::Crossed(door) => {
+            info!("pilot: step {}: scripted door {door:08X} took the player to {:?}: plans the remaining walk from there", p.i, here.space);
+            return Walked::Going;
+        }
+        WalkTravel::Continue => {}
     }
     // The player's teammates come along a fast-travel stand-in, a moment after it (once
     // the player stands there): Boone was left 107,000 units behind and "never came".
@@ -1593,8 +1804,6 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 }
             }
         }
-        // The last stretch out of doors of a long way: only that is cut short.
-        let outdoors = |path: &fnv_nav::Path| path.legs.iter().rposition(|l| matches!(l.space, Space::World(_)));
         // No walk without them: the way with the navmesh's drops and climbs (ledge links),
         // as a player jumps down a ledge. Lonesome Road's Divide is ten walkable areas
         // joined by ledges: from its east door to the Temple of the Union none other leads.
@@ -1628,16 +1837,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         // before it is indoors. Lonesome Road's Divide east door (script 0x01003E2A) sets
         // NVDLC04MQ02 50 and takes the player's controls, which Ulysses' trigger beyond it
         // gives back; cut past it, the trigger came first and the controls never came back.
-        let cut_at = match &found {
-            Ok(path) => {
-                let scripted: Vec<bool> = h.game(|g| path.legs.iter().map(|l| l.door.is_some_and(|d| door_scripted(g, d.door))).collect()).unwrap_or_default();
-                match (scripted.iter().position(|&x| x), outdoors(path)) {
-                    (Some(j), Some(i)) if j < i => matches!(path.legs[j].space, Space::World(_)).then_some(j),
-                    (_, i) => i,
-                }
-            }
-            Err(_) => None,
-        };
+        let cut_at = found.as_ref().ok().and_then(|path| h.game(|g| fast_travel_leg(path, |door| door_scripted(g, door))).flatten());
         match found {
             // Not while a script holds the player's movement: a player cannot fast travel then
             // either. Moira's medical check-up (her script 0x0A02D2C0) takes the controls and
@@ -1882,9 +2082,9 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     if f.space().is_some_and(|s| s != here.space) {
         match f.path.legs.get(f.leg + 1).map(|l| l.space) {
             Some(next) if next == here.space => {
-                f.door_used();
-                w.door_since = None;
-                w.seen = (p.now, feet);
+                let door = f.path.legs[f.leg].door;
+                let scripted = door.is_some_and(|d| h.game(|g| door_scripted(g, d.door)) == Some(true));
+                crossed_load_door(w, scripted, false, p.now, feet);
             }
             _ => w.follower = None,
         }
@@ -1977,6 +2177,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 } else {
                     w.poked.push((door, door));
                     let r = h.activate(FormId(door));
+                    remember_scripted_load_door(w, door, here, p.now, h.phys.travel_serial, r.as_ref());
                     info!("pilot: step {}: held up by load door {door:08X}, which leads where the path goes: uses it: {}", p.i, outcome(r.as_ref()));
                 }
             } else if p.now - w.seen.0 > STUCK_SECS && w.replans >= 2 && w.skips < SKIPS {
@@ -2081,6 +2282,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.door_since = Some(p.now);
                 w.door_from = feet;
                 let r = h.activate(FormId(d.door));
+                remember_scripted_load_door(w, d.door, here, p.now, h.phys.travel_serial, r.as_ref());
                 info!("pilot: step {}: goes through door {:08X}: {}", p.i, d.door, outcome(r.as_ref()));
                 // Why a door refused, for the report: a co-op guest was turned away at Doc
                 // Mitchell's front door the host had just used (2026-12-01).
@@ -2102,7 +2304,8 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             } else if hdist(feet, w.door_from) > DOOR_JUMP {
                 // Through a load door into the same space: a new path from the far side.
                 info!("pilot: step {}: door {:08X} took the player {:.0} units within its own space: a new path from there", p.i, d.door, hdist(feet, w.door_from));
-                (w.follower, w.door_since, w.seen) = (None, None, (p.now, feet));
+                let scripted = h.game(|g| door_scripted(g, d.door)) == Some(true);
+                crossed_load_door(w, scripted, true, p.now, feet);
                 return Walked::Going;
             } else if h.locks.movement || h.locks.fighting {
                 // Controls held by a script: as for a door that opens in place.

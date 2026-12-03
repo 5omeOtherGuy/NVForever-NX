@@ -2169,8 +2169,8 @@ enum PlaceFrom {
     Quick,
     /// The FOMOD wizard: its error line; the wizard and its files stay for another try.
     Wizard,
-    /// Manual: the window comes back with its ticks.
-    Manual(ManualAsk),
+    /// Manual: the window comes back with its ticks. Boxed: the other two carry nothing.
+    Manual(Box<ManualAsk>),
 }
 
 /// An install step's result, sent by its thread. One a step, so its size does not matter
@@ -5830,7 +5830,7 @@ impl App {
             (PlaceFrom::Manual(manual), Err(e)) => {
                 let stopped = crate::fomod::is_stopped(&e);
                 self.message = Some((if stopped { stopped_text(&e) } else { e }, !stopped));
-                self.manual = Some(manual);
+                self.manual = Some(*manual);
             }
             (PlaceFrom::Quick, Ok(name)) => self.placed(&name, &source),
             (PlaceFrom::Quick, Err(e)) if crate::fomod::is_stopped(&e) => self.message = Some((stopped_text(&e), false)),
@@ -5970,7 +5970,7 @@ impl App {
         let data = manual.top.join(&manual.data_rel);
         let tree = manual.tree.clone();
         let source = manual.source.clone();
-        let step = InstallStep::Place { from: PlaceFrom::Manual(manual), source, name: name.clone() };
+        let step = InstallStep::Place { from: PlaceFrom::Manual(Box::new(manual)), source, name: name.clone() };
         self.spawn_install(name.clone(), step, move || {
             // The folder must still be free: something may have made it since the check above.
             let placed = if dest.exists() { Err("That folder is already in the mods folder.".to_string()) } else { crate::fomod::place_checked(&data, &tree, &dest).map(|()| name) };

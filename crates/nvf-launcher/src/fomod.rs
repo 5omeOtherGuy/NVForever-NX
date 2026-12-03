@@ -1405,7 +1405,9 @@ fn copy_file(src: &Path, to: &Path) -> Result<u64, String> {
     let size = std::fs::metadata(src).map_err(fail)?.len();
     if size < PIECEWISE_FROM {
         let copied = std::fs::copy(src, to).map_err(fail)?;
-        progress_add(copied);
+        // The bar counts the file's size too: under Wine `std::fs::copy` returns 0 for a whole
+        // copy [observed 2026-12-03, a 4-byte file], and the total was taken from the sizes.
+        progress_add(copied.max(size));
         return Ok(copied);
     }
     let mut from = std::fs::File::open(src).map_err(fail)?;

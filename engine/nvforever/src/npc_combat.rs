@@ -2349,7 +2349,7 @@ pub(crate) fn fight(
                         if t.blocked_by != Some(k) {
                             t.blocked_by = Some(k);
                             battle.held_fire += 1;
-                            info!("npc combat: {name} holds fire: {} stands in its line of fire to {target_name}", tactics::who(g, FormId(k)));
+                            debug!("npc combat: {name} holds fire: {} stands in its line of fire to {target_name}", tactics::who(g, FormId(k)));
                         }
                         // Out of reach it has no shot to clear: it closes in (§16).
                         if want_post.is_none() && range_hold != Some(RangeHold::Far) && !barred(t, PostKind::Sidestep) {

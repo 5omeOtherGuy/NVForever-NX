@@ -1,5 +1,5 @@
 use super::path::{Scene, Waypoint};
-use super::report::{self, Conditions, Frame, GpuSample, Process, SceneReport, Stats};
+use super::report::{self, Conditions, Frame, GpuSample, Process, QualityTier, SceneReport, Stats};
 use super::Job;
 use crate::sky::SkyState;
 use crate::world::WorldData;
@@ -52,6 +52,9 @@ enum Phase {
         start: Instant,
         end: Instant,
     },
+    /// The scene is saved and has a screenshot: a frame with the performance overlay hidden,
+    /// so that the capture, spawned next, leaves it out.
+    Hiding,
     Capturing(Instant),
     /// The cover is up over the finished scene: the frames drawn with it so far.
     Covering(u32),
@@ -79,6 +82,14 @@ fn cover_up(phase: Phase, index: usize) -> bool {
     }
 }
 
+/// Whether the performance overlay shows (`overlay`: `--benchmark-overlay`, on by default):
+/// from the first frame to the last, warm-up and the measured frames included, but not on the
+/// scene's screenshot, which is taken after measuring ended and is the scene's picture
+/// [design: #5086]. Between the scenes of a shared process the cover hides it.
+fn overlay_shown(phase: Phase, overlay: bool) -> bool {
+    overlay && !matches!(phase, Phase::Hiding | Phase::Capturing(_))
+}
+
 /// Warm-up may end once two render frames of this scene have reported their pipelines
 /// (`since`: the gate's count when the scene began loading) and none is still busy.
 fn pipelines_ready(frames: u32, since: u32, busy: u32) -> bool {
@@ -88,6 +99,117 @@ fn pipelines_ready(frames: u32, since: u32, busy: u32) -> bool {
 /// A screenshot's outcome, for [`tick`] to read.
 #[derive(Resource, Default)]
 pub(super) struct Captured(Option<Result<(), String>>);
+
+/// With `--benchmark-settings stored`: the rows the run read, as the INI keeps them, once
+/// read ([`record_settings`]), and whether the INI held none of them (no file, an empty one,
+/// one without them: the rows are then a fresh install's); every scene's conditions list
+/// them.
+#[derive(Resource)]
+pub(super) struct StoredSettings(std::collections::BTreeMap<String, String>, bool);
+
+/// Note the rows a benchmark with stored settings read (settings.rs `benchmark_texts`), once
+/// `nvf_play::settings::apply_stored` has set them, and log them. Whether the INI held any
+/// of them is judged from its text, not from whether the file exists: the start's setup
+/// can write an INI without them into a new home (fnv_install `adopt_legacy`).
+pub(super) fn record_settings(world: &mut World) {
+    let rows = crate::settings::benchmark_texts(world);
+    let listed: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let file = nvf_play::settings::SettingsFile::for_run(false).0;
+    let text = file
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let none = crate::settings::benchmark_rows_stored(&text) == 0;
+    if none {
+        info!(
+            "benchmark: a fresh install's settings: {} holds none of the {} graphics and display rows: {}",
+            file.map_or_else(
+                || "NVForever.ini (no engine home)".to_owned(),
+                |p| {
+                    if p.is_file() {
+                        p.display().to_string()
+                    } else {
+                        format!("{} (no such file)", p.display())
+                    }
+                }
+            ),
+            rows.len(),
+            listed.join(", ")
+        );
+    } else {
+        info!(
+            "benchmark: {} stored graphics and display rows: {}",
+            rows.len(),
+            listed.join(", ")
+        );
+    }
+    world.insert_resource(StoredSettings(rows, none));
+}
+
+/// With `--benchmark-quality`: the preset applied and its rows as drawn ([`apply_quality`]);
+/// every scene's conditions carry it.
+#[derive(Resource)]
+pub(super) struct QualityApplied(QualityTier);
+
+/// Apply the job's quality preset (`--benchmark-quality`) to the rows registered with no INI
+/// (settings.rs `register_for_benchmark_quality`), at `PostStartup` before the run's smooth
+/// terrain is fixed: each row as the Quality row's pick sets it (quality.rs `apply_preset`),
+/// but a row whose switch the command line gives, which keeps the command line's state
+/// (#1382's rule) [design: #5085]. Then note the preset's rows as they stand (a kept row
+/// with the command line's state), log them, and keep them for the report. A preset the
+/// process cannot find (its file gone since the driver read it) ends the run.
+pub(super) fn apply_quality(world: &mut World) {
+    let Some(label) = world
+        .resource::<Runtime>()
+        .job
+        .quality()
+        .map(|q| q.label.clone())
+    else {
+        return;
+    };
+    let Some(kept) =
+        crate::quality::apply_preset(world, &label, crate::quality::given, true)
+    else {
+        let dir = world
+            .get_resource::<crate::quality::QualityPresets>()
+            .map(|p| p.dir.display().to_string())
+            .unwrap_or_default();
+        error!("benchmark: quality preset {label} not found in {dir}");
+        world.write_message(AppExit::error());
+        return;
+    };
+    for key in &kept {
+        info!("benchmark: quality {label}: {key} kept from the command line");
+    }
+    let keys: Vec<&str> = world
+        .resource::<crate::quality::QualityPresets>()
+        .presets
+        .iter()
+        .find(|p| p.label == label)
+        .map(|p| {
+            p.rows
+                .iter()
+                .map(|(k, _)| *k)
+                .chain(p.choices.iter().map(|(k, _)| *k))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows: std::collections::BTreeMap<String, String> = nvf_play::settings::texts_now(world)
+        .into_iter()
+        .filter(|(k, _)| keys.contains(k))
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+    let listed: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    info!(
+        "benchmark: quality preset {label}: {} rows: {}",
+        rows.len(),
+        listed.join(", ")
+    );
+    world.insert_resource(QualityApplied(QualityTier {
+        preset: label,
+        rows,
+    }));
+}
 
 impl Runtime {
     pub(super) fn measuring(&self) -> bool {
@@ -225,6 +347,8 @@ pub(super) struct Inputs<'w, 's> {
     lod: Res<'w, crate::lod::LodState>,
     pipelines: Res<'w, crate::pipeline_gate::PipelineGate>,
     simulation: Option<Res<'w, super::torture::Simulation>>,
+    stored: Option<Res<'w, StoredSettings>>,
+    quality: Option<Res<'w, QualityApplied>>,
 }
 
 impl Inputs<'_, '_> {
@@ -233,6 +357,7 @@ impl Inputs<'_, '_> {
         msaa_samples: u32,
         process: Process,
         ordinal: usize,
+        overlay: bool,
     ) -> Result<Conditions, String> {
         let window = self.window.single().map_err(|e| e.to_string())?;
         let cpu = SystemInfo::default().cpu;
@@ -265,6 +390,10 @@ impl Inputs<'_, '_> {
             plugins: self.args.plugins.clone(),
             process,
             ordinal,
+            settings: self.stored.as_ref().map(|s| s.0.clone()),
+            no_stored_rows: self.stored.as_ref().is_some_and(|s| s.1),
+            overlay,
+            quality: self.quality.as_ref().map(|q| q.0.clone()),
         })
     }
 }
@@ -287,6 +416,7 @@ pub(super) fn tick(
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
     mut captured: ResMut<Captured>,
+    mut counter: ResMut<crate::perf_overlay::FpsCounter>,
 ) {
     let now = Instant::now();
     let cpu = inputs.clock.0.take();
@@ -317,7 +447,24 @@ pub(super) fn tick(
                 {
                     let (_, _, msaa) = camera.single().map_err(|e| e.to_string())?;
                     let (process, ordinal) = (run.job.process, run.index);
-                    run.conditions = Some(inputs.conditions(msaa.samples(), process, ordinal)?);
+                    // The overlay as drawn over the measured frames (`overlay_shown`).
+                    let conditions =
+                        inputs.conditions(msaa.samples(), process, ordinal, counter.show)?;
+                    info!(
+                        "benchmark {}: multisampling {}x, settings {}{}",
+                        run.scene().id,
+                        conditions.msaa_samples,
+                        conditions.settings.as_ref().map_or_else(
+                            || "from the command line".to_owned(),
+                            |rows| format!("stored ({} rows)", rows.len())
+                        ),
+                        conditions.quality.as_ref().map_or_else(String::new, |q| format!(
+                            ", quality preset {} ({} rows)",
+                            q.preset,
+                            q.rows.len()
+                        ))
+                    );
+                    run.conditions = Some(conditions);
                     let start = Instant::now();
                     run.warmup_s = (start - began).as_secs_f64();
                     info!(
@@ -366,38 +513,44 @@ pub(super) fn tick(
                 run.gpu(&inputs, start, end);
                 if now - end >= GPU_DRAIN {
                     run.save()?;
-                    if let Some(path) = run.job.scenes[run.index].screenshot.clone() {
-                        captured.0 = None;
-                        commands.spawn(Screenshot::primary_window()).observe(
-                            move |capture: On<ScreenshotCaptured>,
-                                  mut captured: ResMut<Captured>| {
-                                captured.0 = Some((|| -> Result<(), String> {
-                                    let rgb = capture
-                                        .image
-                                        .clone()
-                                        .try_into_dynamic()
-                                        .map_err(|e| e.to_string())?
-                                        .to_rgb8();
-                                    let mut encoder = png::Encoder::new(
-                                        report::writer(&path)?,
-                                        rgb.width(),
-                                        rgb.height(),
-                                    );
-                                    encoder.set_color(png::ColorType::Rgb);
-                                    let mut writer =
-                                        encoder.write_header().map_err(|e| e.to_string())?;
-                                    writer
-                                        .write_image_data(rgb.as_raw())
-                                        .map_err(|e| e.to_string())?;
-                                    writer.finish().map_err(|e| e.to_string())
-                                })());
-                            },
-                        );
-                        run.phase = Phase::Capturing(now);
+                    if run.job.scenes[run.index].screenshot.is_some() {
+                        // The overlay goes this frame (below); the capture the next.
+                        run.phase = Phase::Hiding;
                     } else {
                         run.finish_scene(&mut exit);
                     }
                 }
+            }
+            Phase::Hiding => {
+                let path = run.job.scenes[run.index]
+                    .screenshot
+                    .clone()
+                    .ok_or("benchmark screenshot path missing")?;
+                captured.0 = None;
+                commands.spawn(Screenshot::primary_window()).observe(
+                    move |capture: On<ScreenshotCaptured>, mut captured: ResMut<Captured>| {
+                        captured.0 = Some((|| -> Result<(), String> {
+                            let rgb = capture
+                                .image
+                                .clone()
+                                .try_into_dynamic()
+                                .map_err(|e| e.to_string())?
+                                .to_rgb8();
+                            let mut encoder = png::Encoder::new(
+                                report::writer(&path)?,
+                                rgb.width(),
+                                rgb.height(),
+                            );
+                            encoder.set_color(png::ColorType::Rgb);
+                            let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                            writer
+                                .write_image_data(rgb.as_raw())
+                                .map_err(|e| e.to_string())?;
+                            writer.finish().map_err(|e| e.to_string())
+                        })());
+                    },
+                );
+                run.phase = Phase::Capturing(now);
             }
             Phase::Capturing(since) => {
                 if let Some(result) = captured.0.take() {
@@ -421,6 +574,11 @@ pub(super) fn tick(
     if result.is_err() {
         run.phase = Phase::Done;
         exit.write(exit_status(result));
+    }
+    // Set only on a change: a change of the counter starts a new showing (`perf_overlay`).
+    let show = overlay_shown(run.phase, run.job.overlay());
+    if counter.show != show {
+        counter.show = show;
     }
     match (cover_up(run.phase, run.index), run.cover) {
         (true, None) => {
@@ -599,6 +757,7 @@ mod tests {
                 start: launched,
                 end: launched,
             },
+            Phase::Hiding,
             Phase::Capturing(launched),
             Phase::Done,
         ] {
@@ -639,6 +798,31 @@ mod tests {
         assert!(cover_up(run.phase, run.index));
         // Loading done: the cover comes down before warm-up.
         assert!(!cover_up(Phase::Warmup(later), run.index));
+    }
+
+    /// #5086: the overlay shows from loading to the end of the drain, and again from the
+    /// cover on; a scene with a screenshot walks Drain -> Hiding -> Capturing -> the next
+    /// scene, the overlay hidden for the last two. Off, it never shows.
+    #[test]
+    fn the_overlay_shows_on_every_frame_but_the_screenshots() {
+        let t = Instant::now();
+        let walk = [
+            (Phase::Loading, true),
+            (Phase::Warmup(t), true),
+            (Phase::Measuring { start: t, previous: t }, true),
+            (Phase::Drain { start: t, end: t }, true),
+            (Phase::Hiding, false),
+            (Phase::Capturing(t), false),
+            (after_scene(0, 5), true),
+            (Phase::Entering, true),
+            (after_scene(4, 5), true),
+        ];
+        assert_eq!(walk[6].0, Phase::Covering(0));
+        assert_eq!(walk[8].0, Phase::Done);
+        for (phase, shown) in walk {
+            assert_eq!(overlay_shown(phase, true), shown, "{phase:?}");
+            assert!(!overlay_shown(phase, false), "{phase:?}: --benchmark-overlay off");
+        }
     }
 
     #[test]

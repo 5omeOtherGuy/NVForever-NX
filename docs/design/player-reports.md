@@ -36,7 +36,8 @@ What exists already and is reused, not rewritten:
   (§3.2), "Delete my reports" (§6), `[Log]` levels and folded repeats
   (§4.1), the structured events file (§4.1, local only, not sent), the flight recorder
   (§4.2, log events only), the world snapshot (§4.3) and the anomaly detectors in
-  `anomaly.rs` (§4.4), and the hand report form (§3.3, #2151).
+  `anomaly.rs` (§4.4), and the hand report form (§3.3, #2151). The game's half of a
+  benchmark result sent by hand (§3.4, #5090); the server's route is #5219.
 - Not yet:
   - the settings page's "Open reports folder" button and last-sent line (§1 point 3, §2.2:
     the Reports rows are only Send reports and Delete my reports);
@@ -281,6 +282,100 @@ is PNG, at most 1280 wide and halved until under 1.5 MiB; the save is written fo
 report under `<home>\reports\form\` and deleted once sent. Bevy's font draws the form
 [our choice: the player's text may be in any script].
 
+### 3.4 Benchmark result (by hand, reports on)
+
+[design, #5090; the maintainer's decisions on #5219, 2026-12-01] A finished benchmark run
+(docs/design/benchmark-mode.md) can send its result, once, when the player asks for it on
+the command line: `--benchmark-upload`. Nothing else offers it (no menu or launcher entry
+yet, #5086).
+
+- **Consent** [owner, #5219 answer 1]: reports must be on (§2.2: `Send=1` for the current
+  consent version, with an install ID and delete token). The result carries the install
+  ID, and the server refuses one without it. With reports off (or no install ID) the run
+  still completes and prints one line, `benchmark upload: not sent: uploads need reports
+  turned on (Settings > Gameplay > Bug Reports)`; nothing is written to the reports folder
+  and nothing is sent. The flag is the consent for that one result; `Send` stays as it is.
+  `NVF_REPORTS=1` turns reports on without asking, as for any run, and then sends only to
+  `NVF_REPORTS_ENDPOINT`; `NVF_REPORTS=0` sends nothing.
+- **Private** [owner, #5219 answer 2]: like every report. The server's `ref` names a
+  result for the project (an issue, a Discord thread); there is no public page behind it.
+- **Where it goes**: as a hand report (§3.3, §8), but for the official-build step:
+  `NVF_REPORTS_ENDPOINT` (a test server, even in a developer or smoke run); nothing from a
+  developer or test run without it; `[Reports] Endpoint`; else the project's server, from
+  any build. A build that is not official may send a benchmark result, marked by the
+  result's `build.official: false` [owner 2026-12-01, relayed by a contributor]; #5219 answer 3: accepted and
+  marked as modified, and kept out of the totals. Hand reports and automatic sending
+  (sessions, crashes) keep the official-build gate (§8). The mark holds for honest builders
+  only: anyone who sets `NVF_OFFICIAL_BUILD` when building gets `build.official: true`.
+  Under the test switch (`NVF_REPORTS=1` with `NVF_REPORTS_ENDPOINT`) the upload stores no
+  choice: it sends to the test server as the home's install if reports are on there, else
+  under an identity made for that one send. A game's start under the switch does store
+  `Send=1` in the home it uses (§2.2, `choose`), and that is indistinguishable from a
+  player's answer: a later run in that home, of a build that is not official too, may then
+  send a benchmark result to the project's server.
+- **What is sent**, `nvf-benchmark/1` [documented: `engine/nvforever/src/benchmark/upload.rs`,
+  `payload`], made from the run's `benchmark.json`: `schema`, `install_id`, `result_id` (a random UUID
+  made once per result, so a resent result is stored once); `build`
+  (`version`, `revision`, `official`); `run` (`report_schema`, `route` builtin or custom,
+  `actors`, `weather_seed`, `skipped`); `presets`, each with its `name`, pooled `overall`
+  statistics and `scenes`: the scene `id`, its `conditions` and `stats` as the report has
+  them, `load_s`, `warmup_s`, a frame-time `histogram` in §3.1's `perf` buckets, the median
+  GPU wall time `gpu_wall_ms` and the median of each GPU pass `gpu_passes_ms`, and a
+  procedural scene's `workload`. Not the per-frame list, the raw GPU samples or the
+  route's camera keys. The conditions are hardware, driver and setting names and numbers
+  (with `--benchmark-settings stored`, also the Graphics and Display rows read from
+  `NVForever.ini` as key and value, `settings`, and `no_stored_rows`; whether the
+  performance overlay was drawn, `overlay`; with `--benchmark-quality`, the quality preset's
+  name and its rows as key and value, `quality`; benchmark-mode.md),
+  and the plugins, each cut to its file name (a `--plugins` given with a path sends only
+  the name; §3.1 `load_order` names plugins so). A custom route's scene ids are the
+  player's own text, limited to 1-48 characters of `a-z`, `0-9` and `-`. The whole text then
+  goes through the redaction a session summary gets: the home folder, and the Data, game,
+  NVForever and `--mo2` folders, which the benchmark's driver sets before it writes the
+  result (it never builds the reports' plugin, which sets them in a game).
+- **The cap** [#5219]: 256 KiB compressed. A result over it leaves out the per-pass GPU
+  medians first (listed in a `cut` field); still over, it is not sent and the line says
+  so. The largest suite's result (2 presets of 32 scenes) is some tens of KiB.
+- **On disk first**: after `benchmark complete`, the result (the JSON as sent, before gzip)
+  is written to `<home>\reports\pending\benchmark-<UTC time>-<pid>.json`, then sent.
+  Accepted moves it to `reports\sent\` (the last 20 results kept beside the sessions); if
+  the move fails it is deleted from `pending`; if that fails too, the file naming its server
+  is deleted or emptied, so no later start sends it (and if even that fails, the line says
+  a later start may send it again and to delete both by hand). This holds within one
+  process: two starts at once can both send the same kept result, as two starts can a
+  session today. Refused (`400`,
+  `413`, `403`, `410`) deletes it. No answer, `429`, a `5xx`, `kill`, `503` or
+  `benchmark: false` keeps it for a later start, with the server it was made for in
+  `benchmark-<UTC time>-<pid>.endpoint` beside it (not sent) — except a result whose server
+  came from `NVF_REPORTS_ENDPOINT` or from a run that never sends on its own (`--data`, a
+  test aid, split screen's player 2), or that a build that is not official made with
+  neither `[Reports] Endpoint` nor `NVF_REPORTS_PRODUCTION=1` (its reports' sender, which
+  sends kept results, never runs there): that one is deleted, so a developer's run
+  never reaches the project's server at a later start (§8). A kept result may be sent at
+  a later start [owner 2026-12-01, relayed by a contributor]. At a later start with reports on,
+  before the server is asked anything, the reports' sender (§8) deletes kept results older
+  than 14 days, written under another install ID or with no server recorded (or an empty
+  one), and files naming a server whose result is gone. A result made for another server
+  than this start's (compared trimmed and without a trailing `/`, nothing looser) is left
+  as it is, unsent, for a start on its own server or the age limit. The rest go to the
+  same server after the sessions, when `/v1/config` says `benchmark: true`, no session had
+  to wait or was stopped, and within the posts of the start's 5 the sessions did not make.
+  Turning reports off and "Delete my reports"
+  (§6) delete kept results too. The run's own `benchmark.json` stays where the benchmark
+  wrote it. One line says what became of the result, with the server's `ref` when it gave
+  one.
+- **The wire** [#5219, answer 4]: `GET /v1/config` first; then `POST /v1/benchmark`,
+  multipart like `/v1/crash`, one part `result` (`result.json.gz`, gzip JSON), the headers
+  `X-NVF-Build` and `X-NVF-Delete-Token`. One attempt: the two requests each have the
+  uploader's 10 s timeout, so the driver waits about 20 s at most, after the measurement,
+  never during it.
+
+[built, #5090] `engine/nvforever/src/benchmark/upload.rs` (the payload, the cap, the
+driver's step after `benchmark complete`) and `engine/nvforever/src/reports/bench_upload.rs`
+(the decision, the file, the attempt, the kept results). The decision is made in the
+benchmark's driver process, which never starts the reports (its scene processes run with
+`NVF_REPORTS=0`), from `[Reports]` and the driver's own environment.
+
 ## 4. Extending the logger for bug hunting
 
 [design] Owner (2026-11-10): capture as much as helps us find bugs, and extend the logger
@@ -455,8 +550,9 @@ are bounded by the caps below.
 POST /v1/session      body: nvf-session/1 JSON (gzip)            → 202 {id}
 POST /v1/crash        multipart: summary JSON + log + dump       → 202 {id}
 POST /v1/report       multipart: form fields + attachments      → 202 {id, ref}
+POST /v1/benchmark    multipart: result.json.gz (§3.4, #5219)   → 202 {id, ref}
 DELETE /v1/install/{install_id}   header X-NVF-Delete-Token      → 202
-GET  /v1/config       → {min_build, sampling, kill: bool, consent_version}
+GET  /v1/config       → {min_build, sampling, kill: bool, consent_version, benchmark: bool}
 ```
 
 - Validation: JSON schema check, size caps per part (summary 64 KiB, log 2 MiB, dump
@@ -512,7 +608,9 @@ register the version (build string → commit) through an authenticated admin en
   Access) can see logs, dumps, screenshots and saves. Aggregates may be made public
   later (owner's call).
 - Deletion: "Delete my reports" calls `DELETE /v1/install/{id}`; the Worker removes rows
-  and R2 objects for that install within 7 days and the client then makes new IDs. A report
+  and R2 objects for that install within 7 days and the client then makes new IDs. Reports
+  not sent yet under the deleted IDs go too: session summaries and kept benchmark results
+  (§3.4; turning reports off deletes kept benchmark results as well). A report
   not sent yet that cannot be deleted (another program holds it open) or read stays on disk:
   the row and the log say how many and in which folder.
 - GDPR: lawful basis is consent; the popup is the consent; the install ID is
@@ -546,7 +644,8 @@ login, allow-list).
   engine already counts (the stress sampler's phases, the perf overlay, `crash.rs`'s
   place) rather than adding new timing.
 - Sending: at start, after the main menu shows, a background thread sends each file in
-  `reports\pending\` (oldest first, at most 5 per start), moves sent ones to
+  `reports\pending\` (oldest first, at most 5 posts per start: sessions first, then kept
+  benchmark results, §3.4, one budget), moves sent ones to
   `reports\sent\` (last 20 kept for the player to see), drops files older than 14 days.
   HTTP with `ureq` or `reqwest` (blocking, rustls), 10 s timeout, no retries in the same
   run. Offline is normal and silent. **As built** [documented:
@@ -566,7 +665,10 @@ login, allow-list).
   `NVF_REPORTS_ENDPOINT`, never to the project's server. Enforced too: only official
   builds (the release workflow sets `NVF_OFFICIAL_BUILD=1` when it builds) ask and send to
   the project's server; a local build never does, unless it is pointed at a server of its
-  own or `NVF_REPORTS_PRODUCTION=1` is set (the owner's own testing).
+  own or `NVF_REPORTS_PRODUCTION=1` is set (the owner's own testing). One exception: a
+  benchmark result sent by hand (§3.4) may go to the project's server from a local build,
+  marked `build.official: false`, with reports on and never from a developer or test run
+  [owner 2026-12-01, relayed by a contributor].
 - Test aids: `NVF_REPORTS_ENDPOINT` to point at a local `wrangler dev` server; a smoke
   scenario that checks the popup is not shown in a scripted run, that `NVF_REPORTS=0`
   sends nothing, and that a session file is written and is valid `nvf-session/1`.

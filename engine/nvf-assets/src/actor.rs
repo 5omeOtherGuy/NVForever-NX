@@ -118,7 +118,7 @@ impl PartShape {
     }
 
     /// The shape is skin: its shader property has the skin shader type
-    /// (`nif_spawn::SHADER_SKIN`).
+    /// (`fnv_pbr::shape::SHADER_SKIN`).
     pub fn is_skin(&self) -> bool {
         self.props.skin
     }
@@ -178,8 +178,9 @@ pub struct PreparedPart {
     /// worker thread, for the same reason as `projectile_nodes` (#3057: 28-30 ms of the
     /// frame an armed NPC was drawn in [observed 2026-11-20, `profile hitch` spans]).
     pub muzzle: Option<Affine3A>,
-    /// The `UPB` string of each node that has one, by node name: the bone a weapon's
-    /// part hangs from (nvforever `weapons::spawn_model`). Read here for the same reason.
+    /// The `UPB` strings of each node that has any, by node name, one a line
+    /// ([`add_node_string`]): the bone a weapon's part hangs from is among them
+    /// ([`upb_bone`]; nvforever `weapons::spawn_model`). Read here for the same reason.
     pub upb: Arc<HashMap<String, String>>,
     /// No shape is skinned and the file has controllers of its own (not driven by a
     /// sequence) that move a node, drive a material or show and hide a node: a creature
@@ -499,6 +500,11 @@ pub struct PartUse {
     /// Attach unskinned shapes by their ancestors' names (creatures) instead of the
     /// part's `Prn` (NPCs).
     pub by_ancestor: bool,
+    /// The part's shapes cast no shadows (`NotShadowCaster`): the parts inside the head
+    /// (mouth, teeth, tongue, eyes), which sit behind the lips and lids and would shade the
+    /// face from a lamp (#3868; nvforever actors.rs `is_internal_head_part`). Set here, where
+    /// the shapes are made, so the first spawn and a re-dress (`spawn_parts`) both keep it.
+    pub no_shadow: bool,
 }
 
 /// Read and parse a NIF or KF; a panic while parsing is this file's failure (guard.rs).
@@ -1006,7 +1012,9 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
         let (Some(name), Some(Ok(node))) = (&o.name, dec.blocks.get(o.block)) else { continue };
         for &e in node.refs("extra_data").unwrap_or_default() {
             if let Some(x) = dec.get(e).filter(|x| x.text("name").is_some_and(|n| n.eq_ignore_ascii_case("UPB"))) {
-                upb.extend(x.text("string_data").map(|s| (name.clone(), s.to_string())));
+                if let Some(s) = x.text("string_data") {
+                    add_node_string(&mut upb, name, s);
+                }
             }
         }
     }
@@ -1567,6 +1575,9 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                     commands.entity(e).insert((ShapeName(n.to_ascii_lowercase()), Name::new(n.clone()), s.stored_look()));
                 }
                 commands.entity(e).insert(limb.clone());
+                if u.no_shadow {
+                    commands.entity(e).insert(bevy::light::NotShadowCaster);
+                }
                 out.drawn.push(e);
                 out.part_of.push(pi);
                 out.shape_of.push(i);
@@ -1646,7 +1657,7 @@ mod tests {
         skinned.skin = Some((Handle::default(), vec![DEFAULT_RIGID_BONE.into()]));
         let part = PartUse {
             part: Arc::new(PreparedPart { shapes: vec![rigid, skinned], ..Default::default() }),
-            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false,
+            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow: false,
         };
         let mut app = App::new();
         app.add_plugins(bevy::transform::TransformPlugin);
@@ -1706,7 +1717,7 @@ mod tests {
         for root in [Affine3A::IDENTITY, Affine3A::from_scale_rotation_translation(Vec3::splat(1.1), Quat::from_rotation_z(0.2), Vec3::X * 0.4)] {
             let part_use = |shapes| PartUse {
                 part: Arc::new(PreparedPart { shapes, root, ..Default::default() }),
-                materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false,
+                materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow: false,
             };
             let parts = [part_use(vec![cap.clone(), badge.clone()]), part_use(vec![joined.clone()])];
             let mut app = App::new();
@@ -2134,5 +2145,66 @@ mod tests {
         assert_eq!(rigid_local(&skel, 1, &Affine3A::IDENTITY, &shape), shape);
         // A bone the skeleton does not have: the same.
         assert_eq!(rigid_local(&skel, 9, &Affine3A::IDENTITY, &shape), shape);
+    }
+
+    #[test]
+    fn a_no_shadow_part_spawns_its_shapes_as_no_shadow_casters() {
+        let skel = rotated_head();
+        let shape = head_shape(vec![[10.0, -2.0, -3.0], [16.0, 2.0, 3.0], [13.0, 0.0, 0.0]]);
+        let part_use = |no_shadow| PartUse {
+            part: Arc::new(PreparedPart { shapes: vec![shape.clone()], ..Default::default() }),
+            materials: Vec::new(), meshes: Vec::new(), layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: false, no_shadow,
+        };
+        let mut app = App::new();
+        let parent = app.world_mut().spawn(Transform::IDENTITY).id();
+        // The first spawn (`spawn_actor`), then a re-dress adding parts (`spawn_parts`).
+        let mut spawned = spawn_actor(&mut app.world_mut().commands(), parent, Transform::IDENTITY, &skel, &[part_use(true), part_use(false)]);
+        spawn_parts(&mut app.world_mut().commands(), &skel, &[part_use(true), part_use(false)], &mut spawned);
+        app.world_mut().flush();
+        let casts: Vec<bool> = spawned.drawn.iter().map(|&e| !app.world().entity(e).contains::<bevy::light::NotShadowCaster>()).collect();
+        assert_eq!(casts, [false, true, false, true]);
+    }
+}
+
+/// Keep one more string of a node: a node can carry several extra-data strings of one
+/// name, each on a line of its entry [observed 2026-12-02, `fnvtool nif decode` of
+/// `meshes\weapons\2handhandle\minigun.nif` in Fallout - Meshes.bsa: its `Backpack` node has two
+/// `UPB` strings, `Bip01 Spine2` and then its collision properties (`ColGroupInfo = ...`);
+/// keeping only the last lost the bone, and the pack was drawn at the weapon node, beside
+/// the hand (#5327)].
+pub fn add_node_string(strings: &mut HashMap<String, String>, node: &str, value: &str) {
+    match strings.get_mut(node) {
+        Some(had) => {
+            had.push('\n');
+            had.push_str(value);
+        }
+        None => {
+            strings.insert(node.to_string(), value.to_string());
+        }
+    }
+}
+
+/// The skeleton bone node `node`'s `UPB` strings name, if any line of them is a bone's
+/// name ([`add_node_string`]; the other lines are property lists).
+pub fn upb_bone(strings: &HashMap<String, String>, node: &str, by_name: &HashMap<String, usize>) -> Option<usize> {
+    strings.get(node)?.lines().find_map(|l| by_name.get(l.trim()).copied())
+}
+
+#[cfg(test)]
+mod upb_tests {
+    use super::*;
+
+    /// The minigun's `Backpack` node as the file has it: the bone, then the collision
+    /// properties (two lines of their own).
+    #[test]
+    fn the_bone_is_found_among_a_nodes_strings() {
+        let mut strings = HashMap::new();
+        add_node_string(&mut strings, "Backpack", "Bip01 Spine2");
+        add_node_string(&mut strings, "Backpack", "ColGroupInfo = 720901\r\nUnyielding = 0\r\n");
+        add_node_string(&mut strings, "Minigun", "ColGroupInfo = 720901\r\nUnyielding = 0\r\n");
+        let by_name: HashMap<String, usize> = [("Bip01 Spine2".to_string(), 7)].into();
+        assert_eq!(upb_bone(&strings, "Backpack", &by_name), Some(7));
+        assert_eq!(upb_bone(&strings, "Minigun", &by_name), None);
+        assert_eq!(upb_bone(&strings, "Barrel", &by_name), None);
     }
 }

@@ -6,7 +6,7 @@ members = ["crates/fnv-util", "crates/fnv-install", "crates/fnv-save", "crates/f
 [workspace.package]
 # The release's version, the same as engine/Cargo.toml's: saves are stamped with it and
 # fnvtool reports it (crates/fnv-save has the test that holds the two together).
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/LootJunkieAzza/NVForever"

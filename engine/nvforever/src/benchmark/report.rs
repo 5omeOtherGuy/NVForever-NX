@@ -82,6 +82,36 @@ pub struct Conditions {
     /// The scene's place among the scenes its process ran (0: the first).
     #[serde(default)]
     pub ordinal: usize,
+    /// With `--benchmark-settings stored`: every Graphics and Display row the run read from
+    /// `NVForever.ini`, as the INI keeps it (key, text). Absent: the presets and the command
+    /// line alone (`flags`, as every report written before the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BTreeMap<String, String>>,
+    /// With stored settings: `NVForever.ini` held none of the rows (no file, an empty one, one
+    /// without them), so `settings` are the rows as a fresh install has them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_stored_rows: bool,
+    /// The performance overlay's frame rate row and frame-time graph were drawn over the
+    /// measured frames (`--benchmark-overlay`, on by default) [design: #5086]. Reports written
+    /// before the field load as `false` (drawn without it, unless `--fps` was given), so they
+    /// do not compare with runs that draw it.
+    #[serde(default)]
+    pub overlay: bool,
+    /// With `--benchmark-quality`: the install's quality preset applied over the look, and
+    /// its rows as drawn [design: #5085]. Absent: no preset (as every report written before
+    /// the field), so such reports still compare with runs without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityTier>,
+}
+
+/// A quality preset as a run applied it (`--benchmark-quality`): its name as the settings'
+/// Quality row shows it ("Very High") and each of its rows as the INI would keep it (key,
+/// text), a row kept from the command line with the command line's state. No folder: the
+/// game folder's path is not part of the conditions.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct QualityTier {
+    pub preset: String,
+    pub rows: BTreeMap<String, String>,
 }
 
 /// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
@@ -331,6 +361,36 @@ impl Report {
                 c.height_px,
                 escape(&c.present_mode)
             );
+            match (&c.settings, c.no_stored_rows) {
+                (Some(rows), false) => {
+                    let _ = writeln!(
+                        out,
+                        "\nSettings: {} stored graphics and display rows of NVForever.ini (listed in benchmark.json)",
+                        rows.len()
+                    );
+                }
+                (Some(rows), true) => {
+                    let _ = writeln!(
+                        out,
+                        "\nSettings: a fresh install's: NVForever.ini holds none of the {} graphics and display rows (listed in benchmark.json)",
+                        rows.len()
+                    );
+                }
+                (None, _) => {}
+            }
+            if let Some(q) = &c.quality {
+                let _ = writeln!(
+                    out,
+                    "\nQuality: {} (the quality preset's {} rows over the look, listed in benchmark.json)",
+                    escape(&q.preset),
+                    q.rows.len()
+                );
+            }
+            if !c.overlay {
+                out.push_str("
+Drawn without the performance overlay (--benchmark-overlay off).
+");
+            }
         }
         out
     }
@@ -383,6 +443,26 @@ impl Report {
                     .iter()
                     .find(|b| a.path.id == b.path.id)
                     .ok_or("benchmark scene missing from second report")?;
+                if a.path == b.path && a.workload == b.workload && a.conditions.overlay != b.conditions.overlay {
+                    return Err(format!(
+                        "{} / {}: one report drew the performance overlay and the other did not (reports from before #5086 load as without it; --benchmark-overlay off draws without it)",
+                        before.name, a.path.id
+                    ));
+                }
+                if a.path == b.path && a.workload == b.workload && a.conditions.quality != b.conditions.quality {
+                    let name = |q: &Option<QualityTier>| {
+                        q.as_ref().map_or("none (no --benchmark-quality)", |q| q.preset.as_str()).to_owned()
+                    };
+                    let (qa, qb) = (name(&a.conditions.quality), name(&b.conditions.quality));
+                    return Err(if qa == qb {
+                        format!(
+                            "{} / {}: the same quality preset ({qa}) with other rows (an edited preset file, or a row kept from the command line)",
+                            before.name, a.path.id
+                        )
+                    } else {
+                        format!("{} / {}: quality {qa} against {qb}", before.name, a.path.id)
+                    });
+                }
                 if a.path != b.path || a.conditions != b.conditions || a.workload != b.workload {
                     return Err(format!(
                         "{} / {} has different paths or conditions",
@@ -468,6 +548,10 @@ mod tests {
                                 plugins: vec!["FalloutNV.esm".into()],
                                 process: Process::Fresh,
                                 ordinal: 0,
+                                settings: None,
+                                no_stored_rows: false,
+                                overlay: true,
+                                quality: None,
                             },
                             stats: Stats::from_frames([duration_ns]),
                             frames: vec![Frame {
@@ -574,5 +658,137 @@ mod tests {
         let mut later = fixture(&["vanilla"], 10_000_000);
         later.presets[0].scenes[0].conditions.ordinal = 1;
         assert!(fresh.compare(&later).is_err());
+    }
+
+    #[test]
+    fn stored_settings_round_trip_old_reports_load_without_and_never_compare_with_flags() {
+        let flags = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&flags).unwrap();
+        assert!(!json.contains("\"settings\""), "a flags run's report is as before");
+        let mut stored = fixture(&["vanilla"], 10_000_000);
+        let rows: BTreeMap<String, String> = [("anti-aliasing", "Off"), ("bloom", "1")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        stored.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(json.contains("\"settings\":{\"anti-aliasing\":\"Off\",\"bloom\":\"1\"}"));
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.presets[0].scenes[0].conditions.settings.as_ref(),
+            Some(&rows)
+        );
+        assert!(stored
+            .markdown()
+            .contains("Settings: 2 stored graphics and display rows"));
+        assert!(!flags.markdown().contains("Settings:"));
+        // A report written before the field loads as a flags run.
+        let old: Report = serde_json::from_str(&serde_json::to_string(&flags).unwrap()).unwrap();
+        assert_eq!(old.presets[0].scenes[0].conditions.settings, None);
+        assert!(flags
+            .compare(&stored)
+            .unwrap_err()
+            .contains("different paths or conditions"));
+        let mut other = fixture(&["vanilla"], 10_000_000);
+        let mut changed = rows.clone();
+        changed.insert("anti-aliasing".into(), "4x".into());
+        other.presets[0].scenes[0].conditions.settings = Some(changed);
+        assert!(stored.compare(&other).is_err(), "different stored rows");
+        let mut same = fixture(&["vanilla"], 20_000_000);
+        same.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+        assert!(stored.compare(&same).is_ok());
+        // No stored rows: a fresh install's, said so, and never compared with stored ones.
+        assert!(!serde_json::to_string(&stored).unwrap().contains("no_stored_rows"));
+        let fresh_install = |duration_ns| {
+            let mut report = fixture(&["vanilla"], duration_ns);
+            report.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+            report.presets[0].scenes[0].conditions.no_stored_rows = true;
+            report
+        };
+        let fresh = fresh_install(10_000_000);
+        assert!(serde_json::to_string(&fresh)
+            .unwrap()
+            .contains("\"no_stored_rows\":true"));
+        assert!(fresh.markdown().contains(
+            "Settings: a fresh install's: NVForever.ini holds none of the 2 graphics and display rows"
+        ));
+        assert!(stored.compare(&fresh).is_err());
+        // A missing file and one without the rows give the same conditions: they compare.
+        assert!(fresh.compare(&fresh_install(20_000_000)).is_ok());
+    }
+
+    /// #5086: the overlay is recorded, an older report loads as drawn without it, and runs
+    /// with and without it never compare.
+    #[test]
+    fn overlay_round_trips_old_reports_load_without_and_never_compare_across() {
+        let with = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains("\"overlay\":true"));
+        assert!(!with.markdown().contains("performance overlay"), "the default says nothing");
+        let old = json.replace(",\"overlay\":true", "");
+        assert!(!old.contains("overlay"));
+        let old: Report = serde_json::from_str(&old).unwrap();
+        assert!(!old.presets[0].scenes[0].conditions.overlay);
+        let mut without = fixture(&["vanilla"], 20_000_000);
+        without.presets[0].scenes[0].conditions.overlay = false;
+        assert!(serde_json::to_string(&without).unwrap().contains("\"overlay\":false"));
+        assert!(without
+            .markdown()
+            .contains("
+Drawn without the performance overlay (--benchmark-overlay off).
+"));
+        for (a, b) in [(&with, &without), (&without, &with), (&with, &old)] {
+            assert!(a
+                .compare(b)
+                .unwrap_err()
+                .contains("one report drew the performance overlay and the other did not"));
+        }
+        assert!(without.compare(&old).is_ok(), "both drawn without it");
+        assert!(with.compare(&fixture(&["vanilla"], 20_000_000)).is_ok());
+    }
+
+    /// #5085: the quality preset is recorded with its rows, an older report loads as without
+    /// one, the summary names it, and reports of different presets (or of none) never
+    /// compare, each said so.
+    #[test]
+    fn quality_round_trips_old_reports_load_without_and_different_presets_never_compare() {
+        let tier = |preset: &str, shadows: &str| QualityTier {
+            preset: preset.into(),
+            rows: [("sun-shadows", shadows), ("glow", "0")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        };
+        let with = |t: QualityTier, duration_ns| {
+            let mut report = fixture(&["vanilla"], duration_ns);
+            report.presets[0].scenes[0].conditions.quality = Some(t);
+            report
+        };
+        let none = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(!json.contains("quality"), "a run without a preset writes no field");
+        let old: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.presets[0].scenes[0].conditions.quality, None);
+        assert!(!none.markdown().contains("Quality:"));
+        let low = with(tier("Low", "Off"), 10_000_000);
+        let json = serde_json::to_string(&low).unwrap();
+        assert!(json.contains("\"quality\":{\"preset\":\"Low\",\"rows\":{\"glow\":\"0\",\"sun-shadows\":\"Off\"}}"), "{json}");
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.presets[0].scenes[0].conditions.quality, Some(tier("Low", "Off")));
+        assert!(low
+            .markdown()
+            .contains("\nQuality: Low (the quality preset's 2 rows over the look, listed in benchmark.json)\n"));
+        let high = with(tier("High", "Quality"), 20_000_000);
+        assert_eq!(low.compare(&high).unwrap_err(), "vanilla / goodsprings-day: quality Low against High");
+        assert_eq!(
+            low.compare(&none).unwrap_err(),
+            "vanilla / goodsprings-day: quality Low against none (no --benchmark-quality)"
+        );
+        assert!(none.compare(&low).unwrap_err().contains("quality none (no --benchmark-quality) against Low"));
+        assert!(low
+            .compare(&with(tier("Low", "Quality"), 20_000_000))
+            .unwrap_err()
+            .contains("the same quality preset (Low) with other rows"));
+        assert!(low.compare(&with(tier("Low", "Off"), 20_000_000)).is_ok());
     }
 }

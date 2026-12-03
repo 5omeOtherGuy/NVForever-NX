@@ -86,6 +86,51 @@ impl Drop for OwnedFiles {
 }
 
 #[test]
+fn own_texture_size_matches_full_reads_for_dds_headers_and_tga() {
+    let valid = super::tests::authored_rgba_dds(16, 32);
+    let mut bad_magic = valid.clone();
+    bad_magic[0] = b'X';
+    let mut bad_size = valid.clone();
+    bad_size[16..20].fill(0);
+    let mut dx10 = valid[..128].to_vec();
+    dx10[80..84].copy_from_slice(&4u32.to_le_bytes());
+    dx10[84..88].copy_from_slice(b"DX10");
+    for field in [28u32, 3, 0, 1, 0] {
+        dx10.extend(field.to_le_bytes());
+    }
+    dx10.extend_from_slice(&valid[128..]);
+    let files = OwnedFiles::new(&[
+        ("header.dds", valid.clone()),
+        ("dx10.dds", dx10.clone()),
+        ("dx10-short.dds", dx10[..147].to_vec()),
+        ("short.dds", valid[..19].to_vec()),
+        ("short-payload.dds", valid[..130].to_vec()),
+        ("magic.dds", bad_magic),
+        ("zero.dds", bad_size),
+        ("alias.dds", tga(2, 1, 1, 24, 0, &[1, 2, 3])),
+    ]);
+    let data = files.data();
+    let mut pictures = Pictures::load(Some(&data));
+    let mut images = Assets::<Image>::default();
+    for (name, expected) in [
+        ("HEADER.dds", Some(Vec2::new(16.0, 32.0))),
+        ("dx10.dds", Some(Vec2::new(16.0, 32.0))),
+        ("dx10-short.dds", None),
+        ("short.dds", None),
+        ("short-payload.dds", None),
+        ("magic.dds", None),
+        ("zero.dds", None),
+        ("alias.dds", Some(Vec2::ONE)),
+        ("missing.dds", None),
+    ] {
+        let bits = |size: Vec2| [size.x.to_bits(), size.y.to_bits()];
+        let full = pictures.own_sized(name, Some(&data), &mut images, true).map(|(_, _, size)| bits(size));
+        assert_eq!(full, expected.map(bits), "{name}");
+        assert_eq!(own_texture_size(name, &data, true).map(bits), full, "{name}");
+    }
+}
+
+#[test]
 fn corrupt_dds_and_recognizable_invalid_tga_remain_failures_without_image_assets() {
     let bad_dds = b"DDS ".to_vec();
     let bad_tga = tga(10, 1, 1, 32, 32, &[129, 1, 2, 3, 4]);

@@ -218,6 +218,84 @@ pub fn register(app: &mut App) {
             },
         );
     }
+    register_picture_rows(app);
+    register_display(app);
+    register_distances(app);
+    register_graphics(app);
+    if crate::mobile_performance::enabled() {
+        crate::mobile_performance::register(app);
+    }
+    // The Quality and Enhanced effects rows over the rows above (#1966).
+    crate::quality::register(app, GROUP_GRAPHICS);
+    // Renderer edits are latched by the shared settings setters, including Defaults.
+    // Draw-distance streaming has no resume readiness contract yet (#1820) [design].
+    register_pipeline_waits(app);
+    // The volumes after the picture's rows (shown on the Audio tab: nvf_play::settings_layout).
+    nvf_play::audio_out::register_settings(app);
+    add_setting(
+        app,
+        Setting {
+            key: "overlay",
+            group: GROUP_DEVELOPER,
+            label: "Text overlay",
+            note: "On: the position, loading counts and key help are written over the picture. Off by default in the game.",
+            switches: "--overlay, --no-overlay",
+            get: |w| !w.resource::<Args>().no_overlay,
+            set: set_overlay,
+            slider: None,
+        },
+    );
+    add_setting(
+        app,
+        Setting {
+            key: "hit-markers",
+            group: GROUP_DEVELOPER,
+            label: "Shot markers",
+            note: "On: a cross is drawn at each impact and a line from the muzzle along each hitscan shot.",
+            switches: "--hit-markers",
+            get: |w| w.resource::<nvf_play::combat::HitMarks>().show,
+            set: |w, on| w.resource_mut::<nvf_play::combat::HitMarks>().show = on,
+            slider: None,
+        },
+    );
+    add_setting(
+        app,
+        Setting {
+            key: "god-mode",
+            group: GROUP_DEVELOPER,
+            label: "God mode",
+            note: "On: the player takes no damage from hits and cannot be killed by them.",
+            switches: "--god",
+            get: |_| nvf_play::combat::god_mode(),
+            set: |_, on| nvf_play::combat::set_god_mode(on),
+            slider: None,
+        },
+    );
+    if has_nav {
+        add_setting(
+            app,
+            Setting {
+                key: "navmesh",
+                group: GROUP_DEVELOPER,
+                label: "Draw the navmesh",
+                note: "On: the navmesh near the camera and the walking NPCs' paths are drawn.",
+                switches: "--show-navmesh",
+                get: |w| w.resource::<NavState>().show,
+                set: |w, on| w.resource_mut::<NavState>().show = on,
+                slider: None,
+            },
+        );
+    }
+    register_terrain_wireframe(app);
+    if app.world().contains_resource::<FlashlightLook>() {
+        register_flashlight(app);
+    }
+}
+
+/// The rows of the picture the world is drawn with that are not in a registrar of their own
+/// (Sun shadows, Grass, Distant terrain and objects, Smooth terrain, Colour grade): in
+/// `register`'s order, and in a benchmark run's ([`register_for_benchmark`]).
+fn register_picture_rows(app: &mut App) {
     {
         use crate::shadow_rate::{set_sun_shadow_choice, sun_shadow_choice, SUN_SHADOW_CHOICES};
         // A list of its three choices [design: the menu overhaul, owner 2026-11-15: 7 or
@@ -320,77 +398,6 @@ pub fn register(app: &mut App) {
             slider: None,
         },
     );
-    register_display(app);
-    register_distances(app);
-    register_graphics(app);
-    if crate::mobile_performance::enabled() {
-        crate::mobile_performance::register(app);
-    }
-    // The Quality and Enhanced effects rows over the rows above (#1966).
-    crate::quality::register(app, GROUP_GRAPHICS);
-    // Renderer edits are latched by the shared settings setters, including Defaults.
-    // Draw-distance streaming has no resume readiness contract yet (#1820) [design].
-    register_pipeline_waits(app);
-    // The volumes after the picture's rows (shown on the Audio tab: nvf_play::settings_layout).
-    nvf_play::audio_out::register_settings(app);
-    add_setting(
-        app,
-        Setting {
-            key: "overlay",
-            group: GROUP_DEVELOPER,
-            label: "Text overlay",
-            note: "On: the position, loading counts and key help are written over the picture. Off by default in the game.",
-            switches: "--overlay, --no-overlay",
-            get: |w| !w.resource::<Args>().no_overlay,
-            set: set_overlay,
-            slider: None,
-        },
-    );
-    add_setting(
-        app,
-        Setting {
-            key: "hit-markers",
-            group: GROUP_DEVELOPER,
-            label: "Shot markers",
-            note: "On: a cross is drawn at each impact and a line from the muzzle along each hitscan shot.",
-            switches: "--hit-markers",
-            get: |w| w.resource::<nvf_play::combat::HitMarks>().show,
-            set: |w, on| w.resource_mut::<nvf_play::combat::HitMarks>().show = on,
-            slider: None,
-        },
-    );
-    add_setting(
-        app,
-        Setting {
-            key: "god-mode",
-            group: GROUP_DEVELOPER,
-            label: "God mode",
-            note: "On: the player takes no damage from hits and cannot be killed by them.",
-            switches: "--god",
-            get: |_| nvf_play::combat::god_mode(),
-            set: |_, on| nvf_play::combat::set_god_mode(on),
-            slider: None,
-        },
-    );
-    if has_nav {
-        add_setting(
-            app,
-            Setting {
-                key: "navmesh",
-                group: GROUP_DEVELOPER,
-                label: "Draw the navmesh",
-                note: "On: the navmesh near the camera and the walking NPCs' paths are drawn.",
-                switches: "--show-navmesh",
-                get: |w| w.resource::<NavState>().show,
-                set: |w, on| w.resource_mut::<NavState>().show = on,
-                slider: None,
-            },
-        );
-    }
-    register_terrain_wireframe(app);
-    if app.world().contains_resource::<FlashlightLook>() {
-        register_flashlight(app);
-    }
 }
 
 /// The group the flashlight's rows register with (Tweaks › Quality of Life › Flashlight,
@@ -904,10 +911,146 @@ pub(crate) fn stored_at_start(key: &str) -> Option<String> {
 /// it: for the upscaler's rows, read before the renderer exists (`UpscalerIni`). None without
 /// the INI.
 pub(crate) fn settings_text_at_start() -> Option<String> {
-    // Unattended: a test aid drives this run (as nvf_play's test_aid::Unattended).
-    let unattended = std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run));
+    // Unattended: a test aid drives this run (as nvf_play's test_aid::Unattended); a benchmark
+    // reading the stored rows is not, though its driver sets a measuring aid in it.
+    let unattended = !BENCHMARK_READS_INI.load(std::sync::atomic::Ordering::Relaxed) && std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run));
     let path = nvf_play::settings::SettingsFile::for_run(unattended).0?;
     std::fs::read_to_string(path).ok()
+}
+
+/// Set for a benchmark run with `--benchmark-settings stored` ([`read_ini_in_benchmark`]): its
+/// start reads the INI of the player's home (or `NVFOREVER_HOME`'s) as a `--play` run does.
+static BENCHMARK_READS_INI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on [`settings_text_at_start`] reads the INI in this benchmark run: `main` calls it
+/// before the renderer's start-time rows are decided (`authored_after_ini`, the upscaler),
+/// after the CPU placement, which keeps the command line's in a benchmark.
+pub(crate) fn read_ini_in_benchmark() {
+    BENCHMARK_READS_INI.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The rows of the settings page's Graphics and Display tabs a benchmark run with
+/// `--benchmark-settings stored` does not read, and why (docs/design/benchmark-mode.md,
+/// "Stored settings"). Every other row of those two tabs it registers and reads.
+pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
+    ("quality", "it reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI"),
+    ("head-tracking", "actors' animation, not the picture"),
+    ("foot-ik", "actors' animation, not the picture"),
+    ("sky-clock", "a benchmark's clock stands still"),
+    ("monitor", "the window is the benchmark's own (--size)"),
+    ("resolution", "the window is the benchmark's own (--size)"),
+    ("borderless", "the window is the benchmark's own (--size)"),
+    ("split-layout", "the window is the benchmark's own (--size)"),
+    ("hdr-output", "the window's output is the benchmark's own"),
+    ("display-sync", "every benchmark presents its frames uncapped"),
+    ("frame-cap", "every benchmark presents its frames uncapped"),
+    ("physics-rate", "the play mode's physics, which a benchmark does not run"),
+    (FRAME_GENERATION_KEY, "every benchmark draws without generated frames"),
+    (FRAMES_KEY, "every benchmark draws without generated frames"),
+    ("language", "the game's interface, which a benchmark does not draw"),
+    ("menu-font", "the game's interface, which a benchmark does not draw"),
+    ("sneak-gauges", "the game's interface, which a benchmark does not draw"),
+    ("caravan-tips", "the game's interface, which a benchmark does not draw"),
+    ("dynamic-crosshair", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-style", "the game's interface, which a benchmark does not draw"),
+    ("location-load-screens", "the game's interface, which a benchmark does not draw"),
+    ("ui-scale", "the game's interface, which a benchmark does not draw"),
+    ("menu-scale", "the game's interface, which a benchmark does not draw"),
+    ("hud-colour", "the game's interface, which a benchmark does not draw"),
+    ("hud-red", "the game's interface, which a benchmark does not draw"),
+    ("hud-green", "the game's interface, which a benchmark does not draw"),
+    ("hud-blue", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-colour", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-red", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-green", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-blue", "the game's interface, which a benchmark does not draw"),
+    ("fps-counter", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-fps", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-graph", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-split", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-cpu", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-gpu", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-vram", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-ram", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-loaded", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-upscaling", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-low", "a benchmark draws its own performance overlay, whatever this row says"),
+];
+
+/// Whether a benchmark run with stored settings reads the row `key` (any case): a row the
+/// settings page shows on its Graphics or Display tab (`nvf_play::settings_layout::SECTIONS`)
+/// and not one of [`BENCHMARK_ABSENT`].
+pub(crate) fn benchmark_reads(key: &str) -> bool {
+    let tab = nvf_play::settings_layout::SECTIONS.iter().find(|s| s.keys.iter().any(|k| k.eq_ignore_ascii_case(key))).map(|s| s.placement.tab);
+    matches!(tab, Some("Graphics" | "Display")) && !BENCHMARK_ABSENT.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
+}
+
+/// How many of the rows a benchmark run reads ([`benchmark_rows_only`]'s lines) `text` holds:
+/// 0 for no file (empty text), an empty one, or one without them, as a fresh install's.
+pub(crate) fn benchmark_rows_stored(text: &str) -> usize {
+    fnv_install::ini_pairs(&benchmark_rows_only(text), nvf_play::settings::SECTION).len()
+}
+
+/// The INI's text as a benchmark run reads it (an INI migration, run before the rows read
+/// it): `[Settings]`'s lines of the rows it reads ([`benchmark_reads`]) and of the Upscaler
+/// row's older key, in the file's order; nothing else, so no other row registered in the
+/// run (the player reports' own, HDR output) takes a stored value.
+fn benchmark_rows_only(text: &str) -> String {
+    use std::fmt::Write as _;
+    let section = nvf_play::settings::SECTION;
+    fnv_install::ini_pairs(text, section).into_iter().filter(|(k, _)| k.eq_ignore_ascii_case(LEGACY_KEY) || benchmark_reads(k)).fold(format!("[{section}]\n"), |mut out, (k, v)| {
+        let _ = writeln!(out, "{k}={v}");
+        out
+    })
+}
+
+/// The switches a benchmark run was given: they keep their state over the INI's, as in any
+/// measured run (`given_switches`, #1382).
+pub(crate) fn benchmark_given(args: &Args, line: &[String]) -> nvf_play::settings::GivenSwitches {
+    let mut given = given_switches(args, line);
+    given.win = true;
+    given
+}
+
+/// The rows a benchmark run with `--benchmark-settings stored` reads (`benchmark/`;
+/// docs/design/benchmark-mode.md, "Stored settings"): the renderer's Graphics and Display
+/// rows but those of [`BENCHMARK_ABSENT`] (the Tonemapping preset's row its plugin registers
+/// in every run), from the INI of the player's home, or `NVFOREVER_HOME`'s, read once at
+/// `PostStartup` and never written (`nvf_play::settings::setup_rows_only`). A switch given on
+/// the command line keeps its state ([`benchmark_given`]).
+pub(crate) fn register_for_benchmark(app: &mut App) {
+    let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
+    app.insert_resource(given);
+    register_benchmark_rows(app);
+    nvf_play::settings::add_ini_migration(app, "benchmark", benchmark_rows_only);
+    nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile::for_run(false));
+}
+
+/// The rows a benchmark run with `--benchmark-quality` registers (`benchmark/`;
+/// docs/design/benchmark-mode.md, "Quality presets"): the same rows as with stored settings,
+/// with no INI at all, so none is read or written (`nvf_play::settings::setup_rows_only` with
+/// `SettingsFile(None)`); the quality preset then sets its rows over the look's
+/// (`benchmark::runtime::apply_quality`), but those whose switch the command line gives
+/// ([`benchmark_given`]) [design: #5085].
+pub(crate) fn register_for_benchmark_quality(app: &mut App) {
+    let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
+    app.insert_resource(given);
+    register_benchmark_rows(app);
+    nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile(None));
+}
+
+/// [`register_for_benchmark`]'s rows, in `register`'s order: no row of the play mode's.
+fn register_benchmark_rows(app: &mut App) {
+    register_picture_rows(app);
+    register_distances(app);
+    register_graphics_rows(app, false);
+    register_pipeline_waits(app);
+}
+
+/// The rows a benchmark run read ([`benchmark_reads`]) as the INI keeps them now, for its
+/// report: key and text.
+pub(crate) fn benchmark_texts(world: &World) -> std::collections::BTreeMap<String, String> {
+    nvf_play::settings::texts_now(world).into_iter().filter(|(k, _)| benchmark_reads(k)).map(|(k, v)| (k.to_string(), v)).collect()
 }
 
 /// The display sync of this name (or INI text, `DisplaySync::parse`); false: not one.
@@ -1125,6 +1268,12 @@ pub(crate) const MESH_BLEND_NOTE: &str = "On: softens where outdoor roads, rocks
 /// The engine-level improvements of `graphics.rs` (`--graphics enhanced` starts with all
 /// of them on, `vanilla` with none).
 fn register_graphics(app: &mut App) {
+    register_graphics_rows(app, true);
+}
+
+/// [`register_graphics`]; `frame_generation`: with the Frame generation and Generated frames
+/// rows (a benchmark run has neither: it draws no generated frames).
+fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // Key, label, note, command-line switches, get, set.
     type Switch = (&'static str, &'static str, &'static str, &'static str, fn(&World) -> bool, fn(&mut World, bool));
     // Two rows for the one temporal upscaler request (#2198): which upscaler, then its
@@ -1323,29 +1472,31 @@ fn register_graphics(app: &mut App) {
     nvf_play::settings::set_disabled_status(app, "anti-aliasing", |w| crate::upscaler::temporal_active(w).then_some("Off (upscaling active)"));
     // Frame generation: Off, FSR 3.1 or DLSS (#2317), each choice dimmed with its reason; the
     // INI's old on/off still reads. Then DLSS's frames per real frame.
-    add_choice_list(
-        app,
-        Setting { key: FRAME_GENERATION_KEY, group: GROUP_GRAPHICS, label: "Frame generation", note: FRAME_GENERATION_NOTE, switches: FRAME_GENERATION_SWITCHES, get: |_| false, set: |_, _| {}, slider: None },
-        ChoiceList {
-            names: |_| crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name().to_string()).collect(),
-            chosen: frame_generation_chosen,
-            pick: pick_frame_generation,
-            save: frame_generation_saved,
-            load: pick_frame_generation,
-            ask_keep: false,
-        },
-    );
-    nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |_, name| fnv_util::words::tr_str(name).to_string());
-    nvf_play::settings::set_choice_unavailable(app, FRAME_GENERATION_KEY, frame_generation_unavailable);
-    add_choice_list(
-        app,
-        Setting { key: FRAMES_KEY, group: GROUP_GRAPHICS, label: "Generated frames", note: FRAMES_NOTE, switches: "", get: |_| false, set: |_, _| {}, slider: None },
-        ChoiceList { names: |_| FRAMES_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: frames_chosen, pick: pick_frames, save: frames_chosen, load: pick_frames, ask_keep: false },
-    );
-    nvf_play::settings::set_choice_unavailable(app, FRAMES_KEY, frames_unavailable);
-    nvf_play::settings::set_disabled_status(app, FRAMES_KEY, frames_dimmed);
-    // Only DLSS makes more than one frame (FSR 3.1: 2x) [design: owner 2026-11-15].
-    nvf_play::settings::set_note_now(app, FRAMES_KEY, frames_note_now);
+    if frame_generation {
+        add_choice_list(
+            app,
+            Setting { key: FRAME_GENERATION_KEY, group: GROUP_GRAPHICS, label: "Frame generation", note: FRAME_GENERATION_NOTE, switches: FRAME_GENERATION_SWITCHES, get: |_| false, set: |_, _| {}, slider: None },
+            ChoiceList {
+                names: |_| crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name().to_string()).collect(),
+                chosen: frame_generation_chosen,
+                pick: pick_frame_generation,
+                save: frame_generation_saved,
+                load: pick_frame_generation,
+                ask_keep: false,
+            },
+        );
+        nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |_, name| fnv_util::words::tr_str(name).to_string());
+        nvf_play::settings::set_choice_unavailable(app, FRAME_GENERATION_KEY, frame_generation_unavailable);
+        add_choice_list(
+            app,
+            Setting { key: FRAMES_KEY, group: GROUP_GRAPHICS, label: "Generated frames", note: FRAMES_NOTE, switches: "", get: |_| false, set: |_, _| {}, slider: None },
+            ChoiceList { names: |_| FRAMES_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: frames_chosen, pick: pick_frames, save: frames_chosen, load: pick_frames, ask_keep: false },
+        );
+        nvf_play::settings::set_choice_unavailable(app, FRAMES_KEY, frames_unavailable);
+        nvf_play::settings::set_disabled_status(app, FRAMES_KEY, frames_dimmed);
+        // Only DLSS makes more than one frame (FSR 3.1: 2x) [design: owner 2026-11-15].
+        nvf_play::settings::set_note_now(app, FRAMES_KEY, frames_note_now);
+    }
     add_setting(
         app,
         Setting {
@@ -4143,5 +4294,148 @@ mod display_precedence_tests {
         let interactive = run_with_ini(&["nvforever", "--play"], ini, "interactive");
         assert_eq!(interactive.window, WindowChoice::Borderless);
         assert_eq!(interactive.size, "1920x1080");
+    }
+}
+
+#[cfg(test)]
+mod benchmark_tests {
+    use super::*;
+    use clap::Parser;
+    use nvf_play::settings::{Settings, SettingsFile};
+
+    /// The rows its plugin registers in every run, a benchmark's too (tone_presets.rs).
+    const BY_PLUGIN: [&str; 1] = ["tonemap-preset"];
+
+    /// An app with the resources the explorer has when a benchmark registers its rows, and the
+    /// rows registered.
+    fn explorer_app() -> App {
+        let args = Args::try_parse_from(crate::with_default_mode(vec!["nvforever".to_string()])).unwrap();
+        let mut app = App::new();
+        app.insert_resource(DrawDistances::new(&args))
+            .insert_resource(GrassConfig { enabled: true, fade_start: 0.0, fade_range: 0.0, light: (1.0, 1.0), generate: Default::default() })
+            .insert_resource(args)
+            .insert_resource(Graphics::preset(graphics::Preset::Vanilla))
+            .insert_resource(graphics::MsaaSetting(Msaa::Sample4))
+            .insert_resource(crate::anti_lag::LatencyReduction { on: false, by_frame_generation: false })
+            .insert_resource(SkyState::default())
+            .init_resource::<crate::shadow_rate::PerformanceShadows>();
+        register_benchmark_rows(&mut app);
+        app
+    }
+
+    fn keys(app: &App) -> Vec<&'static str> {
+        app.world().resource::<Settings>().list().iter().map(|s| s.key).collect()
+    }
+
+    /// Every row of the Graphics and Display tabs is read by a benchmark with stored settings
+    /// or left out for a reason; the rows it registers are those it reads, none of the play
+    /// mode's, and every one of them reads its state from the explorer's resources.
+    #[test]
+    fn every_graphics_and_display_row_is_read_or_left_out_for_a_reason() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let registered = keys(&app);
+        let tabs: Vec<&str> = nvf_play::settings_layout::SECTIONS.iter().filter(|s| matches!(s.placement.tab, "Graphics" | "Display")).flat_map(|s| s.keys.iter().copied()).collect();
+        for (key, why) in BENCHMARK_ABSENT {
+            assert!(tabs.contains(key), "{key}: left out, but on neither tab");
+            assert!(!why.is_empty() && !registered.contains(key), "{key}: left out, but registered");
+        }
+        for key in &tabs {
+            if benchmark_reads(key) {
+                assert!(registered.contains(key) || BY_PLUGIN.contains(key), "{key}: read, but no benchmark registers it");
+            }
+        }
+        for key in &registered {
+            assert!(benchmark_reads(key), "{key}: registered in a benchmark, but not one of the rows it reads");
+        }
+        // Each row's state reads (as `apply_stored` notes them before the INI) without a
+        // resource of the play mode's.
+        let values = app.world().resource::<Settings>().values(app.world());
+        assert_eq!(values.len(), registered.len());
+        assert_eq!(benchmark_texts(app.world()).len(), registered.len());
+    }
+
+    /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from
+    /// the INI: not the reports' rows, HDR output, the frame rate limit or frame generation.
+    #[test]
+    fn a_fresh_installs_ini_holds_none_of_the_benchmarks_rows() {
+        for text in ["", "[Game]\nPath=\nFirstStart=0\n", "[Settings]\n", "[Settings]\nsend-reports=1\nfps-counter=1\n"] {
+            assert_eq!(benchmark_rows_stored(text), 0, "{text:?}");
+        }
+        assert_eq!(benchmark_rows_stored("[Settings]\nbloom=1\n"), 1);
+        assert_eq!(benchmark_rows_stored("[Settings]\nfsr-upscaling=Quality\nhdr-output=On\n"), 1, "the Upscaler row's older key counts");
+    }
+
+    #[test]
+    fn the_ini_is_read_for_the_benchmarks_rows_only() {
+        let text = "[Game]
+FirstStart=0
+[Settings]
+send-reports=1
+ANTI-ALIASING=Off
+hdr-output=On
+frame-cap=30
+frame-generation=dlss
+fsr-upscaling=Quality
+bloom=0
+anti-aliasing=8x
+";
+        assert_eq!(benchmark_rows_only(text), "[Settings]
+ANTI-ALIASING=Off
+fsr-upscaling=Quality
+bloom=0
+anti-aliasing=8x
+");
+        assert_eq!(benchmark_rows_only(""), "[Settings]
+");
+        assert!(benchmark_reads("anti-aliasing") && benchmark_reads("tonemap-preset") && benchmark_reads("sun-shadows"));
+        assert!(!benchmark_reads("send-reports") && !benchmark_reads("field-of-view") && !benchmark_reads("no-such-row"));
+        let line: Vec<String> = ["--benchmark", "all", "--msaa", "8"].iter().map(|s| s.to_string()).collect();
+        let args = Args::try_parse_from(std::iter::once("nvforever".to_string()).chain(line.iter().cloned())).unwrap();
+        let given = benchmark_given(&args, &line);
+        assert!(given.win && given.given.contains(&"--msaa".to_string()), "a benchmark's switches keep their state: {given:?}");
+    }
+
+    /// A benchmark with stored settings applies the INI's rows once, records them as the INI
+    /// keeps them, leaves a row it does not read alone, and writes nothing, not even after a
+    /// change through the registry.
+    #[test]
+    fn the_benchmark_applies_its_stored_rows_and_never_writes_the_ini() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let dir = std::env::temp_dir().join(format!("nvf-benchmark-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let text = "[Settings]
+anti-aliasing=Off
+bloom=1
+hdr-output=On
+fps-counter=1
+";
+        std::fs::write(&path, text).unwrap();
+        let mut app = explorer_app();
+        // A row of the Display tab a benchmark leaves out, registered by another module.
+        #[derive(Resource)]
+        struct Shown(bool);
+        app.insert_resource(Shown(false));
+        add_setting(&mut app, Setting { key: "fps-counter", group: GROUP_PICTURE, label: "Counter", note: "", switches: "", get: |w| w.resource::<Shown>().0, set: |w, on| w.resource_mut::<Shown>().0 = on, slider: None });
+        app.insert_resource(nvf_play::settings::GivenSwitches { given: Vec::new(), win: true });
+        nvf_play::settings::add_ini_migration(&mut app, "benchmark", benchmark_rows_only);
+        nvf_play::settings::setup_rows_only(&mut app, SettingsFile(Some(path.clone())));
+        app.update();
+        assert_eq!(graphics::aa_choice(app.world()), 0, "anti-aliasing Off from the INI");
+        assert_eq!(app.world().resource::<graphics::MsaaSetting>().0, Msaa::Off);
+        assert!(app.world().resource::<Graphics>().bloom, "bloom on from the INI over the vanilla look");
+        assert!(!app.world().resource::<Shown>().0, "a row the benchmark does not read keeps its state");
+        let texts = benchmark_texts(app.world());
+        assert_eq!(texts.get("anti-aliasing").map(String::as_str), Some("Off"));
+        assert_eq!(texts.get("bloom").map(String::as_str), Some("1"));
+        assert!(!texts.contains_key("fps-counter"), "only the rows it reads are recorded");
+        assert!(app.world().resource::<SettingsFile>().0.is_none());
+        let bloom = app.world().resource::<Settings>().index("bloom").unwrap();
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), bloom), Some(false));
+        app.update();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "the INI is never written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

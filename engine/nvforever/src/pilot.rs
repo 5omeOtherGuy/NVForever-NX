@@ -587,6 +587,8 @@ enum Errand {
 
 /// A walk to a place.
 struct Walk {
+    /// Where an off-mesh placement landed back off the navmesh on this walk.
+    rejected_snap: Option<Place>,
     goal: Place,
     /// The reference walked to: a new path when it has moved.
     target: Option<FormId>,
@@ -1548,6 +1550,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         p.finding("unreachable", "no navmesh graph in this run (--no-npc-packages?)".into());
         return Walked::No("no navmesh graph".into());
     };
+    let (mut feet, mut here) = (feet, here);
     if w.follower.is_none() {
         // The keys the player carries and the doors standing open, as an NPC's path has
         // them (fnv_ai `path_params`); the graph knows the locks as scripts left them.
@@ -1575,21 +1578,22 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         // and every later step failed there.
         if nav.graph.locate(here.space, feet, 96.0).is_none() || nav.graph.nearest(here.space, feet, fnv_nav::path::SNAP_RADIUS).is_none() {
             if let Some((_, on)) = nav.graph.nearest(here.space, feet, 500.0).or_else(|| nav.graph.nearest(here.space, feet, 4096.0)) {
-                // Off by height too: under the navmesh of the Jefferson Memorial's intake
-                // pipe the player stood 92 units below it, 0 units off across [observed].
-                let off = hdist(on, feet).hypot(on[2] - feet[2]);
-                // A few units off is left to the path search, which snaps its start from
-                // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
-                // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
-                // 2026-11-19 [observed]).
-                if off > OFF_MESH_PUT {
-                    info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
-                    if off > 500.0 {
-                        // Not clumsiness: the ground went from under the player (#2846).
-                        p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                // The ray can land back on the ledge it was meant to leave. In that
+                // case the old pose gets a route search instead of another snap.
+                if let Some((landed, snapped)) = try_off_mesh_snap(here, on, &mut w.rejected_snap, |at| {
+                    h.put(at);
+                    h.feet()
+                }) {
+                    if snapped {
+                        let off = hdist(on, feet).hypot(on[2] - feet[2]);
+                        info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
+                        if off > 500.0 {
+                            p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                        }
+                        return Walked::Going;
                     }
-                    h.put(Place { space: here.space, pos: on });
-                    return Walked::Going;
+                    info!("pilot: step {}: ground placement stayed off the navmesh at ({:.0}, {:.0}, {:.0}); plans from there", p.i, landed[0], landed[1], landed[2]);
+                    (feet, here.pos) = (landed, landed);
                 }
             }
         }
@@ -2174,6 +2178,25 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
 
 /// The steps after this one (past notes) deal with a conversation: a talk begun on the
 /// way to this step's place is theirs to answer.
+/// Try the ordinary ground placement, and check the actual feet the ray left us on.
+fn try_off_mesh_snap(
+    here: Place,
+    on: [f32; 3],
+    rejected: &mut Option<Place>,
+    put: impl FnOnce(Place) -> [f32; 3],
+) -> Option<([f32; 3], bool)> {
+    let distance = |a: [f32; 3], b: [f32; 3]| hdist(a, b).hypot(a[2] - b[2]);
+    if distance(here.pos, on) <= OFF_MESH_PUT
+        || rejected.is_some_and(|last| last.space == here.space && distance(last.pos, here.pos) <= OFF_MESH_PUT)
+    {
+        return None;
+    }
+    let feet = put(Place { space: here.space, pos: on });
+    let snapped = distance(feet, on) <= OFF_MESH_PUT;
+    *rejected = (!snapped).then_some(Place { space: here.space, pos: feet });
+    Some((feet, snapped))
+}
+
 /// What the player walks into: the first collider a knee-high and a chest-high ray
 /// along its heading meet within 100 units, with the reference's base (the stuck spots
 /// on Lonesome Road's road to the camp barrier gave no clue what held the player).
@@ -2209,8 +2232,12 @@ fn next_answers_talk(p: &Pilot) -> bool {
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { rejected_snap: None, goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
+
+#[cfg(test)]
+#[path = "pilot/off_mesh_walk_tests.rs"]
+mod off_mesh_walk_tests;
 
 /// How long after trying a locked door the player picks its lock.
 const PICK_AFTER_SECS: f64 = 1.0;

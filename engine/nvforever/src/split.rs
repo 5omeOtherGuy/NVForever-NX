@@ -1525,7 +1525,15 @@ fn p2_last_lines(dir: &Path, n: usize) -> String {
         let name = e.file_name().to_string_lossy().into_owned();
         name.starts_with("nvforever-") && name.ends_with(".log")
     }).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-    let text = newest.and_then(|e| std::fs::read(e.path()).ok()).map(|b| String::from_utf8_lossy(&b[b.len().saturating_sub(64 << 10)..]).into_owned()).unwrap_or_default();
+    let text = newest.and_then(|e| {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(e.path()).ok()?;
+        let len = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(64 << 10))).ok()?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        Some(String::from_utf8_lossy(&b).into_owned())
+    }).unwrap_or_default();
     console_tail(&text, n)
 }
 
@@ -1957,7 +1965,13 @@ fn p2_picker(mut p2: ResMut<P2>, main_menu: Option<Res<nvf_play::main_menu::Main
             p2.picker = Picker::Asked;
             info!("split: player 2 picks a character");
         }
-        Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => p2.picker = Picker::Up,
+        Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => {
+            // Only what the player does while the page is up counts: a stale flag from an
+            // earlier pick that failed must not read a later Back as a pick.
+            nvf_play::pause::LOAD_PAGE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
+            nvf_play::pause::LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
+            p2.picker = Picker::Up;
+        }
         Picker::Up if up && *page == nvf_play::pause::Page::Main && request.0.is_none() => {
             // Only Back on the page ends split screen. Picking a save also sends the page to
             // the column (the load starts), which ended it too: player 2's game quit 6-14 s
@@ -2830,11 +2844,15 @@ four
         app.world_mut().resource_mut::<P2>().picker = Picker::Waiting;
         app.update();
         app.world_mut().resource_mut::<PageRequest>().0 = None;
-        // Back on the page.
+        // A pick that failed (the page stays on Load, the flag stays up), then Back.
         app.world_mut().resource_mut::<PageRequest>().0 = None;
         *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
         app.update();
         app.update();
+        LOAD_PAGE_PICKED.store(true, Ordering::Relaxed);
+        app.update();
+        // (pause.rs clears the pick when it sets Back.)
+        LOAD_PAGE_PICKED.store(false, Ordering::Relaxed);
         LOAD_PAGE_BACK.store(true, Ordering::Relaxed);
         *app.world_mut().resource_mut::<Page>() = Page::Main;
         app.update();

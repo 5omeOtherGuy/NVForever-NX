@@ -5440,6 +5440,7 @@ fn choose(
             } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || tab_back || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: load page left, back to the column");
                 *page = Page::Main;
+                LOAD_PAGE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
                 LOAD_PAGE_BACK.store(true, std::sync::atomic::Ordering::Relaxed);
             } else if let Some(PauseButton::LoadRow(i)) = clicked {
                 *selected = i;
@@ -5454,6 +5455,7 @@ fn choose(
             if let Some((path, _)) = pick.and_then(|i| menu.list.saves.get(i)) {
                 info!("pause menu: load {}", path.display());
                 commands.queue(reset_resume);
+                LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
                 LOAD_PAGE_PICKED.store(true, std::sync::atomic::Ordering::Relaxed);
                 menu.loads.write(crate::save::LoadRequest { path: path.clone() });
             }

@@ -142,7 +142,7 @@ impl Upd {
 /// Where Remove mod puts a mod folder, as the player knows it.
 const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
 
-/// The Mods page's work-in-progress notice (#ISSUE).
+/// The Mods page's work-in-progress notice (#5644).
 const MODS_NOTICE: &str = "The mod manager in this build is an early version, and things will break. It's being overhauled right now, so most of what you see here is going to be replaced.\n\nBecause of that, please don't report bugs with this version of it: the overhaul should fix them. Back up any mods you can't easily get again before you use it.";
 /// `[Launcher]` key: the launcher version whose Mods notice was acknowledged.
 const MODS_NOTICE_KEY: &str = "ModsNoticeSeen";
@@ -319,7 +319,7 @@ pub struct App {
     dlss: crate::dlss::Status,
     dlss_licence: bool,
     /// The Mods page's work-in-progress notice: `None` shows it on the page until this launcher
-    /// version's OK is in the INI; `Some` overrides that (OK clicked, or a test aid) (#ISSUE).
+    /// version's OK is in the INI; `Some` overrides that (OK clicked, or a test aid) (#5644).
     mods_notice: Option<bool>,
     default_network: bool,
     #[cfg(windows)]
@@ -2591,7 +2591,7 @@ impl App {
         }
     }
 
-    /// The Mods page's work-in-progress notice (#ISSUE): shown over the page, however it was
+    /// The Mods page's work-in-progress notice (#5644): shown over the page, however it was
     /// reached (the nav, an import, a dropped archive), until OK is clicked, once per launcher
     /// version (`[Launcher] ModsNoticeSeen`), so an update that changes the mod manager shows it
     /// again. Escape and a click outside do not close it.

@@ -491,6 +491,10 @@ fn mod_file_roots(
 }
 
 #[cfg(test)]
+#[path = "script_input_page_key_tests.rs"]
+mod page_key_tests;
+
+#[cfg(test)]
 #[path = "script_input_wheel_tests.rs"]
 mod wheel_tests;
 

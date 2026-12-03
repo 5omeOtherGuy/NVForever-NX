@@ -510,7 +510,7 @@ pub struct SkyDisplay {
 /// GLARE_SIZE_DEG), added as colour × alpha (the textures' blend in the sky meshes) times
 /// the weather's sun colour and a strength [hypothesis, fitted]. Adding them as separate
 /// additive quads after the inverse could not reproduce the game's glow over a bright sky.
-#[derive(Clone, Copy, Debug, Default, ShaderType, Reflect)]
+#[derive(Clone, Copy, Debug, ShaderType, Reflect)]
 pub struct SkyLight {
     /// x: scale (`sky_scale`); y: `1` for additive parts weighted by texture alpha
     /// (`Alpha_Texture`) and `1` for the moon disc (`AlphaMode::Blend`, linearizing its
@@ -541,6 +541,25 @@ pub struct SkyLight {
     /// The sun's disc enlarged (the fair sun aid): x the magnification of the sun texture's
     /// middle (0: none), y that middle's radius in the texture (uv), z the factor on the rest.
     pub disc: Vec4,
+    /// Visual preset sky overrides (`tone_presets.rs`): x sky brightness scale (1 unchanged),
+    /// y sky saturation multiplier (1 unchanged).
+    pub preset: Vec4,
+}
+
+impl Default for SkyLight {
+    fn default() -> Self {
+        Self {
+            params: Vec4::ZERO,
+            glow: Vec4::ZERO,
+            sun_dir: Vec4::ZERO,
+            sun: Vec4::ZERO,
+            glare: Vec4::ZERO,
+            moon: Vec4::ZERO,
+            night: Vec4::ZERO,
+            disc: Vec4::ZERO,
+            preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
+        }
+    }
 }
 
 impl MaterialExtension for SkyDisplay {
@@ -1710,6 +1729,7 @@ impl SkyState {
             // Written by night_sky.rs alone (update_sky keeps them).
             moon: Vec4::ZERO,
             night: Vec4::ZERO,
+            preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
         }
     }
 
@@ -2881,18 +2901,57 @@ pub(crate) fn interior_fog_active(l: fnv_world::lighting::CellLighting) -> bool 
     l.fog_near.is_finite() && l.fog_far.is_finite() && l.fog_far > l.fog_near.max(0.0)
 }
 
+/// Adjust linear sky dome colour by a visual preset's sky brightness and saturation
+/// multipliers (`tone_presets.rs`). Neutral `(1.0, 1.0)` returns `rgb` bit-identically.
+pub(crate) fn apply_sky_color_preset(rgb: [f32; 3], sky_scale: f32, saturation: f32) -> [f32; 3] {
+    if sky_scale == 1.0 && saturation == 1.0 {
+        return rgb;
+    }
+    let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    [
+        ((luma + (rgb[0] - luma) * saturation).max(0.0)) * sky_scale,
+        ((luma + (rgb[1] - luma) * saturation).max(0.0)) * sky_scale,
+        ((luma + (rgb[2] - luma) * saturation).max(0.0)) * sky_scale,
+    ]
+}
+
 /// Compose the current cell/weather fog for the main camera. Underwater fog uses
 /// the same composition on exit, without waiting for the next weather refresh.
+#[cfg(test)]
 pub(crate) fn apply_cell_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod: f32, no_interior_fog: bool) {
+    apply_cell_fog_scaled(sky, fog, emissive_mod, no_interior_fog, 1.0, 1.0, 1.0);
+}
+
+/// [`apply_cell_fog`] with a visual preset's `fog_density` multiplier (`<= 1e-4` clears fog
+/// without changing `be.y` reach so desert haze is not distorted; `1.0` is bit-identical;
+/// `> 1.0` brings fog closer and denser) and physical horizon sky scaling.
+pub(crate) fn apply_cell_fog_scaled(
+    sky: &SkyState,
+    fog: &mut DistanceFog,
+    emissive_mod: f32,
+    no_interior_fog: bool,
+    fog_density: f32,
+    sky_scale: f32,
+    sky_saturation: f32,
+) {
+    let cleared = !fog_density.is_finite() || fog_density <= 1e-4;
+    let scale = if cleared || fog_density == 1.0 { 1.0 } else { 1.0 / fog_density };
     if let Some(l) = sky.interior {
         let color = to_color(l.fog_color.map(fnv_world::sky::srgb_to_linear));
-        if interior_fog_active(l) {
+        if interior_fog_active(l) && !cleared {
             fog.color = color;
-            let far = if no_interior_fog { NO_FOG_FAR } else { l.fog_far };
-            fog.falloff = crate::fog::falloff(l.fog_near.max(0.0), far, l.fog_power, false, 1.0);
+            let near = if scale == 1.0 { l.fog_near.max(0.0) } else { l.fog_near.max(0.0) * scale };
+            let far = if no_interior_fog {
+                NO_FOG_FAR
+            } else if scale == 1.0 {
+                l.fog_far
+            } else {
+                (l.fog_far * scale).max(near + 1.0)
+            };
+            fog.falloff = crate::fog::falloff(near, far, l.fog_power, false, 1.0);
         } else {
-            // Unset interior fog range (e.g. 0..0): disable fog via alpha 0, matching
-            // exterior weathers (`Weather::fog_at`), instead of clamping far to near + 1.
+            // Unset interior fog range (e.g. 0..0) or preset cleared fog: disable fog via
+            // alpha 0, matching exterior weathers (`Weather::fog_at`).
             fog.color = color.with_alpha(0.0);
             fog.falloff = crate::fog::falloff(0.0, NO_FOG_FAR, l.fog_power, false, 1.0);
         }
@@ -2900,14 +2959,20 @@ pub(crate) fn apply_cell_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod
         let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
         let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
         // Under Physical lighting the game's fog fades far land into the physical dome's
-        // horizon colour, the sky behind it (graphics-enhanced.md §3.25).
+        // horizon colour, the sky behind it (graphics-enhanced.md §3.25). Apply the active
+        // preset's sky brightness and saturation to both physical and non-physical fog so the
+        // horizon stays aligned with the scaled sky dome (exact no-op on Default).
         let fog_rgb = if nvf_assets::authored::physical_pbr() {
-            sky.physical_horizon_color()
+            apply_sky_color_preset(sky.physical_horizon_color(), sky_scale, sky_saturation)
         } else {
-            sky.color(ColorType::Fog)
+            apply_sky_color_preset(sky.color(ColorType::Fog), sky_scale, sky_saturation)
         };
-        fog.color = to_color(fog_rgb).with_alpha(strength);
-        fog.falloff = crate::fog::falloff(near.max(0.0), far, sky.fog_power(), true, sky.emissive_scale() * emissive_mod);
+        fog.color = to_color(fog_rgb).with_alpha(if cleared { 0.0 } else { strength });
+        // Keep the weather's unscaled near/far when `cleared` so `fog_params.be.y` does not
+        // jump to NO_FOG_FAR and distort desert haze reach (haze.rs `NVF_HAZE_REACH`).
+        let near = if scale == 1.0 { near.max(0.0) } else { near.max(0.0) * scale };
+        let far = if scale == 1.0 { far } else { (far * scale).max(near + 1.0) };
+        fog.falloff = crate::fog::falloff(near, far, sky.fog_power(), true, sky.emissive_scale() * emissive_mod);
     }
 }
 
@@ -2937,8 +3002,13 @@ pub fn update_sky(
     mut last_interior_fog: Local<Option<(f32, f32, f32)>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
-    volume: (Option<Res<crate::volumetric_clouds::CloudVolumeShown>>, Option<Res<crate::cloud_shadows::CloudCoverPublished>>),
-    mut last_fair_sun: Local<[f32; 2]>,
+    volume: (
+        Option<Res<crate::volumetric_clouds::CloudVolumeShown>>,
+        Option<Res<crate::cloud_shadows::CloudCoverPublished>>,
+        Option<Res<crate::tone_presets::TonePresets>>,
+        Option<Res<nvf_play::creator::CreatorMenu>>,
+    ),
+    mut last_fair_sun: Local<([f32; 2], Option<[f32; 5]>)>,
 ) {
     let mut cam = cam;
     // What the image space modifiers on the screen do to the Sunlight Dimmer and the
@@ -2959,7 +3029,18 @@ pub fn update_sky(
         sky.advance_fade(dt);
         sky.set_hour(h, false);
     }
-    let changed = std::mem::take(&mut sky.changed);
+    let in_studio = volume.3.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let preset_vals = volume.2.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
+    let preset_light = preset_vals.lighting.resolve(sky.interior.is_some(), sky.sun_elevation());
+    let preset_atmo = preset_vals.atmosphere;
+    let preset_key = [preset_light.sun, preset_light.sky, preset_light.ambient, preset_atmo.fog_density, preset_atmo.sky_saturation];
+    let preset_changed = last_fair_sun.1.is_none_or(|prev| {
+        prev.iter().zip(preset_key.iter()).any(|(a, b)| (a - b).abs() > 1e-4 || (*a == 1.0) != (*b == 1.0))
+    });
+    if preset_changed {
+        last_fair_sun.1 = Some(preset_key);
+    }
+    let changed = std::mem::take(&mut sky.changed) || preset_changed;
     if let Some(l) = sky.interior {
         if !changed {
             return;
@@ -2971,7 +3052,7 @@ pub fn update_sky(
         clear.0 = c(l.fog_color);
         let shown = |v: [u8; 3]| v.map(|b| b as f32 / 255.0);
         ambient.color = crate::lights::display_ambient(shown(l.ambient));
-        ambient.brightness = unit * INTERIOR_AMBIENT_SHARE;
+        ambient.brightness = if preset_light.ambient == 1.0 { unit * INTERIOR_AMBIENT_SHARE } else { unit * INTERIOR_AMBIENT_SHARE * preset_light.ambient };
         (sky.display_lights.ambient_color, sky.display_lights.ambient_brightness) = (ambient.color, ambient.brightness);
         if let Ok((mut light, mut t)) = sun.single_mut() {
             let from = game_to_bevy().rotation * interior_light_from(l.directional_rotation_xy, l.directional_rotation_z);
@@ -2980,11 +3061,12 @@ pub fn update_sky(
             let display_color = crate::lights::display_color(shown(l.directional));
             light.color = if physical { to_color(l.directional.map(fnv_world::sky::srgb_to_linear)) } else { display_color };
             let gain = if physical { physical_directional_gain(true, false) } else { 1.0 };
-            let display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
+            let base_display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
+            let display = if preset_light.sun == 1.0 { base_display } else { base_display * preset_light.sun };
             light.illuminance = display * gain;
             (sky.display_lights.sun_color, sky.display_lights.sun_illuminance) = (display_color, display);
         }
-        apply_cell_fog(&sky, &mut fog, emissive_mod, tweaks.as_ref().is_some_and(|t| t.no_interior_fog));
+        apply_cell_fog_scaled(&sky, &mut fog, emissive_mod, tweaks.as_ref().is_some_and(|t| t.no_interior_fog), preset_atmo.fog_density, 1.0, 1.0);
         let fog_key = (l.fog_near, l.fog_far, l.fog_power);
         if *last_interior_fog != Some(fog_key) {
             *last_interior_fog = Some(fog_key);
@@ -3014,7 +3096,8 @@ pub fn update_sky(
     let light_dir = sky.sun_light_dir();
     let moon_mult = sky.moon_brightness_multiplier();
     if let Ok((mut light, mut t)) = sun.single_mut() {
-        let full = PI * unit * sky.sun_scale() * sun_mod;
+        let base_full = PI * unit * sky.sun_scale() * sun_mod;
+        let full = if preset_light.sun == 1.0 { base_full } else { base_full * preset_light.sun };
         aim_sun(&mut light, &mut t, light_dir, to_bevy.rotation * Vec3::Y, full, moon_mult);
         // The display lighting's illuminance, whatever the mode (DisplayLights).
         sky.display_lights.sun_illuminance = sun_illuminance(light_dir.y, full, moon_mult, false);
@@ -3034,16 +3117,17 @@ pub fn update_sky(
     };
     // A weight that reached 0 is written whatever it was: without the fair volume sky the sun is
     // exactly the plain sky's.
-    let ended = [(fair_sun, last_fair_sun[0]), (fair_disc, last_fair_sun[1])].iter().any(|&(now, was)| now == 0.0 && was != 0.0);
-    if !changed && !ended && (fair_sun - last_fair_sun[0]).abs() < 1e-4 && (fair_disc - last_fair_sun[1]).abs() < 1e-4 {
+    let ended = [(fair_sun, last_fair_sun.0[0]), (fair_disc, last_fair_sun.0[1])].iter().any(|&(now, was)| now == 0.0 && was != 0.0);
+    if !changed && !ended && (fair_sun - last_fair_sun.0[0]).abs() < 1e-4 && (fair_disc - last_fair_sun.0[1]).abs() < 1e-4 {
         return;
     }
-    *last_fair_sun = [fair_sun, fair_disc];
+    last_fair_sun.0 = [fair_sun, fair_disc];
 
     // Daylight on every sky part that takes it (see SkyLight).
     let mut light = sky.light(fair_sun, fair_disc);
     let flash = Vec3::from_array(sky.flash);
     light.glow += flash.extend(0.0);
+    light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, 0.0, 0.0);
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
     // frame) made and freed GPU memory every frame, part of the night stalls (#897). A
@@ -3055,18 +3139,30 @@ pub fn update_sky(
         // The night sky detail's fields are night_sky.rs's own: kept as they are.
         let new = SkyLight { params: light.params.with_y(old.params.y).with_z(old.params.z).with_w(old.params.w), moon: old.moon, night: old.night, ..light };
         let same = |a: Vec4, b: Vec4| if ended { a == b } else { a.abs_diff_eq(b, 1e-3) };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) {
+        let same_preset = |a: Vec4, b: Vec4| {
+            if ended || (a.x == 1.0) != (b.x == 1.0) || (a.y == 1.0) != (b.y == 1.0) {
+                a == b
+            } else {
+                a.abs_diff_eq(b, 1e-3)
+            }
+        };
+        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same_preset(old.preset, new.preset) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {
             m.extension.light = new;
         }
     }
-    let upper = sky.color(ColorType::SkyUpper);
-    let lower = sky.color(ColorType::SkyLower);
-    let horizon = sky.color(ColorType::Horizon);
+    let raw_upper = sky.color(ColorType::SkyUpper);
+    let raw_lower = sky.color(ColorType::SkyLower);
+    let raw_horizon = sky.color(ColorType::Horizon);
+    let upper = apply_sky_color_preset(raw_upper, preset_light.sky, preset_atmo.sky_saturation);
+    let lower = apply_sky_color_preset(raw_lower, preset_light.sky, preset_atmo.sky_saturation);
+    let horizon = apply_sky_color_preset(raw_horizon, preset_light.sky, preset_atmo.sky_saturation);
     // The dome is coloured again only when its colours moved noticeably (as the sky
     // materials above): a changed mesh is sent to the GPU again, every frame before (#897).
+    // Apply preset scaling *after* `dome_color` so `linear_to_srgb`'s [0..1] clamp never
+    // clips saturated sky channels when sky > 1 or sky_saturation > 1.
     let shown = [upper[0], upper[1], upper[2], lower[0], lower[1], lower[2], horizon[0], horizon[1], horizon[2]];
     if let Some((m, weights, _)) = dome.single().ok().filter(|(m, _, _)| dome_needs_colour(*dome_shown, m.0.id(), shown)) {
         if dome_shown.is_none_or(|(was, _)| was != m.0.id()) {
@@ -3078,7 +3174,7 @@ pub fn update_sky(
                 .0
                 .iter()
                 .map(|wt| {
-                    let c = dome_color(*wt, lower, horizon, upper);
+                    let c = apply_sky_color_preset(dome_color(*wt, raw_lower, raw_horizon, raw_upper), preset_light.sky, preset_atmo.sky_saturation);
                     [c[0], c[1], c[2], 1.0]
                 })
                 .collect();
@@ -3086,7 +3182,11 @@ pub fn update_sky(
         }
     }
     let physical = nvf_assets::authored::physical_pbr();
-    clear.0 = to_color(if physical { sky.physical_horizon_color() } else { lower });
+    clear.0 = to_color(if physical {
+        apply_sky_color_preset(sky.physical_horizon_color(), preset_light.sky, preset_atmo.sky_saturation)
+    } else {
+        lower
+    });
 
     let sunlight = sky.color(ColorType::Sunlight);
     if let Ok((mut light, _)) = sun.single_mut() {
@@ -3096,14 +3196,14 @@ pub fn update_sky(
     }
     let amb = sky.color(ColorType::Ambient);
     ambient.color = crate::lights::display_ambient([amb[0] + flash.x, amb[1] + flash.y, amb[2] + flash.z].map(crate::lights::linear_to_display));
-    ambient.brightness = unit * AMBIENT_SHARE;
+    ambient.brightness = if preset_light.ambient == 1.0 { unit * AMBIENT_SHARE } else { unit * AMBIENT_SHARE * preset_light.ambient };
     (sky.display_lights.ambient_color, sky.display_lights.ambient_brightness) = (ambient.color, ambient.brightness);
 
     // No fog: the fog colour's alpha scales the whole effect, so zero turns it off.
     let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
     let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
     let power = sky.fog_power();
-    apply_cell_fog(&sky, &mut fog, emissive_mod, false);
+    apply_cell_fog_scaled(&sky, &mut fog, emissive_mod, false, preset_atmo.fog_density, preset_light.sky, preset_atmo.sky_saturation);
     // A lightning flash changes the light each frame it lasts: not worth a line each.
     let flashing = std::mem::replace(&mut *flashed, flash != Vec3::ZERO);
     if sky.time_scale <= 0.0 && flash == Vec3::ZERO && !flashing {
@@ -4470,5 +4570,35 @@ mod tests {
         apply_cell_fog(&sky, &mut fog, 1.0, true);
         assert_eq!(fog.color.alpha(), 1.0);
         assert_fog_falloff(&fog.falloff, &crate::fog::falloff(27.0, NO_FOG_FAR, 1.7, false, 1.0));
+    }
+
+    #[test]
+    fn visual_preset_sky_color_and_fog_density_keep_default_exact() {
+        let c = [0.25, 0.5, 0.8];
+        assert_eq!(apply_sky_color_preset(c, 1.0, 1.0), c);
+        let grey = apply_sky_color_preset(c, 1.0, 0.0);
+        let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        assert!((grey[0] - luma).abs() < 1e-6 && (grey[1] - luma).abs() < 1e-6 && (grey[2] - luma).abs() < 1e-6);
+        let bright = apply_sky_color_preset(c, 1.5, 1.0);
+        assert!((bright[0] - c[0] * 1.5).abs() < 1e-6 && (bright[2] - c[2] * 1.5).abs() < 1e-6);
+
+        let active = fnv_world::lighting::CellLighting {
+            fog_color: [100, 110, 120],
+            fog_near: 100.0,
+            fog_far: 2000.0,
+            fog_power: 1.0,
+            ..Default::default()
+        };
+        let mut sky = SkyState::default();
+        sky.set_interior(Some(active));
+        let mut fog = DistanceFog::default();
+        apply_cell_fog_scaled(&sky, &mut fog, 1.0, false, 2.0, 1.0, 1.0);
+        assert_eq!(fog.color.alpha(), 1.0);
+        assert_fog_falloff(&fog.falloff, &crate::fog::falloff(50.0, 1000.0, 1.0, false, 1.0));
+        apply_cell_fog_scaled(&sky, &mut fog, 1.0, false, 0.0, 1.0, 1.0);
+        assert_eq!(fog.color.alpha(), 0.0);
+        // Tiny positive fog_density clears safely without INF/NaN overflow.
+        apply_cell_fog_scaled(&sky, &mut fog, 1.0, false, 1e-35, 1.0, 1.0);
+        assert_eq!(fog.color.alpha(), 0.0);
     }
 }

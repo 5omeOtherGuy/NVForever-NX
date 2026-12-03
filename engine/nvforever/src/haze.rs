@@ -425,11 +425,12 @@ fn clear(fog: &mut DistanceFog) {
 }
 
 /// The haze's figures for the log.
-fn describe(weather: Option<&str>, w: f32, wind: f32, d: f32, far: f32, multiplier: f32) -> String {
+fn describe(weather: Option<&str>, w: f32, wind: f32, d: f32, far: f32, debug_mult: f32, preset_mult: f32) -> String {
     let at = |distance: f32| 100.0 * share(d, far, distance, 0.0, 0.0);
-    let debug = if multiplier != 1.0 { format!(", debug x{multiplier}") } else { String::new() };
+    let debug = if debug_mult != 1.0 { format!(", debug x{debug_mult}") } else { String::new() };
+    let preset = if preset_mult != 1.0 { format!(", preset x{preset_mult:.2}") } else { String::new() };
     format!(
-        "{}: weight {w:.2}, wind x{:.2}{debug}, {:.0} % at 20,000 units and {:.0} % at 60,000 on the base height, reach {:.0}",
+        "{}: weight {w:.2}, wind x{:.2}{debug}{preset}, {:.0} % at 20,000 units and {:.0} % at 60,000 on the base height, reach {:.0}",
         weather.unwrap_or("the weather"),
         wind_factor(wind),
         at(20_000.0),
@@ -440,10 +441,13 @@ fn describe(weather: Option<&str>, w: f32, wind: f32, d: f32, far: f32, multipli
 
 /// Every frame after the sky: with the switch on, outdoors, write the haze's numbers into
 /// the camera's fog from the sky as it is now; otherwise leave the fog as the sky set it.
+#[allow(clippy::too_many_arguments)]
 fn update_haze(
     graphics: Option<Res<crate::graphics::Graphics>>,
     sky: Option<Res<SkyState>>,
     world: Option<Res<WorldData>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     time: Res<Time>,
     mut cams: Query<(&Transform, &mut DistanceFog), With<FlyCam>>,
     mut state: Local<HazeState>,
@@ -470,7 +474,7 @@ fn update_haze(
         state.logged = None;
         return;
     };
-    let multiplier = *state.debug.get_or_insert_with(|| match debug_multiplier(std::env::var(DEBUG_VAR).ok().as_deref()) {
+    let base_multiplier = *state.debug.get_or_insert_with(|| match debug_multiplier(std::env::var(DEBUG_VAR).ok().as_deref()) {
         Ok(Some(m)) => {
             info!("debug switch {DEBUG_VAR}: the desert haze's density x{m}");
             m
@@ -481,6 +485,9 @@ fn update_haze(
             1.0
         }
     });
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let preset_haze = presets.as_deref().map_or(1.0, |t| t.effective_values(in_studio).atmosphere.haze);
+    let multiplier = if preset_haze == 1.0 { base_multiplier } else { base_multiplier * preset_haze };
 
     // The weather's fog, as the sky gave it to the fog uniform this frame (sky.rs update_sky).
     let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
@@ -528,14 +535,14 @@ fn update_haze(
     let name = sky.weather.edid.as_deref();
     if !state.active {
         state.active = true;
-        info!("haze: desert haze on: {}, base z {base:.0}", describe(name, w, wind, d, far_now, multiplier));
+        info!("haze: desert haze on: {}, base z {base:.0}", describe(name, w, wind, d, far_now, base_multiplier, preset_haze));
         state.logged = Some(Logged { weather: name.map(str::to_string), weight: w, density: d });
     } else if sky.time_scale <= 0.0 {
         let notable = state.logged.as_ref().is_none_or(|l| {
             l.weather.as_deref() != name || (l.weight - w).abs() >= 0.1 || (d > 0.0) != (l.density > 0.0) || (l.density > 0.0 && !(0.8..=1.25).contains(&(d / l.density)))
         });
         if notable {
-            info!("haze: {}", describe(name, w, wind, d, far_now, multiplier));
+            info!("haze: {}", describe(name, w, wind, d, far_now, base_multiplier, preset_haze));
             state.logged = Some(Logged { weather: name.map(str::to_string), weight: w, density: d });
         }
     }

@@ -640,11 +640,21 @@ fn write_physical_ibl(mut upload: ResMut<PhysicalIblUpload>, images: Res<RenderA
     write_cubemap_texture(&queue, spec_gpu, spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
 }
 
-#[allow(clippy::type_complexity)]
+fn ibl_preset_scale(slot: crate::tone_presets::LightingSlot, interior: bool) -> f32 {
+    if slot.is_default() {
+        return 1.0;
+    }
+    let scale = if interior { slot.ambient } else { slot.sky * slot.ambient };
+    scale.clamp(0.0, 4.0)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_physical_ibl(
     mut commands: Commands,
     sky: Res<SkyState>,
     emittance: Option<Res<crate::emittance::EmittanceState>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<PhysicalIblState>,
     mut cameras: Query<
@@ -687,7 +697,12 @@ fn update_physical_ibl(
     let (Some(diffuse_map), Some(specular_map)) = (&state.diffuse, &state.specular) else {
         return;
     };
-    let intensity = light_unit();
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let slot = presets.as_deref().map_or(crate::tone_presets::LightingSlot::default(), |t| {
+        t.effective_lighting(in_studio, sky.interior.is_some(), sky.sun_elevation())
+    });
+    let scale = ibl_preset_scale(slot, sky.interior.is_some());
+    let intensity = if scale == 1.0 { light_unit() } else { light_unit() * scale };
 
     let mut attached = false;
     for (entity, existing) in &mut cameras {

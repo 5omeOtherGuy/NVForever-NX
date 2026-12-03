@@ -752,11 +752,18 @@ pub(crate) fn follow_projection(
     mut cams: Query<(&Projection, &GlobalTransform, &mut AmbientOcclusion, Has<bevy::render::camera::TemporalJitter>), With<FlyCam>>,
     frame: Res<bevy::diagnostic::FrameCount>,
     sky: Option<Res<crate::sky::SkyState>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     suns: Query<(&DirectionalLight, &GlobalTransform), With<crate::sky::Sun>>,
 ) {
     let lighting = AO_DEBUG.in_lighting_now();
     let physical = nvf_assets::authored::physical_pbr();
     let sky_interior = sky.as_ref().is_some_and(|s| s.interior.is_some());
+    let sun_elev = sky.as_deref().map_or(45.0, crate::sky::SkyState::sun_elevation);
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let ao_scale = presets.as_deref().map_or(1.0, |t| t.effective_lighting(in_studio, sky_interior, sun_elev).ao);
+    let base_strength = AO_DEBUG.strength(lighting);
+    let strength = if ao_scale == 1.0 { base_strength } else { (base_strength * ao_scale).clamp(0.0, 2.0) };
     let sun_info = suns.iter().next().map(|(light, gt)| {
         (gt.back().as_vec3().normalize_or(Vec3::Y), light.shadow_maps_enabled && light.illuminance > 0.0)
     });
@@ -764,7 +771,7 @@ pub(crate) fn follow_projection(
         let Projection::Perspective(p) = proj else { continue };
         let y = 1.0 / (p.fov * 0.5).tan();
         let x = y / p.aspect_ratio.max(1e-3);
-        let params = Vec4::new(RADIUS, AO_DEBUG.strength(lighting), p.near, FADE_END);
+        let params = Vec4::new(RADIUS, strength, p.near, FADE_END);
         let projv = Vec4::new(x, y, max_screen_radius(), FADE_START);
         let mut variant = AO_DEBUG.variant_at(lighting, ao.level()).uniform();
         // The sample pattern moves each frame while the camera jitters (ssao.wesl

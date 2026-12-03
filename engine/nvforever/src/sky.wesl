@@ -38,6 +38,9 @@ struct SkyLight {
     // texture's middle, 0 for none; y the radius of that middle in the texture (uv); z the
     // factor on the sun texture outside the disc.
     disc: vec4<f32>,
+    // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
+    // y sky saturation multiplier (1 unchanged).
+    preset: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -302,7 +305,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let moon_alpha = select(0.0, pow(a, 2.6), a > 1e-5);
             out.color = vec4(c.rgb * 4.5, moon_alpha);
         } else if sky.params.w > 1.5 {
-            let phys_sky = eval_physical_sky(dir, sd, clearness);
+            var phys_sky = eval_physical_sky(dir, sd, clearness);
+            if sky.preset.x != 1.0 || sky.preset.y != 1.0 {
+                let luma = dot(phys_sky, vec3<f32>(0.2126, 0.7152, 0.0722));
+                phys_sky = max(vec3<f32>(luma) + (phys_sky - vec3<f32>(luma)) * sky.preset.y, vec3<f32>(0.0)) * sky.preset.x;
+            }
             let scaled_base = select(base_rgb, base_rgb * sky.params.x, sky.params.z > 0.5);
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;

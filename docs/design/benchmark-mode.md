@@ -6,7 +6,11 @@ preset and scene, in preset order and then scene order. Each process loads its o
 and builds the requested graphics pipelines before the measured route.
 `--benchmark-process shared` runs each preset's world routes in one process instead
 ([Shared process](#shared-process)). `--benchmark-settings stored` adds the player's
-stored Graphics and Display rows to the look ([Stored settings](#stored-settings)). On-disk shader
+stored Graphics and Display rows to the look ([Stored settings](#stored-settings)),
+`--benchmark-quality` the game folder's quality preset ([Quality presets](#quality-presets)).
+Every
+scene process draws a small performance overlay, the frame rate and a frame-time graph
+([Overlay](#overlay)). On-disk shader
 and terrain caches, the OS file cache, driver state and machine load can vary across runs.
 Keep the same machine, display mode, graphics flags and cache conditions when comparing
 builds. Two runs show observed variance.
@@ -23,6 +27,8 @@ nvforever --benchmark my-route.toml --benchmark-actors --benchmark-out route
 nvforever --benchmark all --benchmark-process shared --benchmark-out one-process
 nvforever --benchmark default --benchmark-upload
 nvforever --benchmark all --benchmark-settings stored --benchmark-out my-settings
+nvforever --benchmark default --benchmark-presets vanilla,enhanced --benchmark-quality low --benchmark-out low
+nvforever --benchmark default --benchmark-overlay off --benchmark-out no-overlay
 nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 ```
 
@@ -47,13 +53,15 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
   clock stay inactive. By default, the world draws without actors or NPC packages.
   `--benchmark-actors` adds placed actors and NPC packages at a fixed game hour.
   This measures the explorer's NPC update work. Scripts, player input and a loaded
-  player character are outside its scope. `--fps` can add the performance overlay.
+  player character are outside its scope. The performance overlay is drawn in every scene,
+  whatever `--fps` says ([Overlay](#overlay)).
 - [design] `--benchmark-out` names a new directory. If omitted, the engine chooses a
   directory under `benchmarks` in the engine home. Reports are written only after all
   scenes succeed. Completed individual captures remain as dot-prefixed JSON files
   if an invocation stops midway. Closing a scene window before capture fails the run.
 - [design] `--benchmark-screenshots` saves a PNG per scene and preset, at the last key
-  after timing ends. Capture is optional and outside the measured interval.
+  after timing ends. Capture is optional and outside the measured interval. The picture
+  leaves out the performance overlay ([Overlay](#overlay)).
 - [design, #5090] `--benchmark-upload` sends the finished result once to NVForever's
   report server after `benchmark complete`: written first to the engine home's
   `reports/pending` folder, then sent, never during the measurement. It needs reports
@@ -154,6 +162,63 @@ fresh. The frame here is held by the processor at about 2 ms, so 0.4 ms shows; w
 GPU holds the frame it may not [hypothesis]. What the render thread still carries after a
 travel is not traced.
 
+## Overlay
+
+[design: #5086] Every scene process (world routes, TTW, torture, custom routes; fresh or
+shared; flags or stored settings) draws the performance overlay (`perf_overlay/`) at the top
+right with two rows: the frame rate row (frames a second and the mean frame time of the
+last half second, the 1% low of the last 10 s) and the frame-time graph (the last 5 s as a
+line). It does so whatever `--fps` and the player's settings say: a benchmark registers
+none of the settings page's Frame rate counter rows (not with `--benchmark-settings stored`
+either: [Stored settings](#stored-settings)), and `benchmark::install` sets the overlay over
+the one `--fps` would give. The process logs `benchmark: performance overlay on (frame rate,
+frame-time graph)`.
+
+[design: #5086] No CPU, GPU, VRAM, RAM, frame split, loaded or upscaling row. The usage
+sampler thread (PDH on Windows, `/proc`, NVML or DRM on Linux) starts only once a CPU, GPU
+or RAM row shows, so no benchmark runs it, and the frame split's clock is the report's own
+(`tick` takes it every frame for the main and render times), which a second reader would
+empty. CPU and GPU timings on the overlay are a later part of #5086.
+
+[design: #5086] It is shown from the first frame, loading and warm-up included, and stays
+up over the measured frames, for three reasons: the UI and text pipelines it needs are built
+during warm-up, where the pipeline gate waits for them, not on a measured frame; its first
+readings and the graph's 5 s are already filled when measuring starts; and nothing switches
+on or off inside the measured interval. It is a live view: the report's statistics are the
+measured frames, not the overlay's readings. Between the scenes of a shared process the
+black cover hides it; without `--benchmark-screenshots` its readings carry over, so the 1% low
+shown early in the next scene's warm-up still holds the travel's frames for up to 10 s (the
+display only); with them, the hide for the capture starts the readings afresh. The
+screenshots of `--benchmark-screenshots` leave it out: after the drain, one frame is drawn
+with the overlay hidden, then the capture is taken, then it shows again for the next scene.
+
+[design: #5086] Comparability: each scene's conditions record `overlay`, whether it was
+drawn over the measured frames. A report written before the field loads as `false` (also
+one made with `--fps` then, which drew the play mode's five rows), so `--benchmark-compare`
+refuses to pair it with a run that draws the overlay, as it refuses any change of
+conditions. `--benchmark-overlay off` draws without the overlay, even with `--fps`, for
+measuring what it costs on one build; the process logs `benchmark: performance overlay off
+(--benchmark-overlay off)` and `benchmark.md` says `Drawn without the performance overlay
+(--benchmark-overlay off).` The upload sends `overlay` with the other conditions. The
+launcher never passes the option.
+
+[hypothesis] What it costs: every frame the UI pass draws a few quads and glyphs, and twice
+a second the panel is set again (its text nodes despawned and spawned) and the graph's image
+rewritten and uploaded. Little GPU work; the render thread's UI extraction and the
+relayout are processor work, which shows most where the processor holds the frame (about 2
+ms on the Ryzen 9 7945HX3D and RTX 5070 Ti in [Shared process](#shared-process), where 0.1
+ms is 5 %).
+
+[observed: 2026-12-02, the Radeon 780M laptop (Ryzen 7 8845HS), this branch's build,
+`--benchmark default --size 1280x720`, overlay on and off alternated, three runs each] No cost
+outside the run-to-run spread: the medians of the five scenes' medians sum to 73.18 ms with
+the overlay and 74.61 ms without (-1.9 %), and every scene's difference (-7.1 % to +1.9 %) is
+smaller than the spread of its three runs on one side (Goodsprings without the overlay: 14.67
+to 17.18 ms). That machine is held by its GPU at 12 to 18 ms a frame; a PC held by its
+processor at about 2 ms is not measured, so the comparability rule above stays. Two reports
+of one side cannot be told apart from the other side's by `--benchmark-compare`, which refuses
+the pair: their `benchmark.md` tables are compared by hand.
+
 ## Stored settings
 
 [design, #5085, #5229] `--benchmark-settings flags` (the default) draws with the preset
@@ -198,13 +263,15 @@ and `--graphics enhanced` over every row a look sets (`--benchmark-presets` is n
 | Display sync, frame rate limit | Every benchmark presents its frames uncapped |
 | Physics rate | The play mode's physics, which a benchmark does not run |
 | Frame generation, generated frames | Every benchmark draws without generated frames |
-| The Interface and Colours rows, the performance overlay's rows | What a benchmark does not draw |
+| The Interface and Colours rows | What a benchmark does not draw |
+| The performance overlay's rows | A benchmark draws its own overlay, whatever they say ([Overlay](#overlay)) |
 
 The list is `settings.rs` `BENCHMARK_ABSENT`; a test keeps every Graphics and Display row
 either read or on it with its reason.
 
 [design] What stays forced in both modes: uncapped presentation, no frame generation,
-no sound, music or voice, the path's hour, weather, day and weather seed, and
+no sound, music or voice, the path's hour, weather, day and weather seed, the
+performance overlay's frame rate row and graph (unless `--benchmark-overlay off`) and
 the stock scenes' load order. Both modes start the sun's shadows at Quality, as the play
 mode does; a stored Sun shadows row then sets them like any row. What a stored run does not
 force: the Strip's Performance lamp shadows and Hoover Vista's enhanced clouds. The
@@ -229,6 +296,70 @@ once. A flags run records no `settings` (as every report written before the fiel
 comparison never pairs a stored run with a flags run, nor two stored runs whose rows
 differ, nor a fresh install's run with one that read stored rows. `benchmark.md` says when a run
 used stored rows, or a fresh install's.
+
+## Quality presets
+
+[design: #5085] `--benchmark-quality low|medium|high|very-high|steam-deck` (`veryhigh` is
+taken for `very-high`) measures the game at one of the install's quality presets, the
+settings page's Quality row (docs/spec-notes/quality-presets.md): Low, Medium, High and
+Very High from the game folder's own `low.ini`, `medium.ini`, `high.ini` and
+`VeryHigh.ini`, and Steam Deck, High's file with Sun shadows and Smooth terrain off. One
+preset a run; it applies over every look of `--benchmark-presets` (or `--graphics`), in
+every scene process, so `--benchmark-presets vanilla,enhanced --benchmark-quality low`
+measures both looks at Low. A list of presets in one run is not offered: each would need
+its own name in the report.
+
+[design: #5085] What a preset sets is what the Quality row sets in the game, the same
+rows: Shadow distance, Sun shadows, Shadow filtering, the actor, object, item and grass
+distances, Mirrored reflections and Light glow from the file's keys, and Smooth terrain
+(Off at Low, Medium and Steam Deck, 4 x 4 at High and Very High), each through the row's own
+setter. Nothing else: the files' other keys stay unused as in the game (multisampling among
+them: a preset keeps the look's anti-aliasing, 4x by default, until the maintainer decides
+#1966's question), and so do the upscaler, the effects and every row no preset names. A
+Steam Deck's first start also turns on SMAA (`take_deck_settings`); `--benchmark-quality
+steam-deck` does not, and no command-line switch sets SMAA (`--msaa` sets multisampling, 1 for
+off), so a benchmark run does not reproduce a Deck's anti-aliasing. The
+preset's Smooth terrain is this run's: it is set before the run's landscape smoothing is
+fixed, so the process logs `quality presets: Low: Smooth terrain Off, for this run` and
+then the `terrain:` line of the surface it draws.
+
+[design: #5085] Where the files come from: the driver reads them from the game folder (the
+install's root, `--data`'s parent), or the test aid `NVF_PLAY_TEST_QUALITY_PRESETS`'s folder
+in the driver's own environment, before anything is written, and refuses a preset whose
+file is missing or unreadable (`benchmark: --benchmark-quality medium: medium.ini not found
+in <folder>`; Steam Deck needs `high.ini`) or sets no row. Other problems of the files print
+as `warning: quality presets: ...`, as the game logs them. It prints `benchmark: quality
+preset Low from <folder>` and hands the preset's name and folder to every scene process in
+its job (the scene processes run without any `NVF_PLAY_TEST_*` variable, so they could not
+see the test aid's folder); each reads the files again as the game does.
+
+[design: #5085] How a scene process applies it: it registers the same Graphics and Display
+rows as a stored run, with no `NVForever.ini` at all (`settings.rs`
+`register_for_benchmark_quality`): none is read, none can be written. At `PostStartup` it
+sets the preset's rows (`quality::apply_preset`) and logs `benchmark: quality preset Low:
+N rows: key=value, ...`, each row as the INI would keep it. A row whose switch is given on
+the benchmark's command line keeps the command line's state, the rule of every measured run
+(#1382): `--no-sun-shadows` or `--smooth-terrain 2x2` win over the preset's row, logged
+`benchmark: quality Low: sun-shadows kept from the command line`, and recorded with that
+state. The look's own per-scene choices stay as in a flags run (the Strip's Performance lamp
+shadows, Hoover Vista's enhanced clouds): no preset row is among them. The sun's shadows
+start at Quality as in every benchmark and the preset's Sun shadows row then sets them.
+
+[design: #5085] Refused: with `--benchmark-settings stored` (`--benchmark-quality sets the
+quality rows itself and --benchmark-settings stored reads the player's own: give one of
+them`: the stored rows may already hold a preset, and mixing them would measure neither),
+and with torture scenes, which bring their own graphics.
+
+[design: #5085] The report: each scene's conditions record `quality`, the preset's name as
+the Quality row shows it (`"Very High"`) and its rows as drawn (`"sun-shadows": "Off"`), not
+the folder. A run without the option records none, as every report written before it, so
+such reports still compare with each other. `--benchmark-compare` refuses two reports of
+different presets, or one with and one without, with its own line (`vanilla / goodsprings-day:
+quality Low against High`), and the same preset with other rows (an edited preset file, or a
+row kept from the command line). `benchmark.md` gets a line `Quality: Low (the quality
+preset's 10 rows over the look, listed in benchmark.json)`. The upload sends `quality` with
+the other conditions, with no code of its own. The launcher's Benchmark page does not offer
+the choice yet: it comes with the page (#5388) in a later change.
 
 ## Optional suites
 
@@ -314,6 +445,10 @@ radius, requested and observed upscaler, drawn lamp-shadow mode, and the process
 and ordinal ([Shared process](#shared-process)); reports written before those two
 fields existed load as `fresh` and 0. A run with stored settings adds `settings`, the
 rows it read ([Stored settings](#stored-settings)); without it the run was a flags run.
+`overlay` says whether the performance overlay was drawn ([Overlay](#overlay)); reports
+written before the field load as `false`. A run with `--benchmark-quality` adds `quality`,
+the preset and its rows ([Quality presets](#quality-presets)); without it no preset was
+applied.
 An Auto present mode describes the engine's request to the driver.
 
 [design] Load time starts at child entry (in a shared process, at the travel into the

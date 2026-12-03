@@ -964,17 +964,17 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("pipboy-red", "the game's interface, which a benchmark does not draw"),
     ("pipboy-green", "the game's interface, which a benchmark does not draw"),
     ("pipboy-blue", "the game's interface, which a benchmark does not draw"),
-    ("fps-counter", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-fps", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-graph", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-split", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-cpu", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-gpu", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-vram", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-ram", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-loaded", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-upscaling", "the performance overlay, which a benchmark does not draw"),
-    ("fps-counter-low", "the performance overlay, which a benchmark does not draw"),
+    ("fps-counter", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-fps", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-graph", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-split", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-cpu", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-gpu", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-vram", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-ram", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-loaded", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-upscaling", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-low", "a benchmark draws its own performance overlay, whatever this row says"),
 ];
 
 /// Whether a benchmark run with stored settings reads the row `key` (any case): a row the
@@ -1024,6 +1024,19 @@ pub(crate) fn register_for_benchmark(app: &mut App) {
     register_benchmark_rows(app);
     nvf_play::settings::add_ini_migration(app, "benchmark", benchmark_rows_only);
     nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile::for_run(false));
+}
+
+/// The rows a benchmark run with `--benchmark-quality` registers (`benchmark/`;
+/// docs/design/benchmark-mode.md, "Quality presets"): the same rows as with stored settings,
+/// with no INI at all, so none is read or written (`nvf_play::settings::setup_rows_only` with
+/// `SettingsFile(None)`); the quality preset then sets its rows over the look's
+/// (`benchmark::runtime::apply_quality`), but those whose switch the command line gives
+/// ([`benchmark_given`]) [design: #5085].
+pub(crate) fn register_for_benchmark_quality(app: &mut App) {
+    let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
+    app.insert_resource(given);
+    register_benchmark_rows(app);
+    nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile(None));
 }
 
 /// [`register_for_benchmark`]'s rows, in `register`'s order: no row of the play mode's.

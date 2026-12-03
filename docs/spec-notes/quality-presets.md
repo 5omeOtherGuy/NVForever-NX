@@ -136,6 +136,10 @@ switch, so the INI read never reports one overridden.
   reads <name>` at the start and whenever it changes while the pause menu is open.
 - Smoke: `settings-quality-presets`, `settings-quality-presets-missing`,
   `settings-quality-presets-part`, `settings-enhanced-effects`.
+- A benchmark applies them too (`--benchmark-quality`, [design: #5085]): the same rows set
+  the same way, read from the same folder, a row given on its command line kept;
+  docs/design/benchmark-mode.md, "Quality presets". Smoke: `benchmark-quality-low`,
+  `benchmark-quality-missing`.
 
 ## NVForever's own rows (#2864)
 

@@ -502,7 +502,7 @@ pub fn spawn_model(
     let mut out = SpawnedWeapon::default();
     for s in part.shapes.iter().filter(|s| !s.cap) {
         let names = || s.ancestors.iter().filter_map(|(n, _)| n.as_deref()).chain(s.name.as_deref());
-        let bone = names().find_map(|n| skel.by_name.get(bones.get(n)?.trim()).copied());
+        let bone = names().find_map(|n| nvf_assets::actor::upb_bone(bones, n, &skel.by_name));
         let tr = Transform::from_matrix(Mat4::from(part.root * s.transform));
         let e = commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), tr)).id();
         if let Some((_, names)) = &s.skin {

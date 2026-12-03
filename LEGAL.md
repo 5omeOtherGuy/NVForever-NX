@@ -65,18 +65,27 @@ explain a format or cite an observation. Quotations from documentation are kept 
 cite their source; descriptions of scripting functions are written in our own words.
 
 The engine itself shows a handful of short on-screen phrases that are not in the data
-files and so cannot be read from your copy, such as a terminal's prompts. These are kept
-to plain functional words and are tagged where they are defined (for the terminals,
-[docs/spec-notes/hacking.md](docs/spec-notes/hacking.md) §8). Where the original's
-wording names a brand from the game's fiction, NVForever uses its own wording instead,
-and built-in labels the data files lack are written by the project, not transcribed
-from the original. A built-in label may be a name or term that the data files' own shown
-text already uses, such as "S.P.E.C.I.A.L.", which FalloutNV.esm writes in perk
-descriptions and messages; it is spelled as the data spells it and the record is cited
-where the label is defined. It is then taken from the player's own files, not from the
-original's screen or executable. Abbreviations or phrases found only on the original's
-screen are not covered and still get the project's own words. The
-game's own dialogue, quest text, messages, names, notes and menu layouts are read at run
+files and so cannot be read from your copy, such as a terminal's prompts or the sneak
+words. These are kept to short functional words and are tagged where they are defined
+(for the terminals, [docs/spec-notes/hacking.md](docs/spec-notes/hacking.md) §8). Where
+the load order defines the text as a game setting, that setting wins. Otherwise a label
+may be:
+
+- a name or term that the data files' own shown text already uses, such as
+  "S.P.E.C.I.A.L.", which FalloutNV.esm writes in perk descriptions and messages; it is
+  spelled as the data spells it and the record is cited where the label is defined;
+- a word or short phrase seen on the original's screen in the running game, tagged
+  `[observed: …]` with where it was seen (a screenshot or capture of the running original,
+  kept privately) and checked in game (maintainer's decision, 2026-12-03, #5560);
+- otherwise the project's own wording.
+
+Where the original's wording names a brand from the game's fiction, NVForever uses its own
+wording instead.
+
+What is never used is text read out of the program itself: string tables or text pulled
+from `FalloutNV.exe` or any other game binary with a strings tool, hex editor,
+disassembler, debugger or memory dump, and bulk dumps of the built-in game-setting
+values. The game's own dialogue, quest text, messages, names, notes and menu layouts are read at run
 time from your game's files and are not in this repository.
 
 ## How we learnt the game's behaviour and recreated it

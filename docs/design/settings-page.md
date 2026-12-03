@@ -95,7 +95,9 @@ from the INI once through `nvf_play::settings::setup_rows_only` and lets the fil
 never writes it. Its switches given on the command line win as in any measured run. Which
 rows it leaves out and why: `BENCHMARK_ABSENT` and docs/design/benchmark-mode.md, "Stored
 settings". A row added to the Graphics or Display tab is read by such a run unless it is
-added to that list; the test that keeps the list says which.
+added to that list; the test that keeps the list says which. The Frame rate counter rows are
+on it: every benchmark draws its own overlay, the frame rate row and graph, whatever they
+say [design: #5086] (benchmark-mode.md, "Overlay").
 
 ## 2. The layout table
 
@@ -670,7 +672,9 @@ a device to the renderer on a multi-GPU machine. Selection occurs at the first G
 request, logs once (including no available source), and keeps its reader. DRM rescans
 fdinfo each requested second so clients opened later can start reporting. A lost
 selected source shows unavailable; restarting retries the higher-priority sources.
-Hidden overlays and disabled GPU rows reset DRM rate baselines. The first numeric
+Hidden overlays and disabled GPU rows reset DRM rate baselines. The sampler thread
+starts only once a CPU, GPU or RAM row shows, and stops collecting while none does; the
+frame rate, graph, VRAM, split, loaded and upscaling rows never read it [design: #5086]. The first numeric
 Windows usage log stays unchanged; a separate availability log waits at most ten
 half-second updates with both usage rows enabled, then spells out missing parts.
 

@@ -584,6 +584,14 @@ fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates:
 /// The social state and combat `target` reads.
 type TargetState<'w> = (ResMut<'w, Social>, Option<Res<'w, crate::combat::Combat>>);
 
+/// Whether `t` is the world's targeting of another player's stand-in as a person (Talk or
+/// Interact), which the social layer takes over or drops. Not the Revive a downed player's
+/// body gets (`crate::coop_mates`): that is the target, and stays it [observed:
+/// buckallobill, in game: with it dropped here, the revive prompt never appeared].
+fn is_stand_in_target(t: &crate::activate::Targeted, mates: &SocialMates) -> bool {
+    !matches!(t.action, crate::activate::outcome::Action::Revive { .. }) && mates.mates.iter().any(|m| m.reference == t.form_id)
+}
+
 /// The Interact prompt on another player in reach, and E on it opens the wheel.
 #[allow(clippy::too_many_arguments)]
 fn target(
@@ -622,7 +630,7 @@ fn target(
     let near = near.filter(|_| social.invites.shown().is_none() && social.duel.is_none());
     let Some((d, m)) = near else {
         // A stand-in actor the world's targeting found (the host): not Talk.
-        if found.0.as_ref().is_some_and(|t| mates.mates.iter().any(|m| m.reference == t.form_id)) {
+        if found.0.as_ref().is_some_and(|t| is_stand_in_target(t, &mates)) {
             found.0 = None;
         }
         return;
@@ -1116,6 +1124,16 @@ fn report(mut exit: MessageReader<AppExit>, social: Res<Social>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_social_layer_leaves_a_downed_players_revive_target_alone() {
+        let mates = SocialMates { me: Some(0), interior: false, mates: vec![crate::coop_mates::Mate { id: 1, reference: 77, ..Default::default() }] };
+        let target = |action| crate::activate::Targeted { form_id: 77, name: "A".into(), action, distance: 100.0, source: crate::activate::pick::Source::Collision, crime: false, empty: false, through: None };
+        assert!(is_stand_in_target(&target(crate::activate::outcome::Action::Player), &mates), "a standing player's prompt is the social layer's to take over");
+        assert!(!is_stand_in_target(&target(crate::activate::outcome::Action::Revive { with: None }), &mates), "the revive prompt on a body stays");
+        let elsewhere = crate::activate::Targeted { form_id: 5, ..target(crate::activate::outcome::Action::Player) };
+        assert!(!is_stand_in_target(&elsewhere, &mates), "a world target is not a player's");
+    }
+
     use super::*;
 
     #[test]

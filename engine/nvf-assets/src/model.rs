@@ -1281,7 +1281,12 @@ impl ModelCtx<'_> {
             let (Some(name), Some(Ok(node))) = (&o.name, dec.blocks.get(o.block)) else { continue };
             for &e in node.refs("extra_data").unwrap_or_default() {
                 if let Some(x) = dec.get(e).filter(|x| x.text("name").is_some_and(|n| n.eq_ignore_ascii_case(key))) {
-                    out.extend(x.text("string_data").map(|s| (name.clone(), s.to_string())));
+                    // Every `UPB` string of a node is kept (`actor::add_node_string`,
+                    // #5327); of another key the last, as before.
+                    match x.text("string_data") {
+                        Some(s) if key.eq_ignore_ascii_case("UPB") => crate::actor::add_node_string(&mut out, name, s),
+                        s => out.extend(s.map(|s| (name.clone(), s.to_string()))),
+                    }
                 }
             }
         }

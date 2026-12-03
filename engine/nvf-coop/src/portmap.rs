@@ -206,8 +206,16 @@ fn reachable(ip: IpAddr) -> bool {
 }
 
 /// The default route's IPv4 gateway: this PC's router.
+#[cfg(not(target_os = "horizon"))]
 fn default_gateway() -> Option<Ipv4Addr> {
     netdev::get_default_gateway().ok()?.ipv4.into_iter().find(|ip| !ip.is_unspecified())
+}
+
+/// Horizon: the routing table cannot be read (netdev has no backend), so PCP and NAT-PMP
+/// are not asked; UPnP (reach.rs) still finds the router by itself.
+#[cfg(target_os = "horizon")]
+fn default_gateway() -> Option<Ipv4Addr> {
+    None
 }
 
 /// UPnP on a thread: the router found, `port` opened (the same external port, else any),

@@ -1301,7 +1301,10 @@ fn default_stun() -> Vec<SocketAddr> {
 /// [observed 2026-11-24: a desktop on NordVPN offered only 10.5.0.2 and a laptop on its
 /// Wi-Fi could not reach it].
 pub fn local_addrs(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
+    #[cfg_attr(target_os = "horizon", allow(unused_mut))]
     let mut out = route_addrs(v4_port, v6_port);
+    // Horizon: no interface list (netdev has no backend); the route's addresses alone.
+    #[cfg(not(target_os = "horizon"))]
     for iface in netdev::get_interfaces().into_iter().filter(|i| i.is_up() && !i.is_loopback()) {
         let v4 = iface.ipv4.iter().map(|n| n.addr()).filter(|ip| ip.is_private()).filter_map(|ip| v4_port.map(|p| SocketAddr::new(IpAddr::V4(ip), p)));
         let v6 = iface.ipv6.iter().map(|n| n.addr()).filter(|ip| nvf_nat::candidate::is_global_v6(*ip)).filter_map(|ip| v6_port.map(|p| SocketAddr::new(IpAddr::V6(ip), p)));

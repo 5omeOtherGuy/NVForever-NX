@@ -15,7 +15,11 @@ use crate::interface::AMBER;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow};
+use bevy::window::PrimaryWindow;
+// Horizon: no mouse and no window cursor (Bevy's `custom_cursor` needs winit), so the arrow is
+// prepared but never installed on the window there.
+#[cfg(not(target_os = "horizon"))]
+use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage};
 use nvf_assets::GameData;
 
 const POINTER: &str = "textures\\interface\\icons\\misc\\cursor.dds";
@@ -129,7 +133,10 @@ fn set_pointer(mut commands: Commands, data: Option<Res<GameData>>, window: Quer
             commands.insert_resource(BaseArrow(Arrow { pixels: px.clone(), width: w, height: h, tip: hotspot }));
             let image = Image::new(Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 }, TextureDimension::D2, px, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD);
             let handle = images.add(image);
+            #[cfg(not(target_os = "horizon"))]
             commands.entity(window).insert(CursorIcon::Custom(CustomCursor::Image(CustomCursorImage { handle, texture_atlas: None, flip_x: false, flip_y: false, rect: None, hotspot })));
+            #[cfg(target_os = "horizon")]
+            let _ = (window, handle, hotspot);
             info!("pointer: the game's arrow {POINTER} ({w}x{h}, tip at {hotspot:?}, matching_cursor={matching})");
         }
         Err(e) => warn!("pointer: {POINTER}: {e}; the system's pointer stays"),
@@ -201,7 +208,10 @@ fn apply_traits(
     let image = Image::new(Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 }, TextureDimension::D2, px, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD);
     let handle = images.add(image);
     let hotspot = (((a.tip.0 as usize * w) / a.width.max(1)) as u16, ((a.tip.1 as usize * h) / a.height.max(1)) as u16);
+    #[cfg(not(target_os = "horizon"))]
     commands.entity(window).insert(CursorIcon::Custom(CustomCursor::Image(CustomCursorImage { handle, texture_atlas: None, flip_x: false, flip_y: false, rect: None, hotspot })));
+    #[cfg(target_os = "horizon")]
+    let _ = (window, handle, hotspot);
     info!("pointer: the script's traits, {w}x{h}, alpha {:.0}, colour {:.0} {:.0} {:.0}", v[0], v[3], v[4], v[5]);
 }
 

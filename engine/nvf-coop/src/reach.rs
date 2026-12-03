@@ -97,9 +97,13 @@ fn carrier_nat(ip: Ipv4Addr) -> bool {
 /// This PC's IPv4 address on its network. Prefer the address the internet route uses
 /// (`connect` on UDP sends nothing), then an active LAN interface [design].
 pub fn local_ip() -> Option<Ipv4Addr> {
-    pick_local_ip(route_ip(), || {
+    #[cfg(not(target_os = "horizon"))]
+    return pick_local_ip(route_ip(), || {
         netdev::get_interfaces().into_iter().filter(|i| i.is_up() && !i.is_loopback()).flat_map(|i| i.ipv4).map(|net| net.addr())
-    })
+    });
+    // Horizon: no interface list (netdev has no backend); the route's address alone.
+    #[cfg(target_os = "horizon")]
+    return pick_local_ip(route_ip(), std::iter::empty);
 }
 
 fn pick_local_ip<I: Iterator<Item = Ipv4Addr>>(routed: Option<Ipv4Addr>, interfaces: impl FnOnce() -> I) -> Option<Ipv4Addr> {

@@ -21,10 +21,6 @@ snow = "0.10"
 # The IPv6 socket is bound IPv6-only (sockets.rs), so it never takes the IPv4 socket's
 # port; std cannot set that before binding. MIT/Apache.
 socket2 = "0.6"
-# The router's address (the default gateway), which PCP and NAT-PMP are asked at
-# (portmap.rs), and this PC's addresses (online::local_addrs); std cannot read the
-# routing table. MIT.
-netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 # The host's router opens the lobby's port (UPnP IGD; portmap.rs and reach.rs); its
 # blocking API. MIT.
 igd-next = { version = "0.18.0", default-features = false, features = ["io_sync"] }
@@ -40,6 +36,13 @@ serde_json = "1"
 # system's TLS and certificates, nvforever/Cargo.toml), and its lobby WebSocket the same.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
+
+# The router's address (the default gateway), which PCP and NAT-PMP are asked at
+# (portmap.rs), and this PC's addresses (online::local_addrs); std cannot read the
+# routing table. MIT. Not on Horizon: netdev has no Horizon backend, so the console asks
+# the route alone (reach.rs, online.rs) and has no gateway to ask (portmap.rs).
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 
 [dev-dependencies]
 # Arbitrary and mutated bytes against every decoder (src/fuzz.rs, #4948). MIT/Apache.

@@ -16,6 +16,9 @@ use bevy::prelude::*;
 use fnv_font::{Font, Line};
 use nvf_assets::GameData;
 
+#[cfg(test)]
+mod header_layout_tests;
+
 /// The menus' rectangle on the canvas: 50 in and down, 855 × 650.
 pub const MAIN: Rect = Rect { min: Vec2::new(50.0, 50.0), max: Vec2::new(905.0, 700.0) };
 /// Every line is 2 thick on a PC.
@@ -378,7 +381,7 @@ pub fn lead_line_end() -> f32 {
 
 /// A page's title in its heading (font 4, 70 in, on the heading's line); where the line
 /// goes on after it. In the screen menu the title is left out, the header of page names
-/// standing on the line in its place ([`header`]), and the line runs on from the lead line
+/// above the line in its place ([`header`]), and the line runs on from the lead line
 /// [design: the owner, 2026-10-31, not the page's name twice].
 pub fn heading_title(p: &mut ChildSpawnerCommands, c: &mut Ctx, title: &str) -> f32 {
     let (x0, y0) = (MAIN.min.x, MAIN.min.y);
@@ -655,12 +658,12 @@ struct HeaderHover;
 const HEADER_FONT: usize = 4;
 const HEADER_GAP: f32 = TITLE_GAP * 2.0;
 
-/// Where the header puts the three names' boxes on the canvas: from the title's place,
-/// standing on the heading's line (their foot on it), each as wide as its name and a
-/// tab's padding and as high as a tab.
+/// Place the page names across the canvas's top margin. Keep a tab's worth of vertical
+/// padding between the buttons and the heading line, where XML can position card text
+/// close to the rule (docs/spec-notes/pipboy.md §5.1).
 pub fn header_boxes(widths: [f32; 3], text_h: f32) -> [Rect; 3] {
-    let h = text_h + TAB_VERBUF;
-    let foot = MAIN.min.y + THICK;
+    let foot = MAIN.min.y - TAB_VERBUF;
+    let h = (text_h + TAB_VERBUF).min(foot);
     let mut x = MAIN.min.x + TITLE_X - TAB_HORBUF / 2.0;
     widths.map(|w| {
         let r = Rect::new(x, foot - h, x + w + TAB_HORBUF, foot);
@@ -669,8 +672,8 @@ pub fn header_boxes(widths: [f32; 3], text_h: f32) -> [Rect; 3] {
     })
 }
 
-/// The screen menu's header, in place of the page's title: STATS, ITEMS and DATA on the
-/// heading's line, the page shown boxed and filled as the tab shown is, the others
+/// The screen menu's header: STATS, ITEMS and DATA above the heading's line,
+/// the page shown boxed and filled as the tab shown is, the others
 /// dimmed; a name under the pointer boxed; a click shows its page.
 fn header(r: &mut ChildSpawnerCommands, c: &mut Ctx, page: Page) {
     let line = amber(LINE);
@@ -852,22 +855,6 @@ mod tests {
         assert_eq!(&col[..4], &[1.0, 1.0, 0.0, 0.0]);
         assert!(col[4..].iter().all(|&l| (l - 2.0 / 3.0).abs() < 1e-5));
         assert_eq!(scanline_column(b"not a dds"), None);
-    }
-
-    #[test]
-    fn the_header_names_stand_on_the_heading_line() {
-        // Widths about the title font's for the three names.
-        let boxes = header_boxes([110.0, 110.0, 90.0], 34.0);
-        for w in boxes.windows(2) {
-            assert!(w[1].min.x - w[0].max.x >= HEADER_GAP - 1e-3, "{boxes:?}");
-        }
-        for r in boxes {
-            // On the line, inside the canvas's top margin (shown by the screen menu).
-            assert!((r.max.y - (MAIN.min.y + THICK)).abs() < 1e-3 && r.min.y >= 0.0, "{r:?}");
-        }
-        // From where the title stands, ending before the right half of the menus.
-        assert!((boxes[0].min.x - (MAIN.min.x + TITLE_X - TAB_HORBUF / 2.0)).abs() < 1e-3);
-        assert!(boxes[2].max.x < MAIN.min.x + MAIN.width() * 0.75);
     }
 
     #[test]

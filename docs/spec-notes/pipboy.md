@@ -593,6 +593,24 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
 
 ### 5.1 STATS
 
+NVForever capture (2026-12-03, 1280 × 720, screen mode): on the 255-plugin
+TTW profile with Vanilla UI Plus and Pip-Boy UI Tweaks, the page buttons
+overlapped the Stats figures and the Items carry-weight value.
+
+[documented: Vanilla UI Plus 9.48, `menus/main/stats_menu.xml` and
+`menus/main/inventory_menu.xml` in the versioned archive] The mod supplies
+its own Stats and Items headings. The Stats XML's `stats_hp_info` describes its
+sizing test as “Widest possible value: HP 333/333”. The changelog says it “Resized the heading
+stat cards at the Pip-Boy Stat and Item menus.” The XML and changelog were the
+sources for the mod layout.
+[Version 9.48 archive](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+and [changelog](https://www.moddb.com/mods/vanilla-ui-plus/news/vanilla-ui-plus-changelog).
+
+[design] The NVForever screen shell places its page buttons and matching
+hitboxes above the heading rule, with the tab's vertical padding as clearance.
+The available height in the canvas margin caps the button height. This
+placement also applies to unmodded Stats, Items and Data in screen mode.
+
 Implementation: `pipboy/stats/mod.rs` (layout, keys, pointer, test aid), `model.rs` (the
 words and rules), `read.rs` (the records and the player's figures). Sources:
 `menus\main\stats_menu.xml` and the prefabs it includes (`list_box.xml`,

@@ -154,7 +154,38 @@ pub const MODELS_PER_SCAN: usize = 1024;
 /// the running pass) [design: a few hundred microseconds at worst].
 pub const CHECKS_PER_FRAME: usize = 2048;
 
+/// Extended distant-light reach, budget, and HDR peak under Physical lighting (`physical_pbr`)
+/// so basin-spanning landmarks like the New Vegas Strip glow softly across the dusk Mojave and
+/// feed the Physical HDR halation bloom pyramid; display-value lighting keeps [`REACH_CELLS`],
+/// [`CAP`], and [`PEAK`] unchanged [design].
+const PHYSICAL_REACH_CELLS: i32 = 24;
+const PHYSICAL_CAP: usize = 600;
+const PHYSICAL_PEAK: f32 = 1.95;
+const PHYSICAL_CELLS_PER_JOB: usize = 64;
+const PHYSICAL_MODELS_PER_SCAN: usize = 2048;
+
+#[inline]
+fn active_reach_cells() -> i32 {
+    if nvf_assets::authored::physical_pbr() { PHYSICAL_REACH_CELLS } else { REACH_CELLS }
+}
+
+#[inline]
+fn active_reach_units() -> f32 {
+    active_reach_cells() as f32 * CELL_SIZE
+}
+
+#[inline]
+fn active_cap() -> usize {
+    if nvf_assets::authored::physical_pbr() { PHYSICAL_CAP } else { CAP }
+}
+
+#[inline]
+fn active_peak() -> f32 {
+    if nvf_assets::authored::physical_pbr() { PHYSICAL_PEAK } else { PEAK }
+}
+
 /// The reach in game units.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn reach_units() -> f32 {
     REACH_CELLS as f32 * CELL_SIZE
 }
@@ -163,9 +194,15 @@ pub fn reach_units() -> f32 {
 /// cell `c`, nearest first (#5038): `c`'s centre plus half a cell's diagonal so walking
 /// across `c` from one edge to the opposite edge never brings a cell into the shader's
 /// fade band before it is wanted.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn wanted_cells(c: Grid) -> Vec<Grid> {
     let centre = Vec2::new((c.0 as f32 + 0.5) * CELL_SIZE, (c.1 as f32 + 0.5) * CELL_SIZE);
     crate::treelod::cells_within(centre, reach_units() + CELL_SIZE * std::f32::consts::FRAC_1_SQRT_2)
+}
+
+fn active_wanted_cells(c: Grid) -> Vec<Grid> {
+    let centre = Vec2::new((c.0 as f32 + 0.5) * CELL_SIZE, (c.1 as f32 + 0.5) * CELL_SIZE);
+    crate::treelod::cells_within(centre, active_reach_units() + CELL_SIZE * std::f32::consts::FRAC_1_SQRT_2)
 }
 
 /// One placed light as listed from the records (game space).
@@ -961,8 +998,8 @@ pub struct GlowParams {
 
 impl GlowParams {
     fn at(night: f32) -> GlowParams {
-        let reach = reach_units();
-        GlowParams { shape: Vec4::new(night * PEAK, reach - FADE_CELLS * CELL_SIZE, reach, MIN_PIXELS), extra: Vec4::new(FAR_FLOOR, SHIMMER, MIN_RENDER_PIXELS, HALO_SHARE) }
+        let reach = active_reach_units();
+        GlowParams { shape: Vec4::new(night * active_peak(), reach - FADE_CELLS * CELL_SIZE, reach, MIN_PIXELS), extra: Vec4::new(FAR_FLOOR, SHIMMER, MIN_RENDER_PIXELS, HALO_SHARE) }
     }
 }
 
@@ -997,10 +1034,16 @@ impl Material for GlowMaterial {
     }
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
+        if nvf_assets::authored::physical_pbr() {
+            descriptor.vertex.shader_defs.push("NVF_PHYSICAL_PBR".into());
+        }
         // A mark for the pipeline log (pipeline_gate.rs `distant lights pipeline <n> ready`);
         // the shader does not read it.
         if let Some(f) = descriptor.fragment.as_mut() {
             f.shader_defs.push(DISTANT_LIGHTS_DEF.into());
+            if nvf_assets::authored::physical_pbr() {
+                f.shader_defs.push("NVF_PHYSICAL_PBR".into());
+            }
         }
         Ok(())
     }
@@ -1325,11 +1368,13 @@ impl DistantLights {
     /// then the models they asked for, a few at a time, at most [`MODELS_PER_SCAN`] in this
     /// scan. `cell_refs` gives a cell's references (copied on this thread).
     fn next_job(&mut self, cell_refs: impl Fn(Grid) -> Vec<u32>) -> Option<NextJob> {
-        let missing: Vec<Grid> = self.want.iter().filter(|g| !self.cells.contains_key(g)).take(CELLS_PER_JOB).copied().collect();
+        let cells_per_job = if nvf_assets::authored::physical_pbr() { PHYSICAL_CELLS_PER_JOB } else { CELLS_PER_JOB };
+        let models_per_scan = if nvf_assets::authored::physical_pbr() { PHYSICAL_MODELS_PER_SCAN } else { MODELS_PER_SCAN };
+        let missing: Vec<Grid> = self.want.iter().filter(|g| !self.cells.contains_key(g)).take(cells_per_job).copied().collect();
         if !missing.is_empty() {
             return Some(NextJob::Cells(missing.into_iter().map(|g| (g, cell_refs(g))).collect()));
         }
-        let room = MODELS_PER_SCAN.saturating_sub(self.scan_models).min(MODELS_PER_JOB);
+        let room = models_per_scan.saturating_sub(self.scan_models).min(MODELS_PER_JOB);
         let models = self.models.next_batch(room);
         (!models.is_empty()).then_some(NextJob::Models(models))
     }
@@ -1375,7 +1420,7 @@ fn update(
         st.on = wanted;
         if wanted {
             st.ever_on = true;
-            info!("distant lights: on (reach {REACH_CELLS} cells, cap {CAP})");
+            info!("distant lights: on (reach {} cells, cap {})", active_reach_cells(), active_cap());
         } else {
             st.clear(&mut commands);
             st.stop_scan();
@@ -1425,10 +1470,10 @@ fn update(
     let c = cell_of(eye.x, eye.y);
     if st.centre != Some(c) {
         st.centre = Some(c);
-        st.want = wanted_cells(c);
+        st.want = active_wanted_cells(c);
         let keep: HashSet<Grid> = st.want.iter().copied().collect();
         // Keep the lists of cells a little beyond the reach.
-        let r = REACH_CELLS + 3;
+        let r = active_reach_cells() + 3;
         let near = |g: &Grid| (g.0 - c.0).abs() <= r && (g.1 - c.1).abs() <= r;
         st.cells.retain(|g, _| near(g));
         st.lists.retain(|g, _| near(g));
@@ -1518,7 +1563,7 @@ fn update(
     if st.built != Some(key) {
         st.built = Some(key);
         let cells = st.want.iter().filter_map(|g| st.glows.get(g).map(|cg| (*g, cg.glows.as_slice(), share(*g))));
-        let chosen = select(cells, eye, CAP);
+        let chosen = select(cells, eye, active_cap());
         st.stats.most_drawn = st.stats.most_drawn.max(chosen.len());
         let origin = Vec3::new(c.0 as f32 * CELL_SIZE, c.1 as f32 * CELL_SIZE, 0.0);
         if chosen.is_empty() {

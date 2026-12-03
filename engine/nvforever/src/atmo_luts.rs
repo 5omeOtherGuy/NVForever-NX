@@ -61,13 +61,13 @@ pub const MOJAVE_GROUND_ALBEDO: Vec3 = Vec3::new(0.32, 0.24, 0.16);
 const CLEARNESS_STEP: f32 = 0.02;
 
 /// Arid desert Mie scattering coefficient (km⁻¹) as a function of weather `clearness` in `0..=1`:
-/// keeps realistic desert aerosols (`3.6e-3`) on clear days so the horizon stays luminous and
-/// warm instead of dropping into a vacuum-like dark blue, rising to `18.0e-3` in hazy/stormy
+/// keeps realistic desert aerosols (`2.7e-3`) on clear days so the zenith stays pure Mojave
+/// azure while the horizon stays luminous and clean, rising to `18.0e-3` in hazy/stormy
 /// weather [design].
 #[inline]
 pub fn mie_scattering(clearness: f32) -> f32 {
     let c = clearness.clamp(0.0, 1.0);
-    18.0e-3 + (3.6e-3 - 18.0e-3) * c
+    18.0e-3 + (2.7e-3 - 18.0e-3) * c
 }
 
 /// Mie extinction coefficient (km⁻¹): slight desert dust absorption (single-scattering albedo ~0.90).
@@ -253,7 +253,7 @@ impl AtmoLuts {
         let mut earth_vis = 1.0f32;
         if mu_s < 0.0 {
             let min_r = r * (1.0 - mu_s * mu_s).max(0.0).sqrt();
-            earth_vis = smoothstep(ATMO_RE - 6.0, ATMO_RE + 1.0, min_r);
+            earth_vis = smoothstep(ATMO_RE - 18.0, ATMO_RE + 4.0, min_r);
             if earth_vis <= 1e-4 {
                 return Vec3::ZERO;
             }
@@ -400,7 +400,7 @@ pub fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
     let mut accum = Vec3::ZERO;
     let mut trans_v = Vec3::ONE;
     let mut prev_t = 0.0f32;
-    const STEPS: usize = 16;
+    const STEPS: usize = 32;
     for i in 0..STEPS {
         let u = (i + 1) as f32 / STEPS as f32;
         let cur_t = t_max * u * u;
@@ -429,8 +429,19 @@ pub fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
         trans_v *= step_t;
     }
 
+    // Civil-twilight stratospheric Chappuis ozone / Belt-of-Venus afterglow (pale peach horizon
+    // transitioning smoothly into rosy dusty-mauve upper sky; zero during daytime and deep night).
+    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * c_clamped;
+    let horizon_band = (1.0 - smoothstep(0.0, 0.24, mu_v)).powf(1.35);
+    let mauve_arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
+    let sun_az = 0.65 + 0.35 * (0.5 + 0.5 * cos_t);
+    let twilight_glow = (Vec3::new(0.88, 0.62, 0.48) * horizon_band * sun_az
+        + Vec3::new(0.32, 0.19, 0.31) * mauve_arch
+        + Vec3::new(0.07, 0.06, 0.12) * smoothstep(0.20, 0.75, mu_v))
+        * twilight;
+
     let night = Vec3::new(0.0007, 0.0016, 0.0040) * (0.6 + 0.5 * (1.0 - mu_v).powi(2));
-    let mut sky = accum * ATMO_SUN_IRRADIANCE + night;
+    let mut sky = accum * ATMO_SUN_IRRADIANCE + twilight_glow + night;
     if d.y < 0.0 {
         let ground_tint = smoothstep(0.0, 0.15, -d.y);
         sky = sky.lerp(sky * Vec3::new(0.30, 0.24, 0.17), ground_tint);

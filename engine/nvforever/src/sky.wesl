@@ -106,7 +106,7 @@ fn atmo_sample_transmittance(r_in: f32, mu_s_in: f32) -> vec3<f32> {
     var earth_vis = 1.0;
     if mu_s_in < 0.0 {
         let min_r = r_in * sqrt(max(1.0 - mu_s_in * mu_s_in, 0.0));
-        earth_vis = smoothstep(ATMO_RE - 6.0, ATMO_RE + 1.0, min_r);
+        earth_vis = smoothstep(ATMO_RE - 18.0, ATMO_RE + 4.0, min_r);
         if earth_vis <= 1e-4 {
             return vec3<f32>(0.0);
         }
@@ -150,7 +150,7 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
     let mu_v = max(d_sky.y, 0.004);
     let cos_t = clamp(dot(d_sky, s), -1.0, 1.0);
 
-    let beta_m_s = mix(18.0e-3, 3.6e-3, c_clamped);
+    let beta_m_s = mix(18.0e-3, 2.7e-3, c_clamped);
     let beta_m_e = beta_m_s * 1.11;
     let sky_pi = 3.14159265;
     let phase_r = (3.0 / (16.0 * sky_pi)) * (1.0 + cos_t * cos_t);
@@ -163,8 +163,8 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
     var accum = vec3<f32>(0.0);
     var trans_v = vec3<f32>(1.0);
     var prev_t = 0.0;
-    for (var i: u32 = 0u; i < 16u; i++) {
-        let u = f32(i + 1u) / 16.0;
+    for (var i: u32 = 0u; i < 32u; i++) {
+        let u = f32(i + 1u) / 32.0;
         let cur_t = t_max * u * u;
         let dt = cur_t - prev_t;
         let mid_t = 0.5 * (prev_t + cur_t);
@@ -190,9 +190,20 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
         trans_v *= step_t;
     }
 
+    // Civil-twilight stratospheric Chappuis ozone / Belt-of-Venus afterglow (pale peach horizon
+    // transitioning smoothly into rosy dusty-mauve upper sky; zero during daytime and deep night).
+    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * c_clamped;
+    let horizon_band = pow(1.0 - smoothstep(0.0, 0.24, mu_v), 1.35);
+    let mauve_arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
+    let sun_az = 0.65 + 0.35 * (0.5 + 0.5 * cos_t);
+    let twilight_glow = (vec3<f32>(0.88, 0.62, 0.48) * horizon_band * sun_az
+        + vec3<f32>(0.32, 0.19, 0.31) * mauve_arch
+        + vec3<f32>(0.07, 0.06, 0.12) * smoothstep(0.20, 0.75, mu_v))
+        * twilight;
+
     let night_factor = 1.0 - mu_v;
     let night = vec3<f32>(0.0007, 0.0016, 0.0040) * (0.6 + 0.5 * night_factor * night_factor);
-    var sky_col = accum * ATMO_SUN_IRRADIANCE + night;
+    var sky_col = accum * ATMO_SUN_IRRADIANCE + twilight_glow + night;
     if d.y < 0.0 {
         let ground_tint = smoothstep(0.0, 0.15, -d.y);
         sky_col = mix(sky_col, sky_col * vec3<f32>(0.30, 0.24, 0.17), ground_tint);

@@ -103,8 +103,15 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     let centre = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0)).xyz;
     let d = distance(centre, view.world_position.xyz);
     let own = max(vertex.size.x, 1e-3);
-    let half = max(own, floor_half(d));
+    var half = max(own, floor_half(d));
     var share = clamp((own / half) * (own / half), glow.extra.x, 1.0);
+    @if(NVF_PHYSICAL_PBR) {
+        // Distant city/town light clusters (beyond 35k) soften into an atmospheric mist halo
+        // feeding Physical HDR halation bloom without inflating into hard round discs.
+        let far_mist = smoothstep(35000.0, 82000.0, d);
+        half *= 1.0 + 1.15 * far_mist;
+        share *= mix(1.0, 0.72, far_mist);
+    }
     let reach = 1.0 - smoothstep(glow.shape.y, glow.shape.z, d);
     let motion = floor(vertex.size.y);
     let phase = fract(vertex.size.y) * 6.2831853;
@@ -242,8 +249,22 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
         discard;
     }
     // The card's profile, in display values.
-    let display = in.color.rgb * shape;
-    let linear = pow(max(display, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
-    return vec4<f32>(add_display(added, behind(in.position.xy)), 0.0);
+    @if(NVF_PHYSICAL_PBR) {
+        let r2 = dot(corner, corner);
+        let cam_d = distance(in.world_position, view.world_position.xyz);
+        let far_mist = smoothstep(35000.0, 82000.0, cam_d);
+        let round_card = in.kind < 0.5 || in.kind > 2.5;
+        let soft_gauss = exp(-3.2 * r2) * max(1.0 - r2, 0.0);
+        let wide_mist = exp(-1.8 * r2) * max(1.0 - r2, 0.0);
+        let prof = select(shape, mix(shape, soft_gauss * 0.65 + wide_mist * 0.35, far_mist * 0.85), round_card);
+        let linear = pow(max(in.color.rgb, vec3<f32>(0.0)), vec3<f32>(1.85)) * prof;
+        let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
+        return vec4<f32>(added, 0.0);
+    }
+    @if(!NVF_PHYSICAL_PBR) {
+        let display = in.color.rgb * shape;
+        let linear = pow(max(display, vec3<f32>(0.0)), vec3<f32>(2.2));
+        let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
+        return vec4<f32>(add_display(added, behind(in.position.xy)), 0.0);
+    }
 }

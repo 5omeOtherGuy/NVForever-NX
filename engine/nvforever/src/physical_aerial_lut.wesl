@@ -55,7 +55,7 @@ fn atmo_sample_transmittance(r_in: f32, mu_s_in: f32) -> vec3<f32> {
     var earth_vis = 1.0;
     if mu_s_in < 0.0 {
         let min_r = r_in * sqrt(max(1.0 - mu_s_in * mu_s_in, 0.0));
-        earth_vis = smoothstep(ATMO_RE - 6.0, ATMO_RE + 1.0, min_r);
+        earth_vis = smoothstep(ATMO_RE - 18.0, ATMO_RE + 4.0, min_r);
         if earth_vis <= 1e-4 {
             return vec3<f32>(0.0);
         }
@@ -113,7 +113,7 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mist_scale_h = max(aerial.mist.w, 0.15);
 
     let cos_t = clamp(dot(ray_dir, s), -1.0, 1.0);
-    let beta_m_s = mix(18.0e-3, 3.6e-3, clearness);
+    let beta_m_s = mix(18.0e-3, 2.7e-3, clearness);
     let beta_m_e = beta_m_s * 1.11;
     let phase_r = (3.0 / (16.0 * SKY_PI)) * (1.0 + cos_t * cos_t);
     let g = mix(0.68 + 0.10 * clearness, 0.35, overcast_amt);
@@ -121,6 +121,10 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     let phase_m = (3.0 / (8.0 * SKY_PI)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * sqrt(hg_d));
     // Under heavy overcast/storm decks the direct solar beam is diffused behind clouds.
     let direct_vis = 1.0 - 0.70 * clamp(overcast_amt + 0.5 * rain_amt, 0.0, 1.0);
+    let clear_air = phys_weight * (1.0 - overcast_amt);
+    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clearness * (1.0 - overcast_amt);
+    let short_fog = 1.0 - smoothstep(45000.0, 110000.0, fog_far);
+    let cutoff_keep = mix(1.0, 0.85, short_fog);
 
     let r0 = ATMO_RE + h0;
     var accum = vec3<f32>(0.0);
@@ -137,8 +141,12 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var sub: u32 = 0u; sub < 2u; sub++) {
             let sub_d0 = prev_d + seg_d * (f32(sub) * 0.5);
             let sub_d1 = prev_d + seg_d * (f32(sub + 1u) * 0.5);
-            let dt_km = (sub_d1 - sub_d0) * km_per_unit;
-            let mid_km = 0.5 * (sub_d0 + sub_d1) * km_per_unit;
+            let mid_d = 0.5 * (sub_d0 + sub_d1);
+            // Keep clear-day desert foreground/midground (0..34k) crisp and high-contrast while
+            // letting full Rayleigh + clean desert Mie depth build across 60k..250k mountain rings.
+            let near_clarity = mix(1.0, 0.14 + 0.86 * smoothstep(3500.0, 34000.0, mid_d), clear_air);
+            let dt_km = (sub_d1 - sub_d0) * km_per_unit * near_clarity;
+            let mid_km = mid_d * km_per_unit;
 
             let p = vec3<f32>(ray_dir.x * mid_km, r0 + ray_dir.y * mid_km, ray_dir.z * mid_km);
             let r = max(length(p), ATMO_RE);
@@ -164,12 +172,16 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             // Height-stratified overcast/rain horizon mist optical depth (0 on clear skies).
             let rho_mist = exp(-max(h - h0, 0.0) / mist_scale_h);
-            mist_od += mist_density * rho_mist * dt_km;
+            mist_od += mist_density * rho_mist * ((sub_d1 - sub_d0) * km_per_unit);
         }
         prev_d = cur_d;
 
-        let phys_l = accum * ATMO_SUN_IRRADIANCE;
+        var phys_l = accum * ATMO_SUN_IRRADIANCE;
         let phys_t = clamp(dot(trans_v, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        // Harmonize far silhouettes with the civil-twilight Belt-of-Venus sky (cool indigo-slate
+        // mountains rather than muddy orange-brown haze).
+        let twi_air = vec3<f32>(0.09, 0.08, 0.16) * (1.0 - phys_t) * twilight;
+        phys_l += twi_air;
 
         // Weather fog curve for smooth harmonization on hazy/overcast/stormy weathers.
         let fog_t = clamp((cur_d - fog_near) / max(fog_far - fog_near, 1.0), 0.0, 1.0);
@@ -178,9 +190,9 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         let w_l = weather_fog_rgb * fog_share;
 
         // Blend physical atmospheric transport with weather fog by clearness-derived phys_weight;
-        // also keep any shorter authored weather fog cutoff active with energy-conserving mist fill.
+        // preserve short-range authored fog cutoffs while keeping clear long-range skies pure.
         let blended_t = mix(w_t, phys_t, phys_weight);
-        let base_t = min(blended_t, mix(w_t, 1.0, phys_weight * 0.85));
+        let base_t = min(blended_t, mix(w_t, 1.0, phys_weight * cutoff_keep));
         let extra_ext = max(blended_t - base_t, 0.0);
         let base_l = mix(w_l, phys_l, phys_weight) + weather_fog_rgb * extra_ext;
 

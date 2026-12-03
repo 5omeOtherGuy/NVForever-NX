@@ -1415,6 +1415,41 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
     reports::mo2_folders(&instance, layout.as_ref())
 }
 
+/// Bevy's renderer plugin for this target: on the Switch, the device bevy-horizon makes over
+/// deko3d; elsewhere the desktop one (dlss/ "Adapter pin").
+fn target_render_plugin(benchmarking: bool) -> bevy::render::RenderPlugin {
+    #[cfg(target_os = "horizon")]
+    {
+        let _ = benchmarking;
+        bevy::render::RenderPlugin { render_creation: bevy_horizon::deko3d::render_creation(), ..default() }
+    }
+    #[cfg(not(target_os = "horizon"))]
+    dlss::render_plugin(benchmarking)
+}
+
+/// The Switch's folder for this port: the NRO, its log, `args.txt` and the home.
+#[cfg(target_os = "horizon")]
+const SWITCH_DIR: &str = "sdmc:/switch/nvforever-dk3d";
+
+/// Start the engine on the Switch: the log in the NRO's folder, the home beside it, and the
+/// command line from `args.txt` there (one argument a line, `#` comments), or else only the
+/// game's Data folder (the one the nv-rs port reads, `sdmc:/switch/fnv-game-link/Data`).
+#[cfg(target_os = "horizon")]
+pub fn run_horizon() -> AppExit {
+    bevy_horizon::init_switch_logging("nvforever-dk3d");
+    if std::env::var_os("NVFOREVER_HOME").is_none_or(|h| h.is_empty()) {
+        // SAFETY: at the start of main, before any thread of the game exists.
+        unsafe { std::env::set_var("NVFOREVER_HOME", format!("{SWITCH_DIR}/home")) };
+    }
+    let mut args = vec!["nvforever".to_string()];
+    match std::fs::read_to_string(format!("{SWITCH_DIR}/args.txt")) {
+        Ok(text) => args.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from)),
+        Err(_) => args.extend(["--data".to_string(), "sdmc:/switch/fnv-game-link/Data".to_string()]),
+    }
+    eprintln!("switch: arguments {:?}, home {:?}", &args[1..], std::env::var("NVFOREVER_HOME"));
+    run_with_args(args)
+}
+
 /// Start the engine from the desktop command line.
 pub fn run() -> AppExit {
     // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
@@ -2348,7 +2383,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .set(task_pools(cpu_placed.pool_threads))
         // Bevy's own renderer plugin, with the GPU the DLSS loader checked asked for by
         // name when it pinned one (dlss/ "Adapter pin"); otherwise `RenderPlugin::default()`.
-        .set(dlss::render_plugin(benchmarking))
+        .set(target_render_plugin(benchmarking))
         .set(ImagePlugin {
             default_sampler: ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
@@ -2426,8 +2461,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
     pre_window.total = pre_window_start.elapsed().as_secs_f64();
     eprintln!("{}", pre_window.line());
-    app.add_plugins(default_plugins)
-    .insert_resource(pre_window)
+    app.add_plugins(default_plugins);
+    // Switch (bevy-horizon): its lifecycle, input, display, uploads and the frame loop that
+    // stands in for winit's.
+    #[cfg(target_os = "horizon")]
+    app.add_plugins(bevy_horizon::HorizonPlugin);
+    app.insert_resource(pre_window)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin, photo_lights::PhotoLightsPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))

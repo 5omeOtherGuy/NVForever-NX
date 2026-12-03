@@ -1208,6 +1208,14 @@ struct Core {
     cells_seen_world: u32,
     /// The game's loaded cells when actors placed elsewhere were last looked for there.
     loaded_seen: BTreeSet<FormId>,
+    /// Persistent actors by the cells their packages send them to, built the first time
+    /// it is asked ([`Self::take_bound_here`]).
+    bound_index: Option<HashMap<FormId, Vec<FormId>>>,
+    /// The game's loaded cells when actors bound for them were last looked for.
+    bound_seen: BTreeSet<FormId>,
+    /// Actors bound for the loaded cells taken in and not yet put at their package's
+    /// place ([`Self::place_bound`]).
+    bound_pending: Vec<FormId>,
     clock: Clock,
     /// The game's clock was set and its periodic choice switched on.
     prepared: bool,
@@ -1554,6 +1562,39 @@ fn hour_text(h: f32) -> String {
     format!("{:02}:{:02}", h.floor() as u32, ((h.fract() * 60.0).floor() as u32).min(59))
 }
 
+/// The cells a package's locations lie in: near a placed reference (that reference's cell)
+/// or in a cell ([`Core::take_bound_here`]).
+fn package_cells(def: &fnv_game::package::PackageDef, refs: &RefTable) -> Vec<FormId> {
+    [def.location, def.location2]
+        .into_iter()
+        .flatten()
+        .filter_map(|l| match l.kind {
+            fnv_game::package::LocationKind::NearReference(Some(r)) => refs.get(r).and_then(|p| p.cell),
+            fnv_game::package::LocationKind::InCell(Some(c)) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every persistent placed actor by the cells its package list's locations lie in
+/// ([`Core::take_bound_here`]).
+fn bound_index(game: &Game) -> HashMap<FormId, Vec<FormId>> {
+    let refs = game.world.placed;
+    let mut out: HashMap<FormId, Vec<FormId>> = HashMap::new();
+    for (id, r) in &refs.refs {
+        if !matches!(&r.sig, b"ACHR" | b"ACRE") || r.flags & fnv_sim::refs::FLAG_PERSISTENT == 0 {
+            continue;
+        }
+        let mut cells: Vec<FormId> = game.package_list(*id).iter().filter_map(|p| game.package_def(p)).flat_map(|d| package_cells(d, refs)).collect();
+        cells.sort();
+        cells.dedup();
+        for c in cells.into_iter().filter(|c| Some(*c) != r.cell) {
+            out.entry(c).or_default().push(*id);
+        }
+    }
+    out
+}
+
 fn is_actor(refs: &RefTable, id: FormId) -> bool {
     refs.get(id).is_some_and(|r| matches!(&r.sig, b"ACHR" | b"ACRE"))
 }
@@ -1638,6 +1679,9 @@ impl Residents {
             far_persistent: HashMap::new(),
             cells_seen_world: 0,
             loaded_seen: BTreeSet::new(),
+            bound_index: None,
+            bound_seen: BTreeSet::new(),
+            bound_pending: Vec::new(),
             clock,
             prepared: false,
             saved_seats: HashMap::new(),
@@ -2111,6 +2155,92 @@ impl Core {
             let cell = s.cell.map_or_else(|| "no cell".to_string(), |c| game.data.name(c));
             info!("ai [{}] {label}: at ({:.0}, {:.0}, {:.0}) in {cell}, away from the cell it was placed in: a resident from there", self.clock_text, s.pos[0], s.pos[1], s.pos[2]);
         }
+    }
+
+    /// With `all`: the persistent actors placed anywhere (another worldspace, an interior
+    /// several doors away) whose package now sends them into a cell that has just loaded:
+    /// residents from where they were placed, so the low process brings them, through the
+    /// doors between (`fnv_ai::process`), or the trip's arrival puts them at their
+    /// package's place. Paradise Falls' gate in TTW: Sammy, placed in the ParadiseFalls
+    /// worldspace, and Forty, placed in an interior behind it, hold at marks in the
+    /// Wasteland beside Carter (`MQ07SammyHoldAtStartMark`, `MQ07FortyHoldAtStartMarker`)
+    /// and were never there, as only the loaded cells' actors and those one door away
+    /// joined (issue #5452) [design: the original processes every persistent actor at
+    /// the Low level, so one whose package leads here comes (GECK wiki (JIP)
+    /// GetActorProcessingLevel); which ones it brings is not known beyond that]. Only a
+    /// package location near a reference or in a cell counts, and only the package the
+    /// actor would choose now.
+    fn take_bound_here(&mut self, game: &mut Game) {
+        if self.bound_seen == game.loaded_cells {
+            return;
+        }
+        let new: Vec<FormId> = game.loaded_cells.difference(&self.bound_seen).copied().collect();
+        self.bound_seen = game.loaded_cells.clone();
+        let refs = game.world.placed;
+        let index = self.bound_index.get_or_insert_with(|| bound_index(game));
+        let mut found: Vec<FormId> = new.iter().filter_map(|c| index.get(c)).flatten().copied().filter(|a| !self.known.contains(&a.0)).collect();
+        found.sort();
+        found.dedup();
+        for id in found {
+            if !game.world.is_enabled(id).unwrap_or(false) || game.is_dead(id) {
+                continue;
+            }
+            let Some(package) = game.select_package(id) else { continue };
+            let Some(def) = game.package_def(&package) else { continue };
+            let Some(cell) = package_cells(def, refs).into_iter().find(|c| game.loaded_cells.contains(c)) else { continue };
+            self.add(refs, id, None);
+            self.bound_pending.push(id);
+            let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
+            info!("ai [{}] {label}: placed elsewhere, its package {} leads into {}, loaded now: a resident from where it was placed", self.clock_text, game.data.name(package), game.data.name(cell));
+        }
+    }
+
+    /// The actors [`Self::take_bound_here`] took in, once joined and the loaded cells
+    /// settled: put at their package's place, as the original's low process would have
+    /// had them there long before, unless a walk of theirs starts in sight; that one is
+    /// walked (`fnv_ai::Ai::arrive`) [design, #5452].
+    fn place_bound(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, mut phys: Option<&mut PhysState>) {
+        if self.bound_pending.is_empty() || !streamer.settled {
+            return;
+        }
+        self.join(game);
+        let mut wait = Vec::new();
+        for id in std::mem::take(&mut self.bound_pending) {
+            let Some(r) = self.list.iter_mut().find(|r| r.actor == id && !r.failed) else { continue };
+            if !r.joined || !self.ai.agents.contains_key(&id) {
+                wait.push(id);
+                continue;
+            }
+            let out_of_sight = |p: fnv_nav::Place| !drawn(world, streamer, p.space, p.pos);
+            let Some(arr) = self.ai.arrive(game, &nav.graph, id, &out_of_sight) else { continue };
+            r.present = game.present(id);
+            if let Some(p) = phys.as_deref_mut() {
+                p.remove_npc(id.0);
+            }
+            self.unstuck.remove(&id.0);
+            self.skip_until.remove(&id.0);
+            self.skip_refusals.forget(id.0);
+            if let Some(f) = arr.furniture {
+                r.wants = Some(f.0);
+                r.seat = Seat::Wanted(f.0, true);
+            }
+            info!(
+                "ai [{}] {}: put at its package's place ({}), bound here from elsewhere: ({:.0}, {:.0}, {:.0}) in {}, from ({:.0}, {:.0}, {:.0}) in {}, {} walk(s) skipped",
+                self.clock_text,
+                r.label,
+                game.data.name(arr.package),
+                arr.to.pos[0],
+                arr.to.pos[1],
+                arr.to.pos[2],
+                nav::space_name(world, arr.to.space),
+                arr.from.pos[0],
+                arr.from.pos[1],
+                arr.from.pos[2],
+                nav::space_name(world, arr.from.space),
+                arr.walks
+            );
+        }
+        self.bound_pending = wait;
     }
 
     /// Who is in the high process: the residents in the loaded area (the cells drawn
@@ -3679,11 +3809,13 @@ pub fn drive(
             res.core.take_moved(game, all, None);
             if all {
                 res.core.take_placed_elsewhere(game);
+                res.core.take_bound_here(game);
                 res.core.take_created(game);
             }
             res.core.process_levels(game, &world, &streamer);
             res.core.after_hour_jump(game, &nav, &world, &streamer, None);
             res.core.arrive(game, &nav, &world, &streamer, None);
+            res.core.place_bound(game, &nav, &world, &streamer, None);
             res.core.switch_navmeshes(game, &mut nav);
             let _span = info_span!("ai::think").entered();
             res.core.think(game, true, false, &nav, &world, &mut doors, None, None, dt, now, 0);
@@ -3714,6 +3846,7 @@ pub fn drive(
                 drop(span);
                 if all {
                     core.take_placed_elsewhere(&rt.game);
+                    core.take_bound_here(&mut rt.game);
                     if let Some(p) = phys.as_deref_mut() {
                         core.spread_created(&mut rt.game, p);
                     }
@@ -3725,6 +3858,7 @@ pub fn drive(
                 let span = info_span!("ai::arrive").entered();
                 core.after_hour_jump(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
                 core.arrive(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
+                core.place_bound(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
                 drop(span);
                 let span = info_span!("ai::switch_navmeshes").entered();
                 core.switch_navmeshes(&mut rt.game, &mut nav);
@@ -4323,12 +4457,33 @@ fn drawn_twice<K: Copy>(bodies: impl IntoIterator<Item = (u32, K, [f32; 3])>) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{carries_cell, drawn_twice, level_for, newly_loaded, recently_loaded, RunEnd, StopRun, RECENTLY_LOADED_HOURS};
+    use super::{carries_cell, drawn_twice, level_for, newly_loaded, package_cells, recently_loaded, RunEnd, StopRun, RECENTLY_LOADED_HOURS};
     use crate::world::CellKey;
     use fnv_ai::ProcessLevel;
     use fnv_sim::FormId;
     use std::collections::{HashMap, HashSet};
     use super::Skip;
+
+    /// #5452: a package sends its actor into the cell of the reference it is near, or into
+    /// the cell it names; a location near the actor's own place or an object says nothing.
+    #[test]
+    fn a_package_leads_into_its_marks_cell_or_the_cell_it_names() {
+        use fnv_game::package::{Location, LocationKind, PackageDef};
+        const MARK: u32 = 0x3000;
+        const GATE_CELL: u32 = 0x4000;
+        const ROOM: u32 = 0x4001;
+        let mut refs = fnv_sim::RefTable::default();
+        let mut mark = crate::outfits::tests::placed_ref(MARK, *b"REFR");
+        mark.cell = Some(FormId(GATE_CELL));
+        refs.refs.insert(FormId(MARK), mark);
+        let at = |kind| Some(Location { kind, radius: 0 });
+        let hold = PackageDef { location: at(LocationKind::NearReference(Some(FormId(MARK)))), ..Default::default() };
+        assert_eq!(package_cells(&hold, &refs), vec![FormId(GATE_CELL)]);
+        let both = PackageDef { location: at(LocationKind::NearCurrent), location2: at(LocationKind::InCell(Some(FormId(ROOM)))), ..Default::default() };
+        assert_eq!(package_cells(&both, &refs), vec![FormId(ROOM)]);
+        let nowhere = PackageDef { location: at(LocationKind::NearReference(Some(FormId(0x9999)))), location2: at(LocationKind::NearEditor), ..Default::default() };
+        assert!(package_cells(&nowhere, &refs).is_empty());
+    }
 
     /// #3341: the last stretch's skip lets a fighter go back to physics; a stuck one's
     /// holds it, fighting or not, and every skip ends at its time.

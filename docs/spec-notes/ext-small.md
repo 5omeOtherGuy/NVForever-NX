@@ -63,6 +63,11 @@ game except AnhNVSE (`GetCameraFOV` below), so nothing else here is `[observed]`
 
 ### Live inventory settings
 
+[design] Both commands reject leading or trailing whitespace on each component
+before looking up a live setting or querying the layered INIs. The same check
+covers whitespace next to either side of the colon, including Unicode
+whitespace. Spaces within a section name remain part of the name.
+
 [documented: Stewie's Tweaks readme and generated `nvse_stewie_tweaks.ini` (see
 [tweaks](../design/tweaks.md#sources-and-clean-room)), `bHardcoreTweaks`, `bAmmoWeight`
 and `bIndividialItemStats`] Hardcore features can be chosen independently of the

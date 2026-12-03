@@ -10,6 +10,7 @@ use fnv_sim::FormId;
 
 fn is_item(g: &Game, base: FormId) -> bool {
     g.world.forms.item(base).is_some()
+        || g.clones.get(&base).and_then(|&original| g.world.forms.sig(original)).is_some_and(|sig| &sig == b"MISC")
 }
 
 /// Record a reference created at run time: traced, and its script (if any) runs from

@@ -141,7 +141,7 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
         return None;
     }
     let id = FormId(form_id);
-    let base = sim.forms.get(sim.base_of(form_id)?)?;
+    let base = sim.world.activation_base(sim.base_of(form_id)?)?;
     let name = sim.name(base.id)?.to_string();
     let state = sim.world.peek(id);
     let placed = sim.refs.get(id);
@@ -430,7 +430,7 @@ impl TargetPicker<'_,'_,'_>{
     // to an item lying in their box (the note on a radio, #3937), nothing else
     // (`pick::choose_inside`).
     let of_kind = |kind: fn(&BaseData) -> bool| -> std::collections::HashSet<u32> {
-        bounds.iter().map(|b| b.0).chain(hit.and_then(|h| h.form_id)).filter(|&id| sim.base_of(id).and_then(|b| sim.forms.get(b)).is_some_and(|f| kind(&f.data))).collect()
+        bounds.iter().map(|b| b.0).chain(hit.and_then(|h| h.form_id)).filter(|&id| sim.base_of(id).and_then(|b| sim.world.activation_base(b)).is_some_and(|f| kind(&f.data))).collect()
     };
     let containers = of_kind(|d| matches!(d, BaseData::Container(_)));
     let activators = of_kind(|d| matches!(d, BaseData::Activator));

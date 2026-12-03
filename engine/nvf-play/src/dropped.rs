@@ -174,11 +174,16 @@ pub fn model_path(d: &crate::PlayData, base: FormId, mods: u8) -> Option<String>
 /// their identity, with immutable metadata from their known authored original.
 pub fn created_model_path(d: &crate::PlayData, world: &fnv_sim::World<'_>, base: FormId, mods: u8) -> Option<String> {
     match world.temporary_scene_base(base) {
-        Some(descriptor) => match &descriptor.model_override {
-            Some(path) if path.trim().is_empty() => None,
-            Some(path) => Some(fnv_actor::resolve::mesh_path(path)).filter(|p| !p.ends_with(".spt")),
-            None => model_path(d, descriptor.original, mods),
-        },
+        Some(descriptor) => {
+            let path = match &descriptor.model_override {
+                Some(path) if path.trim().is_empty() => None,
+                Some(path) => Some(fnv_actor::resolve::mesh_path(path)).filter(|p| !p.ends_with(".spt")),
+                None => model_path(d, descriptor.original, mods),
+            };
+            // A magazine using a marker model is hidden by the draw gate. It should
+            // not acquire collision through the same path.
+            path.filter(|path| world.forms.sig(descriptor.original) != Some(*b"MISC") || !crate::script_draw::is_marker(path))
+        }
         None => model_path(d, base, mods),
     }
 }
@@ -188,7 +193,9 @@ fn created_draws_model(d: &crate::PlayData, world: &fnv_sim::World<'_>, base: Fo
     // A selected replacement NIF may differ from an authored SpeedTree model.
     // Type comes from the original; drawable model kind comes from the same
     // selected path physics consumes, rather than the original's stale path.
-    fnv_world::placed::base_object(d.lo, d.schema, descriptor.original.0).is_some_and(|b| matches!(&b.sig, b"STAT" | b"MSTT" | b"PROJ")) && created_model_path(d, world, base, mods).is_some_and(|path| !crate::script_draw::is_marker(&path))
+    fnv_world::placed::base_object(d.lo, d.schema, descriptor.original.0)
+        .is_some_and(|b| fnv_sim::world::TemporarySceneBase::supports_kind(b.sig))
+        && created_model_path(d, world, base, mods).is_some_and(|path| !crate::script_draw::is_marker(&path))
 }
 
 /// Whether a created reference draws the model [`model_path`] gives: the rule placed

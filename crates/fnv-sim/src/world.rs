@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{self, Calendar};
 use crate::form::{FormId, FormMap};
-use crate::forms::{BaseData, FormStore, ItemKind, LeveledEntry, SPECIAL};
+use crate::forms::{BaseData, BaseForm, FormStore, ItemKind, LeveledEntry, SPECIAL};
 use crate::inventory::{unequipped, Extra, Inventory, Pick};
 use crate::leveled::{self, LeveledError};
 use crate::refs::{PlacedRef, RefTable};
@@ -552,6 +552,13 @@ struct TimeGlobalIds {
 pub struct TemporarySceneBase {
     pub original: FormId,
     pub model_override: Option<String>,
+}
+
+impl TemporarySceneBase {
+    /// The authored types admitted to this preview.
+    pub fn supports_kind(sig: [u8; 4]) -> bool {
+        matches!(&sig, b"STAT" | b"MSTT" | b"PROJ" | b"MISC")
+    }
 }
 
 /// Lazy incremental cell -> materialised-refs index so `GetFirstRef`/`GetRefs` cell
@@ -2806,11 +2813,11 @@ impl<'a> World<'a> {
     }
 
     /// Admit a known original's direct temporary alias without losing its identity.
-    /// Inventory/actor/clone chains and changed descriptors are outside this preview.
+    /// Other item types, actors, clone chains and changed descriptors are outside this preview.
     pub fn place_temporary_scene_base(&mut self, alias: FormId, descriptor: TemporarySceneBase, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32) -> Result<FormId, SimError> {
-        // Inert model admission only. Doors, furniture, activators and actors need
-        // additional interaction/script contracts beyond a selected model path.
-        let supported = self.forms.sig(descriptor.original).is_some_and(|sig| matches!(&sig, b"STAT" | b"MSTT" | b"PROJ"));
+        // Model-only scene bases and pickup-capable MISC. Other interactive types
+        // need their own behavior before they can be placed as clones.
+        let supported = self.forms.sig(descriptor.original).is_some_and(TemporarySceneBase::supports_kind);
         if !supported || self.forms.sig(alias).is_some() || self.temporary_scene_bases.get(&alias).is_some_and(|old| old != &descriptor) {
             return Err(SimError::UnsupportedTemporaryBase(alias));
         }
@@ -2822,6 +2829,16 @@ impl<'a> World<'a> {
 
     pub fn temporary_scene_base(&self, base: FormId) -> Option<&TemporarySceneBase> {
         self.temporary_scene_bases.get(&base)
+    }
+
+    /// Definition used for activation and targeting. An admitted MISC alias borrows
+    /// its original's item metadata while the reference keeps the alias as its base.
+    pub fn activation_base(&self, base: FormId) -> Option<&BaseForm> {
+        self.forms.get(self.activation_base_id(base))
+    }
+
+    fn activation_base_id(&self, base: FormId) -> FormId {
+        self.temporary_scene_base(base).map(|d| d.original).filter(|&original| self.forms.sig(original) == Some(*b"MISC")).unwrap_or(base)
     }
 
     /// The preview freezes both a placed alias and the original it inherits from.
@@ -2993,7 +3010,7 @@ impl<'a> World<'a> {
     fn activate_as(&mut self, actor: FormId, target: FormId, scripted: bool) -> Result<Activation, SimError> {
         self.get(actor)?;
         let t = self.get(target)?.clone();
-        let base = self.forms.get(t.base);
+        let base = self.forms.get(self.activation_base_id(t.base));
         let script = base.and_then(|b| b.script);
         let done = |outcome, unlocked_with| Activation { outcome, unlocked_with, script };
         // Scripted activation of an item gives its stack on every call, whether the

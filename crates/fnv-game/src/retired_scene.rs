@@ -51,11 +51,14 @@ impl GameSnapshot {
                 || descriptor.original.0 == 0 || descriptor.original == alias
                 || self.retired_scene_bases.contains_key(&descriptor.original)
                 || self.sim.refs.contains_key(&alias) || self.sim.deleted_created.contains_key(&alias)
-                || !matches!(&descriptor.kind, b"STAT" | b"MSTT" | b"PROJ")
+                || !fnv_sim::world::TemporarySceneBase::supports_kind(descriptor.kind)
                 || self.sim.refs.values().any(|state| state.base == alias)
                 || self.sim.deleted_created.iter().any(|(id, base)| *base == alias && (!id.is_dynamic() || self.sim.refs.contains_key(id) || id.0 >= self.sim.next_dynamic))
             {
                 return Err("inconsistent retired scene provenance or live reference".into());
+            }
+            if self.sim.refs.values().any(|state| state.inventory.as_ref().is_some_and(|inv| inv.count(alias) > 0)) {
+                return Err(format!("saving an inventory item of temporary cloned base {alias} is not supported yet"));
             }
         }
         Ok(())

@@ -2406,20 +2406,26 @@ fn perk_knockdown(c: &mut Combat, mut script: Option<&mut ScriptState>, sim: &mu
 /// (`MinePlasmaExplosion` in FalloutNV.esm) at its body, the killer's blast with the same
 /// weapon, so a kill by it does the same again: "this can cause a chain reaction" [observed:
 /// the perk's DESC]. A body gives one off once.
+///
+/// In co-op the host alone decides: a guest's kill has its stand-in actor as the killer,
+/// which holds no perks, so the guest's own state says whether it has Meltdown
+/// (`crate::coop_downed::CoopMeltdown`); the blast then goes out to the others as the
+/// host's own do (the explosion item). A guest's game gives none off itself, so there is one per kill.
 #[allow(clippy::too_many_arguments)]
-fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, phys: Res<PhysState>, mut done: Local<HashSet<u32>>) {
+fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, phys: Res<PhysState>, guests: Option<Res<crate::coop_downed::CoopMeltdown>>, mut done: Local<HashSet<u32>>) {
     let kills: Vec<(u32, FormId, FormId)> = hits.read().filter(|h| h.died).filter_map(|h| Some((h.form_id, h.by?, h.weapon?))).collect();
     for (victim, by, weapon) in kills {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-        if done.contains(&victim) || (by != FormId::PLAYER_REF && !rt.game.is_teammate(by)) {
+        let guest = rt.game.is_coop_actor(by).then(|| guests.as_deref().is_some_and(|g| g.0.contains(&by)));
+        if done.contains(&victim) || rt.game.coop_guest || (by != FormId::PLAYER_REF && guest.is_none() && !rt.game.is_teammate(by)) {
             continue;
         }
         let energy = rt.game.data.weapon_skills.get(&weapon).copied() == Some(fnv_game::actor_values::ENERGY_WEAPONS as i64);
         let (has, explosion) = with_world(rt, &mut sim, |rt| {
             let g = &mut rt.game;
             // The player's tweak: a teammate's energy kill uses the player's Meltdown [design: docs/design/tweaks.md].
-            let who = if g.tweaks.teammates_meltdown && g.is_teammate(by) { FormId::PLAYER_REF } else { by };
-            (energy && g.entry_point(who, fnv_game::perks::HAS_MELTDOWN, 0.0).0 != 0.0, g.data.default_object(fnv_game::data::DefaultObject::MeltdownExplosion))
+            let who = meltdown_owner(by, g.tweaks.teammates_meltdown && g.is_teammate(by));
+            (meltdown_gives(energy, guest, || g.entry_point(who, fnv_game::perks::HAS_MELTDOWN, 0.0).0 != 0.0), g.data.default_object(fnv_game::data::DefaultObject::MeltdownExplosion))
         });
         if !has {
             continue;
@@ -2434,6 +2440,24 @@ fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script
         c.meltdowns.insert(explosion);
         c.mine_explodes(explosion, at, Some((by, weapon)));
     }
+}
+
+/// Whose Meltdown perk a kill by `by` asks of the host's own game: the player's for a
+/// teammate's energy kill under the Meltdown for Companions tweak, else the killer's. (A
+/// guest's kill is not asked here: its stand-in holds no perks, see `crate::coop_downed::CoopMeltdown`.)
+fn meltdown_owner(by: FormId, teammate_uses_players: bool) -> FormId {
+    if teammate_uses_players {
+        FormId::PLAYER_REF
+    } else {
+        by
+    }
+}
+
+/// Whether a kill by `by` gives off a Meltdown explosion on the host: `guest` is the
+/// guest's state (`Some(has Meltdown)`) when the killer is a guest's stand-in, `own` the
+/// host's own perk answer for the killer otherwise (asked only then).
+fn meltdown_gives(energy: bool, guest: Option<bool>, own: impl FnOnce() -> bool) -> bool {
+    energy && guest.unwrap_or_else(own)
 }
 
 /// The player's Modify Run Speed perks (Travel Light, Tunnel Runner, Implant M-5 …,
@@ -7408,6 +7432,23 @@ mod tests {
         assert!(blast_is_shared(true, false, take_mine_mark(&mut c.mine_blasts, e, at)));
         assert!(!blast_is_shared(true, true, false));
         assert!(!blast_is_shared(false, false, false));
+    }
+
+    #[test]
+    fn a_guests_meltdown_follows_its_own_state_not_its_stand_ins_perks() {
+        use super::*;
+        // The stand-in holds no perks: its own answer is never asked for a guest's kill.
+        assert!(meltdown_gives(true, Some(true), || panic!("a guest's kill asks the stand-in")));
+        assert!(!meltdown_gives(true, Some(false), || panic!("a guest's kill asks the stand-in")));
+        // Not an Energy Weapons kill: none, whoever the killer.
+        assert!(!meltdown_gives(false, Some(true), || true));
+        assert!(!meltdown_gives(false, None, || true));
+        // The host's own and its teammates' kills ask the perk as before.
+        assert!(meltdown_gives(true, None, || true));
+        assert!(!meltdown_gives(true, None, || false));
+        // Whose perk: the player's for a teammate under the tweak, else the killer's.
+        assert_eq!(meltdown_owner(FormId(0x1234), true), FormId::PLAYER_REF);
+        assert_eq!(meltdown_owner(FormId(0x1234), false), FormId(0x1234));
     }
 
     #[test]

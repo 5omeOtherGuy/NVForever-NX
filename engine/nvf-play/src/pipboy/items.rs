@@ -106,14 +106,7 @@ const LINE_PITCH: f32 = 35.0;
 /// The category of each tab.
 pub const TABS: [Category; 5] = [Category::Weapons, Category::Apparel, Category::Aid, Category::Misc, Category::Ammo];
 
-/// A row's text: its name, and its count in brackets when more than one.
-pub fn row_text(r: &Row) -> String {
-    if r.count > 1 {
-        format!("{} ({})", r.name, r.count)
-    } else {
-        r.name.clone()
-    }
-}
+pub use crate::menu::look::row_text;
 
 /// The item picture's box and the figures' rectangle, inside the menus' rectangle.
 const ICON: Rect = Rect { min: Vec2::new(450.0, 10.0), max: Vec2::new(830.0, 390.0) };
@@ -464,7 +457,7 @@ pub fn keys(
     pip: Res<PipBoy>,
     (repair, modding): (Res<super::repair::PipRepair>, Res<super::item_mod::PipItemMod>),
     active: Res<ActiveMenu>,
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     (mut wheel,touch_wheel,physical): (MessageReader<MouseWheel>,Option<Res<super::touch_scroll::WheelFrame>>,Option<Res<super::touch_scroll::PhysicalPriority>>),
     mut lines: Local<f32>,
     mut out: MessageWriter<MenuInput>,
@@ -575,7 +568,7 @@ pub(super) fn binding_fixture_row(world: &mut World, index: usize) -> Entity {
 fn on_row_click(
     click: On<PointerClick>,
     (rows, active): (Query<&RowButton>, Res<ActiveMenu>),
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     (mut hold, mut hotkeys): (ResMut<HotkeyHold>, ResMut<Hotkeys>),
     mut out: MessageWriter<MenuInput>,
     (touch,admission): (Option<Res<super::touch_items::TouchItems>>,super::touch_items::Admission),
@@ -1081,6 +1074,9 @@ mod tests {
         assert_eq!(row_text(&r), "Stimpak (9)");
         r.count = 1;
         assert_eq!(row_text(&r), "Stimpak");
+        r.name = "SMGs".into();
+        r.folder = Some(crate::menu::model::FolderRow::Open(crate::menu::model::Folder::Ysi(4)));
+        assert_eq!(row_text(&r), "SMGs (1)");
     }
 
     fn row(kind: Option<fnv_sim::forms::ItemKind>) -> Row {

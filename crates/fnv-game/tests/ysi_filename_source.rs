@@ -495,6 +495,23 @@ fn mapped_file_bound_and_malformed_configuration_refuse_explicitly() {
 }
 
 #[test]
+fn explicit_ids_with_a_load_order_byte_do_not_block_a_certain_item_type() {
+    let files = Files::new();
+    files.write("ySI.json", &config(
+        serde_json::json!([
+            {"priority": 200, "mod": "OwnedYsi.esm", "form": ["9B000800", "000999"], "tag": "Other"},
+            {"priority": 100, "formType": 31, "tag": "Ordinary"}
+        ]),
+        serde_json::json!([
+            {"priority": 1, "tag": "Ordinary", "filename": "Owned/ordinary.dds"}
+        ]),
+    ));
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(success(&mut g, "SetFunctionValue (ySIGetTrait \"tag\" OwnYsiItem)"), XVal::Str("Ordinary".into()));
+}
+
+#[test]
 fn quest_item_filename_uses_authored_and_saved_world_flags_through_real_source_and_ui() {
     let files = Files::new();
     files.write(

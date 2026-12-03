@@ -71,6 +71,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, BufferUsages, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
+use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
 use fnv_world::land::{load_land, LandParts, SIDE};
 use fnv_world::sky::{srgb_to_linear, ColorType, Water};
 use fnv_world::CELL_SIZE;
@@ -431,8 +432,9 @@ impl WaterCtx<'_> {
 /// Lake Mead comparison is made, world.md §6].
 pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool, exterior_position: Option<Vec3>, models: &mut ModelCtx, water: &mut WaterCtx) -> Option<Handle<WaterMaterial>> {
     let wid = water.remaps.as_ref().map_or(wid, |r| r.resolve(wid));
+    // A worldspace missing from the index (not expected) flows as one without a name.
     let direction = exterior_position.map_or(FlowDirection::STILL, |pos| {
-        surface_flow(world.index.worldspaces[&world.world].edid.as_deref(), pos.truncate(), pos.z)
+        surface_flow(world.index.worldspaces.get(&world.world).and_then(|ws| ws.edid.as_deref()), pos.truncate(), pos.z)
     });
     let key = (wid, reflects, placed, direction);
     if let Some(m) = water.cache.materials.get(&key) {
@@ -477,7 +479,9 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
 /// lake ends at the loaded cells and its LOD bed shows.
 #[derive(Resource, Default)]
 pub struct DistantWater {
-    /// Per cell: its visible water surface (height, water type), or `None`.
+    /// Per cell: its visible water surface (height, water type), or `None`, as a loaded
+    /// cell draws it ([`DistantWater::near_surface`], No LOD Water included);
+    /// [`DistantWater::surface`] is the distant-water rule on top of it.
     surfaces: HashMap<(i32, i32), Option<(f32, u32)>>,
     /// Per cell with a visible surface: the part of it where the water stands above the
     /// land, `[x0, y0, x1, y1]` in game units ([`DistantWater::wet_area`]).
@@ -488,15 +492,27 @@ pub struct DistantWater {
     candidates: Option<(u32, BTreeSet<(i32, i32)>)>,
     /// The candidates under the chosen terrain chunks, loaded or not.
     want: Vec<(i32, i32)>,
+    /// Fast membership mirror of `want` for validating async surface read completions.
+    want_set: HashSet<(i32, i32)>,
     /// Worldspace, LOD choice ([`LodState::choice`]) and whether distant water is on, that
     /// `want` was found for.
     want_for: Option<WantKey>,
     /// `want_for` the planes were placed for.
     built_for: Option<WantKey>,
     /// Cells of `want` skipped by the read budget ([`SURFACE_READS_PER_FRAME`]), in `want`'s
-    /// order: the only ones the frames after go through while neither the choice nor the
-    /// loaded cells change (#3879: the whole list again was 16,000 cells a frame in Novac).
-    unread: Vec<(i32, i32)>,
+    /// order: popped in O(reads_a_frame) while neither the choice nor the loaded cells change
+    /// (#3879, #5248).
+    unread: VecDeque<(i32, i32)>,
+    /// Background `load_land` batches queued on `AsyncComputeTaskPool` (#5248).
+    pending_reads: Vec<Task<SurfaceReadBatch>>,
+    /// Cells currently being read by a task in `pending_reads`.
+    in_flight: HashSet<(i32, i32)>,
+    /// Cells whose async `load_land` finished and still need a distant-plane pass.
+    ready: Vec<(i32, i32)>,
+    /// When true, bypass `AsyncComputeTaskPool` and perform budgeted synchronous reads
+    /// (for deterministic unit tests regardless of process-global task pool state).
+    #[cfg_attr(not(test), allow(dead_code))]
+    sync_reads_only: bool,
     /// The loaded cells the planes were placed for, sorted ([`loaded_changed`]), and a
     /// buffer for this frame's.
     loaded_seen: Vec<(i32, i32)>,
@@ -504,19 +520,33 @@ pub struct DistantWater {
 }
 
 type WantKey = (u32, u64, bool);
+type SurfaceReadBatch = (u32, Vec<((i32, i32), Option<(f32, u32, [f32; 4])>)>);
 
 impl DistantWater {
-    /// The visible water surface of cell `g` (height, water type), computed on first use.
-    /// Whether [`DistantWater::surface`] of cell `g` is already known (no landscape read).
+    /// Whether [`DistantWater::near_surface`] of cell `g` is already known (no landscape
+    /// read).
     pub fn surface_known(&self, g: (i32, i32)) -> bool {
         self.surfaces.contains_key(&g)
     }
 
+    /// The visible water surface of cell `g` (height, water type) as distant water draws
+    /// it, computed on first use: [`DistantWater::near_surface`], none for a cell or
+    /// worldspace flagged No LOD Water ([`lod_water`]).
     pub fn surface(&mut self, world: &WorldData, g: (i32, i32)) -> Option<(f32, u32)> {
-        if let Some(s) = self.surfaces.get(&g) {
-            return *s;
-        }
-        let v = visible_surface(world, g);
+        let ws = world.index.worldspaces.get(&world.world)?;
+        lod_water(world.grid_cell(g)?, ws)?;
+        self.near_surface(world, g)
+    }
+
+    /// The visible water surface of cell `g` (height, water type) as a loaded cell draws
+    /// it, computed on first use: [`near_water_surface`] where some of the cell's
+    /// landscape lies under it (planes buried under the land do not count), No LOD Water
+    /// cells and worldspaces included, which have no distant water but draw their near
+    /// plane all the same [design, review 2026-11-30: rain and wading ripples, reflections
+    /// there]. In the masters that is seven Zion Canyon cells, whose 5000 default stands
+    /// over a dip of their land; no cell of a world flagged No LOD Water has its water
+    /// above its land [observed, 2026-11-30: a read of the masters' CELL and LAND records].
+    fn record_surface(&mut self, g: (i32, i32), v: Option<(f32, u32, [f32; 4])>) -> Option<(f32, u32)> {
         if let Some((_, _, wet)) = v {
             self.wet.insert(g, wet);
         }
@@ -525,12 +555,21 @@ impl DistantWater {
         s
     }
 
+    pub fn near_surface(&mut self, world: &WorldData, g: (i32, i32)) -> Option<(f32, u32)> {
+        if let Some(s) = self.surfaces.get(&g) {
+            return *s;
+        }
+        let v = visible_surface(world, g);
+        self.record_surface(g, v)
+    }
+
     /// The part of cell `g` where its visible water stands above the land, `[x0, y0, x1,
     /// y1]` in game units: the box round the landscape's vertices under the surface,
     /// widened by one vertex step (the shore lies between a vertex under it and one
-    /// above), or the whole cell without a landscape. `None` without a visible surface.
+    /// above), or the whole cell without a landscape. `None` without a visible surface
+    /// ([`DistantWater::near_surface`], so No LOD Water cells have one).
     pub fn wet_area(&mut self, world: &WorldData, g: (i32, i32)) -> Option<[f32; 4]> {
-        self.surface(world, g)?;
+        self.near_surface(world, g)?;
         self.wet.get(&g).copied()
     }
 
@@ -541,13 +580,19 @@ impl DistantWater {
 
     /// Forget every surface and remove every plane (the worldspace changed).
     pub fn clear(&mut self, commands: &mut Commands) {
+        // `try_despawn`: a plane is a child of the `WorldRoot`, which may be gone first.
         for (_, e) in self.planes.drain() {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
         self.surfaces.clear();
         self.wet.clear();
         self.candidates = None;
         self.want.clear();
+        self.want_set.clear();
+        self.unread.clear();
+        self.pending_reads.clear();
+        self.in_flight.clear();
+        self.ready.clear();
         self.want_for = None;
         self.built_for = None;
         self.loaded_seen.clear();
@@ -571,9 +616,22 @@ impl DistantWater {
 /// default over a dip), and five worldspaces (Big MT, the Higgs Village and Lucky 38
 /// worlds among them) on the whole world [observed].
 fn lod_water(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Option<(f32, u32)> {
-    if !c.has_water() || c.no_lod_water() || ws.data_flags & 0x10 != 0 {
+    if c.no_lod_water() || ws.data_flags & 0x10 != 0 {
         return None;
     }
+    near_water_surface(c, ws)
+}
+
+/// Cell `c`'s own water plane in worldspace `ws` (height, water type), as a loaded cell
+/// draws it (`world::spawn_water`) and the physics swims in it: the "has water" flag,
+/// the cell's surface ([`fnv_world::Cell::water_surface`], XCLW else the worldspace's
+/// default), its XCWT else the worldspace's NAM2. Unlike [`lod_water`] it keeps the cells
+/// and worldspaces flagged No LOD Water, whose near planes are drawn all the same (Zion
+/// Canyon's cells). No landscape is read ([`DistantWater::near_surface`] adds that): for
+/// the camera's own cell, where whatever stands below the land is hidden by it [design].
+/// The water type is
+/// before `WaterRemaps` ([`WaterRemaps::resolve`]).
+pub fn near_water_surface(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Option<(f32, u32)> {
     Some((c.water_surface(ws.default_water_height)?, c.water_type.or(ws.water)?))
 }
 
@@ -614,14 +672,27 @@ pub fn loaded_changed(seen: &mut Vec<(i32, i32)>, now: &mut Vec<(i32, i32)>, loa
     true
 }
 
+/// Cell `g`'s [`near_water_surface`] where some of its landscape lies under it, with its
+/// wet part ([`DistantWater::wet_area`]).
 fn visible_surface(world: &WorldData, g: (i32, i32)) -> Option<(f32, u32, [f32; 4])> {
     let c = world.grid_cell(g)?;
-    let ws = &world.index.worldspaces[&world.world];
-    let (height, wid) = lod_water(c, ws)?;
+    let ws = world.index.worldspaces.get(&world.world)?;
+    let (height, wid) = near_water_surface(c, ws)?;
+    visible_surface_for(world.lo, world.schema, g, height, wid, c.land)
+}
+
+fn visible_surface_for(
+    lo: &fnv_esm::LoadOrder<'_>,
+    schema: &fnv_esm::Schema,
+    g: (i32, i32),
+    height: f32,
+    wid: u32,
+    land: Option<u32>,
+) -> Option<(f32, u32, [f32; 4])> {
     let (x0, y0) = (g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE);
     let mut wet = [x0, y0, x0 + CELL_SIZE, y0 + CELL_SIZE];
-    if let Some(land) = c.land {
-        let heights = load_land(world.lo, world.schema, land, LandParts::HEIGHTS)?.heights?;
+    if let Some(land) = land {
+        let heights = load_land(lo, schema, land, LandParts::HEIGHTS)?.heights?;
         // A smoothed landscape (#2149) can dip up to its bound below the stored vertices, so a
         // vertex that close above the water may have wet ground beside it [design, #2149].
         let slack = nvf_play::smooth_terrain::spec().bound();
@@ -651,6 +722,7 @@ fn wet_vertices(heights: &[f32], surface: f32) -> Option<[usize; 4]> {
 }
 
 /// What [`walk_with_reads`]' visit did with a cell.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Walked {
     /// Handled without a surface read.
@@ -664,6 +736,7 @@ pub enum Walked {
 /// Visits `cells` in order, `visit(cell, may_read)` told whether a surface read is still
 /// within the frame's `reads`; returns the cells it put off ([`Walked::Later`]), in order,
 /// for the frames after to visit instead of the whole list (#3879).
+#[cfg(test)]
 pub fn walk_with_reads(cells: &[(i32, i32)], reads: usize, mut visit: impl FnMut((i32, i32), bool) -> Walked) -> Vec<(i32, i32)> {
     let mut used = 0;
     let mut later = Vec::new();
@@ -679,6 +752,36 @@ pub fn walk_with_reads(cells: &[(i32, i32)], reads: usize, mut visit: impl FnMut
 
 /// The distant water's landscape reads in one frame ([`distant_water`]).
 const SURFACE_READS_PER_FRAME: usize = 12;
+/// Maximum concurrent background `load_land` batches queued on `AsyncComputeTaskPool`
+/// (kept small so cell streaming and terrain LOD workers are not starved).
+const MAX_PENDING_READ_BATCHES: usize = 2;
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_distant_plane(
+    commands: &mut Commands,
+    root: Entity,
+    world: &WorldData,
+    dw: &mut DistantWater,
+    models: &mut ModelCtx,
+    water: &mut WaterCtx,
+    c: (i32, i32),
+) {
+    let Some((height, wid)) = dw.surface(world, c) else { return };
+    let Some(mat) = water_material(world, wid, true, false, Some(cell_water_center(c, height)), models, water) else { return };
+    let mesh = water.plane(&mut models.meshes);
+    let s = CELL_SIZE;
+    let e = commands
+        .spawn((
+            Name::new(format!("Distant water {},{}", c.0, c.1)),
+            Mesh3d(mesh),
+            MeshMaterial3d(mat),
+            Transform::from_xyz(c.0 as f32 * s + s / 2.0, c.1 as f32 * s + s / 2.0, height),
+            RenderLayers::layer(WATER_LAYER),
+        ))
+        .id();
+    commands.entity(root).add_child(e);
+    dw.planes.insert(c, e);
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn distant_water(
@@ -697,19 +800,14 @@ pub fn distant_water(
     let want_key = (world.world, lod.choice(), on);
     let dwm = &mut *dw;
     let loaded = loaded_changed(&mut dwm.loaded_seen, &mut dwm.loaded_now, streamer.loaded.keys().copied());
-    // A full pass when the choice or the loaded cells changed; otherwise only the cells
-    // the read budget left for later, if any (#3879).
-    let full = dw.built_for != Some(want_key) || loaded;
-    if !full && dw.unread.is_empty() {
-        return;
-    }
-    dw.built_for = Some(want_key);
-    let _spending = pace.spending();
-    // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
-    let reads_a_frame = pace.count(SURFACE_READS_PER_FRAME);
-    // The cells with water under the terrain chunks chosen now (none while the LOD is off
-    // or nothing is chosen), redone only when the choice changes.
-    if dw.want_for != Some(want_key) {
+    // Update the wanted cells before harvesting background reads so `want_set` reflects
+    // the current LOD choice.
+    let choice_changed = dw.want_for != Some(want_key);
+    if choice_changed {
+        if dw.want_for.is_some_and(|(w, _, _)| w != world.world) {
+            dw.pending_reads.clear();
+            dw.in_flight.clear();
+        }
         dw.want_for = Some(want_key);
         // No chosen chunk (both reaches 0): no water index is built either.
         dw.want = if on && !lod.chosen_chunks().is_empty() { cells_under(lod.chosen_chunks(), dw.candidates(&world)) } else { Vec::new() };
@@ -717,53 +815,137 @@ pub fn distant_water(
         let gone: Vec<(i32, i32)> = dw.planes.keys().filter(|c| !want.contains(c)).copied().collect();
         for c in gone {
             if let Some(e) = dw.planes.remove(&c) {
-                commands.entity(e).despawn();
+                commands.entity(e).try_despawn();
             }
+        }
+        dw.want_set = want;
+        dw.ready.clear();
+    }
+    // Harvest any finished background `load_land` batches (#5248).
+    let mut i = 0;
+    while i < dw.pending_reads.len() {
+        if let Some((task_world, results)) = check_ready(&mut dw.pending_reads[i]) {
+            drop(dw.pending_reads.swap_remove(i));
+            if task_world == world.world {
+                for (c, v) in results {
+                    dw.in_flight.remove(&c);
+                    dw.record_surface(c, v);
+                    if dw.want_set.contains(&c) {
+                        dw.ready.push(c);
+                    }
+                }
+            }
+        } else {
+            i += 1;
         }
     }
-    // Loaded cells have their own water: their planes go, and come back when they unload.
-    // The full pass goes through `want`; a later frame through what it left unread.
-    let cells = if full { std::mem::take(&mut dw.want) } else { std::mem::take(&mut dw.unread) };
-    let unread = walk_with_reads(&cells, reads_a_frame, |c, may_read| {
-        if streamer.loaded.contains_key(&c) {
-            if let Some(e) = dw.planes.remove(&c) {
-                commands.entity(e).despawn();
-            }
-            return Walked::Done;
-        }
-        if dw.planes.contains_key(&c) {
-            return Walked::Done;
-        }
-        // [design] #2956 follow-up (#3070): a cell's surface not known yet reads and
-        // inflates its landscape record; a new chunk choice can uncover many at once (5-11 ms
-        // of one frame [observed 2026-11-19, `profile hitch`]). At most
-        // `SURFACE_READS_PER_FRAME` are read a frame, the rest the frames after.
-        let read = !dw.surface_known(c);
-        if read && !may_read {
-            return Walked::Later;
-        }
-        let walked = if read { Walked::Read } else { Walked::Done };
-        let Some((height, wid)) = dw.surface(&world, c) else { return walked };
-        let Some(mat) = water_material(&world, wid, true, false, Some(cell_water_center(c, height)), &mut models, &mut water) else { return walked };
-        let mesh = water.plane(&mut models.meshes);
-        let s = CELL_SIZE;
-        let e = commands
-            .spawn((
-                Name::new(format!("Distant water {},{}", c.0, c.1)),
-                Mesh3d(mesh),
-                MeshMaterial3d(mat),
-                Transform::from_xyz(c.0 as f32 * s + s / 2.0, c.1 as f32 * s + s / 2.0, height),
-                RenderLayers::layer(WATER_LAYER),
-            ))
-            .id();
-        commands.entity(root).add_child(e);
-        dw.planes.insert(c, e);
-        walked
-    });
+    // A full pass when the choice or the loaded cells changed; otherwise only the cells
+    // whose background reads just finished or the next read-budget slice of `unread` (#3879, #5248).
+    let full = dw.built_for != Some(want_key) || loaded;
+    let async_pool = (!dw.sync_reads_only).then(AsyncComputeTaskPool::try_get).flatten();
+    let can_spawn_batch = dw.pending_reads.len() < MAX_PENDING_READ_BATCHES;
+    if !full && dw.ready.is_empty() && (dw.unread.is_empty() || (async_pool.is_some() && !can_spawn_batch)) {
+        return;
+    }
+    dw.built_for = Some(want_key);
+    let _spending = pace.spending();
+    // Above 60 fps a frame gets the same share of itself (stream_pace.rs).
+    let reads_a_frame = pace.count(SURFACE_READS_PER_FRAME);
+    let ws = world.index.worldspaces.get(&world.world);
+    let mut batch: Vec<((i32, i32), u32, f32, u32)> = Vec::new();
+    let mut sync_reads: usize = 0;
+
     if full {
-        dw.want = cells;
+        dw.ready.clear();
+        dw.unread.clear();
+        let want = std::mem::take(&mut dw.want);
+        for &c in &want {
+            if streamer.loaded.contains_key(&c) {
+                if let Some(e) = dw.planes.remove(&c) {
+                    commands.entity(e).try_despawn();
+                }
+                continue;
+            }
+            if dw.planes.contains_key(&c) {
+                continue;
+            }
+            if dw.surface_known(c) {
+                spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+                continue;
+            }
+            if async_pool.is_some() {
+                if dw.in_flight.contains(&c) {
+                    continue;
+                }
+                if !can_spawn_batch || batch.len() >= reads_a_frame {
+                    dw.unread.push_back(c);
+                    continue;
+                }
+                if let Some((land, height, wid)) = ws
+                    .and_then(|ws| world.grid_cell(c).and_then(|cell| cell.land.zip(lod_water(cell, ws)).map(|(l, (h, w))| (l, h, w))))
+                {
+                    dw.in_flight.insert(c);
+                    batch.push((c, land, height, wid));
+                    continue;
+                }
+            } else {
+                if sync_reads >= reads_a_frame {
+                    dw.unread.push_back(c);
+                    continue;
+                }
+                sync_reads += 1;
+            }
+            spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+        }
+        dw.want = want;
+    } else {
+        // Spawn planes for any cells whose background `load_land` just completed.
+        let ready = std::mem::take(&mut dw.ready);
+        for c in ready {
+            if streamer.loaded.contains_key(&c) || dw.planes.contains_key(&c) {
+                continue;
+            }
+            spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+        }
+        // Pop only enough unread cells to fill this frame's read budget — O(reads_a_frame)
+        // instead of rescanning the entire unread queue every frame.
+        while if async_pool.is_some() { can_spawn_batch && batch.len() < reads_a_frame } else { sync_reads < reads_a_frame } {
+            let Some(c) = dw.unread.pop_front() else { break };
+            if streamer.loaded.contains_key(&c) || dw.planes.contains_key(&c) {
+                continue;
+            }
+            if dw.surface_known(c) {
+                spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+                continue;
+            }
+            if async_pool.is_some() {
+                if dw.in_flight.contains(&c) {
+                    continue;
+                }
+                if let Some((land, height, wid)) = ws
+                    .and_then(|ws| world.grid_cell(c).and_then(|cell| cell.land.zip(lod_water(cell, ws)).map(|(l, (h, w))| (l, h, w))))
+                {
+                    dw.in_flight.insert(c);
+                    batch.push((c, land, height, wid));
+                    continue;
+                }
+            } else {
+                sync_reads += 1;
+            }
+            spawn_distant_plane(&mut commands, root, &world, &mut dw, &mut models, &mut water, c);
+        }
     }
-    dw.unread = unread;
+
+    if let (Some(pool), false) = (async_pool, batch.is_empty()) {
+        let (lo, schema, task_world) = (world.lo, world.schema, world.world);
+        dw.pending_reads.push(pool.spawn(async move {
+            let results = batch
+                .into_iter()
+                .map(|(c, land, height, wid)| (c, visible_surface_for(lo, schema, c, height, wid, Some(land))))
+                .collect();
+            (task_world, results)
+        }));
+    }
 }
 
 fn linear(c: [u8; 3]) -> Vec3 {
@@ -1108,6 +1290,33 @@ mod distant_tests {
         assert_eq!(water_candidates(&bare, &cells).into_iter().collect::<Vec<_>>(), vec![(0, 0)]);
         let no_lod_water = fnv_world::Worldspace { data_flags: 0x10, ..ws };
         assert!(water_candidates(&no_lod_water, &cells).is_empty());
+    }
+
+    /// A near cell's water is the plane `world::spawn_water` draws: No LOD Water on the
+    /// cell or the worldspace takes away its distant plane ([`lod_water`]), not its own.
+    #[test]
+    fn near_water_keeps_no_lod_water_cells() {
+        let ws = fnv_world::Worldspace { default_water_height: Some(-50.0), water: Some(0x18), ..Default::default() };
+        // XCLW and XCWT of its own.
+        assert_eq!(near_water_surface(&cell(1, (0, 0), 2, Some(100.0), Some(0x20)), &ws), Some((100.0, 0x20)));
+        // The 3.4e38 sentinel and no XCWT: the worldspace's default height and water.
+        assert_eq!(near_water_surface(&cell(2, (0, 0), 2, Some(3.4e38), None), &ws), Some((-50.0, 0x18)));
+        // No "has water" flag: no water, whatever XCLW says.
+        assert_eq!(near_water_surface(&cell(3, (0, 0), 0, Some(100.0), Some(0x20)), &ws), None);
+        // No LOD Water on the cell (Zion Canyon's): its own plane all the same, no distant one.
+        let zion = cell(4, (0, 0), 2 | 8, Some(100.0), None);
+        assert_eq!(near_water_surface(&zion, &ws), Some((100.0, 0x18)));
+        assert_eq!(lod_water(&zion, &ws), None);
+        // No LOD Water on the worldspace (Big MT's): the same.
+        let big_mt = fnv_world::Worldspace { data_flags: 0x10, ..ws.clone() };
+        let plain = cell(5, (0, 0), 2, Some(100.0), Some(0x20));
+        assert_eq!(near_water_surface(&plain, &big_mt), Some((100.0, 0x20)));
+        assert_eq!(lod_water(&plain, &big_mt), None);
+        assert_eq!(lod_water(&plain, &ws), Some((100.0, 0x20)));
+        // Neither a height nor a water type to fall back on.
+        let bare = fnv_world::Worldspace { default_water_height: None, water: None, ..ws };
+        assert_eq!(near_water_surface(&cell(6, (0, 0), 2, None, Some(0x20)), &bare), None);
+        assert_eq!(near_water_surface(&cell(7, (0, 0), 2, Some(100.0), None), &bare), None);
     }
 }
 

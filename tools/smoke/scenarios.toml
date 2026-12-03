@@ -644,7 +644,7 @@ args = ["--play", "--pos=56992,37536,2745", "--hour", "12", "--no-voice", "--no-
 run_seconds = 24
 expect = [
   "water reflection: on (the water of cell 13,9 on screen)",
-  "water reflection: off (no water on screen for 1 s; ",
+  "water reflection: off (out of view for 1 s)",
 ]
 
 [[scenario]]
@@ -673,7 +673,7 @@ run_seconds = 16
 order = [[
   "water reflection: on (the water of cell",
   { text = "console: Water off", label = "water hidden" },
-  { text = "water reflection: off (no water on screen for 1 s; ", label = "camera off after the water is hidden (the line goes on with the reason: #3396)" },
+  { text = "water reflection: off (water hidden)", label = "camera off after the water is hidden (the reason since #2999)" },
 ]]
 
 [[scenario]]
@@ -1946,15 +1946,19 @@ expect = [
 ]
 
 [[scenario]]
-name = "first-person-pistol-step-rate-limping"
-source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace): the pistol's pace leaves limping alone; with the left leg crippled the hurt clips keep the ground-speed match, about 2.2 a second walking (the original 2.01-2.12)"
+name = "first-person-pistol-crippled-leg-no-limp"
+source = "#5116, owner 2026-11-30 (engine/nvforever/src/player_body.rs, limping.rs; docs/spec-notes/actors.md §8.11): no limping clips while a weapon is drawn; with the left leg crippled and the 9mm Pistol out the first-person arms play the pistol's own walk at the pistol's pace, slowed by the leg (1.94 a second x 0.85, about 1.65). Before #5116 the hurt clips played here at about 2.2 a second (#4941; the original 2.01-2.12)"
 areas = ["player-body"]
-paths = ["engine/nvforever/src/player_body.rs"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/limping.rs"]
 env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:0:0" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--no-movement-inertia"]
 run_seconds = 18
 expect = [
-  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [2.05, 2.35], label = "limping with the pistol keeps the hurt clips' ground-speed pace" },
+  { re = 'player First rig: Move\(Stand, .*Forward, Some\("1hp"\), false, false\) plays ', label = "the pistol's own walk plays with the leg crippled" },
+  { re = 'player first-person steps summary: walking (?P<n>[\d.]+) a second', range = [1.57, 1.73], label = "the pistol's pace slowed by the crippled leg, about 1.65 a second" },
+]
+forbid = [
+  { re = 'player First rig: limping Move\(', label = "no limping move clip with the pistol drawn" },
 ]
 
 [[scenario]]
@@ -2431,7 +2435,7 @@ expect = [
 
 [[scenario]]
 name = "advanced-movement-defaults"
-source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle and Advanced Recoil are on and Movement Inertia, Weapon Handling, Animation Smoothing, Weapon Inertia and Camera Motion are off: no glide, no eased crouch, the original's draw pace, no sway, no head bob"
+source = "owner 2026-11-16 (\"make sure all advanced movement features are off by default except the improved/advanced recoil\"), and 2026-11-30 (Weapon Inertia on by default, #4682 and #4940; engine/nvforever/src/main.rs, nvf_play::inertia::log_switches): with no switch given (an unattended run reads no INI) the Global Toggle, Advanced Recoil and Weapon Inertia are on and Movement Inertia, Weapon Handling, Animation Smoothing and Camera Motion are off: no glide, no eased crouch, the original's draw pace, the arms' sway, no head bob"
 areas = ["player-body", "settings"]
 paths = ["engine/nvforever/src/main.rs", "engine/nvf-play/src/inertia.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_MOVE = "5:1:0,8:0:0", NVF_PLAY_TEST_CONTROL = "10:sneak,12:sneak" }
@@ -2442,7 +2446,7 @@ expect = [
   { re = 'weapon handling: draws at x1\.00 before perks.*Weapon Handling off', label = "the original's draw pace at Agility 5" },
   { re = 'movement inertia: (up to|glided)', count = 0, label = "by default no start or glide under inertia" },
   { re = 'eased crouch', count = 0, label = "by default the crouch follows the clips" },
-  { re = 'player body summary: weapon sway off', label = "Weapon Inertia off" },
+  { re = 'player body summary: weapon sway on', label = "Weapon Inertia on (the owner, 2026-11-30)" },
   { re = 'player body summary: head bob off', label = "Camera Motion off" },
 ]
 
@@ -3181,6 +3185,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the shadow filter changes under the volume" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the shadow filter changes" },
   { text = "failed to process shader", label = "a shader that does not build while the shadow filter changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a view change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]
@@ -3211,6 +3216,7 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error while the level changes" },
   { re = 'pipeline \d+ failed after \d+ ms: (medium_|volumetric_clouds_pipeline)', label = "a pipeline of the medium or the proxy failed while the level changes" },
   { text = "failed to process shader", label = "a shader that does not build while the level changes" },
+  { text = "light volume sets dropped (a frame's sweep was not drawn)", label = "the light volume dropped because a level change skipped its sweep (#5078)" },
 ]
 
 [[scenario]]
@@ -8746,6 +8752,18 @@ expect = [
 ]
 
 [[scenario]]
+name = "underwater-fog-no-lod-water-cell"
+source = "[design, review 2026-11-30] the vanilla look's under-water fog takes the camera cell's own water plane (engine/nvforever/src/water.rs near_water_surface), as a loaded cell draws it, also in cells flagged No LOD Water, which have no distant water; before, the camera under Zion Canyon's water kept the weather's fog (engine/nvforever/src/underwater.rs water_above)"
+note = "[observed, 2026-11-30: a read of HonestHearts.esm's CELL and LAND records] Zion Canyon cell (7,-4) is flagged No LOD Water and has the worldspace's 5000 default water over a dip of its land, lowest 4856 at (31360,-12544); the viewer's camera stands 40 units over 4860, 100 units under the surface, in the vanilla look (Water effects off)"
+areas = ["water", "render"]
+paths = ["engine/nvforever/src/underwater.rs", "engine/nvforever/src/water.rs"]
+args = ["--world", "NVDLC02ZionCanyon", "--pos=31360,-12600,4860", "--eye-height=40", "--hour", "12", "--graphics", "vanilla"]
+run_seconds = 8
+expect = [
+  { re = 'underwater: the camera is under water \(surface 5000\.0\), the water.s under-water fog: colour \(\d+, \d+, \d+\) 100 units down', label = "the No LOD Water cell's own plane gives the under-water fog" },
+]
+
+[[scenario]]
 name = "hello-shared-quest-order"
 source = "[hypothesis] #1895: Info Index places shared lines within the listing quest (docs/spec-notes/dialogue.md section 1.2); [design] crates/fnv-game/src/data.rs shared_lines preserves the Powder Ganger Random pool"
 note = "[design] Only issue-listed actor 000F0AF8 is handed to residents. Detection is disabled before approaching; the player alternates between offsets 900 and 100 units from that actor to rearm hellos (crates/fnv-ai/src/social.rs HELLO_DISTANCE / HELLO_REARM), the approaches 65 s apart since #2156: an actor that said an idle line says no other for 60 s (IDLE_LINE_AGAIN). Four approaches must choose eligible Random lines, never the later plain line; a line said in the last 180 s is not said again, so the four are the pool's four lines. Seeded variation is checked in dialogue_data.rs; this scenario does not require distinct picks. The ganger is restrained at 1 s (#2011): it stays where it stands and keeps its package, so each approach finds it standing; before #2011 it stood through a seatless meal from about 12:09, now it goes on wandering, and an actor on its way does not say hello (crates/fnv-ai/src/social.rs)"
@@ -12682,10 +12700,10 @@ expect = [
 
 [[scenario]]
 name = "main-menu"
-source = "owner 2026-10-15: the main menu (engine/nvf-play/src/main_menu.rs): loading screens behind it, its theme, Continue and Load greyed without saves, Settings, New Game starts the opening"
+source = "owner 2026-10-15: the main menu (engine/nvf-play/src/main_menu.rs): loading screens behind it, its theme, Continue greyed without saves, Settings, New Game starts the opening. Owner decision 2026-12-01 (#4984): Load opens the save list even without saves to allow explicit import."
 areas = ["main-menu", "save"]
 paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/start_menu.rs", "engine/nvf-play/src/cursor.rs", "engine/nvf-play/src/intro.rs", "engine/nvf-play/src/game_start.rs"]
-env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "4.5:down,5:shot,6:continue,6.5:load,7:settings,11:new", NVF_PLAY_TEST_PAUSE_MENU = "8.5:shot,9:back", NVF_PLAY_TEST_INTRO_SHOT = "6", NVF_PLAY_TEST_INTRO_SKIP = "8" }
+env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "4.5:down,5:shot,6:continue,6.5:load,8:settings,11:new", NVF_PLAY_TEST_PAUSE_MENU = "7:back,8.5:shot,9:back", NVF_PLAY_TEST_INTRO_SHOT = "6", NVF_PLAY_TEST_INTRO_SKIP = "8" }
 args = ["--play", "--menu"]
 run_seconds = 34
 expect = [
@@ -12697,7 +12715,8 @@ expect = [
   "pause menu: screenshot main_menu_pause_settings.png",
   { re = 'main menu: slide interface.loading.', label = "a loading screen behind it" },
   "main menu: Continue is greyed out",
-  "main menu: Load Game is greyed out",
+  "main menu: Load Game",
+  "pause menu: load page: 0 save(s)",
   "main menu: Settings",
   "pause menu: Settings { selected: None } page for another menu",
   "main menu: New Game",
@@ -12712,6 +12731,25 @@ expect = [
   "main menu: theme faded out",
 ]
 order = [["main menu: Settings", "main menu: New Game", "pointer: hidden (the intro film)", "intro: the opening begins", "new game: VCG00 started at stage 0"]]
+
+[[scenario]]
+name = "load-original-save-browser"
+source = "[design, #4974] docs/design/save-load.md §6.2. The main menu opens Load Game with an empty NVForever saves folder. Explicit Import uses the empty test-aid scan and Back returns to Load Game."
+areas = ["main-menu", "save"]
+paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/pause/fos_import.rs", "crates/fnv-save/src/fos.rs"]
+env = { NVFOREVER_HOME = "original-save-browser-home", NVF_PLAY_TEST_ORIGINAL_SAVE_DIR = "off", NVF_PLAY_TEST_MAIN_MENU = "4:load", NVF_PLAY_TEST_PAUSE_MENU = "6:import,9:shot,10:back" }
+args = ["--play", "--menu"]
+run_seconds = 12
+expect = [
+  "pause menu: load page: 0 save(s)",
+  "save import: opened",
+  "save import: test aid disabled directory scanning",
+  "save import: no original saves found",
+  "pause menu: screenshot main_menu_pause_import.png",
+  "save import: back to Load Game",
+]
+order = [["pause menu: load page: 0 save(s)", "save import: opened", "save import: back to Load Game"]]
+manual = "main_menu_pause_import.png shows the original save browser and Browse for save file action."
 
 [[scenario]]
 name = "main-menu-no-3d"
@@ -14208,6 +14246,36 @@ expect = [
 ]
 
 [[scenario]]
+name = "first-person-limp-bob"
+source = "issue #4940: a crippled leg stopped the first-person weapon's bob; the original keeps bobbing it. The owner's decision of 2026-11-30 (#4954, #4682): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs). #5117: with a weapon drawn the player does not limp, so the weapon's own clips play"
+note = "the issue's repro with no switch given, so Weapon Inertia is on by default: the pistol 000E3778 equipped from the start and drawn at 4 s, the console crippling the player's left leg at 3 s, then the player walking at 9 s, running at 16 s and stopping at 20 s. With the weapon drawn the player does not limp (#5117): the arms play the weapon's own 1hpforward and 1hpfastforward clips, and the leg still slows the walk. The check below keeps Weapon Inertia's bob in the weapon-sway band on the crippled leg (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body", "combat"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/locomotion.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:1:0,20:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 23
+expect = [
+  "combat: player's left leg crippled",
+  { re = "movement: the player's legs allow 85% of the speed", label = "the player slows on a crippled leg before the walk" },
+  { re = 'player First rig: Move\(Stand, \w+, false, Forward, Some\("1hp"\), false, false\) plays meshes.characters._1stperson.locomotion.1hpforward\.kf', label = "the arms walk on the pistol's own forward clip, with the leg crippled and no limp while it is drawn (#5117)" },
+  { re = 'player First rig: Move\(Stand, \w+, true, Forward, Some\("1hp"\), false, false\) plays meshes.characters._1stperson.locomotion.1hpfastforward\.kf', label = "... and run on its fast forward clip" },
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the arms, within the 0.9 unit dip" },
+]
+
+[[scenario]]
+name = "first-person-rifle-bob"
+source = "issue #4682: with no tweak the Varmint Rifle's first-person arms stood still walking and running (the first-person folder has no 2hr movement clips, only mt ones that move the root). The owner's decision of 2026-11-30 (#4954): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
+note = "no switch given, so Weapon Inertia is on by default: the Varmint Rifle 0007EA24 equipped and drawn at 4 s, then the player walking at 9 s, running at 14 s and stopping at 18 s. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_MOVE = "9:1:0:walk,14:1:0,18:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
+run_seconds = 21
+expect = [
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the rifle's arms, within the 0.9 unit dip" },
+]
+
+[[scenario]]
 name = "crippled-head-perception"
 source = "crippled limbs (docs/spec-notes/crippled-limbs.md §2): Perception -4 while the head's condition is at 0, the player's by the masters' PlayerConcussed [observed: FalloutNV.esm GenericScript, SPEL 0x0006533A], other actors' by HeadCrippleEffect"
 note = "the console sets the player's Perception to 6, cripples the head, reads Perception (2), heals the head and reads it again (6); the console is closed between, as the conditions are checked in game time. The player's -4 is the masters' own PlayerConcussed (GenericScript casts it), which must lift once healed"
@@ -15131,7 +15199,7 @@ env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-pre
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 23
 expect = [
-  { re = 'quality presets: Low, Medium, High, Very High from .*quality-presets; 9 key\(s\) set rows, 32 not used', count = 1, label = "the four made-up files are read once, at the start" },
+  { re = 'quality presets: Low, Medium, High, Very High, Steam Deck from .*quality-presets; 9 key\(s\) set rows, 32 not used', count = 1, label = "the four made-up files are read once, at the start (Steam Deck is made from High's, #3909)" },
   { text = "settings layout: quality -> Graphics > Quality", label = "the Quality row under its own heading" },
 ]
 order = [[
@@ -15215,7 +15283,7 @@ run_seconds = 19
 expect = [
   { re = 'quality presets: Medium is not offered: medium\.ini not found in .*quality-presets-part', count = 1, label = "Medium's file is missing, said once" },
   { re = 'quality presets: Very High is not offered: VeryHigh\.ini not found in .*quality-presets-part', count = 1, label = "Very High's too" },
-  { re = 'quality presets: Low, High from .*quality-presets-part; ', count = 1, label = "the two found are offered" },
+  { re = 'quality presets: Low, High, Steam Deck from .*quality-presets-part; ', count = 1, label = "the two found are offered, and Steam Deck with High (#3909)" },
   { text = "settings: quality has no such choice", count = 1, label = "Medium cannot be taken" },
 ]
 order = [["settings: quality Low", "quality presets: the Quality row reads Low", "settings: quality High", "quality presets: the Quality row reads High"]]
@@ -15607,6 +15675,7 @@ run_seconds = 20
 expect = [
   { re = 'scope: WeapSniperRifle \(\S+\) up: interface.HUD.mildotscope\.NIF, sight FOV (?P<n>[\d.]+)°, a plain scope', range = [1, 74.9], label = "aimed, the sniper rifle's scope comes up at its sight FOV" },
   { re = 'scope view: meshes.interface.HUD.mildotscope\.NIF drawn \((?P<n>\d+) shapes\), 920 units high', range = [3, 8], label = "the MOD3 picture is drawn" },
+  { re = 'scope view: picture drawn in (?P<n>\d+) frames; its \d+ camera\(s\) and shapes are gone, the picture kept', range = [1, 600], label = "the picture's cameras render it once and go (#4781: its window-sized targets are not held while the scope is up)" },
   { re = 'scope sway: PSp [\d.]+, radius [\d.]+°', label = "the view sways through the scope" },
   { re = 'scope: down', label = "letting go of Block takes the scope down" },
   { re = 'scope: night vision', count = 0, label = "a plain scope gives no night vision" },
@@ -34384,7 +34453,7 @@ forbid = [{ text = "Caught rendering error", label = "a rendering error" }, { te
 
 [[scenario]]
 name = "main-menu-disabled-glyphs"
-source = "[design, #2247] main_menu::show_entries must reach glyphs under the line anchor (docs/spec-notes/fonts.md section 3.2), using the existing start_menu::color shades"
+source = "[design, #2247] main_menu::show_entries must reach glyphs under the line anchor (docs/spec-notes/fonts.md section 3.2), using the existing start_menu::color shades. Owner decision 2026-12-01 (#4984): Load Game stays Bright for explicit import."
 areas = ["main-menu", "save"]
 paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/start_menu.rs"]
 env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
@@ -34393,7 +34462,7 @@ run_seconds = 8
 expect = [
   { re = 'main menu: open \(\d+ loading screens, 0 saves\)', label = "the isolated empty home has no saves" },
   { re = 'main menu: Continue glyph colour rgba \[127, 91, 33, 127\] \([1-9]\d* glyphs\)', label = "Continue glyphs carry the existing Dim RGBA" },
-  { re = 'main menu: Load Game glyph colour rgba \[127, 91, 33, 127\] \([1-9]\d* glyphs\)', label = "Load Game glyphs carry the existing Dim RGBA" },
+  { re = 'main menu: Load Game glyph colour rgba \[255, 182, 66, 255\] \([1-9]\d* glyphs\)', label = "Load Game remains Bright for first-time imports" },
   { re = 'main menu: New Game glyph colour rgba \[255, 182, 66, 255\] \([1-9]\d* glyphs\)', label = "New Game glyphs stay Bright" },
 ]
 
@@ -35361,6 +35430,24 @@ expect = [
 order = [["dialogue: conversation with VHDIntakeTowerCenturionREF started", "dialogue look: VHDIntakeTowerCenturionREF faces the player"]]
 
 [[scenario]]
+name = "ghost-courier-once"
+kind = "tool"
+source = "issue #5120: Ranger Ghost said \"You a Courier?\" twice in her first greeting. Her GREETING line 0x0015E605 says it as response 2, and its follow-up 0x0015E608 (her choices and end script) has that one response again; a follow-up's first responses that repeat its leader's word for word are passed over (Game::speak_from, repeated_responses)"
+note = "a headless new game talks to vMORangerGhostREF at once: the map marker of Nipton is not seen yet, so 0x0015E605 greets"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/dialogue.rs"]
+commands = [
+  ["dialogue", "talk", "--schema", "schemas/fnv", "--actions", "tools/smoke/actions/ghost-first-greeting.actions.json", "{data}", "FalloutNV.esm"],
+]
+expect = [
+  { json = "events.?kind=line_started.info", equals = "0x0015E605", count = 1, label = "she greets with 0x0015E605" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E605", count = 2, label = "both its responses are said (footsteps, then You a Courier?)" },
+  { json = "events.?kind=line_started.info", equals = "0x0015E608", count = 1, label = "its follow-up 0x0015E608 starts" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E608", count = 0, label = "the follow-up does not say You a Courier? again" },
+  { json = "events.?kind=choices_offered.choices.*.topic_edid", equals = "vMojaveGhostvMORangerGhostTopic005", min = 1, label = "her choices follow (Depends on the work.)" },
+]
+
+[[scenario]]
 name = "anders-free-after-diane"
 kind = "tool"
 source = "issue #2472: Anders on the cross at Cottonwood Cove offered no choice to free him. In the data the freeing choice AndersFree is reached only through the topic AndersJackandDiane, which is not top-level and is added only by Diane's lines 0x00146698 (VMS46) and 0x00144651 (VMS45): before her errand he has none (docs/spec-notes/anders-cross.md)"
@@ -36043,11 +36130,11 @@ expect = [
 [[scenario]]
 name = "roy-say-pause-resume"
 source = "[documented: #2714, spooknik's 2026-11-15 record audit] Roy's SCPT 0x00113643 calls plain Say 0x001135FA; INFO 0x0011361F has no Wayne reply. [design: docs/design/dialogue.md section 8] Its remaining time, voice and subtitle survive the pause menu and the line ends once."
-note = "[design, #2714] Start near Roy in FreesideFortWorld; call the same plain Say with no target at 10 s, press Escape at 11 and 16 s (a hold longer than the reported 2.24 s line), then hear it out. Say and both key presses share the world-aid clock, including a late script start; the required voice hold/resume order guards the mid-line pause. This is an unrun engine/audio acceptance check."
+note = "[design, #2714] Start near Roy in FreesideFortWorld (about 400 units from where he walks at noon, (6601, 1929): within the subtitle's hearing, #5335); call the same plain Say with no target at 10 s, press Escape at 11 and 16 s (a hold longer than the reported 2.24 s line), then hear it out. Say and both key presses share the world-aid clock, including a late script start; the required voice hold/resume order guards the mid-line pause. This is an unrun engine/audio acceptance check."
 areas = ["dialogue", "voice", "menus"]
 paths = ["crates/fnv-game/src/game.rs", "crates/fnv-game/tests/synthetic.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/voice.rs", "engine/nvf-play/src/script_hud.rs", "engine/nvf-play/src/pause.rs", "docs/design/dialogue.md"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_NEAR = "0011365D", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "10:call:VFSRoyREF:Say:0x001135FA", NVF_PLAY_TEST_KEYS = "11:esc,16:esc" }
-args = ["--play", "--world", "FreesideFortWorld", "--pos=7915,2120,1000", "--heading", "0", "--hour", "12", "--no-messages"]
+args = ["--play", "--world", "FreesideFortWorld", "--pos=7000,2000,1000", "--heading", "0", "--hour", "12", "--no-messages"]
 run_seconds = 24
 order = [[
   { re = 'voice: playing \S+0011361f_1\.ogg .*VFSRoyREF line 0x0011361F response 1 at ', label = "Roy's response starts audibly in the world" },
@@ -37231,6 +37318,41 @@ forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error" },
 ]
 note = "The same start, spot search and poses as terrain-parallax-ground-pack (round 2, 2026-11-22), not yet checked by a run. The shots are saved as terrain-parallax-ground-pack-off-shots/terrain_parallax_ab_<seconds>s_<a|b|c>.png."
+
+[[scenario]]
+name = "steam-deck-first-start"
+source = "[design, #3909] docs/spec-notes/quality-presets.md 'The Steam Deck preset': a Steam Deck's first start takes the Steam Deck quality preset (High's rows with sun shadows and smooth terrain off) and Anti-aliasing SMAA as picks on the page would, before the run's smooth terrain is fixed, so this run already draws without it (engine/nvforever/src/quality.rs deck_first_start)"
+note = "The made-up preset files of tools/smoke/fixtures/quality-presets. NVF_PLAY_TEST_STEAM_DECK=first: a Deck whose start counts as a first start though its home keeps an INI from the run before (the runner does not clear homes)."
+areas = ["settings", "renderer"]
+paths = ["engine/nvforever/src/quality.rs", "engine/nvf-play/src/settings.rs", "engine/nvf-play/src/smooth_terrain.rs", "crates/fnv-install/src/lib.rs", "tools/smoke/fixtures/quality-presets/"]
+env = { NVFOREVER_HOME = "steam-deck-first-start-home", NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets", NVF_PLAY_TEST_STEAM_DECK = "first", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--play", "--cell", "GSDocMitchellHouse", "--no-voice", "--no-messages", "--no-lodgen"]
+run_seconds = 12
+expect = [
+  "test aid NVF_PLAY_TEST_STEAM_DECK: first",
+  "quality presets: Low, Medium, High, Very High, Steam Deck from",
+  { re = 'steam deck: first start \((no .*NVForever\.ini yet|.*NVForever\.ini not started with yet|the test aid.s, .*NVForever\.ini kept)\): the Steam Deck quality preset and anti-aliasing SMAA', count = 1 },
+  "quality presets: the Quality row reads Steam Deck",
+  { re = 'terrain: .* \(smoothing off: ', count = 1, label = "the first run already draws the landscape unsmoothed" },
+]
+
+[[scenario]]
+name = "steam-deck-not-a-deck"
+source = "[design, #3909] on a machine that is not a Steam Deck the start takes nothing (engine/nvforever/src/quality.rs deck_first_start); the Steam Deck preset is still offered with High"
+note = "NVF_PLAY_TEST_STEAM_DECK=0 decides it, whatever machine runs the smoke; an unattended run without a home reads and writes no INI, so this is a first start in every sense but the machine."
+areas = ["settings"]
+paths = ["engine/nvforever/src/quality.rs", "tools/smoke/fixtures/quality-presets/"]
+env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets", NVF_PLAY_TEST_STEAM_DECK = "0", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--play", "--cell", "GSDocMitchellHouse", "--no-voice", "--no-messages", "--no-lodgen"]
+run_seconds = 10
+expect = [
+  "test aid NVF_PLAY_TEST_STEAM_DECK: 0",
+  "quality presets: Low, Medium, High, Very High, Steam Deck from",
+]
+forbid = [
+  { re = 'steam deck: first start', label = "not a Deck: nothing taken" },
+]
+
 [[scenario]]
 name = "light-shafts-msaa"
 source = "[design] docs/design/graphics-enhanced.md §3.7 (engine/nvforever/src/shafts.wesl `sky_depth_at`): with --graphics-only light-shafts and 4x multisampling (FSR off, so the INI's upscaler does not turn it off) at Goodsprings in the late afternoon, the shafts' pipelines (the source pass reading every sample of the multisampled depth) are made and used without a pipeline or validation error. Whether a silhouette's edge against the sun still leaks into the shafts is checked in pictures by hand"
@@ -37373,6 +37495,36 @@ forbid = [
   { text = "failed and will not be tried again", label = "a pipeline that failed for good (terrain-alpha-height)" },
 ]
 manual = "Open terrain-alpha-height-shots/terrain_parallax_ab_9s_a.png and _b.png: the ridge grid in relief in b only."
+
+[[scenario]]
+name = "terrain-alpha-height-anti-tiling"
+source = "[design, #5135] engine/nvforever/src/terrain.rs \"Heights from a diffuse's alpha\" (`alpha_heights_wanted`), docs/spec-notes/pbr-materials.md \"Heights from a ground pack's diffuse alpha\": over the generated DXT5 diffuses with a height map in the alpha (NVF_PLAY_TEST_PBR_GROUND_PACK=alpha-height), started with Terrain parallax and Terrain anti-tiling both on: the aid's flip of the parallax row is asked for and refused (the row is greyed under anti-tiling); anti-tiling switched off, the loaded folded materials take alpha heights then, which they could not if they had been made with them, so none was read while anti-tiling was on"
+note = "parallax is flipped at 11 s (refused: greyed) and anti-tiling at 12 s, on the settings page"
+areas = ["renderer", "graphics", "terrain", "textures", "settings"]
+paths = [
+  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/settings.rs", "engine/nvf-assets/src/texture.rs",
+  "engine/nvf-assets/src/pbr_field/ground.rs", "engine/nvf-assets/src/pbr_field/ground/", "crates/nvf-settings-layout/src/lib.rs",
+]
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", NVFOREVER_HOME = "terrain-alpha-height-anti-tiling-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "11:terrain-parallax,12:terrain-anti-tiling" }
+args = ["--pos=-72000,2152,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--no-grass", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,terrain-parallax,terrain-anti-tiling,no-eye-adaptation"]
+run_seconds = 22
+timeout = 180
+expect = [
+  { re = 'pbr ground pack: no sets; a diffuse for each landscape texture with the height map in its alpha', count = 1, label = "the generated alpha-height diffuses are in" },
+  { re = 'terrain: the first 6 texture layers of a quadrant are folded into its base', label = "the GPU folds the layers, so folded materials are made" },
+]
+order = [[
+  { text = "test aid NVF_PLAY_TEST_SETTINGS: terrain-parallax", label = "the aid asked for the parallax row's flip (refused: the forbid below)" },
+  "settings: terrain-anti-tiling off",
+  { re = 'terrain: anti-tiling off \(\d+ folded quadrant materials, [1-9]\d* changed\)', label = "the loaded folded materials flipped back" },
+  { re = 'terrain: heights from diffuse alphas on: [1-9]\d* folded quadrant materials changed, [1-9]\d* textures', label = "anti-tiling off: the materials take the alpha heights, which none held while it was on" },
+]]
+forbid = [
+  { re = 'settings: terrain-parallax (on|off)', label = "the parallax row is greyed while anti-tiling is on: its flip is refused" },
+  { text = "pbr ground pack: FAIL", label = "the ground pack was not written (terrain-alpha-height-anti-tiling)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the alpha heights" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (terrain-alpha-height-anti-tiling)" },
+]
 
 [[scenario]]
 name = "terrain-base-height"
@@ -37972,21 +38124,105 @@ manual = "glance_up.png: no crosshair over the world above the raised Pip-Boy; g
 
 [[scenario]]
 name = "pipboy-glance-tabs"
-source = "[design, #4748] engine/nvf-play/src/pipboy/glance.rs: the glance comes up on its live map, Right steps to the wrist inventory's Weapons and Apparel tabs, and its key puts it down; the stills show the screen (the review of 2026-11-27 asked for them)"
-note = "First person in NCR trooper armour on the Goodsprings road at noon. The glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s; G at 6 s, Right at 8.5 and 10.5 s, G at 12.5 s"
+source = "[design, #4748, #5023: Q and E change the page, the arrows only the tabs] engine/nvf-play/src/pipboy/glance.rs: the glance is the real Pip-Boy held live: it comes up on the page the Pip-Boy last showed (ITEMS), Q (the glance's previous-page key) shows STATS, E (next page) ITEMS again, Right the Apparel tab, E DATA, and its key puts it down; the stills show the screen"
+note = "First person in NCR trooper armour on the Goodsprings road at noon. The glance's control ships unbound: the settings aid binds it to G during a pause from 2 to 4 s; G at 6 s, Q at 8 s, E at 9.5 s, Right at 11 s, E at 11.8 s, G at 12.5 s. Q is Auto Move and E Activate in the game and both idle while the glance is up. The words are the Pip-Boy's own tab names (the game's strings where it defines them), so the expectations ignore case. The state stays Playing: the full Pip-Boy's open line (`menu: open`) never appears"
 areas = ["pipboy", "hud"]
-paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy/data.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g,8.5:right,10.5:right,12.5:g", NVF_PLAY_TEST_SHOTS = "8:glance_map.png,10:glance_weapons.png,12:glance_apparel.png,14.5:glance_put_away.png" }
+paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/bindings.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g,8:q,9.5:e,11:right,11.8:e,12.5:g", NVF_PLAY_TEST_SHOTS = "7.5:glance_items.png,9:glance_stats.png,10.5:glance_weapons.png,11.5:glance_apparel.png,12.2:glance_map.png,14.5:glance_put_away.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
 run_seconds = 16
 expect = [
-  { text = "pipboy glance: up, MAP", label = "the glance comes up on its map" },
-  { text = "pipboy glance: WEAPONS", label = "Right steps to the wrist inventory" },
-  { text = "pipboy glance: APPAREL", label = "and on to Apparel" },
+  { re = '(?i)pipboy glance: up, items weapons', label = "the glance comes up on the ITEMS page" },
+  { re = '(?i)pipboy: stats ', label = "Q shows the STATS page (previous page)" },
+  { re = '(?i)pipboy: items weapons', label = "E shows the ITEMS page again (next page)" },
+  { re = '(?i)pipboy: items apparel', label = "Right steps the ITEMS page's tab to Apparel" },
+  { re = '(?i)pipboy: data ', label = "E shows the DATA page" },
   { re = 'pipboy glance: down(?! \()', label = "its key puts it down" },
 ]
-order = [["pipboy glance: up, MAP", "pipboy glance: WEAPONS", "pipboy glance: APPAREL", "pipboy glance: down"]]
-manual = "glance_map.png: the raised Pip-Boy's live map around the player; glance_weapons.png / glance_apparel.png: the wrist inventory's rows with weight; glance_put_away.png: the arm down, the crosshair back"
+forbid = ["menu: open Inventory"]
+manual = "glance_items.png: the ITEMS page's list and the selected item's card on the raised Pip-Boy; glance_stats.png: the STATS page; glance_map.png: the DATA page; glance_put_away.png: the arm down, the crosshair back"
+
+[[scenario]]
+name = "pipboy-glance-live"
+source = "[design, #5023: the whole Pip-Boy usable while walking] engine/nvf-play/src/pipboy/glance.rs: the glance is the whole Pip-Boy, live. STATS and its tabs open, DATA's Quests tab opens and a quest is selected, the map is dragged by the pointer, an item is equipped, W held moves the player while it is up, the game is never paused, and Tab makes it the full, paused Pip-Boy"
+note = "First person on the Goodsprings road at noon, looking east (heading 90) so W walks +X. The settings aid binds the glance to G (pause 2 to 4 s); G at 6 s, W held 6.5 to 11 s. The Pip-Boy aid then shows STATS (F1) and its Skills tab, DATA's Quests tab (a click on its name at the foot, then Down and Use: the active quest), the World Map (tab 1) dragged by (-150, 60), ITEMS' Apparel tab with a use of the first row (an equip: no aid item is used, so the glance stays up), then Tab at 12.5 s makes it the full Pip-Boy (the state goes to Menu: its `menu: close` follows Esc at 14.5 s). X before and after the walk are printed on the console"
+areas = ["pipboy"]
+paths = ["engine/nvf-play/src/pipboy/glance.rs", "engine/nvf-play/src/pipboy.rs", "engine/nvf-play/src/menu.rs", "engine/nvf-play/src/pad/device.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/stats/mod.rs", "engine/nvf-play/src/pipboy/items.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_LOOK = "5:90:0", NVF_PLAY_TEST_CONSOLE = "5.5:PrintC \"nvf glance x0 %g\", player.GetPos X;5.7:close;11.5:PrintC \"nvf glance x1 %g\", player.GetPos X;11.7:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:4.5,7:f1,12.5:tab,14.5:esc", NVF_PLAY_TEST_PIPBOY = "7.3:tab=2,7.6:page=data,7.9:tab=2,8.2:key=down,8.5:key=use,8.8:tab=1,9.1:drag=-150:60,9.6:page=items,9.9:tab=1,10.2:key=use", NVF_PLAY_TEST_SHOTS = "7.2:live_stats.png,8.3:live_quests.png,9.4:live_map_dragged.png,10.8:live_apparel.png,13:live_full.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 16
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { re = '(?i)pipboy: stats ', label = "F1 shows STATS" },
+  { re = '(?i)pipboy: stats skills', label = "STATS' Skills tab is reachable" },
+  { re = '(?i)pipboy: data quests', label = "DATA's Quests tab is reachable" },
+  { re = 'pipboy data: active quest', label = "a quest is selected and made the active one" },
+  { re = '(?i)pipboy: data world map', label = "the World Map is shown" },
+  { re = 'pipboy data: map dragged by \(-150, 60\)', label = "the map is panned" },
+  { re = '(?i)pipboy: items apparel', label = "ITEMS' Apparel tab, and an item used on it while walking" },
+  { re = 'nvf glance x0 (?P<n>-?[\d.]+)', range = [-67950, -67850], label = "the walk starts at the start" },
+  { re = 'nvf glance x1 (?P<n>-?[\d.]+)', above = 'nvf glance x0 (?P<n>-?[\d.]+)', label = "W held while the Pip-Boy is up moved the player east" },
+  { re = 'pipboy glance: the full Pip-Boy', label = "Tab makes it the full Pip-Boy" },
+]
+forbid = ["menu: open Inventory", "Caught rendering error"]
+manual = "live_stats.png / live_quests.png / live_map_dragged.png / live_apparel.png: each page on the raised Pip-Boy, lower in the view than the full one, the world visible and moving over it; live_full.png: the full Pip-Boy, the arm up to the full hold"
+
+[[scenario]]
+name = "pipboy-glance-third-person"
+source = "[design, #5023: in third person the glance stays a glance] engine/nvf-play/src/pipboy.rs `keeps_view`, `flat_screen`: the glance raised in third person keeps the third-person camera, the body plays the game's own PipboyExamine idle (`idleanims/pipboyexamine.kf`), the screen is drawn small in the lower left over a world that is not darkened, and W walks"
+note = "Third person in NCR trooper armour on the Goodsprings road at noon (the settings aid binds the glance to G during a pause from 2 to 4 s; the view switch at 4.5 s). G at 6 s, W held 6.5 to 10 s, the ITEMS Apparel tab at 8 s, G again at 11 s"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvf-play/src/pipboy.rs", "engine/nvf-play/src/pipboy/glance.rs", "engine/nvforever/src/pipboy_check.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONTROL = "4.5:view", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:3.5,11:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.3:tab=1", NVF_PLAY_TEST_SHOTS = "7.5:third_glance_up.png,9:third_glance_apparel.png,12.5:third_glance_down.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { text = "pipboy glance: third person kept", label = "the camera stays third person" },
+  { text = "Third rig: PipBoyCheck plays", label = "the body raises its arm (PipboyExamine)" },
+  { text = "pipboy glance: the screen small in the lower left", label = "the screen is the small one, not the full-screen menu" },
+  { re = '(?i)pipboy: items apparel', label = "the small screen's pages work" },
+  { re = 'pipboy glance: down(?! \()', label = "G puts it down" },
+]
+forbid = ["menu: open Inventory", "Caught rendering error"]
+manual = "third_glance_up.png / third_glance_apparel.png: the third-person camera, the body walking with its left arm raised to look at the wrist, the Pip-Boy's screen small above the health bar in the lower left, the world not darkened; third_glance_down.png: the arm down, no screen"
+
+[[scenario]]
+name = "pipboy-glance-free-camera"
+source = "[design, #5023] engine/nvf-play/src/bindings.rs `free_cam_passes`: under the console's free camera (`tfc`) the glance key still raises the glance; its menu parks the camera (`free_cam::fly`), the glance stays a third-person one, and the player walks while the camera watches"
+note = "Goodsprings road at noon in NCR trooper armour; the settings aid binds the glance to G during a pause from 2 to 4 s. tfc at 5 s, G at 6.5 s, W held 7 to 10 s, G at 11 s, tfc again at 12.5 s"
+areas = ["pipboy", "console"]
+paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/free_cam.rs", "engine/nvf-play/src/pipboy.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:tfc;5.2:close;12.5:tfc;12.7:close", NVF_PLAY_TEST_KEYS = "6.5:g,7:w:3,11:g", NVF_PLAY_TEST_SHOTS = "8.5:tfc_glance_up.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { text = "free camera: on", label = "the free camera flies" },
+  { re = 'pipboy glance: up', label = "G raises the glance under it" },
+  { text = "pipboy glance: third person kept", label = "the view is the outside one" },
+  { re = 'pipboy glance: down(?! \()', label = "G puts it down" },
+]
+order = [["free camera: on", "pipboy glance: up", "pipboy glance: down"]]
+forbid = ["menu: open Inventory"]
+manual = "tfc_glance_up.png: the parked free camera watching the player walk with the arm raised, the small screen in the lower left"
+
+[[scenario]]
+name = "pipboy-glance-equip-holds-arm"
+source = "[observed: a recording]: an outfit put on from ITEMS > Apparel while the glance was up rebuilt the arm (`player_body::ensure_body`), and the new arm's screen, read before it was posed, threw the screen-facing turn out: the arm vanished and jumped for a third of a second. engine/nvforever/src/pipboy_arm.rs `FaceSettle`, nvf-play glance `FACE_STEP`: the turn holds until the new arm is posed"
+note = "First person in NCR trooper armour on the Goodsprings road at noon (the settings aid binds G during a pause from 2 to 4 s; the outfit is added by the console). G at 6 s, W held 6.5 to 12 s, Apparel at 8.4 s, the second row put on at 10 s, G at 13 s; shots at every tenth of a second around the equip"
+areas = ["pipboy", "animation"]
+paths = ["engine/nvforever/src/pipboy_arm.rs", "engine/nvforever/src/player_body.rs", "engine/nvf-play/src/pipboy/glance.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_CONSOLE = "5:player.additem OutfitMerc01 1;5.3:close", NVF_PLAY_TEST_KEYS = "6:g,6.5:w:5.5,13:g", NVF_PLAY_TEST_PIPBOY = "8:page=items,8.4:tab=1,9:key=down,10:key=use", NVF_PLAY_TEST_SHOTS = "9.8:equip_before.png,10.1:equip_1.png,10.2:equip_2.png,10.3:equip_3.png,10.5:equip_5.png,11:equip_after.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { re = 'menu: One: Equipped', label = "an outfit is put on from the glance" },
+  { text = "player body: rebuilt", label = "the body and the arm are built again" },
+  { text = "pipboy glance: the arm was built again; its turn is kept until the new screen is posed", label = "the screen-facing turn holds through the rebuild" },
+  { re = 'pipboy glance: the screen.s normal is (?P<n>[\d.]+) degrees off', range = [0, 15], all = true, label = "the screen faces the eye every time it is measured" },
+]
+forbid = ["menu: open Inventory", "pipboy glance: down ("]
+manual = "equip_*.png: the arm and its Pip-Boy in the same place in the lower left in every shot, the sleeve changing with the outfit; no frame without the arm, none with it larger or moved"
 
 [[scenario]]
 name = "pipboy-check-lets-go"
@@ -38010,10 +38246,11 @@ manual = "check_before.png: third-person body, arms down; check_glance_*after_*.
 
 [[scenario]]
 name = "physical-lighting"
-source = "[design, #3827 part 5] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/lights.rs `physical_patched`, physical_ibl.rs, fog.rs, eye_adapt.rs): with --graphics-only physical-pbr at Goodsprings at noon, the run's switch is on, the physical light loop is installed and the sky's image-based light is made, without a pipeline or rendering error. Whether the look is right is checked in pictures by hand"
+source = "[design, #3827 part 5, #5131] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/lights.rs `physical_patched`, physical_ibl.rs, fog.rs, eye_adapt.rs, reflection_sky.rs `run_switch`): with --graphics-only physical-pbr at Goodsprings at noon, the run's switch is on, the physical light loop is installed and the sky's image-based light is made (Reflections on authored materials is on by default, but without an authored set in the mount no reflection cube takes the view's environment map), without a pipeline or rendering error. Whether the look is right is checked in pictures by hand"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/physical_ibl.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvforever/src/fog.rs", "engine/nvforever/src/eye_adapt.rs"]
+paths = ["engine/nvforever/src/physical_ibl.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvforever/src/lights/reflection_gate.rs", "engine/nvforever/src/reflection_sky.rs", "engine/nvforever/src/fog.rs", "engine/nvforever/src/eye_adapt.rs"]
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "physical-pbr"]
+env = { NVFOREVER_HOME = "physical-lighting-home" }
 run_seconds = 20
 expect = [
   { text = "physical PBR: on", count = 1, label = "the run's switch is on" },
@@ -38021,6 +38258,8 @@ expect = [
   { text = "lights: physical PBR, the main view keeps Tony McMapface", count = 1, label = "the main view tonemaps with Tony McMapface, not the clip" },
   { text = "fog: the game's fog curve installed", label = "the game's fog, not a fog of Physical lighting's own" },
   { re = 'graphics: .*physical PBR lighting', label = "the graphics line names it" },
+  { text = "authored reflections: on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)", count = 1, label = "vanilla data in its own home, reflections on by default: no cube takes the view's environment map (#5131)" },
+  { text = "physical PBR: the sky's image-based light is attached to a world camera", count = 1, label = "the sky's image-based light reaches the world camera (#5131)" },
 ]
 forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error" },
@@ -38033,7 +38272,7 @@ note = "Written 2026-11-25 (the split of #3828); first run 2026-11-26 on vanilla
 name = "physical-lighting-volumetric"
 source = "[design, agreed with the volumetric work 2026-11-26] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/sky.rs `physical_cloud_light`, volumetric_clouds.rs `compose_uniform`): started with --graphics-only physical-pbr,volumetric-clouds-high,volumetric-light at Goodsprings at 17:30, the volumetric rows run under Physical lighting: the graphics line names both, the light in the air is wanted, and nothing fails to compile"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/graphics.rs", "engine/nvforever/src/volumetric_clouds.rs", "engine/nvforever/src/volumetric_clouds.wesl", "engine/nvforever/src/sky.rs", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/tone_input.wesl", "crates/nvf-settings-layout/src/lib.rs"]
+paths = ["engine/nvforever/src/graphics.rs", "engine/nvforever/src/volumetric_clouds.rs", "engine/nvforever/src/volumetric_clouds.wesl", "engine/nvforever/src/sky.rs", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/tone_input.wesl", "crates/nvf-settings-layout/src/lib.rs", "engine/nvforever/src/lights/reflection_gate.rs", "engine/nvforever/src/reflection_sky.rs", "engine/nvforever/src/physical_ibl.rs"]
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "17.5", "--graphics-only", "physical-pbr,volumetric-clouds-high,volumetric-light"]
 run_seconds = 20
 expect = [
@@ -38133,6 +38372,25 @@ forbid = [
   { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "the switch step is understood" },
   { re = 'panicked', label = "nothing panics" },
 ]
+
+[[scenario]]
+name = "ssgi"
+source = "[design, #3827 part 4] engine/nvforever/src/ssgi.rs: with --graphics-only ssgi at Goodsprings at noon, the graphics line names the screen-space global illumination and the pass draws (its one 'ssgi: active' line; it returns without a word on a format, depth or size mismatch), without a pipeline or rendering error. The look and the cost are checked in pictures and GPU spans by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssgi.rs", "engine/nvforever/src/ssgi.wesl"]
+env = { NVF_PLAY_TEST_PIPELINE_LOG = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "ssgi"]
+run_seconds = 20
+expect = [
+  { re = 'graphics: .*screen-space global illumination', label = "the graphics line names the SSGI" },
+  { text = "ssgi: active", count = 1, label = "the pass drew (its pipelines queued on the first view with the row on, then ready)" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the SSGI shader does not compile)" },
+  { text = "DeviceLost", label = "the GPU device was lost" },
+]
+note = "Written 2026-11-25 (the split of #3828); first run 2026-11-28 on vanilla data, PASS (#4264). The 'ssgi: active' line added 2026-12-01 after #4264's review."
 
 [[scenario]]
 name = "dawn-leaves-night-before-sunrise"
@@ -38374,4 +38632,437 @@ run_seconds = 24
 ends = "benchmark complete:"
 expect = [
   { re = '^\| vanilla \| torture-physics \| 0 \| 0 \| 0 \| 0 \| 0 \| 1152 \| [0-9.]', label = "report contains the procedural body population and a solver time" },
+]
+
+[[scenario]]
+name = "benchmark-shared-process"
+source = "[design, #5085] docs/design/benchmark-mode.md (Shared process)"
+note = "An interior in WastelandNV, then an exterior in TheStripWorldNew, in one engine process: the second scene goes in through door travel's reset behind the black cover"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/worldspace.rs", "tools/smoke/fixtures/benchmark-shared.toml"]
+args = ["--benchmark", "{repo}/tools/smoke/fixtures/benchmark-shared.toml", "--benchmark-process", "shared", "--size", "960x540"]
+run_seconds = 90
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: vanilla / ', count = 1, label = "one engine process for the preset" },
+  { re = '^benchmark: vanilla / shared-saloon, shared-strip$', label = "it runs both scenes in order" },
+  { text = "benchmark: scene 2 of 2: shared-strip", label = "the process goes on into the second scene" },
+  { re = 'render: worldspace [0-9A-F]{8} -> [0-9A-F]{8} \(TheStripWorldNew\)', count = 1, label = "the worldspace switches once, to the Strip's" },
+  { re = '^\| vanilla \| shared-saloon \| [1-9][0-9]* \|', label = "the first scene has measured frames" },
+  { re = '^\| vanilla \| shared-strip \| [1-9][0-9]* \|', label = "the second scene has measured frames" },
+]
+
+[[scenario]]
+name = "benchmark-shared-bad-weather"
+source = "[design, #5085] docs/design/benchmark-mode.md (Shared process): every scene's sky is checked before the window opens"
+note = "The second scene of the route names a weather no load order has; a shared run must fail on it at validation, not measure it under the first scene's sky"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/worldspace.rs", "tools/smoke/fixtures/benchmark-shared-bad-weather.toml"]
+args = ["--benchmark", "{repo}/tools/smoke/fixtures/benchmark-shared-bad-weather.toml", "--benchmark-process", "shared", "--size", "960x540"]
+run_seconds = 60
+exit = 1
+ends = "benchmark: vanilla-shared exited with"
+expect = [
+  { text = "error: shared-strip: sky: no weather NVFSmokeNoSuchWeather", count = 1, label = "the later scene's sky fails the run by its scene's name" },
+  { text = "benchmark: scene 2 of 2", count = 0, label = "no scene was run after the first" },
+  { text = "benchmark shared-saloon: load", count = 0, label = "nothing was measured" },
+]
+
+[[scenario]]
+name = "benchmark-stored-settings"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings)"
+note = "The fixture home's made-up NVForever.ini sets anti-aliasing=Off; the run must read it, draw without multisampling (the default is --msaa 4) and record the rows"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: graphics and display settings from .*NVForever\.ini \(read only; ', label = "the driver names the INI it reads" },
+  { re = 'settings: 1 of \d+ switch\(es\) read from .*NVForever\.ini, 1 changed: anti-aliasing Off', label = "the run reads the stored row and applies it" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*anti-aliasing=Off', label = "the rows as read are logged" },
+  { text = "benchmark saloon-interior: multisampling 1x, settings stored (", label = "the scene is drawn without multisampling, as stored" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Settings: \d+ stored graphics and display rows of NVForever\.ini', label = "the summary says the stored rows were used" },
+]
+
+[[scenario]]
+name = "benchmark-flags-ignores-stored-settings"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings): without --benchmark-settings stored a benchmark reads no INI"
+note = "The same fixture home as benchmark-stored-settings, without the option: its anti-aliasing=Off is not read"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-home" }
+args = ["--benchmark", "saloon-interior", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark saloon-interior: multisampling 4x, settings from the command line", label = "the command line's multisampling, no stored rows" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+forbid = [
+  { re = 'settings: \d+ of \d+ switch\(es\) read from', label = "the INI was read" },
+  { text = "stored graphics and display rows", label = "stored rows were used" },
+]
+
+[[scenario]]
+name = "benchmark-stored-settings-rows"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings): every kind of row's setter runs in a benchmark process"
+note = "The fixture home's made-up NVForever.ini holds one row of each kind away from its default (switch, list, slider, distance, the upscaler's two rows); the run must apply them at the start, finish and record them as stored. Its reports pile up under the fixture's benchmarks/ (ignored): the scenario syntax has no output placeholder for --benchmark-out"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-rows-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-rows-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = 'settings: 9 of \d+ switch\(es\) read from .*NVForever\.ini, \d+ changed', label = "the nine stored rows are read" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bdistant-lod=0(,|$)', label = "distant-lod off as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bsun-shadows=Performance(,|$)', label = "sun shadows Performance as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bshadow-distance=60%(,|$)', label = "shadow distance 60% as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bobject-distance=0\.70(,|$)', label = "object distance 70% as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bgrass-distance=0\.50(,|$)', label = "grass distance 50% as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\blight-shadows=Performance(,|$)', label = "lamp shadows Performance as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bshadow-resolution=4096(,|$)', label = "shadow resolution 4096 as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bupscaler=SGSR 2(,|$)', label = "upscaler SGSR 2 as stored" },
+  { re = 'benchmark: \d+ stored graphics and display rows: .*\bupscaler-quality=Performance(,|$)', label = "upscaling mode Performance as stored" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+forbid = [
+  { re = 'settings: \[Settings\] .* is not 1 or 0', label = "a stored value the row did not take" },
+  { text = "panicked", label = "a row's setter panicked" },
+]
+
+[[scenario]]
+name = "benchmark-stored-settings-none"
+source = "[design, #5085 #5229] docs/design/benchmark-mode.md (Stored settings): an INI holding none of the rows is a fresh install's"
+note = "The fixture home has no NVForever.ini (adopt_legacy is off with NVFOREVER_HOME set and --data skips the folder prompt, so none is written; one that is written stays ignored, and holds none of the rows anyway)"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/benchmark-stored-settings-none-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-none-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = 'benchmark: a fresh install.s settings: .* holds none of the \d+ graphics and display rows: ', label = "the process says the rows are a fresh install's" },
+  { re = "^Settings: a fresh install's: NVForever\\.ini holds none of the \\d+ graphics and display rows", label = "the summary says so" },
+  { text = "benchmark saloon-interior: multisampling 4x, settings stored (", label = "the scene is drawn at the fresh install's 4x" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+forbid = [
+  { re = 'benchmark: \d+ stored graphics and display rows', label = "reported as stored rows" },
+]
+
+[[scenario]]
+name = "benchmark-overlay"
+source = "[design, #5086] docs/design/benchmark-mode.md (Overlay): every scene process draws the performance overlay's frame rate row and frame-time graph from its first frame, whatever --fps and the settings say, and leaves it out of the screenshot"
+note = "The fixture home's made-up NVForever.ini turns the overlay, its frame rate and graph rows off and its CPU row on; with stored settings the run reads the INI and must still draw the benchmark's two rows, start no usage sampler, and hide the overlay only after measuring, for the screenshot. Its reports and screenshots pile up under the fixture's benchmarks/ (ignored)"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/perf_overlay/**", "engine/nvforever/src/settings.rs", "tools/smoke/fixtures/benchmark-overlay-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-overlay-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--benchmark-screenshots", "--size", "960x540"]
+run_seconds = 30
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark: performance overlay on (frame rate, frame-time graph)", count = 1, label = "the scene process forces the overlay on" },
+  { re = 'fps counter: first reading \d+ fps, [\d.]+ ms, slowest [\d.]+ ms, 1% low [\d.]+ ms', label = "the frame rate row reads, though the INI turns it off" },
+  { re = 'fps counter: first graph drawn \(\d+ x \d+ pixels\)', label = "the frame-time graph is drawn, though the INI turns it off" },
+  { text = "fps counter: off", count = 1, label = "hidden once, for the screenshot" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+order = [["benchmark saloon-interior: load", "fps counter: off", "benchmark complete:"]]
+forbid = [
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started (no benchmark row reads it; the INI's CPU row is not read)" },
+  { re = '^Drawn without the performance overlay', label = "the summary says the overlay was off" },
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "benchmark-overlay-off"
+source = "[design, #5086] docs/design/benchmark-mode.md (Overlay): --benchmark-overlay off draws the scenes without the performance overlay, even with --fps, and the summary says so"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/perf_overlay/**"]
+args = ["--benchmark", "saloon-interior", "--benchmark-overlay", "off", "--fps", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark: performance overlay off (--benchmark-overlay off)", count = 1, label = "the scene process leaves the overlay out" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Drawn without the performance overlay \(--benchmark-overlay off\)\.$', label = "the summary says the overlay was off" },
+]
+forbid = [
+  { text = "fps counter: first reading", label = "the overlay read frames (--fps must not bring it back)" },
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started" },
+]
+
+[[scenario]]
+name = "benchmark-quality-low"
+source = "[design, #5085] docs/design/benchmark-mode.md (Quality presets): --benchmark-quality applies the game folder's quality preset over the look in every scene process, with no INI read or written, and records it"
+note = "The presets are the made-up files of tools/smoke/fixtures/quality-presets (NVF_PLAY_TEST_QUALITY_PRESETS in the driver's environment; the driver hands the folder to the scene process, whose environment has no test aid). Low sets the file's nine rows and Smooth terrain Off, as in settings-quality-presets"
+areas = ["benchmark", "settings"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/quality.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/quality-presets/"]
+env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets" }
+args = ["--benchmark", "saloon-interior", "--benchmark-quality", "low", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: quality preset Low from .*quality-presets$', count = 1, label = "the driver names the preset and the folder it found" },
+  { re = 'quality presets: Low from .*quality-presets: 10 row\(s\) set', count = 1, label = "the scene process sets Low's ten rows: the file's nine and Smooth terrain" },
+  { text = "quality presets: Low: Smooth terrain Off, for this run", label = "Smooth terrain Off in this run, not from the next start" },
+  { re = 'benchmark: quality preset Low: 10 rows: .*\bsun-shadows=Off(,|$)', label = "the rows as drawn are logged: Sun shadows off" },
+  { re = 'benchmark: quality preset Low: 10 rows: .*\bsmooth-terrain=off(,|$)', label = "and Smooth terrain off" },
+  { re = 'terrain: mode=stored subdiv=1 bound=0 land-shift=0; drawing, collision and queries use this surface \(smoothing off', count = 1, label = "the run draws the landscape unsmoothed, said once" },
+  { text = "benchmark saloon-interior: multisampling 4x, settings from the command line, quality preset Low (10 rows)", label = "the scene names the preset; anti-aliasing is not a preset's row" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Quality: Low \(', label = "the summary names the preset" },
+]
+order = [["quality presets: Low from", "terrain: mode=stored", "benchmark saloon-interior: load"]]
+forbid = [
+  { re = 'settings: \d+ of \d+ switch\(es\) read from', label = "an INI was read" },
+  { text = "kept from the command line", label = "no switch of a preset row was given" },
+  { re = 'settings: (anti-aliasing|upscaler|ambient-occlusion|bloom) ', label = "a preset touches no anti-aliasing, upscaler or effect" },
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "benchmark-quality-missing"
+source = "[design, #5085] docs/design/benchmark-mode.md (Quality presets): a preset whose file the game folder lacks is refused before any scene process starts, naming the file and the folder"
+note = "tools/smoke/fixtures/quality-presets-part holds only the made-up low.ini and high.ini"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/quality.rs", "tools/smoke/fixtures/quality-presets-part/"]
+env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets-part" }
+args = ["--benchmark", "saloon-interior", "--benchmark-quality", "medium"]
+run_seconds = 10
+exit = 1
+ends = "benchmark: --benchmark-quality medium: medium.ini not found in"
+expect = [
+  { re = '^benchmark: --benchmark-quality medium: medium\.ini not found in .*quality-presets-part$', count = 1, label = "refused, naming the file and the folder" },
+]
+forbid = [
+  { re = '^benchmark: vanilla / ', label = "a scene process started" },
+  { text = "benchmark complete:", label = "a report was written" },
+]
+
+[[scenario]]
+name = "vault3-captives-out-of-the-fight"
+source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
+note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"
+areas = ["followers", "combat"]
+paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/provocation.rs", "crates/fnv-game/src/combat_group.rs"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:400", NVF_PLAY_TEST_SCRIPT = "1:moveto:0x00096BCE:player:0:-120:0,2:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONTROL = "5:weapon,6:aimactor,6.1:fire,20:fire,21:aimactor,21.1:fire,40:fire,41:aimactor,41.1:fire,60:fire,61:aimactor,61.1:fire,80:fire,81:aimactor,81.1:fire,100:fire" }
+args = ["--cell", "Vault3b", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 150
+expect = [
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "Boone hired: his Follow package" },
+  { re = 'npc combat: CraigBooneREF \S+ fights (?!the player)', label = "Boone joins the fight" },
+]
+forbid = [
+  { re = 'npc combat: CraigBooneREF \S+ fights V3Prisoner', label = "Boone fights a captive" },
+  { re = 'npc combat: V3Prisoner\S* \S+ fights', label = "a captive fights" },
+  { re = 'combat group: \S+ \S+ alarms V3Prisoner', label = "a Fiend's alarm reaches a captive (Unaggressive, Helps Nobody, kin by FiendFriendFaction)" },
+  { re = 'alert: Vault3Prisoner\S* \S+ Normal → Alert: saw an ally fight', label = "a captive takes up a Fiend's fight" },
+]
+
+[[scenario]]
+name = "main-menu-coop-at-start"
+source = "tester report #5136: with Co-op on in the settings, a fresh start's main menu shows Join Lobby and Split Screen without flipping the switch (engine/nvf-play/src/main_menu.rs follow_coop before open_at_start, redraw_needed)"
+areas = ["main-menu", "coop"]
+paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/lobby.rs"]
+env = { NVFOREVER_HOME = "coop-menu-home", NVF_PLAY_TEST_COOP = "on", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--play", "--menu"]
+run_seconds = 10
+expect = [
+  "test aid NVF_PLAY_TEST_COOP: co-op on",
+  { re = 'main menu: open \(\d+ loading screens, 0 saves\)', label = "the menu opens" },
+  { re = 'main menu: entries .*Settings, Join Lobby, ', count = 1, label = "the column is drawn once, with Join Lobby, at start" },
+]
+forbid = [
+  { text = "main menu: entries Continue, New Game, Load Game, Settings, Quit", label = "the column drawn as if Co-op were off" },
+]
+
+[[scenario]]
+name = "sights-cowboy-repeater"
+source = "owner 2026-11-30 (screenshot of the original's Cowboy Repeater down its sights: the rear sight ring about two fifths of the view's height with the front post in it, no hand): the arms rig zooms with the view down the true iron sights and the hand only needs to be 3 units ahead of the eye (engine/nvforever/src/iron_sights.rs MIN_GRIP_AHEAD, player_body.rs lens)"
+note = "Advanced Movement's parts on as in the report; the Cowboy Repeater equipped at 2.5 s, drawn at 4 s, Block held from 8 s; screenshots at 6 s from the hip and at 10 s down the sights (the ring large in the middle, the hand out of the frame)"
+areas = ["combat", "camera"]
+paths = ["engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVCowboyRepeater:1,2:call:player:AddItem:Ammo357Magnum:60,2.5:call:player:EquipItem:WeapNVCowboyRepeater", NVF_PLAY_TEST_CONTROL = "4:weapon,8:aim", NVF_PLAY_TEST_SHOTS = "6:cowboy_hip.png,10:cowboy_sights.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--movement-inertia", "--weapon-handling", "--animation-smoothing", "--weapon-sway", "--head-bob", "--first-person-body"]
+run_seconds = 12
+expect = [
+  { re = 'aim zoom: WeapNVCowboyRepeater \S+ sight FOV', label = "aiming the Cowboy Repeater zooms in" },
+  { re = 'true iron sights: the sights are on the eye', label = "aimed, the Cowboy Repeater's sights come onto the eye" },
+]
+
+[[scenario]]
+name = "sights-trail-carbine"
+source = "owner 2026-11-17 (video of the Trail Carbine down its true iron sights: the right forearm filled the bottom of the view) and 2026-11-30 (the gun closer to the eye, MIN_GRIP_AHEAD 12 -> 3 with the arms zooming with the view): the screenshot is for checking that the forearm stays out of the view (engine/nvforever/src/iron_sights.rs)"
+note = "the Trail Carbine equipped at 2.5 s, drawn at 4 s, Block held from 8 s; screenshot at 10 s down the sights"
+areas = ["combat", "camera"]
+paths = ["engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVTrailCarbine:1,2:call:player:AddItem:Ammo44Magnum:60,2.5:call:player:EquipItem:WeapNVTrailCarbine", NVF_PLAY_TEST_CONTROL = "4:weapon,8:aim", NVF_PLAY_TEST_SHOTS = "10:trail_sights.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--first-person-body"]
+run_seconds = 12
+expect = [
+  { re = 'true iron sights: the sights are on the eye', label = "aimed, the Trail Carbine's sights come onto the eye" },
+]
+
+[[scenario]]
+name = "sights-fire-service-rifle"
+source = "owner 2026-11-30: the Service Rifle fired down its sights clips into the camera on each shot's recoil; screenshots through a shot's kick for checking that the gun stays in front of the camera (engine/nvforever/src/iron_sights.rs, player_body.rs line_up_sights)"
+note = "Advanced Movement's parts on; the Service Rifle equipped at 2.5 s, drawn at 4 s, Block held from 8 s, shots at 10 and 12 s; screenshots at 9.8 s (before), 10.05, 10.12, 10.2 and 10.35 s (the kick)"
+areas = ["combat", "camera"]
+paths = ["engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVServiceRifle:1,2:call:player:AddItem:Ammo556mm:60,2.5:call:player:EquipItem:WeapNVServiceRifle", NVF_PLAY_TEST_CONTROL = "4:weapon,8:aim,10:fire,10.05:fire,12:fire,12.05:fire", NVF_PLAY_TEST_SHOTS = "9.8:service_aimed.png,10.05:service_kick_a.png,10.12:service_kick_b.png,10.2:service_kick_c.png,10.35:service_kick_d.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--movement-inertia", "--weapon-handling", "--animation-smoothing", "--weapon-sway", "--head-bob", "--first-person-body"]
+run_seconds = 14
+expect = [
+  { re = 'combat: kick: shot', label = "the Service Rifle fired" },
+  { re = 'true iron sights: the sights are on the eye', label = "aimed, the Service Rifle's sights come onto the eye" },
+  { re = "true iron sights: a clip's kick kept [0-9]+[.][0-9] units off the eye", label = "the shot's kick is kept off the eye" },
+]
+
+[[scenario]]
+name = "physical-lighting-occlusion"
+source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion at Goodsprings at noon, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook says why it waits. Whether the look is right is checked in pictures by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**"]
+args = ["--cell", "Goodsprings", "--hour", "12", "--play", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,ambient-occlusion"]
+run_seconds = 16
+order = [[
+  { text = "lights: physical PBR linear lighting installed", label = "the physical light loop (Goodsprings)" },
+  { text = "lights: ambient occlusion hook installed", label = "the physical hook after it (Goodsprings)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", label = "the bindings on the main camera once the hook is in (Goodsprings)" },
+]]
+expect = [
+  { text = "physical PBR: on", count = 1, label = "the run's switch is on (Goodsprings)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", count = 1, label = "said once: it stays in the lighting (Goodsprings)" },
+  { text = "RTGI volume: not under physical PBR yet (its hook is written for the display-value sum)", count = 1, label = "the bounce light's hook waits, and says why (Goodsprings)" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error with the occlusion in the physical loop (Goodsprings)" },
+  { text = "Shader validation error", label = "a material shader with NVF_AMBIENT_OCCLUSION under Physical lighting does not compile (Goodsprings)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (Goodsprings)" },
+  { text = "hook's anchors not found", label = "the lighting hooks apply to the physical loop (Goodsprings)" },
+  { text = "lighting hook is not installed", label = "the occlusion goes into the lighting, not the fallback (Goodsprings)" },
+  { text = "DeviceLost", label = "the GPU device was lost (Goodsprings)" },
+]
+note = "Written 2026-11-26 (#4287, the occlusion's hook for the physical loop); first run 2026-11-26 on vanilla data: PASS."
+
+[[scenario]]
+name = "physical-lighting-occlusion-interior"
+source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion in the Prospector Saloon, lit by lamps, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook says why it waits. Whether the look is right is checked in pictures by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**"]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,ambient-occlusion"]
+run_seconds = 16
+order = [[
+  { text = "lights: physical PBR linear lighting installed", label = "the physical light loop (the saloon)" },
+  { text = "lights: ambient occlusion hook installed", label = "the physical hook after it (the saloon)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", label = "the bindings on the main camera once the hook is in (the saloon)" },
+]]
+expect = [
+  { text = "physical PBR: on", count = 1, label = "the run's switch is on (the saloon)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", count = 1, label = "said once: it stays in the lighting (the saloon)" },
+  { text = "RTGI volume: not under physical PBR yet (its hook is written for the display-value sum)", count = 1, label = "the bounce light's hook waits, and says why (the saloon)" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error with the occlusion in the physical loop (the saloon)" },
+  { text = "Shader validation error", label = "a material shader with NVF_AMBIENT_OCCLUSION under Physical lighting does not compile (the saloon)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the saloon)" },
+  { text = "hook's anchors not found", label = "the lighting hooks apply to the physical loop (the saloon)" },
+  { text = "lighting hook is not installed", label = "the occlusion goes into the lighting, not the fallback (the saloon)" },
+  { text = "DeviceLost", label = "the GPU device was lost (the saloon)" },
+]
+note = "Written 2026-11-26 (#4287, the occlusion's hook for the physical loop); first run 2026-11-26 on vanilla data: PASS."
+
+[[scenario]]
+name = "pipboy-glance-container-request"
+source = "[design, #5198: a menu the world asks for is not dropped under the live Pip-Boy] engine/nvf-play/src/menu.rs `open_menus`: a container (or barter) request that arrives while the glance is up puts the glance down and opens the menu; barter is covered by the unit test `a_container_or_barter_request_puts_the_live_pipboy_down_and_opens`."
+note = "A house in Goodsprings (GSHouseInterior03), first person. The settings aid binds the glance to G during a pause from 2 to 4 s; G at 6 s raises it; the menu test aid opens the refrigerator (a container request) at 9 s, with the glance up."
+areas = ["pipboy", "menus"]
+paths = ["engine/nvf-play/src/menu.rs", "engine/nvf-play/src/pipboy/glance.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_KEYS = "6:g", NVF_PLAY_TEST_MENU = "00105658", NVF_PLAY_TEST_DELAY = "9" }
+args = ["--cell", "GSHouseInterior03", "--play", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+  { text = "menu: the live Pip-Boy goes down for the requested menu", label = "the container request puts the glance down" },
+  { re = 'menu: open Container\(', label = "the container opens over the glance" },
+]
+order = [["pipboy glance: up", "menu: the live Pip-Boy goes down for the requested menu", "menu: open Container("]]
+forbid = ["menu request ignored", "Caught rendering error"]
+
+[[scenario]]
+name = "nellis-pete-mural-story"
+source = "issue #3458 (crates/fnv-ai/src/carry.rs, the release of a restrained actor): Pete in the Nellis museum (NellisPeteREF 0x000FF26C) tells the Boomers' story on his PetePatrol package (0x00107DB9, a patrol that does not repeat; condition VFreeformNellis.iPeteLecture == 1). Each mural marker's result script restrains him and says one part (PeteMarkerRef1 01, Ref2 02, Ref5 05, Ref8 08); NellisPeteSCRIPT's SayToDone blocks chain 02-03, 05-07 and 08-10 and release him after 01, 03, 07 and 10, and 10 sets VFreeformNellis.iHeardStory to 1 [observed: the records]. The release began his package again, the patrol started over at Ref1 (0 units away) and he said part 01 every 10 s for good"
+note = "iPeteLecture is set and his package evaluated at 3 s, as the topic VFreeformNellisNellisPeteTopic005 starts the lecture. The chain from Ref1 is Ref1 -> Ref2 -> Ref5 -> Ref8; no marker on it says part 04 (Ref4 0x00107DB2 links to Ref5, but nothing links to Ref4) [observed: the records], so 04 is not expected. INFOs: 01 0x00107473, 02 0x00107479, 03 0x00107475, 05 0x00107478, 06 0x00107474, 07 0x0010747A, 08 0x00107477, 09 0x00107472, 10 0x00107476."
+areas = ["ai", "dialogue", "scripts"]
+paths = ["crates/fnv-ai/src/carry.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:var:VFreeformNellis:iPeteLecture:1,3.5:call:NellisPeteREF:EvaluatePackage", NVF_PLAY_TEST_CONSOLE = "150:sqv VFreeformNellis;150.3:close" }
+args = ["--play", "--cell", "NellisMuseum", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "all,NellisPeteREF"]
+run_seconds = 160
+expect = [
+  { text = "script: NellisPeteREF says 0x00107473", count = 1, label = "part 01 is said once" },
+  { text = "script: NellisPeteREF says 0x00107479", count = 1, label = "part 02 is said once" },
+  { text = "script: NellisPeteREF says 0x00107475", count = 1, label = "part 03 is said once" },
+  { text = "script: NellisPeteREF says 0x00107478", count = 1, label = "part 05 is said once" },
+  { text = "script: NellisPeteREF says 0x00107474", count = 1, label = "part 06 is said once" },
+  { text = "script: NellisPeteREF says 0x0010747A", count = 1, label = "part 07 is said once" },
+  { text = "script: NellisPeteREF says 0x00107477", count = 1, label = "part 08 is said once" },
+  { text = "script: NellisPeteREF says 0x00107472", count = 1, label = "part 09 is said once" },
+  { text = "script: NellisPeteREF says 0x00107476", count = 1, label = "part 10 is said once" },
+  { re = 'NellisPeteREF: walks to .*\(patrol point PeteMarkerRef1\)', count = 1, label = "he walks to the first mural once" },
+  { re = 'console:\s+iHeardStory = 1\b', label = "VFreeformNellis.iHeardStory ends at 1" },
+]
+order = [[
+  "script: NellisPeteREF says 0x00107473",
+  "script: NellisPeteREF says 0x00107479",
+  "script: NellisPeteREF says 0x00107475",
+  "script: NellisPeteREF says 0x00107478",
+  "script: NellisPeteREF says 0x00107474",
+  "script: NellisPeteREF says 0x0010747A",
+  "script: NellisPeteREF says 0x00107477",
+  "script: NellisPeteREF says 0x00107472",
+  "script: NellisPeteREF says 0x00107476",
+]]
+
+[[scenario]]
+name = "benchmark-upload-reports-off"
+source = "[design, #5090] docs/design/player-reports.md section 3.4; the maintainer's answer 1 on #5219: an upload needs reports on. Without them the run completes, says so in one line, writes nothing to the reports folder and sends nothing (engine/nvforever/src/reports/bench_upload.rs)"
+note = "A fresh NVFOREVER_HOME has no answer in [Reports], so reports are off. NVF_REPORTS_ENDPOINT names port 9 on this machine, which refuses connections: even a wrong decision reaches no server"
+areas = ["benchmark", "reports"]
+paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/main.rs"]
+env = { NVFOREVER_HOME = "benchmark-upload-off-home", NVF_REPORTS_ENDPOINT = "http://127.0.0.1:9" }
+args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-upload"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark upload: not sent: uploads need reports turned on (Settings > Gameplay > Bug Reports)", count = 1, label = "one line: reports must be on, and where to turn them on" },
+]
+forbid = [
+  { text = "benchmark upload: sent to", label = "a result sent without reports on" },
+  { text = "benchmark upload: not sent to", label = "an attempt without reports on" },
+]
+
+[[scenario]]
+name = "benchmark-upload-test-server"
+source = "[design, #5090] docs/design/player-reports.md section 3.4; #5219's wire format: with reports on, the result is written to <home>/reports/pending, /v1/config is asked first and the result is posted once; a result for a test server (NVF_REPORTS_ENDPOINT) from a developer run (--data) that the server did not take is deleted, never kept for a later start (engine/nvforever/src/reports/bench_upload.rs)"
+note = "NVF_REPORTS=1 turns reports on in this home without asking and sends only to NVF_REPORTS_ENDPOINT: the runner's loopback server (serve), never the project's. It answers GET /v1/config with benchmark: true; it has no POST, so Python's server answers the post 501 (or drops it: no answer)"
+areas = ["benchmark", "reports"]
+paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/upload.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/main.rs"]
+serve = { status = 200, body = '{"kill":false,"benchmark":true}' }
+env = { NVFOREVER_HOME = "benchmark-upload-home", NVF_REPORTS = "1", NVF_REPORTS_ENDPOINT = "{serve}" }
+args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-upload"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501(: .*)?|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
+]
+forbid = [
+  { text = "benchmark upload: sent to", label = "a result taken by a server that cannot take one" },
+  { text = "benchmark upload: not sent: ", label = "the upload refused before it was tried" },
+  { text = "(the server could not be reached)", label = "the loopback server's config not read" },
+  { text = "the result waits in", label = "a test server's result kept for a later start" },
 ]

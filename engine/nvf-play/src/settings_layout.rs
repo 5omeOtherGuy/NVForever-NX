@@ -352,7 +352,7 @@ mod shared_table_tests {
     /// #2991's volumetric clouds row; #3348's HDR output row; #3783's occlusion culling row;
     /// #3032's volumetric light row and its strength; #3776's world decal limit row;
     /// #3843's localized armor DT/DR row; the casino screens' poker tables and Caravan tips
-    /// rows; the physical lighting and subsurface scattering rows; the Light campfires row;
+    /// rows; the physical lighting, subsurface scattering and screen-space bounce light rows; the Light campfires row;
     /// #4690's tonemapping preset row; the Pip-Boy glance row), by the group it registers with.
     pub(super) const KNOWN: &[(&str, &str)] = &[
         ("detached-camera", "Gameplay"),
@@ -503,6 +503,7 @@ mod shared_table_tests {
         ("night-sky-detail", "Graphics"),
         ("physical-pbr", "Graphics"),
         ("subsurface-scattering", "Graphics"),
+        ("ssgi", "Graphics"),
         ("tonemap-preset", "Graphics"),
         ("distant-lights", "Graphics"),
         ("volumetric-light", "Graphics"),
@@ -807,7 +808,8 @@ mod shared_table_tests {
         assert_eq!(at("authored-reflections"), "Graphics > Detail and Distance", "right after Authored materials (#2981 reflections)");
         assert_eq!(at("mesh-terrain-blend"), "Graphics > Detail and Distance", "beside the terrain rows (#2661)");
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
-        assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials"], "it draws the authored height maps");
+        assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "terrain-anti-tiling"], "it draws the authored height maps, and never marches under anti-tiling (#5135)");
+        assert!(needs("terrain-parallax").iter().any(|r| r.parent == "terrain-anti-tiling" && r.choices == ["Off"]), "greyed while anti-tiling is on");
         assert_eq!(at("cloud-shadows"), "Graphics > Shadows", "after Longer sun shadows (#2670)");
         assert_eq!(at("terrain-shadows"), "Graphics > Shadows", "after Cloud shadows (#2671)");
         assert_eq!(at("light-shadows"), "Graphics > Shadows", "after Terrain shadows (light_shadows.rs)");

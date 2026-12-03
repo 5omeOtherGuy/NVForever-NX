@@ -301,6 +301,44 @@ impl<T: ActionButton> ActionButtons<'_, T> {
     pub fn get_just_released(&self) -> impl Iterator<Item = &T> { self.raw.get_just_released().filter(|b| !self.platform_blocked(**b)) }
 }
 
+/// The keys the live Pip-Boy (`crate::pipboy::glance`) leaves to the game: the walking keys
+/// and the glance's own tab keys, as the player bound them. The Pip-Boy's pages read their keys
+/// through [`PageKeys`], which does not see these, so W/A/S/D walk and are not rows and tabs
+/// while the game goes on under the pages [design]. Empty unless the live Pip-Boy is up.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct LiveKeys(pub Vec<KeyCode>);
+
+/// [`ActionButtons`] for the Pip-Boy's pages and menus: the same view, but without the keys
+/// of [`LiveKeys`].
+#[derive(SystemParam)]
+pub struct PageKeys<'w> {
+    keys: ActionButtons<'w, KeyCode>,
+    live: Option<Res<'w, LiveKeys>>,
+}
+impl PageKeys<'_> {
+    fn masked(&self, key: KeyCode) -> bool {
+        self.live.as_ref().is_some_and(|l| l.0.contains(&key))
+    }
+    pub fn snapshot(&self) -> Cow<'_, ButtonInput<KeyCode>> {
+        let view = self.keys.snapshot();
+        match self.live.as_ref().filter(|l| !l.0.is_empty()) {
+            None => view,
+            Some(l) => {
+                let mut own = view.into_owned();
+                for &k in &l.0 {
+                    own.reset(k);
+                }
+                Cow::Owned(own)
+            }
+        }
+    }
+    pub fn pressed(&self, key: KeyCode) -> bool { !self.masked(key) && self.keys.pressed(key) }
+    pub fn just_pressed(&self, key: KeyCode) -> bool { !self.masked(key) && self.keys.just_pressed(key) }
+    pub fn just_released(&self, key: KeyCode) -> bool { !self.masked(key) && self.keys.just_released(key) }
+    pub fn any_pressed(&self, keys: impl IntoIterator<Item = KeyCode>) -> bool { keys.into_iter().any(|k| self.pressed(k)) }
+    pub fn any_just_pressed(&self, keys: impl IntoIterator<Item = KeyCode>) -> bool { keys.into_iter().any(|k| self.just_pressed(k)) }
+}
+
 /// Pad action view, using the same filter as keys/mouse [design, #2200].
 #[derive(SystemParam)]
 pub struct ActionPads<'w, 's> {

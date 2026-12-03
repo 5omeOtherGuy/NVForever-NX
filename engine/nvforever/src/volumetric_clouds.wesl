@@ -34,10 +34,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let uv = medium_screen_uv(view.unjittered_clip_from_world, in.world_position.xyz);
-    var c = medium_far(far_light, far_sampler, uv);
-    // Convert to the framebuffer's lighting space before compositing.
-    if c.a > 1e-4 {
-        c = vec4<f32>(cloud_radiance(c.rgb / c.a) * c.a, c.a);
+    let c = medium_far(far_light, far_sampler, uv);
+    // A texel with next to no coverage (a bilinear silhouette's edge) adds nothing: its colour
+    // cannot be divided out to convert, and passed on unconverted it would add linear light in
+    // the framebuffer's tonemapper-input space. Premultiplied, zero leaves the sky as it was
+    // (to 1e-4 of it).
+    if c.a <= 1e-4 {
+        return vec4<f32>(0.0);
     }
-    return c;
+    // Convert to the framebuffer's lighting space before compositing.
+    return vec4<f32>(cloud_radiance(c.rgb / c.a) * c.a, c.a);
 }

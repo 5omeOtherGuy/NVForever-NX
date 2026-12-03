@@ -25,7 +25,8 @@
 
 /// The edits [documented: engine/vendor/bevy_pbr/src/render/pbr_functions.wesl, bevy_pbr
 /// 0.20.1, after lights/display_shader.rs `DISPLAY_EDITS`, the sun visibility's and the
-/// ambient occlusion's hooks, none of which touches these lines], in order, each at the
+/// ambient occlusion's hooks; the ambient occlusion's hook rewrites the environment map light
+/// lookup (ssao_lighting/hook.rs `ENV_LIGHT_HOOKED`) but keeps these anchors word for word], in order, each at the
 /// first occurrence of its anchor after the last edit: (anchor, replacement).
 pub const GATE_EDITS: [(&str, &str); 4] = [
     (
@@ -80,37 +81,61 @@ pub fn gate_patched(source: &str) -> Option<String> {
 }
 
 /// [`GATE_EDITS`] on the physical light loop (display_shader.rs `PHYSICAL_EDITS`; Physical
-/// lighting with authored reflections, lights.rs `gating`): the specular line takes the
-/// physical weight, and the physical ambient paths follow the gate, so a fragment that did not
-/// opt in takes the no-environment-map path (the flat ambient) [design, graphics-enhanced.md
-/// §3.25].
-pub const PHYSICAL_GATE_EDITS: [(&str, &str); 4] = [
+/// lighting in a run whose world camera gets the reflection cube, lights.rs `gating`): the
+/// specular line takes the physical weight, and the two ambient paths become one. The view's
+/// environment map is then always the reflection cube, whose diffuse light is black by design
+/// (nvf_assets reflection_cube.rs), never the sky's image-based light (physical_ibl.rs makes
+/// none in such a run), so every fragment, a NIF with the opt-in (every NIF main pass has it)
+/// or not, takes the flat ambient that the no-environment-map path gives: Bevy's ambient call
+/// with the diffuse share left to the display weights' block, and that block's flat diffuse
+/// ambient. A fragment that reads the cube (the opt-in and a weight above 0: an authored
+/// material) takes its highlight from the cube, not from the ambient call as well [design,
+/// graphics-enhanced.md §3.25].
+pub const PHYSICAL_GATE_EDITS: [(&str, &str); 6] = [
     GATE_EDITS[0],
     (
         "        indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n    }\n}\n",
         "        indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n    }\n    }\n}\n",
     ),
+    (
+        "@if(ENVIRONMENT_MAP)
+    if (enable_ambient && !nvf_display) {
+        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, diffuse_color, F0, perceptual_roughness, diffuse_occlusion);
+    }
+@if(!ENVIRONMENT_MAP)
+    if (enable_ambient) {
+        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), F0,",
+        "    // NVForever reflection gate under Physical lighting (nvforever lights/reflection_gate.rs):
+    // the view's environment map is the reflection cube, whose diffuse light is black, so
+    // every fragment takes the flat ambient, as without an environment map; one that reads
+    // the cube takes its highlight from the cube alone.
+    var nvf_ambient_f0 = F0;
+@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT)
+    if specular_occlusion > 0.0 { nvf_ambient_f0 = vec3(0.0); }
+    if (enable_ambient) {
+        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), nvf_ambient_f0,",
+    ),
     GATE_EDITS[2],
     GATE_EDITS[3],
-];
-
-/// The physical ambient paths' conditions and what they become behind the gate.
-const PHYSICAL_AMBIENT_CONDITIONS: [(&str, &str); 2] = [
-    ("@if(!ENVIRONMENT_MAP)", "@if(!ENVIRONMENT_MAP || !NVF_PBR_REFLECT)"),
-    ("@if(ENVIRONMENT_MAP)", "@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT)"),
+    (
+        "        @if(ENVIRONMENT_MAP) {
+            indirect_light *= nvf_w.x;
+            if (view_bindings::light_probes.view_cubemap_index < 0) {
+                let nvf_env_fallback_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion;
+                indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
+            }
+        }
+        @if(!ENVIRONMENT_MAP) {
+",
+        "        // NVForever reflection gate under Physical lighting: the flat diffuse ambient,
+        // whatever the view's environment map (the reflection cube, black diffuse light).
+        {
+",
+    ),
 ];
 
 fn physical_gated(source: &str) -> Option<String> {
-    let mut out = apply_edits(source, &PHYSICAL_GATE_EDITS)?;
-    // From apply_pbr_lighting on (the physical paths are all in it): the environment map
-    // module's import, above it, stays as it is.
-    let start = out.find("fn apply_pbr_lighting(")?;
-    let mut body = out[start..].to_string();
-    for (from, to) in PHYSICAL_AMBIENT_CONDITIONS {
-        body = body.replace(from, to);
-    }
-    out.replace_range(start.., &body);
-    Some(out)
+    apply_edits(source, &PHYSICAL_GATE_EDITS)
 }
 
 /// `source` with `edits`, each at the first occurrence of its anchor after the last edit.

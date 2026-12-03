@@ -565,7 +565,7 @@ impl Plugin for PlayerPlugin {
                 key: "sneak-bounding-box",
                 group: crate::pause::GROUP_MENUS,
                 label: "Crouch height collision",
-                note: "On: crouching shrinks collision height for you and crouching human companions to fit under low spaces, holding sneak if headroom is blocked. Off: fixed standing height.",
+                note: "On: crouching lowers your and human companions' collision to fit under low spaces, holding sneak if the head is blocked. Off: standing height.",
                 switches: "",
                 get: |w| w.resource::<SneakBoundingBox>().0,
                 set: |w, on| w.resource_mut::<SneakBoundingBox>().0 = on,
@@ -663,8 +663,12 @@ fn grab_cursor(
     mut wanted_before: Local<Option<(bool, bool)>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     pad_pointer: Option<Res<crate::pad::pointer::PadPointer>>,
+    glance: Option<Res<crate::pipboy::glance::Glance>>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else { return };
+    // The Pip-Boy glance has the pointer free while it is up (its screen is picked with it);
+    // the view does not turn with the mouse then, the walk goes on.
+    let glanced = glance.is_some_and(|g| g.open());
     // A script's HUD cursor (ToggleHUDCursor, `crate::script_switches`): the pointer shows
     // over the world, free.
     let hud_cursor = switches.is_some_and(|s| s.hud_cursor) && *state.get() == PlayState::Playing;
@@ -682,7 +686,7 @@ fn grab_cursor(
     // chosen with it [observed: the owner's screenshots of the original's VATS, 2026-11-10].
     let targeting = vats.is_some_and(|v| v.pointer_wanted());
     let sleeping = crate::pad::pointer::asleep(pad_pointer.as_deref());
-    let wanted = !sleeping && (creating || targeting || ((!playing || boxed) && !film && !scene));
+    let wanted = !sleeping && (creating || targeting || glanced || ((!playing || boxed) && !film && !scene));
     // Logged when it changes, and when a film starts or ends over a pointer already hidden.
     if *wanted_before != Some((wanted, film)) {
         let why = if sleeping {
@@ -701,7 +705,7 @@ fn grab_cursor(
         info!("pointer: {}{why}", if wanted { "shown" } else { "hidden" });
         *wanted_before = Some((wanted, film));
     }
-    let grab = playing && !driven && !boxed && window.focused && !hud_cursor && !targeting;
+    let grab = playing && !driven && !boxed && window.focused && !hud_cursor && !targeting && !glanced;
     // Windows cannot lock the cursor in place; confining it still gives raw motion.
     // NativeActivity has no desktop pointer-lock API. Touch supplies look deltas
     // directly; repeatedly requesting a lock makes winit retry/log every frame.

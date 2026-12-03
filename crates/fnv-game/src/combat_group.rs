@@ -626,8 +626,15 @@ impl Game<'_> {
                 let assistance = actor_value(self, receiver, crate::actor_values::ASSISTANCE).unwrap_or(0.0) as i64;
                 // Its own kind (a faction or base in common) always hears it [design];
                 // allies and friends by their Assistance [documented: GetFactionCombatReaction].
+                // Except one that never starts a fight and helps nobody (Aggression
+                // Unaggressive, Assistance Helps Nobody): it fights only for itself, so a
+                // kinsman's alarm leaves it be [documented: GECK wiki AI Data, Aggression
+                // "Unaggressive: will not initiate combat", Assistance "Helps Nobody";
+                // #5018: Vault 3's caged captives share FiendFriendFaction with the Fiends,
+                // took their alarms about Boone and the player and were killed by Boone].
                 let kin = self.kin(receiver, c.actor);
-                if !kin && !crate::provocation::helps(assistance, relation) {
+                let keeps_out = assistance == 0 && actor_value(self, receiver, crate::actor_values::AGGRESSION).unwrap_or(0.0) as i64 == 0;
+                if (!kin || keeps_out) && !crate::provocation::helps(assistance, relation) {
                     continue;
                 }
                 if self.awareness.get(receiver).is_some_and(|a| a.alarms.iter().any(|x| x.owner == about)) {

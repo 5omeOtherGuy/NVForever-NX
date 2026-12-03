@@ -25,8 +25,8 @@ town's side.
   **and** the other actors of the loaded cells, at the position the world keeps for them
   [design: the original's allies reached past the actors near the player; our engine
   measures only drawn actors]. Who among them answers is unchanged (combat-ai.md §12.3:
-  its own kind, or an ally or friend whose Assistance helps the sender; never against its
-  own ally or friend; a coward stays out).
+  its own kind unless Unaggressive and Helps Nobody (#5018), or an ally or friend whose
+  Assistance helps the sender; never against its own ally or friend; a coward stays out).
 - **No cross-faction creature assist bridge** [design, #3459]: narrowed to the HELIOS One
   topology (`CrDogNCRAggressive` -> `CrDogNCRFollow` -> `HeliosExtLvlNCRTrooperGun`), a
   creature (`CREA`) that only fights a foe through an assist grudge for another creature

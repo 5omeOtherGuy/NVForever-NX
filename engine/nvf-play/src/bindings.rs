@@ -104,6 +104,10 @@ pub enum Control {
     Sprint,
     /// Open or close photo mode (NVForever's own; not in the game's INI, `crate::photo_mode`).
     PhotoMode,
+    /// The Pip-Boy glance's previous and next tab (NVForever's own; they act only while the
+    /// glance is up and are Q and E there, [`Control::in_glance`]).
+    GlancePagePrev,
+    GlancePageNext,
     // The Tweaks tab's keys (`crate::tweaks`, docs/design/tweaks.md): none bound unless
     // the player binds them.
     /// Holster the weapon at once (Stewie's Tweaks iHolsterWeaponKey).
@@ -185,7 +189,8 @@ pub enum Control {
 /// maintainer's decision on #3002]; Photo Mode unbound, no key and no controller button,
 /// until the player binds it under Controls, Actions (the pause menu's Photo Mode entry
 /// opens it meanwhile) [design, #3634: the maintainer's decision].
-pub const GAME_CONTROLS: [(Control, &str, u32); 65] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 67] = [
+
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
     (Control::SlideLeft, "Slide Left", 0x001EFF17),
@@ -218,6 +223,9 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 65] = [
     (Control::PipBoyGlance, "Pip-Boy Glance", 0xFFFFFFFF),
     (Control::Sprint, "Sprint", 0xFFFFFFFF),
     (Control::PhotoMode, "Photo Mode", 0xFFFFFFFF),
+    // Q and E, in the glance's input mode only (`Control::in_glance`).
+    (Control::GlancePagePrev, "Glance Previous Page", 0x0010FFFF),
+    (Control::GlancePageNext, "Glance Next Page", 0x0012FFFF),
     (Control::HolsterWeapon, "Holster Weapon", 0xFFFFFFFF),
     (Control::ToggleLight, "Toggle Light", 0xFFFFFFFF),
     (Control::ToggleCrosshair, "Toggle Crosshair", 0xFFFFFFFF),
@@ -258,7 +266,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 65] = [
 /// Where the Tweaks tab's keys start in [`GAME_CONTROLS`]: none is bound unless the
 /// player binds it (`crate::tweaks`), but the console's and the screenshot's at the end
 /// ([`BOUND_EXTRA_CONTROLS`]), bound by default.
-pub const TWEAK_CONTROLS: usize = 32;
+pub const TWEAK_CONTROLS: usize = 34;
 
 /// The controls after the Tweaks tab's that are bound by default: the console and the
 /// screenshot ([`Control::Console`], [`Control::Screenshot`]).
@@ -621,12 +629,13 @@ impl Bindings {
         let old = self.pad_binding(c);
         let mut swapped = Vec::new();
         let swaps = !self.allow_duplicates && p != PadBinding::BuiltIn;
-        for (k, x) in self.pad.iter_mut().filter(|(k, x)| swaps && *k != c && *x == Some(p)) {
+        for (k, x) in self.pad.iter_mut().filter(|(k, x)| *k != c && *x == Some(p) && (if c.in_glance() || k.in_glance() { c.in_glance() && k.in_glance() } else { swaps })) {
             // A split control's built-in place is no binding to hand on to another control.
             *x = match old {
                 Some(PadBinding::BuiltIn) => None,
                 o => o,
             };
+
             swapped.push(*k);
         }
         self.set_pad_binding(c, Some(p));
@@ -710,7 +719,9 @@ impl Bindings {
         let mut swapped = Vec::new();
         // The player's tweak lets two controls share an input [design: docs/design/tweaks.md].
         let swaps = !self.allow_duplicates;
-        for (k, b) in self.map.iter_mut().filter(|(k, _)| swaps && *k != c) {
+        // A glance control and a game control may share an input: the glance's mode holds the
+        // game's controls while it is up. Two glance controls may not.
+        for (k, b) in self.map.iter_mut().filter(|(k, _)| *k != c && (if c.in_glance() || k.in_glance() { c.in_glance() && k.in_glance() } else { swaps })) {
             match input {
                 Input::Key(key) if b.key == Some(key) => b.key = old.key,
                 Input::Mouse(m) if b.mouse == Some(m) => b.mouse = old.mouse,
@@ -792,6 +803,8 @@ pub fn label(c: Control) -> &'static str {
         PipBoyGlance => "Pip-Boy Glance",
         Sprint => "Sprint",
         PhotoMode => "Photo Mode",
+        GlancePagePrev => "Glance: Previous Page",
+        GlancePageNext => "Glance: Next Page",
         HolsterWeapon => "Holster Weapon",
         ToggleLight => "Pip-Boy Light",
         ToggleCrosshair => "Show/Hide Crosshair",
@@ -825,6 +838,16 @@ pub fn label(c: Control) -> &'static str {
         Emote => "Emote",
         Console => "Console",
         Screenshot => "Screenshot",
+    }
+}
+
+impl Control {
+    /// Whether the control belongs to the Pip-Boy glance's input mode (`crate::pipboy::glance`):
+    /// it acts only while the glance is up, and while the glance is up the game's other
+    /// controls do not ([`ControlHold`]). So its key may also be a game control's key, which
+    /// is then idle while the glance is up; but two glance controls never share one.
+    pub fn in_glance(self) -> bool {
+        matches!(self, Control::GlancePagePrev | Control::GlancePageNext)
     }
 }
 
@@ -1736,13 +1759,25 @@ pub struct ControlInput<'w, 's> {
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlHold {
     pub glance_pad: bool,
+    /// The glance is up: its input mode holds every control but walking and the few that
+    /// leave the game ([`ControlHold::glance_keeps`]).
+    pub glance: bool,
 }
 
 impl ControlHold {
     /// Whether `c` is held back now; `controller` says a controller works the controls.
     pub fn holds(&self, c: Control, controller: bool) -> bool {
         use Control::*;
-        self.glance_pad && controller && matches!(c, Hotkey1 | AmmoSwap | Hotkey3 | Hotkey4 | ReadyItem | Jump)
+        (self.glance_pad && controller && matches!(c, Hotkey1 | AmmoSwap | Hotkey3 | Hotkey4 | ReadyItem | Jump))
+            || (self.glance && !Self::glance_keeps(c))
+    }
+
+    /// What the glance's input mode leaves to the game: walking (the mouse is free for the pages), the glance
+    /// key itself, the Pip-Boy (which takes the arm over), and the keys that leave the game
+    /// or save a picture [design]. The glance's own controls are read only by the glance.
+    pub fn glance_keeps(c: Control) -> bool {
+        use Control::*;
+        c.in_glance() || matches!(c, Forward | Back | SlideLeft | SlideRight | Run | AlwaysRun | CrouchSneak | Sprint | Jump | PipBoyGlance | MenuMode | Console | Screenshot | ExitToMainMenu | ExitGame | QuickSave | QuickLoad | ToggleMenus | HideHud)
     }
 }
 
@@ -1794,6 +1829,15 @@ impl ControlInput<'_, '_> {
     /// The free camera or a text field has the keys.
     pub fn suppressed(&self) -> bool {
         self.free_cam.as_ref().is_some_and(|f| f.active) || self.photo.as_ref().is_some_and(|p| p.on) || self.captured()
+    }
+
+    /// The one control the free camera leaves to the player: the Pip-Boy glance (G by the player's binding), so the
+    /// glance can be raised while the camera watches from outside. Its menu stops the camera flying
+    /// (`crate::free_cam::fly`: no other menu open), so the player then walks with W, A, S and D while the
+    /// camera stays where it was put, and G puts it down and the camera flies on [design, #5023].
+    /// Photo mode and a text field keep every key.
+    pub fn free_cam_passes(&self, c: Control) -> bool {
+        c == Control::PipBoyGlance && self.free_cam.as_ref().is_some_and(|f| f.active) && !self.photo.as_ref().is_some_and(|p| p.on) && !self.captured()
     }
 
     /// A text field has the keyboard ([`KeyboardCapture`]).
@@ -1950,7 +1994,7 @@ impl ControlInput<'_, '_> {
     }
 
     pub fn just_pressed(&self, c: Control) -> bool {
-        if self.suppressed() || self.held(c) {
+        if (self.suppressed() && !self.free_cam_passes(c)) || self.held(c) {
             return false;
         }
         let b = self.bindings.get(c);
@@ -2022,7 +2066,7 @@ mod tests {
     fn pipboy_hold() {
         let none = ControlHold::default();
         assert!(!none.holds(Control::Forward, false) && !none.holds(Control::Hotkey1, true));
-        let pad = ControlHold { glance_pad: true };
+        let pad = ControlHold { glance_pad: true, ..default() };
         assert!(pad.holds(Control::Hotkey1, true) && pad.holds(Control::Jump, true));
         assert!(!pad.holds(Control::Hotkey1, false), "the keyboard keeps its hotkeys");
         assert!(!pad.holds(Control::Forward, true), "the glance walks on");
@@ -2316,6 +2360,37 @@ mod tests {
         assert_eq!(b.get(Control::Activate).key, jump);
     }
 
+    /// The glance's tab keys are Q and E in its own input mode: the game controls on Q and E
+    /// (Auto Move, Activate) keep them, and rebinding one side never takes the other's.
+    #[test]
+    fn the_glance_controls_share_keys_with_the_game_but_not_with_each_other() {
+        let mut b = Bindings::game_defaults();
+        assert_eq!((b.get(Control::GlancePagePrev).key, b.get(Control::GlancePageNext).key), (Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
+        assert_eq!((b.get(Control::AutoMove).key, b.get(Control::Activate).key), (Some(KeyCode::KeyQ), Some(KeyCode::KeyE)), "the game keeps its keys");
+        assert!(Control::GlancePagePrev.in_glance() && !Control::Activate.in_glance());
+        // A game control taking the glance's key leaves the glance's alone, and the other way.
+        assert_eq!(b.rebind(Control::Jump, Input::Key(KeyCode::KeyE)), [Control::Activate], "the game's own swap");
+        assert_eq!(b.get(Control::GlancePageNext).key, Some(KeyCode::KeyE));
+        let mut b = Bindings::game_defaults();
+        assert!(b.rebind(Control::GlancePageNext, Input::Key(KeyCode::KeyG)).is_empty());
+        assert_eq!((b.get(Control::GlancePageNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyG), Some(KeyCode::KeyE)));
+        // Two glance controls never share: the Controls tab's swap, also with duplicates allowed.
+        for dup in [false, true] {
+            let mut b = Bindings::game_defaults();
+            b.allow_duplicates = dup;
+            assert_eq!(b.rebind(Control::GlancePagePrev, Input::Key(KeyCode::KeyE)), [Control::GlancePageNext], "duplicates {dup}");
+            assert_eq!((b.get(Control::GlancePagePrev).key, b.get(Control::GlancePageNext).key, b.get(Control::Activate).key), (Some(KeyCode::KeyE), Some(KeyCode::KeyQ), Some(KeyCode::KeyE)));
+        }
+        assert_eq!(Bindings::by_name("Glance Previous Page"), Some(Control::GlancePagePrev));
+        assert!(with_controls("", &b).contains("Glance Next Page="));
+        // A controller button: the same rule.
+        let mut b = Bindings::game_defaults();
+        let p = PadInput::Button(GamepadButton::LeftTrigger);
+        b.set_pad(Control::Jump, Some(p));
+        assert!(b.rebind_pad(Control::GlancePageNext, p).is_empty());
+        assert_eq!(b.pad(Control::Jump), Some(p));
+    }
+
     #[test]
     fn bindings_are_written_by_name_and_read_back() {
         let b = Bindings::game_defaults();
@@ -2411,6 +2486,30 @@ Rumble=1"), "{text}");
         let c = sys.get(app.world()).expect("resources");
         assert!(c.pressed(Control::TogglePov) && c.just_pressed(Control::TogglePov));
         assert!(!c.pressed(Control::Use));
+    }
+
+    /// The free camera keeps the player's keys but the Pip-Boy glance's: G raises the glance while the camera watches
+    /// (its menu then stops the camera flying, `crate::free_cam::fly`); W still flies the camera, not the player.
+    #[test]
+    fn the_free_camera_leaves_the_glance_key_to_the_player() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<KeyboardCapture>();
+        let mut b = Bindings::game_defaults();
+        b.set(Control::PipBoyGlance, Binding { key: Some(KeyCode::KeyG), mouse: None });
+        app.insert_resource(b);
+        let mut free = crate::free_cam::FreeCam::default();
+        (free.on, free.active) = (true, true);
+        app.insert_resource(free);
+        for k in [KeyCode::KeyG, KeyCode::KeyW] {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(k);
+        }
+        let mut sys = bevy::ecs::system::SystemState::<ControlInput>::new(app.world_mut());
+        let c = sys.get(app.world()).unwrap();
+        assert!(c.suppressed());
+        assert!(c.just_pressed(Control::PipBoyGlance), "G raises the glance under the free camera");
+        assert!(!c.just_pressed(Control::Forward) && !c.pressed(Control::Forward), "W flies the camera");
+        app.world_mut().resource_mut::<KeyboardCapture>().0 = true;
+        assert!(!sys.get(app.world()).unwrap().just_pressed(Control::PipBoyGlance), "a text field keeps every key");
     }
 
     #[test]

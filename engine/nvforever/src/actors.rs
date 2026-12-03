@@ -547,6 +547,15 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
                 }
             }
         }
+        // The head's mesh is open at the eyes and the mouth, and the parts behind cast no
+        // shadow (`is_internal_head_part`): its inside closes the openings in the shadow
+        // maps (#5423). Before the tint, whose copy keeps it.
+        if p.role == "head:head" {
+            let mut cache = world.facegen.lock().expect("facegen cache");
+            for (i, _) in part.shapes.iter().enumerate().filter(|(_, s)| !s.cap) {
+                materials[i] = cache.shadow_closed(&mut ctx.models.materials, &materials[i]);
+            }
+        }
         let mut meshes = vec![None; part.shapes.len()];
         if let Some(shape) = &shape {
             let _span = info_span!("actor::facegen_morph").entered();
@@ -630,7 +639,7 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         // The Pip-Boy light's glow shows only with the light on, which is not built, and
         // outfits hold a left sleeve for wearing a Pip-Boy and one for not (actors.md §1.2).
         hidden_shapes.extend(part.shapes.iter().filter_map(|s| s.name.clone().filter(|n| fnv_actor::mesh::hidden_for_pipboy(n, pipboy))));
-        uses.push((pi, PartUse { meshes, part, materials, layers, hidden_shapes, by_ancestor: false }));
+        uses.push((pi, PartUse { meshes, part, materials, layers, hidden_shapes, by_ancestor: false, no_shadow: is_internal_head_part(&p.role) }));
     }
     uses
 }
@@ -773,6 +782,15 @@ pub fn spawn_body(
     Some(spawned.root)
 }
 
+/// The parts inside the head (mouth, both rows of teeth, tongue, eyes; the head part
+/// indices 2-7 of `fnv_actor::resolve::head_part_name`) sit just behind the lips and lids:
+/// their shadow would fall on the face itself, as bands under a lamp (#3868). They cast
+/// none, from lamps or the sun [design]. The head, ears, hair and other head parts (beards)
+/// still cast.
+pub fn is_internal_head_part(role: &str) -> bool {
+    matches!(role, "head:mouth" | "head:teeth_lower" | "head:teeth_upper" | "head:tongue" | "head:left_eye" | "head:right_eye")
+}
+
 /// [`spawn_creature_body`], returning whether anything was drawn.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_creature(
@@ -834,7 +852,7 @@ pub fn spawn_creature_body(
         }
         let materials = part.shapes.iter().map(|s| s.material.clone()).collect();
         let meshes = vec![None; part.shapes.len()];
-        uses.push(PartUse { meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: true });
+        uses.push(PartUse { meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: true, no_shadow: false });
     }
     // The creature's base scale (BNAM) on top of the reference's [hypothesis, §10.1].
     drop(parts_span);
@@ -1106,5 +1124,15 @@ mod tests {
         let p: Vec<f32> = (0..64u32).map(|r| clip_phase(0x0010_4C0C + r)).collect();
         assert!(p.iter().all(|x| (0.0..1.0).contains(x)));
         assert!(p.iter().any(|&x| x < 0.25) && p.iter().any(|&x| x > 0.75));
+    }
+
+    #[test]
+    fn only_the_parts_inside_the_head_cast_no_shadow() {
+        for role in ["head:mouth", "head:teeth_lower", "head:teeth_upper", "head:tongue", "head:left_eye", "head:right_eye"] {
+            assert!(is_internal_head_part(role), "{role}");
+        }
+        for role in ["head:head", "head:ears", "hair", "head_part", "body:upper_body", "armor"] {
+            assert!(!is_internal_head_part(role), "{role}");
+        }
     }
 }

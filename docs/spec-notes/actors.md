@@ -236,6 +236,12 @@ actor meshes`]:
   the idle by default (owner decision 2026-10-09; it was the frozen bind pose before);
   `--actor-pose bind` keeps the bind pose (§7).
 
+- `characters\head\headhuman.nif`'s head shape is open at each eye, at the mouth and at the
+  neck (edges used by one triangle once vertices at one place are welded), and has no
+  NiStencilProperty, so it is drawn from one side [observed: the block decoded, 2026-12-02,
+  #5423; the other head models not checked]. The eye, mouth, teeth and tongue models fill the
+  openings [hypothesis].
+
 ### 1.3 Template flags: audit (2026-10-30)
 
 An actor base (NPC_, CREA) with a template (`TPLT`) takes each group of data whose ACBS
@@ -2110,6 +2116,12 @@ and run with the limping clips. `engine/nvforever/src/limping.rs` (NPCs, creatur
   weapon stance), names the move; when it does not, the sequence name cleaned the same
   way (a trailing `h2h` dropped) does. The first file in name order wins a move. Moves
   without a limping clip keep the standing one.
+- **Not with a weapon drawn** [design: owner 2026-11-30, #5116]: an armed NPC and the
+  player with the weapon out play the weapon's own walk and run, slowed by the leg as
+  before; the limp returns when the weapon is put away. 12 of the 16 `1hp`/`1hm`
+  limping clips hold only root tracks, so the aim clip held the legs still. The original
+  does limp with a pistol out (animation.md §9.5); smoke
+  `first-person-pistol-crippled-leg-no-limp`.
 - **When** [design; hypothesis for the original]: while either Left or Right Mobility
   Condition (actor values 29, 30) is 0 or below. The leg parts of the body part data
   name those two for people and creatures alike [observed: `NVGecko` BPTD, hind legs

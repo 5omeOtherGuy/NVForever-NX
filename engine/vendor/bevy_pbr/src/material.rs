@@ -1651,6 +1651,29 @@ pub fn queue_material_meshes(
             transparent_phase.remove(Entity::PLACEHOLDER, main_entity);
         }
 
+        // NVForever moving transparent sort (#5340, engine/vendor/README.md): a retained
+        // sorted item keeps the mesh centre it was queued with, and a mesh that only moves
+        // is not queued again, so its sort used where it was when last (re)queued. Every
+        // frame, each retained item's centre is taken again from its current transform.
+        for item in transparent_phase.items.values_mut() {
+            refresh_sort_center(
+                &mut item.sorting_info,
+                item.entity.1,
+                &render_mesh_instances,
+                &mesh_assets,
+                maybe_batched_instance_buffers.as_deref(),
+            );
+        }
+        for item in transmissive_phase.items.values_mut() {
+            refresh_sort_center(
+                &mut item.sorting_info,
+                item.entity.1,
+                &render_mesh_instances,
+                &mesh_assets,
+                maybe_batched_instance_buffers.as_deref(),
+            );
+        }
+
         // Fetch the pending mesh material queues for this view.
         let view_pending_mesh_material_queues = pending_mesh_material_queues
             .get_mut(&view.retained_view_entity)
@@ -2210,6 +2233,34 @@ where
     ) {
         render_material_bindings.unload_material(source_asset, bind_group_allocators);
     }
+}
+
+/// NVForever moving transparent sort (#5340): the sort centre of a retained sorted item
+/// from its mesh's current transform; an item without a mesh instance (not a material
+/// mesh) or one always on top keeps what it has.
+fn refresh_sort_center(
+    sorting_info: &mut TransparentSortingInfo3d,
+    main_entity: MainEntity,
+    render_mesh_instances: &RenderMeshInstances,
+    mesh_assets: &RenderAssets<RenderMesh>,
+    maybe_batched_instance_buffers: Option<&BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>,
+) {
+    let TransparentSortingInfo3d::Sorted { mesh_center, .. } = sorting_info else {
+        return;
+    };
+    let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity) else {
+        return;
+    };
+    let Some(mesh) = mesh_assets.get(mesh_instance.mesh_asset_id()) else {
+        return;
+    };
+    *mesh_center = get_mesh_instance_world_from_local(
+        main_entity,
+        mesh_instance.current_uniform_index,
+        render_mesh_instances,
+        maybe_batched_instance_buffers,
+    )
+    .transform_point3(mesh.aabb_center);
 }
 
 /// Returns the world-from-local transform for the given mesh instance.

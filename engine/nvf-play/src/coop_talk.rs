@@ -90,7 +90,7 @@ impl Plugin for CoopTalkPlugin {
                 key: "kill-in-conversation",
                 group: crate::pause::GROUP_MENUS,
                 label: "Players can kill NPCs in conversation",
-                note: "On: a player can hurt and kill an NPC another player is talking to (nothing else can meanwhile). Off: nobody can until the talk ends. The host's choice counts for everyone.",
+                note: "On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends. The host's choice counts for all.",
                 switches: "",
                 get: |w| w.resource::<TalkGuard>().players_may_kill,
                 set: |w, on| {

@@ -1281,7 +1281,12 @@ impl ModelCtx<'_> {
             let (Some(name), Some(Ok(node))) = (&o.name, dec.blocks.get(o.block)) else { continue };
             for &e in node.refs("extra_data").unwrap_or_default() {
                 if let Some(x) = dec.get(e).filter(|x| x.text("name").is_some_and(|n| n.eq_ignore_ascii_case(key))) {
-                    out.extend(x.text("string_data").map(|s| (name.clone(), s.to_string())));
+                    // Every `UPB` string of a node is kept (`actor::add_node_string`,
+                    // #5327); of another key the last, as before.
+                    match x.text("string_data") {
+                        Some(s) if key.eq_ignore_ascii_case("UPB") => crate::actor::add_node_string(&mut out, name, s),
+                        s => out.extend(s.map(|s| (name.clone(), s.to_string()))),
+                    }
                 }
             }
         }
@@ -2315,17 +2320,18 @@ mod bc5_model_tests {
         let off_grid = deferred.resolve("walls/oddbc4.dds");
         let expected = deferred.pbr_set(&aligned).expect("aligned unsigned BC4 is valid on the CPU path");
         assert!(deferred.pbr_set(&off_grid).is_none(), "off-grid unsigned BC4 is refused");
-        assert_eq!(cache.take_workers(&mut images, 1.0), 2);
+        // The loose off-grid file is refused by its header before it is decoded (#5132), so
+        // only the aligned one reaches a worker.
+        assert_eq!(cache.take_workers(&mut images, 1.0), 1);
 
         let snapshot = cache.snapshot(&images);
-        for path in [r"textures\pbr\walls\stone_p.dds", r"textures\pbr\walls\oddbc4_p.dds"] {
-            let (_, format, _) = &snapshot[&(path.to_string(), TextureUsage::Linear)];
-            assert_eq!(*format, TextureFormat::R8Unorm, "both files take the CPU fallback");
-        }
+        let (_, format, _) = &snapshot[&(r"textures\pbr\walls\stone_p.dds".to_string(), TextureUsage::Linear)];
+        assert_eq!(*format, TextureFormat::R8Unorm, "the aligned file takes the CPU fallback");
+        assert!(!snapshot.contains_key(&(r"textures\pbr\walls\oddbc4_p.dds".to_string(), TextureUsage::Linear)), "the refused file was never decoded");
         deferred.cached = Arc::new(snapshot);
 
         // Retire the published worker entries, leaving only the snapshot and the shared
-        // source metadata. The decoded format alone cannot distinguish the two files.
+        // source metadata: the aligned set comes back from the snapshot, the refused one stays refused.
         cache.release(&mut Unused::default(), &ImageHints::default(), 32.0, KeepLimits::default());
         assert_eq!(deferred.workers.entries_len(), 0);
         assert_eq!(deferred.pbr_set(&aligned), Some(expected));

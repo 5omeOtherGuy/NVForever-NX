@@ -364,6 +364,21 @@ after the chain, 0x01013559, is the only one offering Topic002, whose last line 
 the Sink's Central Intelligence chip (the start of All My Friends Have Off Switches).
 Taking the first line would make the Sink unreachable.
 
+A follow-up that repeats its leader. Of the 2,477 follow-up links of FalloutNV.esm two
+lead to a line whose response says, word for word, a response of the line before it
+[observed: `fnvtool dialogue lines --all --text`, 2026-11-30]: Ranger Ghost's first
+greeting 0x0015E605 ("Heard your footsteps…" 1, "You a Courier? …" 2) leads to
+0x0015E608, which holds her choices and end script and only that second response again
+(numbered 2, with its own voice file); the sneaking greeting 0x0015E606 leads there too
+without saying it. Joana's Goodbye 0x0012589A ("Follow me, hon.") leads to the Goodbye
+line 0x001263FA of the same words. In 11 more links the follow-up's response numbers
+overlap its leader's, but the words differ (Colonel Moore, House, the Legate, Yes Man)
+and all are said. Runtime: a follow-up's first responses that only repeat a response
+the line before it said are passed over; with none left the follow-up is said silently
+(its scripts run, it counts as said, the conversation goes on from it) [design, issue
+#5120: the owner heard Ghost say it twice and she is to say it once; what the original
+does is not checked].
+
 ### 3.5 Link From (TCLF)
 
 The wiki: "This can be used to allow many topics to link to this topic" [documented:
@@ -869,6 +884,18 @@ Joe Cobb and Trudy (below).
   result at the start, end result at the end, in game time; only the first response in
   response order is said and timed [documented, above]; Say Once is kept as for SayTo.
   No SayToDone block runs [hypothesis].
+- **A result script that repeats its own line** (issue #4976). [documented] `SayTo`
+  speaks one line to a target, and `Say` speaks one line. [GECK wiki SayTo](https://geckwiki.com/index.php?oldid=39377),
+  [GECK wiki Say](https://geckwiki.com/index.php?oldid=39376).
+  [hypothesis] A `SayTo` from an NPC conversation line's result script with the same
+  speaker, listener and topic refers to the line the conversation is already playing or
+  has just finished. Ignore that speech request and run the rest of the result script at
+  its usual time. Issue #4976 reports the closing line played again just as it ended.
+  The ignored `SayTo` still ends: its SayToDone blocks run in the next frame, as for a
+  `SayTo` that found no line [hypothesis], so a script waiting on them goes on. In a begin
+  result the same rule also keeps the conversation's line from being cut and started
+  again as a plain `SayTo` line [design, follows from the above]. Observer check
+  4976-result-script-says-its-own-line asks the original.
 - **No topic twice** (2026-10-25): "If this box is unchecked, conversations will never use
   the same topic twice (in the same conversation)" [documented: GECK wiki Quest Data Tab,
   Allow Repeated Conversation Topics]. The next line's linked topics leave out one the

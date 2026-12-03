@@ -628,12 +628,38 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   on the next loop, observer check 43, 2026-11-26, #1113.]
 - **ResetQuest keeps a SetQuestDelay override** and zeroes the variables [observed: o41,
   VMQ03aTimer, layer5-captures.md §5.7]; `reset_quest` keeps it (issue #1109).
-- **ResetQuest from another script stops the quest** [observed: o41, called from a job
-  script: GetQuestRunning 0 after it and no GameMode run until StartQuest,
-  layer5-captures.md §5.7]; `reset_quest` stops it (issue #1232). A reset from the
-  quest's own script or stage result leaves it running [hypothesis, not observed: the
-  Emergency Radio, VEFR01NCRGood2EmergencyRadio, resets itself in its MenuMode and goes
-  on to set up the supply drop; observer check 66].
+- **ResetQuest from another script stops a non-start-enabled quest** [observed: o41,
+  VMQ03aTimer called from a job script: GetQuestRunning 0 after it and no GameMode run
+  until StartQuest, layer5-captures.md §5.7]; `reset_quest` stops it (issue #1232).
+  Separately, mcm976 [observed: menu-xml.md §10.1] recorded a running `MCMList` stopping
+  after external reset and already-stopped `MCMList` and `MCMModList` staying stopped.
+  Those observations do not establish the Start Game Enabled flags of either record.
+- **External ResetQuest on a running Start Game Enabled quest** [observed: 2026-11-30,
+  Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN NVSE 57.30, NVForeverCapture 12,
+  staged profile with all ten official masters]. Start a fresh character with
+  `coc GSProspectorSaloonInterior` and run
+  [`w6d_reset_quest_sge_external`](../../tools/capture/jobs/w6d_reset_quest_sge_external.steps.json).
+  The job returns the sampled states through the capture plugin's query readback.
+  The external job sampled `GetQuestRunning`, started the stopped control, sampled again,
+  called `ResetQuest`, and read back immediately and after two frames. `VDeadSea`
+  (`00125E7E`) and `VFreeformGoodsprings` (`00104C66`) stayed running.
+  The non-Start-Game-Enabled control `VMQ03aTimer` (`001446AF`) stopped.
+
+  ```text
+  PROBE|w6d_reset_quest_sge_external|vdeadsea=1,1,1,1|vffgs=1,1,1,1|ctrl_vmq03a=0,1,0,0
+  ```
+
+  Applying the observed result to other Start Game Enabled quests, including the
+  installed MCM quest in #3916, remains [hypothesis]. NVForever leaves a stopped Start
+  Game Enabled quest stopped on reset [design]. Original-game behavior for that case
+  remains open in the
+  [external reset observer check](../handoff/observer-checks/3916-external-reset-quest.md).
+  MCM Extender's
+  `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`
+  §2.5) without a following `StartQuest`. A reset from the quest's own script or stage
+  result leaves it running [hypothesis, not observed: the Emergency Radio,
+  VEFR01NCRGood2EmergencyRadio, resets itself in its MenuMode and goes on to set up the
+  supply drop; observer check 66].
 - **GetSecondsPassed** returns the game time between the start of the instance's
   previous per-frame run (GameMode, ScriptEffectUpdate) and the start of this one, read
   from a clock with 1/64 s resolution [observed: every drop is a multiple of 0.015625 s;
@@ -829,7 +855,11 @@ test checks the name against `functions.json`). Dispatch is by opcode only.
   Get/SetScale, GetLockLevel, GetInCellParam, GetContainer, SetMinimalUse,
   Set/IsInCriticalStage, Set/GetBroadcastState, SetTalkingActivatorActor); inventories
   (RemoveAllTypedItems, AddItemHealthPercent, Mod/SetWeaponHealthPerc, IsWeaponInList,
-  IsWeaponSkillType, ResetInventory, GetContainerInventoryCount, SetItemValue,
+  IsWeaponSkillType, ResetInventory, GetContainerInventoryCount (counts distinct
+  non-zero item entries like `GetNumItems`, not summed stack quantities
+  [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`, `w6d9_32_container_invcount_numitems_invobj_and_allitems`:
+  `PROBE|w6d9_32_container_invcount_numitems_invobj_and_allitems|0(cic=0,num=0)|1(cic=3,num=3)|ord(0000000F,00015169,0000434F,o3=0,neg=0)|arr(all=3,w40=1,a47=1,refs=3)`;
+  no DLL, PDB, or third-party source consulted]), SetItemValue,
   SetQuestObject); magic (AddSpell, RemoveSpell, CastImmediateOnSelf, Dispel,
   DispelAllSpells, IsSpellTarget, HasMagicEffect, ScriptEffectElapsedSeconds); actors
   and factions (IsChild, GetIsCreatureType, SetEssential, SetActorRefEssential,

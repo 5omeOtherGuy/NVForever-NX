@@ -4,7 +4,9 @@ use bevy_ecs::prelude::*;
 use bevy_render::{
     camera::ExtractedCamera,
     diagnostic::RecordDiagnostics,
-    render_resource::{BindGroup, PipelineCache, RenderPassDescriptor, TextureViewId},
+    render_resource::{
+        BindGroup, BlendState, LoadOp, PipelineCache, RenderPassDescriptor, TextureViewId,
+    },
     renderer::{RenderContext, ViewQuery},
     view::ViewTarget,
 };
@@ -12,6 +14,10 @@ use bevy_render::{
 #[derive(Default)]
 pub struct UpscalingBindGroupCache {
     cached: Option<(TextureViewId, BindGroup)>,
+}
+
+fn replaces_output(has_viewport: bool, blend: Option<BlendState>) -> bool {
+    !has_viewport && blend.is_none()
 }
 
 pub fn upscaling(
@@ -60,9 +66,22 @@ pub fn upscaling(
         }
     };
 
-    let Some(out_attachment) = target.out_texture_color_attachment(converted_clear_color) else {
+    let Some(mut out_attachment) = target.out_texture_color_attachment(converted_clear_color)
+    else {
         return;
     };
+    let pipeline = pipeline_cache.get_render_pipeline(upscaling_target.0);
+    // A ready, unscissored replace blit writes every output pixel. Earlier output
+    // is needed for blended or partial views and for the Metal no-pipeline fallback.
+    if pipeline.is_some()
+        && replaces_output(
+            camera.is_some_and(|camera| camera.viewport.is_some()),
+            upscaling_target.1.blend_state,
+        )
+        && matches!(out_attachment.ops.load, LoadOp::Load)
+    {
+        out_attachment.ops.load = LoadOp::Clear(Default::default());
+    }
 
     let pass_descriptor = RenderPassDescriptor {
         label: Some("upscaling"),
@@ -73,7 +92,7 @@ pub fn upscaling(
         multiview_mask: None,
     };
 
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(upscaling_target.0) else {
+    let Some(pipeline) = pipeline else {
         // we need to do some work on the swapchain to avoid uninitialized-drawable
         // artifacts (a pink/magenta screen) on Metal platforms
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -102,4 +121,16 @@ pub fn upscaling(
     }
 
     time_span.end(ctx.command_encoder());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_full_replace_blit_may_clear_previous_output() {
+        assert!(replaces_output(false, None));
+        assert!(!replaces_output(true, None));
+        assert!(!replaces_output(false, Some(BlendState::ALPHA_BLENDING)));
+    }
 }

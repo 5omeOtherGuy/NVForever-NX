@@ -117,7 +117,12 @@ are its own, and a read hole card helps only that player's own hand.]
   stood and the seat is let go with the hand (§1). The table is kept for the others.
 - A guest that loses the host (the session ends) closes its menu; the bet of a hand it
   was in, taken from its chips, is given back [design]. The host that leaves ends the
-  session for everyone, with the same result.
+  session for everyone, with the same result. The refund is kept, not settled as a loss,
+  because a guest cannot tell the host leaving or a lost link (neither is its doing) from
+  its own leaving, and a bet is the player's own chips, never another player's: no one is
+  paid by a hand left unsettled, the guest gets back at most the one bet it put down, and
+  the host's table holds the hand as stood. (The Caravan's stake is different: it is paid
+  to the other player, so a forfeit there is the loser's.)
 - A guest that is turned away (the host's game has no such casino) sees the table's closed
   line and the menu does not open.
 

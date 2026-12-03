@@ -143,7 +143,7 @@ impl Upd {
 const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
 
 /// The Mods page's work-in-progress notice (#ISSUE).
-const MODS_NOTICE: &str = "We're still building the mod manager, and we're updating and fixing it all the time. Some things might not work quite right yet, and parts of it may change from one update to the next.\n\nBack up any mods you can't easily get again, and if something breaks, please let us know on GitHub.";
+const MODS_NOTICE: &str = "The mod manager in this build is an early version, and things will break. It's being overhauled right now, so most of what you see here is going to be replaced.\n\nBecause of that, please don't report bugs with this version of it: we won't be fixing them before the new one lands. Back up any mods you can't easily get again before you use it.";
 /// `[Launcher]` key: the launcher version whose Mods notice was acknowledged.
 const MODS_NOTICE_KEY: &str = "ModsNoticeSeen";
 
@@ -2601,7 +2601,7 @@ impl App {
         }
         egui::Modal::new(egui::Id::unique("mods-notice")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new("Heads up: the mod manager is still early").size(20.0).strong().color(GOLD));
+            ui.label(RichText::new("Heads up: the mod manager is being overhauled").size(20.0).strong().color(GOLD));
             ui.add_space(6.0);
             ui.label(MODS_NOTICE);
             ui.add_space(10.0);

@@ -1,4 +1,4 @@
-//! Co-op: the host's "Extra Co-op Games" choice for the whole party (`nvf_play::extra_games`).
+//! Co-op: the host's "Extra co-op games" choice for the whole party (`nvf_play::extra_games`).
 //!
 //! The host's own row decides; `replication` sends it to each guest (`Effect::Games`, when it
 //! changes and when a guest's stream starts) and stores what a guest hears in

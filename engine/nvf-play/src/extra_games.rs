@@ -1,4 +1,4 @@
-//! "Extra Co-op Games": the one switch for every game NVForever adds that the original game
+//! "Extra co-op games": the one switch for every game NVForever adds that the original game
 //! does not have [design]: arm wrestling, the drinking contest, player against player
 //! Caravan on the interaction wheel, and any new table or wheel game after them. Off by
 //! default, so nothing is added to a game without its players choosing it.
@@ -77,7 +77,7 @@ impl Plugin for ExtraGamesPlugin {
             Setting {
                 key: KEY,
                 group: crate::pause::GROUP_MENUS,
-                label: "Extra Co-op Games",
+                label: "Extra co-op games",
                 note: "On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player), appear. Off: none do. The host's choice counts for all.",
                 switches: "",
                 get: |w| w.resource::<ExtraGames>().own(),

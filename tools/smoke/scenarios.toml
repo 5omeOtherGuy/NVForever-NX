@@ -39083,6 +39083,6 @@ expect = [
   { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
   { text = "lobby: KillTalk", label = "the host's rule is taken" },
   { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
-  { text = "lobby: ExtraGames", label = "the host's Extra Co-op Games row is taken" },
+  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
   { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
 ]

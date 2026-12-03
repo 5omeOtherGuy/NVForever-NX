@@ -1215,8 +1215,8 @@ name = "Русский"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "Слоты колеса эмоций. Выберите слот, затем эмоцию для него."
 "slot" = "слот"
 "this slot" = "этот слот"
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra Co-op Games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
-"Extra Co-op Games" = "Дополнительные кооп-игры"
+# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
+"Extra co-op games" = "Дополнительные кооп-игры"
 "On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "Вкл.: появляются игры, которые добавляет NVForever и которых нет в оригинале (армрестлинг, соревнование в выпивке, «Караван» против игрока). Выкл.: ни одной. Выбор хозяина действует для всех."
-"Extra Co-op Games: {state}" = "Дополнительные кооп-игры: {state}"
-"Extra Co-op Games: games NVForever adds that the original does not have. Off until you choose." = "Дополнительные кооп-игры: игры, которые добавляет NVForever и которых нет в оригинале. Выключены, пока вы их не выберете."
+"Extra co-op games: {state}" = "Дополнительные кооп-игры: {state}"
+"Extra co-op games: games NVForever adds that the original does not have. Off until you choose." = "Дополнительные кооп-игры: игры, которые добавляет NVForever и которых нет в оригинале. Выключены, пока вы их не выберете."

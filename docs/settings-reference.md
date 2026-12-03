@@ -415,7 +415,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   Lobby-only row (docs/design/settings-page.md §0 item 6).
 - Registered in `engine/nvf-play/src/coop_talk.rs`
 
-### `extra-coop-games`: Extra Co-op Games
+### `extra-coop-games`: Extra co-op games
 
 - On the page: On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player),
   appear. Off: none do. The host's choice counts for all.

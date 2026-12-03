@@ -1189,8 +1189,8 @@ name = "Français"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "Les emplacements de la roue d'emotes. Choisissez un emplacement, puis l'emote à y mettre."
 "slot" = "emplacement"
 "this slot" = "cet emplacement"
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra Co-op Games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
-"Extra Co-op Games" = "Jeux coop supplémentaires"
+# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
+"Extra co-op games" = "Jeux coop supplémentaires"
 "On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "Activé : les jeux ajoutés par NVForever, absents de l'original (bras de fer, concours de boisson, Caravan contre un joueur), apparaissent. Désactivé : aucun. Le choix de l'hôte vaut pour tous."
-"Extra Co-op Games: {state}" = "Jeux coop supplémentaires : {state}"
-"Extra Co-op Games: games NVForever adds that the original does not have. Off until you choose." = "Jeux coop supplémentaires : jeux ajoutés par NVForever et absents de l'original. Désactivés tant que vous ne les choisissez pas."
+"Extra co-op games: {state}" = "Jeux coop supplémentaires : {state}"
+"Extra co-op games: games NVForever adds that the original does not have. Off until you choose." = "Jeux coop supplémentaires : jeux ajoutés par NVForever et absents de l'original. Désactivés tant que vous ne les choisissez pas."

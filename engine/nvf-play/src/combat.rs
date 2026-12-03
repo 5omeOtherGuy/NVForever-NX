@@ -1622,6 +1622,14 @@ impl Combat {
     }
 }
 
+/// Whether a co-op guest's game sets off a queued blast itself: only one a player's own
+/// shot, throw or charge caused (`has_cause`), not one a destructible's stage change gave
+/// off (`has_emitter`) or one nobody caused (a mine the plugins placed, a script's): the
+/// host's world decides those [design].
+fn guest_decides(has_cause: bool, has_emitter: bool) -> bool {
+    has_cause && !has_emitter
+}
+
 /// An explosion queued for detonation this frame.
 #[derive(Clone, Copy, Debug)]
 struct QueuedBlast {
@@ -6609,6 +6617,13 @@ fn fly(
     let mut n = 0;
     while let Some(blast_req) = c.boom.pop() {
         let QueuedBlast { id, at, cause, normal, source, emitter } = blast_req;
+        // A co-op guest does not decide the host world's explosions (mines nobody placed,
+        // destructibles, scripts): the host's go to it as `ExplosionFx` of the host's
+        // (nvforever `coop::replication::blasts_in`), and their damage as hits.
+        if stats.relay.is_some() && !guest_decides(cause.is_some(), emitter.is_some()) {
+            debug!("combat: explosion {id}: the host's world's, shown from the host");
+            continue;
+        }
         n += 1;
         if n > MAX_EXPLOSIONS_PER_FRAME {
             warn!("combat: more than {MAX_EXPLOSIONS_PER_FRAME} explosions in one frame; {} left for the next", c.boom.len() + 1);
@@ -8101,6 +8116,14 @@ mod tests {
         assert_eq!(timed_water_impact(heavy, 0.15, false), heavy, "another projectile flying through water without detonating");
         assert_eq!(timed_water_impact(heavy, 0.0, true), heavy, "a crossing due now precedes the same frame's blast");
         assert_eq!(timed_water_impact(Some(WaterImpact::Bullet), 0.15, false), Some(WaterImpact::Bullet));
+    }
+
+    #[test]
+    fn a_guest_sets_off_only_the_blasts_its_own_player_caused() {
+        assert!(guest_decides(true, false), "its grenade, rocket or charge");
+        assert!(!guest_decides(false, false), "a mine of the plugins' or a script's: the host's");
+        assert!(!guest_decides(false, true), "a destructible's own");
+        assert!(!guest_decides(true, true), "a destructible's, though a shot of its own caused the stage change");
     }
 
     #[test]

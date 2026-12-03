@@ -86,17 +86,18 @@
 use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+#[cfg(not(target_os = "horizon"))]
 use bevy::winit::WINIT_WINDOWS;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use bevy::winit::{UpdateMode, WinitSettings};
 use nvf_play::loading::{CoverRequest, Loading, Uncover};
 use nvf_play::save::{LoadRequest, Restoring, SaveWrites};
 use std::path::{Path, PathBuf};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(any(not(any(target_os = "android", target_os = "horizon")), test))]
 use std::time::Duration;
 
 /// Real seconds (and at least [`SETTLE_FRAMES`] frames) the new run stays hidden after
@@ -127,7 +128,7 @@ pub const JOIN_WAIT_SECS: f64 = 30.0;
 /// Seconds past [`SHOW_AFTER_SECS`] the old run still waits for a new run that has
 /// started but not said it is up, before ending itself all the same (#1903)
 /// [engineering choice].
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(any(not(any(target_os = "android", target_os = "horizon")), test))]
 pub const GIVE_UP_MARGIN_SECS: f64 = 15.0;
 
 /// The one test aid the new run keeps (module notes).
@@ -135,7 +136,7 @@ const EXIT_AID: &str = "NVF_PLAY_TEST_HANDOFF_EXIT";
 
 /// How often the old run updates while it waits [engineering choice: often enough to see
 /// the new run's file soon, rarely enough to leave the computer to the new run].
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const WAIT_TICK: Duration = Duration::from_millis(50);
 
 /// Where the old window is, for the new run's arguments.
@@ -171,7 +172,7 @@ pub fn parse_at(s: &str) -> Option<IVec2> {
 
 /// The new run, while this one waits for it. Dropped while still waiting (this run ending
 /// some other way, as by its window being closed), it ends the new run too.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 struct Successor {
     child: Child,
     file: PathBuf,
@@ -182,7 +183,7 @@ struct Successor {
     handed_over: bool,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 impl Drop for Successor {
     fn drop(&mut self) {
         if !self.handed_over && matches!(self.child.try_wait(), Ok(None)) {
@@ -211,7 +212,7 @@ pub fn mark_started(ready: &Path) -> std::io::Result<()> {
 /// Whether the old run, still waiting for a new run that is running, stops waiting and
 /// ends (#1903): `Some(why)` when the new run never said it started as a handoff run, or
 /// has not said it is up well past the time it shows itself anyway.
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(any(not(any(target_os = "android", target_os = "horizon")), test))]
 fn give_up(waited_secs: f64, joined: bool) -> Option<&'static str> {
     if !joined && waited_secs >= JOIN_WAIT_SECS {
         Some("it did not start as a handoff run (no start marker)")
@@ -231,7 +232,7 @@ enum Leaving {
     Asked(Option<LoadRequest>),
     /// The screen is up since this many frames.
     Covered(Option<LoadRequest>, u32),
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "horizon")))]
     Waiting(Successor),
     /// The new run is up: this one ends after this frame's `Last` ([`EndNow`]).
     HandedOver,
@@ -249,7 +250,7 @@ impl Handoff {
     pub fn leaving(&self) -> bool {
         match &self.0 {
             Leaving::Covered(..) | Leaving::HandedOver => true,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "horizon")))]
             Leaving::Waiting(_) => true,
             _ => false,
         }
@@ -277,7 +278,7 @@ pub fn new_run_args(keep: &[String], what: Option<&LoadRequest>, placement: Opti
 
 /// A successor keeps its profile and measuring aids, but does not repeat the
 /// script clock or driving aids from the run that requested the handoff.
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(any(not(any(target_os = "android", target_os = "horizon")), test))]
 fn remove_driving_aids(command: &mut std::process::Command, keys: impl IntoIterator<Item = std::ffi::OsString>) {
     for key in keys {
         if key.to_str().is_some_and(|key| key == "NVF_PLAY_AIDS_FROM_SCRIPTS" || (nvf_play::drives_run(key) && key != EXIT_AID)) {
@@ -296,6 +297,13 @@ fn destination_of(r: &LoadRequest, here: nvf_play::Location) -> Option<fnv_world
     })
 }
 
+/// [Horizon] No winit window to ask: the console's screen is the window, at its own size.
+#[cfg(target_os = "horizon")]
+fn placement(window: &Window, _entity: Entity) -> Placement {
+    Placement { at: None, size: UVec2::new(window.resolution.physical_width(), window.resolution.physical_height()), maximized: false }
+}
+
+#[cfg(not(target_os = "horizon"))]
 fn placement(window: &Window, entity: Entity) -> Placement {
     let size = UVec2::new(window.resolution.physical_width(), window.resolution.physical_height());
     WINIT_WINDOWS.with_borrow(|windows| match windows.get_window(entity) {
@@ -342,11 +350,11 @@ pub fn leave(
     (writes, hold): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>),
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover): (MessageWriter<CoverRequest>, MessageWriter<Uncover>),
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "horizon")))]
     mut exit: MessageWriter<AppExit>,
     location: Res<nvf_play::Location>,
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "horizon")))]
     mut winit: ResMut<WinitSettings>,
     _main_thread: NonSendMarker,
 ) {
@@ -376,7 +384,7 @@ pub fn leave(
         // A co-op follower (`--pilot-follow`, a test run) has nothing to play once its
         // lobby ends: the run ends instead of starting a new one at the main menu, which
         // stood there until its time ran out (the co-op pilot sweep, 2026-12-01 [observed]).
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "horizon")))]
         Leaving::Covered(None, _) if crate::command_line().iter().any(|a| a == "--pilot-follow") => {
             info!("load: a co-op follower going to the main menu: the run ends");
             *h = Leaving::HandedOver;
@@ -387,7 +395,7 @@ pub fn leave(
             let _ = std::fs::remove_file(&file);
             let _ = std::fs::remove_file(started_marker(&file));
             let keep = crate::restart_args(&crate::command_line());
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "horizon"))]
             {
                 // Android has no executable to spawn. The private launcher kills only
                 // this app's :game process before starting a fresh NativeActivity.
@@ -395,12 +403,20 @@ pub fn leave(
                 let mut args = new_run_args(&keep, r.as_ref(), None, &file);
                 args.truncate(args.len() - 2);
                 args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
+                #[cfg(target_os = "android")]
                 match crate::android::restart(&args) {
                     Ok(()) => { *h = Leaving::HandedOver; }
                     Err(error) => { warn!("load: {error}; staying"); uncover.write(Uncover); }
                 }
+                // Horizon: one process per title and no launcher to restart it; stay.
+                #[cfg(target_os = "horizon")]
+                {
+                    let _ = args;
+                    warn!("load: a fresh run is not possible on Horizon; staying");
+                    uncover.write(Uncover);
+                }
             }
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "horizon")))]
             let started = {
                 let mut args = new_run_args(&keep, r.as_ref(), window.single().ok().map(|(e, w)| placement(w, e)), &file);
                 args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
@@ -415,7 +431,7 @@ pub fn leave(
                         cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))
                     })
             };
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "horizon")))]
             match started {
                 Ok(child) => {
                     info!("load: handing over to a new run with {}", r.as_ref().map_or("--menu".to_string(), |r| format!("--load {}", r.path.display())));
@@ -429,7 +445,7 @@ pub fn leave(
                 }
             }
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "horizon")))]
         Leaving::Waiting(mut s) => {
             // The new run's process must still be alive: the old run is the player's game
             // until then, and if the new one has died the old one stays (below). Whether the
@@ -509,7 +525,7 @@ fn end_now(world: &mut World) {
         // Android's private restart activity owns termination and relaunch ordering.
         // The log lines still queued (log_queue.rs): the writer threads end with the process.
         crate::crash::flush_logs();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "horizon")))]
         std::process::exit(0);
     }
 }

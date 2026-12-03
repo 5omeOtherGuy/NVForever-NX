@@ -978,8 +978,10 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
     let battle = job.battle();
     let sweep = job.sweep.clone();
     app.init_resource::<runtime::Captured>()
-        .insert_resource(Runtime::new(job, start))
-        .insert_resource(bevy::winit::WinitSettings::continuous());
+        .insert_resource(Runtime::new(job, start));
+    // Horizon: no winit; bevy_horizon's loop already runs every frame.
+    #[cfg(not(target_os = "horizon"))]
+    app.insert_resource(bevy::winit::WinitSettings::continuous());
     if battle {
         // The view goes to the free camera before the play mode's physics set puts it there
         // (`nvf_play::free_cam::fly`, after `control::place_camera`).

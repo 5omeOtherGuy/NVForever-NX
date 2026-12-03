@@ -316,6 +316,10 @@ mod walk_probe;
 mod water;
 mod weapon_models;
 mod wind_dust;
+#[cfg(not(target_os = "horizon"))]
+mod window_icon;
+#[cfg(target_os = "horizon")]
+#[path = "window_icon_horizon.rs"]
 mod window_icon;
 mod window_mode;
 mod keep_awake;

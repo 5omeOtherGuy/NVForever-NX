@@ -3,7 +3,9 @@ use super::report::{self, Conditions, Frame, GpuSample, Process, QualityTier, Sc
 use super::Job;
 use crate::sky::SkyState;
 use crate::world::WorldData;
-use bevy::diagnostic::{DiagnosticsStore, SystemInfo};
+use bevy::diagnostic::DiagnosticsStore;
+#[cfg(not(target_os = "horizon"))]
+use bevy::diagnostic::SystemInfo;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsRecorded;
@@ -502,7 +504,11 @@ impl Inputs<'_, '_> {
         overlay: bool,
     ) -> Result<Conditions, String> {
         let window = self.window.single().map_err(|e| e.to_string())?;
+        #[cfg(not(target_os = "horizon"))]
         let cpu = SystemInfo::default().cpu;
+        // Horizon: no sysinfo; the console's CPU is always the same four Cortex-A57.
+        #[cfg(target_os = "horizon")]
+        let cpu = String::from("Nintendo Switch (4x Cortex-A57)");
         let adapter = self.adapter.as_deref();
         Ok(Conditions {
             cpu: (!cpu.is_empty()).then_some(cpu),

@@ -353,6 +353,8 @@ impl Plugin for SplitPlugin {
             let socket = bind_relay().and_then(|s| s.set_nonblocking(true).map(|_| s)).map_err(|e| warn!("split: no controller relay: {e}")).ok();
             // This PC's keyboard and mouse are player 1's, whichever window has the focus
             // (module notes, Focus): dropped before anything in this game sees them.
+            // Horizon has no winit (and no PC keyboard or mouse to drop).
+            #[cfg(not(target_os = "horizon"))]
             bevy::winit::hardware_input::set_ignored(true);
             info!("split: player 2's game ignores this PC's keyboard and mouse (they are player 1's); it plays the controller player 1's game relays");
             app.insert_resource(nvf_play::audio_out::SplitSound::default()).insert_resource(nvf_play::split_screen::PlayerTwo).insert_resource(P2 { dir, socket, guard: PadGuard::default(), pad: None, last: PadState::default(), owner: None, mine: None, placed: None, half: None, p1_seen: 0.0, file_at: f32::NEG_INFINITY, picker: Picker::Waiting, restacked: false })
@@ -1853,7 +1855,10 @@ fn p2_count_input(
     if !input_log_due(n.logs, now - n.logged_at) {
         return;
     }
+    #[cfg(not(target_os = "horizon"))]
     let dropped = bevy::winit::hardware_input::dropped();
+    #[cfg(target_os = "horizon")]
+    let dropped = 0;
     let reached = n.keys + n.buttons + n.motion;
     if reached > 0 {
         warn!("split: input: {} key, {} mouse button and {} mouse move events from this PC reached player 2's game", n.keys, n.buttons, n.motion);

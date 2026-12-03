@@ -26,7 +26,8 @@
 //! - **Made, Refused** (`Loose`), and any change ([`crate::repl::kind::CHANGES`]): the
 //!   host's only; dropped from a guest.
 //! - **Blast** ([`check_blast`]): `explosion` not 0, the position finite and within
-//!   [`BLAST_REACH`] of the guest's feet by its last accepted state. The rate is the
+//!   [`BLAST_REACH`] of the guest's feet by its last accepted state, and, when the host
+//!   knows its forms, an explosion record. The rate is the
 //!   guard's (a burst of 12, 6 a second).
 //! - **Effects**: a guest's effects item holds the syncing screen's ask
 //!   (`Effect::Sync { done: false }`) alone; any other effect is the host's only. The
@@ -64,9 +65,10 @@ pub const CARRY_REACH: f32 = 1_500.0;
 /// How far from the guest's feet a dropped item may come to rest, game units [design: a
 /// drop and a throw radius].
 pub const DROP_REACH: f32 = 1_000.0;
-/// How far from the guest's feet an explosion of its may go off, game units [design: a
-/// launcher's range and a grenade's throw, and the state's lag].
-pub const BLAST_REACH: f32 = 12_000.0;
+/// How far from the guest's feet an explosion of its may go off, game units [design: the
+/// longest flight of a launcher's or a thrown shot and the state's lag, with room to
+/// spare: a refusal counts against the guest, so it is for what no game's shot reaches].
+pub const BLAST_REACH: f32 = 30_000.0;
 /// The most of one item a drop may hold [design: one stack].
 pub const DROP_COUNT_MAX: i32 = 65_535;
 /// The most references one digest item may name [design: a crowded area's digest goes
@@ -86,6 +88,7 @@ pub mod why {
     pub const DROP_REACH: &str = "drop out of reach";
     pub const DROP_ITEM: &str = "drop not an item";
     pub const BLAST_REACH: &str = "blast out of reach";
+    pub const BLAST_FORM: &str = "blast not an explosion";
     pub const EFFECTS_ONE: &str = "effects item not one ask";
     pub const DIGEST_REFS: &str = "digest too long";
     pub const REVIVE_BY: &str = "revive by another";
@@ -187,6 +190,9 @@ pub fn check_loose(ctx: &Ctx, l: &Loose) -> Verdict {
 pub fn check_blast(ctx: &Ctx, b: &Blast) -> Verdict {
     if b.explosion == 0 || !finite(&b.pos) {
         return Verdict::Drop(Reason::Bounds);
+    }
+    if ctx.forms.is_some_and(|f| !f.explosion(b.explosion)) {
+        return rule(why::BLAST_FORM);
     }
     let Some(last) = ctx.last else { return rule(why::NO_STATE) };
     if distance(b.pos, last.feet) > BLAST_REACH {
@@ -336,6 +342,9 @@ mod tests {
         fn item(&self, form: u32) -> bool {
             form != BAD
         }
+        fn explosion(&self, form: u32) -> bool {
+            form != BAD
+        }
     }
 
     fn last(weapon: u32, at: Instant) -> LastState {
@@ -479,10 +488,12 @@ mod tests {
     #[test]
     fn a_guests_blast_goes_off_near_it() {
         let now = Instant::now();
-        let c = ctx(Kind::Item(kind::BLAST), Some(last(0, now)), now, None);
+        let c = ctx(Kind::Item(kind::BLAST), Some(last(0, now)), now, Some(&Forms));
         let at = |pos| Blast { explosion: 0x0001_540D, pos, look: Blast::OWN };
         assert_eq!(check_blast(&c, &at([500.0, 0.0, 100.0])), Verdict::Accept);
         assert_eq!(check_blast(&c, &at([50_000.0, 0.0, 100.0])), refused(why::BLAST_REACH));
+        assert_eq!(check_blast(&c, &at([20_000.0, 0.0, 100.0])), Verdict::Accept, "a long rocket flight is no one's fault");
+        assert_eq!(check_blast(&c, &Blast { explosion: BAD, ..at([0.0; 3]) }), refused(why::BLAST_FORM));
         assert_eq!(check_blast(&c, &at([f32::INFINITY, 0.0, 0.0])), Verdict::Drop(Reason::Bounds));
         assert_eq!(check_blast(&c, &Blast { explosion: 0, ..at([0.0; 3]) }), Verdict::Drop(Reason::Bounds));
         assert_eq!(check_blast(&ctx(Kind::Item(kind::BLAST), None, now, None), &at([0.0; 3])), refused(why::NO_STATE));

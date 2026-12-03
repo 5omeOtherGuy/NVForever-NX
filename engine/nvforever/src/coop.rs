@@ -1064,6 +1064,9 @@ impl FormCheck for HostForms {
     fn item(&self, form: u32) -> bool {
         self.sig(form).is_some_and(|s| ITEM_SIGS.contains(&s))
     }
+    fn explosion(&self, form: u32) -> bool {
+        self.sig(form) == Some(*b"EXPL")
+    }
     fn actor(&self, reference: u32) -> bool {
         // By the placed reference's own signature: ACHR and ACRE, whatever the base is (an
         // NPC_ or CREA, or a leveled LVLN or LVLC, which is most generic NPCs and creatures).

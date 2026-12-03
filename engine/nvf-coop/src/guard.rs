@@ -196,6 +196,11 @@ pub trait FormCheck: Send + Sync {
         let _ = form;
         true
     }
+    /// An explosion record (EXPL). By default every form passes.
+    fn explosion(&self, form: u32) -> bool {
+        let _ = form;
+        true
+    }
     /// A placed actor: a reference of the plugins' to an NPC or creature, leveled or not.
     /// By default none is known.
     fn actor(&self, reference: u32) -> bool {

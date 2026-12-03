@@ -553,6 +553,10 @@ pub struct ExplosionFx {
     pub normal: Option<V3>,
     /// How it is drawn.
     pub look: ExplosionLook,
+    /// A mine's blast (`crate::mines`): every game that has the mine sets it off by its
+    /// own bodies, so co-op does not pass it on unless someone placed the mine
+    /// (`nvforever::coop::replication::blasts_out`).
+    pub mine: bool,
     /// A body part's own blast as it is blown apart or severed (its BPTD's explodable or
     /// severable explosion, nvforever `dismember`), not a weapon's or a mine's: it shakes
     /// the view only with the Gore Shake setting on (`crate::shake`).
@@ -1318,6 +1322,9 @@ pub struct Combat {
     boom: Vec<QueuedBlast>,
     /// The explosions Meltdown gives off, for the No Self Meltdown Damage tweak [design: docs/design/tweaks.md].
     meltdowns: HashSet<FormId>,
+    /// The mines that went off and whose blast has not yet been shown: its explosion and
+    /// place. A mine blast's [`ExplosionFx::mine`] is set from this.
+    mine_blasts: Vec<(FormId, V3)>,
     /// Debris of destroyed objects for the engine to throw (nvforever `dismember.rs`).
     pub debris: Vec<ObjectDebris>,
     cycle: Option<Cycle>,
@@ -1473,6 +1480,7 @@ impl Combat {
             blows: 0,
             boom: Vec::new(),
             meltdowns: HashSet::new(),
+            mine_blasts: Vec::new(),
             debris: Vec::new(),
             cycle: None,
             kick: Kick::default(),
@@ -1615,6 +1623,7 @@ impl Combat {
     /// A mine goes off (`crate::mines`): its explosion at `at`, its blast the hits of
     /// `by` (the actor who put it down and that weapon), when someone did.
     pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
+        self.mine_blasts.push((explosion, at));
         self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None, emitter: None });
     }
 }
@@ -6632,7 +6641,8 @@ fn fly(
             water_thrown_up(at, Some(surface), ground.as_ref().map(|g| g.point[2]), reach).is_some()
         });
         let look = if water.is_some() { ExplosionLook::Hidden } else { ExplosionLook::Own };
-        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false });
+        let mine = c.mine_blasts.iter().position(|(m, p)| *m == id && *p == at).map(|i| c.mine_blasts.swap_remove(i)).is_some();
+        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, mine });
         if let Some((surface, receiver)) = water {
             let point = [at[0], at[1], surface];
             let blast = SurfaceBlast { radius: x.radius, depth: surface - at[2], reach };
@@ -6640,7 +6650,7 @@ fn fly(
             stats.water_blasts += 1;
             info!("combat: explosion {} throws up water at ({:.0}, {:.0}, {:.0}), {:.0} units from the surface", x.edid.as_deref().unwrap_or("?"), point[0], point[1], point[2], (at[2] - surface).abs());
             // No one's: it is not heard as a second blast (detection hears the blast's).
-            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false });
+            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, mine: false });
             if let Some(splash) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&WATER_EXPLOSION)) {
                 for sound in splash.sound_1.into_iter().chain(splash.sound_2) {
                     effects.0.write(PlaySound { sound, at: Some(point) });
@@ -8372,6 +8382,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: Some(cycle.clone()),
                 kick: Kick::default(),
@@ -8598,6 +8609,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: None,
                 kick: Kick::default(),
@@ -8965,6 +8977,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: None,
                 kick: Kick::default(),
@@ -9305,6 +9318,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: None,
                 kick: Kick::default(),

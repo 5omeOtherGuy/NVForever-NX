@@ -2805,7 +2805,7 @@ four
     /// it) must not end split screen; Back must.
     #[test]
     fn player_2s_picker_ends_split_screen_on_back_only() {
-        use nvf_play::pause::{Page, PageRequest, LOAD_PAGE_BACK};
+        use nvf_play::pause::{Page, PageRequest, LOAD_PAGE_BACK, LOAD_PAGE_PICKED};
         use std::sync::atomic::Ordering;
         let dir = std::env::temp_dir().join(format!("nvf-split-picker-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

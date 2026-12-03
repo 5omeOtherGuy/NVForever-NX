@@ -809,6 +809,8 @@ struct Pilot {
     /// For a `say_info` kept company: how many lines had been begun when the chain (in
     /// a campaign, the first chain) began, and since when the speaker has stood where it stands.
     mark: u64,
+    /// The completion count at the same point as `mark`.
+    completed_mark: u64,
     /// The lines begun when a `dialogue_package` step began (`Seen::lines_begun`).
     step_lines: u64,
     /// Where the player last stood when a path was found from there: put back there when
@@ -922,6 +924,7 @@ impl Pilot {
             given_up: Vec::new(),
             mark_items: 0,
             mark: 0,
+            completed_mark: 0,
             step_lines: 0,
             walked_from: None,
             ai_due: Vec::new(),
@@ -3003,6 +3006,193 @@ fn stash_weight(g: &mut Game, below: f64) -> Option<(FormId, f32, usize, f64)> {
     Some((chest.0, chest.1, moved, g.world.carried_weight(player).unwrap_or(0.0)))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SayInfoStatus {
+    Waiting,
+    DialogueLine,
+    WorldSpeech { paused: bool },
+    Complete,
+}
+
+fn say_info_status(g: &Game, info: FormId, begun_mark: u64, completed_mark: u64) -> SayInfoStatus {
+    let in_dialogue = g.dialogue.as_ref().and_then(|c| c.line.as_ref()).is_some_and(|l| l.info == info);
+    if g.dialogue_view().info(&info).is_some_and(|def| def.responses.len() > 1) {
+        if g.softlock_seen.completed_lines_since(completed_mark).any(|line| line == info) {
+            SayInfoStatus::Complete
+        } else if in_dialogue {
+            SayInfoStatus::DialogueLine
+        } else if g.speech.iter().any(|line| line.info == info && !line.remote) {
+            SayInfoStatus::WorldSpeech { paused: g.dialogue.is_some() }
+        } else {
+            SayInfoStatus::Waiting
+        }
+    } else if in_dialogue || g.softlock_seen.lines_since(begun_mark).any(|line| line == info) {
+        SayInfoStatus::Complete
+    } else {
+        SayInfoStatus::Waiting
+    }
+}
+
+#[cfg(test)]
+mod say_info_completion_tests {
+    use super::*;
+    use bevy::ecs::system::SystemState;
+    use fnv_game::{GameData, data::{Compiled, InfoDef, Response}, dialogue::{Choice, Conversation}, game::GameEnv};
+    use fnv_script::{ScriptKind, ScriptUnit, UnitOwner};
+
+    const INFO: FormId = FormId(1);
+    const TOPIC: FormId = FormId(2);
+
+    fn with_line(responses: u8, test: impl FnOnce(&mut Game<'static>)) {
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let functions = schemas.join("script/functions.json");
+        let catalogue = serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms: &'static _ = Box::leak(Box::new(fnv_sim::FormStore::default()));
+        let mut placed = fnv_sim::RefTable::default();
+        let other = crate::outfits::tests::placed_ref(4, *b"ACHR");
+        placed.refs.insert(other.id, other);
+        let refs: &'static _ = Box::leak(Box::new(placed));
+        let mut data = GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, refs);
+
+        let world = || fnv_sim::World::new(forms, refs, Default::default());
+        let source = "DisablePlayerControls";
+        let (unit, program) = {
+            let g = Game::new(&data, world(), Default::default());
+            let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g: &g });
+            assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+            let decoded = fnv_script::decode(&compiled.bytes, &data.table);
+            let unit = ScriptUnit {
+                plugin: "fixture".into(), owner: UnitOwner::Other { sig: "INFO".into(), form: INFO.0, ordinal: 0 },
+                kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
+                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+            };
+            (unit, decoded.program)
+        };
+        let end = data.units.len();
+        data.units.push(Compiled::new(unit, program, 0));
+        data.infos.insert(INFO, InfoDef {
+            topic: Some(TOPIC), end: Some(end), response_chars: vec![10; usize::from(responses)],
+            responses: (1..=responses).map(|number| Response { number, text: "Test line.".into(), ..Default::default() }).collect(),
+            ..Default::default()
+        });
+        let mut g = Game::new(Box::leak(Box::new(data)), world(), Default::default());
+        let actor = FormId::PLAYER_REF;
+        g.world.get(actor).unwrap();
+        g.dialogue = Some(Conversation {
+            actor, through: None, line: None, topic_list: true, lines: 0, then: None, ending: false,
+            choices: vec![Choice { topic: TOPIC, info: INFO, chars: 0, prompt: false, goodbye: false, darkened: false, challenge: None, dumb: false }],
+        });
+        assert_eq!(g.choose(0).unwrap(), INFO);
+        test(&mut g);
+    }
+
+    #[test]
+    fn multiple_responses_wait_for_the_end_result_script() {
+        with_line(2, |g| {
+            for response in 0..2 {
+                assert_eq!(g.dialogue.as_ref().unwrap().line.as_ref().unwrap().response, response);
+                assert_eq!(say_info_status(g, INFO, 0, 0), SayInfoStatus::DialogueLine);
+                assert!(!g.player.controls_disabled[0]);
+                assert!(g.skip_response());
+            }
+            assert!(g.player.controls_disabled[0]);
+            assert_eq!(say_info_status(g, INFO, 0, 0), SayInfoStatus::Complete);
+            assert_eq!(say_info_status(g, INFO, 0, g.softlock_seen.lines_completed), SayInfoStatus::Waiting);
+        });
+    }
+
+    #[test]
+    fn leaves_unrelated_dialogue_and_waits_for_world_speech_result() {
+        with_line(2, |g| {
+            let mut dialogue = g.dialogue.take().unwrap();
+            dialogue.actor = FormId(4);
+            dialogue.line = None;
+            dialogue.choices = vec![Choice { topic: FormId(5), info: FormId(6), chars: 0, prompt: false, goodbye: false, darkened: false, challenge: None, dumb: false }];
+            g.dialogue = Some(dialogue);
+            let speaker = FormId::PLAYER_REF;
+            let duration = g.line_seconds(speaker, INFO);
+            g.speech.push(serde_json::from_value(json!({
+                "speaker": speaker, "topic": TOPIC, "info": INFO, "remaining": duration
+            })).unwrap());
+            g.cfg.frame_seconds = 0.25;
+            g.tick();
+            assert_eq!(g.speech[0].remaining, duration);
+            assert!(!g.player.controls_disabled[0]);
+
+            let forms = g.world.forms;
+            let refs = g.world.placed;
+            let mut script = nvf_play::script::fixtures::over_plugins(&[]);
+            std::mem::swap(g, &mut script.rt.as_mut().unwrap().game);
+            let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+            std::mem::swap(&mut sim.world, &mut script.rt.as_mut().unwrap().game.world);
+
+            let mut app = App::new();
+            app.add_message::<nvf_play::wait::OpenWait>()
+                .add_message::<nvf_play::wait::WaitInput>()
+                .add_message::<nvf_play::terminal::TerminalInput>()
+                .add_message::<TravelRequest>()
+                .add_message::<nvf_play::world_sounds::Activated>();
+            let mut writers = SystemState::<(
+                MessageWriter<nvf_play::wait::OpenWait>,
+                MessageWriter<nvf_play::wait::WaitInput>,
+                MessageWriter<nvf_play::terminal::TerminalInput>,
+                MessageWriter<TravelRequest>,
+                MessageWriter<nvf_play::world_sounds::Activated>,
+            )>::new(app.world_mut());
+            let (mut wait_open, mut wait_input, mut terminal_input, mut travel, mut activated) = writers.get_mut(app.world_mut()).unwrap();
+            let mut hands = Hands {
+                script: &mut script, sim: &mut sim, phys: &mut PhysState::default(),
+                player: &mut Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None },
+                intent: &mut MoveIntent::default(), control: &mut PlayerControl::default(),
+                locks: &ControlLocks::default(), location: &Location { world: 0, interior: None },
+                target: &Target::default(), nav: None, world: &crate::outfits::tests::empty_world_data(),
+                doors: &nvf_play::doors::Doors::default(), in_menu: false,
+                wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
+                terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
+                travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.25,
+            };
+            let mut pilot = Pilot::new(Vec::new(), None, true);
+            pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some("player".into()), force: false });
+            pilot.phase = Phase::Walk(walk_to(hands.here(), Some(speaker), NEAR_TARGET, 0.0, hands.feet()));
+            assert_eq!(step(&mut pilot, &mut hands), None);
+            assert_eq!(hands.game(|g| g.dialogue.is_none()), Some(true));
+            hands.game(|g| g.tick());
+            assert_eq!(hands.game(|g| g.speech[0].remaining), Some(duration - 0.25));
+            let mut second_response = false;
+            for _ in 0..(duration / 0.25).ceil() as usize {
+                let Some(response) = hands.game(|g| g.speech.first().map(|line| line.response)).flatten() else { break };
+                second_response |= response == 1;
+                assert_eq!(step(&mut pilot, &mut hands), None);
+                assert_eq!(hands.game(|g| g.player.controls_disabled[0]), Some(false));
+                hands.game(|g| g.tick());
+            }
+            assert!(second_response);
+            assert_eq!(hands.game(|g| g.player.controls_disabled[0]), Some(true));
+            assert_eq!(step(&mut pilot, &mut hands), Some(None));
+            assert!(pilot.headless.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_cut_short_multi_response_info_is_not_complete() {
+        with_line(2, |g| {
+            assert!(g.end_dialogue());
+            assert_eq!(say_info_status(g, INFO, 0, 0), SayInfoStatus::Waiting);
+            assert!(!g.player.controls_disabled[0]);
+        });
+    }
+
+    #[test]
+    fn single_response_info_still_counts_when_it_begins() {
+        with_line(1, |g| {
+            assert_eq!(say_info_status(g, INFO, 0, 0), SayInfoStatus::Complete);
+            assert!(!g.player.controls_disabled[0]);
+        });
+    }
+}
+
 /// The conversation's lines are skipped after [`SKIP_AFTER`] s each. Whether a line is
 /// being said.
 fn hear(p: &mut Pilot, h: &mut Hands) -> bool {
@@ -3832,10 +4022,8 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             shoot_object(p, h, &target, &weapon, &a)
         }
         Action::SayInfo { info, speaker: Some(speaker), .. } if p.campaign => {
-            // Begun since the chain began, not since this step did: the game does not wait
-            // for the chain's steps, and a line said while an earlier step was still being
-            // carried out is said (Sunny's lines at the wells came during the fights; the
-            // player then stood by her for two minutes a line, asking her what was up).
+            // Lines said during earlier steps of the chain count, including Sunny's lines
+            // at the wells during the fights. Multi-response lines count at completion.
             if matches!(p.phase, Phase::Begin) {
                 let (r, place) = match h.place_of(speaker) {
                     Ok(x) => x,
@@ -3850,12 +4038,19 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 let w = walk_to(place, Some(r), NEAR_TARGET, p.now, h.feet());
                 p.phase = Phase::Walk(w);
             }
-            let mark = p.mark;
-            let begun = h.game(|g| runner::resolve(g, info).is_ok_and(|i| g.softlock_seen.lines_since(mark).any(|l| l == i) || g.dialogue.as_ref().and_then(|c| c.line.as_ref()).is_some_and(|l| l.info == i)));
-            if begun == Some(true) {
-                info!("pilot: step {}: {speaker} has said {info} ({:.1} s into the step)", p.i, p.now - p.step_from);
-                p.phase = Phase::Begin;
-                return Some(None);
+            let status = h.game(|g| runner::resolve(g, info).ok().map(|wanted| say_info_status(g, wanted, p.mark, p.completed_mark))).flatten();
+            match status {
+                Some(SayInfoStatus::Complete) => {
+                    info!("pilot: step {}: {speaker} has said {info} ({:.1} s into the step)", p.i, p.now - p.step_from);
+                    p.phase = Phase::Begin;
+                    return Some(None);
+                }
+                Some(SayInfoStatus::DialogueLine) => {
+                    hear(p, h);
+                    return None;
+                }
+                Some(SayInfoStatus::WorldSpeech { paused: false }) => return None,
+                _ => {}
             }
             // The wait for the line counts from when the player stood beside the speaker,
             // not from the step's start: a long walk, a fight or a stuck stretch on the way
@@ -3878,6 +4073,12 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 let r = h.game(|g| runner::apply_now(g, &mut applier, &a));
                 p.applier = applier;
                 return Some(r.and_then(|r| r.err()));
+            }
+            // A conversation can hold a world line even at its choice list. Leave it
+            // as a player does, with the usual say_info fallback still in force.
+            if status == Some(SayInfoStatus::WorldSpeech { paused: true }) {
+                leave_talk(p, h, false);
+                return None;
             }
             // Its other lines are heard out (and skipped) on the way.
             let saying = hear(p, h);
@@ -5260,7 +5461,7 @@ fn drive(
         // In a campaign a line said in an earlier chain is said (ghost-town-gunfight opens
         // with the line intro ends on): the count is taken once, at the first chain.
         if !p.campaign || p.chains_done == 0 {
-            p.mark = h.game(|g| g.softlock_seen.lines_begun).unwrap_or(0);
+            (p.mark, p.completed_mark) = h.game(|g| (g.softlock_seen.lines_begun, g.softlock_seen.lines_completed)).unwrap_or_default();
         }
         info!("pilot: chain {}: {} given entries applied, {} checked, {} errors", p.chain, given.len(), checked.len(), errors.len());
         for e in errors {

@@ -238,7 +238,7 @@ fn wait_and_follow_say_the_followers_topics_and_their_results_set_waiting() {
     let f = fixture();
     let mut g = hired(&f);
     let b = button(&mut g, Command::StayFollow);
-    assert!(!b.alt && b.enabled && b.label == "Wait");
+    assert!(!b.alt && b.enabled && b.label == "Wait Here");
     let out = g.wheel_command(Command::StayFollow).unwrap();
     assert!(matches!(out, Outcome::Said { topic, .. } if topic == FormId(0xA01)), "{out:?}");
     // The begin script ran at once.
@@ -252,7 +252,7 @@ fn wait_and_follow_say_the_followers_topics_and_their_results_set_waiting() {
     assert!(matches!(out, Outcome::Said { topic, .. } if topic == FormId(0xA02)), "{out:?}");
     assert_eq!(var_of(&g, "Waiting"), 0.0);
     let b = button(&mut g, Command::StayFollow);
-    assert!(!b.alt && b.label == "Wait");
+    assert!(!b.alt && b.label == "Wait Here");
     assert!(g.line_goes_on_in_menu(companion()));
     assert!(g.speech[0].end_ran, "kept from running again at the line's end");
     frames(&mut g, 600);

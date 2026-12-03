@@ -689,6 +689,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x104B, "IsSnowing", Impl(crate::weather::is_snowing)),
             (0x110A, "IsPleasant", Impl(crate::weather::is_pleasant)),
             (0x110B, "IsCloudy", Impl(crate::weather::is_cloudy)),
+            (0x1093, "GetWindSpeed", Impl(crate::weather::get_wind_speed)),
             (0x1094, "GetCurrentWeatherPercent", Impl(crate::weather::get_current_weather_percent)),
             (0x1095, "GetIsCurrentWeather", Impl(crate::weather::get_is_current_weather)),
             (0x11F7, "GetRadiationLevel", Impl(senses::get_radiation_level)),

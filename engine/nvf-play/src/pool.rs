@@ -632,7 +632,7 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
         st.heard(*x, *funds, *offer, false);
     }
     if let (Some(v), true) = (b.agreed, st.open()) {
-        if !st.offers.contains(&v) || v > st.funds {
+        if !st.offers.contains(&v) || v > st.max() {
             warn!("pool: stake: {owner} announced {v} caps, which this player did not offer ({:?}, {} caps): leaving, nothing taken", st.offers, st.funds);
             p.stakes = TableStake::default();
             if let Some(t) = tables.as_deref_mut() {

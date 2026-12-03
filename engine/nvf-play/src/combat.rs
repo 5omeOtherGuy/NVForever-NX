@@ -1627,11 +1627,17 @@ impl Combat {
         std::mem::take(&mut self.fire_landed)
     }
 
-    /// A mine goes off (`crate::mines`): its explosion at `at`, its blast the hits of
-    /// `by` (the actor who put it down and that weapon), when someone did.
+    /// A blast with no projectile (a Meltdown, a reverse pickpocket's): its explosion at
+    /// `at`, the hits of `by` (an actor and that weapon), when someone. Shared as any blast.
     pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
-        self.mine_blasts.push((explosion, at));
         self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None, emitter: None });
+    }
+
+    /// A placed mine goes off (`crate::mines`): as [`Self::mine_explodes`], and marked a
+    /// mine, so its blast stays in this game.
+    pub(crate) fn mine_goes_off(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
+        self.mine_blasts.push((explosion, at));
+        self.mine_explodes(explosion, at, by);
     }
 }
 
@@ -5559,6 +5565,18 @@ const VATS_BLOW_PAST: f32 = 32.0;
 
 /// Explosions set off per frame at most (chains of destructibles) [design].
 const MAX_EXPLOSIONS_PER_FRAME: u32 = 64;
+
+/// Takes a blast's mine mark off the list, when it has one (a blast deferred by the frame
+/// cap is pushed back to `boom` and finds its mark still there next frame).
+fn take_mine_mark(marks: &mut Vec<(FormId, V3)>, id: FormId, at: V3) -> bool {
+    marks.iter().position(|(m, p)| *m == id && *p == at).map(|i| marks.swap_remove(i)).is_some()
+}
+
+/// Whether a blast goes to the other games: one with a cause, not a projectile's emitter
+/// blast, not a placed mine's (those stay in their game).
+fn blast_is_shared(has_cause: bool, has_emitter: bool, mine: bool) -> bool {
+    has_cause && !has_emitter && !mine
+}
 /// How far above and below an explosion the ground is looked for to show the impact of
 /// its data set there, game units [design].
 const EXPLOSION_GROUND_UP: f32 = 32.0;
@@ -6040,6 +6058,7 @@ fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Com
     c.flying.clear();
     c.pending.clear();
     c.boom.clear();
+    c.mine_blasts.clear();
     c.ghosts.clear();
     visuals.flying.clear();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
@@ -6628,7 +6647,7 @@ fn fly(
             c.boom.push(blast_req);
             break;
         }
-        let mine = c.mine_blasts.iter().position(|(m, p)| *m == id && *p == at).map(|i| c.mine_blasts.swap_remove(i)).is_some();
+        let mine = take_mine_mark(&mut c.mine_blasts, id, at);
         stats.explosions += 1;
         let Some(mut x) = c.forms.explosions.get(&id).cloned() else { continue };
         let ground = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
@@ -6651,7 +6670,7 @@ fn fly(
         let look = if water.is_some() { ExplosionLook::Hidden } else { ExplosionLook::Own };
         // Mines (whoever placed them) stay in their game: a thrown mine's reference reaches
         // the other games, which set it off too [design].
-        let shared = cause.is_some() && emitter.is_none() && !mine;
+        let shared = blast_is_shared(cause.is_some(), emitter.is_some(), mine);
         let own = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
         effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, shared, own, remote: false });
         if let Some((surface, receiver)) = water {
@@ -7374,6 +7393,37 @@ fn sound_edid(sfx: Option<&Sfx>, sound: FormId) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_placed_mines_blast_is_unshared() {
+        use super::*;
+        let (e, at) = (FormId(0x100), [1.0, 2.0, 3.0]);
+        let mut c = Combat::from_forms(CombatForms::default());
+        c.mine_goes_off(e, at, Some((FormId::PLAYER_REF, FormId(7))));
+        assert_eq!(c.mine_blasts.len(), 1);
+        let mine = take_mine_mark(&mut c.mine_blasts, e, at);
+        assert!(mine && !blast_is_shared(true, false, mine));
+        // A Meltdown's or a reverse pickpocket's blast carries no mark: shared.
+        c.mine_explodes(e, at, Some((FormId::PLAYER_REF, FormId(7))));
+        assert!(c.mine_blasts.is_empty());
+        assert!(blast_is_shared(true, false, take_mine_mark(&mut c.mine_blasts, e, at)));
+        assert!(!blast_is_shared(true, true, false));
+        assert!(!blast_is_shared(false, false, false));
+    }
+
+    #[test]
+    fn a_deferred_blast_keeps_its_mine_mark_until_it_goes() {
+        use super::*;
+        let (e, at) = (FormId(0x100), [1.0, 2.0, 3.0]);
+        let mut marks = vec![(e, at), (FormId(0x200), at)];
+        // A blast at another spot takes nothing.
+        assert!(!take_mine_mark(&mut marks, e, [9.0, 9.0, 9.0]));
+        assert_eq!(marks.len(), 2);
+        // The cap pushes a blast back without taking its mark; the next frame finds it.
+        assert!(take_mine_mark(&mut marks, e, at));
+        assert!(!take_mine_mark(&mut marks, e, at));
+        assert_eq!(marks, vec![(FormId(0x200), at)]);
+    }
+
     /// The original's frag throws by game loops held (issue #1785): 5 / 10 / 30 / 60 loops
     /// at 0.52 / 0.60 / 0.78 / 0.99 of the PROJ speed; ours over the frag clip's 0.867 s
     /// wind-up comes within 0.03 of each.

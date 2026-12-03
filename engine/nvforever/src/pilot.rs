@@ -2351,6 +2351,11 @@ fn is_disabled(g: &mut Game, r: u32) -> bool {
     runner::reference_field(g, &format!("0x{r:08X}"), "disabled").ok() == Some(json!(true))
 }
 
+/// Test the speaker's live state so quest scripts can enable an authored disabled reference.
+fn say_info_speaker_disabled(g: &mut Game, speaker: &str) -> bool {
+    runner::resolve(g, speaker).is_ok_and(|r| is_disabled(g, r.0))
+}
+
 /// Another door out of the world into the place a refused door leads to, with a switch
 /// whose script enables it: the door and its switch. Lonesome Road's Ashton silo: the direct
 /// door (0x0100CB7D) is disabled; the lift's far door (0x01007877, on a navmesh the ride
@@ -3836,7 +3841,22 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // for the chain's steps, and a line said while an earlier step was still being
             // carried out is said (Sunny's lines at the wells came during the fights; the
             // player then stood by her for two minutes a line, asking her what was up).
+            let mark = p.mark;
+            let begun = h.game(|g| runner::resolve(g, info).is_ok_and(|i| g.softlock_seen.lines_since(mark).any(|l| l == i) || g.dialogue.as_ref().and_then(|c| c.line.as_ref()).is_some_and(|l| l.info == i)));
+            if begun == Some(true) {
+                info!("pilot: step {}: {speaker} has said {info} ({:.1} s into the step)", p.i, p.now - p.step_from);
+                p.phase = Phase::Begin;
+                return Some(None);
+            }
             if matches!(p.phase, Phase::Begin) {
+                if h.game(|g| say_info_speaker_disabled(g, speaker)) == Some(true) {
+                    p.finding("line_not_said", format!("{speaker} is disabled. The headless fallback supplies {info}."));
+                    p.headless("say_info (speaker disabled)");
+                    let mut applier = std::mem::take(&mut p.applier);
+                    let result = h.game(|g| runner::apply_now(g, &mut applier, &a));
+                    p.applier = applier;
+                    return Some(result.and_then(|r| r.err()));
+                }
                 let (r, place) = match h.place_of(speaker) {
                     Ok(x) => x,
                     Err(e) => return Some(Some(e)),
@@ -3849,13 +3869,6 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 // 6219 times and the step stalled (legion, round 12 [observed]).
                 let w = walk_to(place, Some(r), NEAR_TARGET, p.now, h.feet());
                 p.phase = Phase::Walk(w);
-            }
-            let mark = p.mark;
-            let begun = h.game(|g| runner::resolve(g, info).is_ok_and(|i| g.softlock_seen.lines_since(mark).any(|l| l == i) || g.dialogue.as_ref().and_then(|c| c.line.as_ref()).is_some_and(|l| l.info == i)));
-            if begun == Some(true) {
-                info!("pilot: step {}: {speaker} has said {info} ({:.1} s into the step)", p.i, p.now - p.step_from);
-                p.phase = Phase::Begin;
-                return Some(None);
             }
             // The wait for the line counts from when the player stood beside the speaker,
             // not from the step's start: a long walk, a fight or a stuck stretch on the way
@@ -5917,6 +5930,47 @@ fn story_log(real: Res<Time<Real>>, script: Res<ScriptState>, coop: Option<Res<c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn say_info_uses_live_enabled_state_of_authored_speakers() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+
+        fn record(sig: &[u8; 4], id: u32, flags: u32, subs: &[Subrecord]) -> Vec<u8> {
+            let body = write_subrecords(subs);
+            [&sig[..], &(body.len() as u32).to_le_bytes(), &flags.to_le_bytes(), &id.to_le_bytes(),
+                &[0; 4], &15u16.to_le_bytes(), &[0; 2], &body].concat()
+        }
+        fn group(label: [u8; 4], kind: i32, body: &[u8]) -> Vec<u8> {
+            [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label, &kind.to_le_bytes(), &[0; 8], body].concat()
+        }
+        let sub = |sig, data| Subrecord { sig, data, extended: false };
+        let cell = 0x810u32;
+        let actor = 0x820u32;
+        let disabled = 0x821;
+        let enabled = 0x822;
+        let placed = |id, flags| record(b"ACHR", id, flags, &[sub(*b"NAME", actor.to_le_bytes().to_vec()), sub(*b"DATA", vec![0; 24])]);
+        let refs = [placed(disabled, FLAG_INITIALLY_DISABLED), placed(enabled, 0)].concat();
+        let cell_records = [
+            record(b"CELL", cell, 0, &[sub(*b"DATA", vec![1])]),
+            group(cell.to_le_bytes(), 6, &group(cell.to_le_bytes(), 8, &refs)),
+        ].concat();
+        let bytes = [
+            record(b"TES4", 0, 0, &[sub(*b"HEDR", [1.34f32.to_le_bytes(), 0u32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]),
+            group(*b"NPC_", 0, &record(b"NPC_", actor, 0, &[])),
+            group(*b"CELL", 0, &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell_records))),
+        ].concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "PilotSpeakers.esm".into()).unwrap();
+        let mut script = nvf_play::script::ScriptState::over_plugins(&[plugin]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+
+        assert!(say_info_speaker_disabled(game, "0x821"));
+        assert!(!say_info_speaker_disabled(game, "0x822"));
+        game.world.set_enabled(FormId(disabled), true).unwrap();
+        game.world.set_enabled(FormId(enabled), false).unwrap();
+        assert!(!say_info_speaker_disabled(game, "0x821"));
+        assert!(say_info_speaker_disabled(game, "0x822"));
+    }
 
     #[test]
     fn chain_formids_move_to_the_runs_load_order() {

@@ -1103,6 +1103,21 @@ fn by_hand(b: &ByHand) -> &'static str {
     }
 }
 
+/// Activation for dialogue can open a teammate's wheel before it starts a conversation.
+fn finish_talk_activation(
+    activated: Result<ByHand, String>,
+    choose_talk: impl FnOnce() -> Result<fnv_game::companion_wheel::Outcome, String>,
+) -> Result<ByHand, String> {
+    let by = activated?;
+    if !matches!(by, ByHand::Wheel) {
+        return Ok(by);
+    }
+    match choose_talk()? {
+        fnv_game::companion_wheel::Outcome::Talk { .. } => Ok(ByHand::Talk),
+        outcome => Err(format!("Talk on the companion wheel did not start a conversation ({outcome:?})")),
+    }
+}
+
 fn outcome(r: Option<&Result<ByHand, String>>) -> String {
     match r {
         Some(Ok(b)) => by_hand(b).to_string(),
@@ -1221,6 +1236,13 @@ impl Hands<'_, '_> {
             self.activated.write(nvf_play::world_sounds::Activated { reference: r.0 });
         }
         Some(done)
+    }
+
+    fn finish_talk(&mut self, activated: Option<Result<ByHand, String>>) -> Option<Result<ByHand, String>> {
+        Some(finish_talk_activation(activated?, || {
+            self.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk))
+                .unwrap_or_else(|| Err("the scripts are not running".into()))
+        }))
     }
 
     fn feet(&self) -> [f32; 3] {
@@ -3570,30 +3592,15 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         let started = match topic {
                             // A named topic is the headless run's own opening: said as it says it.
                             Some(t) => h.game(|g| runner::resolve(g, &t).and_then(|t| g.start_dialogue(target, Some(t))).map(|_| ())),
-                            None => h.script.rt.as_mut().map(|rt| {
-                                with_world(rt, h.sim, |rt| rt.activate_as_player(target)).and_then(|by| match by {
-                                    // A script may start the conversation itself, a moment later.
-                                    // (So may its default action: the conversation is waited for.)
+                            None => {
+                                let activated = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(target)));
+                                h.finish_talk(activated).map(|result| result.and_then(|by| match by {
+                                    // A script or the default action may open the conversation later.
                                     ByHand::Talk | ByHand::Greeted | ByHand::Choices | ByHand::Script | ByHand::Default(_) => Ok(()),
-                                    // Asleep: the first press wakes it; the player presses again.
                                     ByHand::Woken => Err("woken".to_string()),
-                                    // A teammate opens its companion wheel: the player picks Talk on
-                                    // it, as a player does (Sarah Lyons in Take it Back!).
-                                    ByHand::Wheel => Err("wheel".to_string()),
                                     other => Err(format!("activating {actor} did not start a conversation: {}", by_hand(&other))),
-                                })
-                            }),
-                        };
-                        let started = match started {
-                            Some(Err(e)) if e == "wheel" => {
-                                let r = h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk)).unwrap_or_else(|| Err("the scripts are not running".into()));
-                                info!("pilot: step {}: {actor}'s companion wheel: Talk ({r:?})", p.i);
-                                Some(match r {
-                                    Ok(fnv_game::companion_wheel::Outcome::Talk { .. }) => Ok(()),
-                                    other => Err(format!("activating {actor} opened its companion wheel and Talk did not start a conversation ({other:?})")),
-                                })
+                                }))
                             }
-                            other => other,
                         };
                         if let Some(Err(e)) = &started {
                             if e == "woken" && p.woke < 3 {
@@ -3934,7 +3941,8 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 } else if p.part == 0 && p.now - p.still.0 > STILL_SECS {
                     p.part = 1;
                     let target = w.target.expect("walks to the speaker");
-                    let r = h.activate(target);
+                    let activated = h.activate(target);
+                    let r = h.finish_talk(activated);
                     info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
                 }
                 // A walk that ended is begun again: the speaker may go on.
@@ -5936,6 +5944,74 @@ mod tests {
         let p = tail_point(&pts, 100.0);
         assert!((p[0] - 50.0).abs() < 1e-3 && p[1] == 0.0 && (p[2] - 5.0).abs() < 1e-3, "{p:?}");
         assert_eq!(tail_point(&pts, 1000.0), [0.0, 0.0, 0.0], "a short path starts at its start");
+    }
+
+    fn prompt_speaker_fixture(teammate: bool) -> (ScriptState, FormId) {
+        use fnv_esm::raw::{Group, GroupHeader, Node, Record, RecordHeader, Subrecord, group_type, write_nodes, write_subrecords};
+
+        let sub = |sig: &[u8; 4], data: &[u8]| Subrecord { sig: *sig, data: data.to_vec(), extended: false };
+        let record = |sig: &[u8; 4], form_id, subs: &[Subrecord]| Node::Record(Record {
+            header: RecordHeader { sig: *sig, form_id, data_size: 0, flags: 0, vc_info: 0, form_version: 15, vc_info2: 0 },
+            raw: write_subrecords(subs).into(), offset: 0,
+        });
+        let group = |label, group_type, children| Node::Group(Group {
+            header: GroupHeader { label, group_type, size: 0, stamp: 0, unknown1: 0, version: 0, unknown2: 0 },
+            children, offset: 0,
+        });
+        let npc = 0x800u32;
+        let topic = 0x801u32;
+        let header = [1.34f32.to_le_bytes(), 3u32.to_le_bytes(), 0x1000u32.to_le_bytes()].concat();
+        let health = [100i32.to_le_bytes().as_slice(), &[5; 7]].concat();
+        let mut response = [0; 24];
+        response[12] = 1;
+        let mut bytes = Vec::new();
+        write_nodes(&[
+            record(b"TES4", 0, &[sub(b"HEDR", &header)]),
+            group(*b"NPC_", group_type::TOP, vec![
+                record(b"NPC_", npc, &[sub(b"EDID", b"TestSpeaker\0"), sub(b"ACBS", &[0; 24]), sub(b"DATA", &health)]),
+            ]),
+            group(*b"DIAL", group_type::TOP, vec![
+                record(b"DIAL", topic, &[sub(b"EDID", b"GREETING\0"), sub(b"DATA", &[0, 0])]),
+                group(topic.to_le_bytes(), group_type::TOPIC_CHILDREN, vec![record(b"INFO", 0x802, &[
+                    sub(b"DATA", &[0; 4]), sub(b"ANAM", &npc.to_le_bytes()), sub(b"TRDT", &response), sub(b"NAM1", b"Hello.\0"),
+                ])]),
+            ]),
+        ], &mut bytes);
+        let plugin = fnv_esm::Plugin::parse(&bytes, "PromptSpeaker.esm".into()).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.world.get(FormId::PLAYER_REF).unwrap();
+        let speaker = game.world.place(FormId(npc), None, [0.0; 3], [0.0; 3], 1).unwrap();
+        game.extra.entry(speaker).or_default().teammate = teammate;
+        (script, speaker)
+    }
+
+    #[test]
+    fn say_info_prompt_selects_talk_after_opening_a_companion_wheel() {
+        use fnv_game::companion_wheel::Command;
+        let (mut script, speaker) = prompt_speaker_fixture(true);
+        let rt = script.rt.as_mut().unwrap();
+        let activated = rt.activate_as_player(speaker);
+        assert!(matches!(activated, Ok(ByHand::Wheel)));
+        assert_eq!(rt.game.wheel_companion(), Some(speaker));
+        assert!(rt.game.dialogue.is_none());
+        let result = finish_talk_activation(activated, || rt.game.wheel_command(Command::Talk)).unwrap();
+        assert!(matches!(result, ByHand::Talk));
+        assert_eq!(rt.game.wheel_companion(), None);
+        assert_eq!(rt.game.dialogue.as_ref().map(|c| c.actor), Some(speaker));
+    }
+
+    #[test]
+    fn say_info_prompt_preserves_an_ordinary_npcs_direct_conversation() {
+        let (mut script, speaker) = prompt_speaker_fixture(false);
+        let rt = script.rt.as_mut().unwrap();
+        let activated = rt.activate_as_player(speaker);
+        assert!(matches!(activated, Ok(ByHand::Talk)));
+        let serial = rt.game.dialogue_serial;
+        let result = finish_talk_activation(activated, || panic!("direct conversation needs no wheel action")).unwrap();
+        assert!(matches!(result, ByHand::Talk));
+        assert_eq!(rt.game.dialogue_serial, serial);
+        assert_eq!(rt.game.dialogue.as_ref().map(|c| c.actor), Some(speaker));
     }
 
     #[test]

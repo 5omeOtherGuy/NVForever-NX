@@ -654,6 +654,11 @@ pub(crate) fn log_shadow_map(map: Option<Res<DirectionalLightShadowMap>>) {
 }
 /// With longer shadows they reach this many times `--shadow-distance`.
 pub const FINE_SHADOW_REACH: f32 = 1.5;
+/// Extended cascade shadow reach under Physical lighting + `fine-shadows` [design]:
+/// extends the outer cascade to 28,000 units (~7 cells) while holding Cascades 0–1 unstretched,
+/// so midground cliffs, mesas, and structures cast crisp 3D shadows before handing off to the
+/// high-resolution heightfield shadow map. Display-value mode keeps [`FINE_SHADOW_REACH`].
+pub const FINE_SHADOW_REACH_PHYSICAL: f32 = 3.5;
 
 /// The multisampling of the main view: `--msaa`, then the settings page's anti-aliasing
 /// choice; used while [`Graphics::screen_aa`] is off.
@@ -1283,7 +1288,8 @@ fn apply(
             e.remove::<crate::ssgi::ScreenSpaceGi>();
         }
     }
-    let reach = if g.fine_shadows { FINE_SHADOW_REACH } else { 1.0 };
+    let fine_reach = if nvf_assets::authored::physical_pbr() { FINE_SHADOW_REACH_PHYSICAL } else { FINE_SHADOW_REACH };
+    let reach = if g.fine_shadows { fine_reach } else { 1.0 };
     let reach_changed = sky.shadow_reach != reach;
     if reach_changed {
         sky.shadow_reach = reach;

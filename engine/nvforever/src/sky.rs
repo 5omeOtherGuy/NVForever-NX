@@ -2580,7 +2580,14 @@ pub(crate) fn shadow_cascade_layout(distance: f32, reach: f32, layout: CascadeLa
         .chain(shares.iter().enumerate().skip(1).map(|(i, share)| {
             let cap = caps.get(i).map_or(f32::INFINITY, |c| c * last);
             let (low, high) = (first + i as f32 * step, last - (count - 1 - i) as f32 * step);
-            (distance * share).min(cap).min(high).max(low)
+            let mut bound = (distance * share).min(cap);
+            // Under extended Physical `fine-shadows` reach (>= 2.5x, e.g. 28,000 units),
+            // pull the penultimate cascade cleanly toward a geometric midpoint (~0.34 * last)
+            // while leaving Cascades 0–1 unstretched for razor-sharp near shadows [design].
+            if reach >= 2.5 && i + 2 == count {
+                bound = bound.max(last * 0.34).min(cap);
+            }
+            bound.min(high).max(low)
         }))
         .chain(std::iter::once(last))
         .collect();

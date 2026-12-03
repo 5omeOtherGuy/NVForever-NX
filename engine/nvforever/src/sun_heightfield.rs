@@ -82,12 +82,13 @@
 use crate::world::{bevy_to_game, Streamer, WorldData};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use fnv_esm::{LoadOrder, Schema};
 use fnv_world::land::{load_land, LandParts, SIDE as LAND_SIDE, SPACING};
 use fnv_world::{cell_of, WorldIndex, CELL_SIZE};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -95,6 +96,13 @@ use std::time::Instant;
 pub const TEXEL: f32 = 256.0;
 /// Texels per side [engineering choice: 32 × 32 cells, 131,072 units across].
 pub const SIDE: usize = 512;
+/// Finer heightfield resolution under Physical lighting [design]: one LAND vertex step per
+/// texel (`128` units, 32 texels/cell) over the same 32 × 32 cell (`131,072`-unit) footprint,
+/// halving slope bias and sharpening distant cliff/mesa/building shadow edges.
+pub const PHYSICAL_TEXEL: f32 = 128.0;
+pub const PHYSICAL_SIDE: usize = 1024;
+/// Loader threads under Physical lighting (LAND + cached Level-4 object LOD block rasterization).
+pub const PHYSICAL_LOADER_THREADS: usize = 2;
 /// The window moves when the camera's cell is more than this many cells from its centre
 /// cell (Chebyshev distance) [engineering choice: at least 11 cells, 45,056 units, of map
 /// beyond the camera on every side, while a move happens at most every 4 cells].
@@ -386,13 +394,241 @@ pub trait HeightSource: Send + Sync {
     /// The `land::SIDE²` LAND heights of `cell` in worldspace `world`; `None` when it has
     /// no cell record, no LAND or no heights.
     fn cell_heights(&self, world: u32, cell: Cell) -> Option<Vec<f32>>;
+
+    /// Optional static cliff/mesa/building maximum heights (`per_cell × per_cell`, rows south
+    /// to north) rasterized from Level-4 object LOD blocks under Physical lighting [design].
+    /// `None` leaves the cell purely `LAND`-driven (display-value mode and synthetic tests).
+    fn cell_occluder_tile(&self, _world: u32, _cell: Cell, _per_cell: usize) -> Option<Vec<f32>> {
+        None
+    }
 }
 
-/// LAND heights through the world index, as `lodgen::GenJob::gather` reads them.
+/// Level-4 square size in cells (matches `lod.rs` `LEVEL = 4`).
+const LOD_BLOCK_CELLS: i32 = 4;
+
+/// Cached metadata for a worldspace's Level-4 object LOD blocks.
+#[derive(Clone)]
+struct LodWorldMeta {
+    name: String,
+    origin: Cell,
+}
+
+/// Cached `4*per_cell × 4*per_cell` rasterized maximum heights for one Level-4 object LOD block.
+struct CachedLodBlock {
+    side: usize,
+    heights: Arc<Vec<f32>>,
+}
+
+/// Parse `.dlodsettings` south-west grid origin (mirrors `lod.rs::settings_origin`).
+fn dlod_origin(bytes: &[u8]) -> Option<Cell> {
+    let i = |k: usize| bytes.get(k..k + 2).map(|s| i16::from_le_bytes([s[0], s[1]]) as i32);
+    Some((i(12)?, i(14)?))
+}
+
+fn nif_affine(t: &fnv_nif::scene::Transform) -> Affine3A {
+    let m = Mat3::from_cols_array(&t.rotation).transpose();
+    Affine3A::from_mat3_translation(m * t.scale, Vec3::from_array(t.translation))
+}
+
+/// Rasterize one world-space triangle `(v0, v1, v2)` (game axes: x east, y north, z up) into a
+/// top-down max-height grid `out` (`side × side`, `texel` world units per texel, south-west
+/// corner at `origin_xy`). Skips vertical/paper-thin cards (trees, fences, lattice billboards)
+/// whose horizontal projection or upward normal is tiny so only solid cliffs, mesas, canyons,
+/// roofs, and buildings cast heightfield shadows [design].
+pub fn rasterize_triangle_max(
+    v0: Vec3,
+    v1: Vec3,
+    v2: Vec3,
+    origin_xy: Vec2,
+    texel: f32,
+    side: usize,
+    out: &mut [f32],
+) {
+    if !v0.is_finite() || !v1.is_finite() || !v2.is_finite() || side == 0 || texel <= 0.0 {
+        return;
+    }
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
+    let normal = e1.cross(e2);
+    let n_len = normal.length();
+    // Twice the signed horizontal (XY) area of the triangle in game units².
+    let area2 = normal.z;
+    // Skip near-vertical billboards (crossed tree/bush cards, fences) and sub-pixel slivers.
+    if n_len <= 1e-4 || area2.abs() < 64.0 || normal.z.abs() < 0.14 * n_len {
+        return;
+    }
+    let inv_texel = 1.0 / texel;
+    let max_idx = (side - 1) as i32;
+
+    // Also stamp each finite vertex's own texel so narrow cliff crests/spires are never missed
+    // between texel centres.
+    for v in [v0, v1, v2] {
+        if !(-100_000.0..=100_000.0).contains(&v.z) {
+            continue;
+        }
+        let ix = ((v.x - origin_xy.x) * inv_texel).floor() as i32;
+        let iy = ((v.y - origin_xy.y) * inv_texel).floor() as i32;
+        if (0..=max_idx).contains(&ix) && (0..=max_idx).contains(&iy) {
+            let idx = iy as usize * side + ix as usize;
+            if v.z > out[idx] {
+                out[idx] = v.z;
+            }
+        }
+    }
+
+    let min_x = v0.x.min(v1.x).min(v2.x);
+    let max_x = v0.x.max(v1.x).max(v2.x);
+    let min_y = v0.y.min(v1.y).min(v2.y);
+    let max_y = v0.y.max(v1.y).max(v2.y);
+    let x0 = (((min_x - origin_xy.x) * inv_texel).floor() as i32).clamp(0, max_idx);
+    let x1 = (((max_x - origin_xy.x) * inv_texel).floor() as i32).clamp(0, max_idx);
+    let y0 = (((min_y - origin_xy.y) * inv_texel).floor() as i32).clamp(0, max_idx);
+    let y1 = (((max_y - origin_xy.y) * inv_texel).floor() as i32).clamp(0, max_idx);
+    if x0 > x1 || y0 > y1 {
+        return;
+    }
+
+    // Ensure positive orientation for barycentric inside test.
+    let (a, b, c, inv_area2) = if area2 > 0.0 {
+        (v0, v1, v2, 1.0 / area2)
+    } else {
+        (v0, v2, v1, -1.0 / area2)
+    };
+    let eps = -1e-4 * area2.abs();
+    for iy in y0..=y1 {
+        let py = origin_xy.y + (iy as f32 + 0.5) * texel;
+        let row = iy as usize * side;
+        for ix in x0..=x1 {
+            let px = origin_xy.x + (ix as f32 + 0.5) * texel;
+            let w0 = (b.x - px) * (c.y - py) - (b.y - py) * (c.x - px);
+            let w1 = (c.x - px) * (a.y - py) - (c.y - py) * (a.x - px);
+            let w2 = (a.x - px) * (b.y - py) - (a.y - py) * (b.x - px);
+            if w0 >= eps && w1 >= eps && w2 >= eps {
+                let z = (w0 * a.z + w1 * b.z + w2 * c.z) * inv_area2;
+                if (-100_000.0..=100_000.0).contains(&z) {
+                    let idx = row + ix as usize;
+                    if z > out[idx] {
+                        out[idx] = z;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Parse a Level-4 object LOD block `.nif` and rasterize its solid cliff/mesa/structure
+/// triangles into a `side × side` top-down max-height grid (`INVALID_HEIGHT` where empty).
+pub fn rasterize_lod_block_heights(
+    bytes: &[u8],
+    schema: &fnv_nif::Schema,
+    origin_xy: Vec2,
+    texel: f32,
+    side: usize,
+) -> Option<Vec<f32>> {
+    let nif = fnv_nif::NifFile::parse(bytes, Some(schema)).ok()?;
+    let dec = fnv_nif::scene::Decoded::new(&nif, bytes, schema);
+    let objects = fnv_nif::scene::scene_objects(&nif, &dec);
+    if objects.is_empty() {
+        return None;
+    }
+    let by_block: HashMap<usize, &fnv_nif::scene::SceneObject> = objects.iter().map(|o| (o.block, o)).collect();
+    let mut world_xforms: HashMap<usize, Affine3A> = HashMap::with_capacity(objects.len());
+    for o in &objects {
+        let mut chain = Vec::new();
+        let mut cur = Some(o.block);
+        while let Some(b) = cur {
+            if let Some(&cached) = world_xforms.get(&b) {
+                let mut acc = cached;
+                for &node in chain.iter().rev() {
+                    if let Some(obj) = by_block.get(&node) {
+                        acc = acc * nif_affine(&obj.transform);
+                        world_xforms.insert(node, acc);
+                    }
+                }
+                chain.clear();
+                break;
+            }
+            chain.push(b);
+            cur = by_block.get(&b).and_then(|obj| obj.parent);
+        }
+        if !chain.is_empty() {
+            let mut acc = Affine3A::IDENTITY;
+            for &node in chain.iter().rev() {
+                if let Some(obj) = by_block.get(&node) {
+                    acc = acc * nif_affine(&obj.transform);
+                    world_xforms.insert(node, acc);
+                }
+            }
+        }
+    }
+
+    let mut grid = vec![INVALID_HEIGHT; side * side];
+    let mut any = false;
+    for o in &objects {
+        if o.is_node {
+            continue;
+        }
+        let Some(shape) = dec.get(o.block as i32) else { continue };
+        let Some(data_ref) = shape.int("data") else { continue };
+        let Some(data) = dec.get(data_ref as i32) else { continue };
+        let mesh = fnv_nif::scene::mesh_data(data);
+        if mesh.positions.is_empty() || mesh.triangles.is_empty() {
+            continue;
+        }
+        let xform = world_xforms.get(&o.block).copied().unwrap_or(Affine3A::IDENTITY);
+        let verts: Vec<Vec3> = mesh
+            .positions
+            .iter()
+            .map(|&p| xform.transform_point3(Vec3::from_array(p)))
+            .collect();
+        for [i0, i1, i2] in mesh.triangles {
+            let (Some(&v0), Some(&v1), Some(&v2)) = (verts.get(i0 as usize), verts.get(i1 as usize), verts.get(i2 as usize)) else {
+                continue;
+            };
+            rasterize_triangle_max(v0, v1, v2, origin_xy, texel, side, &mut grid);
+            any = true;
+        }
+    }
+    any.then_some(grid)
+}
+
+/// LAND heights (and under Physical lighting, cached Level-4 object LOD cliff/structure
+/// heights) through the world index and VFS.
 pub struct RecordSource {
     pub lo: &'static LoadOrder<'static>,
     pub schema: &'static Schema,
     pub index: &'static WorldIndex,
+    game: Option<nvf_assets::GameData>,
+    lod_worlds: Mutex<HashMap<u32, Option<LodWorldMeta>>>,
+    lod_blocks: Mutex<HashMap<(u32, i32, i32), Option<CachedLodBlock>>>,
+}
+
+impl RecordSource {
+    fn lod_meta(&self, world: u32) -> Option<LodWorldMeta> {
+        let game = self.game.as_ref()?;
+        let mut cache = self.lod_worlds.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache.get(&world) {
+            return cached.clone();
+        }
+        let lod_world = self.index.lod_world(world);
+        let meta = self
+            .index
+            .worldspaces
+            .get(&lod_world)
+            .and_then(|w| w.edid.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(|edid| {
+                let name = edid.to_ascii_lowercase();
+                let origin = game
+                    .read(&format!("lodsettings\\{name}.dlodsettings"))
+                    .as_deref()
+                    .and_then(dlod_origin)
+                    .unwrap_or((0, 0));
+                LodWorldMeta { name, origin }
+            });
+        cache.insert(world, meta.clone());
+        meta
+    }
 }
 
 impl HeightSource for RecordSource {
@@ -401,11 +637,69 @@ impl HeightSource for RecordSource {
         let land = self.index.cells.get(id)?.land?;
         load_land(self.lo, self.schema, land, LandParts::HEIGHTS)?.heights
     }
+
+    fn cell_occluder_tile(&self, world: u32, cell: Cell, per_cell: usize) -> Option<Vec<f32>> {
+        let game = self.game.as_ref()?;
+        let meta = self.lod_meta(world)?;
+        let sq_x = meta.origin.0 + (cell.0 - meta.origin.0).div_euclid(LOD_BLOCK_CELLS) * LOD_BLOCK_CELLS;
+        let sq_y = meta.origin.1 + (cell.1 - meta.origin.1).div_euclid(LOD_BLOCK_CELLS) * LOD_BLOCK_CELLS;
+        let block_side = per_cell * LOD_BLOCK_CELLS as usize;
+        let key = (world, sq_x, sq_y);
+
+        let block_heights = {
+            let cache = self.lod_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.get(&key).map(|entry| entry.as_ref().filter(|b| b.side == block_side).map(|b| b.heights.clone()))
+        };
+        let block_heights = match block_heights {
+            Some(found) => found,
+            None => {
+                let path = format!("meshes\\landscape\\lod\\{0}\\blocks\\{0}.level4.x{sq_x}.y{sq_y}.nif", meta.name);
+                let origin_xy = Vec2::new(sq_x as f32 * CELL_SIZE, sq_y as f32 * CELL_SIZE);
+                let texel = CELL_SIZE / per_cell as f32;
+                let parsed = game
+                    .read(&path)
+                    .and_then(|bytes| rasterize_lod_block_heights(&bytes, &game.schema, origin_xy, texel, block_side))
+                    .map(Arc::new);
+                let mut cache = self.lod_blocks.lock().unwrap_or_else(PoisonError::into_inner);
+                // Cap cache memory to ~128 squares (~8 MiB at 128x128 f32) while travelling across the Mojave.
+                if cache.len() >= 128 {
+                    cache.clear();
+                }
+                cache.insert(key, parsed.as_ref().map(|h| CachedLodBlock { side: block_side, heights: h.clone() }));
+                parsed
+            }
+        }?;
+
+        let dx = (cell.0 - sq_x) as usize;
+        let dy = (cell.1 - sq_y) as usize;
+        if dx >= LOD_BLOCK_CELLS as usize || dy >= LOD_BLOCK_CELLS as usize {
+            return None;
+        }
+        let mut out = Vec::with_capacity(per_cell * per_cell);
+        for r in 0..per_cell {
+            let start = (dy * per_cell + r) * block_side + dx * per_cell;
+            out.extend_from_slice(&block_heights[start..start + per_cell]);
+        }
+        Some(out)
+    }
 }
 
 /// Answer one request (what a loader thread does).
 pub fn run_request(source: &dyn HeightSource, step: usize, req: Request) -> CellResult {
-    let tile = source.cell_heights(req.world, req.cell).filter(|h| h.len() == LAND_SIDE * LAND_SIDE).map(|h| downsample_max(&h, step));
+    let tile = source.cell_heights(req.world, req.cell).filter(|h| h.len() == LAND_SIDE * LAND_SIDE).map(|h| {
+        let mut t = downsample_max(&h, step);
+        let per = (LAND_SIDE - 1) / step;
+        if let Some(occ) = source.cell_occluder_tile(req.world, req.cell, per) {
+            if occ.len() == t.len() {
+                for (dst, src) in t.iter_mut().zip(occ) {
+                    if src > *dst {
+                        *dst = src;
+                    }
+                }
+            }
+        }
+        t
+    });
     CellResult { generation: req.generation, cell: req.cell, tile }
 }
 
@@ -615,10 +909,23 @@ struct Work {
 }
 
 impl Work {
-    fn new(world: &WorldData) -> Work {
-        let tracker = HeightTracker::new(TEXEL, SIDE);
-        let source = Arc::new(RecordSource { lo: world.lo, schema: world.schema, index: world.index });
-        let loader = Loader::new(source, tracker.grid.step(), LOADER_THREADS);
+    fn new(world: &WorldData, game: Option<nvf_assets::GameData>) -> Work {
+        let physical = nvf_assets::authored::physical_pbr();
+        let (texel, side, threads) = if physical {
+            (PHYSICAL_TEXEL, PHYSICAL_SIDE, PHYSICAL_LOADER_THREADS)
+        } else {
+            (TEXEL, SIDE, LOADER_THREADS)
+        };
+        let tracker = HeightTracker::new(texel, side);
+        let source = Arc::new(RecordSource {
+            lo: world.lo,
+            schema: world.schema,
+            index: world.index,
+            game: if physical { game } else { None },
+            lod_worlds: Mutex::new(HashMap::new()),
+            lod_blocks: Mutex::new(HashMap::new()),
+        });
+        let loader = Loader::new(source, tracker.grid.step(), threads);
         Work { tracker, loader, index: world.index as *const WorldIndex as usize, placed: Instant::now(), last_publish: None }
     }
 }
@@ -652,8 +959,10 @@ pub(crate) fn stop_heightfield(mut work: ResMut<HeightWork>, mut field: ResMut<S
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_heightfield(
     world: Option<Res<WorldData>>,
+    game: Option<Res<nvf_assets::GameData>>,
     streamer: Option<Res<Streamer>>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut work: ResMut<HeightWork>,
@@ -670,7 +979,7 @@ pub(crate) fn update_heightfield(
     }
     let index = world.index as *const WorldIndex as usize;
     if work.0.as_ref().is_none_or(|w| w.index != index) {
-        work.0 = Some(Work::new(&world));
+        work.0 = Some(Work::new(&world, game.as_deref().cloned()));
     }
     let Some(w) = work.0.as_mut() else { return };
     if w.tracker.world() != Some(world.world) {
@@ -1218,5 +1527,39 @@ mod tests {
         }
         let s = shadow_height_reference(&heights, &valid, side, TEXEL, Vec3::new(-1.0, 0.0, 0.1));
         assert!(s.iter().all(|&s| !shadowed(0.0, s)));
+    }
+
+    #[test]
+    fn rasterize_triangle_max_captures_mesas_and_skips_vertical_billboards() {
+        let side = 8;
+        let texel = 128.0;
+        let origin = Vec2::ZERO;
+        let mut grid = vec![INVALID_HEIGHT; side * side];
+
+        // Vertical crossed-card billboard (tree/fence): zero horizontal area -> skipped.
+        rasterize_triangle_max(
+            Vec3::new(256.0, 256.0, 0.0),
+            Vec3::new(384.0, 256.0, 0.0),
+            Vec3::new(320.0, 256.0, 900.0),
+            origin,
+            texel,
+            side,
+            &mut grid,
+        );
+        assert!(grid.iter().all(|&h| h == INVALID_HEIGHT), "vertical billboard must not stamp heightfield");
+
+        // Horizontal mesa top at z = 640 covering texels (2..5, 2..5).
+        rasterize_triangle_max(
+            Vec3::new(256.0, 256.0, 640.0),
+            Vec3::new(640.0, 256.0, 640.0),
+            Vec3::new(256.0, 640.0, 640.0),
+            origin,
+            texel,
+            side,
+            &mut grid,
+        );
+        assert_eq!(grid[2 * side + 2], 640.0);
+        assert_eq!(grid[3 * side + 2], 640.0);
+        assert_eq!(grid[0], INVALID_HEIGHT);
     }
 }

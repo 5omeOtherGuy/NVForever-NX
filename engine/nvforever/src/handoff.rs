@@ -507,6 +507,8 @@ fn end_now(world: &mut World) {
         crate::gpu_poll::stop();
         crate::dlss::end_now(world, "the run hands over to a new one");
         // Android's private restart activity owns termination and relaunch ordering.
+        // The log lines still queued (log_queue.rs): the writer threads end with the process.
+        crate::crash::flush_logs();
         #[cfg(not(target_os = "android"))]
         std::process::exit(0);
     }

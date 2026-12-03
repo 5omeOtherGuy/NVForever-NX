@@ -21,8 +21,10 @@ game yet (§5).
 - Only the folder's own files run unless registered: of the 203, 202 lie directly in the
   folder and one in a subfolder [observed], and a subfolder's file needs RegisterSRScript
   (§3) [documented: "must include at least one subfolder"].
-- The order of the files at one moment is not documented: NVForever runs them in the
-  order of their names, any case [hypothesis].
+- Original-game ordering at a single moment is undocumented. NVForever runs
+  the folder's files in prefix buckets (§2), case-insensitive by name within
+  each bucket [design]. The order is listed under clean-room checklist Clause 4
+  in the PR body.
 - Text is UTF-8 when it is, else 8-bit text in the run's code page, as CompileScript reads
   its files.
 - The folder is read in NVForever's own layer first, then in Data (an MO2 run sees the
@@ -46,8 +48,8 @@ A file with another prefix (or none) never runs [hypothesis].
 **Moments in NVForever.** A load while playing starts a new run of the engine, so the
 game restart comes again after every load, as GetGameRestarted does
 (docs/design/save-load.md). With a save: the save is restored, then the `gr_` files run,
-then the LoadGame and PostLoadGame events, then the `gl_` and `ln_` files. Without one:
-the `gr_` files, then the `gn_` and `ln_` files. Both come after the menus' tile tree is
+then the LoadGame and PostLoadGame events, then the `ln_` files before the `gl_` files. Without one:
+the `gr_` files, then the `ln_` files before the `gn_` files. Both come after the menus' tile tree is
 built, so a file can set UI traits [decision]. Without a save the `gn_` and `ln_` files
 wait for the first frame the scripts run, when the new game begins: the world behind the
 main menu is a new game held, and Continue or Load there starts another run, so running
@@ -66,6 +68,18 @@ NVForever starts a fresh process on save load or return to the main menu (`hando
 and ends the old process with `AppExit`, `gx_` also runs as the handed-off process exits
 so in-memory cached writes are not lost [design; in the original game a load stays in the
 same process, hypothesis].
+
+[design, #3705] Run the folder's `ln_` bucket first at both New Game and Load,
+with case-insensitive alphabetical order inside each bucket. Registered files
+still follow the folder's files in registration order. The historical
+`p2_script_runner_prefixes` catalog at `23f97d451` specifies
+`gr_fired, ln_fired, gn_fired, ln_fired, gl_fired, gx_fired` on boot 1 and
+`gr_fired, ln_fired, gl_fired, gx_fired` on boot 2 as expected tokens. That catalog records expectations, not an original-game
+observation of the order. Unknown prefixes such as `zz_` have no dispatch moment. The committed
+`b3_sr_01_register_sr_script_edges` probe expects
+`missing=0, badPrefix=0`. Its print format in
+`tools/capture/nvse/catalogs/wave4b_extenders.json:1407` uses the exact labels
+`miss` and `badPfx` and tests registration rather than lifecycle order.
 
 ## 3. RegisterSRScript `filePath` (JIP 57.15)
 

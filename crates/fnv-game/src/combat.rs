@@ -394,6 +394,12 @@ impl Game<'_> {
         self.extra.get(&r).is_some_and(|e| e.dead)
     }
 
+    /// Whether the placed actor `r` is out cold: made unconscious (`SetUnconscious 1`, a
+    /// perk's Deactivate) or knocked out and not yet up.
+    pub fn is_out_cold(&self, r: FormId) -> bool {
+        self.extra.get(&r).is_some_and(|e| e.unconscious || e.knocked_out.is_some())
+    }
+
     /// Whether the placed actor `r` starts the game as a corpse: the actor that supplies
     /// its stats (its base, or the template while the template flag "Stats" is set) has
     /// a Base Health of 0 (NPC_), or a Health of 0 (CREA) [documented for NPCs: GECK wiki

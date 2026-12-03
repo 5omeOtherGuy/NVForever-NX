@@ -929,6 +929,11 @@ pub fn is_dead(script: Option<&ScriptState>, form_id: u32) -> bool {
     script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(FormId(form_id)))
 }
 
+/// Whether the placed actor is out cold (unconscious or knocked out), by the game state.
+pub fn is_out_cold(script: Option<&ScriptState>, form_id: u32) -> bool {
+    script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_out_cold(FormId(form_id)))
+}
+
 /// What the HUD shows about hits [design].
 #[derive(Resource, Default, Debug, Clone)]
 pub struct HitFeedback {

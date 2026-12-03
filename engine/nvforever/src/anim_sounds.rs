@@ -31,7 +31,7 @@
 //!   again [design]. Nothing else plays a type: the original plays no Aware, Idle or
 //!   Attack sound that no key names, nor the Securitrons' type-21 siren, on becoming
 //!   aware, in combat, idling, after a crime alarm or on dying [observed 2026-11-06,
-//!   observer batch o28, audio.md §16.1; issue #989]. A living creature in earshot sounds its Conscious Loop, and while it
+//!   observer batch o28, audio.md §16.1; issue #989]. A living creature in earshot sounds its Conscious Loop (not while out cold, #5519), and while it
 //!   moves its Movement Loop, as `nvf_play::sfx::SoundSource`s (played by
 //!   `nvf_play::ambient`); the loop's chance is rolled once per creature [design]. A
 //!   creature without sounds steps like a person.
@@ -67,7 +67,7 @@ use nvf_assets::anim_play::{BlendPlayer, Clip};
 use nvf_play::doors::DoorSound;
 use nvf_play::phys::PhysState;
 use nvf_play::player::{Player, BodySet};
-use nvf_play::combat::{is_dead, ActorHit};
+use nvf_play::combat::{is_dead, is_out_cold, ActorHit};
 use nvf_play::script::ScriptState;
 use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, SecondListener, Sfx, SoundSource};
 use fnv_actor::anim_sounds::{creature_key_type, creature_sound, creature_sound_type_name, creature_sounds, pick_creature_sound, CreatureSound};
@@ -192,6 +192,8 @@ pub struct AnimSounds {
     creatures: HashMap<u32, Option<Arc<Vec<CreatureSound>>>>,
     /// Each creature's conscious loop, rolled against its chance once.
     conscious: HashMap<u32, Option<FormId>>,
+    /// Creatures out cold whose loops were stopped, each logged once until it is up (#5519).
+    out_cold: HashSet<u32>,
     /// Where each creature was last frame.
     last_pos: HashMap<Entity, Vec3>,
     /// The player on the ground last frame, and seconds in the air then.
@@ -218,6 +220,7 @@ impl Default for AnimSounds {
             steps: HashMap::new(),
             creatures: HashMap::new(),
             conscious: HashMap::new(),
+            out_cold: HashSet::new(),
             last_pos: HashMap::new(),
             air: None,
         }
@@ -678,12 +681,20 @@ fn actor_keys(
             continue;
         }
         let who = Who::Actor(e);
-        // A creature's sounds, and its loops while it lives.
+        // A creature's sounds, and its loops while it lives and is awake: an out-cold one
+        // (a robot switched off by SetUnconscious or the perk's Deactivate, #5519) sounds no
+        // Conscious Loop [hypothesis: the type's name].
         let creature = rig.and_then(|r| creature_list(s, &d, actor_world.as_deref(), r)).filter(|l| !l.is_empty());
         let before = s.last_pos.get(&e).copied();
         moved.insert(e, feet);
         if let (Some(list), Some(r)) = (&creature, rig) {
-            if !is_dead(script.as_deref(), r.reference) {
+            let cold = is_out_cold(script.as_deref(), r.reference);
+            if cold && s.out_cold.insert(r.reference) {
+                info!("anim sounds: {:08X} is out cold: its Conscious and Movement Loops stop", r.reference);
+            } else if !cold {
+                s.out_cold.remove(&r.reference);
+            }
+            if !is_dead(script.as_deref(), r.reference) && !cold {
                 let conscious = *s.conscious.entry(r.reference).or_insert_with(|| {
                     let (pick, roll) = (s.rng.next_f32(), s.rng.next_f32());
                     pick_creature_sound(list, creature_sound::CONSCIOUS_LOOP, pick, roll).map(FormId)

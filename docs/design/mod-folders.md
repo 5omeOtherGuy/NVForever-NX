@@ -61,6 +61,22 @@ order is in `plugins.txt`, and a profile MO2 has not written yet has neither. A 
 is opened from the highest layer that has it (overwrite, then the mods from the highest
 priority down), else from `Data`.
 
+## Folders that are never mods
+
+A folder in the mods folder whose name starts with a dot is not a mod and not a group of mods
+[observed in the code: the launcher's mod rows, `load_mod_rows` and `find_mod_dir` in
+`crates/nvf-launcher/src/app.rs`; the plugin scans, `crates/fnv-install/src/plugins.rs`
+`skip_plugin_dir`; the engine's file system, `crates/fnv-vfs/src/lib.rs`]. The launcher uses one:
+
+- `mods/.nvf-installing/` holds each install's copy while it is made (`<pid>-<n>`), renamed to
+  `<pid>-<n>.ready` once it is complete, and then renamed into `mods/<name>` (#5396). It is on
+  the same disk as the mods it becomes, so the last step is a rename, never a copy.
+- `lock` in it is the install lock: one install into a mods folder at a time, across launchers.
+- `<pid>-<n>.journal` is written (and flushed to disk) before a mod being replaced is moved into
+  `recycle`, and removed once the new one is in place. A launcher start that finds a journal
+  whose mod is missing puts the old folder back from recycle; one it cannot put right stays and
+  is shown. Dead copies are removed at the next start.
+
 ## Archives in mods
 
 A `.bsa` at a mod's root is visible in the merged `Data` under usvfs, and the game loads the

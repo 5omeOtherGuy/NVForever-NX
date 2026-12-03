@@ -1548,21 +1548,24 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
     }
 }
 
-/// The host decides the world's explosions and every game shows each one once [design].
-/// The host sends every blast it shows to the guests ([`Repl::blasts`]); a guest's game
-/// sets off only what its own player caused (its grenade, rocket or charge,
-/// `nvf_play::combat`: the rest is the host's, which it shows from the host's item), and
-/// sends those to the host at once, which shows them and passes them on to the other
-/// guests, never back to the sender. Their damage already reaches the host as hits, so
-/// only the look and the sound go. A body part's own blast (`gore`) goes as its part does
-/// (`Effect::Dismember`), and one [`blasts_in`] showed (`remote`) does not go on.
+/// A projectile's, throw's or charge's blast (`shared`: it has a cause and no destructible
+/// emitted it) is shown and heard in the other players' games too. A projectile exists
+/// only in its shooter's game (the others see the muzzle flash alone), so each such blast
+/// has one source and nothing is shown twice [design]: the host sends its own (its
+/// player's and its NPCs') to the guests ([`Repl::blasts`]); a guest sends those its own
+/// player caused to the host, which shows them and passes them on to the other guests,
+/// never back to the sender. Their damage already reaches the host as hits, so only the
+/// look and the sound go. What each game sets off by itself as before (a mine nobody
+/// placed, a script's, a destructible's stage blast, gas) does not go, and neither does a
+/// body part's own blast (`gore`: it goes as its part does, `Effect::Dismember`) or one
+/// [`blasts_in`] showed (`remote`).
 pub(super) fn blasts_out(mut coop: ResMut<Coop>, mut booms: MessageReader<nvf_play::combat::ExplosionFx>) {
     let Some(link) = coop.link.as_ref() else {
         booms.clear();
         return;
     };
     let host = link.is_host();
-    let sent: Vec<Blast> = booms.read().filter(|b| !b.gore && !b.remote).map(|b| Blast { explosion: b.explosion.0, pos: b.point, look: wire_look(b.look) }).collect();
+    let sent: Vec<Blast> = booms.read().filter(|b| blast_goes(host, b.gore, b.remote, b.shared, b.cause)).map(|b| Blast { explosion: b.explosion.0, pos: b.point, look: wire_look(b.look) }).collect();
     if sent.is_empty() {
         return;
     }
@@ -1575,6 +1578,13 @@ pub(super) fn blasts_out(mut coop: ResMut<Coop>, mut booms: MessageReader<nvf_pl
             let _ = link.send_reliable(None, repl::pack_blast(&b));
         }
     }
+}
+
+/// Whether this game sends a blast on (see [`blasts_out`]): `host`, and its
+/// [`ExplosionFx`](nvf_play::combat::ExplosionFx) `gore`, `remote`, `shared`, `cause`.
+/// A guest sends only those its own player caused.
+fn blast_goes(host: bool, gore: bool, remote: bool, shared: bool, cause: Option<FormId>) -> bool {
+    shared && !gore && !remote && (host || cause == Some(FormId::PLAYER_REF))
 }
 
 /// How an explosion is drawn, as the item carries it (every look goes, the water's thrown-up
@@ -1606,7 +1616,7 @@ pub(super) fn blasts_in(
         };
         let id = FormId(b.explosion);
         debug!("replication: an explosion {id} went off at {:?} in another game: shown and heard here", b.pos);
-        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, remote: true });
+        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, shared: false, remote: true });
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
             for sound in e.sound_1.into_iter().chain(e.sound_2) {
                 sounds.write(nvf_play::sfx::PlaySound { sound, at: Some(b.pos) });
@@ -1777,6 +1787,18 @@ mod tests {
         assert_eq!(blast_audience(&b, None, Some(here), &guests), vec![0, 3], "the host's: in place and in sight");
         assert_eq!(blast_audience(&b, Some(0), Some(here), &guests), vec![3], "a guest's: not itself");
         assert!(blast_audience(&b, None, None, &guests).is_empty(), "no place known: nobody");
+    }
+
+    #[test]
+    fn a_blast_goes_on_when_a_shot_of_its_own_game_caused_it() {
+        let npc = Some(FormId(0x0008_D74C));
+        let me = Some(FormId::PLAYER_REF);
+        assert!(blast_goes(true, false, false, true, me) && blast_goes(true, false, false, true, npc), "the host sends its player's and its NPCs'");
+        assert!(blast_goes(false, false, false, true, me), "a guest sends its own player's");
+        assert!(!blast_goes(false, false, false, true, npc), "...and not another actor's");
+        assert!(!blast_goes(true, false, false, false, me), "a destructible's, a script's or a mine nobody placed stays in its game");
+        assert!(!blast_goes(true, true, false, true, me), "gore goes as its part does");
+        assert!(!blast_goes(true, false, true, true, me), "one shown for another game goes no further");
     }
 
     #[test]

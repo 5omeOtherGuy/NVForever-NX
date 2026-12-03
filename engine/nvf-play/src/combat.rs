@@ -553,6 +553,11 @@ pub struct ExplosionFx {
     pub normal: Option<V3>,
     /// How it is drawn.
     pub look: ExplosionLook,
+    /// Co-op sends it to the other players' games: a projectile's, a throw's or a charge's
+    /// blast (it has a cause and no destructible emitted it). Each game keeps its own
+    /// mines nobody placed, scripts', destructibles' and gas clouds' blasts, as outside
+    /// co-op. The water's splash follows its blast.
+    pub shared: bool,
     /// Another co-op player's game set it off and this one only shows it
     /// (`nvforever::coop::replication::blasts_in`): not sent on again.
     pub remote: bool,
@@ -1620,14 +1625,6 @@ impl Combat {
     pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
         self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None, emitter: None });
     }
-}
-
-/// Whether a co-op guest's game sets off a queued blast itself: only one a player's own
-/// shot, throw or charge caused (`has_cause`), not one a destructible's stage change gave
-/// off (`has_emitter`) or one nobody caused (a mine the plugins placed, a script's): the
-/// host's world decides those [design].
-fn guest_decides(has_cause: bool, has_emitter: bool) -> bool {
-    has_cause && !has_emitter
 }
 
 /// An explosion queued for detonation this frame.
@@ -6617,19 +6614,6 @@ fn fly(
     let mut n = 0;
     while let Some(blast_req) = c.boom.pop() {
         let QueuedBlast { id, at, cause, normal, source, emitter } = blast_req;
-        // A co-op guest does not decide the host world's explosions (mines nobody placed,
-        // destructibles, scripts): the host's go to it as `ExplosionFx` of the host's
-        // (nvforever `coop::replication::blasts_in`), and their damage as hits.
-        if stats.relay.is_some() && !guest_decides(cause.is_some(), emitter.is_some()) {
-            debug!("combat: explosion {id}: the host's world's, shown from the host");
-            continue;
-        }
-        n += 1;
-        if n > MAX_EXPLOSIONS_PER_FRAME {
-            warn!("combat: more than {MAX_EXPLOSIONS_PER_FRAME} explosions in one frame; {} left for the next", c.boom.len() + 1);
-            c.boom.push(blast_req);
-            break;
-        }
         stats.explosions += 1;
         let Some(mut x) = c.forms.explosions.get(&id).cloned() else { continue };
         let ground = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
@@ -6650,7 +6634,8 @@ fn fly(
             water_thrown_up(at, Some(surface), ground.as_ref().map(|g| g.point[2]), reach).is_some()
         });
         let look = if water.is_some() { ExplosionLook::Hidden } else { ExplosionLook::Own };
-        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, remote: false });
+        let shared = cause.is_some() && emitter.is_none();
+        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, shared, remote: false });
         if let Some((surface, receiver)) = water {
             let point = [at[0], at[1], surface];
             let blast = SurfaceBlast { radius: x.radius, depth: surface - at[2], reach };
@@ -6658,7 +6643,7 @@ fn fly(
             stats.water_blasts += 1;
             info!("combat: explosion {} throws up water at ({:.0}, {:.0}, {:.0}), {:.0} units from the surface", x.edid.as_deref().unwrap_or("?"), point[0], point[1], point[2], (at[2] - surface).abs());
             // No one's: it is not heard as a second blast (detection hears the blast's).
-            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, remote: false });
+            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, shared, remote: false });
             if let Some(splash) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&WATER_EXPLOSION)) {
                 for sound in splash.sound_1.into_iter().chain(splash.sound_2) {
                     effects.0.write(PlaySound { sound, at: Some(point) });
@@ -8116,14 +8101,6 @@ mod tests {
         assert_eq!(timed_water_impact(heavy, 0.15, false), heavy, "another projectile flying through water without detonating");
         assert_eq!(timed_water_impact(heavy, 0.0, true), heavy, "a crossing due now precedes the same frame's blast");
         assert_eq!(timed_water_impact(Some(WaterImpact::Bullet), 0.15, false), Some(WaterImpact::Bullet));
-    }
-
-    #[test]
-    fn a_guest_sets_off_only_the_blasts_its_own_player_caused() {
-        assert!(guest_decides(true, false), "its grenade, rocket or charge");
-        assert!(!guest_decides(false, false), "a mine of the plugins' or a script's: the host's");
-        assert!(!guest_decides(false, true), "a destructible's own");
-        assert!(!guest_decides(true, true), "a destructible's, though a shot of its own caused the stage change");
     }
 
     #[test]

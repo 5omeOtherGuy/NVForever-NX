@@ -337,6 +337,10 @@ pub struct RefExtra {
     /// The current package reached its goal ([`Game::package_goal_met`]).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_goal_met: bool,
+    /// The AI finished an invalidated errand. If reevaluation selects the same package,
+    /// take it up afresh.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub package_invalidated: bool,
     /// A script relocated the actor (`MoveTo`, `MoveToMarkerWithFade`, scripted door)
     /// while its current package was running: Must Complete and Must Reach Location no
     /// longer hold that pre-relocation package past its schedule or failed conditions

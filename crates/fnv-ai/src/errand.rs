@@ -556,13 +556,22 @@ impl Ai {
             // GetTalkedToPC; packages.md §10]. Held, and tried again every update, while
             // something solid is between them or a menu or loading screen is up.
             let away = goal::place_of_ref(game, object).map_or(0.0, |t| hdist(t.pos, self.feet(actor).pos));
+            if game.in_menu() || game.loading {
+                return;
+            }
+            // [design] A conversation can invalidate Find while the greeting waits.
+            // Finish the errand so Must Complete and script packages can yield normally.
+            if !game.package_conditions_pass(actor, package) {
+                self.unseen_greets.remove(&actor);
+                let a = self.agents.get_mut(&actor).expect("listed");
+                (a.errand, a.walker.follower, a.activity) = (None, None, Activity::There);
+                game.finish_invalidated_package(actor, package);
+                return;
+            }
             if !game.greet_sight(actor, object) {
                 if self.unseen_greets.insert(actor) {
                     self.log(game, actor, AiEvent::TalkUnseen { package, target: object, away });
                 }
-                return;
-            }
-            if game.in_menu() || game.loading {
                 return;
             }
             self.unseen_greets.remove(&actor);

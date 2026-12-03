@@ -1958,7 +1958,8 @@ impl Ai {
         } else if self.woken.remove(&actor) {
             self.agents.get_mut(&actor).expect("listed").package = None;
         }
-        // ResetAI (`Game::take_ai_reset`): the package is taken up afresh even when the
+        // ResetAI or reevaluation of an invalidated errand (`Game::take_ai_reset`):
+        // the package is taken up afresh even when the
         // same one is chosen again: off its furniture, the old goal, route and walk gone,
         // what a loaded save kept of its progress forgotten, and begun again. The request
         // waits while the AI does not run (off, dead, out cold, rooted: returned above). A

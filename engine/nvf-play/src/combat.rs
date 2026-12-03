@@ -556,8 +556,10 @@ pub struct ExplosionFx {
     /// Co-op sends it to the other players' games: a projectile's, a throw's or a charge's
     /// blast (it has a cause and no destructible emitted it). Each game keeps its own
     /// mines nobody placed, scripts', destructibles' and gas clouds' blasts, as outside
-    /// co-op. The water's splash follows its blast.
+    /// co-op; nor do mines. The water's splash follows its blast.
     pub shared: bool,
+    /// Its cause is this game's player (a splash takes its blast's).
+    pub own: bool,
     /// Another co-op player's game set it off and this one only shows it
     /// (`nvforever::coop::replication::blasts_in`): not sent on again.
     pub remote: bool,
@@ -1326,6 +1328,10 @@ pub struct Combat {
     boom: Vec<QueuedBlast>,
     /// The explosions Meltdown gives off, for the No Self Meltdown Damage tweak [design: docs/design/tweaks.md].
     meltdowns: HashSet<FormId>,
+    /// The mines that went off and whose blast has not been queued for showing yet: its
+    /// explosion and place. A mine's blast is not sent to the other co-op players
+    /// ([`ExplosionFx::shared`]).
+    mine_blasts: Vec<(FormId, V3)>,
     /// Debris of destroyed objects for the engine to throw (nvforever `dismember.rs`).
     pub debris: Vec<ObjectDebris>,
     cycle: Option<Cycle>,
@@ -1481,6 +1487,7 @@ impl Combat {
             blows: 0,
             boom: Vec::new(),
             meltdowns: HashSet::new(),
+            mine_blasts: Vec::new(),
             debris: Vec::new(),
             cycle: None,
             kick: Kick::default(),
@@ -1623,6 +1630,7 @@ impl Combat {
     /// A mine goes off (`crate::mines`): its explosion at `at`, its blast the hits of
     /// `by` (the actor who put it down and that weapon), when someone did.
     pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
+        self.mine_blasts.push((explosion, at));
         self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None, emitter: None });
     }
 }
@@ -6614,6 +6622,13 @@ fn fly(
     let mut n = 0;
     while let Some(blast_req) = c.boom.pop() {
         let QueuedBlast { id, at, cause, normal, source, emitter } = blast_req;
+        n += 1;
+        if n > MAX_EXPLOSIONS_PER_FRAME {
+            warn!("combat: more than {MAX_EXPLOSIONS_PER_FRAME} explosions in one frame; {} left for the next", c.boom.len() + 1);
+            c.boom.push(blast_req);
+            break;
+        }
+        let mine = c.mine_blasts.iter().position(|(m, p)| *m == id && *p == at).map(|i| c.mine_blasts.swap_remove(i)).is_some();
         stats.explosions += 1;
         let Some(mut x) = c.forms.explosions.get(&id).cloned() else { continue };
         let ground = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
@@ -6634,8 +6649,11 @@ fn fly(
             water_thrown_up(at, Some(surface), ground.as_ref().map(|g| g.point[2]), reach).is_some()
         });
         let look = if water.is_some() { ExplosionLook::Hidden } else { ExplosionLook::Own };
-        let shared = cause.is_some() && emitter.is_none();
-        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, shared, remote: false });
+        // Mines (whoever placed them) stay in their game: a thrown mine's reference reaches
+        // the other games, which set it off too [design].
+        let shared = cause.is_some() && emitter.is_none() && !mine;
+        let own = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
+        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, shared, own, remote: false });
         if let Some((surface, receiver)) = water {
             let point = [at[0], at[1], surface];
             let blast = SurfaceBlast { radius: x.radius, depth: surface - at[2], reach };
@@ -6643,7 +6661,7 @@ fn fly(
             stats.water_blasts += 1;
             info!("combat: explosion {} throws up water at ({:.0}, {:.0}, {:.0}), {:.0} units from the surface", x.edid.as_deref().unwrap_or("?"), point[0], point[1], point[2], (at[2] - surface).abs());
             // No one's: it is not heard as a second blast (detection hears the blast's).
-            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, shared, remote: false });
+            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, shared, own, remote: false });
             if let Some(splash) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&WATER_EXPLOSION)) {
                 for sound in splash.sound_1.into_iter().chain(splash.sound_2) {
                     effects.0.write(PlaySound { sound, at: Some(point) });
@@ -8375,6 +8393,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: Some(cycle.clone()),
                 kick: Kick::default(),
@@ -8601,6 +8620,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: None,
                 kick: Kick::default(),
@@ -8968,6 +8988,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: None,
                 kick: Kick::default(),
@@ -9308,6 +9329,7 @@ mod tests {
                 blows: 0,
                 boom: Vec::new(),
                 meltdowns: HashSet::new(),
+                mine_blasts: Vec::new(),
                 debris: Vec::new(),
                 cycle: None,
                 kick: Kick::default(),

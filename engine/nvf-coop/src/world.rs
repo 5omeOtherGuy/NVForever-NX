@@ -185,7 +185,7 @@ pub fn check_loose(ctx: &Ctx, l: &Loose) -> Verdict {
     }
 }
 
-/// A guest's explosion: the pose finite, and within [`BLAST_REACH`] of the guest's feet by
+/// A guest's explosion: the position finite, and within [`BLAST_REACH`] of the guest's feet by
 /// its last accepted state, and the form not 0 (module notes).
 pub fn check_blast(ctx: &Ctx, b: &Blast) -> Verdict {
     if b.explosion == 0 || !finite(&b.pos) {

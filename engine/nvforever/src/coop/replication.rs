@@ -143,10 +143,9 @@ pub(super) struct Repl {
     blasts: Vec<(Option<u8>, Blast)>,
     /// Explosions the other players' games sent, to show and sound here ([`blasts_in`]).
     blasts_in: Vec<Blast>,
-    /// What [`blasts_in`] just wrote as an [`ExplosionFx`](nvf_play::combat::ExplosionFx)
-    /// and when, which [`blasts_out`] must not send on again (a blast shown here is not
-    /// this game's); each is forgotten after [`BLASTS_ECHO_SECS`].
-    blasts_echo: Vec<(u32, [f32; 3], f32)>,
+    /// The explosions this game showed lately, its own and the other games' ([`Shown`]), so
+    /// one is not shown twice ([`shown_near`]).
+    blasts_shown: Vec<Shown>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<(u8, u32)>,
@@ -1552,20 +1551,18 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
     }
 }
 
-/// Every explosion that goes off in this game is shown and heard in the other players'
-/// games too: each game runs its own blasts (the host's, and a guest's grenade or rocket
-/// in its own game), and their damage already reaches the host as hits, so only the look
-/// and the sound are missing there. The host queues it for the guests ([`Repl::blasts`]);
-/// a guest sends it to the host at once. A body part's own blast (`gore`) goes as its
-/// part does (`Effect::Dismember`), and one [`blasts_in`] just showed does not go on.
+/// Every explosion this game shows is shown and heard in the other players' games too:
+/// each game runs its own blasts (the host's, and a guest's grenade or rocket in its own
+/// game), and their damage already reaches the host as hits, so only the look and the
+/// sound are missing there. The host queues each for the guests ([`Repl::blasts`]); a
+/// guest sends each to the host at once. A body part's own blast (`gore`) goes as its part
+/// does (`Effect::Dismember`), and one [`blasts_in`] showed (`remote`) does not go on.
 ///
-/// Whose blast goes, so that no event shows twice [design]: a guest sends only blasts its
-/// own player caused (its grenade, its rocket, its mine): the host's world is the
-/// authority for the rest, and comes back from the host. The host sends everything but a
-/// mine nobody placed (the plugins' own): every game has that mine and sets it off by its
-/// own bodies, the other players' stand-ins included, so each shows it once already.
-pub(super) fn blasts_out(mut coop: ResMut<Coop>, time: Res<Time>, mut booms: MessageReader<nvf_play::combat::ExplosionFx>) {
-    use nvf_play::combat::ExplosionLook;
+/// Every game sends every blast it shows, whoever caused it, and the receiver drops one it
+/// showed itself a moment ago ([`shown_near`]): a mine or a barrel that every game sets off
+/// by its own bodies is then shown once, and one only the sender has is shown by the
+/// others [design]. The time is the real one, not the game's (slow motion, the pause).
+pub(super) fn blasts_out(mut coop: ResMut<Coop>, time: Res<Time<Real>>, mut booms: MessageReader<nvf_play::combat::ExplosionFx>) {
     let Some(link) = coop.link.as_ref() else {
         booms.clear();
         return;
@@ -1573,27 +1570,20 @@ pub(super) fn blasts_out(mut coop: ResMut<Coop>, time: Res<Time>, mut booms: Mes
     let host = link.is_host();
     let mut sent = Vec::new();
     let now = time.elapsed_secs();
-    let mut echoed = std::mem::take(&mut coop.repl.blasts_echo);
-    echoed.retain(|e| now - e.2 < BLASTS_ECHO_SECS);
+    coop.repl.blasts_shown.retain(|s| now - s.at < BLAST_SAME_SECS);
     for b in booms.read() {
-        if b.gore {
+        if b.gore || b.remote {
             continue;
         }
-        if let Some(i) = echoed.iter().position(|(x, p, _)| *x == b.explosion.0 && *p == b.point) {
-            echoed.swap_remove(i);
+        // One the other game's already showed here (it came first): shown twice, not
+        // sent back.
+        let echoed = shown_near(&coop.repl.blasts_shown, b.explosion.0, b.point, now, true);
+        coop.repl.blasts_shown.push(Shown { explosion: b.explosion.0, pos: b.point, at: now, remote: false });
+        if echoed {
             continue;
         }
-        if !blast_goes(host, b.mine, b.cause) {
-            continue;
-        }
-        let look = match b.look {
-            ExplosionLook::Own => Blast::OWN,
-            ExplosionLook::Hidden => Blast::HIDDEN,
-            ExplosionLook::WaterSurface => Blast::SURFACE,
-        };
-        sent.push(Blast { explosion: b.explosion.0, pos: b.point, look });
+        sent.push(Blast { explosion: b.explosion.0, pos: b.point, look: wire_look(b.look) });
     }
-    coop.repl.blasts_echo = echoed;
     if sent.is_empty() {
         return;
     }
@@ -1608,41 +1598,72 @@ pub(super) fn blasts_out(mut coop: ResMut<Coop>, time: Res<Time>, mut booms: Mes
     }
 }
 
-/// Whether this game sends a blast on (see [`blasts_out`]): `mine`, `cause` as on its
-/// [`ExplosionFx`](nvf_play::combat::ExplosionFx).
-fn blast_goes(host: bool, mine: bool, cause: Option<FormId>) -> bool {
-    if host {
-        !mine || cause.is_some()
-    } else {
-        cause == Some(FormId::PLAYER_REF)
+/// How an explosion is drawn, as the item carries it (every look goes, the water's thrown-up
+/// surface as any other).
+fn wire_look(look: nvf_play::combat::ExplosionLook) -> u8 {
+    use nvf_play::combat::ExplosionLook;
+    match look {
+        ExplosionLook::Own => Blast::OWN,
+        ExplosionLook::Hidden => Blast::HIDDEN,
+        ExplosionLook::WaterSurface => Blast::SURFACE,
     }
 }
 
-/// How long [`blasts_out`] remembers an explosion [`blasts_in`] showed (seconds; the
-/// message is read a frame or two later).
-const BLASTS_ECHO_SECS: f32 = 0.5;
+/// An explosion this game showed: its EXPL, place, when (real seconds) and whether it came
+/// from another game.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Shown {
+    explosion: u32,
+    pos: [f32; 3],
+    at: f32,
+    remote: bool,
+}
+
+/// Two reports of one explosion are one when they are this close in time (seconds) [design:
+/// a trip and a frame or two].
+const BLAST_SAME_SECS: f32 = 2.0;
+/// ... and in place (game units) [design: the games' blasts differ by a physics step].
+const BLAST_SAME_UNITS: f32 = 300.0;
+
+/// Whether `shown` has the same explosion (`explosion` within [`BLAST_SAME_UNITS`] of `pos`,
+/// within [`BLAST_SAME_SECS`] before `now`) that this game itself showed (`remote` false)
+/// or that another game's report showed (`remote` true).
+fn shown_near(shown: &[Shown], explosion: u32, pos: [f32; 3], now: f32, remote: bool) -> bool {
+    shown.iter().any(|s| {
+        s.remote == remote
+            && s.explosion == explosion
+            && now - s.at < BLAST_SAME_SECS
+            && (0..3).map(|i| (s.pos[i] - pos[i]).powi(2)).sum::<f32>() <= BLAST_SAME_UNITS * BLAST_SAME_UNITS
+    })
+}
 
 /// The explosions the other players' games sent: shown as this game's own are (the model,
 /// the light, the screen effect, the shake) and heard at the place, without a blast's
-/// damage (that is the host's world's, and came as hits).
+/// damage (that is the host's world's, and came as hits). One this game showed itself a
+/// moment ago ([`shown_near`]) is not shown again.
 pub(super) fn blasts_in(
     mut coop: ResMut<Coop>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     sfx: Option<Res<nvf_play::sfx::Sfx>>,
     mut booms: MessageWriter<nvf_play::combat::ExplosionFx>,
     mut sounds: MessageWriter<nvf_play::sfx::PlaySound>,
 ) {
     use nvf_play::combat::ExplosionLook;
+    let now = time.elapsed_secs();
     for b in std::mem::take(&mut coop.repl.blasts_in) {
+        let id = FormId(b.explosion);
+        if shown_near(&coop.repl.blasts_shown, b.explosion, b.pos, now, false) {
+            debug!("replication: an explosion {id} of another game is the one this game showed: not shown twice");
+            continue;
+        }
         let look = match b.look {
             Blast::HIDDEN => ExplosionLook::Hidden,
             Blast::SURFACE => ExplosionLook::WaterSurface,
             _ => ExplosionLook::Own,
         };
-        let id = FormId(b.explosion);
         debug!("replication: an explosion {id} went off at {:?} in another game: shown and heard here", b.pos);
-        coop.repl.blasts_echo.push((b.explosion, b.pos, time.elapsed_secs()));
-        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, mine: false });
+        coop.repl.blasts_shown.push(Shown { explosion: b.explosion, pos: b.pos, at: now, remote: true });
+        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, remote: true });
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
             for sound in e.sound_1.into_iter().chain(e.sound_2) {
                 sounds.write(nvf_play::sfx::PlaySound { sound, at: Some(b.pos) });
@@ -1816,20 +1837,25 @@ mod tests {
     }
 
     #[test]
-    fn a_blast_goes_on_only_from_its_authority() {
-        let npc = Some(FormId(0x0008_D74C));
-        let me = Some(FormId::PLAYER_REF);
-        // The host sends its own, but not a mine the plugins placed (every game has it).
-        assert!(blast_goes(true, false, None));
-        assert!(blast_goes(true, false, npc));
-        assert!(blast_goes(true, true, me), "a mine someone placed is in its placer's game only");
-        assert!(!blast_goes(true, true, None));
-        // A guest sends only what its own player caused.
-        assert!(blast_goes(false, false, me));
-        assert!(blast_goes(false, true, me));
-        assert!(!blast_goes(false, false, None), "the host's world's, which comes back from the host");
-        assert!(!blast_goes(false, true, None), "a mine of the plugins' that a body set off here too");
-        assert!(!blast_goes(false, false, npc));
+    fn every_look_goes_the_waters_splash_too() {
+        use nvf_play::combat::ExplosionLook;
+        assert_eq!(wire_look(ExplosionLook::WaterSurface), Blast::SURFACE);
+        assert_eq!(wire_look(ExplosionLook::Hidden), Blast::HIDDEN);
+        assert_eq!(wire_look(ExplosionLook::Own), Blast::OWN);
+    }
+
+    #[test]
+    fn a_blast_this_game_showed_is_not_shown_again_but_others_are() {
+        let boom = 0x0001_540D;
+        let at = [1000.0, 2000.0, 50.0];
+        let shown = [Shown { explosion: boom, pos: at, at: 10.0, remote: false }];
+        assert!(shown_near(&shown, boom, [1100.0, 2000.0, 50.0], 11.0, false), "the same, near in time and place");
+        assert!(!shown_near(&shown, boom + 1, at, 11.0, false), "another explosion");
+        assert!(!shown_near(&shown, boom, [1400.0, 2000.0, 50.0], 11.0, false), "far");
+        assert!(!shown_near(&shown, boom, at, 12.5, false), "old");
+        assert!(!shown_near(&shown, boom, at, 11.0, true), "shown here by this game, not by a report");
+        let theirs = [Shown { remote: true, ..shown[0] }];
+        assert!(shown_near(&theirs, boom, at, 10.5, true) && !shown_near(&theirs, boom, at, 10.5, false));
     }
 
     /// A host's object moving (#5002, the tumbleweeds) is followed, not corrected: a new

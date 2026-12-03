@@ -2442,6 +2442,13 @@ fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script
     }
 }
 
+/// Whether the No Self Meltdown Damage tweak spares `target` from a Meltdown blast: the
+/// player, the companions, and the body of the co-op player whose kill it was
+/// (`own_body`: the blast's cause when that is a guest's stand-in).
+fn meltdown_spares(target: FormId, own_body: Option<FormId>, teammate: bool) -> bool {
+    target == FormId::PLAYER_REF || teammate || own_body == Some(target)
+}
+
 /// Whose Meltdown perk a kill by `by` asks of the host's own game: the player's for a
 /// teammate's energy kill under the Meltdown for Companions tweak, else the killer's. (A
 /// guest's kill is not asked here: its stand-in holds no perks, see `crate::coop_downed::CoopMeltdown`.)
@@ -6758,7 +6765,7 @@ fn fly(
                 continue;
             }
             // The player's tweak: a Meltdown blast spares the player and the companions [design: docs/design/tweaks.md].
-            if c.meltdowns.contains(&id) && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_self_meltdown && (target == FormId::PLAYER_REF || rt.game.is_teammate(target))) {
+            if c.meltdowns.contains(&id) && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_self_meltdown && meltdown_spares(target, cause.map(|k| k.actor).filter(|&a| rt.game.is_coop_actor(a)), rt.game.is_teammate(target))) {
                 continue;
             }
             let (dt_v, dr) = target_armor(c, script.as_deref_mut(), &mut sim, target);
@@ -7432,6 +7439,17 @@ mod tests {
         assert!(blast_is_shared(true, false, take_mine_mark(&mut c.mine_blasts, e, at)));
         assert!(!blast_is_shared(true, true, false));
         assert!(!blast_is_shared(false, false, false));
+    }
+
+    #[test]
+    fn no_self_meltdown_spares_the_killing_guests_own_body_too() {
+        use super::*;
+        let (guest, other) = (FormId(0x1234), FormId(0x5678));
+        assert!(meltdown_spares(FormId::PLAYER_REF, None, false), "the host's player");
+        assert!(meltdown_spares(other, None, true), "a companion");
+        assert!(meltdown_spares(guest, Some(guest), false), "the killing guest's stand-in");
+        assert!(!meltdown_spares(other, Some(guest), false), "another body still takes it");
+        assert!(!meltdown_spares(guest, None, false), "a stand-in when the cause is not one");
     }
 
     #[test]

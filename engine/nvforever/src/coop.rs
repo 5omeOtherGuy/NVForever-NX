@@ -2498,7 +2498,7 @@ fn stand_ins(
     }
     // The guests with Meltdown, by their stand-ins (`nvf_play::combat`'s Meltdown asks).
     if let Some(m) = meltdown.as_deref_mut() {
-        let want: std::collections::BTreeSet<FormId> = if host { coop.peers.values().filter_map(|p| Some((p.actor?, p.newest()?))).filter(|(_, s)| s.more & net::more_flag::MELTDOWN != 0).map(|(a, _)| a).collect() } else { Default::default() };
+        let want: std::collections::BTreeSet<FormId> = if host { coop.peers.values().filter_map(|p| Some((p.actor?, p.samples.back()?.1.more))).filter(|(_, more)| more & net::more_flag::MELTDOWN != 0).map(|(a, _)| a).collect() } else { Default::default() };
         if m.0 != want {
             m.0 = want;
         }

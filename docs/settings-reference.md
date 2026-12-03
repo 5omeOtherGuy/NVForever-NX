@@ -417,7 +417,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `extra-coop-games`: Extra co-op games
 
-- On the page: On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player),
+- On the page: On: games NVForever adds, not in the original (today, Caravan against a player),
   appear. Off: none do. The host's choice counts for all.
 - Off by default. It covers every game NVForever adds that the original does not have; the original's own games
   (single-player Caravan, the casino tables, shared in co-op) are not gated by it. With it off the wheel entry,

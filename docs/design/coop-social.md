@@ -125,8 +125,8 @@ that are not the connection's or the screen's:
   Gameplay > Co-op): the host's rule, which counts for every player; a guest's page does not show it (the rule is not sent to guests).
   The row is still the same setting, kept in the INI, and not shown on the Settings page.
 - **Extra co-op games** (`extra-coop-games`, off by default): the host's switch for every game NVForever
-  adds that the original does not have (arm wrestling, the drinking contest, player against player
-  Caravan, later table and wheel games). The host's choice counts for the party: the host sends it
+  adds that the original does not have (today, player against player
+  Caravan; later table and wheel games). The host's choice counts for the party: the host sends it
   (`Effect::Games`, when it changes and when a guest's stream starts), a guest sees it greyed and its
   own game follows it, and it is back to its own row when the session ends. Each added game gates on
   `nvf_play::extra_games::enabled` or `on`: with it off, its wheel entry, table props and prompts do not

@@ -509,7 +509,7 @@ pub enum Effect {
     /// `serial`, after those changes on the same ordered stream.
     Sync { serial: u32, done: bool },
     /// The host's "Extra co-op games" choice for the whole party (the Lobby page): whether
-    /// the games NVForever adds (arm wrestling, drinking, player against player Caravan, ...)
+    /// the games NVForever adds (today, player against player Caravan)
     /// are on. Sent when it changes and when a guest's stream starts.
     Games { extra: bool },
 }

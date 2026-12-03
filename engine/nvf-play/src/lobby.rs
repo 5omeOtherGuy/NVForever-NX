@@ -1508,7 +1508,7 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
         v.push(Line(tr("Progression: your game is the shared one, so quest progress, rewards and saves follow it.").into(), Shade::Dim));
         v.push(Line(tr("Session rules: yours to set as the host; they count for every player.").into(), Shade::Dim));
         v.push(Button(Act::KillTalk, kill_talk_label(screen.kill_talk)));
-        v.push(Line(tr("Extra co-op games: games NVForever adds that the original does not have. Off until you choose.").into(), Shade::Dim));
+        v.push(Line(tr("Extra co-op games: games NVForever adds that the original does not have (today, Caravan against a player). Off until you choose.").into(), Shade::Dim));
         v.push(Button(Act::ExtraGames, extra_games_label(screen.extra_games)));
     }
 }

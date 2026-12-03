@@ -840,8 +840,9 @@ impl Mover for PhysMover<'_> {
 /// keeps its own hour and day; after the start, everyone reads the game's calendar.
 #[derive(Clone, Copy)]
 pub struct Clock {
-    pub hour: f32,
-    pub days_passed: f32,
+    /// Launch overrides. An omitted value comes from the game's calendar.
+    pub hour: Option<f32>,
+    pub days_passed: Option<f32>,
     /// Game hours per second.
     pub rate: f64,
 }
@@ -1727,12 +1728,11 @@ impl Residents {
                 (
                     true,
                     format!(
-                        "ai: package choice ready in {:.2}s; {} named residents{}; the clock starts at {:02}:{:02} and runs {:.1} game minutes a second",
+                        "ai: package choice ready in {:.2}s; {} named residents{}; the clock starts at {} and runs {:.1} game minutes a second",
                         t0.elapsed().as_secs_f64(),
                         core.list.len(),
                         if all { " and every actor of the loaded cells" } else { "" },
-                        clock.hour.floor() as u32,
-                        (clock.hour.fract() * 60.0).floor() as u32,
+                        clock.hour.map_or_else(|| clock_text(&game), hour_text),
                         clock.rate * 60.0
                     ),
                 ),
@@ -2923,9 +2923,9 @@ impl Core {
         self.note(game, blocks, &held, now);
     }
 
-    /// The first think with a game: the package interval, and the start clock (`--hour`,
-    /// `--day`, which reach a new game only here). A game `restored` from a save has the
-    /// save's clock and keeps it (#1607).
+    /// The first think sets the package interval and applies the direct-start clock.
+    /// A restored game keeps the save's clock (#1607). New Game's clock belongs to
+    /// the script startup, even when this runs behind the loading screen.
     fn prepare(&mut self, game: &mut Game, restored: bool) {
         if self.prepared {
             return;
@@ -2946,14 +2946,22 @@ impl Core {
             }
         }
         if !restored {
-            for (edid, v) in [(clock::GAME_HOUR, self.clock.hour.rem_euclid(24.0)), (clock::GAME_DAYS_PASSED, self.clock.days_passed)] {
+            let hour = self.clock.hour.map(|hour| hour.rem_euclid(24.0));
+            let start = [(clock::GAME_HOUR, hour), (clock::GAME_DAYS_PASSED, self.clock.days_passed)];
+            for (edid, v) in start.into_iter().filter_map(|(edid, v)| v.map(|v| (edid, v))) {
                 if let Err(e) = set_global(game, edid, v) {
                     warn!("ai: {e}");
                 }
             }
         }
         if let Ok(c) = game.world.calendar() {
-            let whose = if restored { "the save's" } else { "the start clock's" };
+            let whose = if restored {
+                "the save's"
+            } else if self.clock.hour.is_some() || self.clock.days_passed.is_some() {
+                "the start clock's"
+            } else {
+                "the opening game's"
+            };
             info!("ai: the game's clock is {whose}: GameHour {:.3}, GameDaysPassed {:.3}", c.hour, c.days_passed);
         }
     }
@@ -4322,6 +4330,9 @@ fn drawn_twice<K: Copy>(bodies: impl IntoIterator<Item = (u32, K, [f32; 3])>) ->
 }
 
 #[cfg(test)]
+mod start_clock_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{carries_cell, drawn_twice, level_for, newly_loaded, recently_loaded, RunEnd, StopRun, RECENTLY_LOADED_HOURS};
     use crate::world::CellKey;
@@ -4577,7 +4588,7 @@ mod tests {
         let outsider = private.place(OTHER, None, [0.0; 3], [0.0; 3], 1).unwrap();
         assert_eq!(shared.place(OTHER, None, [0.0; 3], [0.0; 3], 1).unwrap(), outsider);
         private.get(outsider).unwrap().inventory = Some(equipped());
-        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
         residents.own = Some(Box::new(game(private)));
         residents.core.known.insert(id.0);
         let private = &residents.own.as_ref().unwrap().world;
@@ -4615,7 +4626,7 @@ mod tests {
         let failed = world.place(OTHER, Some(room), c_at, [0.0; 3], 1).unwrap();
         world.set_enabled(b, false).unwrap();
         let g = game(world);
-        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 22.0, days_passed: 5.0, rate: 0.0 }, 100.0, true).unwrap();
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(22.0), days_passed: Some(5.0), rate: 0.0 }, 100.0, true).unwrap();
         for (id, at) in [(a, a_at), (b, b_at), (c, c_at), (failed, c_at)] {
             residents.core.add_resident(id, OTHER.0, false, 1.0, at, id.to_string(), false);
         }
@@ -4703,7 +4714,7 @@ mod tests {
             let mut g = game(fnv_sim::World::new(forms, refs, Default::default()));
             set_global(&mut g, clock::GAME_HOUR, 20.0).unwrap();
             set_global(&mut g, clock::GAME_DAYS_PASSED, 25.0).unwrap();
-            let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 9.0, days_passed: 5.0, rate: 0.0 }, 100.0, true).unwrap();
+            let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(9.0), days_passed: Some(5.0), rate: 0.0 }, 100.0, true).unwrap();
             residents.core.prepare(&mut g, restored);
             assert_eq!(g.world.global(FormId(0x200)).unwrap(), hour);
             assert_eq!(g.world.global(FormId(0x201)).unwrap(), days);

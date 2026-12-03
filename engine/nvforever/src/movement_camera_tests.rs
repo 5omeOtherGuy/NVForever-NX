@@ -115,7 +115,7 @@ impl Fixture {
         let mut data = empty_world_data();
         data.lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
         data.index = Box::leak(Box::new(fnv_world::WorldIndex::build(data.lo, data.schema)));
-        let mut residents = Residents::build(&data, &[], Clock { hour: 12.0, days_passed: 0.0, rate: 0.0 }, 80.0, false).unwrap();
+        let mut residents = Residents::build(&data, &[], Clock { hour: Some(12.0), days_passed: Some(0.0), rate: 0.0 }, 80.0, false).unwrap();
         let g = residents.own_game().unwrap();
         assert_eq!(g.data.idles.get(&FormId(MOVEMENT)).unwrap().section, 1);
         assert_eq!(g.data.idles.get(&FormId(CINEMATIC)).unwrap().section, 7);

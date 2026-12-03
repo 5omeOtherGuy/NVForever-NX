@@ -175,6 +175,8 @@ pub(crate) fn switch(world: &mut World) {
 }
 
 pub(crate) fn setup(app: &mut App) {
+    // Read by `read`; Bevy's window plugin adds it too (adding it again does nothing).
+    app.add_message::<WindowFocused>().add_message::<KeyboardFocusLost>();
     app.init_resource::<Alts>().init_resource::<Asked>().add_systems(
         PreUpdate,
         read.after(bevy::input::InputSystems).after(crate::test_aid::real_presses).before(crate::pad::menu_keys).before(crate::loading::hold_input).before(bevy::ui::UiSystems::Focus),

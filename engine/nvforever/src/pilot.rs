@@ -725,6 +725,18 @@ struct Shoot {
     to_spot: bool,
 }
 
+#[cfg(test)]
+mod dialogue_retry_tests;
+
+struct StashRetry {
+    actor: FormId,
+    through: Option<FormId>,
+    parent: FormId,
+    opening: Option<FormId>,
+    reopening: bool,
+    followed: Vec<FormId>,
+}
+
 #[derive(Resource)]
 struct Pilot {
     /// The chains still to play, the one being played and how many are done.
@@ -862,8 +874,10 @@ struct Pilot {
     stashed: Vec<String>,
     /// Objects no shot of the player's landed on: the next hits on them are headless.
     no_shot: Vec<FormId>,
-    /// The step to go back to once the conversation is left, after storing things.
-    retalk: Option<usize>,
+    /// Dialogue recovery within the current choice after storing things.
+    retalk: Option<StashRetry>,
+    /// The named topic that opened a specific conversation (serial, topic).
+    named_opening: Option<(u32, FormId)>,
     steps: Vec<Json>,
     observations: Vec<Json>,
     divergences: Vec<Json>,
@@ -954,6 +968,7 @@ impl Pilot {
             stashed: Vec::new(),
             no_shot: Vec::new(),
             retalk: None,
+            named_opening: None,
             steps: Vec::new(),
             observations: Vec::new(),
             divergences: Vec::new(),
@@ -972,6 +987,7 @@ impl Pilot {
         let Some(c) = self.queue.pop_front() else { return false };
         (self.chain, self.title, self.given, self.actions, self.ops, self.expect) = (c.name, c.title, c.given, c.actions, c.ops, c.expect);
         (self.chain_plugins, self.chain_raw) = (c.plugins, c.raw);
+        self.named_opening = None;
         (self.i, self.phase, self.part, self.given_applied, self.step_from) = (0, Phase::Begin, 0, false, self.now);
         true
     }
@@ -1032,6 +1048,7 @@ impl Pilot {
         (self.phase, self.part, self.step_from) = (Phase::Begin, 0, self.now);
         (self.waited, self.waiting, self.woke) = (0, None, 0);
         self.across = None;
+        self.retalk = None;
         self.trigger_rewalks = 0;
         self.near_since = None;
     }
@@ -3031,13 +3048,22 @@ fn hear(p: &mut Pilot, h: &mut Hands) -> bool {
 /// whose line the fewest Choices and Add Topics lead to the topic of `wanted`, at most
 /// [`PICKS_DEEP`] picks away. A Goodbye is not a way there.
 fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
-    use std::collections::{HashMap, HashSet, VecDeque};
     let offered = g.dialogue_choices();
     if let Some(i) = offered.iter().position(|c| c.info == wanted) {
         return Some((i, 0));
     }
     let target = g.data.infos.get(&wanted)?.topic?;
-    if let Some(i) = offered.iter().position(|c| c.topic == target && !c.goodbye) {
+    choice_toward_topic(g, target, |_| true)
+}
+
+fn choice_toward_topic(
+    g: &Game,
+    target: FormId,
+    allowed: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+) -> Option<(usize, usize)> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let choices = || g.dialogue_choices().iter().enumerate().filter(|(_, c)| !c.goodbye && allowed(c));
+    if let Some((i, _)) = choices().find(|(_, c)| c.topic == target) {
         return Some((i, 0));
     }
     // Topic to the topics its lines offer or add.
@@ -3048,7 +3074,7 @@ fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
         }
     }
     let mut best: Option<(usize, usize)> = None;
-    for (i, c) in offered.iter().enumerate().filter(|(_, c)| !c.goodbye) {
+    for (i, c) in choices() {
         let Some(line) = g.data.infos.get(&c.info) else { continue };
         let mut seen: HashSet<FormId> = HashSet::new();
         let mut queue: VecDeque<(FormId, usize)> = line.choices.iter().chain(&line.add_topics).map(|t| (*t, 1)).collect();
@@ -3569,7 +3595,12 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         let topic = topic.clone();
                         let started = match topic {
                             // A named topic is the headless run's own opening: said as it says it.
-                            Some(t) => h.game(|g| runner::resolve(g, &t).and_then(|t| g.start_dialogue(target, Some(t))).map(|_| ())),
+                            Some(t) => h.game(|g| {
+                                let t = runner::resolve(g, &t)?;
+                                g.start_dialogue(target, Some(t))?;
+                                p.named_opening = g.dialogue.as_ref().map(|_| (g.dialogue_serial, t));
+                                Ok(())
+                            }),
                             None => h.script.rt.as_mut().map(|rt| {
                                 with_world(rt, h.sim, |rt| rt.activate_as_player(target)).and_then(|by| match by {
                                     // A script may start the conversation itself, a moment later.
@@ -3651,13 +3682,27 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             (p.now - p.step_from > limit).then(|| Some("the line did not end".to_string()))
         }
         Action::Choose { topic, prompt, index, max_frames, label } => {
-            // Things stored for a line's weight limit: the conversation is left by its
-            // Goodbye, then the chain's talk with the actor is begun again.
-            if let Some(back) = p.retalk {
+            if p.retalk.as_ref().is_some_and(|retry| retry.reopening) {
                 if leave_talk(p, h, false) {
-                    p.retalk = None;
-                    p.i = back;
-                    (p.phase, p.part, p.step_from) = (Phase::Begin, 0, p.now);
+                    let retry = p.retalk.as_mut().expect("checked");
+                    let target = retry.through.unwrap_or(retry.actor);
+                    let opened = match retry.opening {
+                        Some(topic) => h.game(|g| g.start_dialogue(target, Some(topic)).map(|_| ByHand::Talk)),
+                        None => h.activate(target),
+                    };
+                    match opened {
+                        Some(Ok(ByHand::Wheel)) => {
+                            if let Some(Err(e)) = h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk)) {
+                                return Some(Some(e));
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => return Some(Some(e)),
+                        None => return Some(Some("the scripts are not running".into())),
+                    }
+                    retry.reopening = false;
+                    p.heard = None;
+                    p.step_from = p.now;
                 }
                 return None;
             }
@@ -3665,16 +3710,46 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             if hear(p, h) {
                 return (p.now - p.step_from > limit).then(|| Some("the line before the choice did not end".to_string()));
             }
+            let mut followed = None;
             let picked = h.game(|g| {
-                if g.dialogue.is_none() {
-                    return Err("no conversation: nothing to choose".to_string());
-                }
+                let Some(conversation) = &g.dialogue else {
+                    return if p.retalk.is_some() && p.now - p.step_from < 5.0 {
+                        Ok(None)
+                    } else {
+                        Err("no conversation: nothing to choose".to_string())
+                    };
+                };
                 if g.dialogue_choices().is_empty() {
                     return Ok(None);
                 }
-                let i = runner::choice_index(g, topic, prompt, index)?;
-                g.choose(i).map(Some)
+                let requested = runner::choice_index(g, topic, prompt, index);
+                if let Some(retry) = p.retalk.as_ref() {
+                    if (conversation.actor, conversation.through) != (retry.actor, retry.through) {
+                        return Err("dialogue reopened with a different speaker or activator after stashing".to_string());
+                    }
+                    let current = p.heard.and_then(|line| g.data.infos.get(&line)?.topic);
+                    let direct = index.is_none() && (topic.is_some() || prompt.is_some()) && requested.is_ok();
+                    if !direct && current != Some(retry.parent) {
+                        if retry.followed.len() > PICKS_DEEP {
+                            return Err("too many choices to restore the conversation after stashing".into());
+                        }
+                        let Some((i, _)) = choice_toward_topic(g, retry.parent, |c| {
+                            !retry.followed.contains(&c.info) && !choice_to_avoid(g, c)
+                        }) else {
+                            return Err(format!("no offered choice leads to the previous topic {} after stashing", retry.parent));
+                        };
+                        let info = g.dialogue_choices()[i].info;
+                        g.choose(i)?;
+                        followed = Some(info);
+                        return Ok(None);
+                    }
+                }
+                g.choose(requested?).map(Some)
             });
+            if let Some(info) = followed {
+                p.retalk.as_mut().expect("recovering").followed.push(info);
+                return None;
+            }
             match picked {
                 Some(Ok(Some(_))) => {
                     if let Some(l) = label {
@@ -3683,30 +3758,27 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     Some(None)
                 }
                 Some(Ok(None)) => (p.now - p.step_from > limit).then(|| Some("no choices were offered".to_string())),
-                // The line said instead asks the player to carry less (Jed's weight limit):
-                // the player stores things in the container beside it, as the line says
-                // to, and talks to the actor again from the chain's last `talk` with it.
-                // Once a chain.
+                // Store things once per chain, then reopen only the blocked choice's topic.
                 Some(Err(e)) if !p.stashed.contains(&p.chain) => {
-                    let heard = p.heard;
-                    let limit = heard.and_then(|i| h.game(|g| weight_limit(g, i)).flatten());
-                    let back = p.actions[..p.i].iter().rposition(|a| matches!(a, Action::Talk { .. }));
-                    match (limit, back) {
-                        (Some(below), Some(back)) => {
-                            p.stashed.push(p.chain.clone());
-                            let done = h.game(|g| stash_weight(g, below)).flatten();
-                            match done {
-                                Some((chest, away, moved, now)) => {
-                                    let name = h.game(|g| g.data.name(chest)).unwrap_or_default();
-                                    info!("pilot: step {}: {e}; the line heard asks the player to carry less than {below:.0} lb: {moved} stack(s) put into {name} {chest:08X} ({away:.0} units away), {now:.0} lb carried; the talk is begun again from step {back}", p.i, chest = chest.0);
-                                    p.headless("stash (a line's carry-weight limit)");
-                                    p.retalk = Some(back);
-                                    None
-                                }
-                                None => Some(Some(format!("{e}; the line heard asks for less than {below:.0} lb carried and no container is in the cell"))),
-                            }
+                    let recovery = h.game(|g| {
+                        let heard = p.heard?;
+                        let conversation = g.dialogue.as_ref()?;
+                        let parent = g.data.infos.get(&heard)?.topic?;
+                        let opening = p.named_opening.filter(|(serial, _)| *serial == g.dialogue_serial).map(|(_, topic)| topic);
+                        Some((conversation.actor, conversation.through, parent, opening, weight_limit(g, heard)?))
+                    }).flatten();
+                    let Some((actor, through, parent, opening, below)) = recovery else { return Some(Some(e)) };
+                    p.stashed.push(p.chain.clone());
+                    match h.game(|g| stash_weight(g, below)).flatten() {
+                        Some((chest, away, moved, now)) if now < below => {
+                            let name = h.game(|g| g.data.name(chest)).unwrap_or_default();
+                            info!("pilot: step {}: {e}; {moved} stack(s) put into {name} {chest:08X} ({away:.0} units away), {now:.0} lb carried; reopens topic {parent} for this choice", p.i, chest = chest.0);
+                            p.headless("stash (a line's carry-weight limit)");
+                            p.retalk = Some(StashRetry { actor, through, parent, opening, reopening: true, followed: Vec::new() });
+                            None
                         }
-                        _ => Some(Some(e)),
+                        Some(_) => Some(Some(format!("{e}; stashing did not bring carried weight below {below:.0} lb"))),
+                        None => Some(Some(format!("{e}; the line heard asks for less than {below:.0} lb carried and no container is in the cell"))),
                     }
                 }
                 Some(Err(e)) => Some(Some(e)),

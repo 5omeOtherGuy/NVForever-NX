@@ -1052,9 +1052,10 @@ a five-line exchange at Nellis. 1,065 have Link From blank, so can start one
   actors rest a time drawn the same way when a conversation ends before either starts
   another [hypothesis: without it, in the engine in Vault 3 the same two Fiends started a
   second conversation the moment the first ended].
-- **Nobody talks** while asleep (a Sleep package), on its way, already talking, carrying
-  out a Dialogue package, dead or disabled, or while a menu or a conversation with the
-  player holds the game [hypothesis].
+- **Nobody talks** while asleep, on its way, already talking, carrying out a Dialogue
+  package, dead or disabled, or while a menu or a conversation with the player holds
+  the game [hypothesis]. Sleep includes a Sleep package and an actual sleeping actor
+  under another package [design]. See [sleeping sandboxers](sleeping-sandboxer-social.md).
 - **Turning**: the one saying a hello turns to the player, and both of a conversation
   between actors to each other, unless on furniture or on their way [hypothesis].
 - **Log**: `ai [hh:mm] <actor>: says hello to the player from N units, line …`,

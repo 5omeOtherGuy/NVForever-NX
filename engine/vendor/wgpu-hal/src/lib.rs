@@ -561,7 +561,8 @@ pub struct InstanceError {
 
 impl InstanceError {
     #[allow(dead_code, reason = "may be unused on some platforms")]
-    pub(crate) fn new(message: String) -> Self {
+    // bevy-horizon: crates/wgpu_deko3d, an out-of-tree backend, builds these itself.
+    pub fn new(message: String) -> Self {
         Self {
             message,
             source: None,
@@ -2368,6 +2369,13 @@ impl<B: DynBuffer + ?Sized> Clone for BufferBinding<'_, B> {
             offset: self.offset,
             size: self.size,
         }
+    }
+}
+
+// bevy-horizon: crates/wgpu_deko3d, an out-of-tree backend, reads the buffer through this.
+impl<'a, B: DynBuffer + ?Sized> BufferBinding<'a, B> {
+    pub fn buffer(&self) -> &'a B {
+        self.buffer
     }
 }
 

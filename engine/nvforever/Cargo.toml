@@ -16,7 +16,6 @@ name = "nvforever"
 path = "src/bin/nvforever.rs"
 
 [dependencies]
-bevy.workspace = true
 bevy_egui.workspace = true
 nvf-assets.workspace = true
 fnv-nif.workspace = true
@@ -70,8 +69,6 @@ png = "0.18"
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
 rayon = "1"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
-# Only for the window icon type (window_icon.rs); the version Bevy already uses.
-winit = { version = "0.30", default-features = false }
 # 16-bit floats for the FaceGen offset textures (facegen.rs); the version Bevy already uses.
 half = "2"
 # The window surface's present modes, asked of a surface of our own (frame_pace.rs), and the
@@ -87,7 +84,56 @@ ash = { version = "0.38", default-features = false }
 # frame-rate-audit.md §1. MIT/Apache-2.0; the Tracy C++ client in tracy-client-sys is BSD-3-Clause.
 tracy-client = { version = "0.19", optional = true, default-features = false, features = ["ondemand", "only-localhost"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# Bevy por target: `default_platform` trae winit (y gilrs), que no tienen backend en Horizon y
+# meten wayland-sys en el grafo cruzado. En Horizon va el mismo Bevy sin esa feature; el backend
+# de ventana/entrada lo pone bevy_horizon.
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+bevy.workspace = true
+# Only for the window icon type (window_icon.rs); the version Bevy already uses.
+winit = { version = "0.30", default-features = false }
+
+[target.'cfg(target_os = "horizon")'.dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+    "default_font",
+    "async_executor",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_window",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_gizmos",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_ui_widgets",
+    "bevy_sprite",
+    "bevy_sprite_render",
+    "bevy_audio",
+    "bevy_state",
+    "bevy_picking",
+    "bevy_anti_alias",
+    "bevy_post_process",
+    "bevy_curve",
+    "bevy_animation",
+    "bevy_clipboard",
+    "scene",
+    "gamepad",
+    "tonemapping_luts",
+    "ktx2",
+    "zstd_rust",
+    "pbr_specular_textures",
+    "raw_vulkan_init",
+    "debug",
+    "experimental_pbr_pcss",
+] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "horizon")))'.dependencies]
 # Opt-in allocator behind `crash::SaysWhenEmpty`, only with the feature `mimalloc` (#5244;
 # MIT; builds mimalloc's C library with `cc`). Default builds neither compile nor link it.
 mimalloc = { version = "0.1", default-features = false, optional = true }

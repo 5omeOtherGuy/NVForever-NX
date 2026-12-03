@@ -7,7 +7,6 @@ license.workspace = true
 publish = false
 
 [dependencies]
-bevy.workspace = true
 fnv-nif.workspace = true
 fnv-dds.workspace = true
 fnv-pbr.workspace = true
@@ -30,3 +29,49 @@ test-support = []
 # tests/sample_mask_spirv.rs: the vendored naga's SPIR-V for `@builtin(sample_mask)`
 # (engine/vendor/README.md, "naga"; the workspace's [patch] makes this the vendored copy).
 naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }
+
+# Bevy por target: `default_platform` trae winit (y gilrs), que no tienen backend en Horizon y
+# meten wayland-sys en el grafo cruzado. En Horizon va el mismo Bevy sin esa feature; el backend
+# de ventana/entrada lo pone bevy_horizon.
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+bevy.workspace = true
+
+[target.'cfg(target_os = "horizon")'.dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+    "default_font",
+    "async_executor",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_window",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_gizmos",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_ui_widgets",
+    "bevy_sprite",
+    "bevy_sprite_render",
+    "bevy_audio",
+    "bevy_state",
+    "bevy_picking",
+    "bevy_anti_alias",
+    "bevy_post_process",
+    "bevy_curve",
+    "bevy_animation",
+    "bevy_clipboard",
+    "scene",
+    "gamepad",
+    "tonemapping_luts",
+    "ktx2",
+    "zstd_rust",
+    "pbr_specular_textures",
+    "raw_vulkan_init",
+    "debug",
+] }

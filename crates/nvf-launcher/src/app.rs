@@ -139,6 +139,9 @@ impl Upd {
     }
 }
 
+/// Where Remove mod puts a mod folder, as the player knows it.
+const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
+
 /// The Mods page's work-in-progress notice (#ISSUE).
 const MODS_NOTICE: &str = "We're still building the mod manager, and we're updating and fixing it all the time. Some things might not work quite right yet, and parts of it may change from one update to the next.\n\nBack up any mods you can't easily get again, and if something breaks, please let us know on GitHub.";
 /// `[Launcher]` key: the launcher version whose Mods notice was acknowledged.
@@ -247,7 +250,7 @@ pub struct App {
     /// A mod waiting for a new folder name.
     mod_rename: Option<usize>,
     mod_rename_text: String,
-    /// A mod waiting to be moved into the launcher's recycle folder.
+    /// A mod waiting to be moved to the system's bin ([`BIN`]).
     mod_recycle: Option<usize>,
     /// The load order shows this mod's plugins only.
     plugin_only_folder: Option<String>,
@@ -4335,12 +4338,12 @@ impl App {
         ui.horizontal(|ui| {
             let many = self.mod_selected.len() > 1 && self.mod_selected.contains(&name);
             if many {
-                ui.label(RichText::new(format!("Move {} selected mods into recycle?", self.mod_selected.len())).small().color(BAD));
+                ui.label(RichText::new(format!("Move {} selected mods to {BIN}?", self.mod_selected.len())).small().color(BAD));
                 if ui.button("Move").clicked() {
                     self.remove_selected_mods();
                 }
             } else {
-                ui.label(RichText::new(format!("Move {name} into recycle?")).small().color(BAD));
+                ui.label(RichText::new(format!("Move {name} to {BIN}?")).small().color(BAD));
                 if ui.button("Move").clicked() {
                     self.recycle_mod_at(index);
                 }
@@ -4397,8 +4400,14 @@ impl App {
             self.message = Some(("Recycle was not used. The home is in the game folder, the original game's documents, or the mods folder.".into(), true));
             return;
         }
-        match Self::move_mod_aside(&home.mods(), &recycle, &name) {
-            Ok(dest) => {
+        // The system's bin first, where the player can restore it; the launcher's own recycle
+        // folder when the bin refuses (no Trash on that drive, a policy), never a deletion.
+        let moved = match Self::trash_mod(&home.mods(), &name) {
+            Ok(()) => Ok(format!("Moved {name} to {BIN}.")),
+            Err(bin) => Self::move_mod_aside(&home.mods(), &recycle, &name).map(|dest| format!("Could not move {name} to {BIN} ({bin}). Moved it to {} instead.", dest.display())),
+        };
+        match moved {
+            Ok(said) => {
                 self.set_mod_on(index, false);
                 if self.mod_rows.get(index).is_some_and(|r| r.name == name) {
                     self.mod_rows.remove(index);
@@ -4411,7 +4420,7 @@ impl App {
                 self.refresh_plugin_notes();
                 self.mod_selected.remove(&name);
                 self.log_mod(&format!("removed {name}"));
-                self.message = Some((format!("Moved {name} to {}.", dest.display()), false));
+                self.message = Some((said, false));
             }
             Err(e) => self.message = Some((e, true)),
         }
@@ -5687,6 +5696,15 @@ impl App {
     }
 
     /// Moves a mod folder into `recycle`. A real file in the game folder is not touched.
+    /// Moves a mod folder to the system's bin ([`BIN`]): the Recycle Bin on Windows, the
+    /// freedesktop Trash on Linux, where the player can restore it.
+    fn trash_mod(mods: &Path, name: &str) -> Result<(), String> {
+        let name = Self::one_name(name)?;
+        let src = mods.join(&name);
+        Self::mod_dir_is_inside(&src, mods)?;
+        trash::delete(&src).map_err(|e| e.to_string())
+    }
+
     fn move_mod_aside(mods: &Path, recycle: &Path, name: &str) -> Result<PathBuf, String> {
         let name = Self::one_name(name)?;
         let src = mods.join(&name);
@@ -6919,6 +6937,8 @@ mod tests {
         assert!(!super::App::profile_is_under(&profiles, &profiles));
         assert!(super::App::one_name("a/b").is_err());
         let mods = root.join("mods");
+        assert!(super::App::trash_mod(&mods, "a/b").is_err());
+        assert!(super::App::trash_mod(&mods, "..").is_err());
         let recycle = root.join("recycle");
         std::fs::create_dir_all(mods.join("Bag")).unwrap();
         std::fs::write(mods.join("Bag").join("a.txt"), "x").unwrap();
@@ -6934,6 +6954,9 @@ mod tests {
             std::fs::create_dir_all(&outside).unwrap();
             std::os::unix::fs::symlink(&outside, mods.join("Linked")).unwrap();
             assert!(super::App::move_mod_aside(&mods, &recycle, "Linked").is_err());
+            assert!(mods.join("Linked").exists());
+            // Refused before the bin is asked (the tests never write to the system's bin).
+            assert!(super::App::trash_mod(&mods, "Linked").is_err());
             assert!(mods.join("Linked").exists());
             std::os::unix::fs::symlink(&saved, profiles.join("LinkedProfile")).unwrap();
             assert!(super::App::remove_profile_dir(&profiles.join("LinkedProfile")).is_err());

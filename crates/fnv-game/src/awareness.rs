@@ -168,6 +168,18 @@ pub struct Alarm {
     pub raised: f64,
     pub refreshed: f64,
     pub expires: f64,
+    /// Raised or refreshed by a direct `Band::Noticed` measurement (`Awareness::observe`),
+    /// eligible for the never-detected Alert quick-drop (#5581). Unmeasured `Cause::Noticed`
+    /// alarms (e.g. bystander danger-assist in `provocation.rs`) keep this false so they
+    /// stay on [`Timers::alarm`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick_drop: bool,
+    /// When `owner` first became unnoticed (`Band::Hidden` or unmeasured) while a
+    /// `quick_drop` alarm was active; cleared whenever `owner` is noticed again.
+    /// Drives the never-detected Alert quick-drop ([`Timers::search_hidden_remove`]
+    /// within [`Timers::search_hidden_max`], #5581).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_since: Option<f64>,
 }
 
 /// An entry of an actor's target list.
@@ -202,6 +214,18 @@ pub struct Timers {
     /// fCombatDetectionLostTime: no target detected for this long enters Lost
     /// [design, #2010; documented: GECK wiki Combat Search, a GameSetting delay].
     pub lost: f64,
+    /// fCombatSearchTargetHiddenRemoveTime (built-in default 10.0 s): in Alert, a
+    /// never-detected target that becomes unnoticed (`Band::Hidden`) and stays unnoticed
+    /// for this long within [`Self::search_hidden_max`] of Alert starting
+    /// (`Awareness::since`) drops its measured `Cause::Noticed` alarm early [documented:
+    /// GECK wiki Combat Search; observed: #5581, alert_quick_drop_10 (10.36 s) vs
+    /// alert_quick_drop_3 (4.20 s)].
+    pub search_hidden_remove: f64,
+    /// fCombatSearchTargetHiddenMaxTime (built-in default 20.0 s): the initial window of
+    /// an Alert search (from `Awareness::since`) during which [`Self::search_hidden_remove`]
+    /// may end the search early [documented: GECK wiki Combat Search; observed default:
+    /// npc-behaviour-compare.md §16.1].
+    pub search_hidden_max: f64,
     /// AlertIdle and LostIdle are said every this many seconds, a random time between the
     /// two [documented: Detection Tab, fCombatDetectionDialogueIdleMin/MaxElapsedTime;
     /// the defaults are FalloutNV.esm's values, observed 2026-10-11].
@@ -217,7 +241,15 @@ pub struct Timers {
 
 impl Default for Timers {
     fn default() -> Timers {
-        Timers { alarm: 20.0, forget_target: 30.0, lost: 15.0, idle_bark: (5.0, 15.0), bark_cooldown: 15.0 }
+        Timers {
+            alarm: 20.0,
+            forget_target: 30.0,
+            lost: 15.0,
+            search_hidden_remove: 10.0,
+            search_hidden_max: 20.0,
+            idle_bark: (5.0, 15.0),
+            bark_cooldown: 15.0,
+        }
     }
 }
 
@@ -230,6 +262,8 @@ impl Timers {
         Timers {
             lost: s("fCombatDetectionLostTime", d.lost),
             forget_target: s("fCombatTargetLostRemoveTime", d.forget_target),
+            search_hidden_remove: s("fCombatSearchTargetHiddenRemoveTime", d.search_hidden_remove),
+            search_hidden_max: s("fCombatSearchTargetHiddenMaxTime", d.search_hidden_max),
             idle_bark,
             bark_cooldown: idle_bark.1.max(idle_bark.0),
             ..d
@@ -378,12 +412,20 @@ impl Awareness {
                 // same hostile is moved to where it is now [documented: an Alert actor
                 // re-centres its search on an enemy that stays within the alert band].
                 self.alarm(target, at, det.value, Cause::Noticed, now, t);
+                if let Some(a) = self.alarms.iter_mut().find(|a| a.owner == target && a.cause == Cause::Noticed) {
+                    a.quick_drop = true;
+                }
             }
             Band::Hidden => {
                 if let Some(e) = self.targets.get_mut(&target) {
                     e.band = det.band;
                     e.value = det.value;
                     e.hidden_since.get_or_insert(now);
+                }
+                for a in &mut self.alarms {
+                    if a.owner == target && a.quick_drop {
+                        a.hidden_since.get_or_insert(now);
+                    }
                 }
             }
         }
@@ -405,6 +447,13 @@ impl Awareness {
             }
             x.band = Band::Hidden;
             x.hidden_since.get_or_insert(now);
+        }
+        // A directly noticed target that left detection reach also counts as unnoticed
+        // for the Alert quick-drop (#5581) [design].
+        for a in &mut self.alarms {
+            if a.quick_drop && a.refreshed != now && !measured(a.owner) {
+                a.hidden_since.get_or_insert(now);
+            }
         }
     }
 
@@ -436,8 +485,9 @@ impl Awareness {
                 a.size = size;
                 a.refreshed = now;
                 a.expires = expires;
+                a.hidden_since = None;
             }
-            None => self.alarms.push(Alarm { owner, at, size, cause, raised: now, refreshed: now, expires }),
+            None => self.alarms.push(Alarm { owner, at, size, cause, raised: now, refreshed: now, expires, quick_drop: false, hidden_since: None }),
         }
         if self.state.searching() && matches!(cause, Cause::Event(_)) {
             self.targets.entry(owner).or_insert(Target { band: Band::Hidden, value: size, at, detected: None, hidden_since: Some(now) });
@@ -492,7 +542,37 @@ impl Awareness {
     }
 
     fn settle_retaining(&mut self, actor: FormId, now: f64, t: &Timers, may_alert: bool, retain_order: impl Fn(FormId) -> bool) -> Option<Change> {
-        self.alarms.retain(|a| a.expires > now || (a.cause == Cause::LostTarget && retain_order(a.owner)));
+        // Never-detected Alert quick-drop [documented: GECK wiki Combat Search; observed:
+        // #5581, alert_quick_drop_10 / alert_quick_drop_3]: in Alert, if a target has
+        // never been detected and stays unnoticed (`Band::Hidden`) for
+        // `fCombatSearchTargetHiddenRemoveTime` completing within
+        // `fCombatSearchTargetHiddenMaxTime` of the Alert search starting, drop its
+        // `Cause::Noticed` alarm early.
+        let alert_quick_drop = self.state == State::Alert && t.search_hidden_remove >= 0.0 && t.search_hidden_max >= 0.0;
+        let search_since = self.since;
+        let targets = &self.targets;
+        self.alarms.retain(|a| {
+            if a.cause == Cause::LostTarget && retain_order(a.owner) {
+                return true;
+            }
+            if a.expires <= now {
+                return false;
+            }
+            if alert_quick_drop
+                && a.quick_drop
+                && !targets.get(&a.owner).is_some_and(|x| x.detected.is_some())
+                && a.hidden_since.is_some_and(|h| {
+                    // Clamp to `search_since` so an alarm hidden while `may_alert == false`
+                    // does not drop on the very next settle after entering Alert.
+                    let hidden = h.max(search_since);
+                    hidden + t.search_hidden_remove <= search_since + t.search_hidden_max + 1e-9
+                        && now - hidden + 1e-9 >= t.search_hidden_remove
+                })
+            {
+                return false;
+            }
+            true
+        });
         // [design, #2010] Previously detected targets survive the wait to enter Lost
         // and their active search. Group sightings also retain targets (§3 of
         // docs/spec-notes/combat-groups.md), even with inverted timer overrides.
@@ -2127,6 +2207,102 @@ mod tests {
         assert_eq!(State::Alert.topic_to(State::Lost), None);
         assert_eq!(State::Lost.idle_topic(), Some("LostIdle"));
         assert!(State::Lost.in_combat() && !State::Normal.in_combat() && !State::Combat.searching());
+    }
+
+    #[test]
+    fn alert_quick_drops_when_never_detected_target_hides_early() {
+        // #5581 (alert_quick_drop_10 / alert_quick_drop_3): default 10 s within 20 s.
+        let t10 = Timers::default();
+        let mut a = Awareness::default();
+        a.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 2.86, &t10);
+        assert_eq!(a.settle(ME, 2.86, &t10, true).map(|c| (c.from, c.to)), Some((State::Normal, State::Alert)));
+        a.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 6.64, &t10);
+        assert_eq!(a.settle(ME, 16.5, &t10, true), None);
+        assert_eq!(a.settle(ME, 16.64, &t10, true).map(|c| (c.from, c.to)), Some((State::Alert, State::Normal)));
+
+        // Overridden fCombatSearchTargetHiddenRemoveTime = 3.0 s.
+        let t3 = Timers { search_hidden_remove: 3.0, ..t10 };
+        let mut b = Awareness::default();
+        b.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 2.85, &t3);
+        assert_eq!(b.settle(ME, 2.85, &t3, true).map(|c| (c.from, c.to)), Some((State::Normal, State::Alert)));
+        b.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 6.63, &t3);
+        assert_eq!(b.settle(ME, 9.5, &t3, true), None);
+        assert_eq!(b.settle(ME, 9.63, &t3, true).map(|c| (c.from, c.to)), Some((State::Alert, State::Normal)));
+
+        // Re-noticing before remove time elapses resets the hidden clock.
+        let mut c = Awareness::default();
+        c.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t10);
+        c.settle(ME, 0.0, &t10, true);
+        c.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 2.0, &t10);
+        c.observe(FOE, &det(-10.0), [120.0, 0.0, 0.0], 4.0, &t10);
+        c.observe(FOE, &det(-100.0), [120.0, 0.0, 0.0], 5.0, &t10);
+        assert_eq!(c.settle(ME, 12.0, &t10, true), None, "first hide at 2 s was reset by re-notice at 4 s");
+        assert_eq!(c.settle(ME, 15.0, &t10, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Past search_hidden_max (hide at 11 s + 10 s = 21 s > 20 s): falls back to alarm expiry.
+        let mut d = Awareness::default();
+        d.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t10);
+        d.settle(ME, 0.0, &t10, true);
+        d.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 10.5, &t10);
+        d.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 11.0, &t10);
+        assert_eq!(d.settle(ME, 21.5, &t10, true), None, "outside search_hidden_max window");
+        assert_eq!(d.settle(ME, 30.5, &t10, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Unmeasured target leaving detection reach also quick-drops via lose_unmeasured.
+        let mut e = Awareness::default();
+        e.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t10);
+        e.settle(ME, 0.0, &t10, true);
+        e.lose_unmeasured(1.0, |_| false);
+        assert_eq!(e.settle(ME, 10.9, &t10, true), None);
+        assert_eq!(e.settle(ME, 11.0, &t10, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Non-quick-drop alarms (heard-event, ally, hurt, and unmeasured bystander
+        // danger-assist `Cause::Noticed` from `provocation.rs`) keep `Timers::alarm`.
+        for cause in [Cause::Event(EventType::Bullet), Cause::Ally, Cause::Hurt, Cause::Noticed] {
+            let mut f = Awareness::default();
+            f.alarm(FOE, [100.0, 0.0, 0.0], -5.0, cause, 0.0, &t3);
+            assert_eq!(f.settle(ME, 0.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Normal, State::Alert)));
+            f.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 1.0, &t3);
+            f.lose_unmeasured(1.0, |_| false);
+            assert_eq!(f.settle(ME, 10.0, &t3, true), None, "{cause:?} keeps Timers::alarm");
+            assert_eq!(f.settle(ME, 20.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+        }
+
+        // Hidden while `may_alert == false`, then Alert allowed later: hidden clock counts
+        // from Alert start (`since`), avoiding a one-round Alert blip.
+        let mut g = Awareness::default();
+        g.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t3);
+        assert_eq!(g.settle(ME, 0.0, &t3, false), None);
+        g.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 1.0, &t3);
+        assert_eq!(g.settle(ME, 5.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Normal, State::Alert)));
+        assert_eq!(g.settle(ME, 5.5, &t3, true), None, "does not immediately drop on the next settle");
+        assert_eq!(g.settle(ME, 8.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Edge values: remove == 0 drops on first settle after hide; negative disables quick-drop.
+        let t0 = Timers { search_hidden_remove: 0.0, ..t10 };
+        let mut h = Awareness::default();
+        h.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t0);
+        h.settle(ME, 0.0, &t0, true);
+        h.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 2.0, &t0);
+        assert_eq!(h.settle(ME, 2.0, &t0, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        let t_neg = Timers { search_hidden_remove: -1.0, ..t10 };
+        let mut k = Awareness::default();
+        k.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t_neg);
+        k.settle(ME, 0.0, &t_neg, true);
+        k.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 1.0, &t_neg);
+        assert_eq!(k.settle(ME, 15.0, &t_neg, true), None, "negative remove disables quick-drop");
+
+        // Save compatibility: Alarm JSON without `quick_drop` / `hidden_since` deserializes
+        // with defaults, and round-trips with both set.
+        let legacy = Alarm { owner: FOE, at: [1.0, 2.0, 3.0], size: -10.0, cause: Cause::Noticed, raised: 0.0, refreshed: 0.0, expires: 20.0, quick_drop: false, hidden_since: None };
+        let old_json = serde_json::to_string(&legacy).unwrap();
+        assert!(!old_json.contains("quick_drop") && !old_json.contains("hidden_since"), "{old_json}");
+        let old: Alarm = serde_json::from_str(&old_json).expect("legacy alarm JSON");
+        assert!(!old.quick_drop && old.hidden_since.is_none());
+        let with_fields = Alarm { quick_drop: true, hidden_since: Some(6.5), ..old };
+        let round: Alarm = serde_json::from_str(&serde_json::to_string(&with_fields).unwrap()).unwrap();
+        assert_eq!(round, with_fields);
     }
 }
 

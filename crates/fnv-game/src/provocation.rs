@@ -141,6 +141,8 @@ pub enum Why {
     Assist { victim: FormId },
     /// The player stayed inside its aggro radius past its warnings (`crate::aggro`).
     Aggro,
+    /// The actor's Ambush package selected them.
+    Ambush,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]

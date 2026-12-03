@@ -17,8 +17,8 @@
 //!   uses it.
 //! - **Ambush**: it goes to the wait location and lies in wait there, standing still (with
 //!   Hide While Ambushing too: the original's actor did not sneak, packages.md §4); the
-//!   first enemy inside the trigger location sets it off: it starts combat with it
-//!   (`Game::start_combat`) and its goal is met.
+//!   first detected enemy inside the trigger location sets it off: it starts combat
+//!   with it (`Game::spring_ambush`) and its goal is met.
 //! - **Flee Not Combat**: while something threatens it (the package's target, else the
 //!   nearest actor, within the flee distance, that is its enemy: one of the two would
 //!   attack the other) it runs, to the
@@ -717,7 +717,7 @@ impl Ai {
         self.log(game, actor, AiEvent::AmbushWaits { package, hidden: a.hide });
     }
 
-    /// Lying in wait: the first enemy inside the trigger location sets it off.
+    /// Lying in wait: the first detected enemy inside the trigger location sets it off.
     fn ambush_watch(&mut self, game: &mut Game, actor: FormId, package: FormId, a: &Ambush) {
         let feet = self.feet(actor);
         let base = |game: &Game, r: FormId| fnv_game::functions::base_of(game, r);
@@ -726,6 +726,11 @@ impl Ai {
             _ => std::iter::once(FormId::PLAYER_REF).chain(self.agents.keys().copied()).filter(|r| *r != actor).collect(),
         };
         candidates.retain(|r| Self::alive(game, *r));
+        let anchor = match a.trigger {
+            goal::Trigger::NearReference { reference, .. } => Some(reference),
+            goal::Trigger::NearActor { .. } => Some(actor),
+            _ => None,
+        };
         let mut enemy = None;
         for c in candidates {
             let Some(at) = goal::place_of_ref(game, c) else { continue };
@@ -737,7 +742,10 @@ impl Ai {
                 Wanted::Base(b) => base(game, c) == Some(b) || fnv_game::functions::faction_rank(game, c, b) >= 0,
                 _ => game.would_attack(actor, c),
             };
-            if counts {
+            if counts && game.spring_ambush(actor, c, anchor, |game, cell, pos| {
+                let measured = Place { space: goal::space_of_cell(game.world.placed, cell), pos };
+                measured.space == feet.space && a.trigger.holds(game, feet, measured)
+            }) {
                 enemy = Some((c, hdist(at.pos, feet.pos)));
                 break;
             }
@@ -745,7 +753,6 @@ impl Ai {
         let Some((enemy, away)) = enemy else { return };
         self.agents.get_mut(&actor).expect("listed").errand = Some(Errand::Ambush { lying: false, sprung: true });
         self.log(game, actor, AiEvent::AmbushSprung { package, enemy, away });
-        game.start_combat(actor, enemy);
         game.package_goal_met(actor);
     }
 

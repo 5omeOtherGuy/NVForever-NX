@@ -841,6 +841,7 @@ impl Game<'_> {
                     Some(crate::provocation::Why::Aggro) => {
                         format!("it holds a grudge against {other_name} (stayed inside its aggro radius)")
                     }
+                    Some(crate::provocation::Why::Ambush) => format!("it ambushed {other_name}"),
                     Some(crate::provocation::Why::Assault) | None => {
                         format!("it holds a grudge against {other_name} (it was attacked)")
                     }
@@ -1066,10 +1067,68 @@ impl Game<'_> {
         (radius as f32 * mult).max(min)
     }
 
+    fn waiting_to_ambush(&self, actor: FormId) -> bool {
+        matches!(self.awareness.state(actor), State::Normal | State::Alert)
+            && self.extra.get(&actor).is_some_and(|e| {
+                !e.package_goal_met
+                    && e.ai_phase == Some(crate::ai::AiPhase::There)
+                    && e.current_package.and_then(|p| self.package_def(&p)).is_some_and(|p| p.ty == crate::package::PackageType::Ambush)
+            })
+    }
+
+    fn ambush_anchor(&self, reference: FormId) -> Option<crate::detection::AmbushAnchor> {
+        let placed = self.world.placed.get(reference);
+        let (cell, pos, rot) = match self.world.peek(reference) {
+            Some(state) => (state.cell, state.pos, state.rot),
+            None => {
+                let placed = placed?;
+                (placed.cell, placed.pos, placed.rot)
+            }
+        };
+        Some(crate::detection::AmbushAnchor {
+            reference,
+            cell: cell?,
+            pos,
+            rot: placed.and_then(|p| p.primitive).map(|_| rot),
+        })
+    }
+
+    fn ambush_sighting(&self, actor: FormId, target: FormId, at: [f32; 3]) -> Option<crate::detection::AmbushSighting> {
+        use crate::package::LocationKind;
+
+        let package = self.extra.get(&actor)?.current_package?;
+        let anchor = match self.package_def(&package)?.location2.map(|l| l.kind) {
+            Some(LocationKind::NearReference(reference)) => Some(self.ambush_anchor(reference?)?),
+            Some(LocationKind::NearLinked) => Some(self.ambush_anchor(self.linked_ref(actor)?)?),
+            Some(LocationKind::NearCurrent) | None => Some(self.ambush_anchor(actor)?),
+            _ => None,
+        };
+        Some(crate::detection::AmbushSighting { package, cell: self.cell_of(target)?, at, anchor })
+    }
+
     /// The engine measured `target` from `detector` at `at` (game space): when the
     /// detector would attack the target, the measurement feeds its detection state.
     /// What others do is no threat; a target it no longer would attack is forgotten.
     pub fn observe_threat(&mut self, detector: FormId, target: FormId, det: &Detection, at: [f32; 3]) {
+        if self.waiting_to_ambush(detector) {
+            // [design] Keep the measured location even for a package target that is neutral.
+            // The trigger must contain this sighting and the target's current position.
+            if det.band == Band::Detected {
+                let sighting = self.ambush_sighting(detector, target, at);
+                if let Some((sample, _)) = self.detection.pairs.get_mut(&(detector, target)).filter(|(sample, time)| {
+                    sample.band == Band::Detected && *time == self.time
+                }) {
+                    sample.ambush_sighting = sighting;
+                }
+            }
+            // A real hit or call for help can interrupt the wait. Only its owner can
+            // advance the resulting Alert with ordinary detection outside the trigger.
+            if !self.awareness.get(detector).is_some_and(|a| a.alarms.iter().any(|alarm| {
+                alarm.owner == target && alarm.expires > self.time && matches!(alarm.cause, Cause::Hurt | Cause::Ally)
+            })) {
+                return;
+            }
+        }
         if !self.would_attack(detector, target) {
             let knocked_out = self.knockout(detector).is_some() || self.knockout(target).is_some();
             self.awareness.unreachable_noticed.remove(&(detector, target));
@@ -1205,7 +1264,12 @@ impl Game<'_> {
     /// "Actors ignore the event if they would not act aggressively toward its owner, or if
     /// they are already in Combat"]. Returns whether it was.
     pub fn hear_event(&mut self, detector: FormId, ev: &DetectionEvent, det: &Detection) -> bool {
-        if det.band == Band::Hidden || self.awareness.state(detector) == State::Combat || !self.would_attack(detector, ev.owner) {
+        // [design] A noise by itself does not interrupt a waiting Ambush.
+        if det.band == Band::Hidden
+            || self.awareness.state(detector) == State::Combat
+            || self.waiting_to_ambush(detector)
+            || !self.would_attack(detector, ev.owner)
+        {
             return false;
         }
         if self.neutral_out_of_reach(detector, ev.owner, ev.at) {
@@ -1568,6 +1632,38 @@ impl Game<'_> {
     /// other (`Awareness::settle`) [engineering choice]. The target's combat group (the
     /// catalogue's second case) is not built: there are no combat groups yet.
     pub fn start_combat(&mut self, actor: FormId, target: FormId) {
+        self.begin_combat(actor, target, None);
+    }
+
+    /// Spring an ambush on a detected target whose measured location passes the
+    /// package's trigger test. The AI also checks the target's current location.
+    /// [design] If the trigger moved since the sighting, wait for a fresh measurement.
+    /// [design] A package can name a target its actor would normally leave alone. A
+    /// grudge keeps it hostile for this fight and lets ordinary searches end the fight.
+    pub fn spring_ambush(
+        &mut self,
+        actor: FormId,
+        target: FormId,
+        trigger_anchor: Option<FormId>,
+        inside_trigger: impl FnOnce(&Self, FormId, [f32; 3]) -> bool,
+    ) -> bool {
+        if (target == FormId::PLAYER_REF && (self.toggles.detection_off || !self.detection.measures_player))
+            || self.is_ghost(target)
+        {
+            return false;
+        }
+        let Some(detection) = self.detection.get(actor, target).copied().filter(|d| d.band == Band::Detected) else { return false };
+        let Some(sighting) = detection.ambush_sighting else { return false };
+        if self.extra.get(&actor).and_then(|e| e.current_package) != Some(sighting.package)
+            || sighting.anchor.map(|anchor| anchor.reference) != trigger_anchor
+            || sighting.anchor != trigger_anchor.and_then(|reference| self.ambush_anchor(reference))
+        {
+            return false;
+        }
+        inside_trigger(self, sighting.cell, sighting.at) && self.begin_combat(actor, target, Some(detection))
+    }
+
+    fn begin_combat(&mut self, actor: FormId, target: FormId, ambush: Option<Detection>) -> bool {
         // A fixture, combat-disabled, or restrained actor takes no combat target
         // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431; SetRestrained 1
         // blocked StartCombat Player with IsInCombat=0, GetLifeState=5 [observed:
@@ -1580,21 +1676,29 @@ impl Game<'_> {
             || self.combat_disabled(actor)
             || self.extra.get(&actor).is_some_and(|e| e.restrained)
         {
-            return;
+            return false;
         }
-        self.awareness.forced.insert((actor, target));
         let t = self.awareness_timers();
         let now = self.time;
         let at = position(self, target).unwrap_or_default();
+        if ambush.is_some() && !self.would_attack(actor, target) {
+            self.provocations.grudges.entry((actor, target)).or_insert(crate::provocation::Grudge { why: crate::provocation::Why::Ambush, since: now });
+        }
         let a = self.awareness.actors.entry(actor).or_default();
-        a.targets.insert(target, Target { band: Band::Detected, value: STARTED_VALUE, at, detected: Some(now), hidden_since: None });
-        a.scripted.insert(target);
+        if let Some(detection) = ambush {
+            a.observe(target, &detection, at, now, &t);
+        } else {
+            self.awareness.forced.insert((actor, target));
+            a.targets.insert(target, Target { band: Band::Detected, value: STARTED_VALUE, at, detected: Some(now), hidden_since: None });
+            a.scripted.insert(target);
+        }
         if let Some(c) = a.settle(actor, now, &t, true) {
             self.awareness.changes.push(c);
             if let Some(topic) = c.from.topic_to(c.to) {
                 self.detection_bark(actor, Some(target), topic);
             }
         }
+        true
     }
 
     /// Whether `actor` fights `foe` only because a script told it to: a StartCombat on the

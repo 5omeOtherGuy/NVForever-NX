@@ -257,6 +257,8 @@ mod tests {
                 ordinal: 0,
                 settings: None,
                 no_stored_rows: false,
+                overlay: true,
+                quality: None,
             },
             stats: Stats::from_frames(id_frames.iter().copied()),
             frames: id_frames.iter().copied().map(frame).collect(),
@@ -302,6 +304,8 @@ mod tests {
         assert_eq!(s["conditions"]["adapter"], "Some GPU");
         assert_eq!(s["conditions"]["plugins"], json!(["FalloutNV.esm"]));
         assert_eq!(s["conditions"]["process"], "fresh");
+        assert_eq!(s["conditions"]["overlay"], true, "#5086: whether the overlay was drawn");
+        assert!(s["conditions"].get("quality").is_none(), "#5085: no quality preset, no field");
         assert_eq!(s["stats"]["frames"], 8);
         assert_eq!(s["gpu_wall_ms"], 6.0);
         assert_eq!(s["gpu_passes_ms"], json!({ "main_opaque": 2.0, "shadows": 2.0 }));
@@ -310,6 +314,20 @@ mod tests {
         for raw in ["duration_ns", "recorded_elapsed_ns", "waypoints", "main_thread_ms"] {
             assert!(!text.contains(raw), "{raw} sent");
         }
+    }
+
+    /// #5085: the quality preset travels with the other conditions, with no code of its own:
+    /// its name and rows, no folder.
+    #[test]
+    fn the_quality_preset_is_sent_with_the_conditions() {
+        let mut scene = scene_report(&FRAMES, Vec::new());
+        scene.conditions.quality = Some(super::super::report::QualityTier {
+            preset: "Very High".into(),
+            rows: [("sun-shadows".to_owned(), "Quality".to_owned())].into_iter().collect(),
+        });
+        let v = payload(&report(vec![scene]), "id-1", true);
+        let q = &v["presets"][0]["scenes"][0]["conditions"]["quality"];
+        assert_eq!(q, &json!({ "preset": "Very High", "rows": { "sun-shadows": "Quality" } }));
     }
 
     #[test]

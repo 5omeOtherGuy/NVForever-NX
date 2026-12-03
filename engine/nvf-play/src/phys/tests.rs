@@ -990,7 +990,12 @@ fn a_place_near_loaded_collision_only_is_refused_and_a_character_goes_exactly_wh
     assert!(p.ready_at(start));
     assert!(p.ready_near(start, 256.0), "the middle of a square is far from its neighbours");
     assert!(!p.ready_near([CELL_SIZE - 10.0, start[1], 50.0], 256.0), "the square next door is not in");
-    assert!(p.add_npc(7, [start[0] + 200.0, start[1] + 200.0, 200.0]));
+    // Standing on the terrain there; from 200 units up the ground is not its floor (#5332).
+    let at = [start[0] + 200.0, start[1] + 200.0, 200.0];
+    let ground = p.ground_below(at, 0.0, 400.0).expect("terrain under the place").point[2];
+    assert!(ground < at[2] - super::NPC_SNAP_DOWN, "the fixture's terrain lies far under 200");
+    assert!(!p.add_npc(7, at), "ground far below is not the actor's floor");
+    assert!(p.add_npc(7, [at[0], at[1], ground + 1.0]));
     assert_eq!(p.npc_spot(7, [CELL_SIZE - 10.0, start[1], 50.0]), Err(NpcSpotRefused::NotLoaded));
     assert_eq!(p.npc_spot(8, start), Err(NpcSpotRefused::NotLoaded), "no character");
     // Everything in: a spot on the sloping terrain, and the character put on it to the unit.

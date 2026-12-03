@@ -2112,6 +2112,23 @@ fn sky_mesh(s: &SkyShape, colors: Vec<[f32; 4]>) -> Mesh {
     m
 }
 
+/// A sky mesh for a blended or additive part, its bounds centred on its own origin.
+/// Bevy sorts transparent meshes by the view depth of their bounding box's centre plus
+/// the depth bias [documented: vendored bevy_pbr material.rs, `aabb_center`]. The sky
+/// parts sit on the camera, but `clouds.nif`'s shapes have centres of their own, and at
+/// the sky's scale (525 times for the clouds) those lie tens of thousands of units apart
+/// in view depth: the camera's pitch, not the cloud layers' bias steps of 1, ordered the
+/// blended layers, and a slight look up or down swapped them (the cloud flicker, #5340).
+/// Bounds even about the origin put every such part at the camera's own depth, so only
+/// [`SKY_SORT_BIAS`]'s steps order them. The box encloses the shape, so culling still
+/// holds it (the vertices are not compressed, the only other use of these bounds).
+fn sorted_sky_mesh(s: &SkyShape, colors: Vec<[f32; 4]>) -> Mesh {
+    let mut m = sky_mesh(s, colors);
+    let half = s.positions.iter().fold(bevy::math::Vec3A::ZERO, |h, p| h.max(bevy::math::Vec3A::from_array(*p).abs()));
+    m.final_aabb = Some(bevy::shape::Aabb3d { min: -half, max: half });
+    m
+}
+
 /// Fallback dome: a sphere (game space, z up) with weights from height, in the sky
 /// mesh's channels (red horizon, green sky-lower, blue sky-upper): sky-lower to sky-upper
 /// over the lower half of the upper hemisphere, sky-lower to the horizon colour just below
@@ -2188,7 +2205,7 @@ pub fn setup_sky(
     for (layer, shape) in sky_shapes(&data, "meshes\\sky\\clouds.nif").iter().take(4).enumerate() {
         // Vertex alpha fades the layer out; the colour comes from the weather.
         let colors: Vec<[f32; 4]> = shape.colors.iter().map(|c| [1.0, 1.0, 1.0, c[3]]).collect();
-        let mesh = meshes.add(sky_mesh(shape, colors));
+        let mesh = meshes.add(sorted_sky_mesh(shape, colors));
         for set in 0..2 {
             commands.spawn((
                 Name::new(format!("Cloud layer {layer}.{set}")),
@@ -2225,7 +2242,7 @@ pub fn setup_sky(
             commands.spawn((
                 Name::new("Stars"),
                 Stars,
-                Mesh3d(meshes.add(sky_mesh(shape, vec![[1.0; 4]; shape.positions.len()]))),
+                Mesh3d(meshes.add(sorted_sky_mesh(shape, vec![[1.0; 4]; shape.positions.len()]))),
                 MeshMaterial3d(materials.add({
                     let mut m = sky_material(StandardMaterial {
                         base_color: Color::LinearRgba(LinearRgba::new(0.0, 0.0, 0.0, 1.0)),
@@ -3197,6 +3214,42 @@ pub(crate) fn authored_session_sky() -> SkyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #5340: the cloud layers sort in their bias order whatever way the camera
+    /// looks, though their shapes' centres differ (a cap overhead, a ring at the horizon),
+    /// as Bevy sorts them: the view depth of the bounding box's centre plus the bias.
+    #[test]
+    fn cloud_layers_sort_by_their_bias_at_any_pitch() {
+        use bevy::camera::primitives::MeshAabb;
+        let shape = |positions: Vec<[f32; 3]>| {
+            let n = positions.len();
+            SkyShape { texture: None, alpha_texture: false, positions, colors: vec![[1.0; 4]; n], uv: vec![[0.0; 2]; n], indices: vec![0, 1, 2] }
+        };
+        // Game space, z up: a cap 250 to 300 units up, a ring about the horizon.
+        let cap = shape(vec![[-200.0, -200.0, 250.0], [200.0, 200.0, 250.0], [0.0, 0.0, 300.0], [200.0, -200.0, 260.0]]);
+        let ring = shape(vec![[-440.0, 0.0, -10.0], [440.0, 0.0, 30.0], [0.0, 440.0, 0.0], [0.0, -440.0, 20.0]]);
+        let t = sky_transform(Vec3::new(1.0e5, 2.0e3, -3.0e4)).with_scale(Vec3::splat(DOME_RADIUS / NIF_SKY_RADIUS * CLOUD_INSET));
+        let key = |m: &Mesh, bias: f32, pitch: f32, yaw: f32| {
+            let centre = t.compute_affine().transform_point3(m.get_aabb().unwrap().center.into());
+            let cam = Transform::from_translation(t.translation).with_rotation(Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0));
+            (cam.compute_affine().inverse().transform_point3(centre)).z + bias
+        };
+        let (b_cap, b_ring) = (SKY_SORT_BIAS, SKY_SORT_BIAS + 2.0);
+        let mut swapped_before = false;
+        for p in -40..=40 {
+            for y in 0..8 {
+                let (pitch, yaw) = ((p as f32 * 2.0).to_radians(), (y as f32 * 45.0).to_radians());
+                let (cap_m, ring_m) = (sorted_sky_mesh(&cap, vec![[1.0; 4]; 4]), sorted_sky_mesh(&ring, vec![[1.0; 4]; 4]));
+                assert!(key(&cap_m, b_cap, pitch, yaw) < key(&ring_m, b_ring, pitch, yaw), "pitch {p}, yaw {y}");
+                let (cap_m, ring_m) = (sky_mesh(&cap, vec![[1.0; 4]; 4]), sky_mesh(&ring, vec![[1.0; 4]; 4]));
+                swapped_before |= key(&cap_m, b_cap, pitch, yaw) > key(&ring_m, b_ring, pitch, yaw);
+            }
+        }
+        assert!(swapped_before, "the shapes' own centres reorder the layers with the pitch");
+        // The bounds still hold the whole shape.
+        let aabb = sorted_sky_mesh(&ring, vec![[1.0; 4]; 4]).get_aabb().unwrap();
+        assert!(ring.positions.iter().all(|p| Vec3::from_array(*p).abs().cmple(Vec3::from(aabb.half_extents) + 1e-3).all()));
+    }
 
     /// Issue #2408: the base game's and its add-ons' weathers may name a cloud texture
     /// no archive has without a warning; a mod's weather, or one of no known file, may not.

@@ -236,6 +236,12 @@ actor meshes`]:
   the idle by default (owner decision 2026-10-09; it was the frozen bind pose before);
   `--actor-pose bind` keeps the bind pose (§7).
 
+- `characters\head\headhuman.nif`'s head shape is open at each eye, at the mouth and at the
+  neck (edges used by one triangle once vertices at one place are welded), and has no
+  NiStencilProperty, so it is drawn from one side [observed: the block decoded, 2026-12-02,
+  #5423; the other head models not checked]. The eye, mouth, teeth and tongue models fill the
+  openings [hypothesis].
+
 ### 1.3 Template flags: audit (2026-10-30)
 
 An actor base (NPC_, CREA) with a template (`TPLT`) takes each group of data whose ACBS

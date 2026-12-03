@@ -473,6 +473,22 @@ Rules (`crates/fnv-game/src/needs.rs`):
   reached, added as AddSpell adds it; when the value falls below, it goes (RemoveSpell)
   and the lower stage's comes [hypothesis]. Rads' stages hold in every mode; the needs'
   only in Hardcore, and go when Hardcore is turned off [hypothesis].
+- [design: #5305] An instant drink that restores dehydration during MenuMode also
+  updates the player's dehydration stage. When enabled, the existing dehydration
+  corner notification is queued with that change while the menu or dialogue holds
+  play. This can change when it appears and its order among notifications after play
+  resumes. The regular game-mode needs tick and timed aid effects still wait for play
+  to resume.
+
+  The December 1, 2026 NVForever pilot (`boulder-city-hardcore`, main `6d4b01df2`,
+  normal speed) recorded dehydration at 139.65 after two drinks in the live run.
+  Step 47's `player.IsSpellTarget 0015FA1C` still returned 1, compared with 0 in
+  the headless run. [#5305 pilot report](https://github.com/LootJunkieAzza/NVForever/issues/5305)
+
+  The needs tick is gated on GameMode, so the old build would reconcile the stage on
+  the first eligible needs tick after Goodbye when play resumed. That timing is
+  inferred from the gate. The original game's timing for a drink used in a menu remains
+  an observer check.
 - Turning Hardcore off (SetHardcore 0, or the settings page's Gameplay switch "Hardcore
   mode", `hardcore` in `NVForever.ini`) also sets the three needs back to 0 at once, so
   their stages' effects go with them and the needs start from nothing if it is turned

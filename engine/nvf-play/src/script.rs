@@ -3268,6 +3268,9 @@ mod hand_tests;
 mod menu_open_tests;
 
 #[cfg(test)]
+mod dehydration_stage_tests;
+
+#[cfg(test)]
 mod restore_tests {
     use super::*;
     use crate::activate::tests::placed;

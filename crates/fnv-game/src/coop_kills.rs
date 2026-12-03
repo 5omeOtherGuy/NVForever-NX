@@ -32,6 +32,9 @@ pub const COOP_KILL_XP_SHARE: f64 = 0.5;
 /// the target [design: coop-shared-progress.md §4.2].
 pub const SHARE_WINDOW: f64 = 10.0;
 
+/// How many targets' hits are kept before the out-of-combat ones are dropped.
+const HITS_KEPT: usize = 64;
+
 /// What a guest earned for a kill on the host, for the guest's own character.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KillCredit {
@@ -97,6 +100,11 @@ impl Game<'_> {
             return;
         }
         let now = self.time;
+        // Targets that never die by a credited kill (a script's, a cell reset's) would
+        // keep their entry for the whole session: drop what is out of combat by now.
+        if self.coop_kills.hits.len() >= HITS_KEPT {
+            self.coop_kills.hits.retain(|_, m| m.values().any(|&(_, at)| now - at <= SHARE_WINDOW));
+        }
         let e = self.coop_kills.hits.entry(target).or_default().entry(attacker).or_default();
         e.0 += dealt;
         e.1 = now;

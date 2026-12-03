@@ -150,4 +150,4 @@ A guest's save never makes the host write a save of its own (`Progress::Save`, h
 - Which menus count: the pause menu, the Pip-Boy, other full menus and a conversation. The console's free camera and a photo view are not menus (they do not hold the world).
 - A player who is lost (no packets for a while) does not count as in play, so a dropped connection cannot keep the world running or hold it paused.
 - The symbol: two bars at the top left, shown while the whole world is paused.
-- The in-menu state travels as `more_flag::IN_MENU` in a player's state (protocol version 143); an older build refuses the join.
+- The in-menu state travels as `more_flag::IN_MENU` in a player's state (protocol version 145); an older build refuses the join.

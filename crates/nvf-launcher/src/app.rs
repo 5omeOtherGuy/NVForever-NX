@@ -143,7 +143,7 @@ impl Upd {
 const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
 
 /// The Mods page's work-in-progress notice (#ISSUE).
-const MODS_NOTICE: &str = "The mod manager in this build is an early version, and things will break. It's being overhauled right now, so most of what you see here is going to be replaced.\n\nBecause of that, please don't report bugs with this version of it: we won't be fixing them before the new one lands. Back up any mods you can't easily get again before you use it.";
+const MODS_NOTICE: &str = "The mod manager in this build is an early version, and things will break. It's being overhauled right now, so most of what you see here is going to be replaced.\n\nBecause of that, please don't report bugs with this version of it: the overhaul should fix them. Back up any mods you can't easily get again before you use it.";
 /// `[Launcher]` key: the launcher version whose Mods notice was acknowledged.
 const MODS_NOTICE_KEY: &str = "ModsNoticeSeen";
 

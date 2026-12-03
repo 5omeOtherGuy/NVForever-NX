@@ -188,7 +188,7 @@ line-height setting for Markdown text, so the room comes from the font and its s
   them out of egui's output (eframe is built without its own link opener). Its own
   folders open through `launch::open_folder`.
 - Test aid: `NVF_LAUNCHER_SHOT=<file.png>` saves the window once the news has arrived and
-  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `update`: the
+  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `mods-notice`: the Mods page's work-in-progress notice, open (`mods` opens the page without it); `update`: the
   update dialog over Home, once a newer release is known); `NVF_LAUNCHER_ZOOM=0.6` draws everything smaller (a whole page in one shot).
   Only in debug builds and tests (`update::test_aids`, never in a release's launcher):
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a

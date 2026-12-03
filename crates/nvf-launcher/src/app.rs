@@ -139,6 +139,16 @@ impl Upd {
     }
 }
 
+/// The Mods page's work-in-progress notice (#ISSUE).
+const MODS_NOTICE: &str = "The Mods page is still being built. Installing, ordering and profiles may not work as expected, and the page changes between releases as it is updated and fixed. Keep a copy of anything you cannot reinstall, and report problems on GitHub.";
+/// `[Launcher]` key: the launcher version whose Mods notice was acknowledged.
+const MODS_NOTICE_KEY: &str = "ModsNoticeSeen";
+
+/// Whether the Mods notice shows: not yet acknowledged in this launcher `version`.
+fn mods_notice_due(ini: &str, version: &str) -> bool {
+    ini_get(ini, LAUNCHER, MODS_NOTICE_KEY).as_deref() != Some(version)
+}
+
 /// The launcher's version: its build's, or `NVF_LAUNCHER_VERSION` (a test aid: a launcher
 /// that takes itself for an older version offers the newest release as an update, so the
 /// updater can be tried against a real release; docs/design/launcher.md).
@@ -305,6 +315,9 @@ pub struct App {
     /// DLSS: what this PC has (read at start and after a download), and the licence open.
     dlss: crate::dlss::Status,
     dlss_licence: bool,
+    /// The Mods page's work-in-progress notice: `None` shows it on the page until this launcher
+    /// version's OK is in the INI; `Some` overrides that (OK clicked, or a test aid) (#ISSUE).
+    mods_notice: Option<bool>,
     default_network: bool,
     #[cfg(windows)]
     ffx_licence: bool,
@@ -595,6 +608,7 @@ impl App {
             reports_confirm: false,
             dlss: crate::dlss::Status::read(None),
             dlss_licence: false,
+            mods_notice: None,
             default_network: !std::env::args_os().any(|arg| arg == "--no-default-network"),
             #[cfg(windows)]
             ffx_licence: false,
@@ -629,6 +643,8 @@ impl App {
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
+            // The Mods page's work-in-progress notice, open over the page.
+            Ok("mods-notice") => Page::Mods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -720,6 +736,12 @@ impl App {
         if std::env::var("NVF_LAUNCHER_PAGE").ok().as_deref() == Some("mods") {
             app.page = Page::Mods;
             app.enter_mods();
+        }
+        // NVF_LAUNCHER_PAGE=mods is a shot of the page itself; `mods-notice` shows the notice.
+        match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
+            Ok("mods") => app.mods_notice = Some(false),
+            Ok("mods-notice") => app.mods_notice = Some(true),
+            _ => {}
         }
         app
     }
@@ -1298,6 +1320,7 @@ impl eframe::App for App {
         self.update_window(ctx, running);
         self.reports_window(ctx, running);
         self.dlss_licence_window(ctx);
+        self.mods_notice_window(ctx);
         #[cfg(windows)]
         self.ffx_licence_window(ctx);
         self.installer_window(ctx);
@@ -2563,6 +2586,28 @@ impl App {
         if modal.should_close() {
             self.dlss_licence = false;
         }
+    }
+
+    /// The Mods page's work-in-progress notice (#ISSUE): shown over the page, however it was
+    /// reached (the nav, an import, a dropped archive), until OK is clicked, once per launcher
+    /// version (`[Launcher] ModsNoticeSeen`), so an update that changes the mod manager shows it
+    /// again. Escape and a click outside do not close it.
+    fn mods_notice_window(&mut self, ctx: &egui::Context) {
+        if self.page != Page::Mods || !self.mods_notice.unwrap_or_else(|| mods_notice_due(&self.ini_text, version())) {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("mods-notice")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(RichText::new("The mod manager is a work in progress").size(20.0).strong().color(GOLD));
+            ui.add_space(6.0);
+            ui.label(MODS_NOTICE);
+            ui.add_space(10.0);
+            if ui.add(gold_button("OK", true)).clicked() {
+                // Closed for this session even if the INI cannot be written.
+                self.mods_notice = Some(false);
+                self.set_launcher_key(MODS_NOTICE_KEY, version());
+            }
+        });
     }
 
     #[cfg(windows)]
@@ -6421,6 +6466,16 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mods_notice_shows_until_acknowledged_in_this_version() {
+        use super::{mods_notice_due, LAUNCHER, MODS_NOTICE_KEY};
+        assert!(mods_notice_due("", "0.9.1"));
+        let seen = super::ini_set("", LAUNCHER, MODS_NOTICE_KEY, "0.9.1");
+        assert!(!mods_notice_due(&seen, "0.9.1"));
+        // A new version shows it again.
+        assert!(mods_notice_due(&seen, "0.9.2"));
+    }
+
     use super::*;
 
     /// Azza's review of #3723 item 10: Play Co-Op starts the plain game, as Play's main

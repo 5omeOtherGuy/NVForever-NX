@@ -243,7 +243,9 @@ pub fn decide(developer_data: bool, handoff: bool) {
 }
 
 fn choose(developer_data: bool, handoff: bool) -> Option<Active> {
-    if cfg!(target_os = "android") {
+    // Android suppresses player reports (`NVF_REPORTS=0`) and does not link system OpenSSL;
+    // Horizon has no TLS to send them either (upload.rs's no-answer stub).
+    if cfg!(any(target_os = "android", target_os = "horizon")) {
         return None;
     }
     let home = EngineHome::user()?;

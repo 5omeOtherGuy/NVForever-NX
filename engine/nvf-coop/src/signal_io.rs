@@ -10,38 +10,38 @@
 //! service (a stand-in on this PC) is plain HTTP and WS.
 //! Android has no matchmaking transport here because the NDK does not provide OpenSSL.
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use std::net::TcpStream;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use std::time::{Duration, Instant};
 
 use nvf_signal::code::Code;
 use nvf_signal::wire::{CreateLobby, LobbyInfo};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use nvf_signal::wire::{ErrorBody, LobbyCreated};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use tungstenite::stream::MaybeTlsStream;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 use tungstenite::{Message, WebSocket};
 
 /// Overrides the service ([`nvf_signal::DEFAULT_SERVICE`]); `off` turns online codes off.
 pub const SERVICE_ENV: &str = "NVF_COOP_SIGNAL";
 /// The STUN servers a guest asks (the service gives a host its list).
 pub const DEFAULT_STUN: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a read on the socket waits before the thread looks at what it has to send.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const READ_WAIT: Duration = Duration::from_millis(30);
 /// A socket that sent nothing for this long sends a WebSocket ping. Through a VPN the
 /// service's socket was closed after 60 s with nothing sent (close 1006, the VPN's idle
 /// timeout) and kept open by a ping every 20 s [observed 2026-11-25]: a host between guests,
 /// or a guest waiting for the host to let it in (up to 130 s), would lose it otherwise.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const KEEPALIVE: Duration = Duration::from_secs(20);
 
 /// The service to use: [`SERVICE_ENV`], else the default; None when turned off.
@@ -72,7 +72,7 @@ pub enum FromIo {
     Closed,
 }
 
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg_attr(any(target_os = "android", target_os = "horizon"), allow(dead_code))]
 enum ToIo {
     Text(String),
     Close,
@@ -86,7 +86,7 @@ pub struct SignalIo {
 }
 
 /// What the thread starts with.
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg_attr(any(target_os = "android", target_os = "horizon"), allow(dead_code))]
 enum Start {
     Create(CreateLobby),
     Resume { code: String },
@@ -145,14 +145,14 @@ impl Drop for SignalIo {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(HTTP_TIMEOUT)).http_status_as_error(false).user_agent(concat!("NVForever/", env!("CARGO_PKG_VERSION"))).build().into()
 }
 
 /// The body of an answer, as `T`, or what to tell the player.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn answer<T: serde::de::DeserializeOwned>(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>, not_found: &str) -> Result<T, String> {
     let mut resp = resp.map_err(|e| format!("Cannot reach the matchmaking service ({e})."))?;
     let status = resp.status().as_u16();
@@ -172,7 +172,7 @@ fn answer<T: serde::de::DeserializeOwned>(resp: Result<ureq::http::Response<ureq
 }
 
 /// What to tell the player for a refusal: the HTTP status and the body's `error`.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn refusal(status: u16, error: &str) -> String {
     match error {
         "protocol" => "The matchmaking service has turned this game version off: update NVForever.".into(),
@@ -189,7 +189,7 @@ fn refusal(status: u16, error: &str) -> String {
 /// [documented: docs/design/coop-signal-wire.md, "Offensive text (wire 3)"]), as the player is
 /// told it: what to change. The lobby's default title holds the character's name, so a name
 /// refused comes first.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn offensive_text(fields: &[String]) -> String {
     if fields.iter().any(|f| f == "name") {
         OFFENSIVE_NAME.into()
@@ -210,7 +210,7 @@ pub const OFFENSIVE_TITLE: &str = "Co-op does not allow a word in your lobby's t
 pub const BLOCKED: &str = "You can't host or join co-op games right now: a moderator has blocked this game or network for a while.";
 
 /// What to tell the player when the lobby's socket could not open.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn socket_refusal(e: &tungstenite::Error) -> String {
     match e {
         tungstenite::Error::Http(resp) => {
@@ -226,7 +226,7 @@ fn socket_refusal(e: &tungstenite::Error) -> String {
 
 /// The public lobbies (`GET /v1/browse`, the lobby browser), blocking: call it from a
 /// thread of its own.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 pub fn browse(service: &str, query: &nvf_signal::wire::BrowseQuery) -> Result<nvf_signal::wire::BrowseAnswer, String> {
     let agent = agent();
     let url = format!("{service}/v1/browse{}", query.to_query());
@@ -234,25 +234,25 @@ pub fn browse(service: &str, query: &nvf_signal::wire::BrowseQuery) -> Result<nv
 }
 
 /// Report a public lobby (`POST /v1/lobbies/{code}/report`), blocking.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 pub fn report(service: &str, code: &str) -> Result<(), String> {
     let agent = agent();
     let url = format!("{service}/v1/lobbies/{}/report", code.replace('-', ""));
     answer::<serde_json::Value>(tries(|| agent.post(url.as_str()).header("content-type", "application/json").send("{}")), "That lobby has closed.").map(|_| ())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn ws_url(service: &str, code: &str) -> String {
     let base = service.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
     format!("{base}/v1/lobbies/{code}/ws")
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "horizon"))]
 pub fn browse(_service: &str, _query: &nvf_signal::wire::BrowseQuery) -> Result<nvf_signal::wire::BrowseAnswer, String> {
     Err("Online lobby browser is not available on Android yet.".into())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "horizon"))]
 pub fn report(_service: &str, _code: &str) -> Result<(), String> {
     Err("Online lobby reporting is not available on Android yet.".into())
 }
@@ -263,12 +263,12 @@ pub fn resolve_stun(servers: &[String]) -> Vec<SocketAddr> {
     servers.iter().filter_map(|s| s.to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)).collect()
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "horizon"))]
 fn run(_service: &str, _start: Start, out: &Sender<FromIo>, _cmds: &Receiver<ToIo>) {
     let _ = out.send(FromIo::Failed("Online lobby codes are not available on Android yet.".into()));
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn run(service: &str, start: Start, out: &Sender<FromIo>, cmds: &Receiver<ToIo>) {
     let fail = |why: String| {
         let _ = out.send(FromIo::Failed(why));
@@ -311,7 +311,7 @@ fn run(service: &str, start: Start, out: &Sender<FromIo>, cmds: &Receiver<ToIo>)
 
 /// Pass frames both ways until either side closes, pinging after `keepalive` with nothing
 /// sent (tungstenite answers the service's pings itself).
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn pump<S: std::io::Read + std::io::Write>(ws: &mut WebSocket<S>, out: &Sender<FromIo>, cmds: &Receiver<ToIo>, keepalive: Duration) {
     let mut sent_at = Instant::now();
     loop {
@@ -359,23 +359,23 @@ fn pump<S: std::io::Read + std::io::Write>(ws: &mut WebSocket<S>, out: &Sender<F
 }
 
 /// How many times a request or the lobby's socket is tried.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const TRIES: usize = 5;
 /// The wait before each try after the first, when no Retry-After says otherwise (seconds).
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const BACKOFF: [u64; TRIES - 1] = [1, 2, 3, 4];
 /// The longest Retry-After waited for (seconds): the zone's block lasts 10; the Worker's own
 /// lookup limit asks 60, longer than a player should stare at "joining", so that one ends
 /// the tries at once [documented: docs/design/coop-signal-wire.md, rate limit].
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const RETRY_AFTER_MAX: u64 = 30;
 /// The wait after a 429 that carried no readable Retry-After (seconds): the block's length.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 const RETRY_AFTER_DEFAULT: u64 = 10;
 
 /// The wait a 429's Retry-After asks for (seconds, as a number; an HTTP date or nothing
 /// gives [`RETRY_AFTER_DEFAULT`]); `None` past [`RETRY_AFTER_MAX`]: no more tries.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn retry_after(header: Option<&str>) -> Option<u64> {
     Some(header.and_then(|h| h.trim().parse::<u64>().ok()).unwrap_or(RETRY_AFTER_DEFAULT)).filter(|w| *w <= RETRY_AFTER_MAX)
 }
@@ -384,7 +384,7 @@ fn retry_after(header: Option<&str>) -> Option<u64> {
 /// many requests: the service's rate limit), waiting the answer's Retry-After first so a
 /// burst of tries does not keep the block going. Any other HTTP answer is not tried again;
 /// the last 429 goes back to the caller.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn tries(mut request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let mut wait = 0;
     for n in 0..TRIES {
@@ -412,7 +412,7 @@ fn tries(mut request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, u
 /// [observed 2026-11-24, 2 of 3 game runs; 15 of 15 test opens]. An HTTP answer (a lobby
 /// that is not there) is not tried again, except a 429 (the rate limit), which waits its
 /// Retry-After as [`tries`] does.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn connect(url: &str) -> tungstenite::Result<WebSocket<MaybeTlsStream<TcpStream>>> {
     let mut wait = 0;
     for n in 0..TRIES {
@@ -439,7 +439,7 @@ fn connect(url: &str) -> tungstenite::Result<WebSocket<MaybeTlsStream<TcpStream>
 }
 
 /// Reads give up after [`READ_WAIT`], so the thread can send between them.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 fn set_read_wait(ws: &WebSocket<MaybeTlsStream<TcpStream>>) {
     let tcp: Option<&TcpStream> = match ws.get_ref() {
         MaybeTlsStream::Plain(s) => Some(s),

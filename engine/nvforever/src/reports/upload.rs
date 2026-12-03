@@ -36,7 +36,7 @@ pub const SEND_AFTER: Duration = Duration::from_secs(6);
 /// The largest minidump sent (the server's cap, §5.1).
 pub const MAX_DUMP_BYTES: usize = 4 * 1024 * 1024;
 /// One request's limit (§8).
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg_attr(any(target_os = "android", target_os = "horizon"), allow(dead_code))]
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The project's server, used when `[Reports] Endpoint` is empty.
 pub const DEFAULT_ENDPOINT: &str = "https://reports-api.nv-forever.com";
@@ -393,8 +393,9 @@ pub fn results_go(config: &ServerConfig, sessions_stopped: bool) -> bool {
 /// system's OpenSSL), on every desktop platform the game is built for (#3144: off Windows
 /// this was four stubs that never answered, so Report a bug, Send reports and Delete my
 /// reports told a Linux player their network was at fault). Android suppresses player
-/// reports (`NVF_REPORTS=0`) and does not link system OpenSSL.
-#[cfg(not(target_os = "android"))]
+/// reports (`NVF_REPORTS=0`) and does not link system OpenSSL; Horizon has no OpenSSL build
+/// either, so it takes the no-answer stub below (every request `Keep`, nothing sent).
+#[cfg(not(any(target_os = "android", target_os = "horizon")))]
 pub(crate) mod http {
     use super::TIMEOUT;
 
@@ -439,8 +440,9 @@ pub(crate) mod http {
     }
 }
 
-/// Android suppresses player reports (`NVF_REPORTS=0`) and does not link system OpenSSL.
-#[cfg(target_os = "android")]
+/// Android suppresses player reports (`NVF_REPORTS=0`) and does not link system OpenSSL;
+/// Horizon has no TLS to send them either. No answer: the report waits for a later start.
+#[cfg(any(target_os = "android", target_os = "horizon"))]
 pub(crate) mod http {
     pub fn get(_url: &str) -> Option<(u16, Vec<u8>)> {
         None

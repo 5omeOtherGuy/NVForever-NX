@@ -120,7 +120,7 @@ are its own, and a read hole card helps only that player's own hand.]
   session for everyone, with the same result. The refund is kept, not settled as a loss,
   because a guest cannot tell the host leaving or a lost link (neither is its doing) from
   its own leaving, and a bet is the player's own chips, never another player's: no one is
-  paid by a hand left unsettled, the guest gets back at most the one bet it put down, and
+  paid by a hand left unsettled, the guest gets back only what it staked on that hand (a double or a split included), and
   the host's table holds the hand as stood. (The Caravan's stake is different: it is paid
   to the other player, so a forfeit there is the loser's.)
 - A guest that is turned away (the host's game has no such casino) sees the table's closed

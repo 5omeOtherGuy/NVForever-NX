@@ -666,7 +666,7 @@ fn settle_bets(d: &mut Darts, rt: Option<&mut crate::script::Runtime>, sim: &mut
 /// What a winner's game is paid from a staked players' match of `n` players at `v` each:
 /// the whole pot, split between the two of a team.
 pub fn win_share(v: u32, n: u32, teams: bool) -> u32 {
-    v * n / if teams { 2 } else { 1 }
+    v.saturating_mul(n) / if teams { 2 } else { 1 }
 }
 
 /// What each player still in is paid when `gone` of the `n` left the staked match: its
@@ -675,7 +675,7 @@ pub fn left_share(v: u32, n: u32, gone: u32) -> u32 {
     if gone >= n {
         return 0;
     }
-    v * n / (n - gone)
+    v.saturating_mul(n) / (n - gone)
 }
 
 /// Players left the staked match before its end (`gone` of them, this player not among

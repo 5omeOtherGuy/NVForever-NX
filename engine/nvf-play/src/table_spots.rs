@@ -9,12 +9,10 @@
 //!   frame (local +y is the reference's facing: into a darts board, across a pool table);
 //!   each faces heading `a` (away from the table). With fewer players the middle spots are
 //!   used ([`offsets`]). The seat order is the match's (the owner first).
-//! - **Picked by hand** ([`PICKED`]): every board and table the three minigame plugins
-//!   place has its row picked: the finder below run in each cell (`NVF_PLAY_TEST_SPOTS`),
-//!   its pick looked at from the end camera with four bodies on the spots, and changed
-//!   where the picture called for it (results: the night report of 2026-11-09). A key is
-//!   the plugin whose form id it is (the load order's file) and the id's low 24 bits.
-//! - **The finder** ([`find`]), for a table that is not on the list (another plugin's): it
+//! - **Picked by the live file** ([`LIVE_FILE`]): a row, or just its camera, can be set for
+//!   one reference by hand, in a local file that is not part of the game's data and never
+//!   committed (no list of the game's or a mod's reference ids is kept in the code).
+//! - **The finder** ([`find`]), for every table without a live row: it
 //!   tries rows around the table every 15 degrees at growing distances and keeps the first
 //!   whose spots all stand on the floor, clear of walls and furniture by a body's width,
 //!   with nothing overhead, and whose end camera has a clear line to each spot's chest.
@@ -75,60 +73,6 @@ impl Pick {
     /// The end camera as every table has it unless picked otherwise.
     pub const BASE: Pick = Pick { a: 0.0, d: 110.0, max: 4, yaw: CAM_YAW, dist: CAM_DISTANCE };
 }
-
-/// A picked row: (plugin file, form id's low 24 bits, kind, pick).
-pub struct Picked {
-    pub plugin: &'static str,
-    pub id: u32,
-    pub kind: Kind,
-    pub pick: Pick,
-}
-
-const DEG: f32 = std::f32::consts::PI / 180.0;
-
-/// The rows picked for every board and table the minigame plugins place (module notes):
-/// Darts Minigame.esp's boards, the tables Pool Table Minigame.esp makes playable (the base
-/// game's references, by their FalloutNV.esm ids) and Knife Minigame.esp's knives. Each was
-/// looked at from the end camera with four bodies on it (night report 2026-11-09); every
-/// darts board and pool table again from seat 0 and the last seat through the live file
-/// (2026-11-09), and those whose default camera showed furniture or a wall in front got
-/// their own camera turn and distance [observed]. A reference not here uses the finder.
-pub const PICKED: &[Picked] = &[
-    Picked { plugin: "Darts Minigame.esp", id: 0x000DBB, kind: Kind::Darts, pick: Pick { a: 165.0 * DEG, d: 120.0, max: 3, yaw: 10.0 * DEG, dist: 105.0 } },
-    // Between diner booths and a table: room for three in front of it.
-    Picked { plugin: "Darts Minigame.esp", id: 0x0010B1, kind: Kind::Darts, pick: Pick { a: 180.0 * DEG, d: 130.0, max: 3, yaw: 0.0, dist: 115.0 } },
-    Picked { plugin: "Darts Minigame.esp", id: 0x0010B2, kind: Kind::Darts, pick: Pick { a: 180.0 * DEG, d: 130.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "Darts Minigame.esp", id: 0x0010B5, kind: Kind::Darts, pick: Pick { a: 180.0 * DEG, d: 130.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "Darts Minigame.esp", id: 0x0010BA, kind: Kind::Darts, pick: Pick { a: 210.0 * DEG, d: 130.0, max: 3, yaw: 0.0, dist: 100.0 } },
-    Picked { plugin: "Knife Minigame.esp", id: 0x000ADE, kind: Kind::Fillet, pick: Pick { a: 105.0 * DEG, d: 70.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "Knife Minigame.esp", id: 0x000DC3, kind: Kind::Fillet, pick: Pick { a: 255.0 * DEG, d: 70.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "Knife Minigame.esp", id: 0x000DC5, kind: Kind::Fillet, pick: Pick { a: 255.0 * DEG, d: 70.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "Knife Minigame.esp", id: 0x000DC7, kind: Kind::Fillet, pick: Pick { a: 195.0 * DEG, d: 85.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "Knife Minigame.esp", id: 0x000DC9, kind: Kind::Fillet, pick: Pick { a: 165.0 * DEG, d: 70.0, max: 4, ..Pick::BASE } },
-    // A small room: the end camera's line is clear for 95 of its 150 units.
-    Picked { plugin: "FalloutNV.esm", id: 0x0E741A, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, yaw: 5.0 * DEG, dist: 100.0 } },
-    Picked { plugin: "FalloutNV.esm", id: 0x0FBC35, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, yaw: 5.0 * DEG, dist: 150.0 } },
-    Picked { plugin: "FalloutNV.esm", id: 0x10576B, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x10576C, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x107D7B, kind: Kind::Pool, pick: Pick { a: 180.0 * DEG, d: 110.0, max: 4, yaw: 28.0 * DEG, dist: 145.0 } },
-    Picked { plugin: "FalloutNV.esm", id: 0x1110C7, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x11249D, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x115C43, kind: Kind::Pool, pick: Pick { a: 180.0 * DEG, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x115D5C, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x117942, kind: Kind::Pool, pick: Pick { a: 180.0 * DEG, d: 110.0, max: 4, yaw: 8.0 * DEG, dist: 130.0 } },
-    Picked { plugin: "FalloutNV.esm", id: 0x117945, kind: Kind::Pool, pick: Pick { a: 180.0 * DEG, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x117D21, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x117D22, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x117D23, kind: Kind::Pool, pick: Pick { a: 180.0 * DEG, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x117D24, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x117D25, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x11C663, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x13D856, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x13D858, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x13D859, kind: Kind::Pool, pick: Pick { a: 180.0 * DEG, d: 110.0, max: 4, ..Pick::BASE } },
-    Picked { plugin: "FalloutNV.esm", id: 0x13D85A, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, yaw: 32.0 * DEG, dist: 125.0 } },
-    Picked { plugin: "FalloutNV.esm", id: 0x1760F3, kind: Kind::Pool, pick: Pick { a: 0.0, d: 110.0, max: 4, ..Pick::BASE } },
-];
 
 /// The offsets along the row of `n` players' spots (seat order), centred.
 pub fn offsets(n: usize) -> Vec<f32> {
@@ -319,23 +263,10 @@ pub fn find(phys: &mut PhysState, f: Frame, kind: Kind, floor: f32) -> Option<Pi
 /// of the end view's distance].
 const SMALL_ROOM: f32 = 95.0;
 
-/// The picked row of a reference, by its plugin (`load_order`) and id.
-pub fn picked(load_order: &[String], r: u32) -> Option<&'static Picked> {
-    let file = load_order.get((r >> 24) as usize)?;
-    PICKED.iter().find(|p| p.id == r & 0x00FF_FFFF && p.plugin.eq_ignore_ascii_case(file))
-}
-
-/// The row for a table: the live file's changes ([`live`]) over its picked one, else the
-/// finder's; `None` when no row fits.
+/// The row for a table: the live file's ([`live`]) over the default row, else the finder's;
+/// `None` when no row fits.
 pub fn row(phys: &mut PhysState, load_order: &[String], r: u32, f: Frame, kind: Kind, floor: f32) -> Option<Pick> {
     let over = live(load_order, r);
-    if let Some(p) = picked(load_order, r) {
-        let p = over.map_or(p.pick, |o| o.over(p.pick));
-        if over.is_some() {
-            info!("table spots: {r:08X} with the live file: {}", show(Some(p)));
-        }
-        return Some(p);
-    }
     if let Some(o) = over {
         let p = o.over(Pick { a: if kind == Kind::Pool { 0.0 } else { std::f32::consts::PI }, ..Pick::BASE });
         info!("table spots: {r:08X} from the live file: {}", show(Some(p)));
@@ -343,8 +274,8 @@ pub fn row(phys: &mut PhysState, load_order: &[String], r: u32, f: Frame, kind: 
     }
     let found = find(phys, f, kind, floor);
     match found {
-        Some(p) => info!("table spots: {r:08X} not picked; the finder's row a {:.0} deg d {:.0} for {}", p.a.to_degrees(), p.d, p.max),
-        None => info!("table spots: {r:08X} not picked and no row fits"),
+        Some(p) => info!("table spots: {r:08X} not in the live file; the finder's row a {:.0} deg d {:.0} for {}", p.a.to_degrees(), p.d, p.max),
+        None => info!("table spots: {r:08X} not in the live file and no row fits"),
     }
     found
 }
@@ -377,7 +308,7 @@ impl Over {
 /// `"<plugin>:<low id hex>"` (`"Darts Minigame.esp:000DBB"`) whose values are [`Over`]s,
 /// e.g. `{"a": 165, "d": 140, "yaw": -20, "dist": 120}`. It is read again whenever it
 /// changes, so rows and cameras can be tried without a rebuild or a restart; what looks
-/// right goes into [`PICKED`] [design].
+/// right stays in that file.
 pub const LIVE_FILE: &str = "NVF_TABLE_SPOTS_FILE";
 
 type LiveRows = std::collections::HashMap<String, Over>;
@@ -491,7 +422,7 @@ type AidTable = (u32, Kind, Frame, f32, Option<Pick>);
 /// The test aid `NVF_PLAY_TEST_SPOTS=<start>[:<step>|:hold]`.
 ///
 /// - `<start>:<step>`: from `start` (seconds), every board and table within reach is looked
-///   at in turn: its picked row and the finder's are logged, then this player stands on the
+///   at in turn: the finder's row is logged, then this player stands on the
 ///   row's first spot and three stand-ins on the others with the end camera on, `step`
 ///   seconds (default 4), then on the last spot.
 /// - `<start>:hold`: every darts board and pool table near (the games with an end view;
@@ -534,7 +465,7 @@ impl Plugin for TableSpotsPlugin {
         let only = std::env::var("NVF_PLAY_TEST_SPOTS_ONLY").ok().and_then(|x| u32::from_str_radix(x.trim().trim_start_matches("0x"), 16).ok()).map(|x| x & 0x00FF_FFFF);
         let shot_dir = std::env::var_os("NVF_PLAY_TEST_SHOT_DIR").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
         if hold && std::env::var_os(LIVE_FILE).is_none() {
-            warn!("NVF_PLAY_TEST_SPOTS hold: {LIVE_FILE} is not set; the picked rows only");
+            warn!("NVF_PLAY_TEST_SPOTS hold: {LIVE_FILE} is not set; the finder's rows only");
         }
         app.insert_resource(SpotsAid { start, step, hold, only, shot_dir, ..default() }).add_systems(Update, spots_aid.in_set(crate::PlaySet::Ui));
     }
@@ -570,7 +501,6 @@ fn list_tables(sim: &crate::sim::SimState, phys: &mut PhysState, lo: &[String], 
         };
         let file = lo.get((id.0 >> 24) as usize).cloned().unwrap_or_default();
         let found = find(phys, f, kind, floor);
-        let pick = picked(lo, id.0).map(|p| p.pick);
         // Why the preferred rows fail, nearest first, for picking by hand.
         let (angles, ds) = candidates(kind);
         for &dd in ds.iter().take(3) {
@@ -585,7 +515,7 @@ fn list_tables(sim: &crate::sim::SimState, phys: &mut PhysState, lo: &[String], 
             info!("table spots: {:08X} d {dd:.0}: {}", id.0, why.join(" "));
         }
         info!(
-            "table spots: {:08X} ({file} {:06X}) {kind:?} at ({:.0}, {:.0}, {:.0}) turned {:.0} deg, floor {floor:.0}: finder {} picked {} (live key \"{}\")",
+            "table spots: {:08X} ({file} {:06X}) {kind:?} at ({:.0}, {:.0}, {:.0}) turned {:.0} deg, floor {floor:.0}: finder {} (live key \"{}\")",
             id.0,
             id.0 & 0xFF_FFFF,
             f.pos[0],
@@ -593,10 +523,9 @@ fn list_tables(sim: &crate::sim::SimState, phys: &mut PhysState, lo: &[String], 
             f.pos[2],
             f.theta.to_degrees(),
             show(found),
-            show(pick),
             live_key(lo, id.0).unwrap_or_default(),
         );
-        list.push((id.0, kind, f, floor, pick.or(found)));
+        list.push((id.0, kind, f, floor, found));
     }
     list
 }

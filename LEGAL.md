@@ -159,8 +159,7 @@ resources however you want just give credit as appropriate."
 public files (its scripts, menus, plugin and meshes), described first in plain language in
 `docs/spec-notes/pool.md`, `darts.md` and `fillet.md`. No script text is copied, and no file
 of the mods is shipped: the player installs the mods from Nexus Mods, and the game plays
-with their records, models and sounds. The credit is in those notes and on the launcher's
-Co-op page.
+with their records, models and sounds. The credit is in those notes.
 
 ## Licence
 

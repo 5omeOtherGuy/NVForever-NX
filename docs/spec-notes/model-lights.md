@@ -98,10 +98,17 @@ whenever `IsAnimPlaying` is 0, and on load. Nothing plays `Forward` or `Backward
 
 ### Standalone dimmer controllers
 
-- [hypothesis] A standalone `NiLightDimmerController` can drive a point or spot
-  light from a float interpolator. The controller flags indicate whether it is
-  active and manager-controlled, and identify the cycle mode. The controller
-  fields supply frequency, phase, start and stop times.
+- [documented: nif.xml TimeControllerFlags / NiTimeController] Controller flags
+  encode Active (`0x8`), manager-controlled (`0x20`), and cycle mode (bits 1–2);
+  `NiTimeController` carries `frequency`, `phase`, `start`, and `stop` times.
+- [hypothesis] In the original game, a standalone (non-manager-controlled)
+  `NiLightDimmerController` drives a point or spot light from a float
+  interpolator and scales the LIGH light's intensity by it.
+- [observed: `docs/spec-notes/nif-engine-gap-audit.md` §3.3 and §1 above] No
+  surveyed base-game mesh carries a standalone (free) `NiLightDimmerController`
+  (`monumentlight01.nif` holds the sole sequence-driven controller, with
+  constant `1.0` keys; counts are seq 1 / free 0 / off 0). This path serves
+  mod models and leaves unmodded base-game playback unchanged.
 - [design] NVForever selects the first readable active controller outside a
   manager, targeting a point or spot light. The shared cycle reader defaults an
   absent start, stop, or phase to zero and uses frequency 1 if there is no
@@ -122,8 +129,6 @@ whenever `IsAnimPlaying` is 0, and on load. Nothing plays `Forward` or `Backward
   record colour edits reapply the same rule. Returning to a nonblack record
   colour resumes dimmer sampling on the original playback clock. Placed and
   script-created LIGH references use the same source and playback path.
-  Unmodded vanilla players can see the intensity change on placed lights with
-  qualifying models.
 
 ## 3. Open questions
 

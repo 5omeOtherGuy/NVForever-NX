@@ -149,6 +149,14 @@ fn version() -> &'static str {
     })
 }
 
+/// The test aid `NVF_LAUNCHER_UPDATE=now` (debug builds and tests only, like the other updater
+/// aids): the update dialog's Update now is pressed for the tester, so a whole update (download,
+/// swap, the new launcher started, this one closed) runs without a hand on the window (#5453).
+/// The launcher the update starts (`--updated`) inherits the variable but does not update again.
+fn auto_update(aid: Option<&str>, test_aids: bool, mut args: impl Iterator<Item = String>) -> bool {
+    test_aids && aid == Some("now") && !args.any(|a| a == "--updated" || a == "--rolled-back")
+}
+
 /// The message line while the game starts, cleared when it ends without an error.
 const STARTING: &str = "The game is starting…";
 /// On a start with no game folder set (#2938): at the launcher's start, and on Play.
@@ -327,6 +335,9 @@ pub struct App {
     upd_rx: Option<Receiver<Msg>>,
     upd_cancel: Arc<AtomicBool>,
     upd_open: bool,
+    /// The test aid `NVF_LAUNCHER_UPDATE=now`: press Update now as soon as the dialog offers
+    /// it ([`auto_update`]).
+    upd_auto: bool,
     // Starting the game.
     newest: Option<NewestSave>,
     exe: Option<PathBuf>,
@@ -614,6 +625,7 @@ impl App {
             upd_rx: None,
             upd_cancel: Arc::new(AtomicBool::new(false)),
             upd_open: false,
+            upd_auto: auto_update(std::env::var("NVF_LAUNCHER_UPDATE").ok().as_deref(), update::test_aids(), std::env::args().skip(1)),
             newest: None,
             exe: None,
             child: None,
@@ -6277,7 +6289,7 @@ impl App {
                         };
                         ui.label(RichText::new(note).small().color(WEAK));
                         ui.horizontal(|ui| {
-                            if install.is_ok() && ui.button(RichText::new("Update now").strong()).clicked() {
+                            if install.is_ok() && (ui.button(RichText::new("Update now").strong()).clicked() || std::mem::take(&mut self.upd_auto)) {
                                 self.start_update(ui.ctx());
                             }
                             if ui.button("Later").clicked() {
@@ -6468,6 +6480,17 @@ mod tests {
 
     /// #3117: the close guard holds the window only during the swap; once the new launcher
     /// was started the old one's own close goes through.
+    #[test]
+    fn the_update_aid_presses_update_now_once_and_not_in_the_new_launcher() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter();
+        assert!(auto_update(Some("now"), true, args(&[])));
+        assert!(!auto_update(Some("now"), false, args(&[])), "never in a release's launcher");
+        assert!(!auto_update(None, true, args(&[])));
+        assert!(!auto_update(Some("later"), true, args(&[])));
+        assert!(!auto_update(Some("now"), true, args(&["--updated"])), "the started launcher does not update again");
+        assert!(!auto_update(Some("now"), true, args(&["--rolled-back"])));
+    }
+
     #[test]
     fn the_window_closes_once_the_new_launcher_started() {
         assert!(Upd::Installing.refuses_close());

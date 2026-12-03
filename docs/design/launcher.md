@@ -194,7 +194,9 @@ line-height setting for Markdown text, so the room comes from the font and its s
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a
   local server with a fixture release), `NVF_LAUNCHER_VERSION=0.6.9` makes the launcher take
   itself for that version so a real release counts as newer (the restarted launcher inherits
-  it), and plain `http` to this machine is allowed; a release's launcher fetches over HTTPS
+  it), `NVF_LAUNCHER_UPDATE=now` presses Update now once the dialog offers it (with
+  `NVF_LAUNCHER_PAGE=update`: a whole update without a hand on the window; the launcher the
+  update starts with `--updated` does not update again, #5453), and plain `http` to this machine is allowed; a release's launcher fetches over HTTPS
   only.
 
 ## DLSS (#2765)

@@ -1,10 +1,11 @@
 # Spec note: the companion wheel and the companion behaviour it sets
 
-**NVForever's words** [design, #2984]: the buttons read Aggressive/Passive, Far/Near,
-Ranged/Melee, Wait/Follow, Heal, Talk, Step Back and Inventory
-(`fnv_game::companion_wheel::Command::label`); the lines under the wheel are "HP
-<now>/<full>" and "Stimpak <n>" for Heal and "Weight <carried>/<capacity>" for
-Inventory. Words of the original's screen quoted below only say what it shows.
+**The words** (`fnv_game::companion_wheel::Command::label`): the original's where its
+screen was seen showing them [observed: docs/spec-notes/screen-strings-observed.md, #5566]: Be Aggressive, Use Stimpak, Wait
+Here, Talk To, Back Up, Keep Distance, Open Inventory and Use Melee; the lines under the
+wheel "HP <now>/<full>" and "Stimpak <n>" for Use Stimpak, "Wg <carried>/<capacity>" for
+Open Inventory. The other states (Be Passive, Follow, Stay Close, Use Ranged) are
+NVForever's words by analogy until seen [design].
 
 Tags as in `nif.md`: `[documented]` cites a page or file, `[observed]` says what was looked
 at, `[hypothesis]` is a reading nothing has confirmed yet, `[design]` is NVForever's own

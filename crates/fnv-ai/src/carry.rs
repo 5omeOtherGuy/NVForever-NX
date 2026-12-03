@@ -983,6 +983,10 @@ fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
+fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
+    hdist(from, to) >= 1.0
+}
+
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
         Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
@@ -2708,13 +2712,10 @@ impl Ai {
     /// asks: its conversation, a line it says to someone, a fight.
     pub(crate) fn face(&mut self, game: &mut Game, actor: FormId, to: Place, dt: f32) {
         let a = self.agents.get_mut(&actor).expect("listed");
-        if a.fixed {
+        if a.fixed || !usable_bearing(a.walker.feet, to.pos) {
             return;
         }
         let d = [to.pos[0] - a.walker.feet[0], to.pos[1] - a.walker.feet[1]];
-        if d[0].hypot(d[1]) < 1.0 {
-            return;
-        }
         a.walker.face(heading_of(d), dt);
         let (feet, heading) = (Place { space: a.walker.space, pos: a.walker.feet }, a.walker.heading);
         let cell = goal::cell_of_place(game.world.placed, &feet);
@@ -3544,14 +3545,20 @@ impl Ai {
         // Read only in Combat: one left set as the actor leaves it, before the fight's next
         // frame clears it, means nothing.
         let taken = game.active_weapon_use(actor).is_some_and(|w| w.taken) && game.awareness.state(actor) == fnv_game::awareness::State::Combat;
-        if taken {
-            let enemy = game.awareness.get(actor).and_then(|aw| aw.combat_target()).map(|(_, t)| t.at);
-            if let Some(at) = enemy.filter(|_| standing) {
-                self.combat_face(game, actor, Place { space, pos: at }, dt);
-            }
-        } else if let Some(t) = game.active_weapon_use(actor).filter(|w| w.in_place && standing).map(|w| w.target) {
-            if let Some(at) = goal::weapon_target_place(game, t, space) {
-                self.face(game, actor, at, dt);
+        if standing && !a.fixed {
+            let aim = if taken {
+                game.awareness.get(actor).and_then(|aw| aw.combat_target()).map(|(_, t)| Place { space, pos: t.at })
+            } else {
+                game.active_weapon_use(actor).filter(|w| w.in_place).and_then(|w| goal::weapon_target_place(game, w.target, space))
+            };
+            if let Some(at) = aim.filter(|at| usable_bearing(a.walker.feet, at.pos)) {
+                // [design] With a usable aim bearing, marker alignment must not undo its turn.
+                self.agents.get_mut(&actor).expect("listed").face_to = None;
+                if taken {
+                    self.combat_face(game, actor, at, dt);
+                } else {
+                    self.face(game, actor, at, dt);
+                }
             }
         }
         script.is_some()

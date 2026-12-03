@@ -318,7 +318,9 @@ pub struct Runtime {
     load_files: bool,
     /// An actor the player woke by talking to it, and when (`Game::time`): the
     /// conversation starts once it is off its bed ([`Runtime::talk_when_awake`]).
-    wake_talk: Option<(FormId, f64)>,
+    wake_talk: Option<(WakeTalkId, FormId, f64)>,
+    /// The request and the conversation it actually opened, for the original caller.
+    wake_talk_opened: Option<(WakeTalkId, u32)>,
     /// The quest the opening starts (`crate::game_start`).
     start: GameStart,
     /// The corner message of a New Game whose `sCharGenQuest` named no quest of the load
@@ -750,6 +752,7 @@ impl Runtime {
             new_game_files_waited: 0,
             load_files: false,
             wake_talk: None,
+            wake_talk_opened: None,
             start: GameStart::default(),
             opening_notice: None,
             location: None,
@@ -1161,10 +1164,10 @@ impl Runtime {
         }
         self.observe_inventory();
         let g = &mut self.game;
-        let r = g.start_dialogue(actor, None).map(|info| {
+        let r = g.start_dialogue_with_serial(actor, None).map(|(info, serial)| {
             if g.dialogue.is_some() {
                 info!("dialogue: the player talks to {} through the bars: its greeting is {}", g.data.name(actor), g.data.name(info));
-                ByHand::Talk
+                ByHand::Talk(serial)
             } else {
                 ByHand::Greeted
             }
@@ -1229,22 +1232,27 @@ impl Runtime {
             if g.asleep(actor) && self.wake_talk.is_none() {
                 g.wake(actor);
                 self.skip.insert(i);
-                self.wake_talk = Some((actor, g.time));
+                let request = WakeTalkId::next();
+                self.wake_talk = Some((request, actor, g.time));
                 info!("dialogue: the player talks to {}, asleep: it wakes and gets up first", g.data.name(actor));
-                done = Some(ByHand::Woken);
+                done = Some(ByHand::Woken(request));
                 continue;
             }
             // A script's `Activate Player` on it: the script's scene, not held by the
             // co-op story gate (`Game::script_talks`).
             let scripted = g.script_talks.iter().position(|t| *t == actor).map(|k| g.script_talks.remove(k)).is_some();
-            let started = if scripted { g.start_script_dialogue(actor, None) } else { g.start_dialogue(actor, None) };
+            let started = if scripted {
+                g.start_script_dialogue(actor, None).map(|info| (info, None))
+            } else {
+                g.start_dialogue_with_serial(actor, None)
+            };
             match started {
-                Ok(info) => {
+                Ok((info, serial)) => {
                     // The activation's own effect (the "nothing to say" line) is void.
                     self.skip.insert(i);
                     if g.dialogue.is_some() {
                         info!("dialogue: the player talks to {}: its greeting is {}", g.data.name(actor), g.data.name(info));
-                        done = Some(ByHand::Talk);
+                        done = Some(ByHand::Talk(serial));
                     } else {
                         info!("dialogue: {} says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info));
                         done = done.or(Some(ByHand::Greeted));
@@ -1274,7 +1282,7 @@ impl Runtime {
     /// is off its bed (getting off played), or after [`WAKE_TALK_SECONDS`] whatever
     /// the engine did; not while a menu or another conversation holds the game.
     pub(crate) fn talk_when_awake(&mut self) {
-        let Some((actor, since)) = self.wake_talk else { return };
+        let Some((request, actor, since)) = self.wake_talk else { return };
         let g = &mut self.game;
         if g.dialogue.is_some() || g.in_menu() {
             return;
@@ -1284,13 +1292,19 @@ impl Runtime {
             return;
         }
         self.wake_talk = None;
-        match g.start_dialogue(actor, None) {
-            Ok(info) if g.dialogue.is_some() => {
+        match g.start_dialogue_with_serial(actor, None) {
+            Ok((info, serial)) if g.dialogue.is_some() => {
+                self.wake_talk_opened = serial.filter(|&id| id == g.dialogue_serial).map(|id| (request, id));
                 info!("dialogue: {} is up after {:.1} s{}: the player talks to it, its greeting is {}", g.data.name(actor), g.time - since, if up { "" } else { " (still on its bed)" }, g.data.name(info))
             }
-            Ok(info) => info!("dialogue: {} is up and says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info)),
+            Ok((info, _)) => info!("dialogue: {} is up and says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info)),
             Err(e) => info!("dialogue: {} is up, no conversation: {e}", g.data.name(actor)),
         }
+    }
+
+    /// The dialogue serial opened by this wake request, once the actor has greeted.
+    pub fn wake_talk_conversation(&self, request: WakeTalkId) -> Option<u32> {
+        self.wake_talk_opened.filter(|(id, _)| *id == request).map(|(_, serial)| serial)
     }
 
     /// The Sleep menu opens for the player lying on `bed`: a bed with an OnActivate
@@ -1333,7 +1347,7 @@ impl Runtime {
     pub fn activate_as_player(&mut self, r: FormId) -> Result<ByHand, String> {
         let from = self.game.events.len();
         let done = self.by_hand(r)?;
-        if !matches!(done, ByHand::Talk | ByHand::Greeted | ByHand::Wheel) {
+        if !matches!(done, ByHand::Talk(_) | ByHand::Greeted | ByHand::Wheel) {
             self.skip.retain(|&i| i < from);
         }
         Ok(done)
@@ -1579,8 +1593,9 @@ pub enum ByHand {
     /// The default action ran (no OnActivate block, or scripts are off).
     Default(Activation),
     /// The target is an actor with a greeting: a conversation with it started
-    /// (`crate::dialogue` shows it).
-    Talk,
+    /// (`crate::dialogue` shows it). The serial identifies a conversation this activation
+    /// opened itself, when there was one.
+    Talk(Option<u32>),
     /// The target is an actor whose greeting has the Goodbye flag: it said the line at
     /// the player and no conversation started (`Runtime::talk_after`).
     Greeted,
@@ -1595,7 +1610,19 @@ pub enum ByHand {
     Refused,
     /// The target is an actor asleep in its bed: it wakes and gets up, and the
     /// conversation starts once it is up (`Runtime::talk_when_awake`).
-    Woken,
+    Woken(WakeTalkId),
+}
+
+/// Identifies one activation that asked an actor to get up and talk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WakeTalkId(u64);
+
+impl WakeTalkId {
+    fn next() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 /// The longest wait for a woken actor to get off its bed before the conversation starts
@@ -3214,6 +3241,7 @@ impl ScriptState {
             new_game_files_waited: 0,
             load_files: false,
             wake_talk: None,
+            wake_talk_opened: None,
             start: GameStart::default(),
             opening_notice: None,
             location: None,
@@ -3248,6 +3276,10 @@ impl ScriptState {
 pub mod fixtures {
     pub fn over_plugins(plugins: &[fnv_esm::Plugin]) -> super::ScriptState {
         super::ScriptState::over_plugins(plugins)
+    }
+
+    pub fn poll_wake_talk(state: &mut super::ScriptState) {
+        state.rt.as_mut().unwrap().talk_when_awake();
     }
 }
 

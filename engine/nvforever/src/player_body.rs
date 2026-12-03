@@ -5261,7 +5261,10 @@ mod tests {
         for heading in [0.0, 90.0, 37.0, 200.0] {
             for pitch in [60.0, -60.0, 30.0, -80.0, 0.0] {
                 let (at, camera, in_camera, forward) = place(heading, pitch);
-                assert!(at.angle_between(camera) < 1e-4, "heading {heading}, pitch {pitch}: the lens frame is rolled {} degrees off the camera's", at.angle_between(camera).to_degrees());
+                // Axis by axis (`angle_between` loses its digits in f32 near zero).
+                for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                    assert!((at * axis).distance(camera * axis) < 1e-4, "heading {heading}, pitch {pitch}: the lens frame's {axis} is off the camera's: {} against {}", at * axis, camera * axis);
+                }
                 assert!((at * Vec3::Y).distance(forward) < 1e-4);
                 // Where the screen sits against the eye does not depend on where the view looks.
                 assert!((in_camera - level).length() < 1e-3, "heading {heading}, pitch {pitch}: the screen's middle sits at {in_camera}, level {level}");

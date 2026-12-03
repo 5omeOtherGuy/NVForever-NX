@@ -32,6 +32,17 @@ PrintToConsole "%z" sOut
 [design] NVForever reads valid overrides during the normal player stage
 evaluation. Each phase sampled the spell after its four-tick wait.
 
+#### Immediate threshold re-evaluation
+
+[hypothesis] Changing a threshold re-evaluates the player's affected track
+synchronously. Other player tracks keep their normal evaluation schedule. The
+probe above checks the result after four ticks and formats the output before
+passing it to PrintToConsole, so it does not establish same-tick timing.
+
+[design] NVForever's Character Radiation tweak re-evaluates a loaded NPC with
+an active radiation stage or a radiation threshold override even at zero
+incoming exposure, using the same effective thresholds as the player.
+
 ### AddSpellNS return contract
 
 [documented] `schemas/script/functions.json` lists `AddSpellNS` as void.

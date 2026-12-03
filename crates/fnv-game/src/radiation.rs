@@ -398,29 +398,50 @@ impl Game<'_> {
             let (m, _) = marker_level(&list, pos, |id| world.is_enabled(id).unwrap_or(true));
             let (z, _) = zone_level(&self.senses.rad_zones, space, pos);
             let level = m.max(z);
-            if level <= 0.0 {
-                continue;
+            let rate = if level > 0.0 {
+                let resist = fa::actor_value(self, a, RAD_RESISTANCE).unwrap_or(0.0);
+                taken(level, resist, accumulation)
+            } else {
+                0.0
+            };
+            if rate > 0.0 {
+                let _ = fa::shift_base(self, a, RAD_LEVEL, rate * dt);
             }
-            let resist = fa::actor_value(self, a, RAD_RESISTANCE).unwrap_or(0.0);
-            let rate = taken(level, resist, accumulation);
-            if rate <= 0.0 {
-                continue;
-            }
-            let _ = fa::shift_base(self, a, RAD_LEVEL, rate * dt);
             if self.tweaks.character_radiation_stages {
-                self.actor_radiation_stage(a);
+                self.actor_radiation_stage(a, rate > 0.0);
+            }
+        }
+
+        if self.tweaks.character_radiation_stages {
+            // Awareness drops idle actors. Check their stages while their cells are
+            // loaded, independently of the exposure sampling above.
+            let idle: Vec<_> = self.loaded_cells.iter()
+                .flat_map(|&cell| self.refs_in_cell(cell, false))
+                .filter(|&a| {
+                    a != FormId::PLAYER_REF && !self.awareness.actors.contains_key(&a)
+                        && self.present(a) && self.def_following(a, |_| false).is_some()
+                        && !self.is_dead(a)
+                })
+                .collect();
+            for a in idle {
+                self.actor_radiation_stage(a, false);
             }
         }
     }
 
     /// The radiation stage effect `actor`'s Rads call for, on it alone (the tweak's stages
-    /// option): the masters' stages by their thresholds, as the player's (`crate::needs`).
-    fn actor_radiation_stage(&mut self, actor: FormId) {
+    /// option). Existing stages and threshold overrides are evaluated even at zero
+    /// exposure [design: docs/spec-notes/ext-spells-and-need-stages.md].
+    fn actor_radiation_stage(&mut self, actor: FormId, exposed: bool) {
         let Some(stages) = self.data.need_stages.get(&RAD_LEVEL) else { return };
+        let has: Vec<FormId> = self.extra.get(&actor)
+            .map(|e| e.spells.iter().copied().filter(|spell| stages.iter().any(|s| s.spell == *spell)).collect())
+            .unwrap_or_default();
+        if !exposed && has.is_empty() && !stages.iter().any(|s| self.jip2.stage_thresholds.contains_key(&s.stage)) {
+            return;
+        }
         let rads = fa::actor_value(self, actor, RAD_LEVEL).unwrap_or(0.0);
-        let want = stages.iter().rev().find(|s| rads >= s.threshold as f64).map(|s| s.spell);
-        let all: Vec<FormId> = stages.iter().map(|s| s.spell).collect();
-        let has: Vec<FormId> = self.extra.get(&actor).map(|e| e.spells.iter().copied().filter(|s| all.contains(s)).collect()).unwrap_or_default();
+        let want = stages.iter().rev().find(|s| rads >= f64::from(self.stage_threshold(s.stage, s.threshold))).map(|s| s.spell);
         if has.len() == usize::from(want.is_some()) && want.is_none_or(|w| has.contains(&w)) {
             return;
         }

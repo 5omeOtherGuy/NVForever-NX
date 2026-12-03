@@ -541,7 +541,7 @@ pub fn rasterize_lod_block_heights(
                 let mut acc = cached;
                 for &node in chain.iter().rev() {
                     if let Some(obj) = by_block.get(&node) {
-                        acc = acc * nif_affine(&obj.transform);
+                        acc *= nif_affine(&obj.transform);
                         world_xforms.insert(node, acc);
                     }
                 }
@@ -555,7 +555,7 @@ pub fn rasterize_lod_block_heights(
             let mut acc = Affine3A::IDENTITY;
             for &node in chain.iter().rev() {
                 if let Some(obj) = by_block.get(&node) {
-                    acc = acc * nif_affine(&obj.transform);
+                    acc *= nif_affine(&obj.transform);
                     world_xforms.insert(node, acc);
                 }
             }

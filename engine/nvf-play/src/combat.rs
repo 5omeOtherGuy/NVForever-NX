@@ -1622,12 +1622,16 @@ impl Combat {
     }
 }
 
-/// Whether a co-op guest's game sets off a queued blast itself: only one a player's own
-/// shot, throw or charge caused (`has_cause`), not one a destructible's stage change gave
-/// off (`has_emitter`) or one nobody caused (a mine the plugins placed, a script's): the
-/// host's world decides those [design].
-fn guest_decides(has_cause: bool, has_emitter: bool) -> bool {
-    has_cause && !has_emitter
+/// Whether a co-op guest's game sets off a queued blast itself: only one its own player's
+/// shot, throw or charge caused (`own`), not one a placed destructible's stage change gave
+/// off (`host_object`: its emitter is a reference the host has too, not a dynamic one made
+/// here) or one nobody or another actor caused (a mine the plugins placed, a script's, an
+/// NPC's): the host's world decides those [design]. Limits: a mine a host-side actor placed
+/// and the host's player's own, if the guest has it, are taken for the guest's when their
+/// owner's reference is the player's; an object made in the guest's game only (a dynamic
+/// reference) is decided here, as the guest's shots on it are.
+fn guest_decides(own: bool, host_object: bool) -> bool {
+    own && !host_object
 }
 
 /// An explosion queued for detonation this frame.
@@ -6620,7 +6624,7 @@ fn fly(
         // A co-op guest does not decide the host world's explosions (mines nobody placed,
         // destructibles, scripts): the host's go to it as `ExplosionFx` of the host's
         // (nvforever `coop::replication::blasts_in`), and their damage as hits.
-        if stats.relay.is_some() && !guest_decides(cause.is_some(), emitter.is_some()) {
+        if stats.relay.is_some() && !guest_decides(cause.is_some_and(|c| c.actor == FormId::PLAYER_REF), emitter.is_some_and(|r| !r.is_dynamic())) {
             debug!("combat: explosion {id}: the host's world's, shown from the host");
             continue;
         }
@@ -6833,13 +6837,27 @@ fn fly(
             .collect::<Vec<_>>()
         {
             let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
-            damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
+            // A co-op guest's blast on a placed object goes to the host, whose world takes
+            // the damage, runs the stage change and gives off the object's blast, as a
+            // guest's shot on it does (`remote_hits`); one made in this game only (a
+            // dynamic reference) the host does not have.
+            if let (Some(out), false) = (stats.relay.as_mut(), r.is_dynamic()) {
+                out.push(RelayedHit { target: r, dealt: dmg, weapon: cause.map(|c| c.weapon), location: OBJECT_LOCATION, critical: false, limb: None });
+            } else {
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
+            }
         }
         // The gas clouds it reaches go off (`crate::gas_traps`, #2687): a gas cloud's own
         // explosion sets off the clouds beside it this way.
         let gas = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| with_world(rt, &mut sim, |rt| crate::gas_traps::in_blast(&crate::gas_traps::volumes(rt), at, x.radius))).unwrap_or_default();
         for r in gas {
-            gas_hit(c, &mut sim, script.as_deref_mut(), r, cause.map(|c| c.actor), cause.map(|c| c.weapon), true, "a blast");
+            // A guest's goes to the host as its shots on a placed object do (its hit blocks run
+            // there); the GasTrapDummy spark of `gas_hit` is not carried [design].
+            if let (Some(out), false) = (stats.relay.as_mut(), r.is_dynamic()) {
+                out.push(RelayedHit { target: r, dealt: 0.0, weapon: cause.map(|c| c.weapon), location: OBJECT_LOCATION, critical: false, limb: None });
+            } else {
+                gas_hit(c, &mut sim, script.as_deref_mut(), r, cause.map(|c| c.actor), cause.map(|c| c.weapon), true, "a blast");
+            }
         }
         // The player's tweak: things that can be taken stay where they lie [design: docs/design/tweaks.md].
         let keep_items = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.blasts_spare_items);
@@ -8121,7 +8139,7 @@ mod tests {
     #[test]
     fn a_guest_sets_off_only_the_blasts_its_own_player_caused() {
         assert!(guest_decides(true, false), "its grenade, rocket or charge");
-        assert!(!guest_decides(false, false), "a mine of the plugins' or a script's: the host's");
+        assert!(!guest_decides(false, false), "a mine of the plugins' or a script's or another actor's: the host's");
         assert!(!guest_decides(false, true), "a destructible's own");
         assert!(!guest_decides(true, true), "a destructible's, though a shot of its own caused the stage change");
     }

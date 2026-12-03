@@ -269,3 +269,50 @@ fn stage_explosion_does_not_self_nuke_emitting_car_but_damages_neighbor_and_burn
     assert!(nuke_blasts.iter().any(|b| b.explosion == EXPL_NUKE), "CAR_A must detonate SmallNukeExplosion after burning down: {nuke_blasts:?}");
     assert_eq!(stage_of(&mut a, CAR_A), (5, true, Some(1.0)), "CAR_A must remain at stage 4 (not self-pushed to stage 5)");
 }
+
+fn own_cause() -> Option<Cause> {
+    Some(Cause { actor: FormId::PLAYER_REF, weapon: FormId(0x0000_0E40) })
+}
+
+fn blast_at(id: FormId, at: V3, cause: Option<Cause>, emitter: Option<FormId>) -> QueuedBlast {
+    QueuedBlast { id, at, cause, normal: None, source: None, emitter }
+}
+
+#[test]
+fn a_guest_blast_beside_destructibles_is_relayed_to_the_host_and_changes_nothing_here() {
+    let mut a = make_app();
+    let before = (stage_of(&mut a, CAR_A), stage_of(&mut a, CAR_B));
+    a.world_mut().resource_mut::<CombatStats>().relay = Some(Vec::new());
+    a.world_mut().resource_mut::<Combat>().boom.push(blast_at(EXPL_MED, [75.0, 0.0, 40.0], own_cause(), None));
+    let shown = step(&mut a, 0.05);
+    assert_eq!(shown.iter().map(|b| b.explosion).collect::<Vec<_>>(), vec![EXPL_MED], "its own blast is shown here");
+    assert_eq!((stage_of(&mut a, CAR_A), stage_of(&mut a, CAR_B)), before, "the damage is the host's to take");
+    let relayed = a.world().resource::<CombatStats>().relay.clone().unwrap();
+    let mut targets: Vec<u32> = relayed.iter().filter(|h| h.location == OBJECT_LOCATION).map(|h| h.target.0).collect();
+    targets.sort_unstable();
+    assert_eq!(targets, vec![CAR_A.0, CAR_B.0], "each car's damage goes to the host: {relayed:?}");
+    assert!(relayed.iter().all(|h| h.dealt > 0.0 && h.weapon == Some(FormId(0x0000_0E40))));
+}
+
+#[test]
+fn a_guest_skips_the_host_worlds_blasts_and_a_solo_game_sets_them_off() {
+    // Solo: a blast nobody caused (a mine of the plugins', a script's) goes off and damages.
+    let mut a = make_app();
+    let before = stage_of(&mut a, CAR_A);
+    a.world_mut().resource_mut::<Combat>().boom.push(blast_at(EXPL_MED, [75.0, 0.0, 40.0], None, None));
+    assert_eq!(step(&mut a, 0.05).len(), 1);
+    assert_ne!(stage_of(&mut a, CAR_A), before, "the car took the blast");
+    // A guest: the same blast, and one a destructible gave off, show and damage nothing
+    // here (the host's world decides them and sends them); a dynamic emitter is its own.
+    let mut a = make_app();
+    let before = stage_of(&mut a, CAR_A);
+    a.world_mut().resource_mut::<CombatStats>().relay = Some(Vec::new());
+    for (cause, emitter) in [(None, None), (None, Some(CAR_B)), (own_cause(), Some(CAR_B)), (Some(Cause { actor: FormId(0x0008_D74C), weapon: FormId(1) }), None)] {
+        a.world_mut().resource_mut::<Combat>().boom.push(blast_at(EXPL_MED, [75.0, 0.0, 40.0], cause, emitter));
+        assert!(step(&mut a, 0.05).is_empty(), "{cause:?} {emitter:?}");
+    }
+    assert_eq!(stage_of(&mut a, CAR_A), before);
+    assert!(a.world().resource::<CombatStats>().relay.as_ref().unwrap().is_empty());
+    a.world_mut().resource_mut::<Combat>().boom.push(blast_at(EXPL_MED, [75.0, 0.0, 40.0], own_cause(), Some(FormId(0xFF00_0001))));
+    assert_eq!(step(&mut a, 0.05).len(), 1, "an object made here only is decided here");
+}

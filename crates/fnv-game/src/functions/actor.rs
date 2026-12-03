@@ -784,6 +784,25 @@ pub fn get_is_race(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     yes(g.actor_race(r) == Some(a.form(0)?))
 }
 
+/// Playable flag on the calling NPC's effective race [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetIsPlayableRace>].
+pub fn get_is_playable_race(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(npc) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some_and(|d| &d.sig == b"NPC_"))
+    }) else {
+        return yes(false);
+    };
+    let flags = g.actor_race(npc)
+        .filter(|&race| g.data.sig(g.unclone(race)) == Some(*b"RACE"))
+        .and_then(|race| crate::nvse::record_value(g, race, "DATA", "flags"))
+        .and_then(|flags| flags.num().ok())
+        .unwrap_or(0.0) as u32;
+    yes(flags & 1 != 0)
+}
+
+#[cfg(test)]
+mod playable_race_tests;
+
 pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     yes(g.traits_class(r) == Some(a.form(0)?))

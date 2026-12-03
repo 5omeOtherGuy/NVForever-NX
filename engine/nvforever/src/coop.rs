@@ -2173,7 +2173,7 @@ fn take_events(
                     if let (Some(h), Some(rt)) = (guest_hours_passed(ahead, steady), rt.as_deref_mut()) {
                         let p = nvf_play::script::with_world(rt, sim, |rt| rt.game.pass_hours(h, false));
                         let needs: Vec<String> = p.needs.iter().map(|&(c, a, b)| format!("{c}: {a:.0} -> {b:.0}")).collect();
-                        info!("co-op: the host's clock went {h:.2} h ahead (a wait, a sleep or a fast travel): they pass for this player too; needs {}", needs.join(", "));
+                        info!("co-op: the host's clock went {h:.2} h ahead (a wait or a sleep): they pass for this player too; needs {}", needs.join(", "));
                     }
                 }
             }
@@ -3334,8 +3334,8 @@ fn shot_sound(sfx: Option<&Sfx>, listener: Option<&Player>, second: Option<&Seco
 /// A guest's hours passed with the host's clock: those it went `ahead` (from
 /// [`take_clock`]) once they are at least [`CLOCK_JUMP`] and the clock was heard steadily
 /// before (`steady`: not the first clock of a join, whose difference is the guest's own
-/// save's time), at most [`CLOCK_JUMP_MAX`]. The host's wait, sleep or fast travel moves
-/// the clock, and the hours count for every player's effects and Hardcore needs, each
+/// save's time), at most [`CLOCK_JUMP_MAX`]. The host's wait or sleep moves
+/// the clock (a fast travel does not in a co-op game, `nvf_play::pipboy::data::travel::trip_hours`), and the hours count for every player's effects and Hardcore needs, each
 /// on its own character: only the one who slept recovers from sleep (before, a guest's needs never saw the host's hours, and the host's 8 hours slept left a guest's needs where they were [observed: buckallobill, in game, FNV 1.4.0.525])
 /// [design: the original has one player; its waits raise the needs hour by hour,
 /// `fnv_game::needs`]. A guest's own wait is pulled back by the host's clock and counts
@@ -4564,7 +4564,7 @@ mod tests {
         assert_eq!(state_line(1, &s), "player 2 at worldspace 00001234 feet (-68375, 4801, 8700) yaw 90");
     }
 
-    /// The host's wait, sleep or fast travel is time passed for a guest; drift, a clock
+    /// The host's wait or sleep is time passed for a guest; drift, a clock
     /// set back and the first clock of a join are not.
     #[test]
     fn the_hosts_hours_pass_for_a_guest_but_not_a_join() {

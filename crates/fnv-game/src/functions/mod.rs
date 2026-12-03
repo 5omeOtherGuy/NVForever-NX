@@ -634,6 +634,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x118D, "GetCauseofDeath", Impl(fighting::get_cause_of_death)),
             (0x1259, "GetForceHitReaction", Impl(crate::anim_state::get_force_hit_reaction)),
             (0x1051, "GetArmorRating", Impl(fighting::get_armor_rating)),
+            (0x1112, "GetArmorRatingUpperBody", Impl(fighting::get_armor_rating_upper_body)),
             (0x11AC, "GetPlantedExplosive", Impl(actor::get_planted_explosive)),
             (0x124D, "DetonatePlacedExplosives", Impl(actor::detonate_placed_explosives)),
             (0x11EB, "SetVatsTarget", Impl(crate::vats::set_vats_target)),

@@ -265,7 +265,9 @@ pub(super) fn share_scene(
     }
     let view = heard.unwrap_or_default();
     let g = &mut rt.game;
-    let held = held_here(view.locks, with_host);
+    // A guest loading into the host's place (a summon's travel) stays held through the gap
+    // where its own place is not known.
+    let held = held_here(view.locks, with_host || loading.as_deref().is_some_and(|l| l.active()));
     if held != s.held {
         if held.iter().any(|h| *h) {
             info!("co-op: the host's scene holds this player (controls {held:?})");
@@ -275,7 +277,7 @@ pub(super) fn share_scene(
         s.held = held;
     }
     g.coop_host_locks = held;
-    let mods: &[(u32, f32)] = if view.locks != 0 || with_host { &view.mods } else { &[] };
+    let mods: &[(u32, f32)] = if with_host { &view.mods } else { &[] };
     let (on, off) = follow_mods(&mut s.mods, mods);
     for m in on {
         info!("co-op: the host's scene: image space modifier {m:#010X} on this screen");

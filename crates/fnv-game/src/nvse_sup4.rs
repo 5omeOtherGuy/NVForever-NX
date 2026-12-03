@@ -32,8 +32,7 @@ fn list(g: &mut Game, items: Vec<XVal>) -> XVal {
     XVal::Array(g.ext.new_array(ArrayKind::List, entries))
 }
 
-/// A save file as GetSaveName and the size getters give it: its name without the
-/// extension and its size in bytes.
+/// A save file tracked by the engine: its file stem and size in bytes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SaveFile {
     pub name: String,
@@ -242,11 +241,17 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 (Some(_), _) => zero,
             }
         }
-        // `type`: 0 the last save's name, 1 the last load's, without the extension; ""
-        // before any [documented].
+        // `type`: 0 the last save's name, 1 the last load's. Normalize the stem to
+        // a FOS name [design] (see docs/spec-notes/ext-sup4.md).
         "getsavename" => {
             let f = if num(args, 0, 0.0) as i64 == 1 { &g.save_files.loaded } else { &g.save_files.saved };
-            XVal::Str(f.as_ref().map(|f| f.name.clone()).unwrap_or_default())
+            let stem = f.as_ref().map_or("", |f| f.name.as_str());
+            XVal::Str(match stem.rsplit_once('.') {
+                Some((_, suffix)) if suffix.eq_ignore_ascii_case("fos") => stem.to_owned(),
+                Some((name, suffix)) if suffix.eq_ignore_ascii_case("nvfsave") => format!("{name}.fos"),
+                _ if stem.is_empty() => String::new(),
+                _ => format!("{stem}.fos"),
+            })
         }
         // `depth`: the cells near the player [documented: "references of near cells"].
         "getnearcells" => {

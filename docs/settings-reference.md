@@ -411,7 +411,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
   The host's choice counts for all.
 - Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's
-  to change; a guest's Lobby page does not show it). The launcher's page still lists it here.
+  to change; a guest's Lobby page does not show it). The launcher's page still lists it here: an owner-approved
+  Lobby-only row (docs/design/settings-page.md §0 item 6).
 - Registered in `engine/nvf-play/src/coop_talk.rs`
 
 ### `extra-coop-games`: Extra Co-op Games
@@ -422,7 +423,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   (single-player Caravan, the casino tables, shared in co-op) are not gated by it. With it off the wheel entry,
   the table props and the prompts do not appear at all.
 - Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's to
-  change; a guest sees it greyed and follows the host's choice). The launcher's page still lists it here.
+  change; a guest sees it greyed and follows the host's choice). The launcher's page still lists it here: an
+  owner-approved Lobby-only row (docs/design/settings-page.md §0 item 6).
 - Greyed while Co-op is off.
 - Registered in `engine/nvf-play/src/extra_games.rs`
 

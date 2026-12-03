@@ -250,6 +250,9 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     commands.insert_resource(TaaPipelines { layout, sampler, base, by_format: HashMap::default() });
 }
 
+/// What [`prepare`] reads of a view: its prepass and target as far as they are made yet.
+type PrepareView = (Entity, &'static ExtractedView, &'static Msaa, &'static TemporalAa, Option<&'static ViewPrepassTextures>, Option<&'static ViewTarget>);
+
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     mut commands: Commands,
@@ -259,7 +262,7 @@ fn prepare(
     mut histories: ResMut<Histories>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    views: Query<(Entity, &ExtractedView, &Msaa, &TemporalAa, Option<&ViewPrepassTextures>, Option<&ViewTarget>)>,
+    views: Query<PrepareView>,
 ) {
     let mut seen = Vec::new();
     for (entity, view, msaa, taa, prepass, target) in &views {

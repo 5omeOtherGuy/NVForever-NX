@@ -1959,9 +1959,18 @@ fn p2_picker(mut p2: ResMut<P2>, main_menu: Option<Res<nvf_play::main_menu::Main
         }
         Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => p2.picker = Picker::Up,
         Picker::Up if up && *page == nvf_play::pause::Page::Main && request.0.is_none() => {
-            // Only Back on the page ends split screen. The page also drops to the column
-            // when something else closes menus (joining the host's world did: player 2's
-            // game quit 6-14 s after joining, #5497): the picker comes up again then.
+            // Only Back on the page ends split screen. Picking a save also sends the page to
+            // the column (the load starts), which ended it too: player 2's game quit 6-14 s
+            // after joining, as soon as its player picked (#5497). Anything else that
+            // closes the page opens the picker again.
+            let flag = |f: &std::sync::atomic::AtomicBool| f.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if flag(&nvf_play::pause::LOAD_PAGE_PICKED) {
+                // Picking a character sends the page to the column as the load starts; this
+                // run ends in the load and the new run joins again (module notes).
+                info!("split: player 2 picked a character: loading it");
+                p2.picker = Picker::Done;
+                return;
+            }
             if !nvf_play::pause::LOAD_PAGE_BACK.load(std::sync::atomic::Ordering::Relaxed) {
                 info!("split: player 2's character picker was closed by something other than Back (joining the host's world?): opening it again");
                 request.0 = Some(nvf_play::pause::Page::Load { selected: 0 });
@@ -2788,7 +2797,11 @@ four
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new();
         app.add_message::<AppExit>().init_resource::<PageRequest>().insert_resource(Page::Main)
-            .insert_resource(nvf_play::main_menu::MainMenu { open: true, ..default() })
+            .insert_resource({
+                let mut menu = nvf_play::main_menu::MainMenu::default();
+                menu.open = true;
+                menu
+            })
             .insert_resource(P2 { dir: dir.clone(), socket: None, guard: PadGuard::default(), pad: None, last: PadState::default(), owner: None, mine: None, placed: None, half: None, p1_seen: 0.0, file_at: f32::NEG_INFINITY, picker: Picker::Waiting, restacked: false })
             .add_systems(Update, p2_picker);
         let exits = |app: &App| app.world().resource::<Messages<AppExit>>().len();
@@ -2803,6 +2816,20 @@ four
         app.update();
         assert_eq!(exits(&app), 0, "no Back: player 2 stays");
         assert_eq!(app.world().resource::<PageRequest>().0, Some(Page::Load { selected: 0 }), "the picker is opened again");
+        // A pick: the page goes to the column as the load starts; no exit, no reopening.
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
+        app.update();
+        app.update();
+        nvf_play::pause::LOAD_PAGE_PICKED.store(true, Ordering::Relaxed);
+        *app.world_mut().resource_mut::<Page>() = Page::Main;
+        app.update();
+        assert_eq!(exits(&app), 0, "a pick is not Back");
+        assert_eq!(app.world().resource::<PageRequest>().0, None, "and the picker stays shut while the load starts");
+        assert_eq!(app.world().resource::<P2>().picker, Picker::Done);
+        app.world_mut().resource_mut::<P2>().picker = Picker::Waiting;
+        app.update();
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
         // Back on the page.
         app.world_mut().resource_mut::<PageRequest>().0 = None;
         *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };

@@ -3384,6 +3384,9 @@ fn open(
 /// split screen ends split screen on this only (`nvforever::split`).
 /// A flag, not a resource, so a system reading it the same frame sees it with the page
 /// change (a resource inserted by a command would arrive a sync point later).
+pub static LOAD_PAGE_PICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Back on the Load Game page (see [`LOAD_PAGE_PICKED`] for a pick).
 pub static LOAD_PAGE_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A page another menu asks the pause menu to show (the main menu's Load Game and
@@ -5451,6 +5454,7 @@ fn choose(
             if let Some((path, _)) = pick.and_then(|i| menu.list.saves.get(i)) {
                 info!("pause menu: load {}", path.display());
                 commands.queue(reset_resume);
+                LOAD_PAGE_PICKED.store(true, std::sync::atomic::Ordering::Relaxed);
                 menu.loads.write(crate::save::LoadRequest { path: path.clone() });
             }
         }

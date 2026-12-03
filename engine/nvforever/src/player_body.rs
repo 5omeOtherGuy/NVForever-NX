@@ -2433,7 +2433,7 @@ fn ensure_body(
                 }
                 let mut shapes = 0usize;
                 for s in &pm.shapes {
-                    let bone = s.ancestors.iter().find_map(|a| skel.by_name.get(bones.get(a)?.trim()).copied());
+                    let bone = s.ancestors.iter().find_map(|a| nvf_assets::actor::upb_bone(&bones, a, &skel.by_name));
                     if bone.is_some() && rig.view == View::First {
                         // On the body, behind the first-person view.
                         continue;

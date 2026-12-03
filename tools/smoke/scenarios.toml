@@ -36130,11 +36130,11 @@ expect = [
 [[scenario]]
 name = "roy-say-pause-resume"
 source = "[documented: #2714, spooknik's 2026-11-15 record audit] Roy's SCPT 0x00113643 calls plain Say 0x001135FA; INFO 0x0011361F has no Wayne reply. [design: docs/design/dialogue.md section 8] Its remaining time, voice and subtitle survive the pause menu and the line ends once."
-note = "[design, #2714] Start near Roy in FreesideFortWorld; call the same plain Say with no target at 10 s, press Escape at 11 and 16 s (a hold longer than the reported 2.24 s line), then hear it out. Say and both key presses share the world-aid clock, including a late script start; the required voice hold/resume order guards the mid-line pause. This is an unrun engine/audio acceptance check."
+note = "[design, #2714] Start near Roy in FreesideFortWorld (about 400 units from where he walks at noon, (6601, 1929): within the subtitle's hearing, #5335); call the same plain Say with no target at 10 s, press Escape at 11 and 16 s (a hold longer than the reported 2.24 s line), then hear it out. Say and both key presses share the world-aid clock, including a late script start; the required voice hold/resume order guards the mid-line pause. This is an unrun engine/audio acceptance check."
 areas = ["dialogue", "voice", "menus"]
 paths = ["crates/fnv-game/src/game.rs", "crates/fnv-game/tests/synthetic.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/voice.rs", "engine/nvf-play/src/script_hud.rs", "engine/nvf-play/src/pause.rs", "docs/design/dialogue.md"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_NEAR = "0011365D", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "10:call:VFSRoyREF:Say:0x001135FA", NVF_PLAY_TEST_KEYS = "11:esc,16:esc" }
-args = ["--play", "--world", "FreesideFortWorld", "--pos=7915,2120,1000", "--heading", "0", "--hour", "12", "--no-messages"]
+args = ["--play", "--world", "FreesideFortWorld", "--pos=7000,2000,1000", "--heading", "0", "--hour", "12", "--no-messages"]
 run_seconds = 24
 order = [[
   { re = 'voice: playing \S+0011361f_1\.ogg .*VFSRoyREF line 0x0011361F response 1 at ', label = "Roy's response starts audibly in the world" },
@@ -38755,6 +38755,96 @@ forbid = [
 ]
 
 [[scenario]]
+name = "benchmark-overlay"
+source = "[design, #5086] docs/design/benchmark-mode.md (Overlay): every scene process draws the performance overlay's frame rate row and frame-time graph from its first frame, whatever --fps and the settings say, and leaves it out of the screenshot"
+note = "The fixture home's made-up NVForever.ini turns the overlay, its frame rate and graph rows off and its CPU row on; with stored settings the run reads the INI and must still draw the benchmark's two rows, start no usage sampler, and hide the overlay only after measuring, for the screenshot. Its reports and screenshots pile up under the fixture's benchmarks/ (ignored)"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/perf_overlay/**", "engine/nvforever/src/settings.rs", "tools/smoke/fixtures/benchmark-overlay-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-overlay-home" }
+args = ["--benchmark", "saloon-interior", "--benchmark-settings", "stored", "--benchmark-screenshots", "--size", "960x540"]
+run_seconds = 30
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark: performance overlay on (frame rate, frame-time graph)", count = 1, label = "the scene process forces the overlay on" },
+  { re = 'fps counter: first reading \d+ fps, [\d.]+ ms, slowest [\d.]+ ms, 1% low [\d.]+ ms', label = "the frame rate row reads, though the INI turns it off" },
+  { re = 'fps counter: first graph drawn \(\d+ x \d+ pixels\)', label = "the frame-time graph is drawn, though the INI turns it off" },
+  { text = "fps counter: off", count = 1, label = "hidden once, for the screenshot" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+]
+order = [["benchmark saloon-interior: load", "fps counter: off", "benchmark complete:"]]
+forbid = [
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started (no benchmark row reads it; the INI's CPU row is not read)" },
+  { re = '^Drawn without the performance overlay', label = "the summary says the overlay was off" },
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "benchmark-overlay-off"
+source = "[design, #5086] docs/design/benchmark-mode.md (Overlay): --benchmark-overlay off draws the scenes without the performance overlay, even with --fps, and the summary says so"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/perf_overlay/**"]
+args = ["--benchmark", "saloon-interior", "--benchmark-overlay", "off", "--fps", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark: performance overlay off (--benchmark-overlay off)", count = 1, label = "the scene process leaves the overlay out" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Drawn without the performance overlay \(--benchmark-overlay off\)\.$', label = "the summary says the overlay was off" },
+]
+forbid = [
+  { text = "fps counter: first reading", label = "the overlay read frames (--fps must not bring it back)" },
+  { re = 'fps counter: (usage counters|no performance counters|CPU source)', label = "the usage sampler started" },
+]
+
+[[scenario]]
+name = "benchmark-quality-low"
+source = "[design, #5085] docs/design/benchmark-mode.md (Quality presets): --benchmark-quality applies the game folder's quality preset over the look in every scene process, with no INI read or written, and records it"
+note = "The presets are the made-up files of tools/smoke/fixtures/quality-presets (NVF_PLAY_TEST_QUALITY_PRESETS in the driver's environment; the driver hands the folder to the scene process, whose environment has no test aid). Low sets the file's nine rows and Smooth terrain Off, as in settings-quality-presets"
+areas = ["benchmark", "settings"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/quality.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "tools/smoke/fixtures/quality-presets/"]
+env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets" }
+args = ["--benchmark", "saloon-interior", "--benchmark-quality", "low", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: quality preset Low from .*quality-presets$', count = 1, label = "the driver names the preset and the folder it found" },
+  { re = 'quality presets: Low from .*quality-presets: 10 row\(s\) set', count = 1, label = "the scene process sets Low's ten rows: the file's nine and Smooth terrain" },
+  { text = "quality presets: Low: Smooth terrain Off, for this run", label = "Smooth terrain Off in this run, not from the next start" },
+  { re = 'benchmark: quality preset Low: 10 rows: .*\bsun-shadows=Off(,|$)', label = "the rows as drawn are logged: Sun shadows off" },
+  { re = 'benchmark: quality preset Low: 10 rows: .*\bsmooth-terrain=off(,|$)', label = "and Smooth terrain off" },
+  { re = 'terrain: mode=stored subdiv=1 bound=0 land-shift=0; drawing, collision and queries use this surface \(smoothing off', count = 1, label = "the run draws the landscape unsmoothed, said once" },
+  { text = "benchmark saloon-interior: multisampling 4x, settings from the command line, quality preset Low (10 rows)", label = "the scene names the preset; anti-aliasing is not a preset's row" },
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames" },
+  { re = '^Quality: Low \(', label = "the summary names the preset" },
+]
+order = [["quality presets: Low from", "terrain: mode=stored", "benchmark saloon-interior: load"]]
+forbid = [
+  { re = 'settings: \d+ of \d+ switch\(es\) read from', label = "an INI was read" },
+  { text = "kept from the command line", label = "no switch of a preset row was given" },
+  { re = 'settings: (anti-aliasing|upscaler|ambient-occlusion|bloom) ', label = "a preset touches no anti-aliasing, upscaler or effect" },
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
+name = "benchmark-quality-missing"
+source = "[design, #5085] docs/design/benchmark-mode.md (Quality presets): a preset whose file the game folder lacks is refused before any scene process starts, naming the file and the folder"
+note = "tools/smoke/fixtures/quality-presets-part holds only the made-up low.ini and high.ini"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/quality.rs", "tools/smoke/fixtures/quality-presets-part/"]
+env = { NVF_PLAY_TEST_QUALITY_PRESETS = "{repo}/tools/smoke/fixtures/quality-presets-part" }
+args = ["--benchmark", "saloon-interior", "--benchmark-quality", "medium"]
+run_seconds = 10
+exit = 1
+ends = "benchmark: --benchmark-quality medium: medium.ini not found in"
+expect = [
+  { re = '^benchmark: --benchmark-quality medium: medium\.ini not found in .*quality-presets-part$', count = 1, label = "refused, naming the file and the folder" },
+]
+forbid = [
+  { re = '^benchmark: vanilla / ', label = "a scene process started" },
+  { text = "benchmark complete:", label = "a report was written" },
+]
+
+[[scenario]]
 name = "vault3-captives-out-of-the-fight"
 source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
 note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"
@@ -38968,7 +39058,7 @@ args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-uplo
 run_seconds = 24
 ends = "benchmark complete:"
 expect = [
-  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
+  { re = '^benchmark upload: not sent to http://127\.0\.0\.1:\d+ \((HTTP 501(: .*)?|no answer)\); not kept for a later start \(a test server, a developer or test run, or a build that never sends kept results\): deleted from the reports folder$', count = 1, label = "posted after the config; not taken, and not kept for a later start" },
 ]
 forbid = [
   { text = "benchmark upload: sent to", label = "a result taken by a server that cannot take one" },

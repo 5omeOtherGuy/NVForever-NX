@@ -885,9 +885,19 @@ that also have operators; observer check §8 item 3].
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].
 
-[design] Before dispatching ContainerMenu or BarterMenu open callbacks, NVForever
-builds and evaluates that menu's tiles so the callbacks can read them. The
-ordinary frame update retires closed menu trees.
+- [design] The shared menu-open dispatch builds and evaluates ContainerMenu
+  and BarterMenu tiles before their open callbacks. This covers
+  ShowBarterMenu before the engine draws Barter.
+- [design] The engine acknowledges ShowBarterMenu and Classic Trade
+  requests whose callers already opened Barter. A tutorial opened by
+  the Barter callback remains on top. Dismissing it resumes Barter and
+  dispatches the tutorial close event.
+- [design] A tutorial open during input handling owns the frame's item-menu
+  input, including the press that dismisses it. Its wheel input neither
+  accumulates toward an item-menu step nor sets the wheel hold. Barter accepts
+  fresh input on a later frame without another Barter open callback.
+- [design] The ordinary frame update retires closed item-menu trees so
+  a reopened Container menu starts with fresh tiles.
 
 ### 6.1 Structural `childcount` in expressions
 

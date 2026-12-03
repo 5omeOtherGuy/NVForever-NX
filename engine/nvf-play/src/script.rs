@@ -483,15 +483,6 @@ fn secs(since: Instant) -> f64 {
 pub fn engine_menu_opened(script: Option<&mut ScriptState>, mode: Mode) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
         let code = menu_code(mode);
-        if matches!(mode, Mode::Barter(_) | Mode::Container(_)) {
-            let report = fnv_game::ui_loading::prepare_opening(&mut rt.game, code);
-            for change in report.changes {
-                info!("ui: {change}");
-            }
-            for warning in report.warnings {
-                warn!("ui: {warning}");
-            }
-        }
         rt.game.open_menu(code);
         // The container's OnOpen, next frame with the world in place (`Game::queue_ref_event`).
         if let Mode::Container(c) = mode {
@@ -905,7 +896,7 @@ impl Runtime {
     }
 
     /// After the tick: close the menu the player answered, if it is still the one open.
-    fn finish_answer(&mut self) {
+    pub(crate) fn finish_answer(&mut self) {
         if let Some((menu, front)) = self.closing.take() {
             if self.game.menu == Some(menu) && (menu != MENU_MESSAGE || self.game.boxes.first().copied() == front) {
                 self.game.close_menu();

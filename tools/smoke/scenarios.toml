@@ -35938,9 +35938,20 @@ expect = [
   # read from that and from the per-signal counts, not seen directly. These counts follow
   # how loading spreads over frames, which differs between machines (disk, frame rate), so
   # each bound, on every (cumulative) count line, is set well above what was seen and well
-  # below the more than 1000 of the failure it guards against: fewer than 100. The passes
-  # bound covers pass-shapes too.
-  { re = 'mesh terrain blend: verify skipped-frames=[0-9]+ diverged=[0-9]+ passes=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "the gate stays quiet in standing play: fewer than 100 full passes in the run, through the terrain switches" },
+  # below the more than 1000 of the failure it guards against: fewer than 100.
+  # [observed] #5387: the total of passes is not one count to bound. pass-pending counts the
+  # frames whose pass ends with a switched material's new clones not yet usable (prepared
+  # and bound by the renderer, mesh_terrain_blend.rs `usable`), so it follows how fast the
+  # machine prepares them. Here (smoke --slots 3, release build of main 873d543a0 + an audio
+  # change): pass-pending 21 at the start, 69-71 by the end in three runs; in a 70 s run it
+  # stopped at 70 ten seconds after the switches and stayed there (no clone left unusable).
+  # Contributors' runs counted 106-113 passes in all, mostly pending (#5284, #5191). So the
+  # kinds the failure above ran up (pass-shapes 1275 of 1289) keep the bound of 100 each,
+  # and pending, a burst after the start and after each switch, has its own: fewer than 300.
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-shapes=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "the gate stays quiet in standing play: fewer than 100 passes for changed shapes, through the terrain switches" },
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-publication=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "fewer than 100 passes for publications, through the terrain switches" },
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-materials=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "fewer than 100 passes for changed materials, through the terrain switches" },
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-pending=(?P<n>[0-9]+) ', range = [0, 299], all = true, label = "fewer than 300 passes while switched materials' clones are prepared (a burst after the start and after each switch, #5387), through the terrain switches" },
   { re = 'mesh terrain blend: verify skipped-frames=.* shapes-ordinary-census-only=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "fewer than 100 passes for another handle on a census-only shape, through the terrain switches" },
   { re = 'mesh terrain blend: rejected', max = 0, label = "the verify aid is accepted, through the terrain switches" },
   { re = '(?i)(shader.*error|error.*shader|validation error)', max = 0, label = "no shader or GPU validation errors, through the terrain switches" },

@@ -851,6 +851,10 @@ average either way, but 60–140 in the original. A container's CNTO count is ta
       game time) when the exit is slower, then with it still on the bed. One still
       getting on or already getting off is talked to at once, as any actor, by the
       ordinary dialogue [design].
+    - [design, #5232] A successful conversation start, greeting or companion wheel
+      for the woken actor fulfils the queued talk. This includes dialogue started by
+      scripts and dialogue packages. The queue is consumed before any opening line
+      scripts run, so closing the conversation cannot open it again.
     - Squire Maxson (a child, TTW's CitadelBRing) was seen lying across the middle of a
       wide bed rather than on one side (#3231's second report) [observed: the report's
       screenshot]. Unresolved: whether the bed's entry marker and the clips' offsets put

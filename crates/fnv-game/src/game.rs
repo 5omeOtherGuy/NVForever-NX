@@ -1763,6 +1763,8 @@ pub struct Game<'a> {
     pub ui_lifetime: crate::ui_loading::MenuLifetime,
     /// Conversations started in this run (`crate::dialogue::conversation_stamp`).
     pub dialogue_serial: u32,
+    /// The actor the player woke to talk to, and the time of that activation. Transient.
+    pub wake_talk: Option<(FormId, f64)>,
     /// Told at each transition of the conversation, before any script of it runs
     /// ([`Game::dialogue_transition`]): for what shows the conversation to what scripts read.
     pub ui_dialogue_hook: Option<DialogueHook>,
@@ -3216,6 +3218,7 @@ impl<'a> Game<'a> {
             ui_menus: fnv_ui::MenuIndex::default(),
             ui_lifetime: crate::ui_loading::MenuLifetime::default(),
             dialogue_serial: 0,
+            wake_talk: None,
             ui_dialogue_hook: None,
             ui_files: None,
             page_menu: None,

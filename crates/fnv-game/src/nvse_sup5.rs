@@ -87,11 +87,18 @@ fn name_of(g: &Game, f: FormId) -> String {
 
 /// A cell's text as ExcelArrayFromFile gives it: `*Plugin.esm:hex` is that plugin's form
 /// [documented: ExcelArrayFromFile, "All to-build references must be prefixed with '*'"];
-/// anything else stays text (see docs/spec-notes/ext-sup5.md §1).
+/// a well-formed reference to an unloaded plugin becomes a null form [hypothesis: #3709].
+/// Other unresolved text stays text (see docs/spec-notes/ext-sup5.md §1).
 fn form_text(g: &Game, s: &str) -> XVal {
     let parsed = s.strip_prefix('*').and_then(|r| r.rsplit_once(':')).and_then(|(plugin, hex)| {
-        let i = g.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(plugin.trim()))?;
+        let plugin = plugin.trim();
         let local = u32::from_str_radix(hex.trim(), 16).ok()? & 0x00FF_FFFF;
+        if plugin.is_empty() {
+            return None;
+        }
+        let Some(i) = g.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(plugin)) else {
+            return Some(0);
+        };
         let id = ((i as u32) << 24) | local;
         (g.data.sig(FormId(id)).is_some() || id == FormId::PLAYER_REF.0).then_some(id)
     });

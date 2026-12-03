@@ -166,6 +166,9 @@ fn excel_cells_sheets_and_arrays() {
     assert_eq!(std::fs::read(game_dir.join("xlText.xls")).unwrap(), b"plain text");
 }
 
+#[path = "sup5/excel_array_forms.rs"]
+mod excel_array_forms;
+
 #[test]
 fn json_files() {
     let f = fixture();

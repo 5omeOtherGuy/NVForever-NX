@@ -218,10 +218,12 @@ original") [design]:
   kind, its menu, its neighbours, its place: a button row, a title, a prompt).
   `sCloseButton`, a button at the foot of the tutorial box, reads "Close"; `sNext` reads
   "Next".
-- The original's text is not looked up by any route: not from screenshots, not from
-  `GetGameSetting` or `GetStringGameSetting` readings, not from memory of the game, not
-  from any list of game-setting values. An observer dump may say only which names the
-  original fills in, not what they say.
+- The original's text is not looked up from the program: not from `GetGameSetting` or
+  `GetStringGameSetting` readings, not from any list of game-setting values, not from the
+  executable. An observer dump may say only which names the original fills in, not what
+  they say. Since 2026-12-03 (#5560, LEGAL.md) a label seen on the original's screen in
+  the running game may be used, tagged `[observed: …]` with where it was seen and checked
+  in game; the rest of this list still holds where no such observation is cited.
 - Wording is not changed on purpose either: a short generic label ("Close", "Next",
   "Back", "OK") stays what the use calls for even if it is the original's word. A longer
   label (a prompt, a sentence) is written fresh from what the menu needs. The menu files'
@@ -882,6 +884,10 @@ that also have operators; observer check §8 item 3].
 
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].
+
+[design] Before dispatching ContainerMenu or BarterMenu open callbacks, NVForever
+builds and evaluates that menu's tiles so the callbacks can read them. The
+ordinary frame update retires closed menu trees.
 
 ### 6.1 Structural `childcount` in expressions
 

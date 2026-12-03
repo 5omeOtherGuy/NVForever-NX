@@ -838,19 +838,14 @@ name = "Русский"
 "{a} and {b} are tied at {n}" = "{a} и {b} в равенстве: {n}"
 "{ties}: a tie sells neither until one is higher. The game ends when all three are sold." = "{ties}: при равенстве ни один караван не продаётся, пока один не станет выше. Игра заканчивается, когда проданы все три."
 
-# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own. {n} is a map scale, {weight} and {capacity} carried weight and its limit.
+# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Взгляд на Пип-бой"
-"On: Pip-Boy Glance key (bind in Controls) raises the arm as you move: live map, wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses." = "Вкл.: клавиша «Взгляд на Пип-бой» (назначьте её на вкладке «Управление») поднимает руку, пока вы продолжаете двигаться: живая карта и инвентарь на запястье, без паузы. Влево/вправо вкладки, вверх/вниз строки, Ввод использует."
-"MAP" = "КАРТА"
+"On: the Pip-Boy Glance key (bind in Controls) raises the whole Pip-Boy as you keep moving, no pause. Q/E pages, Left/Right tabs, Tab the full Pip-Boy." = "Вкл.: клавиша «Взгляд на Пип-бой» (назначьте её на вкладке «Управление») поднимает весь Пип-бой, пока вы продолжаете двигаться, без паузы. Q/E страницы, влево/вправо вкладки, Tab полный Пип-бой."
 "WEAPONS" = "ОРУЖИЕ"
 "APPAREL" = "ОДЕЖДА"
 "AID" = "ПОМОЩЬ"
 "MISC" = "РАЗНОЕ"
 "AMMO" = "БОЕПРИПАСЫ"
-"LOCAL MAP" = "МЕСТНАЯ КАРТА"
-"NOTHING" = "ПУСТО"
-"{n} U/PX" = "{n} Е/ПИКС"
-"WG {weight}/{capacity}" = "ВЕС {weight}/{capacity}"
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Синхронизация..."

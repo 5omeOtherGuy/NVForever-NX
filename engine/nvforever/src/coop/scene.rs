@@ -120,6 +120,8 @@ pub(super) struct Shared {
     /// A guest's: the slide marker it watches a slideshow from ([`slide_spot`]), while it
     /// does.
     slide: Option<FormId>,
+    /// A guest's: since when no scene of the host's has held its movement ([`end_own_held_idle`]).
+    free_since: Option<f32>,
 }
 
 /// The groups held, as [`SceneView::locks`] bits.
@@ -423,7 +425,7 @@ fn hidden_because(locks: [bool; 7], slideshow: bool, idle_drives_view: bool, scr
 
 /// Whether a script has placed or turned the camera (`CameraRequests`).
 fn script_camera(c: &fnv_game::functions::camera::CameraRequests) -> bool {
-    c.translate_override.is_some() || c.rotate_override.iter().any(Option::is_some) || c.rotate_track.is_some()
+    c.translate_override.is_some() || c.rotate_override.iter().any(Option::is_some) || c.rotate_track.is_some() || c.rotate_base.is_some()
 }
 
 /// Hides the other players' bodies on this screen while [`hidden_because`] says so (a
@@ -507,6 +509,66 @@ fn off_the_marker(feet: [f32; 3], marker: [f32; 3]) -> bool {
 fn marker_view(rot: [f32; 3]) -> (f32, f32) {
     (rot[2], -rot[0])
 }
+
+/// How long the host's scene has let a guest go before its own endless idle that holds
+/// it in place is ended ([`end_own_held_idle`]), seconds.
+const FREE_AFTER: f32 = 3.0;
+
+/// A guest's own player idle that holds it in place without end is ended once the host's
+/// scene has given its movement back for [`FREE_AFTER`] (Doc's questions still hold the
+/// Pip-Boy and fighting while the player walks to the couch): the scripts that would replace it are the
+/// host's, which a guest does not run. A guest that joined a new game's host played the
+/// opening's wake-up (LooseVCG01PlayerWakeup, looping until VCG01's next PlayIdle) and
+/// stayed held in Doc Mitchell's bed with its controls back, while the host walked out
+/// into Goodsprings [observed: co-op quest pilot, 2026-12-01].
+#[allow(clippy::type_complexity)]
+pub(super) fn end_own_held_idle(
+    time: Res<Time>,
+    mut coop: ResMut<Coop>,
+    idles: Option<ResMut<crate::idles::PlayerIdles>>,
+    solo: Option<Res<nvf_play::save::SoloBase>>,
+    (mut script, mut sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>),
+) {
+    let now = time.elapsed_secs();
+    let free = coop.is_guest() && !coop.host_lost && solo.is_some() && coop.scene.heard.is_some() && !coop.scene.held[0];
+    let s = &mut coop.scene;
+    s.free_since = if free { s.free_since.or(Some(now)) } else { None };
+    if s.free_since.is_none_or(|t| now - t < FREE_AFTER) {
+        return;
+    }
+    // The package the guest's own opening gave its player (VCG01's wake-up, whose idles
+    // are the bed's) is dropped too: its quest stays where the guest's own scripts left
+    // it, so nothing here ever takes it off, and it played the wake-up again and again
+    // [observed: co-op quest pilot, 2026-12-01].
+    if let (Some(script), Some(sim)) = (script.as_deref_mut(), sim.as_deref_mut()) {
+        if let Some(rt) = script.rt.as_mut() {
+            let me = FormId::PLAYER_REF;
+            if let Some(p) = rt.game.extra.get(&me).and_then(|e| e.script_package) {
+                info!("co-op: this guest's own script package {:#010X} on its player dropped: the host's scene gave its movement back, and the scripts that end it run on the host", p.0);
+                nvf_play::script::with_world(rt, sim, |rt| {
+                    let g = &mut rt.game;
+                    if let Some(e) = g.extra.get_mut(&me) {
+                        e.script_package = None;
+                    }
+                    if g.runs_packages() {
+                        g.evaluate_package(me);
+                    } else if let Some(e) = g.extra.get_mut(&me) {
+                        e.current_package = None;
+                    }
+                });
+            }
+        }
+    }
+    let Some(mut idles) = idles else { return };
+    let crate::idles::PlayerIdles { first, third, .. } = &mut *idles;
+    for (rig, slot) in [("first-person", first), ("third-person", third)] {
+        if let Some(c) = slot.cur.as_mut().filter(|c| c.holds && c.play.endless() && !c.play.ended()) {
+            info!("co-op: this guest's own idle {:#010X} on the {rig} rig held it in place without end after the host's scene let it go: ended (the scripts that end it run on the host)", c.idle);
+            c.play.stop();
+        }
+    }
+}
+
 
 /// A guest in a slideshow's room stands on its slide marker and looks along it while the slideshow has the view
 /// (module notes, "On the slide marker"), so its screen shows the slide centred and

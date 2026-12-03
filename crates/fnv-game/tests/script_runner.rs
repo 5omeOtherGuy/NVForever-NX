@@ -491,3 +491,31 @@ fn script_runner_and_queries_resolve_added_ref_vars() {
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn udf_files_compile_without_running_and_name_what_is_unknown() {
+    use fnv_game::mod_files::{set_roots, Roots};
+    let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = fresh_temp_dir("udf-scan");
+    let sub = base.join("NVSE/User_Defined_Functions/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    // A file calling a function nothing knows (twice, in two cases, and another once), a
+    // .gek file the compiler refuses (`<<=`, which xNVSE has not), and a clean one a folder up.
+    std::fs::write(sub.join("unknown.txt"), "Begin Function { }\r\nUdfScanNoSuchFn 1\r\nudfscannosuchfn 2\r\nUdfScanOtherMissing\r\nEnd\r\n").unwrap();
+    std::fs::write(sub.join("broken.gek"), "int x\nbegin GameMode\nlet x <<= 2\nend\n").unwrap();
+    std::fs::write(base.join("NVSE/User_Defined_Functions/clean.txt"), "Begin Function { }\r\nSetFunctionValue 1\r\nEnd\r\n").unwrap();
+    set_roots(Roots { read: vec![base.clone()], ..Roots::default() });
+    let f = fixture();
+    let mut g = game(&f);
+    let before_events = g.events.len();
+    let rows = g.compile_udf_files();
+    assert_eq!(g.events.len(), before_events, "nothing ran");
+    let row = |name: &str| rows.iter().find(|r| r.path.replace('/', "\\").eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("{name} in {:?}", rows.iter().map(|r| &r.path).collect::<Vec<_>>()));
+    assert_eq!(rows.len(), 3);
+    assert_eq!(row("clean.txt").result, Ok(vec![]));
+    assert!(row("sub\\broken.gek").result.is_err(), "{:?}", row("sub\\broken.gek").result);
+    // Named once each, whatever the case of the call.
+    assert_eq!(row("sub\\unknown.txt").result, Ok(vec!["UdfScanNoSuchFn".to_string(), "UdfScanOtherMissing".to_string()]));
+
+    std::fs::remove_dir_all(&base).ok();
+}

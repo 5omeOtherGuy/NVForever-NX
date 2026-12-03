@@ -812,19 +812,14 @@ name = "Français"
 "{a} and {b} are tied at {n}" = "{a} et {b} sont à égalité à {n}"
 "{ties}: a tie sells neither until one is higher. The game ends when all three are sold." = "{ties} : en cas d'égalité, aucune n'est vendue tant que l'une n'est pas plus haute. La partie se termine quand les trois sont vendues."
 
-# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own. {n} is a map scale, {weight} and {capacity} carried weight and its limit.
+# [design; engine/nvf-play/src/pipboy/glance.rs] The Pip-Boy glance: its settings row and the words on its screen: NVForever's own.
 "Pip-Boy glance" = "Coup d'œil au Pip-Boy"
-"On: Pip-Boy Glance key (bind in Controls) raises the arm as you move: live map, wrist inventory, no pause. Left/Right tabs, Up/Down rows, Enter uses." = "Oui : la touche Coup d'œil au Pip-Boy (à assigner dans l'onglet Commandes) lève le bras pendant que vous continuez d'avancer : une carte en direct et un inventaire de poignet, sans pause. Gauche/Droite onglets, Haut/Bas lignes, Entrée utilise."
-"MAP" = "CARTE"
+"On: the Pip-Boy Glance key (bind in Controls) raises the whole Pip-Boy as you keep moving, no pause. Q/E pages, Left/Right tabs, Tab the full Pip-Boy." = "Oui : la touche Coup d'œil au Pip-Boy (à assigner dans l'onglet Commandes) lève tout le Pip-Boy pendant que vous continuez d'avancer, sans pause. Q/E pages, Gauche/Droite onglets, Tab le Pip-Boy complet."
 "WEAPONS" = "ARMES"
 "APPAREL" = "TENUES"
 "AID" = "AIDE"
 "MISC" = "DIVERS"
 "AMMO" = "MUNITIONS"
-"LOCAL MAP" = "CARTE LOCALE"
-"NOTHING" = "RIEN"
-"{n} U/PX" = "{n} U/PX"
-"WG {weight}/{capacity}" = "POIDS {weight}/{capacity}"
 
 # [design; engine/nvf-play/src/coop_downed.rs and engine/nvforever/src/coop.rs] Co-op: the downed and syncing screens, and the corner messages about the other players. {n}, {name}, {key}, {item} and {left} are filled in.
 "Syncing..." = "Synchronisation..."

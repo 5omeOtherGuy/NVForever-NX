@@ -1097,3 +1097,22 @@ the original plays one. The tree holds it under a root of its own that nothing a
 - Observer check 131: the idle's length in the original, whether movement and looking
   are held while it plays, and when the healing and the rads apply.
 - NPCs drinking (no package makes them drink from placeable water here).
+
+## First-person gameplay overlays (#5469)
+
+[design] The resolved first-person idle paths under the B42Inspect, B42Inject
+and B42Bash animation folders identify weapon and item overlays. Their camera
+tracks can add to the view while the player's look remains active. This policy
+does not replace explicit script control restrictions or scene camera holds.
+Only a scene hold can transfer its last camera direction to the player's look.
+This also applies to vanilla non-holding camera idles, including activation
+idles, which leave the player's look pitch where the player set it.
+
+[design] For first-person Inspect, aim, trigger and an accepted player holster
+end the idle before the requested weapon pose is rendered, even if holstering
+switches the view to third person. A scripted fighting lock alone is not a
+holster action. An outgoing scene that still owns the camera continues on its
+own clock when Inspect is interrupted during the blend.
+
+[hypothesis] Original-game Inspect cancellation timing and blending remain
+unprobed and may differ for these three interruptions.

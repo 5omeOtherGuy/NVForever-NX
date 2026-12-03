@@ -1993,6 +1993,7 @@ fn toggle_iron_sights(input: nvf_play::bindings::ControlInput, mut body: ResMut<
 
 impl Plugin for PlayerBodyPlugin {
     fn build(&self, app: &mut App) {
+        crate::idles::install_inspect_cancellation(app);
         // Furniture (`furniture.rs`) says what the body plays before it is posed.
         app.insert_resource(PlayerBody { first_person_body: self.first_person_body, weapon_sway: self.weapon_sway, head_bob: self.head_bob, weapon_lower: self.weapon_lower, true_iron_sights: self.true_iron_sights, ..default() })
             .init_resource::<crate::furniture::BodyOverride>()
@@ -4080,6 +4081,18 @@ fn sync_third_layers(
     }
 }
 
+/// Only a scene that owns the camera can hand its final direction to the player.
+fn apply_idle_view(player: &mut Player, scene_view: &mut Option<Quat>, view: Option<Quat>, held: bool) {
+    if let Some(view) = view {
+        player.body_view = Some(view);
+        *scene_view = held.then_some(view);
+    } else if let Some(view) = scene_view.take() {
+        let forward = view * Vec3::Y;
+        player.heading = forward.x.atan2(forward.y);
+        player.pitch = forward.z.clamp(-1.0, 1.0).asin();
+    }
+}
+
 fn drive_weapon_emitters(state: Res<PlayerBody>, mut emitters: Query<&mut crate::particles::ModelEmitter>) {
     let Some(body) = state.body.as_ref() else { return };
     let first_seen = body.first.as_ref().is_some_and(|f| f.shown == Some(true));
@@ -4846,21 +4859,8 @@ fn drive_body(
         place_lens(f, eye, forward, k, shift, ahead, turn, &mut transforms);
         lens_k = k;
     }
-    match first.and_then(|(_, v)| v) {
-        Some(v) => {
-            let v = Quat::from_rotation_z(held - player.heading) * v;
-            player.body_view = Some(v);
-            m.idle_view = Some(v);
-        }
-        // The idle is over: the view goes on from where it left it.
-        None => {
-            if let Some(v) = m.idle_view.take() {
-                let fwd = v * Vec3::Y;
-                player.heading = fwd.x.atan2(fwd.y);
-                player.pitch = fwd.z.clamp(-1.0, 1.0).asin();
-            }
-        }
-    }
+    let idle_view = first.and_then(|(_, v)| v).map(|v| Quat::from_rotation_z(held - player.heading) * v);
+    apply_idle_view(&mut player, &mut m.idle_view, idle_view, idles.held.is_some());
     // Sprint's side sway (`sprint_view.rs`, Camera Motion): a small roll of the first-person
     // view about its own line, so the crosshair's point and the aim stay.
     let stride = body.first.as_ref().map_or(0.0, |f| f.animator.phase);
@@ -5047,6 +5047,24 @@ fn drive_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_overlay_does_not_commit_its_pitch_when_it_ends() {
+        let mut player = Player {
+            heading: 0.2, pitch: 0.37, eye_height: 0.0, feet: [0.0; 3],
+            body_eye: None, body_view: None, placed: None,
+        };
+        let animated = Quat::from_rotation_x(-0.4);
+        let mut scene = None;
+        apply_idle_view(&mut player, &mut scene, Some(animated), false);
+        assert_eq!(player.body_view, Some(animated));
+        apply_idle_view(&mut player, &mut scene, None, false);
+        assert_eq!((player.heading, player.pitch), (0.2, 0.37));
+
+        apply_idle_view(&mut player, &mut scene, Some(animated), true);
+        apply_idle_view(&mut player, &mut scene, None, false);
+        assert!((player.pitch + 0.4).abs() < 1e-5);
+    }
 
     #[test]
     fn first_person_pistol_steps_at_the_originals_pace() {

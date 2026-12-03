@@ -87,12 +87,6 @@ tracy-client = { version = "0.19", optional = true, default-features = false, fe
 # Bevy por target: `default_platform` trae winit (y gilrs), que no tienen backend en Horizon y
 # meten wayland-sys en el grafo cruzado. En Horizon va el mismo Bevy sin esa feature; el backend
 # de ventana/entrada lo pone bevy_horizon.
-# The DLSS download, its checks and the DLSS folder, shared with the launcher (#2765). Common to
-# every target: its ureq (and so OpenSSL) is Windows-only inside the crate, so Horizon builds the
-# rest (folder rule, licence text, FFX names) and only the download is unreachable there.
-[dependencies.nvf-dlss-files]
-workspace = true
-
 [target.'cfg(not(target_os = "horizon"))'.dependencies]
 bevy.workspace = true
 # Only for the window icon type (window_icon.rs); the version Bevy already uses.

@@ -331,7 +331,7 @@ pub const HELD_SECS: f64 = 120.0;
 /// The longest any one wait lasts, seconds: under [`STEP_SECS`]. Honest Hearts' intro
 /// slides set the arrival stage (NVDLC02MQ00 100) 140 s after the slide room's trigger.
 const WAIT_CAP: f64 = 220.0;
-const ADVANCE_CAP: f64 = 20.0;
+const WAIT_FRAMES_CAP: f64 = 20.0;
 const TURN_RATE: f32 = 6.0;
 /// Seconds a terminal's screen may take to come up, and between two inputs to it.
 pub const TERMINAL_SECS: f64 = 15.0;
@@ -3713,8 +3713,8 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 None => Some(Some("the scripts are not running".into())),
             }
         }
-        Action::AdvanceSeconds { seconds } => wait_for(p, seconds.min(ADVANCE_CAP)),
-        Action::WaitFrames { frames } => wait_for(p, (*frames as f64 / 60.0).min(ADVANCE_CAP)),
+        Action::AdvanceSeconds { seconds } => advance_seconds(p, *seconds),
+        Action::WaitFrames { frames } => wait_for(p, (*frames as f64 / 60.0).min(WAIT_FRAMES_CAP)),
         // A console line read each frame until it is not 0, as the headless run reads it
         // (Lonesome Road's end slides: until the narrator's last line moves the player back
         // to the Mojave). Not skipped: the step after it walked from the slides' room.
@@ -5066,6 +5066,92 @@ fn wait_for(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
     (p.now - p.step_from >= seconds).then_some(None)
 }
 
+fn advance_seconds(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
+    let seconds = if seconds.is_nan() { 0.0 } else { seconds.min(WAIT_CAP) };
+    wait_for(p, seconds)
+}
+
+fn tick_pilot_clock(p: &mut Pilot, real: &Time<Real>) -> f32 {
+    let dt = real.delta_secs().min(0.25);
+    p.now += f64::from(dt);
+    dt
+}
+
+#[cfg(test)]
+mod advance_seconds_tests {
+    use super::*;
+
+    #[test]
+    fn short_wait_finishes_at_the_requested_time() {
+        let mut p = Pilot::new(Vec::new(), None, false);
+        p.step_from = 16.0;
+        p.now = 19.75;
+        assert_eq!(advance_seconds(&mut p, 4.0), None);
+        p.now = 20.0;
+        assert_eq!(advance_seconds(&mut p, 4.0), Some(None));
+    }
+
+    #[test]
+    fn long_scene_wait_finishes_at_the_requested_time() {
+        let mut p = Pilot::new(Vec::new(), None, true);
+        p.now = 20.0;
+        assert_eq!(advance_seconds(&mut p, 120.0), None);
+        p.now = 119.75;
+        assert_eq!(advance_seconds(&mut p, 120.0), None);
+        p.now = 120.0;
+        assert_eq!(advance_seconds(&mut p, 120.0), Some(None));
+    }
+
+    #[test]
+    fn excessive_wait_stops_at_the_scene_limit() {
+        let mut p = Pilot::new(Vec::new(), None, true);
+        p.now = WAIT_CAP - 0.25;
+        assert_eq!(advance_seconds(&mut p, 400.0), None);
+        p.now = WAIT_CAP;
+        assert_eq!(advance_seconds(&mut p, 400.0), Some(None));
+    }
+
+    #[test]
+    fn nan_and_negative_infinity_finish_without_waiting() {
+        let mut p = Pilot::new(Vec::new(), None, false);
+        p.now = 10.0;
+        p.step_from = p.now;
+        assert_eq!(advance_seconds(&mut p, f64::NAN), Some(None));
+        assert_eq!(advance_seconds(&mut p, f64::NEG_INFINITY), Some(None));
+    }
+
+    #[test]
+    fn positive_infinity_stops_at_the_scene_limit() {
+        let mut p = Pilot::new(Vec::new(), None, false);
+        p.now = WAIT_CAP - 0.25;
+        assert_eq!(advance_seconds(&mut p, f64::INFINITY), None);
+        p.now = WAIT_CAP;
+        assert_eq!(advance_seconds(&mut p, f64::INFINITY), Some(None));
+    }
+
+    #[test]
+    fn fast_mode_waits_on_the_real_clock() {
+        use bevy::time::{TimePlugin, TimeUpdateStrategy, Virtual};
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(125)));
+        app.world_mut().resource_mut::<Time<Virtual>>().set_relative_speed(4.0);
+        app.update();
+
+        let mut p = Pilot::new(Vec::new(), None, false);
+        app.update();
+        let real = app.world().resource::<Time<Real>>();
+        assert!(app.world().resource::<Time<Virtual>>().delta_secs() > real.delta_secs());
+        tick_pilot_clock(&mut p, real);
+        assert_eq!(advance_seconds(&mut p, 0.25), None);
+        app.update();
+        tick_pilot_clock(&mut p, app.world().resource::<Time<Real>>());
+        assert_eq!(advance_seconds(&mut p, 0.25), Some(None));
+    }
+}
+
 /// A step that is one walk: over when the player is there.
 fn walk_phase(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
     let mut phase = std::mem::replace(&mut p.phase, Phase::Begin);
@@ -5183,8 +5269,7 @@ fn drive(
     if p.done || loading.active() || !(matches!(*state.get(), PlayState::Playing | PlayState::Dialogue) || scripts_menu) || script.rt.is_none() {
         return;
     }
-    let dt = real.delta_secs().min(0.25);
-    p.now += dt as f64;
+    let dt = tick_pilot_clock(p, &real);
     p.acted_at = Some(real.elapsed_secs_f64());
     if p.now < SETTLE_SECS {
         return;

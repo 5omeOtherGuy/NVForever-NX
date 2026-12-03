@@ -5747,6 +5747,27 @@ impl App {
             return;
         };
         let job = self.install_job.take().expect("checked above");
+        // Quit anyway was chosen: an unpack that ended anyway starts nothing more (no copy, no
+        // wizard); its temporary folder goes and the window closes. A copy that ended is kept.
+        if self.install_quitting.is_some() {
+            match done {
+                InstallDone::Staged(Ok(staged)) => crate::fomod::discard(&staged_temp(&staged)),
+                InstallDone::Opened(Ok((temp, ..))) => crate::fomod::discard(&temp),
+                InstallDone::Placed(result, left) => {
+                    if let Some(left) = left {
+                        self.log_mod(&left);
+                    }
+                    if let (InstallStep::Place { from, source, .. }, Ok(name)) = (job.step, &result) {
+                        if let PlaceFrom::Manual(manual) = &from {
+                            crate::fomod::discard(&manual.temp);
+                        }
+                        self.placed(name, &source);
+                    }
+                }
+                InstallDone::Staged(Err(_)) | InstallDone::Opened(Err(_)) => {}
+            }
+            return;
+        }
         match (job.step, done) {
             (InstallStep::Unpack { quick }, InstallDone::Staged(result)) => self.after_stage(quick, result),
             (InstallStep::Open { quick }, InstallDone::Opened(result)) => match result {

@@ -498,12 +498,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getreferenceflag" | "setreferenceflag" => {
             let r = subject.unwrap_or(FormId(0));
             let bit = num(args, 0, 0.0) as i64 as u32;
-            let v = crate::nvse_other::record_flags_of(g, r);
             if name == "getreferenceflag" {
-                return Some(Ok(yes(v & bit != 0)));
+                return Some(Ok(yes(crate::nvse_other::record_flags_of(g, r) & bit != 0)));
             }
-            let new = if num(args, 1, 0.0) != 0.0 { v | bit } else { v & !bit };
-            g.other.flags.insert(r, new);
+            g.set_record_flag_bits(r, bit, num(args, 1, 0.0) != 0.0);
             zero
         }
         // The effect is cast on the reference at once [observed: health back the next

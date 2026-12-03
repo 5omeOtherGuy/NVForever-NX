@@ -189,10 +189,10 @@ const R_SB_WANDER: u32 = 0x895;
 const R_SB_OBJECTS: u32 = 0x896;
 const R_SB_OBJECTS_2: u32 = 0x897;
 // Two sandboxers near C whose only choice is an idle marker (IdleC; #5499).
-const P_SB_MARKERS: u32 = 0xF20;
-const N_SB_MARKERS: u32 = 0xF21;
-const R_SB_MARKERS_1: u32 = 0xF22;
-const R_SB_MARKERS_2: u32 = 0xF23;
+const P_SB_MARKERS: u32 = 0xF30;
+const N_SB_MARKERS: u32 = 0xF31;
+const R_SB_MARKERS_1: u32 = 0xF32;
+const R_SB_MARKERS_2: u32 = 0xF33;
 const R_SB_NOTHING: u32 = 0x898;
 const R_TO_CHAIR: u32 = 0x899;
 const R_SLEEP_C: u32 = 0x89A;

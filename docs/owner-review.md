@@ -187,7 +187,7 @@ the bullet and note the ruling in the spec it links to.
   [observed: `engine/nvf-play/src/reticle.rs`] With a gun or a thrown weapon drawn, the
   crosshair is by default NVForever's own: Dynamic crosshair on and Crosshair style
   Cross (the Display rows on the Interface tab). That is four bars from
-  `interface\hud	arget_{top,bottom,left,right}.dds`, each drawn 32 by 8 interface units
+  `interface\hud\target_{top,bottom,left,right}.dds`, each drawn 32 by 8 interface units
   (about 36 by 9 pixels at 1080p). The original shows the plain `glow_crosshair.dds`
   arrows in play [documented: `hudtemplates.xml`]. A player found ours "too big and
   thick" (0.8.1). Choices, none built: (a) keep Cross as the default but draw the bars

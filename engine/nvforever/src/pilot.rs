@@ -1111,6 +1111,55 @@ fn outcome(r: Option<&Result<ByHand, String>>) -> String {
     }
 }
 
+/// Whether activation finished with a world greeting instead of opening dialogue.
+fn talk_activation(by: ByHand, actor: &str) -> Result<bool, String> {
+    match by {
+        ByHand::Greeted => Ok(true),
+        // A script or default action may open the conversation a moment later.
+        ByHand::Talk | ByHand::Choices | ByHand::Script | ByHand::Default(_) => Ok(false),
+        ByHand::Woken => Err("woken".to_string()),
+        ByHand::Wheel => Err("wheel".to_string()),
+        other => Err(format!("activating {actor} did not start a conversation: {}", by_hand(&other))),
+    }
+}
+
+fn finish_talk(p: &mut Pilot, actor: &str, label: Option<&str>, greeted: bool, menu_open: bool) -> Option<Option<String>> {
+    if greeted || menu_open {
+        if let Some(l) = label {
+            p.observe(l, &Map::new(), true);
+        }
+        return Some(None);
+    }
+    match p.phase {
+        Phase::Wait { until } if p.now < until => None,
+        _ => Some(Some(format!("no conversation with {actor} 5 s after talking to it"))),
+    }
+}
+
+#[cfg(test)]
+mod talk_tests {
+    use super::*;
+
+    #[test]
+    fn goodbye_greeting_completes_without_a_menu() {
+        let mut p = Pilot::new(Vec::new(), None, false);
+        let greeted = talk_activation(ByHand::Greeted, "speaker").unwrap();
+        assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, false), Some(None));
+        assert_eq!(p.observations[0]["label"], "greeting");
+    }
+
+    #[test]
+    fn normal_talk_completes_when_the_menu_opens() {
+        let mut p = Pilot::new(Vec::new(), None, false);
+        p.phase = Phase::Wait { until: 5.0 };
+        let greeted = talk_activation(ByHand::Talk, "speaker").unwrap();
+        assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, false), None);
+        assert!(p.observations.is_empty());
+        assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, true), Some(None));
+        assert_eq!(p.observations[0]["label"], "greeting");
+    }
+}
+
 fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
@@ -3533,6 +3582,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
         }
         Action::Talk { actor, topic, label } => {
+            let mut greeted = false;
             if p.part == 0 && matches!(p.phase, Phase::Wait { until } if p.now < until) {
                 return None;
             }
@@ -3569,19 +3619,9 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         let topic = topic.clone();
                         let started = match topic {
                             // A named topic is the headless run's own opening: said as it says it.
-                            Some(t) => h.game(|g| runner::resolve(g, &t).and_then(|t| g.start_dialogue(target, Some(t))).map(|_| ())),
+                            Some(t) => h.game(|g| runner::resolve(g, &t).and_then(|t| g.start_dialogue(target, Some(t))).map(|_| g.dialogue.is_none())),
                             None => h.script.rt.as_mut().map(|rt| {
-                                with_world(rt, h.sim, |rt| rt.activate_as_player(target)).and_then(|by| match by {
-                                    // A script may start the conversation itself, a moment later.
-                                    // (So may its default action: the conversation is waited for.)
-                                    ByHand::Talk | ByHand::Greeted | ByHand::Choices | ByHand::Script | ByHand::Default(_) => Ok(()),
-                                    // Asleep: the first press wakes it; the player presses again.
-                                    ByHand::Woken => Err("woken".to_string()),
-                                    // A teammate opens its companion wheel: the player picks Talk on
-                                    // it, as a player does (Sarah Lyons in Take it Back!).
-                                    ByHand::Wheel => Err("wheel".to_string()),
-                                    other => Err(format!("activating {actor} did not start a conversation: {}", by_hand(&other))),
-                                })
+                                with_world(rt, h.sim, |rt| rt.activate_as_player(target)).and_then(|by| talk_activation(by, actor))
                             }),
                         };
                         let started = match started {
@@ -3589,7 +3629,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                                 let r = h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk)).unwrap_or_else(|| Err("the scripts are not running".into()));
                                 info!("pilot: step {}: {actor}'s companion wheel: Talk ({r:?})", p.i);
                                 Some(match r {
-                                    Ok(fnv_game::companion_wheel::Outcome::Talk { .. }) => Ok(()),
+                                    Ok(fnv_game::companion_wheel::Outcome::Talk { .. }) => Ok(false),
                                     other => Err(format!("activating {actor} opened its companion wheel and Talk did not start a conversation ({other:?})")),
                                 })
                             }
@@ -3604,20 +3644,15 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                             }
                             return Some(Some(if e == "woken" { format!("{actor} woke but would not talk") } else { e.clone() }));
                         }
-                        (p.part, p.phase) = (2, Phase::Wait { until: p.now + 5.0 });
+                        greeted = started == Some(Ok(true));
+                        if !greeted {
+                            (p.part, p.phase) = (2, Phase::Wait { until: p.now + 5.0 });
+                        }
                     }
                 }
             }
-            if h.game(|g| g.dialogue.is_some()) == Some(true) {
-                if let Some(l) = label {
-                    p.observe(l, &Map::new(), true);
-                }
-                return Some(None);
-            }
-            match p.phase {
-                Phase::Wait { until } if p.now < until => None,
-                _ => Some(Some(format!("no conversation with {actor} 5 s after talking to it"))),
-            }
+            let menu_open = h.game(|g| g.dialogue.is_some()) == Some(true);
+            finish_talk(p, actor, label.as_deref(), greeted, menu_open)
         }
         Action::PlayerActivate { target, .. } => match approach(p, h, target, "activate") {
             Err(e) => Some(Some(e)),

@@ -56,6 +56,8 @@ pub mod item_card;
 pub mod item_mod_menu;
 pub mod layout;
 #[cfg(test)]
+mod global_text_width_tests;
+#[cfg(test)]
 mod quick_loot_hud_alpha_tests;
 pub mod list;
 pub mod map_menu;
@@ -736,6 +738,10 @@ fn write(
     {
         let _span = info_span!("tiles::write::sync").entered();
         files.write(&mut rt.game);
+        // Menu expressions can read Globals even when the HUD writes are deferred.
+        if rt.game.ui_files.is_some() {
+            fonts.write_globals_widths(&mut rt.game.ui_tree);
+        }
     }
     let menus_span = info_span!("tiles::write::menus").entered();
     // T11: the pause column's Mods entry, while a mod's tiles are in the start menu.

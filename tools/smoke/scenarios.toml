@@ -5947,7 +5947,7 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05" }
 args = ["--play", "--new-game", "--no-voice"]
 run_seconds = 14
 expect = [
-  { text = "player controls: movement, Pip-Boy, looking disabled by scripts", label = "the opening script that takes the Pip-Boy ran" },
+  { text = "player controls: movement, Pip-Boy, fighting, looking disabled by scripts", label = "the opening script that takes the Pip-Boy ran (its stage 0's DisablePlayerControls 1 1, whose left-out fighting is on by the observed defaults, w6d13_13, and DisablePlayerControls 0 0 0 0 1 0 0; #5596)" },
 ]
 forbid = [
   { re = 'on screen: Pip-Boy (3000|Glove) removed', label = "a corner line for the Pip-Boy the script removed silently" },
@@ -34698,7 +34698,7 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_CONSOLE = "3:player.se
 args = ["--play", "--cell", "PrimmNashResidence", "--pos=2018,1484,7649", "--no-voice", "--no-messages"]
 run_seconds = 45
 order = [[
-  { text = "player controls: movement, Pip-Boy, fighting, POV disabled by scripts", label = "the repair script turns the controls off" },
+  { text = "player controls: movement, Pip-Boy, fighting disabled by scripts", label = "the repair script turns the controls off (a bare DisablePlayerControls: movement, Pip-Boy and fighting, w6d13_13, #5596)" },
   { text = "script: EDE1Ref enabled", label = "the working ED-E is enabled" },
   { text = "conversation with EDE1Ref started (topic GREETING)", label = "ED-E's Dialogue package starts the conversation" },
   { text = "player controls: all enabled", label = "the greeting's result script gives the controls back" },
@@ -36036,8 +36036,8 @@ env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST
 args = ["--cell", "Goodsprings", "--play", "--no-voice"]
 run_seconds = 25
 order = [[
-  { re = 'player controls: movement, Pip-Boy, fighting, POV disabled by scripts', label = "the console turns the controls off" },
-  { re = 'softlock: controls_held for 5 s: scripts hold the controls \(movement, Pip-Boy, fighting, POV\), outside any conversation or menu, and no story event has happened', label = "5 s later the hold is reported" },
+  { re = 'player controls: movement, Pip-Boy, fighting disabled by scripts', label = "the console turns the controls off (a bare DisablePlayerControls: movement, Pip-Boy and fighting, w6d13_13, #5596)" },
+  { re = 'softlock: controls_held for 5 s: scripts hold the controls \(movement, Pip-Boy, fighting\), outside any conversation or menu, and no story event has happened', label = "5 s later the hold is reported" },
 ]]
 expect = [
   { re = 'WARN nvf_play::softlock: softlock: ', count = 1, label = "one finding for the one hold, none while the player was free" },
@@ -36072,9 +36072,9 @@ env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_SCRIP
 args = ["--cell", "HiddenValley02", "--play", "--pos=3400,-3200,15546", "--hour", "12", "--no-voice"]
 run_seconds = 60
 expect = [
-  { re = 'player controls: movement, Pip-Boy, fighting, POV disabled by scripts', label = "the controls go off as the line's script turns them" },
-  { re = 'dialogue: conversation with EdgarHardinREF started', label = "Hardin, restrained, starts the training conversation", known_failing = "#2309: a restrained actor's Dialogue package never starts its conversation" },
-  { re = 'WARN nvf_play::softlock: softlock: ', count = 0, label = "the player is not left held", known_failing = "#2309: nothing releases the player; the watchdog reports controls_held after 30 s" },
+  { re = 'player controls: movement, Pip-Boy, fighting disabled by scripts', label = "the controls go off as the line's script turns them (a bare DisablePlayerControls: movement, Pip-Boy and fighting, w6d13_13, #5596)" },
+  { re = 'dialogue: conversation with EdgarHardinREF started', label = "Hardin, restrained, starts the training conversation" },
+  { re = 'WARN nvf_play::softlock: softlock: ', count = 0, label = "the player is not left held" },
 ]
 
 [[scenario]]

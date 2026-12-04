@@ -4074,7 +4074,8 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 p.mark_items = have;
                 p.part = 1;
             }
-            if have >= p.mark_items + *count || (p.part == 1 && have >= *count && find_item_none(&found)) {
+            let remaining = add_item_shortfall(p.mark_items, have, *count);
+            if remaining == 0 || (p.part == 1 && have >= *count && find_item_none(&found)) {
                 info!("pilot: step {}: the player carries {have} {item}", p.i);
                 return Some(None);
             }
@@ -4096,8 +4097,9 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     if matches!(&p.errand, Some((Errand::Take { item: i, .. }, ..)) if *i == it) {
                         p.errand = None;
                     }
+                    let fallback = Action::AddItem { to: to.clone(), item: item.clone(), count: remaining };
                     let mut applier = std::mem::take(&mut p.applier);
-                    let r = h.game(|g| runner::apply_now(g, &mut applier, &a));
+                    let r = h.game(|g| runner::apply_now(g, &mut applier, &fallback));
                     p.applier = applier;
                     Some(r.and_then(|r| r.err()))
                 }
@@ -5063,6 +5065,33 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
     h.control.trigger = p.now - since > 0.3;
     p.phase = Phase::Shoot(s, w);
     None
+}
+
+/// The deficit against the pre-step inventory plus the requested count.
+fn add_item_shortfall(before: i32, have: i32, count: i32) -> i32 {
+    let deficit = i64::from(before) + i64::from(count) - i64::from(have);
+    deficit.clamp(0, i64::from(i32::MAX)) as i32
+}
+
+#[cfg(test)]
+mod add_item_tests {
+    use super::add_item_shortfall;
+
+    #[test]
+    fn no_take_leaves_the_entire_requested_count() {
+        assert_eq!(add_item_shortfall(5, 5, 15), 15);
+    }
+
+    #[test]
+    fn a_partial_take_leaves_only_the_deficit() {
+        assert_eq!(add_item_shortfall(5, 6, 15), 14);
+    }
+
+    #[test]
+    fn a_full_take_or_surplus_leaves_nothing_to_add() {
+        assert_eq!(add_item_shortfall(5, 20, 15), 0);
+        assert_eq!(add_item_shortfall(5, 21, 15), 0);
+    }
 }
 
 /// Whether nothing was found (for the `add_item` rule's reading).

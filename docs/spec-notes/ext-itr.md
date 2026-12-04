@@ -155,6 +155,20 @@ another function is indeterminate, without one the game's own condition answers 
 | CenterOnCellAlt `cell` (COCA) | CenterOnCell; 0 when the cell is not found [hypothesis]; the main menu's new session is the engine's |
 | ToggleAllPrimitives (TAP) | the switch for the engine's markers (follow-up); returns 0 as the console toggles [hypothesis] |
 
+### Pre-travel confirmation
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] The argument list names “the player”, “the destination marker”
+  and “the destination worldspace, or 0 for an interior destination.” The
+  veto is sticky: “later handlers cannot allow that travel.”
+  [GECK Wiki OnPreFastTravel](https://geckwiki.com/index.php?title=ITR%3AOnPreFastTravel)
+- [design] The live engine gates confirmed Pip-Boy world-map trips before
+  emitting the approved travel request. The headless fast-travel entry point
+  uses the same veto dispatch. Nested travel attempts are refused.
+- [hypothesis] The wiki's handler example alone includes fDistance. It
+  receives the horizontal distance in game units computed for the trip.
+
 ## 12. Follow-ups for the engine
 
 The navmesh answerer (`nav_ask::with_nav` around the script tick, as `ray::with_caster`),

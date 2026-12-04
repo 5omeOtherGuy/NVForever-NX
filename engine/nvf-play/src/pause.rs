@@ -5336,6 +5336,9 @@ fn choose(
                 }
                 _ => {}
             }
+            if leave {
+                info!("pause menu: settings left, back to the column");
+            }
             *page = if leave { Page::Main } else { Page::Settings { selected: sel } };
         }
         // The mod's page takes the pointer and the keys through its tiles

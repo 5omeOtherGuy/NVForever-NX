@@ -58,6 +58,13 @@ const SKY_PI: f32 = 3.14159265;
 // The share of the air's light handed to the dome's horizon colour at the twilight gate's
 // peak: a look choice, the same as physical_aerial.rs `TWILIGHT_AIR_SHARE` [design].
 const TWILIGHT_AIR_SHARE: f32 = 0.8;
+// How much the light the air adds toward the dome's horizon colour (the twilight lean above
+// and the far air floor below) is dimmed at the twilight gate's peak: with the sun at the
+// horizon little sunlight scatters into the path, so far land stays a dark silhouette against
+// the bright horizon, only somewhat lifted. A look choice to fit by picture [design; a CPU
+// simulation of NVWastelandClear at 19:57 put a far range at value 0.67 with none, 0.47 at
+// 0.7, 0.37 at 0.85, against a horizon of 0.80]. 0 by day (the gate is 0 there).
+const TWILIGHT_AIR_DIM: f32 = 0.78;
 // The far air floor (look choices to fit by picture; physical_aerial.rs test `far_air_hidden` is
 // the same arithmetic): under clear air the air hides at least AIR_FLOOR_SHARE of what the
 // weather's own fog curve (WTHR fog near, far and power) hides at that distance, from
@@ -224,7 +231,11 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         // above times TWILIGHT_AIR_SHARE. A look choice, not part of the scattering integral; it
         // replaces a fixed violet added to the air, so far ridges at dusk fade into the sky's
         // own horizon colour [design].
-        phys_l = mix(phys_l, weather_fog_rgb * (1.0 - phys_t), twilight * TWILIGHT_AIR_SHARE);
+        // Both that lean and the far air floor's added light are dimmed by `dusk_light`
+        // (TWILIGHT_AIR_DIM at the gate's peak, nothing by day).
+        let dusk_light = 1.0 - TWILIGHT_AIR_DIM * twilight;
+        let air_rgb = weather_fog_rgb * dusk_light;
+        phys_l = mix(phys_l, air_rgb * (1.0 - phys_t), twilight * TWILIGHT_AIR_SHARE);
         // The far air floor (constants above): the clear air near the camera stays as thin as
         // the scattering integral and `near_clarity` make it, but far land is hidden at least
         // as the weather's own fog distance says, the added part in the dome's horizon colour,
@@ -235,12 +246,13 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         let floor_hidden = select(0.0, pow(floor_fog_t, fog_power), floor_fog_t > 0.0) * fog_alpha * AIR_FLOOR_SHARE
             * smoothstep(AIR_FLOOR_START, AIR_FLOOR_FULL, cur_d) * low_air * clear_air;
         let floor_t = 1.0 - floor_hidden;
+        // The added part takes the dome's horizon colour (`air_rgb`: `weather_fog_rgb`, dimmed
+        // at twilight), not the thin air's own in-scatter scaled up: over a short path that is
+        // a saturated blue, and scaled to the floor it drew far ranges brighter and bluer than
+        // the horizon they should fade into [observed: Goodsprings toward New Vegas at 17:00,
+        // 2026-12-04].
         if floor_t < phys_t {
-            // The added part takes the dome's horizon colour (`weather_fog_rgb`), not the thin
-            // air's own in-scatter scaled up: over a short path that is a saturated blue, and
-            // scaled to the floor it drew far ranges brighter and bluer than the horizon they
-            // should fade into [observed: Goodsprings toward New Vegas at 17:00, 2026-12-04].
-            phys_l += weather_fog_rgb * (phys_t - floor_t);
+            phys_l += air_rgb * (phys_t - floor_t);
             phys_t = floor_t;
         }
 

@@ -589,7 +589,7 @@ mod tests {
             "letrise=max(ray_dir.y,0.0)*cur_d;",
             "letlow_air=1.0-smoothstep(AIR_FLOOR_RISE_START,AIR_FLOOR_RISE_END,rise);",
             "letfloor_hidden=select(0.0,pow(floor_fog_t,fog_power),floor_fog_t>0.0)*fog_alpha*AIR_FLOOR_SHARE*smoothstep(AIR_FLOOR_START,AIR_FLOOR_FULL,cur_d)*low_air*clear_air;",
-            "iffloor_t<phys_t{phys_l+=weather_fog_rgb*(phys_t-floor_t);phys_t=floor_t;}",
+            "iffloor_t<phys_t{phys_l+=air_rgb*(phys_t-floor_t);phys_t=floor_t;}",
         ] {
             assert!(src.contains(line), "shader: {line}");
         }
@@ -628,7 +628,11 @@ mod tests {
     fn twilight_air_leans_to_the_domes_horizon_colour() {
         let src: String = include_str!("physical_aerial_lut.wesl").chars().filter(|c| !c.is_whitespace()).collect();
         assert!(src.contains("constTWILIGHT_AIR_SHARE:f32=0.8;"), "the share, a look choice");
-        assert!(src.contains("phys_l=mix(phys_l,weather_fog_rgb*(1.0-phys_t),twilight*TWILIGHT_AIR_SHARE);"));
+        assert!(src.contains("phys_l=mix(phys_l,air_rgb*(1.0-phys_t),twilight*TWILIGHT_AIR_SHARE);"));
+        // At twilight both terms add the horizon colour dimmed, so far land stays dark; by
+        // day (the gate 0) they add it in full.
+        assert!(src.contains("constTWILIGHT_AIR_DIM:f32=0.78;"), "the dimming, a look choice");
+        assert!(src.contains("letdusk_light=1.0-TWILIGHT_AIR_DIM*twilight;letair_rgb=weather_fog_rgb*dusk_light;"));
         assert!(!src.contains("twi_air"), "no fixed twilight colour is added to the air");
     }
 

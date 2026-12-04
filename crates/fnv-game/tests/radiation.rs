@@ -19,6 +19,7 @@ use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
 
 const CELL: u32 = 0x200;
+const UNLOADED_CELL: u32 = 0x201;
 const MARKER_BASE: u32 = 0x300;
 const MARKER: u32 = 0x301;
 const PLAIN_REF: u32 = 0x302;
@@ -26,6 +27,7 @@ const BYSTANDER: u32 = 0x310;
 const BYSTANDER_REF: u32 = 0x311;
 const BYSTANDER_LIST: u32 = 0x312;
 const LEVELED_BYSTANDER_REF: u32 = 0x313;
+const RELOCATED_BYSTANDER_REF: u32 = 0x314;
 const DAMAGE_RADS: u32 = 0x400;
 const DIRTY: u32 = 0x401;
 const WATER: u32 = 0x402;
@@ -79,6 +81,12 @@ fn plugin_bytes() -> Vec<u8> {
         b"ACHR", 0, LEVELED_BYSTANDER_REF,
         &[sub(b"NAME", BYSTANDER_LIST.to_le_bytes().to_vec()), sub(b"DATA", pos_at(1800.0))],
     );
+    let unloaded_cell = record(b"CELL", 0, UNLOADED_CELL, &[sub(b"EDID", z("UnloadedCell"))]);
+    let relocated_bystander = record(
+        b"ACHR", 0, RELOCATED_BYSTANDER_REF,
+        &[sub(b"NAME", BYSTANDER.to_le_bytes().to_vec()), sub(b"DATA", pos_at(1700.0))],
+    );
+    let unloaded_children = group(UNLOADED_CELL.to_le_bytes(), 6, &group(UNLOADED_CELL.to_le_bytes(), 9, &relocated_bystander));
     let refs = [marker, plain, bystander_ref, leveled_bystander_ref].concat();
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &refs));
     [
@@ -91,7 +99,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"RADS", &stage),
         top(b"WATR", &watr),
         top(b"STAT", &stat),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, unloaded_cell, unloaded_children].concat()))),
     ]
     .concat()
 }

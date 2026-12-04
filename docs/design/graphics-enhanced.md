@@ -4911,6 +4911,16 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   as in the display-value look, and with Volumetric light its air [design: agreed with the
   volumetric work, 2026-11-26]; outdoors its colour is the physical dome's horizon
   (sky.rs `physical_horizon_color`), so far land fades into the sky behind it.
+  The physical aerial perspective (`physical_aerial.rs`, `physical_aerial_lut.wesl`) keeps
+  the clear air near the camera thin (`near_clarity`, the first ~34,000 units) and, from
+  30,000 to 80,000 units on, hides far land at least `AIR_FLOOR_SHARE` (0.9) of what the
+  weather's own fog curve (WTHR fog near, far, power) hides at that distance, in the colour
+  of the ray's own air, and only in the low air (none once the ray has risen 20,000 units)
+  [design]. Without that floor a range 250,000 units away kept about 0.73 of its light in
+  NVWastelandClear, whose fog (far 200,000, power 0.6) hides it all; the air's own optics
+  at the LUT's scale (1/6,000 km per unit times the weather's and preset's factors, about
+  26 km for those 250,000 units; the game's own scale is 70 units per metre, 3.6 km) hide
+  far less than the original's fog does [hypothesis: worked from the shader's constants].
 - *Exposure and tone*: the world view keeps Bevy's Tony McMapface curve in place of the
   display-value clip (lights.rs `physical_tony`), the curve the volumetric clouds and the
   air are matched to [design: agreed with the volumetric work, 2026-11-26; a choice of

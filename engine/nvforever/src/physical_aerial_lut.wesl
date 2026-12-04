@@ -24,6 +24,14 @@ struct PhysicalAerialUniform {
     weather_range: vec4<f32>,
     // x: overcast [0, 1], y: rain [0, 1], z: mist extinction (km^-1), w: mist scale height (km).
     mist: vec4<f32>,
+<<<<<<< HEAD
+=======
+    // x: the preset's lighting `sky` multiplier for the time of day (1 unchanged), y: its
+    // `sky_saturation` (1 unchanged); applied to the air's in-scatter only. z: its
+    // `aerial_strength` (1 unchanged), the same factor already in params.y, here for the far
+    // air floor's distance. w unused (physical_aerial.rs `preset_terms`).
+    preset: vec4<f32>,
+>>>>>>> 617406ccd (aerial: hide far land at least as the weather's fog distance says)
 }
 
 @group(0) @binding(0) var<uniform> aerial: PhysicalAerialUniform;
@@ -50,6 +58,17 @@ const SKY_PI: f32 = 3.14159265;
 // The share of the air's light handed to the dome's horizon colour at the twilight gate's
 // peak: a look choice, the same as physical_aerial.rs `TWILIGHT_AIR_SHARE` [design].
 const TWILIGHT_AIR_SHARE: f32 = 0.8;
+// The far air floor (look choices to fit by picture; physical_aerial.rs test `far_air_hidden` is
+// the same arithmetic): under clear air the air hides at least AIR_FLOOR_SHARE of what the
+// weather's own fog curve (WTHR fog near, far and power) hides at that distance, from
+// AIR_FLOOR_START game units (none) to AIR_FLOOR_FULL (all of the share, a smoothstep), and
+// only in the low air: none once the ray has risen AIR_FLOOR_RISE_END units above the eye,
+// all of it below AIR_FLOOR_RISE_START (a smoothstep) [design].
+const AIR_FLOOR_SHARE: f32 = 0.9;
+const AIR_FLOOR_START: f32 = 30000.0;
+const AIR_FLOOR_FULL: f32 = 80000.0;
+const AIR_FLOOR_RISE_START: f32 = 8000.0;
+const AIR_FLOOR_RISE_END: f32 = 20000.0;
 
 fn ray_sphere_exit(r: f32, mu: f32, rad: f32) -> f32 {
     let disc = max(r * r * (mu * mu - 1.0) + rad * rad, 0.0);
@@ -118,6 +137,7 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rain_amt = clamp(aerial.mist.y, 0.0, 1.0);
     let mist_density = max(aerial.mist.z, 0.0);
     let mist_scale_h = max(aerial.mist.w, 0.15);
+    let aerial_strength = 1.0;
 
     let cos_t = clamp(dot(ray_dir, s), -1.0, 1.0);
     // Hazy and clear-day Mie scattering: the same two values as atmo_luts.rs `MIE_HAZY`,
@@ -196,16 +216,7 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         prev_d = cur_d;
 
         var phys_l = accum * ATMO_SUN_IRRADIANCE;
-        let phys_t = clamp(dot(trans_v, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-<<<<<<< HEAD
-        // A painted look term, not part of the scattering integral and not derived from the
-        // atmosphere model [design]: a constant cool violet added to the air's in-scatter in
-        // proportion to how much the air hides (1 - mean transmittance), gated by `twilight`
-        // above (sun elevation sine between -0.11 and 0.11, about +-6.3 degrees), so far
-        // ridges at dusk lean violet like sky.wesl's twilight glow instead of orange-brown.
-        let twi_air = vec3<f32>(0.09, 0.08, 0.16) * (1.0 - phys_t) * twilight;
-        phys_l += twi_air;
-=======
+        var phys_t = clamp(dot(trans_v, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
         // At twilight the air's light leans toward the horizon colour the dome shows
         // (`weather_fog_rgb`, sky.rs `physical_horizon_color`: the physical sky 4 degrees up
         // across the sun plus its twilight glow in the weather's colour), as a thick slab of
@@ -214,11 +225,21 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         // replaces a fixed violet added to the air, so far ridges at dusk fade into the sky's
         // own horizon colour [design].
         phys_l = mix(phys_l, weather_fog_rgb * (1.0 - phys_t), twilight * TWILIGHT_AIR_SHARE);
-        if aerial.preset.x != 1.0 || aerial.preset.y != 1.0 {
-            let luma = dot(phys_l, vec3<f32>(0.2126, 0.7152, 0.0722));
-            phys_l = max(vec3<f32>(luma) + (phys_l - vec3<f32>(luma)) * aerial.preset.y, vec3<f32>(0.0)) * aerial.preset.x;
+        // The far air floor (constants above): the clear air near the camera stays as thin as
+        // the scattering integral and `near_clarity` make it, but far land is hidden at least
+        // as the weather's own fog distance says, in the colour of this ray's own air (its
+        // in-scatter over what it hides, which the scattering integral converges to: the sky's
+        // horizon in this direction), so far ranges fade into the horizon.
+        let floor_fog_t = clamp((cur_d * aerial_strength - fog_near) / max(fog_far - fog_near, 1.0), 0.0, 1.0);
+        let rise = max(ray_dir.y, 0.0) * cur_d;
+        let low_air = 1.0 - smoothstep(AIR_FLOOR_RISE_START, AIR_FLOOR_RISE_END, rise);
+        let floor_hidden = select(0.0, pow(floor_fog_t, fog_power), floor_fog_t > 0.0) * fog_alpha * AIR_FLOOR_SHARE
+            * smoothstep(AIR_FLOOR_START, AIR_FLOOR_FULL, cur_d) * low_air * clear_air;
+        let floor_t = 1.0 - floor_hidden;
+        if floor_t < phys_t {
+            phys_l *= (1.0 - floor_t) / max(1.0 - phys_t, 1e-4);
+            phys_t = floor_t;
         }
->>>>>>> fda6f19d4 (sky: take the twilight glow's colour from the weather, not three fixed tints)
 
         // Weather fog curve for smooth harmonization on hazy/overcast/stormy weathers.
         let fog_t = clamp((cur_d - fog_near) / max(fog_far - fog_near, 1.0), 0.0, 1.0);

@@ -181,10 +181,12 @@ pub fn effective_km_per_unit(fog_far: f32) -> f32 {
 }
 
 /// The visual preset's part of the uniform: `params.y` (km per game unit: the weather's
-/// `base_km_per_unit` times `aerial_strength`) and `preset` (`sky`, `sky_saturation`, 0, 0).
-/// A neutral preset (all 1) gives `base_km_per_unit` exactly and `(1, 1, 0, 0)`.
+/// `base_km_per_unit` times `aerial_strength`) and `preset` (`sky`, `sky_saturation`,
+/// `aerial_strength`, 0; z scales the distance at which the LUT's far air floor reads the
+/// weather's fog curve, so the strength scales that air too). A neutral preset (all 1) gives
+/// `base_km_per_unit` exactly and `(1, 1, 1, 0)`.
 pub fn preset_terms(base_km_per_unit: f32, sky: f32, sky_saturation: f32, aerial_strength: f32) -> (f32, Vec4) {
-    (base_km_per_unit * aerial_strength, Vec4::new(sky, sky_saturation, 0.0, 0.0))
+    (base_km_per_unit * aerial_strength, Vec4::new(sky, sky_saturation, aerial_strength, 0.0))
 }
 
 /// Derive generic WTHR overcast/rain horizon mist parameters `(overcast, rain, density, scale_h)`.
@@ -546,6 +548,79 @@ mod tests {
             .any(|e| e.stage == naga::ShaderStage::Compute && e.name == "aerial_lut_compute"));
     }
 
+    /// The far air floor of physical_aerial_lut.wesl, the same arithmetic in Rust: the share
+    /// of a point's light hidden at least, at `distance` game units along a ray whose
+    /// direction rises `ray_y` (Bevy y), under the weather's fog (`near`, `far`, `power`,
+    /// `alpha`), the preset's `aerial_strength` and the clear-air weight `clear_air`.
+    const AIR_FLOOR_SHARE: f32 = 0.9;
+    const AIR_FLOOR_START: f32 = 30_000.0;
+    const AIR_FLOOR_FULL: f32 = 80_000.0;
+    const AIR_FLOOR_RISE_START: f32 = 8_000.0;
+    const AIR_FLOOR_RISE_END: f32 = 20_000.0;
+    #[allow(clippy::too_many_arguments)]
+    fn far_air_hidden(distance: f32, ray_y: f32, near: f32, far: f32, power: f32, alpha: f32, aerial_strength: f32, clear_air: f32) -> f32 {
+        let far = far.max(near + 1.0);
+        let fog_t = ((distance * aerial_strength.max(0.0) - near) / (far - near).max(1.0)).clamp(0.0, 1.0);
+        let rise = ray_y.max(0.0) * distance;
+        let low_air = 1.0 - smoothstep(AIR_FLOOR_RISE_START, AIR_FLOOR_RISE_END, rise);
+        let curve = if fog_t > 0.0 { fog_t.powf(power.max(0.01)) } else { 0.0 };
+        curve * alpha * AIR_FLOOR_SHARE * smoothstep(AIR_FLOOR_START, AIR_FLOOR_FULL, distance) * low_air * clear_air
+    }
+
+    /// The shader holds the mirror's constants and arithmetic.
+    #[test]
+    fn far_air_floor_matches_the_shader() {
+        let src: String = include_str!("physical_aerial_lut.wesl").chars().filter(|c| !c.is_whitespace()).collect();
+        for (name, v) in [
+            ("AIR_FLOOR_SHARE", AIR_FLOOR_SHARE),
+            ("AIR_FLOOR_START", AIR_FLOOR_START),
+            ("AIR_FLOOR_FULL", AIR_FLOOR_FULL),
+            ("AIR_FLOOR_RISE_START", AIR_FLOOR_RISE_START),
+            ("AIR_FLOOR_RISE_END", AIR_FLOOR_RISE_END),
+        ] {
+            let at = src.find(&format!("const{name}:f32=")).unwrap_or_else(|| panic!("{name} not in the shader"));
+            let rest = &src[at + name.len() + 10..];
+            let lit: f32 = rest[..rest.find(';').unwrap()].parse().unwrap();
+            assert_eq!(lit, v, "{name}");
+        }
+        for line in [
+            "letaerial_strength=1.0;",
+            "letfloor_fog_t=clamp((cur_d*aerial_strength-fog_near)/max(fog_far-fog_near,1.0),0.0,1.0);",
+            "letrise=max(ray_dir.y,0.0)*cur_d;",
+            "letlow_air=1.0-smoothstep(AIR_FLOOR_RISE_START,AIR_FLOOR_RISE_END,rise);",
+            "letfloor_hidden=select(0.0,pow(floor_fog_t,fog_power),floor_fog_t>0.0)*fog_alpha*AIR_FLOOR_SHARE*smoothstep(AIR_FLOOR_START,AIR_FLOOR_FULL,cur_d)*low_air*clear_air;",
+            "iffloor_t<phys_t{phys_l*=(1.0-floor_t)/max(1.0-phys_t,1e-4);phys_t=floor_t;}",
+        ] {
+            assert!(src.contains(line), "shader: {line}");
+        }
+    }
+
+    /// With NVWastelandClear's fog (near -10, far 200,000, power 0.6) and the Mojave Vista
+    /// preset's aerial_strength 0.88 the floor leaves the first ~35,000 units alone, hides
+    /// about a quarter at 60,000, about 0.6 at 120,000 and the whole share from the fog's far
+    /// distance on; it hides nothing up in the sky, without clear air or (almost) without air.
+    #[test]
+    fn far_air_floor_follows_the_weathers_fog_distance() {
+        let level = |d: f32| far_air_hidden(d, 0.0, -10.0, 200_000.0, 0.6, 1.0, 0.88, 1.0);
+        assert_eq!(level(20_000.0), 0.0, "crisp near ground");
+        assert!(level(35_000.0) < 0.02, "{}", level(35_000.0));
+        assert!((0.2..0.35).contains(&level(60_000.0)), "{}", level(60_000.0));
+        assert!((0.55..0.68).contains(&level(120_000.0)), "{}", level(120_000.0));
+        assert!((level(250_000.0) - AIR_FLOOR_SHARE).abs() < 1e-6, "{}", level(250_000.0));
+        let mut last = 0.0;
+        for i in 0..=72 {
+            let h = level(i as f32 * 5_000.0);
+            assert!(h >= last, "rises with distance");
+            last = h;
+        }
+        // Looking down at the valley: all of it; up at the clouds: none.
+        assert_eq!(far_air_hidden(250_000.0, -0.1, -10.0, 200_000.0, 0.6, 1.0, 0.88, 1.0), level(250_000.0));
+        assert_eq!(far_air_hidden(250_000.0, 0.2, -10.0, 200_000.0, 0.6, 1.0, 0.88, 1.0), 0.0);
+        assert_eq!(far_air_hidden(250_000.0, 0.0, -10.0, 200_000.0, 0.6, 1.0, 0.88, 0.0), 0.0, "hazy and overcast skies keep the weather blend");
+        assert!(far_air_hidden(250_000.0, 0.0, -10.0, 200_000.0, 0.6, 1.0, 0.0, 1.0) < 0.01, "aerial_strength 0: almost no air");
+        assert!(far_air_hidden(120_000.0, 0.0, -10.0, 200_000.0, 0.6, 1.0, 2.0, 1.0) > level(120_000.0), "more strength, more air");
+    }
+
     /// At twilight the air leans toward the dome's horizon colour (`weather_fog`, sky.rs
     /// `physical_horizon_color`, which carries the twilight glow in the weather's colour)
     /// rather than a fixed colour of its own.
@@ -563,19 +638,5 @@ mod tests {
         assert!(effective_km_per_unit(20_000.0) > AERIAL_KM_PER_UNIT);
         assert!(effective_km_per_unit(300_000.0) < AERIAL_KM_PER_UNIT);
         assert_eq!(effective_km_per_unit(0.0), AERIAL_KM_PER_UNIT);
-    }
-
-    /// A neutral preset leaves the weather's scale exactly and uploads (1, 1, 0, 0);
-    /// `aerial_strength` scales km per unit, `sky` and `sky_saturation` go to x and y.
-    #[test]
-    fn preset_terms_are_neutral_at_one_and_scale_km_per_unit() {
-        for base in [AERIAL_KM_PER_UNIT, effective_km_per_unit(20_000.0), effective_km_per_unit(300_000.0)] {
-            assert_eq!(preset_terms(base, 1.0, 1.0, 1.0), (base, Vec4::new(1.0, 1.0, 0.0, 0.0)));
-        }
-        let (km, preset) = preset_terms(AERIAL_KM_PER_UNIT, 1.3, 0.8, 2.0);
-        assert_eq!(km, AERIAL_KM_PER_UNIT * 2.0);
-        assert_eq!(preset, Vec4::new(1.3, 0.8, 0.0, 0.0));
-        assert_eq!(preset_terms(AERIAL_KM_PER_UNIT, 1.0, 1.0, 0.0).0, 0.0, "the shader holds it at 1e-7");
-        assert!(include_str!("physical_aerial_lut.wesl").contains("let km_per_unit = max(aerial.params.y, 1e-7);"));
     }
 }

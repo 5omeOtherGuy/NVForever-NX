@@ -54,7 +54,7 @@ use crate::game::Game;
 use fnv_sim::refs::RefTable;
 use fnv_sim::FormId;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The highest Rad Resistance that counts, percent [hypothesis: as Damage Resistance's
 /// 85 % cap].
@@ -412,19 +412,30 @@ impl Game<'_> {
             }
         }
 
-        if self.tweaks.character_radiation_stages {
-            // Awareness drops idle actors. Check their stages while their cells are
-            // loaded, independently of the exposure sampling above.
-            let idle: Vec<_> = self.loaded_cells.iter()
-                .flat_map(|&cell| self.refs_in_cell(cell, false))
-                .filter(|&a| {
-                    a != FormId::PLAYER_REF && !self.awareness.actors.contains_key(&a)
-                        && self.present(a) && self.def_following(a, |_| false).is_some()
-                        && !self.is_dead(a)
-                })
-                .collect();
-            for a in idle {
-                self.actor_radiation_stage(a, false);
+        if self.tweaks.character_radiation_stages && self.time >= self.idle_rad_stage_check_due {
+            self.idle_rad_stage_check_due = self.time + 1.0;
+            self.check_idle_radiation_stages();
+        }
+    }
+
+    /// Awareness drops idle actors. Recheck their stages once per game second
+    /// using the actor index and live positions of moved and created actors.
+    fn check_idle_radiation_stages(&mut self) {
+        let mut actors: BTreeSet<_> = self.loaded_cells.iter()
+            .filter_map(|cell| self.data.placed_actors_by_cell.get(cell))
+            .flatten()
+            .copied()
+            .collect();
+        actors.extend(self.moved.iter().copied().filter(|&r| {
+            self.world.placed.get(r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"))
+        }));
+        actors.extend(self.created_actors());
+        for actor in actors {
+            if actor != FormId::PLAYER_REF && !self.awareness.actors.contains_key(&actor)
+                && self.effects_loaded(actor) && self.def_following(actor, |_| false).is_some()
+                && !self.is_dead(actor)
+            {
+                self.actor_radiation_stage(actor, false);
             }
         }
     }

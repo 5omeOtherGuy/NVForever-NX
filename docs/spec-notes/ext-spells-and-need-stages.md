@@ -42,6 +42,9 @@ passing it to PrintToConsole, so it does not establish same-tick timing.
 [design] NVForever's Character Radiation tweak re-evaluates a loaded NPC with
 an active radiation stage or a radiation threshold override even at zero
 incoming exposure, using the same effective thresholds as the player.
+The idle pass runs once per game second and uses an index of placed actor
+references plus moved and created actors. Threshold changes and actors that
+leave awareness are picked up on the next idle pass.
 
 ### AddSpellNS return contract
 

@@ -2458,6 +2458,8 @@ pub struct Game<'a> {
     pub(crate) syncing_effects: bool,
     /// When the abilities' and worn enchantments' conditions are checked next. Not saved.
     pub(crate) condition_check_due: f64,
+    /// Game time of the next idle NPC radiation-stage check. Session-local.
+    pub(crate) idle_rad_stage_check_due: f64,
     /// Image space modifiers on the screen, in the order they were applied
     /// (ApplyImageSpaceModifier). An animatable one ends by itself when its duration has
     /// passed; the others stay until removed. Their time passes with the frames outside
@@ -3476,6 +3478,7 @@ impl<'a> Game<'a> {
             next_effect: 1,
             syncing_effects: false,
             condition_check_due: 0.0,
+            idle_rad_stage_check_due: 0.0,
             image_modifiers: Vec::new(),
             effect_elapsed: 0.0,
             depth: 0,

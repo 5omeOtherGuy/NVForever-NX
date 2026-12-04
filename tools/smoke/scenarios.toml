@@ -39121,8 +39121,8 @@ source = "co-op matches [design, 2026-12-01]: with the host's Extra Co-op Games 
 areas = ["coop", "menus"]
 data_files = ["Darts Minigame.esp"]
 paths = ["engine/nvf-play/src/minigames.rs", "engine/nvf-play/src/match_lobby.rs", "engine/nvf-play/src/darts_foes.rs", "engine/nvf-play/src/coop_tables/matches.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvforever/src/coop/matches.rs", "engine/nvforever/src/darts_world.rs", "crates/fnv-game/src/darts.rs"]
-note = "Written 2026-12-01 beside the code; passed 2026-12-03 on a release build of 7b3f935e2 with the lobby aid setting the row explicitly (72 s). Needs the Darts Minigame plugin in the load order (the board is found by its editor id, so its index does not matter); the host's Extra Co-op Games row turned on by the lobby aid before the board is used at 30 s."
-env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "zzDartBoartMinigame", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
+note = "Written 2026-12-01 beside the code; passed 2026-12-03 on a release build of 7b3f935e2 with the lobby aid setting the row explicitly (72 s). Needs the Darts Minigame plugin in the load order (the board is found by its editor id, so its index does not matter); the host's Extra Co-op Games row turned on by the lobby aid before the board is used at 30 s. Runs in its own NVFOREVER_HOME (coop-darts-home), so the Extra Co-op Games row it keeps is not the runner's."
+env = { NVFOREVER_HOME = "coop-darts-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "zzDartBoartMinigame", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "Darts Minigame.esp"]
 run_seconds = 60
 order = [[
@@ -39140,8 +39140,8 @@ source = "co-op matches [design, 2026-12-03]: with the host's Extra Co-op Games 
 areas = ["coop", "menus"]
 data_files = ["Pool Table Minigame.esp"]
 paths = ["engine/nvf-play/src/pool.rs", "engine/nvf-play/src/coop_tables/matches.rs", "engine/nvf-play/src/extra_games.rs", "crates/fnv-sim/src/forms.rs"]
-note = "Written 2026-12-03 beside the code. Needs the Pool Table Minigame plugin in the load order; the host's Extra Co-op Games row is set on by the lobby aid before the table is used at 30 s. The table is a reference of the base game, so this fails if the form store does not name its static."
-env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27999", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "00107D7B", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
+note = "Written 2026-12-03 beside the code. Needs the Pool Table Minigame plugin in the load order; the host's Extra Co-op Games row is set on by the lobby aid before the table is used at 30 s. The table is a reference of the base game, so this fails if the form store does not name its static. Runs in its own NVFOREVER_HOME (coop-pool-home), so the Extra Co-op Games row it keeps is not the runner's."
+env = { NVFOREVER_HOME = "coop-pool-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27999", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "00107D7B", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "Pool Table Minigame.esp"]
 run_seconds = 60
 order = [[

@@ -385,7 +385,8 @@ pub(crate) fn ser_sig<S: serde::Serializer>(sig: &[u8; 4], s: S) -> Result<S::Ok
 pub const OTHER_SIGS: &[&[u8; 4]] = &[b"GLOB", b"GMST", b"ECZN"];
 
 /// Statics (STAT): only their editor ids are kept, in [`FormStore::edids`], so code can find
-/// a base-game static by name in the load order instead of by a FormID.
+/// a base-game static by name in the load order instead of by a FormID. Only the EDID
+/// subrecord is read (not the whole record), so the start pays little for it.
 const NAMED_SIGS: &[&[u8; 4]] = &[b"STAT"];
 
 /// An encounter zone (ECZN DATA) [documented: xEdit wbDefinitionsFNV.pas ECZN; GECK wiki
@@ -429,6 +430,7 @@ impl FormStore {
     pub fn build(lo: &LoadOrder, schema: &Schema) -> FormStore {
         let mut store = FormStore::default();
         let mut wanted: Vec<(FormId, usize, &Record)> = Vec::new();
+        let mut named: Vec<(FormId, &Record)> = Vec::new();
         for (&g, defs) in &lo.index {
             let Some(d) = defs.last() else { continue };
             let r = lo.records[d.plugin as usize][d.ordinal as usize];
@@ -440,11 +442,20 @@ impl FormStore {
                 continue;
             }
             store.sigs.insert(FormId(g), r.header.sig);
-            if BASE_SIGS.contains(&&r.header.sig) || OTHER_SIGS.contains(&&r.header.sig) || NAMED_SIGS.contains(&&r.header.sig) {
+            if NAMED_SIGS.contains(&&r.header.sig) {
+                named.push((FormId(g), r));
+            } else if BASE_SIGS.contains(&&r.header.sig) || OTHER_SIGS.contains(&&r.header.sig) {
                 wanted.push((FormId(g), d.plugin as usize, r));
             }
         }
         wanted.sort_by_key(|w| w.0);
+        named.sort_by_key(|w| w.0);
+        let names: Vec<(FormId, Option<String>)> = named.par_iter().map(|&(id, r)| (id, record_edid(r))).collect();
+        for (id, e) in names {
+            if let Some(e) = e {
+                store.edids.insert(e.to_ascii_lowercase(), id);
+            }
+        }
         let loaded: Vec<(FormId, Loaded, Issues)> = wanted
             .par_iter()
             .map(|&(id, pi, r)| {
@@ -481,11 +492,6 @@ impl FormStore {
                         store.edids.insert(e.to_ascii_lowercase(), id);
                     }
                     store.zones.insert(id, z);
-                }
-                Loaded::Named(edid) => {
-                    if let Some(e) = edid {
-                        store.edids.entry(e.to_ascii_lowercase()).or_insert(id);
-                    }
                 }
                 Loaded::Skip => {}
             }
@@ -620,9 +626,19 @@ enum Loaded {
     Global(Option<String>, f32),
     Setting(String, Setting),
     Zone(Option<String>, ZoneDef),
-    /// A record kept for its editor id alone.
-    Named(Option<String>),
     Skip,
+}
+
+/// A record's editor id, read from its EDID subrecord alone.
+fn record_edid(r: &Record) -> Option<String> {
+    let mut edid = None;
+    // A record that does not parse has none; `FormStore::build` reports the base forms it cannot read.
+    let _ = r.visit_subrecords(|sig, data| {
+        if sig == b"EDID" && edid.is_none() {
+            edid = Some(fnv_util::text::decode_z(data));
+        }
+    });
+    edid
 }
 
 fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, issues: &mut Issues) -> Loaded {
@@ -674,9 +690,6 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
         }
     };
     let edid = first(&d, b"EDID").and_then(text);
-    if NAMED_SIGS.contains(&&sig) {
-        return Loaded::Named(edid);
-    }
     if &sig == b"GMST" {
         let Some(edid) = edid else {
             issues.note("GMST without EDID", || format!("{id}"));

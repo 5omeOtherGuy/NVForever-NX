@@ -23,8 +23,8 @@
 //!   menu-xml.md §10.1]; NVForever's column is hand-built, so the page writes those traits
 //!   and makes one code row (the one MCM reads) when it opens. `_enabled` is MCM's after
 //!   that (it turns the column off while its window is open).
-//! - **MCM opens with the page** ([`tick`]): a click on MCM's trigger (its `_clicked`, one
-//!   frame) once the trigger has been placed and a mod has registered with MCM, as the
+//! - **MCM opens with the page** ([`tick`]): a click on MCM's trigger once the
+//!   trigger has been placed and a mod has registered with MCM, as the
 //!   player's click on the original's "Mod Configuration" row; MCM's window closing itself
 //!   (its Back, its trigger: `_Menu` back to 0) closes the page ([`ModsPage::closed`])
 //!   [design].
@@ -155,6 +155,14 @@ pub fn close(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
     *page = ModsPage::default();
 }
 
+/// Drive the input to MCM's XML expression, which applies its own one-frame mask.
+fn set_trigger_click(ui: &mut Ui, pressed: bool) {
+    if let Some(trigger) = ui.find_tile(MCM_TRIGGER) {
+        ui.set_trait(trigger, fnv_ui::input::CLICKED, fnv_ui::value::Value::Num(f64::from(u8::from(pressed))));
+        ui.update_values();
+    }
+}
+
 /// One frame of the start menu's scripts under the Mods page: the column made ready
 /// ([`prepare_column`]), MCM's trigger clicked at [`CLICK_AT`] if its window is not open,
 /// then only the `MenuMode 1013` blocks run (`Game::page_tick`; no GameMode block, no game
@@ -181,11 +189,10 @@ pub fn tick(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
     // The click is held until MCM's window is open, at most [`CLICK_FOR`] frames: MCM skips
     // a click in the frame after it reset itself (its `_UnClick`) [observed: MCM's script
     // source; the original opened with `_clicked` left at 1, menu-xml.md §10.1]. Keep
-    // asserting `1.0` while holding so `_UnClick` re-evaluations do not drop the held click
-    // before MCM opens [design: issue #3916].
-    let clicked = format!("{MCM_TRIGGER}/_clicked");
+    // asserting the native input while holding so UI reads can reevaluate the expression
+    // with the current mask before MCM consumes it [design: mcm.md, First visit to Mods].
     if click_now(page, ui.find_tile(MCM_TRIGGER).is_some(), open(ui), listed) {
-        ui.set_float(&clicked, 1.0);
+        set_trigger_click(ui, true);
         page.clicking = true;
         page.clicked_at = Some(page.frames);
         if listed > 0 {
@@ -203,22 +210,22 @@ pub fn tick(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
                 read(&format!("{COLUMN}/childcount"))
             );
         }
-        ui.set_float(&clicked, 0.0);
+        set_trigger_click(ui, false);
         page.clicking = false;
     } else if page.clicking {
-        ui.set_float(&clicked, 1.0);
+        set_trigger_click(ui, true);
     }
     game.page_tick(menus::START);
     // Let go as soon as the window is open: a click held into the next frame is a second
     // click on the trigger, which closes MCM again (its script: `iMenu` 1 and the trigger
     // closes; the close resets its mod list's quest) [observed: MCM's script source].
     if page.clicking && open(&game.ui_tree) {
-        game.ui_tree.set_float(&clicked, 0.0);
+        set_trigger_click(&mut game.ui_tree, false);
         page.clicking = false;
     }
     if open(&game.ui_tree) {
         if !page.mcm_open {
-            info!("tiles: MCM's window is open on the Mods page");
+            info!("tiles: MCM's window is open on the Mods page (visible {:?})", game.ui_tree.get_float(&format!("{MCM}/visible")));
         }
         page.mcm_open = true;
     } else if page.mcm_open && !page.closed {
@@ -227,6 +234,9 @@ pub fn tick(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
     }
     page.frames += 1;
 }
+
+#[cfg(test)]
+mod first_open_tests;
 
 #[cfg(test)]
 mod tests {
@@ -312,56 +322,5 @@ mod tests {
             Some(-999.0),
             "OnMenuClose 1013 handler must observe StartMenu already unloaded"
         );
-    }
-
-    #[test]
-    fn held_click_survives_unclick_expression_until_mcm_opens() {
-        let mut state = crate::script::ScriptState::over_no_plugins();
-        let game = &mut state.rt.as_mut().unwrap().game;
-        let src = MemSource::default().with(
-            r"menus\options\start_menu.xml",
-            r#"<menu name="StartMenu">
-                <class>&StartMenu;</class>
-                <rect name="NOGLOW_BRANCH"><rect name="main_container"/></rect>
-                <rect name="MCM">
-                    <_Menu>0</_Menu>
-                    <_UnClick>1</_UnClick>
-                    <hotrect name="MCM_Trigger">
-                        <clicked>0</clicked>
-                        <_clicked>
-                            <sub src="MCM" trait="_UnClick"/>
-                            <add src="me()" trait="clicked"/>
-                            <max>0</max>
-                            <min>1</min>
-                        </_clicked>
-                    </hotrect>
-                </rect>
-            </menu>"#,
-        );
-        game.ui_tree.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
-        game.ui_tree.update();
-
-        // Advance past WAIT_FOR (empty MCMMods) so click_now triggers on CLICK_AT + WAIT_FOR.
-        let mut page = ModsPage { frames: CLICK_AT + WAIT_FOR, ..Default::default() };
-        tick(game, &mut page);
-        assert!(page.clicking);
-        assert_eq!(game.ui_tree.get_float(&format!("{MCM_TRIGGER}/_clicked")), Some(1.0));
-
-        // Simulate MCM flipping _UnClick 1 -> 0 and ui.update() re-evaluating _clicked back to 0.
-        assert!(game.ui_tree.set_float(&format!("{MCM}/_UnClick"), 0.0));
-        game.ui_tree.update();
-        assert_eq!(game.ui_tree.get_float(&format!("{MCM_TRIGGER}/_clicked")), Some(0.0));
-
-        // Next tick must re-assert _clicked = 1.0 while holding until MCM opens.
-        tick(game, &mut page);
-        assert!(page.clicking);
-        assert_eq!(game.ui_tree.get_float(&format!("{MCM_TRIGGER}/_clicked")), Some(1.0));
-
-        // Once MCM opens (_Menu = 1), tick releases the click and marks mcm_open.
-        assert!(game.ui_tree.set_float(&format!("{MCM}/_Menu"), 1.0));
-        tick(game, &mut page);
-        assert!(!page.clicking);
-        assert!(page.mcm_open);
-        assert_eq!(game.ui_tree.get_float(&format!("{MCM_TRIGGER}/_clicked")), Some(0.0));
     }
 }

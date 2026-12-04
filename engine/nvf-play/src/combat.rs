@@ -3043,6 +3043,31 @@ fn hud_ammo(magazine: u32, carried: u32, regenerates: bool) -> (u32, u32) {
     }
 }
 
+/// Run the player attack systems in an authored fixture without rendering or audio.
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub fn install_player_attack_fixture(app: &mut App, lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema) {
+    app.insert_resource(Combat::from_forms(CombatForms::build(lo, schema)))
+        .init_resource::<Time>()
+        .init_resource::<CombatStats>()
+        .init_resource::<PlayerLimbs>()
+        .init_resource::<HitFeedback>()
+        .init_resource::<ActorParts>()
+        .init_resource::<crate::dismember::Dismemberment>()
+        .add_message::<ShotFired>()
+        .add_message::<PlaySound>()
+        .add_message::<CasingFx>()
+        .add_message::<LoopSound>()
+        .add_message::<ScaledSound>()
+        .add_message::<ActorHit>()
+        .add_message::<ActorPush>()
+        .add_message::<WeaponBroken>()
+        .add_message::<ForcedHitReaction>()
+        .add_message::<ImpactFx>()
+        .add_message::<Knockback>()
+        .add_systems(Update, (equip_sync, fire, melee).chain());
+}
+
 /// Follow the equipped weapon: a new weapon gets a new cycle, loaded from what is carried.
 /// Production ECS entry point exposed for authored headless integration fixtures.
 #[doc(hidden)]
@@ -5223,6 +5248,11 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     Some(r)
 }
 
+/// Convert reach from the body to the player's actual swing distance.
+pub fn player_melee_reach(radius: f32, nominal: f32, multiplier: f32) -> f32 {
+    nominal * multiplier + radius
+}
+
 /// Melee and unarmed attacks (see the module notes).
 #[allow(clippy::too_many_arguments)]
 fn melee(
@@ -5383,7 +5413,7 @@ fn melee(
         // The reach is from the body; the rays start at the eye, the capsule's middle.
         // The player's tweak scales the reach [design: docs/design/tweaks.md].
         let reach_mult = script.as_ref().and_then(|s| s.rt.as_ref()).map_or(1.0, |rt| rt.game.tweaks.melee_reach_mult);
-        let reach = damage::melee_reach(&c.rules, &w, 1.0) * reach_mult + phys.player.as_ref().map_or(0.0, |p| p.params.radius);
+        let reach = player_melee_reach(phys.player.as_ref().map_or(0.0, |p| p.params.radius), damage::melee_reach(&c.rules, &w, 1.0), reach_mult);
         let eye = player.eye();
         // A blow that meets no one but strikes the world within reach (a wall, the
         // ground ahead) shows its impact there.

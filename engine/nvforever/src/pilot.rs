@@ -666,7 +666,7 @@ struct Walk {
 /// Turning the view onto a reference and asking the crosshair for it.
 struct Aim {
     target: FormId,
-    height: usize,
+    candidate: usize,
     since: f64,
     /// What the crosshair had instead, last.
     had: Option<String>,
@@ -3121,8 +3121,31 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
     None
 }
 
+/// Try the usual heights first, then the reference's bounds centre in game space.
+fn aim_candidate(g: &Game, target: FormId, pos: [f32; 3], candidate: usize) -> Option<[f32; 3]> {
+    if let Some(&up) = AIM_HEIGHTS.get(candidate) {
+        return Some([pos[0], pos[1], pos[2] + up]);
+    }
+    if candidate != AIM_HEIGHTS.len() {
+        return None;
+    }
+    let base = fnv_game::functions::base_of(g, target)?;
+    let &[x0, y0, z0, x1, y1, z1] = g.data.object_bounds.get(&base)?;
+    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+        return None;
+    }
+    let center = (Vec3::from([x0, y0, z0].map(f32::from)) + Vec3::from([x1, y1, z1].map(f32::from))) * 0.5;
+    let state = g.world.peek(target);
+    let placed = g.world.placed.get(target);
+    let rotation = state.map(|s| s.rot).or_else(|| placed.map(|r| r.rot))?;
+    let scale = state.and_then(|s| s.scale).or_else(|| placed.and_then(|r| r.scale)).unwrap_or(1.0);
+    let rotation = Mat3::from_cols_array(&fnv_world::transform::ref_rotation(rotation)).transpose();
+    let point = Vec3::from(pos) + rotation * (center * scale);
+    (scale > 0.0 && point.is_finite()).then_some(point.to_array())
+}
+
 /// One frame of turning the view onto a reference. `Some(true)`: the crosshair has it.
-/// `Some(false)`: it never did, at any height.
+/// `Some(false)`: the crosshair missed every candidate.
 fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands) -> Option<bool> {
     if h.target.0.as_ref().is_some_and(|t| t.form_id == a.target.0) {
         return Some(true);
@@ -3136,14 +3159,17 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands) -> Option<bool> {
         a.had = Some(format!("{} {:08X} at {:.0} units", t.name, t.form_id, t.distance));
     }
     if p.now - a.since > AIM_SECS {
-        a.height += 1;
+        a.candidate += 1;
         a.since = p.now;
     }
-    // Every height tried: the crosshair never took it.
-    let Some(&up) = AIM_HEIGHTS.get(a.height) else { return Some(false) };
-    let pos = h.game(|g| where_is(g, target)).flatten()?.1;
+    let point = h.game(|g| where_is(g, target).map(|(_, pos)| aim_candidate(g, target, pos, a.candidate))).flatten();
+    let point = match point {
+        Some(Some(point)) => point,
+        None if a.candidate < AIM_HEIGHTS.len() => return None,
+        _ => return Some(false),
+    };
     let cross: Option<Crosshair> = h.control.crosshair;
-    (h.player.heading, h.player.pitch) = Crosshair::aim_at(cross.as_ref(), h.player.eye(), [pos[0], pos[1], pos[2] + up]);
+    (h.player.heading, h.player.pitch) = Crosshair::aim_at(cross.as_ref(), h.player.eye(), point);
     None
 }
 
@@ -3668,7 +3694,7 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
             }
             Walked::There | Walked::Put => {
                 let target = w.target.or(p.across.map(|a| a.0)).expect("an approach walks to a reference");
-                phase = Phase::Aim(Aim { target, height: 0, since: p.now, had: None });
+                phase = Phase::Aim(Aim { target, candidate: 0, since: p.now, had: None });
                 Ok(None)
             }
         },
@@ -6574,6 +6600,73 @@ fn story_log(real: Res<Time<Real>>, script: Res<ScriptState>, coop: Option<Res<c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AIM_REF: FormId = FormId(0x802);
+
+    fn aim_fixture(bounds: Option<[i16; 6]>, rotation: [f32; 3], scale: f32) -> nvf_play::script::ScriptState {
+        use crate::authored_test_records::{group, record, sub, tes4, top, u32s};
+
+        let base = 0x801;
+        let cell = 0x803u32;
+        let base_fields = bounds.map(|b| sub(b"OBND", b.into_iter().flat_map(i16::to_le_bytes).collect())).into_iter().collect::<Vec<_>>();
+        let placed = record(b"REFR", 0, AIM_REF.0, &[
+            sub(b"NAME", u32s(&[base])),
+            sub(b"DATA", [100.0f32, 200.0, 300.0].into_iter().chain(rotation).flat_map(f32::to_le_bytes).collect()),
+            sub(b"XSCL", scale.to_le_bytes().to_vec()),
+        ]);
+        let cells = [
+            record(b"CELL", 0, cell, &[]),
+            group(cell.to_le_bytes(), 6, &group(cell.to_le_bytes(), 9, &placed)),
+        ].concat();
+        let bytes = [
+            tes4(),
+            top(b"ACTI", &record(b"ACTI", 0, base, &base_fields)),
+            top(b"CELL", &group([0; 4], 2, &group([0; 4], 3, &cells))),
+        ].concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "AimFixture.esm".into()).unwrap();
+        nvf_play::script::ScriptState::over_plugins(&[plugin])
+    }
+
+    const AIM_BOUNDS: [i16; 6] = [10, 20, 30, 30, 40, 50];
+
+    #[test]
+    fn aim_adds_an_offset_activator_center_after_the_original_heights() {
+        let script = aim_fixture(Some(AIM_BOUNDS), [0.0; 3], 1.0);
+        let game = &script.rt.as_ref().unwrap().game;
+        let (_, pos) = where_is(game, AIM_REF).unwrap();
+        for (i, height) in AIM_HEIGHTS.into_iter().enumerate() {
+            assert_eq!(aim_candidate(game, AIM_REF, pos, i), Some([100.0, 200.0, 300.0 + height]));
+        }
+        assert_eq!(aim_candidate(game, AIM_REF, pos, AIM_HEIGHTS.len()), Some([120.0, 230.0, 340.0]));
+        assert_eq!(aim_candidate(game, AIM_REF, pos, AIM_HEIGHTS.len() + 1), None);
+    }
+
+    #[test]
+    fn aim_rotates_and_scales_an_offset_activator_center() {
+        let mut script = aim_fixture(Some(AIM_BOUNDS), [0.0, 0.0, std::f32::consts::FRAC_PI_2], 2.0);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        let (_, pos) = where_is(game, AIM_REF).unwrap();
+        let point = Vec3::from(aim_candidate(game, AIM_REF, pos, AIM_HEIGHTS.len()).unwrap());
+        assert!(point.abs_diff_eq(Vec3::new(160.0, 160.0, 380.0), 1e-4), "{point:?}");
+
+        let state = game.world.get(AIM_REF).unwrap();
+        state.rot = [0.0; 3];
+        state.scale = Some(0.5);
+        assert_eq!(aim_candidate(game, AIM_REF, pos, AIM_HEIGHTS.len()), Some([110.0, 215.0, 320.0]));
+    }
+
+    #[test]
+    fn aim_keeps_only_the_original_heights_without_valid_bounds() {
+        for bounds in [None, Some([10, 20, 30, 10, 20, 30]), Some([30, 20, 30, 10, 40, 50])] {
+            let script = aim_fixture(bounds, [0.0; 3], 1.0);
+            let game = &script.rt.as_ref().unwrap().game;
+            let (_, pos) = where_is(game, AIM_REF).unwrap();
+            for (i, height) in AIM_HEIGHTS.into_iter().enumerate() {
+                assert_eq!(aim_candidate(game, AIM_REF, pos, i), Some([100.0, 200.0, 300.0 + height]));
+            }
+            assert_eq!(aim_candidate(game, AIM_REF, pos, AIM_HEIGHTS.len()), None);
+        }
+    }
 
     #[test]
     fn chain_formids_move_to_the_runs_load_order() {

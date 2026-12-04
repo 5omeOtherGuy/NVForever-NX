@@ -1245,7 +1245,9 @@ fn plane_triangles(mesh: &Mesh, t: Affine3A) -> Vec<PlaneTriangle> {
     let Some(indices) = mesh.indices() else { return Vec::new() };
     let indices: Vec<usize> = indices.iter().collect();
     indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|c| c.iter().all(|&i| i < p.len()))
         .filter_map(|c| {
             let [a, b, d] = [0, 1, 2].map(|k| t.transform_point3(Vec3::from_array(p[c[k]])));
@@ -1263,35 +1265,61 @@ const COPLANAR_CELL: f32 = 128.0;
 
 /// The triangles of a model's shapes taken so far, by plane and by the cells of
 /// [`COPLANAR_CELL`] units their extents touch, so a triangle is compared only with those
-/// near it (a floor of thousands of triangles in one plane stays cheap).
+/// near it (a floor of thousands of triangles in one plane stays cheap). A triangle
+/// touching more than [`MAX_CELLS`] cells is kept once, by plane alone.
 #[derive(Default)]
-struct CoplanarTriangles(HashMap<(PlaneKey, [i32; 3]), Vec<(Vec3, Vec3)>>);
+struct CoplanarTriangles {
+    cells: HashMap<(PlaneKey, [i32; 3]), Vec<Extent>>,
+    large: HashMap<PlaneKey, Vec<Extent>>,
+}
 
-/// The cells a triangle's extent touches.
-fn coplanar_cells(min: Vec3, max: Vec3) -> impl Iterator<Item = [i32; 3]> {
+/// A triangle's smallest and largest corner.
+type Extent = (Vec3, Vec3);
+
+/// The most cells a triangle is filed under (see [`CoplanarTriangles`]).
+const MAX_CELLS: i32 = 16;
+
+/// The cells a triangle's extent touches, or none when it touches more than
+/// [`MAX_CELLS`].
+fn coplanar_cells(min: Vec3, max: Vec3) -> Option<impl Iterator<Item = [i32; 3]>> {
     let lo = (min / COPLANAR_CELL).floor().as_ivec3();
     let hi = (max / COPLANAR_CELL).floor().as_ivec3();
-    (lo.x..=hi.x).flat_map(move |x| (lo.y..=hi.y).flat_map(move |y| (lo.z..=hi.z).map(move |z| [x, y, z])))
+    let n = (hi - lo + IVec3::ONE).as_i64vec3();
+    (n.x * n.y * n.z <= MAX_CELLS as i64).then(|| (lo.x..=hi.x).flat_map(move |x| (lo.y..=hi.y).flat_map(move |y| (lo.z..=hi.z).map(move |z| [x, y, z]))))
+}
+
+/// Whether two coplanar extents overlap by more than half a unit along two axes (not
+/// only along an edge).
+fn extents_overlap(a: Extent, b: Extent) -> bool {
+    let o = a.1.min(b.1) - a.0.max(b.0);
+    o.min_element() > -0.01 && [o.x, o.y, o.z].iter().filter(|&&v| v > 0.5).count() >= 2
 }
 
 impl CoplanarTriangles {
     /// Whether `tri` lies on a triangle taken before: the same plane and extents that
-    /// overlap by more than half a unit along two axes (not only along an edge).
+    /// overlap ([`extents_overlap`]).
     fn overlaps(&self, tri: &PlaneTriangle) -> bool {
-        coplanar_cells(tri.min, tri.max).any(|cell| {
-            self.0.get(&(tri.plane, cell)).is_some_and(|list| {
-                list.iter().any(|&(min, max)| {
-                    let o = tri.max.min(max) - tri.min.max(min);
-                    o.min_element() > -0.01 && [o.x, o.y, o.z].iter().filter(|&&v| v > 0.5).count() >= 2
-                })
-            })
-        })
+        let e = (tri.min, tri.max);
+        let hit = |list: Option<&Vec<Extent>>| list.is_some_and(|l| l.iter().any(|&x| extents_overlap(e, x)));
+        if hit(self.large.get(&tri.plane)) {
+            return true;
+        }
+        match coplanar_cells(tri.min, tri.max) {
+            Some(mut cells) => cells.any(|cell| hit(self.cells.get(&(tri.plane, cell)))),
+            // A large triangle: against every filed one of its plane.
+            None => self.cells.iter().any(|((plane, _), l)| *plane == tri.plane && l.iter().any(|&x| extents_overlap(e, x))),
+        }
     }
 
     fn extend(&mut self, tris: Vec<PlaneTriangle>) {
         for t in tris {
-            for cell in coplanar_cells(t.min, t.max) {
-                self.0.entry((t.plane, cell)).or_default().push((t.min, t.max));
+            match coplanar_cells(t.min, t.max) {
+                Some(cells) => {
+                    for cell in cells {
+                        self.cells.entry((t.plane, cell)).or_default().push((t.min, t.max));
+                    }
+                }
+                None => self.large.entry(t.plane).or_default().push((t.min, t.max)),
             }
         }
     }
@@ -2017,13 +2045,16 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
         if !rejected.accept_mesh(o.block, &mesh) {
             continue;
         }
-        let planar = plane_triangles(&mesh, t);
-        let repeated = planar.iter().filter(|tri| earlier_triangles.overlaps(tri)).count();
-        // Not on object LOD, which nvforever's lod.rs pushes back with a bias of its own.
-        if repeated > 0 && !props.no_authored && draw_over_earlier(&mut material) {
-            drawn_over.push(format!("{shape_name} ({repeated} triangles)"));
+        // Not on object LOD, which nvforever's lod.rs pushes back with a bias of its own
+        // (and whose large blocks would only cost time here).
+        if !props.no_authored {
+            let planar = plane_triangles(&mesh, t);
+            let repeated = planar.iter().filter(|tri| earlier_triangles.overlaps(tri)).count();
+            if repeated > 0 && draw_over_earlier(&mut material) {
+                drawn_over.push(format!("{shape_name} ({repeated} triangles)"));
+            }
+            earlier_triangles.extend(planar);
         }
-        earlier_triangles.extend(planar);
         if material.extension.env.x > 0.0 && material.extension.env_how.z > 0.5 {
             let over = if matches!(material.base.alpha_mode, AlphaMode::Premultiplied) { "over the blend" } else { "added" };
             // Scaled by light only under a debug switch (env_map.rs `LIGHT_WINDOW`); the
@@ -2172,6 +2203,13 @@ mod tests {
         assert_eq!(on(&quad(22.0, false), Affine3A::IDENTITY), 0, "a parallel plane 0.4 units off");
         assert_eq!(on(&quad(21.6, false), Affine3A::from_translation(Vec3::new(40.0, 0.0, 0.0))), 0, "beside it, meeting along an edge");
         assert_eq!(on(&quad(0.0, false), Affine3A::from_translation(Vec3::new(0.0, 0.0, 21.6))), 2, "placed by its transform");
+        // A triangle over many cells is kept by plane alone, and still found both ways.
+        let big = Affine3A::from_scale(Vec3::new(50.0, 50.0, 1.0));
+        assert_eq!(on(&quad(21.6, false), big), 2, "a large panel over the small one (both its halves cover it)");
+        let mut large_first = CoplanarTriangles::default();
+        large_first.extend(plane_triangles(&quad(21.6, false), big));
+        assert!(!large_first.large.is_empty());
+        assert_eq!(plane_triangles(&quad(21.6, false), Affine3A::IDENTITY).iter().filter(|tri| large_first.overlaps(tri)).count(), 2, "a small panel on a large one");
     }
 
     /// Only opaque and alpha-tested shapes take the bias (a blended one would move in the

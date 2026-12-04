@@ -145,6 +145,8 @@ pub mod held_grenade_probe;
 mod projectile_launch;
 mod projectile_launch_probe;
 #[cfg(test)]
+mod hasscope_override_tests;
+#[cfg(test)]
 mod projectile_launch_tests;
 #[cfg(test)]
 mod critical_damage_hit_tests;
@@ -1863,10 +1865,18 @@ impl Combat {
         (fov > 0.0).then_some((w, fov))
     }
 
-    /// The gun in use has its scope (weapon-scopes.md §2: Has Scope, with its scope mod
-    /// when the scope comes from one).
-    pub fn player_weapon_scoped(&self) -> bool {
-        self.sight_fov().and_then(|(w, _)| self.player_stats(w)).is_some_and(|s| s.scope_model().is_some())
+    /// The scope model and night vision for a weapon with an eligible Sight FOV.
+    pub(crate) fn player_scope(&self, weapon: FormId, game: Option<&fnv_game::Game<'_>>) -> Option<(String, bool)> {
+        let stats = self.player_stats(weapon)?;
+        let has_scope = game.and_then(|g| g.weapon_flags1_override(weapon))
+            .map_or_else(|| stats.has_flag("Has Scope"), |flags| flags & (1 << 2) != 0);
+        let model = stats.scope_model_with_has_scope(has_scope)?;
+        Some((model.to_owned(), stats.has_flag("Scope has NightVision")))
+    }
+
+    /// The gun in use has a scope (weapon-scopes.md §2), including live Has Scope edits.
+    pub fn player_weapon_scoped(&self, game: Option<&fnv_game::Game<'_>>) -> bool {
+        self.sight_fov().is_some_and(|(w, _)| self.player_scope(w, game).is_some())
     }
 
     /// The PROJ the weapon in use fires with the ammunition loaded, if it fires one.
@@ -7503,18 +7513,18 @@ mod tests {
         c.forms.weapons.insert(gun,WeaponStats {sight_fov:35.0,scope_nif:Some("fixture-scope.nif".into()),flags:vec!["Has Scope".into()],..default()});
         let mut control=PlayerControl {weapon_out:true,..default()};let mut anim=WeaponAnim {ready:true,..default()};
         c.weapon=Some(melee);c.equipped=Some(Some(melee));c.melee=true;
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Block);
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Block);
         c.weapon=Some(fists);c.equipped=Some(None);
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Block,"runtime fists fallback, not an ID guess");
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Block,"runtime fists fallback, not an ID guess");
         c.weapon=Some(gun);c.equipped=Some(Some(gun));c.melee=false;
-        for aiming in [false,true] {control.aiming=aiming;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Scope,"scope capability is independent of a held aim key");}
+        for aiming in [false,true] {control.aiming=aiming;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Scope,"scope capability is independent of a held aim key");}
         c.forms.weapons.get_mut(&gun).unwrap().scope_nif=None;
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim,"a flag without a real scope model is not scoped");
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim,"a flag without a real scope model is not scoped");
         c.weapon=Some(melee);c.melee=true;
-        anim.ready=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
-        anim.ready=true;control.weapon_out=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
-        control.weapon_out=true;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),false),AimRole::Aim,"modal context is generic");
-        c.weapon=None;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
+        anim.ready=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
+        anim.ready=true;control.weapon_out=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
+        control.weapon_out=true;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),false,None),AimRole::Aim,"modal context is generic");
+        c.weapon=None;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
     }
 
     #[test]
@@ -7525,10 +7535,10 @@ mod tests {
             mods:vec![fnv_combat::data::WeaponMod {slot:1,item:None,effect:Some("Increase Zoom".into()),value_a:10.0,value_b:0.0}],..default()});
         c.weapon=Some(gun);c.equipped=Some(Some(gun));c.melee=false;
         let control=PlayerControl {weapon_out:true,..default()};let anim=WeaponAnim {ready:true,..default()};
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
         c.mods=fnv_combat::data::mod_flag(1);
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Scope);
-        c.mods=0;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Scope);
+        c.mods=0;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
     }
 
     #[test]

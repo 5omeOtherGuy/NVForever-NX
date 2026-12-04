@@ -1827,7 +1827,7 @@ mod tests {
         let newer = "format = 1\n[lighting.exterior.day]\nsun = 1.2\n[lighting.interior]\nambient = 0.9\n[lut]\nfile = \"a.cube\"\n";
         assert_eq!(TonePreset::from_toml_checked(newer, "n").unwrap().1, ["lut"]);
         let typo = "format = 1\n[lighting.exterior.dusk]\nsun = 1.2\n[atmosphere]\nfog = 2.0\n[adaptation]\nspeed = 2.0\n";
-        assert_eq!(TonePreset::from_toml_checked(typo, "t").unwrap().1, ["lighting.exterior.dusk", "atmosphere.fog"]);
+        assert_eq!(TonePreset::from_toml_checked(typo, "t").unwrap().1, ["atmosphere.fog", "lighting.exterior.dusk"]);
     }
 
     /// The world camera's grading and tonemapper, both sides of linear-light tonemapping:

@@ -385,6 +385,7 @@ fn register_picture_rows(app: &mut App) {
         },
     );
     nvf_play::settings::set_choice_labels(app, nvf_play::smooth_terrain::KEY, |_, name| fnv_util::words::tr_str(name).to_string());
+    nvf_play::settings::set_applies_at_start(app, nvf_play::smooth_terrain::KEY);
     add_setting(
         app,
         Setting {
@@ -1017,13 +1018,16 @@ pub(crate) fn benchmark_given(args: &Args, line: &[String]) -> nvf_play::setting
 /// rows but those of [`BENCHMARK_ABSENT`] (the Tonemapping preset's row its plugin registers
 /// in every run), from the INI of the player's home, or `NVFOREVER_HOME`'s, read once at
 /// `PostStartup` and never written (`nvf_play::settings::setup_rows_only`). A switch given on
-/// the command line keeps its state ([`benchmark_given`]).
-pub(crate) fn register_for_benchmark(app: &mut App) {
+/// the command line keeps its state ([`benchmark_given`]). `reads_ini` false (a settings
+/// sweep from a fresh install's values, `benchmark/sweep.rs`): the rows are registered and
+/// no INI is read, so every row stands at its start state.
+pub(crate) fn register_for_benchmark(app: &mut App, reads_ini: bool) {
     let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
     app.insert_resource(given);
     register_benchmark_rows(app);
     nvf_play::settings::add_ini_migration(app, "benchmark", benchmark_rows_only);
-    nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile::for_run(false));
+    let file = if reads_ini { nvf_play::settings::SettingsFile::for_run(false) } else { nvf_play::settings::SettingsFile(None) };
+    nvf_play::settings::setup_rows_only(app, file);
 }
 
 /// The rows a benchmark run with `--benchmark-quality` registers (`benchmark/`;
@@ -1771,6 +1775,11 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     for (key, label, note, switches, get, set) in switches {
         add_setting(app, Setting { key, group: GROUP_GRAPHICS, label, note, switches, get, set, slider: None });
     }
+    // Read once at the start, before the first material or shader hook (main.rs
+    // `authored_after_ini` and its siblings): a change takes effect at the next start.
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+        nvf_play::settings::set_applies_at_start(app, key);
+    }
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
@@ -2139,7 +2148,7 @@ fn with_choice(state: RowsState, choice: UpscalerChoice) -> RowsState {
 }
 
 /// The Upscaler row's choice of this name (any case).
-fn upscaler_named(name: &str) -> Option<Upscaler> {
+pub(crate) fn upscaler_named(name: &str) -> Option<Upscaler> {
     UPSCALERS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, u)| *u)
 }
 
@@ -4377,6 +4386,99 @@ mod benchmark_tests {
         let values = app.world().resource::<Settings>().values(app.world());
         assert_eq!(values.len(), registered.len());
         assert_eq!(benchmark_texts(app.world()).len(), registered.len());
+    }
+
+    /// Every row the settings sweep takes (the Graphics tab, Display's swept headings) ends in
+    /// the plan exactly once, swept or left out with one reason (benchmark/sweep.rs). A new
+    /// Graphics row is swept by default, so this test does not fail for one; what it guards:
+    /// a new Display heading without a decision in `DISPLAY_HEADINGS`, a stale entry there, a
+    /// layout row that no benchmark registers (other than the plugin's), a row both swept and
+    /// left out.
+    #[test]
+    fn every_sweep_row_ends_in_the_plan_once_and_every_display_heading_is_decided() {
+        use crate::benchmark::sweep;
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let rows = sweep::describe(app.world());
+        assert_eq!(rows.len(), keys(&app).len());
+        let sections = nvf_play::settings_layout::SECTIONS;
+        let display: Vec<&str> = sections.iter().filter(|s| s.placement.tab == "Display").filter_map(|s| s.placement.heading).collect();
+        for (heading, why) in sweep::DISPLAY_HEADINGS {
+            assert!(display.contains(heading), "{heading}: in the sweep's table, but no Display heading");
+            assert!(why.is_none_or(|why| !why.is_empty()), "{heading}: left out without a reason");
+        }
+        for mode in [sweep::Mode::Short, sweep::Mode::Long] {
+            let plan = sweep::plan(sections, &rows, mode);
+            for heading in &display {
+                let decided = sweep::DISPLAY_HEADINGS.iter().find(|entry| entry.0 == *heading);
+                assert!(decided.is_some(), "Display > {heading}: a heading the sweep has no rule for (sweep.rs DISPLAY_HEADINGS)");
+            }
+            assert!(plan.headings.iter().all(|(_, why)| why != sweep::UNDECIDED_HEADING));
+            let swept_display = |heading: Option<&str>| sweep::DISPLAY_HEADINGS.iter().any(|entry| Some(entry.0) == heading && entry.1.is_none());
+            let in_scope = sections.iter().filter(|s| s.placement.tab == "Graphics" || (s.placement.tab == "Display" && swept_display(s.placement.heading)));
+            for key in in_scope.flat_map(|s| s.keys.iter().copied()) {
+                let own = plan.variants.iter().any(|v| !v.reference_only && v.row().key == key);
+                let reasons: Vec<&str> = plan.skipped.iter().filter(|s| s.key == key && s.choice.is_none()).map(|s| s.reason.as_str()).collect();
+                assert_eq!(own, reasons.is_empty(), "{key} ({mode:?}): swept {own}, left out for {reasons:?}: one or the other");
+                assert!(reasons.len() <= 1 && reasons.iter().all(|why| !why.is_empty()), "{key}: {reasons:?}");
+                if reasons.first() == Some(&sweep::NOT_REGISTERED) {
+                    assert!(BY_PLUGIN.contains(&key), "{key}: on the sweep's tabs, but no benchmark registers it");
+                }
+            }
+        }
+        // A switch every look has, and the Quality row with its reason.
+        let short = sweep::plan(sections, &rows, sweep::Mode::Short);
+        assert!(short.variants.iter().any(|v| v.row().key == "bloom"));
+        assert!(short.skipped.iter().any(|s| s.key == "quality" && s.reason == "it sets other rows"));
+        assert!(short.skipped.iter().any(|s| s.key == "authored-materials" && s.reason == sweep::RESTART));
+        let long = sweep::plan(sections, &rows, sweep::Mode::Long);
+        assert!(long.variants.iter().any(|v| v.row().key == "authored-materials" && v.fresh_process));
+    }
+
+    /// The sweep's own tables name rows that exist where the sweep looks: each key of
+    /// `SWEEP_ABSENT` and `SWEEP_FRESH` is a row of a swept tab or heading, registered in a
+    /// benchmark or left out of one by `BENCHMARK_ABSENT`, so a renamed row cannot slip out of
+    /// them unnoticed.
+    #[test]
+    fn the_sweeps_own_tables_name_rows_it_takes() {
+        use crate::benchmark::sweep;
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let registered = keys(&app);
+        let swept_display = |heading: Option<&str>| sweep::DISPLAY_HEADINGS.iter().any(|entry| Some(entry.0) == heading && entry.1.is_none());
+        let in_scope: Vec<&str> = nvf_play::settings_layout::SECTIONS
+            .iter()
+            .filter(|s| s.placement.tab == "Graphics" || (s.placement.tab == "Display" && swept_display(s.placement.heading)))
+            .flat_map(|s| s.keys.iter().copied())
+            .collect();
+        for (key, why) in sweep::SWEEP_ABSENT.iter().chain(sweep::SWEEP_FRESH) {
+            assert!(!why.is_empty(), "{key}: no reason");
+            assert!(in_scope.contains(key), "{key}: in the sweep's tables, but on no tab or heading it sweeps");
+            let absent = BENCHMARK_ABSENT.iter().any(|(k, _)| k == key);
+            assert!(registered.contains(key) || absent, "{key}: in the sweep's tables, but no benchmark registers it");
+        }
+    }
+
+    /// A row whose note says it takes effect at the next start (or after a restart) is marked
+    /// so in the registry (`set_applies_at_start`), and a marked row's note says so: for the
+    /// rows a benchmark registers. The HUD and menu scale rows are checked by nvf-play's
+    /// interface tests; the reports' Send row is marked but checked by none (its registry
+    /// needs the reports plugin).
+    #[test]
+    fn rows_that_apply_at_the_next_start_are_marked_and_say_so() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let settings = app.world().resource::<Settings>();
+        let mut marked = Vec::new();
+        for s in settings.list() {
+            let says = nvf_play::settings::note_says_next_start(s.note);
+            assert_eq!(settings.applies_at_start(s.key), says, "{}: marked or not as its note says: {:?}", s.key, s.note);
+            if says {
+                marked.push(s.key);
+            }
+        }
+        marked.sort_unstable();
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "smooth-terrain", "subsurface-scattering"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

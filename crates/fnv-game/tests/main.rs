@@ -33,6 +33,7 @@ mod combat_blocks;
 mod combat_lines_data;
 mod combat_transitions;
 mod companion_wheel;
+mod container_anim_playing;
 mod container_sound_getters;
 mod crime;
 mod critical_player_state;

@@ -495,6 +495,13 @@ pub struct RefExtra {
     /// from before this field with an actor set reads as set (`Game::talker`).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub talking_actor_set: bool,
+    /// A talking activator whose script-given talking actor is dead, and that a script's
+    /// force greet has already made speak for that actor (`Game::open_dialogue`): the
+    /// player's own talk to it does too from then on (a plain talk, not a script's force
+    /// greet: it opens the dead actor's greeting, as it would for a living one). Cleared
+    /// when a script sets another actor or none; kept if the same actor is set again.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub dead_voice: bool,
     /// SetCriticalStage (0 none, 1 goo start, 2 goo end, 3 disintegrate start, 4 end).
     #[serde(skip_serializing_if = "is_zero", default)]
     pub critical_stage: u16,
@@ -2196,6 +2203,9 @@ pub struct Game<'a> {
     /// On a co-op host: what its scripts gave the player around each completed quest, for
     /// the guests (`crate::coop_rewards`). Not saved.
     pub coop_rewards: crate::coop_rewards::RewardLedger,
+    /// The dead talking actor whose lines the conversation now running says through a
+    /// talking activator ([`Game::open_dialogue`]), so its death is not what ends it.
+    pub(crate) dead_through: Option<FormId>,
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
@@ -3396,6 +3406,7 @@ impl<'a> Game<'a> {
             coop_host_story: crate::coop::HostStory::default(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
+            dead_through: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
@@ -6059,18 +6070,25 @@ impl<'a> Game<'a> {
     /// menu `code` (the pause menu's Mods page for the start menu, 1013): the `Begin
     /// MenuMode <code>` blocks of the running quests and of the references in loaded
     /// cells run, as under a side menu ([`Game::side_blocks`]), and `MenuMode <code>` is
-    /// true while they do. Physical key edges reach JIP handlers first (see
-    /// mcm-page-key-events.md); no game time, queued events, OnLoad blocks or AI run.
-    /// The open menu is left as it is, so a menu a
-    /// block opens (ShowMessage, ShowTutorialMenu) stays open [design: issue #976 T11].
+    /// true while they do. Before them, as at the start of [`Game::tick`]: JIP's main-loop
+    /// callbacks that run in menu mode (SetGameMainLoopCallback flag 2), physical key edges
+    /// to JIP handlers (see mcm-page-key-events.md) and the extender's delayed calls that
+    /// run in menus (CallAfterFrames and the like) [documented: SetGameMainLoopCallback,
+    /// 2 "menu mode"; observed: MCM Extender drives its JSON menus from such a callback,
+    /// its OnPauseMenuOpen.gek, so with none run its pages stayed empty, issue #5900].
+    /// No game time, queued events, OnLoad blocks or AI run. The open menu is left as it
+    /// is, so a menu a block opens (ShowMessage, ShowTutorialMenu) stays open [design:
+    /// issue #976 T11].
     pub fn page_tick(&mut self, code: u16) {
         self.frame += 1;
         self.temp_refs.clear();
         self.page_time += self.cfg.frame_seconds;
         let before = self.page_menu.replace(code);
+        self.run_main_loop();
         // The page holds the world, but its wheel/search handlers still need physical
         // edges, in the same menu context as its script blocks.
         self.jip_keys();
+        self.run_delayed();
         self.side_blocks(code);
         self.page_menu = before;
     }

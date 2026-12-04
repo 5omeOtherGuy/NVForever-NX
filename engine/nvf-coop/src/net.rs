@@ -83,12 +83,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set). 143 adds the host's extra-games choice to the reliable effects
-/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 147 adds the
-/// shared blackjack table (action game 1: its asks, tags 1-5, and its tells, tags 16-17),
-/// which an older host does not answer; the numbers 144-146 are other co-op changes that
-/// merge before it (the reviewer's order: #5348 143, #5393 144, #5296 145, #5346 146,
-/// this 147, #5356 148).
-pub const VERSION: u8 = 147;
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack.
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 158 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells, tags 16-17),
+/// which an older host does not answer; 151-157 are other co-op changes that merge before it.
+/// A game joins only a host of exactly its own version, so a build with the item and one
+/// without it never meet.
+pub const VERSION: u8 = 158;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

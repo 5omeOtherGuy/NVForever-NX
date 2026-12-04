@@ -405,12 +405,16 @@ impl ScriptState {
                 None
             }
         });
-        source_compile_mode(unattended);
+        // A benchmark's play mode (#5421) reads nothing of the player's INI.
+        if !crate::benchmark_run() {
+            source_compile_mode(unattended);
+        }
         // Mods' files are written under NVForever's own mods layer, never the game folder;
         // an unattended run in the player's home keeps them in memory, as the settings
-        // (fnv_game::mod_files).
+        // (fnv_game::mod_files), and so does a benchmark's play mode, which writes nothing
+        // into the home (#5421).
         let own_home = std::env::var_os(fnv_install::HOME_ENV).is_some_and(|h| !h.is_empty());
-        let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
+        let write = (!crate::benchmark_run() && (!unattended || own_home)).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
         ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
@@ -504,6 +508,11 @@ pub fn engine_menu_closed(script: Option<&mut ScriptState>, mode: Mode) {
 /// JIP's Script Runner files of a moment (`fnv_game::script_runner`), in the played world;
 /// each file's outcome in the log.
 fn script_runner(rt: &mut Runtime, sim: &mut SimState, m: Moment) {
+    // A benchmark's play mode runs no Script Runner files (#5421): the installed mods'
+    // loose scripts would change the measured scene and may write files.
+    if crate::benchmark_run() {
+        return;
+    }
     let runs = with_world(rt, sim, |rt| rt.game.run_script_runner(m));
     log_script_runner(runs, m);
 }
@@ -2652,10 +2661,11 @@ pub(crate) fn run_scripts(
                     info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
                 }
                 rt.new_game_files_waited = 0;
-                if std::mem::take(&mut rt.load_files) {
+                let files = !crate::benchmark_run();
+                if std::mem::take(&mut rt.load_files) && files {
                     log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
                 }
-                if std::mem::take(&mut rt.new_game_files) {
+                if std::mem::take(&mut rt.new_game_files) && files {
                     log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
                 }
             }
@@ -3066,7 +3076,8 @@ fn log_event(data: &GameData, e: &Event) {
 /// INI and JSON writes flush synchronously to disk [design]. No-op when no `gx_` files
 /// exist or exit scripts have already run.
 fn run_exit_scripts(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>, mut sim: ResMut<SimState>) {
-    if exit.read().next().is_none() {
+    // A benchmark's play mode runs no Script Runner files (#5421).
+    if exit.read().next().is_none() || crate::benchmark_run() {
         return;
     }
     let st = &mut *script;

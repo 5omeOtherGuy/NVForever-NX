@@ -343,6 +343,45 @@ fn a_set_trait_holds_until_its_sources_change() {
 }
 
 #[test]
+fn a_scripts_write_holds_after_its_sources_change() {
+    let mut ui = loaded();
+    assert!(ui.set_by_script("TestMenu/Panel/Title/x", crate::Count::FromLast, Value::Num(7.0)));
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Panel/Title/x"), Some(7.0));
+    // What its file expression read changes: the script's value stays.
+    ui.set_float("TestMenu/Panel/Gauge/width", 100.0);
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Panel/Title/x"), Some(7.0));
+    // Its readers still follow it.
+    assert!(ui.mod_float_by_script("TestMenu/Panel/Title/x", 3.0));
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Panel/Title/x"), Some(10.0));
+    assert!(!ui.set_by_script("TestMenu/Panel/_New", crate::Count::FromLast, Value::Num(1.0)));
+}
+
+#[test]
+fn a_scripts_visible_stays_over_a_copied_visible() {
+    // Forced Entry's pattern: a tile's visible copies another piece's, a script hides it.
+    let src = files();
+    let mut ui = loaded();
+    assert!(ui.inject_text(&src, "TestMenu", r#"<rect name="Piece"> <visible> 1 </visible> </rect>"#));
+    assert!(ui.inject_text(&src, "TestMenu", r#"<rect name="Bar"> <visible> <copy src="Piece" trait="visible"/> </visible> </rect>"#));
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Bar/visible"), Some(1.0));
+    assert!(ui.set_by_script("TestMenu/Bar/visible", crate::Count::FromLast, Value::Num(0.0)));
+    ui.update();
+    // The piece hidden and shown again, as the HUD's pieces are under a menu.
+    ui.set_float("TestMenu/Piece/visible", 0.0);
+    ui.update();
+    ui.set_float("TestMenu/Piece/visible", 1.0);
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Bar/visible"), Some(0.0));
+    assert!(ui.set_by_script("TestMenu/Bar/visible", crate::Count::FromLast, Value::Num(1.0)));
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Bar/visible"), Some(1.0));
+}
+
+#[test]
 fn an_update_works_out_only_after_a_change() {
     let src = files();
     let mut ui = loaded();

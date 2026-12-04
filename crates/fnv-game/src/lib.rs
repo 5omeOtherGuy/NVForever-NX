@@ -87,6 +87,7 @@ pub mod coop_rewards;
 pub mod coop_kills;
 pub mod coop_services;
 pub mod cond;
+pub mod drivables;
 pub mod coverage;
 pub mod connections;
 pub mod crafting;

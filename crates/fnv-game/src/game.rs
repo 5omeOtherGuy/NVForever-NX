@@ -3127,7 +3127,7 @@ impl<'a> Game<'a> {
         let (_, modular_tweaks) = crate::stewie_inis::load_modular_inis_from_data();
         crate::stewie_inis::apply_modular_tweaks_to_game(&modular_tweaks, &mut tweaks);
         crate::stewie_inis::apply_modular_game_settings_to_world(&mut world);
-        Game {
+        let mut game = Game {
             data,
             ext: Default::default(),
             udf: Vec::new(),
@@ -3435,7 +3435,9 @@ impl<'a> Game<'a> {
             package_scan_due: 0.0,
             choosing_package: Vec::new(),
             softlock_seen: Default::default(),
-        }
+        };
+        game.other.drivables = crate::drivables::DrivablesState::load(data);
+        game
     }
 
     pub fn emit(&mut self, kind: EventKind) {
@@ -8133,7 +8135,9 @@ impl<'a> Game<'a> {
         // A null form parameter (FormID 0 in the CTDA) reads 0 without calling the
         // function, so no failed call is logged (#966) [observed for GetIsID and
         // GetQuestVariable, dialogue.md "A null form parameter"; hypothesis for the rest].
-        if c.params.iter().any(|p| matches!(p, ArgValue::Value(Value::Ref(0)))) {
+        if !crate::drivables::checks_condition_actor(ctx.opcode)
+            && c.params.iter().any(|p| matches!(p, ArgValue::Value(Value::Ref(0))))
+        {
             return 0.0;
         }
         // An extender function in a condition (a mod's CTDA): the registry has no entry for

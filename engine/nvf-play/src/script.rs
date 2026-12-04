@@ -295,7 +295,7 @@ pub struct Runtime {
     /// The player answered the open script menu: it closes after this frame's tick (so a
     /// `MenuMode 1001` block still runs once with the button pressed). The menu and the
     /// box that was in front.
-    closing: Option<(u16, Option<FormId>)>,
+    closing: Option<(u16, Option<fnv_game::game::BoxIdentity>)>,
     /// The game in place is a save's, not a new game's: its clock is the save's (the
     /// residents leave it alone, `Core::prepare` in `nvforever::residents`). A restore that
     /// fails installs no runtime ([`run_scripts`]), so `false` is always a new game.
@@ -884,20 +884,22 @@ impl Runtime {
             return true;
         }
         let Some(menu) = self.game.menu.filter(|&m| is_script_menu(m)) else { return false };
-        let front = if menu == MENU_MESSAGE { self.game.boxes.first().copied() } else { None };
-        if let Some(f) = front {
-            if let Some(m) = self.game.message_box.as_mut().filter(|m| m.message == f && m.pressed.is_none()) {
-                let b = button.unwrap_or(0);
-                // A box without buttons shows OK alone: button 0 (#2925).
-                if b < 0 || b as usize >= m.buttons.max(1) {
-                    return false;
-                }
-                m.pressed = Some(b);
+        let front = if menu == MENU_MESSAGE { self.game.front_box_identity() } else { None };
+        if let Some((message, _)) = front {
+            let b = button.unwrap_or(0);
+            let count = self.game.front_box().and_then(|q| q.buttons)
+                .or_else(|| self.game.front_box_state().map(|m| m.buttons))
+                .or_else(|| self.game.data.messages.get(&message).map(|m| m.buttons.len()));
+            // A box without buttons shows OK alone: button 0 (#2925).
+            if b < 0 || count.is_some_and(|n| b as usize >= n.max(1))
+                || self.game.set_front_box_button(b).is_err()
+            {
+                return false;
             }
         }
         info!(
             "script: menu {menu}{} answered ({})",
-            front.map_or_else(String::new, |f| format!(" (message {})", self.game.data.name(f))),
+            front.map_or_else(String::new, |(f, _)| format!(" (message {})", self.game.data.name(f))),
             button.map_or("OK".to_string(), |b| format!("button {b}"))
         );
         self.closing = Some((menu, front));
@@ -907,7 +909,7 @@ impl Runtime {
     /// After the tick: close the menu the player answered, if it is still the one open.
     fn finish_answer(&mut self) {
         if let Some((menu, front)) = self.closing.take() {
-            if self.game.menu == Some(menu) && (menu != MENU_MESSAGE || self.game.boxes.first().copied() == front) {
+            if self.game.menu == Some(menu) && (menu != MENU_MESSAGE || self.game.front_box_identity() == front) {
                 self.game.close_menu();
             }
         }
@@ -3431,6 +3433,64 @@ mod no_messages_tests {
         assert!(s.answer(None, "OK"));
         assert_eq!(pressed(&s), Some(0));
         assert!(s.answered(), "the box closes after the frame's scripts");
+    }
+
+    #[test]
+    fn two_box_owners_read_their_own_reply_once_after_both_close() {
+        use fnv_game::{data::Compiled, game::{GameEnv, RunCtx}};
+        use fnv_script::{ScriptKind, ScriptUnit, UnitOwner};
+
+        let mut st = ScriptState::over_no_plugins();
+        let g = &mut st.rt.as_mut().unwrap().game;
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let catalogue = serde_json::from_slice(&std::fs::read(schemas.join("script/functions.json")).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let mut data = GameData::build(&order, &schema, g.data.table.clone(), &catalogue, g.world.placed);
+        let script = FormId(0x900);
+        let source = r#"short picked
+short again
+Begin OnActivate
+MessageBoxEx "Proceed?|Continue|More|Cancel"
+End
+Begin GameMode
+set picked to GetButtonPressed
+set again to GetButtonPressed
+End"#;
+        let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g });
+        assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+        let decoded = fnv_script::decode(&compiled.bytes, &data.table);
+        let unit = ScriptUnit {
+            plugin: "fixture".into(), owner: UnitOwner::Other { sig: "SCPT".into(), form: script.0, ordinal: 0 },
+            kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
+            refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+        };
+        data.scripts.insert(script, data.units.len());
+        data.units.push(Compiled::new(unit, decoded.program, 0));
+        g.data = Box::leak(Box::new(data));
+
+        let owners = [FormId(0x901), FormId(0x902)];
+        for reference in owners {
+            let key = InstKey::Ref { reference };
+            let ctx = RunCtx { self_ref: Some(reference), ..Default::default() };
+            assert!(g.run_event(key, script, event::ON_ACTIVATE, None, ctx));
+        }
+        assert_eq!(g.boxes, [FormId(0), FormId(0)]);
+        for button in [2, 1] {
+            assert!(st.answer(Some(button), "fixture"));
+            st.rt.as_mut().unwrap().finish_answer();
+        }
+
+        let g = &mut st.rt.as_mut().unwrap().game;
+        assert!(g.boxes.is_empty() && g.menu.is_none());
+        // Read after both closures, in reverse owner order.
+        for (reference, button) in owners.into_iter().zip([2.0, 1.0]).rev() {
+            let key = InstKey::Ref { reference };
+            let ctx = RunCtx { self_ref: Some(reference), ..Default::default() };
+            assert!(g.run_event(key, script, event::GAME_MODE, None, ctx));
+            assert_eq!(g.var(key, 1), Value::Num(button));
+            assert_eq!(g.var(key, 2), Value::Num(-1.0));
+        }
     }
 
     /// A box with buttons still refuses a button it does not have.

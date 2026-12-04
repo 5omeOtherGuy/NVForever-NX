@@ -4953,7 +4953,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // As the play loop answers a box: the button is set, the box stays a moment so
             // that MenuMode blocks read it, then it closes.
             if p.part == 0 {
-                let set = h.game(|g| match g.message_box.as_ref() {
+                let set = h.game(|g| match g.front_box_state() {
                     Some(m) => m.can_press(*button).map(|_| true),
                     None => Ok(false),
                 });
@@ -4980,7 +4980,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             if matches!(p.phase, Phase::Begin) {
                 p.phase = Phase::Wait { until: p.now + wait };
             }
-            let up = h.game(|g| g.menu == Some(fnv_game::game::menus::MESSAGE) && g.message_box.as_ref().is_none_or(|m| m.waiting())) == Some(true);
+            let up = h.game(|g| g.menu == Some(fnv_game::game::menus::MESSAGE) && g.front_box_state().is_none_or(|m| m.waiting())) == Some(true);
             if up && h.script.answer(None, "quest pilot") {
                 p.part += 1;
                 p.phase = Phase::Wait { until: p.now + wait };
@@ -6274,6 +6274,126 @@ fn held(real: Res<Time<Real>>, mut pilot: ResMut<Pilot>, watch: Option<Res<nvf_p
     exit.write(AppExit::Success);
 }
 
+/// Pick a visible exit or acknowledgement on an unattended message box.
+fn unwaited_box_button(boxed: &fnv_game::game::MessageBox, labels: &[String]) -> Option<Option<i32>> {
+    if boxed.buttons <= 1 {
+        return (!boxed.hidden.contains(&0)).then_some(None);
+    }
+    let mut visible = (0..boxed.buttons).filter(|b| !boxed.hidden.contains(b));
+    let is_exit = |b: &usize| {
+        labels.get(*b).is_some_and(|label| {
+            let label = label.trim().trim_end_matches(['.', '!', '?']).trim_end();
+            ["Do Nothing", "Cancel", "Done", "No", "Exit", "Leave", "Nevermind", "Never Mind", "Back", "Close"]
+                .iter().any(|exit| label.eq_ignore_ascii_case(exit))
+        })
+    };
+    let button = visible.clone().find(is_exit).or_else(|| visible.next())?;
+    i32::try_from(button).ok().map(Some)
+}
+
+/// Answer the front box using the same labels as the HUD, in original button order.
+fn answer_unwaited_box(script: &mut ScriptState, hud: &nvf_play::script_hud::ScriptHud) -> Option<Option<i32>> {
+    let game = &script.rt.as_ref()?.game;
+    let choice = if let Some(boxed) = game.front_box_state().filter(|m| m.waiting()) {
+        let labels = if let Some(formless) = game.front_box().and_then(|q| q.formless.as_ref()) {
+            formless.labels.iter().map(|label| game.expand_codes(label)).collect()
+        } else {
+            hud.box_view(boxed.message, script).buttons
+        };
+        unwaited_box_button(boxed, &labels)?
+    } else {
+        None
+    };
+    script.answer(choice, "quest pilot").then_some(choice)
+}
+
+#[cfg(test)]
+mod unwaited_box_tests {
+    use super::*;
+    use fnv_game::game::MessageBox;
+
+    fn pick(labels: &[&str], hidden: &[usize]) -> Option<Option<i32>> {
+        let boxed = MessageBox {
+            message: FormId(1), buttons: labels.len(), pressed: None, owner: None, hidden: hidden.to_vec(),
+        };
+        let labels: Vec<String> = labels.iter().map(|label| (*label).into()).collect();
+        unwaited_box_button(&boxed, &labels)
+    }
+
+    #[test]
+    fn exits_both_auto_doc_menus_instead_of_buying_the_last_implant() {
+        let services = ["Do Nothing.", "Examine", "Heal", "Change appearance", "Other services", "Install Implants."];
+        let implants = ["Do Nothing.", "Install C-13", "Install M-5", "Install Y-3", "Install Y-7 (20,000 caps)"];
+        assert_eq!(pick(&services, &[]), Some(Some(0)));
+        // If the pilot encounters the insufficient-funds warning, OK reopens the
+        // implant menu. The next automatic answer exits it and then the service menu.
+        assert_eq!(pick(&["OK"], &[]), Some(None));
+        assert_eq!(pick(&implants, &[]), Some(Some(0)));
+        assert_eq!(pick(&services, &[]), Some(Some(0)));
+    }
+
+    #[test]
+    fn cancels_a_formless_message_box_ex_using_its_visible_labels() {
+        let mut script = nvf_play::script::fixtures::over_plugins(&[]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.cfg.modal_message_boxes = true;
+        game.run_query(
+            r#"Begin Function {}
+MessageBoxEx "Proceed?|Continue|Cancel"
+End"#,
+            Default::default(),
+        ).unwrap();
+        assert_eq!(game.boxes.first(), Some(&FormId(0)));
+        assert_eq!(game.queued.last().unwrap().formless.as_ref().unwrap().state.buttons, 2);
+        assert_eq!(game.front_box_state().unwrap().pressed, None);
+
+        let hud = nvf_play::script_hud::ScriptHud::default();
+        assert_eq!(answer_unwaited_box(&mut script, &hud), Some(Some(1)));
+        assert_eq!(script.rt.as_ref().unwrap().game.front_box_state().unwrap().pressed, Some(1));
+    }
+
+    #[test]
+    fn cancels_the_front_of_two_formless_boxes() {
+        let mut script = nvf_play::script::fixtures::over_plugins(&[]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.run_query(
+            r#"Begin Function {}
+MessageBoxEx "First?|Continue|More|Cancel"
+MessageBoxEx "Second?|Continue|Done"
+End"#,
+            Default::default(),
+        ).unwrap();
+        let first = game.front_box().unwrap().serial;
+        let second = game.queued[1].serial;
+        assert_eq!(game.queued.last().unwrap().formless.as_ref().unwrap().state.buttons, 2);
+        assert_eq!(game.front_box_state().unwrap().buttons, 3);
+
+        let hud = nvf_play::script_hud::ScriptHud::default();
+        assert_eq!(answer_unwaited_box(&mut script, &hud), Some(Some(2)));
+        let game = &mut script.rt.as_mut().unwrap().game;
+        assert_eq!(game.front_box().unwrap().serial, first);
+        assert_eq!(game.front_box_state().unwrap().pressed, Some(2));
+        assert_eq!(game.queued[1].formless.as_ref().unwrap().state.pressed, None);
+        game.close_menu();
+        assert_eq!(game.front_box().unwrap().serial, second);
+        assert_eq!(game.front_box_state().unwrap().pressed, None);
+    }
+
+    #[test]
+    fn acknowledges_single_button_boxes_normally() {
+        assert_eq!(pick(&["OK"], &[]), Some(None));
+        assert_eq!(pick(&[], &[]), Some(None));
+    }
+
+    #[test]
+    fn prefers_visible_done_and_ignores_hidden_exits() {
+        assert_eq!(pick(&["Edit Name", "Rebuild Character", "Done"], &[]), Some(Some(2)));
+        assert_eq!(pick(&["Cancel", "Service", " Leave. "], &[0]), Some(Some(2)));
+        assert_eq!(pick(&["Hidden", "Service", "Another service"], &[0]), Some(Some(1)));
+        assert_eq!(pick(&["Cancel", "Done"], &[0, 1]), None);
+    }
+}
+
 /// Where things are, for [`drive`].
 type Places<'w> = (Res<'w, Location>, Res<'w, Target>, Option<Res<'w, crate::nav::NavState>>, Res<'w, crate::world::WorldData>, Res<'w, nvf_play::doors::Doors>);
 
@@ -6287,6 +6407,7 @@ fn drive(
     (mut player, mut intent, mut control, locks): (ResMut<Player>, ResMut<MoveIntent>, ResMut<PlayerControl>, Res<ControlLocks>),
     (location, target, nav, world, doors): Places,
     (watch, combat): (Option<Res<nvf_play::softlock::SoftlockWatch>>, Option<Res<nvf_play::combat::CombatStats>>),
+    hud: Res<nvf_play::script_hud::ScriptHud>,
     (mut travel, mut save): (MessageWriter<TravelRequest>, MessageWriter<nvf_play::save::SaveRequest>),
     (terminal, mut terminal_input): (Res<nvf_play::terminal::TerminalScreen>, MessageWriter<nvf_play::terminal::TerminalInput>),
     (wait_menu, mut wait_open, mut wait_input): (Res<nvf_play::wait::WaitMenu>, MessageWriter<nvf_play::wait::OpenWait>, MessageWriter<nvf_play::wait::WaitInput>),
@@ -6401,11 +6522,12 @@ fn drive(
         // script reads the button. Closing the box from here instead had its script ask for
         // the pump station's terminal while the game was still in the menu (#2459).
         (true, Some(t)) if !p.box_picked && p.now - t > BOX_SECS => {
-            let last = h.game(|g| g.message_box.as_ref().filter(|m| m.buttons > 1 && m.waiting()).and_then(|m| (0..m.buttons).rev().find(|b| !m.hidden.contains(b)))).flatten();
-            let answered = h.script.answer(last.map(|b| b as i32), "quest pilot");
-            match last {
-                Some(b) => info!("pilot: step {}: a message box no step waits for has several buttons: picks the last, button {b}", p.i),
-                None => info!("pilot: step {}: closes a message box no step waits for", p.i),
+            let choice = answer_unwaited_box(h.script, &hud);
+            let answered = choice.is_some();
+            match choice {
+                Some(Some(b)) => info!("pilot: step {}: an unattended message box has several buttons: picks button {b}", p.i),
+                Some(None) => info!("pilot: step {}: closes a message box no step waits for", p.i),
+                None => {}
             }
             p.box_picked = answered;
             if !answered {

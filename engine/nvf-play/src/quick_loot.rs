@@ -6,8 +6,9 @@
 //!   that opens (`Action::Open` on a CONT; a locked one keeps its lock prompt), a body or ash
 //!   pile to search (`Action::Search`) or a pocket the player may pick (`Action::Steal`
 //!   with no refusal, `fnv_game::Game::pickpocket_refusal`), and the NVF Features row Quick
-//!   Loot is on (off by default). Not for a reference whose script has an OnActivate block,
-//!   a reference set off by its activate parents only or one that cannot be activated: the
+//!   Loot is on (off by default). Not for a reference whose script has an OnActivate block
+//!   or waits for its lid with `IsAnimPlaying` (#5795: the menu plays the lid), a reference
+//!   set off by its activate parents only or one that cannot be activated: the
 //!   game's own activation decides those, so their prompt stays as it is.
 //! - **Keys** (the player's bindings): Activate (E) takes the selected stack, Ready Item (R)
 //!   takes everything (not from a pocket: each item is its own roll), Wait (T) opens the
@@ -714,7 +715,9 @@ fn by_hand_default(id: FormId, g: &fnv_game::Game) -> bool {
     if g.activation_refused(id) || g.parent_activate_only(id) {
         return false;
     }
-    !g.ref_script(id).and_then(|s| g.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE))
+    // A script that waits for the container's lid (`IsAnimPlaying`, #5795) is left to the
+    // menu, which plays the lid's Open first (`crate::container_anim`).
+    !g.ref_script(id).and_then(|s| g.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE) || u.calls_is_anim_playing())
 }
 
 fn open(t: &crate::activate::Targeted, kind: Kind, sim: &mut SimState, rt: &mut crate::script::Runtime) -> Option<Shown> {
@@ -1247,6 +1250,63 @@ mod tests {
         });
         assert_eq!(guard, None, "an OnActivate block runs instead of the theft");
         assert_eq!(plain, Some(Kind::Pocket));
+    }
+
+    /// #5795: a container whose script waits for its lid (`IsAnimPlaying`, Fallout 3's
+    /// `VendorMerchantContainerScript`) is left to the menu, which plays the lid; the same
+    /// container without the script is listed.
+    #[test]
+    fn a_container_waiting_for_its_lid_is_not_listed() {
+        use crate::script::ScriptState;
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        use fnv_script::vm::XVal;
+        let text = |sig: &[u8; 4], s: &str| sub(sig, [s.as_bytes(), &[0]].concat());
+        let header = [0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 0u16.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec()].concat();
+        let source = "scn QuickLootLidScript
+string_var lidNote
+short doonce
+Begin GameMode
+if doonce == 0
+if IsAnimPlaying == 1
+set doonce to 1
+endif
+endif
+End
+";
+        let play = play_over(&[
+            top(b"NPC_", &record(b"NPC_", 0, 7, &[text(b"EDID", "Player")])),
+            top(
+                b"CONT",
+                &[
+                    record(b"CONT", 0, 0x810, &[text(b"EDID", "QuickLootLidTrunk"), sub(b"SCRI", 0x820u32.to_le_bytes().to_vec())]),
+                    record(b"CONT", 0, 0x811, &[text(b"EDID", "QuickLootPlainTrunk")]),
+                ]
+                .concat(),
+            ),
+            top(b"SCPT", &record(b"SCPT", 0, 0x820, &[text(b"EDID", "QuickLootLidScript"), sub(b"SCHR", header), sub(b"SCDA", vec![]), sub(b"SCTX", source.as_bytes().to_vec())])),
+        ]);
+        let mut scripts = ScriptState::over_plugins(play.lo.plugins);
+        let mut sim = SimState::new(play.lo, play.schema, play.index);
+        let rt = scripts.rt.as_mut().unwrap();
+        let target = |form_id: u32| crate::activate::Targeted { form_id, name: "Trunk".into(), action: Action::Open, distance: 50.0, source: crate::activate::pick::Source::Collision, crime: false, empty: false, through: None };
+        let (lid, plain) = crate::script::with_world(rt, &mut sim, |rt| {
+            let mut placed = |base: &str| {
+                let body = format!("ref r
+Begin Function {{}}
+let r := player.PlaceAtMe {base}
+SetFunctionValue r
+End");
+                match rt.game.run_query(&body, default()).unwrap() {
+                    XVal::Ref(id) if id != 0 => id,
+                    other => panic!("placing {base}: {other:?}"),
+                }
+            };
+            let lid = placed("QuickLootLidTrunk");
+            let plain = placed("QuickLootPlainTrunk");
+            (wanted(&target(lid), true, &mut rt.game), wanted(&target(plain), true, &mut rt.game))
+        });
+        assert_eq!(lid, None, "the menu plays the lid the script waits for");
+        assert_eq!(plain, Some(Kind::Container));
     }
 
     #[test]

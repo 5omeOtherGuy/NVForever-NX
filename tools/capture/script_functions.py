@@ -549,7 +549,11 @@ PAGELESS += [
     _x("GetActorCoverState", _IT, "int", ref="reference"), _x("GetActorCoverInfo", _IT, "array", ref="reference"),
     _x("GetCurrentDialogue", _IT, "int"), _x("GetEligiblePerksEx", _IT, "array", [_R("actor"), _I("flag", True)]),
     _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference"),
-    _x("SpawnTempParticle", _IT, "int", [_F(f"v{i}") for i in range(1, 10)]),
+    # ITR 2.3.0 registration and signature (ext-itr.md, #5737).
+    dict(_x("SpawnTempParticle", _IT, "int",
+            [_S("nifPath")] + [_F(n) for n in ("x", "y", "z", "nx", "ny", "nz", "scale", "duration")]
+            + [_p("opt", "float", "float/int", True)], ref="reference"),
+         opcodes=["0x40DE"], opcode_evidence="observed"),
     _x("GetCameraShotPath", _JG, "int", [_p("cameraShot", "form")]),
     _x("SetCameraShotPath", _JG, "int", [_p("cameraShot", "form"), _S("path")]),
     _x("GetCasinoDeckTexture", _JG, "string_var", [_p("casino", "form"), _I("deck", True)]),

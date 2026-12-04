@@ -186,3 +186,30 @@ others (the rows above say how). What still differs, explained:
   navmesh answerer (`nav_ask`, §9); in a game run the engine's navmesh answers.
 - `perkblockers.wildwasteland.kind.1`: an index past the end is a script error in the game
   (no row) and 0 in NVForever's VM (an extra row): the VM's array reads, not ITR.
+
+## SpawnTempParticle (#5737)
+
+- [observed, operator report] The 2026-12-04 opcode query registered
+  SpawnTempParticle at 0x40DE (16606) in Fallout: New Vegas 1.4.0.525,
+  xNVSE 6.4.9 and ITR NVSE 2.3.0 (20300).
+  See `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [documented] The ITR author describes placing “a temporary particle NIF
+  at a world position aligned to a surface normal”.
+  [Nexus Mods changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [hypothesis] Upstream requires a calling reference and accepts the source
+  parameter order `nifPath x y z nx ny nz scale duration [opt]`. An unresolved
+  NIF path returns 0. The caller requirement, parameter order, unresolved
+  path result, optional argument's native type and native operand encoding
+  await a runtime probe.
+- [design] Compile `ref.SpawnTempParticle nifPath x y z nx ny nz scale duration [opt]`
+  by name. Accept an optional numeric argument with no rendering effect.
+  Defer native opcode argument decoding pending capture evidence.
+- [design] Validate the caller, mesh path and finite required numbers.
+  Return 0 for an unresolved NIF path and 1 for an accepted request. Queue
+  up to 64 requests, dropping the oldest when full. Pending requests carry
+  over with the live session. The renderer spawns a temporary NIF and
+  emitters at the game-space position and uniform scale. It rotates local
+  +Z toward the normal by the shortest arc and keeps the effect upright for
+  an unnormalizable normal. An absolute game-clock deadline caps the holder
+  and emitters at 86,400 seconds. Zero or negative lifetimes end on the next
+  update. Already emitted particles keep their authored lifetimes.

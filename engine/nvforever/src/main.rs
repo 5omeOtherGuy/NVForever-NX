@@ -3668,3 +3668,7 @@ mod tests {
 
 #[cfg(test)]
 mod mesh_blend_shader_tests;
+
+/// Serialize test fixtures that save and restore process-wide mod file roots.
+#[cfg(test)]
+static MOD_FILE_ROOTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

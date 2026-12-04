@@ -296,7 +296,8 @@ original's answer and changes nothing.
   **GetNifTypeByID** and **GetNifStringByID** failed the call; NVForever gives no array, 0
   and "".
 - **ShowingOffDisable / Enable** (ShowOff), **SpawnTempParticle** (ITR) and
-  **SUPGetConditionVarFloat** (SUP) failed the call. NVForever answers 0.
+  **SUPGetConditionVarFloat** (SUP) failed the call. NVForever answered 0 in this pass.
+  See [SpawnTempParticle](ext-itr.md#spawntempparticle-5737) for the current command.
 - **GetCurrentDialogue** (ITR) did not compile as an array, and its return was not seen.
   NVForever answers 0.
 - **SetExtraAccuracyPenaltyMult / RemoveExtraAccuracyPenaltyMult** (JG) and

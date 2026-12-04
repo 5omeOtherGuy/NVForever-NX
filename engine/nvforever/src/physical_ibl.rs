@@ -156,6 +156,87 @@ struct CompiledEnvironment {
 const OUTDOOR_IBL_SCALE: f32 = 0.62;
 const INDOOR_IBL_SCALE: f32 = 0.45;
 
+/// Heights of the sun (the Bevy y of the direction toward it) bounding the outdoor cube's
+/// twilight: below `NIGHT_SUN_Y` the cube holds the night fill in full, from `DAY_FULL_SUN_Y`
+/// up the day sky alone (`day_vis` in [`CompiledEnvironment::new`]) [design].
+const NIGHT_SUN_Y: f32 = -0.14;
+const DAY_FULL_SUN_Y: f32 = 0.06;
+/// Share of the weather's sky fill (`target_sky`, its Ambient colour at the outdoor scale)
+/// the outdoor cube adds at night: the stand-in for the moon- and starlit night sky, which
+/// the physical sky (`eval_physical_sky`) leaves almost black [design].
+const NIGHT_FILL_SHARE: f32 = 0.75;
+/// Where the twilight fill hands over between the weather's flat Ambient colour and the
+/// physical sky's own light ([`twilight_fill`]): the physical sky's upward average over the
+/// night fill, by luminance, at which the fill starts to take the physical sky's direction
+/// and colour, and at which it has taken them fully [design: a look choice, to be fitted by
+/// picture; raise both to keep the flat Ambient colour later into dusk, lower them to let
+/// the sky's colour reach deeper into the night].
+const SKY_FILL_PRESENCE: (f32, f32) = (0.05, 0.35);
+
+/// Rec. 709 luminance of a linear colour.
+fn luma(v: Vec3) -> f32 {
+    v.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// The weather's sky fill in the outdoor cube under the physical sky, as `(gain, flat)`: the
+/// fill toward a direction is `phys(dir) * gain + flat`, where `phys` is the physical sky
+/// there and `phys_up_avg` its cosine-weighted upward average ([`lut_cosine_average`]).
+///
+/// How bright the fill is stays the weather's: its average luminance is always that of the
+/// night fill (`target_sky * NIGHT_FILL_SHARE`) times `1 - day_vis`, as when it was a flat
+/// wash. Its direction and colour come from the physical sky while that sky still holds
+/// light against the night fill (`SKY_FILL_PRESENCE`), so at dusk it is bright toward the
+/// sunset horizon and takes the upper sky's colour from above; only as the physical sky runs
+/// out toward night does it become the weather's flat Ambient colour from every direction,
+/// as before. Zero by day (`day_vis` 1) [design].
+fn twilight_fill(target_sky: Vec3, phys_up_avg: Vec3, day_vis: f32) -> (f32, Vec3) {
+    let amount = (1.0 - day_vis).clamp(0.0, 1.0);
+    if amount <= 0.0 {
+        return (0.0, Vec3::ZERO);
+    }
+    let night_fill = target_sky * NIGHT_FILL_SHARE;
+    let night_luma = luma(night_fill);
+    let sky_luma = luma(phys_up_avg);
+    let presence = if night_luma > 1e-6 && sky_luma > 1e-6 {
+        smoothstep(SKY_FILL_PRESENCE.0, SKY_FILL_PRESENCE.1, sky_luma / night_luma)
+    } else {
+        0.0
+    };
+    let gain = if presence > 0.0 { night_luma * amount * presence / sky_luma } else { 0.0 };
+    (gain, night_fill * (amount * (1.0 - presence)))
+}
+
+/// The world direction of sky-table texel `(x, y)` on cube face `face`.
+fn lut_texel_dir(face: u32, x: usize, y: usize) -> Vec3 {
+    let u = (x as f32 + 0.5) / SKY_LUT_SIZE as f32;
+    let v = (y as f32 + 0.5) / SKY_LUT_SIZE as f32;
+    cube_to_world(sample_cube_dir(u, v, face))
+}
+
+/// Cosine-weighted average of a sky table over the hemisphere about `n`, each texel weighted
+/// by its solid angle (`(1 + s² + t²)^-3/2` on a cube face) and by `max(dir·n, 0)`: the
+/// radiance which, times π, is the irradiance a surface facing `n` receives from the table.
+fn lut_cosine_average(lut: &[[Vec3; 256]; 6], n: Vec3) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    let mut weight = 0.0f32;
+    for face in 0..6u32 {
+        for y in 0..SKY_LUT_SIZE {
+            let tc = 2.0 * (y as f32 + 0.5) / SKY_LUT_SIZE as f32 - 1.0;
+            for x in 0..SKY_LUT_SIZE {
+                let cos = lut_texel_dir(face, x, y).dot(n);
+                if cos <= 0.0 {
+                    continue;
+                }
+                let sc = 2.0 * (x as f32 + 0.5) / SKY_LUT_SIZE as f32 - 1.0;
+                let w = cos * (1.0 + sc * sc + tc * tc).powf(-1.5);
+                sum += lut[face as usize][y * SKY_LUT_SIZE + x] * w;
+                weight += w;
+            }
+        }
+    }
+    if weight > 0.0 { sum / weight } else { Vec3::ZERO }
+}
+
 fn sample_cube_lut(lut: &[[Vec3; 256]; 6], dir: Vec3) -> Vec3 {
     let c = Vec3::new(dir.x, dir.y, -dir.z);
     let (ax, ay, az) = (c.x.abs(), c.y.abs(), c.z.abs());
@@ -216,7 +297,6 @@ impl CompiledEnvironment {
                     let y = (i as f32 + 0.5) / steps as f32;
                     avg += raw_dome(y) * (2.0 * y / steps as f32);
                 }
-                let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
                 let lum_scale = if luma(avg) > 1e-5 { luma(target_sky) / luma(avg) } else { 0.0 };
                 let per_ch = Vec3::new(
                     if avg.x > 1e-5 { target_sky.x / avg.x } else { 0.0 },
@@ -230,31 +310,48 @@ impl CompiledEnvironment {
                 let base_ground = (target_sky + sun_color * (sun_dir.y.clamp(0.0, 1.0) * 1.1)) * Vec3::new(0.34, 0.25, 0.16);
                 let (sky_lut, ground) = if clearness > 0.0 {
                     let phys_weight = smoothstep(0.10, 0.85, clearness);
-                    let day_vis = smoothstep(-0.14, 0.06, sun_dir.y);
+                    let day_vis = smoothstep(NIGHT_SUN_Y, DAY_FULL_SUN_Y, sun_dir.y);
                     let weather_sky_at = |y: f32| -> Vec3 {
                         let lo = h_lit.lerp(m_lit, smoothstep(0.0, 0.35, y));
                         lo.lerp(z_lit, smoothstep(0.35, 1.0, y)) * sky_scale
                     };
+                    // 1. The physical sky alone.
                     let mut lut = Box::new([[Vec3::ZERO; 256]; 6]);
                     for face in 0..6u32 {
                         for y in 0..SKY_LUT_SIZE {
-                            let v = (y as f32 + 0.5) / SKY_LUT_SIZE as f32;
                             for x in 0..SKY_LUT_SIZE {
-                                let u = (x as f32 + 0.5) / SKY_LUT_SIZE as f32;
-                                let dir = cube_to_world(sample_cube_dir(u, v, face));
-                                let phys = crate::sky::eval_physical_sky(dir, sun_dir, clearness)
-                                    + target_sky * ((1.0 - day_vis) * 0.75)
-                                    + flash;
-                                let weather = weather_sky_at(dir.y.max(0.0));
-                                lut[face as usize][y * SKY_LUT_SIZE + x] = weather.lerp(phys, phys_weight);
+                                let dir = lut_texel_dir(face, x, y);
+                                lut[face as usize][y * SKY_LUT_SIZE + x] = crate::sky::eval_physical_sky(dir, sun_dir, clearness);
                             }
                         }
                     }
+                    // 2. The weather's fill, shaped and coloured by that sky at twilight and
+                    // flat at night (twilight_fill), and the lightning flash.
+                    let (fill_gain, fill_flat) = twilight_fill(target_sky, lut_cosine_average(&lut, Vec3::Y), day_vis);
+                    for texel in lut.iter_mut().flatten() {
+                        *texel = *texel * (1.0 + fill_gain) + fill_flat + flash;
+                    }
+                    // The ground below reflects the sky light it receives: the physical
+                    // cube's own upper hemisphere (above) times the ground's albedo, the one
+                    // the atmosphere's ground bounce uses too. By day, with the sun up, it
+                    // keeps the fitted day sky instead (half the weather's fill and a fixed
+                    // blue) [design: the tuned day look], plus the sun's light on it.
+                    let phys_up = lut_cosine_average(&lut, Vec3::Y);
                     let sun_elev = sun_dir.y.clamp(0.0, 1.0);
-                    let phys_ground = (target_sky * (1.0 - day_vis * 0.5)
-                        + sun_color * (sun_elev * 1.45)
-                        + Vec3::new(0.04, 0.09, 0.18) * day_vis)
-                        * Vec3::new(0.32, 0.24, 0.15);
+                    let sun_up = smoothstep(0.0, DAY_FULL_SUN_Y, sun_dir.y);
+                    let day_sky = target_sky * 0.5 + Vec3::new(0.04, 0.09, 0.18);
+                    let phys_ground =
+                        (phys_up.lerp(day_sky, sun_up) + sun_color * (sun_elev * 1.45)) * crate::atmo_luts::MOJAVE_GROUND_ALBEDO;
+                    // 3. Blend toward the weather's own dome by the clearness.
+                    for face in 0..6u32 {
+                        for y in 0..SKY_LUT_SIZE {
+                            for x in 0..SKY_LUT_SIZE {
+                                let weather = weather_sky_at(lut_texel_dir(face, x, y).y.max(0.0));
+                                let texel = &mut lut[face as usize][y * SKY_LUT_SIZE + x];
+                                *texel = weather.lerp(*texel, phys_weight);
+                            }
+                        }
+                    }
                     (Some(lut), base_ground.lerp(phys_ground, phys_weight))
                 } else {
                     (None, base_ground)
@@ -1004,5 +1101,168 @@ mod tests {
         let night_irr = convolve_diffuse(&CompiledEnvironment::new(night), Vec3::Y);
         let day_irr = convolve_diffuse(&CompiledEnvironment::new(day), Vec3::Y);
         assert!(day_irr.x > night_irr.x * 1.4, "day={day_irr} night={night_irr}");
+    }
+    /// A clear outdoor sky under the physical model at sun height `sun_y` (sun toward -Z).
+    fn clear_sky(sun_y: f32, ambient: Vec3) -> IblParams {
+        IblParams::Outdoors {
+            zenith: Vec3::new(0.05, 0.15, 0.45),
+            mid: Vec3::new(0.15, 0.25, 0.45),
+            horizon: Vec3::new(0.45, 0.48, 0.50),
+            ambient,
+            sun_color: Vec3::new(1.0, 0.55, 0.25),
+            sun_dir: Vec3::new(0.0, sun_y, -(1.0 - sun_y * sun_y).max(0.0).sqrt()),
+            flash: Vec3::ZERO,
+            clearness: 1.0,
+        }
+    }
+
+    /// The physical sky alone, as a sky table.
+    fn physical_lut(sun_dir: Vec3) -> Box<[[Vec3; 256]; 6]> {
+        let mut lut = Box::new([[Vec3::ZERO; 256]; 6]);
+        for face in 0..6u32 {
+            for y in 0..SKY_LUT_SIZE {
+                for x in 0..SKY_LUT_SIZE {
+                    lut[face as usize][y * SKY_LUT_SIZE + x] = crate::sky::eval_physical_sky(lut_texel_dir(face, x, y), sun_dir, 1.0);
+                }
+            }
+        }
+        lut
+    }
+
+    /// A bluish dusk Ambient of the kind the weathers hold (docs/spec-notes/world.md §6 quotes
+    /// one), in linear light; made up for the test, not a record's.
+    const DUSK_AMBIENT: Vec3 = Vec3::new(0.45, 0.45, 0.85);
+
+    #[test]
+    fn lut_cosine_average_weights_by_solid_angle_and_cosine() {
+        let flat = [[Vec3::new(0.2, 0.4, 0.8); 256]; 6];
+        let avg = lut_cosine_average(&flat, Vec3::Y);
+        assert!((avg - Vec3::new(0.2, 0.4, 0.8)).abs().max_element() < 1e-4, "{avg}");
+        // L = max(y, 0): ∫ y · y dω / ∫ y dω over the upper hemisphere = (2π/3) / π = 2/3.
+        let mut ramp = [[Vec3::ZERO; 256]; 6];
+        for face in 0..6u32 {
+            for y in 0..SKY_LUT_SIZE {
+                for x in 0..SKY_LUT_SIZE {
+                    ramp[face as usize][y * SKY_LUT_SIZE + x] = Vec3::splat(lut_texel_dir(face, x, y).y.max(0.0));
+                }
+            }
+        }
+        let avg = lut_cosine_average(&ramp, Vec3::Y);
+        assert!((avg.x - 2.0 / 3.0).abs() < 0.02, "{avg}");
+        // Facing down it sees only the zero half.
+        assert!(lut_cosine_average(&ramp, Vec3::NEG_Y).max_element() < 0.02);
+    }
+
+    #[test]
+    fn twilight_fill_keeps_the_weather_fill_luminance_and_goes_flat_at_night() {
+        let target = DUSK_AMBIENT * (AMBIENT_SHARE * OUTDOOR_IBL_SCALE);
+        let night_luma = luma(target * NIGHT_FILL_SHARE);
+        // By day there is none.
+        assert_eq!(twilight_fill(target, Vec3::new(0.1, 0.2, 0.4), 1.0), (0.0, Vec3::ZERO));
+        // At night, with the physical sky nearly black, it is the old flat wash exactly.
+        let (gain, flat) = twilight_fill(target, Vec3::new(0.0007, 0.0016, 0.004), 0.0);
+        assert_eq!(gain, 0.0);
+        assert!((flat - target * NIGHT_FILL_SHARE).abs().max_element() < 1e-6, "{flat}");
+        // At dusk, with a bright physical sky, it is all shaped by that sky.
+        let sky_avg = Vec3::new(0.14, 0.10, 0.18);
+        let (gain, flat) = twilight_fill(target, sky_avg, 0.57);
+        assert!(gain > 0.0 && flat == Vec3::ZERO, "gain={gain} flat={flat}");
+        // Whatever the mix, the average luminance is the weather's.
+        for (sky, day_vis) in [(sky_avg, 0.57), (sky_avg * 0.1, 0.2), (sky_avg * 0.3, 0.05), (sky_avg * 0.02, 0.0)] {
+            let (gain, flat) = twilight_fill(target, sky, day_vis);
+            let got = luma(sky * gain + flat);
+            let want = night_luma * (1.0 - day_vis);
+            assert!((got - want).abs() <= want * 1e-4 + 1e-7, "sky={sky} day_vis={day_vis}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn twilight_cube_takes_the_physical_sky_light_and_its_ground_reflects_it() {
+        // Sun 1.7 degrees under the horizon, a dim Ambient so the physical sky holds light
+        // against it whatever its exact level: the fill is that sky, scaled.
+        let params = clear_sky(-0.03, DUSK_AMBIENT * 0.1);
+        let IblParams::Outdoors { sun_dir, .. } = params else { unreachable!() };
+        let env = CompiledEnvironment::new(params);
+        let lut = env.sky_lut.as_ref().unwrap();
+        let raw = physical_lut(sun_dir);
+        let k = luma(lut_cosine_average(lut, Vec3::Y)) / luma(lut_cosine_average(&raw, Vec3::Y));
+        assert!(k > 1.0, "the fill adds light: {k}");
+        for (face, (raw_face, lut_face)) in raw.iter().zip(lut.iter()).enumerate() {
+            for (i, (&p, &l)) in raw_face.iter().zip(lut_face.iter()).enumerate().step_by(7) {
+                if luma(p) < 1e-3 {
+                    continue;
+                }
+                let q = l / p;
+                assert!((q - Vec3::splat(k)).abs().max_element() < 1e-3 * k, "face {face} texel {i}: {q} vs {k}");
+            }
+        }
+        // The ground lobe is the cube's upper hemisphere times the ground albedo.
+        let want = lut_cosine_average(lut, Vec3::Y) * crate::atmo_luts::MOJAVE_GROUND_ALBEDO;
+        assert!((env.ground - want).abs().max_element() < 1e-4, "ground={} want={want}", env.ground);
+    }
+
+    #[test]
+    fn night_cube_keeps_the_flat_weather_fill() {
+        let ambient = DUSK_AMBIENT;
+        let params = clear_sky(-0.5, ambient);
+        let IblParams::Outdoors { sun_dir, .. } = params else { unreachable!() };
+        let env = CompiledEnvironment::new(params);
+        let lut = env.sky_lut.as_ref().unwrap();
+        let raw = physical_lut(sun_dir);
+        let fill = ambient * (AMBIENT_SHARE * OUTDOOR_IBL_SCALE * NIGHT_FILL_SHARE);
+        // Every texel is the physical (night) sky plus the old flat 0.75 share of the fill.
+        for (face, (raw_face, lut_face)) in raw.iter().zip(lut.iter()).enumerate() {
+            for (i, (&p, &l)) in raw_face.iter().zip(lut_face.iter()).enumerate() {
+                assert!((l - (p + fill)).abs().max_element() < 1e-5, "face {face} texel {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn clear_day_cube_is_unchanged_by_the_twilight_fill() {
+        // From DAY_FULL_SUN_Y up the table is the physical sky alone (as before) and the
+        // ground lobe the fitted day formula; only its blue albedo moved from 0.15 to
+        // MOJAVE_GROUND_ALBEDO's 0.16 (+6.7 % blue, about +1 % luminance of the lobe).
+        let ambient = Vec3::new(0.28, 0.25, 0.22);
+        let params = clear_sky(0.55, ambient);
+        let IblParams::Outdoors { sun_dir, sun_color, .. } = params else { unreachable!() };
+        let env = CompiledEnvironment::new(params);
+        let lut = env.sky_lut.as_ref().unwrap();
+        let raw = physical_lut(sun_dir);
+        for (face, (raw_face, lut_face)) in raw.iter().zip(lut.iter()).enumerate() {
+            for (i, (&p, &l)) in raw_face.iter().zip(lut_face.iter()).enumerate() {
+                assert!((l - p).abs().max_element() < 1e-5, "face {face} texel {i}");
+            }
+        }
+        let target = ambient * (AMBIENT_SHARE * OUTDOOR_IBL_SCALE);
+        let old_light = target * 0.5 + sun_color * (sun_dir.y * 1.45) + Vec3::new(0.04, 0.09, 0.18);
+        let old_ground = old_light * Vec3::new(0.32, 0.24, 0.15);
+        assert!((env.ground.x - old_ground.x).abs() < 1e-5 && (env.ground.y - old_ground.y).abs() < 1e-5, "{} vs {old_ground}", env.ground);
+        assert!((env.ground.z / old_ground.z - 0.16 / 0.15).abs() < 1e-4);
+        assert!((luma(env.ground) / luma(old_ground) - 1.0).abs() < 0.02);
+    }
+
+    /// Prints the outdoor cube across the twilight (`-- --nocapture`): the physical sky's
+    /// upward average, the weather fill's gain and flat part, the upward diffuse irradiance and
+    /// the ground lobe, for a bluish dusk Ambient (`DUSK_AMBIENT`). For tuning
+    /// `SKY_FILL_PRESENCE` by picture; asserts only that the numbers are finite.
+    #[test]
+    fn twilight_cube_breakdown_table() {
+        let target = DUSK_AMBIENT * (AMBIENT_SHARE * OUTDOOR_IBL_SCALE);
+        println!("sun_y | phys up avg (lum) | fill gain, flat | up irradiance (lum) | ground lobe");
+        for sun_y in [-0.20f32, -0.14, -0.10, -0.06, -0.03, 0.0, 0.03, 0.06, 0.15] {
+            let params = clear_sky(sun_y, DUSK_AMBIENT);
+            let IblParams::Outdoors { sun_dir, .. } = params else { unreachable!() };
+            let phys = lut_cosine_average(&physical_lut(sun_dir), Vec3::Y);
+            let day_vis = smoothstep(NIGHT_SUN_Y, DAY_FULL_SUN_Y, sun_y);
+            let (gain, flat) = twilight_fill(target, phys, day_vis);
+            let env = CompiledEnvironment::new(params);
+            let up = convolve_diffuse(&env, Vec3::Y);
+            println!(
+                "{sun_y:+.2} | {:.4} {:.4} {:.4} ({:.4}) | {gain:.3}, {:.4} {:.4} {:.4} | {:.4} {:.4} {:.4} ({:.4}) | {:.4} {:.4} {:.4}",
+                phys.x, phys.y, phys.z, luma(phys), flat.x, flat.y, flat.z, up.x, up.y, up.z, luma(up), env.ground.x, env.ground.y, env.ground.z
+            );
+            assert!(up.is_finite() && env.ground.is_finite() && gain.is_finite());
+        }
     }
 }

@@ -4884,7 +4884,15 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   light from cube maps built each time the sky changes (`physical_ibl.rs`): outdoors the
   sky dome's zenith, middle and horizon colours, a sunlit ground below and the sun's disc
   and aureole for the specular; indoors the cell's ambient as ceiling and floor and its
-  directional colour as a lobe.
+  directional colour as a lobe. Under the physical sky the weather's Ambient colour adds a
+  fill as the sun sets (`twilight_fill`): the weather sets only how bright it is (its
+  luminance, 0.75 of the outdoor ambient level at night); its direction and colour are the
+  physical sky's while that sky still holds light (bright toward the sunset horizon, the
+  upper sky's colour from above), and it turns into the weather's flat Ambient colour from
+  every direction only as the physical sky runs out toward night. At twilight and night
+  the ground below reflects the cube's own upper hemisphere times the Mojave ground albedo
+  (`atmo_luts.rs` `MOJAVE_GROUND_ALBEDO`); by day it keeps the fitted day sky and the
+  sun's light [design].
 - *Sky*: a single-scattering atmosphere (Rayleigh, Mie and ozone) for the sky's colour and
   the sun's light (`sky.rs`, `sky.wesl`) [documented: Bruneton and Neyret 2008, "Precomputed
   Atmospheric Scattering"; Hillaire 2020, "A Scalable and Production Ready Sky and
@@ -4983,6 +4991,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `BETA_R`, `BETA_O` | (4.60, 13.00, 35.50)·10⁻³, (1.10, 2.35, 0.06)·10⁻³ per km | [design] tuned from the published sea-level coefficients for the desert's colour |
 | `ATMO_SUN_IRRADIANCE` | 8.2 | [design] |
 | `OUTDOOR_IBL_SCALE`, `INDOOR_IBL_SCALE` (physical_ibl.rs) | 0.62, 0.45 | [design] |
+| `NIGHT_FILL_SHARE`, `SKY_FILL_PRESENCE` (physical_ibl.rs) | 0.75; 0.05 to 0.35 of the night fill's luminance | [design] the night fill as before; the hand-over a look choice, to be fitted by picture |
 | cube map sizes (physical_ibl.rs) | 16 (diffuse), 32 with 5 mips (specular), 16-step sky table | [design] cost |
 | `PHYSICAL_LOW_REF`, `PHYSICAL_HIGH_REF` (eye_adapt.rs) | −6.0, −1.2 EV | [design] |
 | `PHYSICAL_LIFT_SLOPE`, `PHYSICAL_MAX_LIFT`, `PHYSICAL_DARKEN_SLOPE`, `PHYSICAL_MAX_DARKEN` | 0.68, 2.6, 0.45, 1.4 | [design] |

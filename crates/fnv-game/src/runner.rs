@@ -1774,10 +1774,14 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             // As the play loop answers a box (nvf-play script.rs `answer`/`finish_answer`):
             // the button is set, one frame runs with the box still open, so MenuMode 1001
             // blocks read it with GetButtonPressed, then the box closes.
-            let m = g.message_box.as_mut().ok_or("no message box is open")?;
-            m.can_press(*button)?;
-            m.pressed = Some(*button);
-            let message = m.message;
+            let front = g.front_box_identity();
+            if g.menu == Some(menus::MESSAGE) && front.is_some() {
+                g.set_front_box_button(*button)?;
+            } else {
+                let m = g.message_box.as_mut().ok_or("no message box is open")?;
+                m.can_press(*button)?;
+                m.pressed = Some(*button);
+            }
             // A box the input left modeless (no `given` menu) is shown without a menu: the
             // press frame runs with menu 1001 open all the same, as on screen.
             let modeless = g.menu.is_none();
@@ -1785,7 +1789,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                 g.open_menu(menus::MESSAGE);
             }
             frame(g);
-            if g.menu == Some(menus::MESSAGE) && (modeless || g.boxes.first() == Some(&message)) {
+            if g.menu == Some(menus::MESSAGE) && (modeless || front.is_some() && g.front_box_identity() == front) {
                 g.close_menu();
             }
         }

@@ -38864,7 +38864,7 @@ expect = [
   { re = 'benchmark battle: measuring ends with side 1 \d+ of 25, side 2 \d+ of 25 standing, \d+ others in combat', count = 1, label = "the standing at the end is taken" },
   { re = 'battle: 0x[0-9A-F]+ killed by 0x', min = 1, label = "fighters die: the play mode's AI and combat run while the benchmark holds the clock and the view" },
   { re = 'npc combat summary: (?P<n>\d+) actors fought', range = [50, 200], label = "all 50 fighters fought" },
-  { re = '^\| vanilla \| battle-goodsprings \| [1-9][0-9]* \|', label = "the battle scene has measured frames" },
+  { re = '^\| vanilla \| battle-goodsprings \| [1-9][0-9]* \| \d+\.\d\d \|', label = "the battle scene has measured frames" },
   { re = '^\| vanilla \| battle-goodsprings \| 1 \| VNCRWastelandMaleTrooper \| 25 of 25 \| 25 \| \d+ \|$', label = "the summary's Battles table has the NCR side" },
   { re = '^Engine .* · actors off · stock suite 2$', label = "the summary names stock suite 2" },
 ]

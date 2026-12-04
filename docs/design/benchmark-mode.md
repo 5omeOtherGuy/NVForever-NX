@@ -686,8 +686,9 @@ scenes came from ([Scene files](#scene-files)); and in a battle scene, `battle`:
 started and ended; `fighters_digest` is a digest of the placed fighters in order (each
 one's reference and base), equal when two runs staged the same fighters;
 `others_in_combat` counts actors not placed by the battle that were fighting when
-measuring ended. The upload sends `battle` with the scene (counts, Editor IDs and FormIDs,
-no position); it does not send `suite_version` or `scene_files` yet.
+measuring ended. The upload does not send `battle`, `suite_version` or `scene_files` yet:
+whether the results server takes fields `nvf-benchmark/1` does not name is still to be
+confirmed, and the stock suite carries a battle, so every upload would include it.
 
 [design] Load time starts at child entry (in a shared process, at the travel into the
 scene) and ends when the streamer settles and generated terrain has no pending work. The camera stays at the first key for at least

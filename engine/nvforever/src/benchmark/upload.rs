@@ -98,10 +98,9 @@ fn scene(s: &SceneReport) -> Value {
     if let Some(w) = &s.workload {
         v["workload"] = json!(w);
     }
-    // Counts, Editor IDs and FormIDs only: the descriptor holds no position (#5421).
-    if let Some(b) = &s.battle {
-        v["battle"] = json!(b);
-    }
+    // No `battle` yet (#5421), for the reason `suite_version` waits (see `payload`): the
+    // battle scene is in the default suite, so every stock upload would carry a field
+    // `nvf-benchmark/1` does not name. The scene id says it was a battle meanwhile.
     v
 }
 
@@ -432,9 +431,10 @@ mod tests {
         assert!(v["presets"][0]["scenes"][0].get("battle").is_none());
     }
 
-    /// #5421: a battle scene sends its descriptor, which has no position.
+    /// #5421: a battle scene's staging stays out of the upload until the server is known to
+    /// take a field `nvf-benchmark/1` does not name.
     #[test]
-    fn a_battle_scene_sends_its_staging_and_outcome_without_positions() {
+    fn a_battle_scene_holds_back_its_staging() {
         let mut scene = scene_report(&FRAMES, Vec::new());
         scene.battle = Some(super::super::report::BattleOutcome {
             sides: vec![super::super::report::BattleSide {
@@ -449,11 +449,7 @@ mod tests {
             others_in_combat: 2,
         });
         let v = payload(&report(vec![scene]), "id-1", false);
-        let b = &v["presets"][0]["scenes"][0]["battle"];
-        assert_eq!(b["sides"][0]["standing_at_end"], json!(9));
-        assert_eq!(b["others_in_combat"], json!(2));
-        let text = b.to_string();
-        assert!(!text.contains("\"x\"") && !text.contains("\"y\""), "{text}");
+        assert!(v["presets"][0]["scenes"][0].get("battle").is_none());
     }
 
     #[test]

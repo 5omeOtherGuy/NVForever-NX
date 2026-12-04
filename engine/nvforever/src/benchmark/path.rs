@@ -449,8 +449,9 @@ pub(crate) mod tests {
         assert!(Suite::load("typo").is_err());
     }
 
-    /// #5421: each stock suite version's scene ids are pinned here, so a change to
-    /// vanilla.toml without a new version fails; the version a selection records.
+    /// #5421: each stock suite version's scene ids are pinned here, so adding, removing or
+    /// renaming a stock scene without a new version fails (a changed route under the same id
+    /// is caught by compare, whose paths then differ); the version a selection records.
     #[test]
     fn the_stock_suite_version_pins_its_scene_ids() {
         assert_eq!(

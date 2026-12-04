@@ -406,6 +406,34 @@ with JIP on a footlocker; interface units; parts a to g, with their shots in the
   setting `sInventoryWeight`'s word there and in the heading ("Weight   52/200" without a
   plugin's text), and `sInventoryCaps`'s for the caps [design, #4495].
 
+### Vanilla UI Plus equipped marker (#5931)
+
+- [documented] Vanilla UI Plus (New Vegas) 9.48 uses a rect wrapper for the equipped marker.
+  The local Vortex deployment manifest attributes the menu XML and square prefab to
+  `Vanilla_UI_Plus_New_Vegas_948.1`, matching the ModDB release archive name.
+  `Data/menus/globals.xml` also declares `<_VUI+> 948 </_VUI+>`. The excerpt below is from
+  `Data/menus/container_menu.xml`. Only deployment metadata and loose XML were consulted
+  for the marker. No DLL or third-party implementation source was inspected.
+  [Vanilla UI Plus (New Vegas) 9.48 on ModDB](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+
+  ~~~xml
+  <rect name="CM_list_template_ItemMarker">
+      <include src="VUI+\square.xml" />
+      <visible> 0 </visible> <!-- Set in code -->
+  </rect>
+  ~~~
+
+  `Data/menus/prefabs/VUI+/square.xml` defines `_SquarePadding` and starts the nested image with
+  `<image name="square">` and `<_filename_0> square_filled.dds </_filename_0>`.
+  `ListItemText/x` adds `<add src="sibling(CM_list_template_ItemMarker)" trait="_SquarePadding" />`.
+- [design] The tiled ContainerMenu requires the first direct live tile child named
+  `CM_list_template_ItemMarker` to be an `image` or `rect`, and the first direct live tile
+  child named `ListItemText` to be `text`. This matches the writer's case-insensitive lookup.
+  Non-tile elements such as nested templates are skipped. The existing
+  writer sets the marker's `visible` trait for equipped items and loaded ammo. A rect's
+  nested image follows that visibility and the row text uses the authored padding. BarterMenu
+  requires an `image` because it sets the marker's `filename` directly.
+
 What the tile path does with these, and where it differs:
 
 - **Follows the file and the capture**: places, rows, counts, scroll, highlight and its fill,

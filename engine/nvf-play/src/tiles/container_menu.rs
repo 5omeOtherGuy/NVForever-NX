@@ -116,7 +116,11 @@ pub fn built(ui: &Ui) -> Tiled {
     for card in super::item_card::CARDS.iter().chain(&[super::item_card::EFFECTS]) {
         paths.extend(super::item_card::CARD_TEXTS.map(|t| format!("{CARD}/{card}/{t}")));
     }
-    item_menu::built(ui, &PATHS, paths, &[("text", ROW_TEXT), ("image", ROW_MARK)])
+    // [design, #5931] VUI+ wraps the marker image in a rect. The writer sets the named
+    // tile's visibility, which applies to the wrapper's children too.
+    item_menu::built(ui, paths, || {
+        list::template_has_first_kinds(ui, CONTAINER_MENU, TEMPLATE, ROW, &[(&["text"], ROW_TEXT), (&["image", "rect"], ROW_MARK)])
+    })
 }
 
 /// Whether the open container menu is drawn from its tiles: the switch on, the menu files read,
@@ -503,6 +507,134 @@ mod tests {
         // Not tiled: a queued click acts on nothing.
         st.menu = None;
         assert_eq!(of(&ui, &st, EXIT), None);
+    }
+
+    #[test]
+    fn row_marker_kind_preserves_equipped_visibility_and_authored_padding() {
+        use super::super::layout::{Kind, layout_visible};
+
+        for wrapper in [false, true] {
+            let mut ui = menu_changed(|xml| {
+                if !wrapper {
+                    return xml.to_owned();
+                }
+                xml.replace(
+                    r#"<text name="ListItemText"></text><image name="CM_list_template_ItemMarker"/>"#,
+                    r#"<text name="ListItemText">
+                        <x><copy>4</copy><add src="sibling(CM_list_template_ItemMarker)" trait="_SquarePadding"/></x>
+                    </text><rect name="CM_list_template_ItemMarker">
+                        <visible>0</visible><_SquarePadding>12</_SquarePadding>
+                        <image name="square"><filename>fixture.dds</filename><width>8</width><height>8</height></image>
+                    </rect>"#,
+                )
+            });
+            assert_eq!(built(&ui), Tiled::Yes);
+
+            let mut st = ContainerTiles::default();
+            let mut shown = snapshot(&[(1, "On"), (2, "Off")], &[], Side::Player, 0);
+            for marked in [0, 1] {
+                let rows = &mut shown.lists[Side::Player as usize].rows;
+                rows[marked].equipped = true;
+                rows[1 - marked].equipped = false;
+                frame(&mut ui, &shown, &mut st);
+
+                let pieces = layout_visible(&ui, st.menu.unwrap(), &list::lines_size, true);
+                for (index, row) in st.rows[Side::Player as usize].iter().enumerate() {
+                    let marker = list::child(&ui, row.tile, ROW_MARK).unwrap();
+                    let marked = index == marked;
+                    assert_eq!(ui.tile(marker).kind, if wrapper { "rect" } else { "image" });
+                    assert_eq!(ui.tile(marker).get("visible"), Some(&on(marked)));
+
+                    let image = if wrapper {
+                        let text = list::child(&ui, row.tile, ROW_TEXT).unwrap();
+                        assert_eq!(ui.tile(marker).get("_SquarePadding").map(Value::num), Some(12.0));
+                        assert_eq!(ui.tile(text).get("x").map(Value::num), Some(16.0));
+                        list::child(&ui, marker, "square").unwrap()
+                    } else {
+                        marker
+                    };
+                    let drawn = pieces.iter().find(|piece| piece.tile == image);
+                    assert_eq!(drawn.is_some(), marked);
+                    if let Some(drawn) = drawn {
+                        assert!(matches!(&drawn.kind, Kind::Image(_)));
+                        if wrapper {
+                            assert_eq!(drawn.rect.width, 8.0);
+                            assert_eq!(drawn.rect.height, 8.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unexpected_marker_and_text_kinds_fall_back() {
+        let image = r#"<image name="CM_list_template_ItemMarker"/>"#;
+        for invalid in [
+            "",
+            r#"<rect name="RenamedMarker"/>"#,
+            r#"<text name="CM_list_template_ItemMarker"/>"#,
+            r#"<rect name="Other"><image name="CM_list_template_ItemMarker"/></rect>"#,
+        ] {
+            let ui = menu_changed(|xml| xml.replace(image, invalid));
+            assert_eq!(built(&ui), Tiled::No(format!("{TEMPLATE}/{ROW}/{ROW_MARK} missing")));
+        }
+        let ui = menu_changed(|xml| xml.replace(r#"<text name="ListItemText"></text>"#, r#"<image name="ListItemText"/>"#));
+        assert_eq!(built(&ui), Tiled::No(format!("{TEMPLATE}/{ROW}/{ROW_TEXT} missing")));
+    }
+
+    #[test]
+    fn text_marker_before_rect_falls_back() {
+        let ui = menu_changed(|xml| xml.replace(
+            r#"<image name="CM_list_template_ItemMarker"/>"#,
+            r#"<text name="CM_list_template_ItemMarker"/><rect name="CM_list_template_ItemMarker"/>"#,
+        ));
+        assert_eq!(built(&ui), Tiled::No(format!("{TEMPLATE}/{ROW}/{ROW_MARK} missing")));
+    }
+
+    #[test]
+    fn rect_marker_before_text_receives_visibility_writes() {
+        let mut ui = menu_changed(|xml| xml.replace(
+            r#"<image name="CM_list_template_ItemMarker"/>"#,
+            r#"<rect name="CM_list_template_ItemMarker"><visible>0</visible></rect>
+               <text name="CM_list_template_ItemMarker"><visible>0</visible></text>"#,
+        ));
+        assert_eq!(built(&ui), Tiled::Yes);
+
+        let mut st = ContainerTiles::default();
+        let mut shown = snapshot(&[(1, "Item")], &[], Side::Player, 0);
+        for equipped in [true, false] {
+            shown.lists[Side::Player as usize].rows[0].equipped = equipped;
+            frame(&mut ui, &shown, &mut st);
+            let row = st.rows[Side::Player as usize][0].tile;
+            let mut markers = ui.tile(row).children.iter().copied().map(|t| ui.tile(t))
+                .filter(|t| t.name == ROW_MARK);
+            let first = markers.next().unwrap();
+            assert_eq!(first.kind, "rect");
+            assert_eq!(first.get("visible"), Some(&on(equipped)));
+            let second = markers.next().unwrap();
+            assert_eq!(second.kind, "text");
+            assert_eq!(second.get("visible"), Some(&on(false)));
+        }
+    }
+
+    #[test]
+    fn named_template_before_rect_leaves_the_rect_as_the_live_marker() {
+        let mut ui = menu_changed(|xml| xml.replace(
+            r#"<image name="CM_list_template_ItemMarker"/>"#,
+            r#"<template name="CM_list_template_ItemMarker"><text name="Unused"/></template>
+               <rect name="CM_list_template_ItemMarker"><visible>0</visible></rect>"#,
+        ));
+        assert_eq!(built(&ui), Tiled::Yes);
+
+        let mut st = ContainerTiles::default();
+        let mut shown = snapshot(&[(1, "Item")], &[], Side::Player, 0);
+        shown.lists[Side::Player as usize].rows[0].equipped = true;
+        frame(&mut ui, &shown, &mut st);
+        let row = st.rows[Side::Player as usize][0].tile;
+        let marker = list::child(&ui, row, ROW_MARK).unwrap();
+        assert_eq!(ui.tile(marker).kind, "rect");
+        assert_eq!(ui.tile(marker).get("visible"), Some(&on(true)));
     }
 
     #[test]

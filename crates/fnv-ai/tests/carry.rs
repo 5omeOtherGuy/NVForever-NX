@@ -22,6 +22,9 @@ use std::sync::Arc;
 #[path = "carry/nav_presence.rs"]
 mod nav_presence;
 
+#[path = "carry/use_weapon_heading.rs"]
+mod use_weapon_heading;
+
 // ---- plugin builders ---------------------------------------------------------------
 
 fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {

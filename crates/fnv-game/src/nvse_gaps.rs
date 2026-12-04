@@ -166,6 +166,11 @@ impl GapsState {
 }
 
 impl Game<'_> {
+    /// Player biped slots hidden by `ToggleBipedSlotVisibility`, as BMDT bits.
+    pub fn hidden_biped_slots_mask(&self) -> u32 {
+        self.gaps.hidden_slots.iter().fold(0, |mask, &slot| mask | (1 << slot))
+    }
+
     /// Queue a one-shot `ReloadEquippedModels` slot bitmask for `actor` (OR-coalescing
     /// repeated calls in the same frame; `PLAYER_REF` is never evicted) [design].
     pub(crate) fn queue_equipped_model_reload(&mut self, actor: FormId, mask: u32) {

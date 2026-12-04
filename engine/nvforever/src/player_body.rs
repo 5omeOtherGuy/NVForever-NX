@@ -2005,6 +2005,7 @@ impl Plugin for PlayerBodyPlugin {
             .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, sync_runtime_extra, crate::script_sequences::prepare, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
             .add_systems(Update, toggle_iron_sights)
             .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate))
+            .add_systems(PostUpdate, sync_hidden_biped_slots.after(crate::nif_mirror::MirrorSystems).before(VisibilitySystems::VisibilityPropagate))
             .add_systems(PostUpdate, follow_script_nodes.after(crate::nif_mirror::MirrorSystems).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
             .add_systems(PostUpdate, sequence_pose_aid::observe.after(bevy::transform::TransformSystems::Propagate))
@@ -2588,6 +2589,96 @@ fn body_arm_shapes(u: &mut PartUse, meshes: &mut Assets<Mesh>, show: Option<Show
     arms
 }
 
+/// Slot ownership follows the resolved part, including its first-person variants.
+fn biped_part_slots(actors: &fnv_actor::ActorForms, part: &fnv_actor::resolve::Part) -> u32 {
+    use fnv_actor::resolve::slot;
+    match part.role.as_str() {
+        "armor" => actors.armors.get(&part.form).map_or(0, |armor| armor.slots),
+        "body:upper_body" => slot::UPPER_BODY,
+        "body:left_hand" => slot::LEFT_HAND,
+        "body:right_hand" => slot::RIGHT_HAND,
+        "hair" => slot::HAIR,
+        "head_part" => slot::HEAD,
+        role if role.starts_with("head:") => slot::HEAD,
+        _ => 0,
+    }
+}
+
+/// Render visibility of a player mesh under the script's slot mask. The ordinary
+/// visibility remains writable by the NIF mirror and the Pip-Boy lights while masked.
+#[derive(Component)]
+pub(crate) struct BipedShape {
+    slots: u32,
+    unmasked: Option<Visibility>,
+}
+
+impl BipedShape {
+    pub(crate) fn new(slots: u32) -> Self {
+        Self { slots, unmasked: None }
+    }
+
+    pub(crate) fn hidden(&self, mask: u32) -> bool {
+        self.slots & mask != 0
+    }
+
+    pub(crate) fn unmasked_visibility(&self) -> Option<Visibility> {
+        self.unmasked
+    }
+
+    /// Save a visibility write while the slot mask owns the rendered component.
+    /// The caller writes Visibility directly when this returns false.
+    pub(crate) fn remember_visibility(&mut self, want: Visibility) -> bool {
+        if let Some(unmasked) = &mut self.unmasked {
+            *unmasked = want;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(crate) fn hidden_biped_mask(script: Option<&ScriptState>) -> u32 {
+    script.and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.hidden_biped_slots_mask())
+}
+
+/// The full slot mask sampled before input and used for the rest of the frame.
+#[derive(Resource, Default, PartialEq, Eq)]
+pub(crate) struct FrameBipedMask(pub(crate) u32);
+
+fn sync_hidden_biped_slots(
+    script: Option<Res<ScriptState>>,
+    frame_mask: Option<Res<FrameBipedMask>>,
+    mut shapes: Query<(&mut BipedShape, &mut Visibility)>,
+    mut previous: Local<u32>,
+) {
+    let mask = frame_mask.as_deref().map_or_else(|| hidden_biped_mask(script.as_deref()), |mask| mask.0);
+    if mask == 0 && *previous == 0 {
+        return;
+    }
+    if mask != *previous {
+        debug!("player body: hidden biped slots {mask:#07x}");
+        *previous = mask;
+    }
+    // New meshes must also take an already active mask.
+    for (mut shape, mut visible) in &mut shapes {
+        match (shape.hidden(mask), shape.unmasked) {
+            (true, None) => {
+                shape.unmasked = Some(*visible);
+                visible.set_if_neq(Visibility::Hidden);
+            }
+            (false, Some(unmasked)) => {
+                shape.unmasked = None;
+                visible.set_if_neq(unmasked);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "player_body/hidden_biped_slots_tests.rs"]
+mod hidden_biped_slots_tests;
+
 /// Spawn one rig of appearance `a` under `parent` (its transform set each frame).
 /// `shows` (first person): per part of `a`, how it shows.
 fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut ActorCtx, a: &Appearance, view: View, shows: Option<&[Show]>) -> Result<Rig, String> {
@@ -2676,6 +2767,12 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
     let drawn = (spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of))
         .map(|((&entity, &p), &s)| Drawn { entity, head: hide[p], arm: arms[p][s] })
         .collect();
+    let slots: Vec<_> = part_index.iter().map(|&i| biped_part_slots(&world.actors, &a.parts[i])).collect();
+    for (&entity, &part) in spawned.drawn.iter().zip(&spawned.part_of) {
+        if slots[part] != 0 {
+            commands.entity(entity).insert(BipedShape::new(slots[part]));
+        }
+    }
     let mut spawned_forms: Vec<FormId> = Vec::new();
     for &p in &spawned.part_of {
         let form = a.parts[part_index[p]].form;
@@ -5785,7 +5882,7 @@ mod tests {
         assert_eq!(loop_time(3.0, 2.5, 2.5), 3.0);
     }
 
-    fn player_refresh_fixture() -> (App, crate::outfits::tests::TestFiles) {
+    pub(super) fn player_refresh_fixture() -> (App, crate::outfits::tests::TestFiles) {
         let (mut app, files) = crate::outfits::tests::asset_fixture();
         {
             let mut world = app.world_mut().resource_mut::<ActorWorld>();

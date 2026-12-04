@@ -392,6 +392,28 @@ fn hop_or_obstacle(phys: &mut PhysState, id: u32, f: &fnv_nav::Follower, walker:
     let probe = |phys: &mut PhysState, h: f32| phys.ray([feet[0], feet[1], feet[2] + h], dir, reach * 2.0, filter.clone()).map(|hit| hit.distance);
     let (low, high) = (probe(phys, OBSTACLE_LOW), probe(phys, OBSTACLE_HIGH));
     if fnv_nav::jump::obstacle_jumpable(low, high, reach) {
+        // Where it would come down: the surface a body's radius past the obstacle's face.
+        // On top of a desk with its way going on along the floor, it does not jump
+        // (issue #5683); the stuck rule takes it round instead.
+        let past = low.unwrap_or(reach) + radius;
+        let from = [feet[0] + dir[0] * past, feet[1] + dir[1] * past, feet[2] + OBSTACLE_HIGH];
+        let top = phys.ray(from, [0.0, 0.0, -1.0], OBSTACLE_HIGH + OBSTACLE_LOW, filter.clone()).map(|hit| hit.point[2]);
+        let way = f.path.legs.get(f.leg).and_then(|l| l.points.get(f.next)).map_or(feet[2], |p| p[2]);
+        let step = fnv_phys::CharacterParams::default().step_height;
+        if fnv_nav::jump::obstacle_lands_on_top(top, feet[2], way, step) {
+            if hopped.insert(id, (usize::MAX, 0)) != Some((usize::MAX, 0)) {
+                info!(
+                    "actor jumps: {id:08X} does not jump an obstacle {:.0} ahead at ({:.0}, {:.0}, {:.0}): it would stand on top at z {:.0}, its way goes on at z {:.0}",
+                    low.unwrap_or(0.0),
+                    feet[0],
+                    feet[1],
+                    feet[2],
+                    top.unwrap_or(feet[2]),
+                    way
+                );
+            }
+            return (want, false);
+        }
         stats[5] += 1;
         info!("actor jumps: {id:08X} jumps an obstacle {:.0} ahead at ({:.0}, {:.0}, {:.0})", low.unwrap_or(0.0), feet[0], feet[1], feet[2]);
         return (want, true);

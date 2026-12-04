@@ -18383,6 +18383,7 @@ run_seconds = 30
 expect = [
   { re = 'voice: playing \S+\.ogg \([\d.]+ s\) .*line \S*00147865', label = "Benny's intercom line plays from its file" },
   { re = 'voice: playing .* through the voice filter', count = 0, label = "and not through the voice filter" },
+  { re = 'voice: playing \S+\.ogg \([\d.]+ s\) .*line \S*00147865 .*through the intercom EQ', label = "but through the intercom's mild EQ, as the original's (#4486, observed 2026-11-27)" },
 ]
 
 [[scenario]]

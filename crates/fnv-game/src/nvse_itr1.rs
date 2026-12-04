@@ -13,6 +13,27 @@ use fnv_sim::FormId;
 use fnv_ui::TileId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+// The defaults published for ITR NVSE's [Events] settings (ext-itr.md §3).
+const DOUBLE_TAP_SECONDS: f64 = 0.30;
+const KEY_HELD_SECONDS: f64 = 0.50;
+const KEY_HELD_REPEAT_SECONDS: f64 = 0.25;
+// Avoid missing an exact threshold due to floating-point frame sums.
+const INPUT_TIME_EPSILON: f64 = 1e-9;
+
+#[derive(Debug, Clone, Default)]
+struct KeyGesture {
+    pressed_at: f64,
+    down: bool,
+    tap_pending: bool,
+    next_hold_at: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct KeyGestures {
+    now: f64,
+    keys: BTreeMap<u16, KeyGesture>,
+}
+
 /// What lasts across a load: the plugin keeps it "in static memory" until the game is
 /// restarted [documented: SetFallDamageMult, SetNoWeaponSearch, SetPreventWeaponSwitch].
 #[derive(Debug, Clone, Default)]
@@ -108,6 +129,7 @@ pub struct ItrState {
     pub dialogue_camera: DialogueCamera,
     /// DisableKeyEx's mask groups by key: a key stays disabled while one is left.
     pub key_masks: BTreeMap<u16, BTreeSet<i64>>,
+    key_gestures: KeyGestures,
     /// SetEyeMesh's meshes by eyes form: left, right.
     pub eye_meshes: HashMap<FormId, (String, String)>,
     /// The injected radio queue (paths under Data\Sound\), at most 8, and its loop switch.
@@ -131,6 +153,59 @@ pub struct ItrState {
     pub(crate) tile_tex_gen: u64,
     /// SetWeaponEmissiveColor's red, green, blue and multiplier while it holds.
     pub emissive: Option<[f64; 4]>,
+}
+
+impl Game<'_> {
+    /// Sample the same physical keyboard state as the JIP key edges. Timings and
+    /// dispatch are dormant unless an ITR input event has a listener.
+    pub(crate) fn itr_key_gestures(&mut self) {
+        let taps = self.handled("itr:ondoubletap");
+        let holds = self.handled("itr:onkeyheld");
+        let state = &mut self.other.itr.key_gestures;
+        if !taps && !holds {
+            if state.now != 0.0 || !state.keys.is_empty() {
+                *state = KeyGestures::default();
+            }
+            return;
+        }
+
+        state.now += self.cfg.frame_seconds;
+        let now = state.now;
+        let physical = &self.input.held;
+        state.keys.retain(|code, key| {
+            key.down &= physical.contains(code);
+            key.tap_pending &= taps && now - key.pressed_at <= DOUBLE_TAP_SECONDS + INPUT_TIME_EPSILON;
+            key.down || key.tap_pending
+        });
+        // Capture this frame's events before a callback can change the input state.
+        let mut events = Vec::new();
+        for &code in physical.range(..crate::script_input::MOUSE_BASE) {
+            let key = state.keys.entry(code).or_default();
+            if !key.down {
+                let double_tap = key.tap_pending;
+                *key = KeyGesture {
+                    pressed_at: now,
+                    down: true,
+                    tap_pending: taps && !double_tap,
+                    next_hold_at: now + KEY_HELD_SECONDS,
+                };
+                if double_tap {
+                    events.push(("ITR:OnDoubleTap", code, None));
+                }
+            } else if holds && now + INPUT_TIME_EPSILON >= key.next_hold_at {
+                // Keep the repeat cadence anchored to the press. A delayed sample
+                // reports elapsed time once and skips deadlines already missed.
+                let intervals = ((now + INPUT_TIME_EPSILON - key.next_hold_at) / KEY_HELD_REPEAT_SECONDS).floor() + 1.0;
+                key.next_hold_at += intervals * KEY_HELD_REPEAT_SECONDS;
+                events.push(("ITR:OnKeyHeld", code, Some(now - key.pressed_at)));
+            }
+        }
+        for (event, code, elapsed) in events {
+            let mut args = vec![XVal::Num(f64::from(code))];
+            args.extend(elapsed.map(XVal::Num));
+            self.dispatch_event(event, args, None);
+        }
+    }
 }
 
 impl ItrState {

@@ -1096,7 +1096,13 @@ What the original can settle (copied to docs/handoff/observer-checks.md):
    holding what.
 3. **Whether a set trait holds.** `SetUIFloat` on a trait that has operators (a HUD
    piece's `x`), then change what it reads (a screen size change will do), and read it
-   again.
+   again. [hypothesis, 2026-12-04, from a mod's behaviour in the original: Forced Entry
+   hides its HUD bar with `SetUIFloat … visible 0` while the bar's `visible` copies HUD
+   pieces that the original writes to 0 under every menu (hud.md §14.3); the bar stays
+   hidden there after a menu closes, so the script's value outlasts the change.] Since
+   then the script setters (`SetUIFloat`, `SetUIFloatAlt`, `SetUIString`, `SetUIStringEx`,
+   `SetUIStringAlt`, `ModUIFloat`) drop the trait's expression (`fnv_ui::Ui::set_by_script`);
+   the engine's own writes keep it. Still worth the capture to confirm.
 4. **Whether SetUIFloat makes a missing trait.** `SetUIFloat "HUDMainMenu/_NewTrait" 5`
    then `GetUIFloat` on it.
 5. **What the deprecated forms' "children tiles bug" is.** The wiki says SetUIFloat,

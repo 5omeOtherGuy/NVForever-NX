@@ -238,11 +238,13 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
             Some(Value::Str(s)) => s.clone(),
             _ => String::new(),
         }),
-        "setuifloat" => yes(g.ui_tree.set_counted(&path, fnv_ui::Count::FromFirst, Value::Num(num(args, 1)))),
-        "setuifloatalt" => yes(g.ui_tree.set_float(&path, num(args, 1))),
-        "setuistring" | "setuistringex" => yes(g.ui_tree.set_counted(&path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
-        "setuistringalt" => yes(g.ui_tree.set_string(&path, &text_cow(args, 1))),
-        "moduifloat" => yes(g.ui_tree.mod_float(&path, num(args, 1))),
+        // A script's write keeps its value over the trait's file expression
+        // (`fnv_ui::Ui::set_by_script`) [hypothesis: as the original, menu-xml.md §6 q3].
+        "setuifloat" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromFirst, Value::Num(num(args, 1)))),
+        "setuifloatalt" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromLast, Value::Num(num(args, 1)))),
+        "setuistring" | "setuistringex" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
+        "setuistringalt" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromLast, Value::Str(text_cow(args, 1).into_owned()))),
+        "moduifloat" => yes(g.ui_tree.mod_float_by_script(&path, num(args, 1))),
         // MCM's shorthands for the traits of `StartMenu/MCM/*:child/*:grandchild/setting`
         // [documented: SetMCMFloat and SetMCMString give the SetUIFloat and SetUIString
         // they equal]. A trait that is not there reads 0, not GetUIFloat's -999 [observed:

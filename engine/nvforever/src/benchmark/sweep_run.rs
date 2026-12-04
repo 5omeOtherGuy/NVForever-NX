@@ -32,13 +32,24 @@ const SETTLE_FRAMES: u32 = 2;
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// GPU timestamps arrive a few frames late (runtime.rs's drain).
 const GPU_DRAIN: Duration = Duration::from_millis(500);
-/// The measuring stops here, so the short run with its loading stays within its stated
-/// ceiling of ten minutes; the variants left are listed as not measured, and a last baseline
-/// is still measured.
-pub(crate) const MEASURE_CEILING: Duration = Duration::from_secs(9 * 60);
+/// The short run's stated ceiling, from the engine process's launch [design, #5229].
+pub(crate) const CEILING: Duration = Duration::from_secs(600);
+/// The last baseline's settle limit once the deadline has passed.
+const LATE_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest the process runs after [`DEADLINE`]: a window under way with its drain, then
+/// the last baseline's settle at the late limit, its window and drain (nothing is measured
+/// again and no variant begins after the deadline).
+pub(crate) const AFTER_DEADLINE: Duration = WINDOW.saturating_add(GPU_DRAIN).saturating_add(LATE_SETTLE_TIMEOUT).saturating_add(WINDOW).saturating_add(GPU_DRAIN);
+/// From the process's launch (its loading and warm-up included): no variant begins or settles,
+/// and no window is measured again, after this; the variants left are listed as not measured
+/// and the last baseline is measured, so the run ends within [`CEILING`] with time to spare
+/// for writing the results ([`WRITE_MARGIN`]): 9 min 30 s.
+pub(crate) const DEADLINE: Duration = CEILING.saturating_sub(AFTER_DEADLINE).saturating_sub(WRITE_MARGIN);
+/// Time kept after the last window for writing the results and ending the process.
+const WRITE_MARGIN: Duration = Duration::from_secs(13);
 
-/// Why variants are left when the measuring reached [`MEASURE_CEILING`].
-const CEILING: &str = "the short run's ten-minute ceiling was reached first";
+/// Why variants are left when the deadline is reached.
+const CEILING_REASON: &str = "the short run's ten-minute ceiling was reached first";
 
 #[derive(Clone, Copy, Debug)]
 enum Stage {
@@ -48,8 +59,8 @@ enum Stage {
     Settle { since: Instant, gate_frames: u32 },
     /// The window is open: when it began, the pipelines asked for then, whether any was busy.
     Measure { start: Instant, asked: u32, busy: bool },
-    /// The window is shut; GPU samples still come in.
-    Drain { end: Instant, compiled: bool },
+    /// The window is shut; GPU samples still come in (and the gate's late readings).
+    Drain { end: Instant, asked: u32, compiled: bool },
 }
 
 #[derive(Resource)]
@@ -63,8 +74,11 @@ struct SweepRun {
     results: Vec<Step>,
     not_measured: Vec<NotMeasured>,
     began: Instant,
+    /// The process's launch plus [`DEADLINE`].
+    deadline: Instant,
     baseline_rows: std::collections::BTreeMap<String, String>,
-    /// What the upscaler did not draw of the request at the baseline, if anything.
+    /// What the upscaler did not draw of the request at the baseline, if anything, as
+    /// `UpscalerStatus::describe` says it ([`upscaler_drawn`]).
     upscaler_at_baseline: Option<String>,
 }
 
@@ -86,38 +100,55 @@ fn drive(world: &mut World) {
     match run.stage {
         Stage::Apply => apply(world, &mut run, now),
         Stage::Settle { since, gate_frames } => {
+            let late = now >= run.deadline;
             let streamed = world.resource::<crate::world::Streamer>().settled && world.resource::<crate::lod::LodState>().gen_pending() == 0;
-            if streamed && settled_for_window(now - since, gate.frames().saturating_sub(gate_frames), gate.busy()) {
-                if let Some(why) = run.step_variant().and_then(|_| upscaler_changed(world, run.upscaler_at_baseline.as_deref())) {
+            if late && !run.at_last() {
+                // Past the deadline only the last baseline is measured.
+                run.stop_at_deadline(world, now);
+            } else if streamed && settled_for_window(now - since, gate.frames().saturating_sub(gate_frames), gate.busy()) {
+                let skip = run.step_variant().and_then(|_| upscaler_skip(upscaler_drawn(world), run.upscaler_at_baseline.as_deref()));
+                if let Some(why) = skip {
                     run.skip_step(world, why);
                 } else {
                     world.resource_mut::<Runtime>().begin_window(now);
                     run.stage = Stage::Measure { start: now, asked: gate.asked(), busy: false };
                 }
-            } else if now - since >= SETTLE_TIMEOUT {
-                let why = format!("did not settle within {} s ({} pipelines still compiling)", SETTLE_TIMEOUT.as_secs(), gate.busy());
-                if run.step_variant().is_none() {
+            } else if settle_timed_out(now - since, late.then(|| now - since.max(run.deadline))) {
+                let limit = if late { LATE_SETTLE_TIMEOUT } else { SETTLE_TIMEOUT };
+                let why = format!("did not settle within {} s ({} pipelines still compiling)", limit.as_secs(), gate.busy());
+                if run.step_variant().is_some() {
+                    run.skip_step(world, why);
+                } else if late {
+                    // The last baseline past the deadline: the report goes without it.
+                    info!("benchmark sweep: the last baseline {why}; the results go without it");
+                    run.at = run.steps.len();
+                } else {
                     error!("benchmark sweep: a baseline {why}");
                     world.write_message(AppExit::error());
                     return;
                 }
-                run.skip_step(world, why);
             }
         }
         Stage::Measure { start, asked, busy } => {
             let busy = busy || gate.busy() > 0;
             if now - start >= WINDOW {
                 world.resource_mut::<Runtime>().end_window(now);
-                run.stage = Stage::Drain { end: now, compiled: busy || gate.asked() != asked };
+                run.stage = Stage::Drain { end: now, asked, compiled: busy || gate.asked() != asked };
             } else {
                 run.stage = Stage::Measure { start, asked, busy };
             }
         }
-        Stage::Drain { end, compiled } => {
-            if now - end >= GPU_DRAIN {
+        Stage::Drain { end, asked, compiled } => {
+            // The main world's reading may be a frame or two old (pipeline_gate.rs): a compile
+            // that began at the window's end shows only now.
+            let compiled = compiled || gate.asked() != asked || gate.busy() > 0;
+            if now - end < GPU_DRAIN {
+                run.stage = Stage::Drain { end, asked, compiled };
+            } else {
                 let (frames, gpu) = world.resource_mut::<Runtime>().take_window();
                 let measurement = Measurement::from_window(&frames, &gpu);
-                if sweep_report::measure_again(compiled, run.remeasured) {
+                // Past the deadline nothing is measured again: the window is kept, marked.
+                if sweep_report::measure_again(compiled, run.remeasured) && now < run.deadline {
                     run.remeasured += 1;
                     info!("benchmark sweep: a pipeline compiled during the window of {}; measured again", run.step_name());
                     run.stage = Stage::Settle { since: now, gate_frames: gate.frames() };
@@ -142,6 +173,16 @@ pub(crate) fn settled_for_window(since: Duration, gate_frames: u32, busy: u32) -
     since >= SETTLE_MIN && gate_frames >= SETTLE_FRAMES && busy == 0
 }
 
+/// Whether a settle has waited too long: [`SETTLE_TIMEOUT`] since the change, or once past
+/// the deadline (`since_deadline`: the wait counted from the later of the change and the
+/// deadline) [`LATE_SETTLE_TIMEOUT`].
+pub(crate) fn settle_timed_out(since: Duration, since_deadline: Option<Duration>) -> bool {
+    match since_deadline {
+        Some(late) => late >= LATE_SETTLE_TIMEOUT,
+        None => since >= SETTLE_TIMEOUT,
+    }
+}
+
 /// The plan, from the rows as they stand after warm-up (the upscaler's status exists by then),
 /// and the steps; the plan's left-out rows are the report's first not-measured entries.
 fn start(world: &mut World) {
@@ -157,8 +198,10 @@ fn start(world: &mut World) {
         plan.skipped.len(),
         WINDOW.as_secs()
     );
+    let deadline = world.resource::<Runtime>().launched() + DEADLINE;
     let run = SweepRun {
-        upscaler_at_baseline: upscaler_changed(world, None),
+        upscaler_at_baseline: upscaler_drawn(world),
+        deadline,
         baseline_rows: crate::settings::benchmark_texts(world),
         plan,
         rows,
@@ -181,18 +224,9 @@ fn apply(world: &mut World, run: &mut SweepRun, now: Instant) {
         run.stage = Stage::Settle { since: now, gate_frames };
         return;
     };
-    if now - run.began >= MEASURE_CEILING {
-        // The variants left are listed; the last baseline is still measured.
-        let last = run.steps.len() - 1;
-        for step in run.at..last {
-            if let Some(v) = run.steps[step] {
-                let row = run.plan.variants[v].row();
-                run.not_measured.push(NotMeasured { key: row.key.to_owned(), choice: Some(row.text.clone()), reason: CEILING.into() });
-            }
-        }
-        info!("benchmark sweep: {CEILING}; {} variants left", last - run.at);
-        run.at = last;
-        run.stage = Stage::Settle { since: now, gate_frames };
+    if now >= run.deadline {
+        // Nothing of it is set yet; the variants left are listed, the last baseline measured.
+        run.stop_at_deadline(world, now);
         return;
     }
     let changes = run.plan.variants[v].changes.clone();
@@ -220,6 +254,31 @@ fn apply(world: &mut World, run: &mut SweepRun, now: Instant) {
 impl SweepRun {
     fn step_variant(&self) -> Option<usize> {
         self.steps.get(self.at).copied().flatten()
+    }
+
+    /// The step is the last baseline.
+    fn at_last(&self) -> bool {
+        self.at + 1 >= self.steps.len()
+    }
+
+    /// The deadline has passed: the step's rows go back (a variant still settling), this and
+    /// every variant left are listed as not measured, and the last baseline follows.
+    fn stop_at_deadline(&mut self, world: &mut World, now: Instant) {
+        if let (Some(v), Stage::Settle { .. }) = (self.step_variant(), self.stage) {
+            let changes = self.plan.variants[v].changes.clone();
+            restore(world, &self.rows, &changes);
+        }
+        let last = self.steps.len() - 1;
+        let left: Vec<usize> = self.steps[self.at..last].iter().flatten().copied().collect();
+        for v in &left {
+            let row = self.plan.variants[*v].row();
+            self.not_measured.push(NotMeasured { key: row.key.to_owned(), choice: Some(row.text.clone()), reason: CEILING_REASON.into() });
+        }
+        info!("benchmark sweep: {CEILING_REASON}; {} variants left", left.len());
+        self.remeasured = 0;
+        self.at = last;
+        let gate_frames = world.resource::<crate::pipeline_gate::PipelineGate>().frames();
+        self.stage = Stage::Settle { since: now, gate_frames };
     }
 
     /// The step as the log names it.
@@ -310,14 +369,21 @@ fn set_value(world: &mut World, key: &str, value: &Value) -> Result<(), String> 
     Ok(())
 }
 
-/// What the upscaler does not draw of the request, when it differs from `at_baseline`: a
-/// choice that cannot draw here (FSR without its support, review point 3) or DLSS until a
-/// restart (review point 4). The plan leaves such choices out already (sweep.rs
-/// `upscaler_reach`); this catches what the plan could not see.
-fn upscaler_changed(world: &World, at_baseline: Option<&str>) -> Option<String> {
+/// What the upscaler does not draw of the request now, as `UpscalerStatus::describe` says it;
+/// `None` while the request draws: a choice that cannot draw here (FSR without its support,
+/// review point 3) or DLSS until a restart (review point 4).
+fn upscaler_drawn(world: &World) -> Option<String> {
     let requested = world.get_resource::<crate::graphics::Graphics>()?.upscaler;
     let status = world.get_resource::<crate::upscaler::UpscalerStatus>()?;
-    let now = (status.effective() != requested || status.restart_pending()).then(|| status.describe(requested));
+    (status.effective() != requested || status.restart_pending()).then(|| status.describe(requested))
+}
+
+/// Why a variant is not measured for its upscaler: what it does not draw (`now`, from
+/// [`upscaler_drawn`]) differs from the baseline's. A request the baseline could not draw
+/// either, unchanged, is no reason (a stored DLSS on a card without it): the variant measures
+/// the row it changes. The plan leaves such choices out already (sweep.rs `upscaler_reach`);
+/// this catches what the plan could not see.
+pub(crate) fn upscaler_skip(now: Option<String>, at_baseline: Option<&str>) -> Option<String> {
     match (now, at_baseline) {
         (Some(now), Some(before)) if now == before => None,
         (Some(now), _) => Some(format!("the upscaler asked for does not draw: {now}")),
@@ -352,6 +418,8 @@ fn finish(world: &mut World, run: SweepRun) {
         width_px: c.width_px,
         height_px: c.height_px,
     });
+    // The performance overlay as `--benchmark-overlay` set it, drawn in every window.
+    let overlay = runtime.conditions().is_some_and(|c| c.overlay);
     let measured = run.results.iter().filter(|s| s.variant.is_some()).count();
     let elapsed = run.began.elapsed();
     let raw = Raw {
@@ -367,6 +435,7 @@ fn finish(world: &mut World, run: SweepRun) {
         headings: run.plan.headings.iter().map(|(h, why)| ((*h).to_owned(), why.clone())).collect(),
         window_s: WINDOW.as_secs_f64(),
         elapsed_s: elapsed.as_secs_f64(),
+        overlay,
     };
     let path = path.to_owned();
     info!("benchmark sweep: done: {measured} of {} variants measured in {:.0} s", run.plan.variants.len(), elapsed.as_secs_f64());
@@ -389,8 +458,32 @@ mod tests {
     }
 
     #[test]
-    fn the_stated_ceiling_leaves_time_for_loading() {
-        assert!(MEASURE_CEILING < Duration::from_secs(600));
-        assert!(WINDOW + SETTLE_MIN + GPU_DRAIN < Duration::from_secs(10), "a step stays short");
+    fn the_run_ends_within_its_ceiling_and_before_the_driver_gives_up() {
+        // After the deadline: at most a window under way, then the last baseline at the late
+        // settle limit; then the results are written.
+        assert_eq!(AFTER_DEADLINE, Duration::from_secs(17));
+        assert_eq!(DEADLINE, Duration::from_secs(570), "9 min 30 s, as the docs say");
+        assert!(DEADLINE + AFTER_DEADLINE + Duration::from_secs(10) <= CEILING, "time left to write the results");
+        // The driver kills the process at its scene deadline, losing the results.
+        assert!(CEILING < super::super::deadline(1));
+        // Settles: the usual limit before the deadline, the short one counted from it after.
+        let s = Duration::from_secs;
+        assert!(!settle_timed_out(s(59), None) && settle_timed_out(s(60), None));
+        assert!(!settle_timed_out(s(59), Some(s(9))), "a late settle that began before the deadline waits from the deadline");
+        assert!(settle_timed_out(s(12), Some(s(10))));
+    }
+
+    #[test]
+    fn an_unchanged_upscaler_that_does_not_draw_skips_nothing() {
+        let stored = "DLSS Quality asked for, Off draws (dlss-unsupported)";
+        // A stored request this card cannot draw: every variant that leaves it measures.
+        assert_eq!(upscaler_skip(Some(stored.to_owned()), Some(stored)), None);
+        // A variant that asks for another it cannot draw: not measured, said why.
+        let other = "FSR 3.1 Quality asked for, Off draws (fsr-unsupported)";
+        assert_eq!(upscaler_skip(Some(other.to_owned()), Some(stored)).as_deref(), Some(format!("the upscaler asked for does not draw: {other}").as_str()));
+        assert_eq!(upscaler_skip(Some(other.to_owned()), None).as_deref(), Some(format!("the upscaler asked for does not draw: {other}").as_str()));
+        // One that draws (the upscaler off, say): measured.
+        assert_eq!(upscaler_skip(None, Some(stored)), None);
+        assert_eq!(upscaler_skip(None, None), None);
     }
 }

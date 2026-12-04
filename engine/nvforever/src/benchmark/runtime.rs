@@ -255,6 +255,12 @@ impl Runtime {
         (std::mem::take(&mut self.frames), std::mem::take(&mut self.gpu_samples))
     }
 
+    /// When the scene began loading: the process's launch for the first scene (the sweep's
+    /// ceiling counts from it).
+    pub(super) fn launched(&self) -> Instant {
+        self.launched
+    }
+
     /// The conditions noted when warm-up ended.
     pub(super) fn conditions(&self) -> Option<&Conditions> {
         self.conditions.as_ref()
@@ -641,7 +647,11 @@ pub(super) fn tick(
                 };
             }
             Phase::Sweep => {
-                // Inside a window only, kept as a measured frame is; the camera stays.
+                // The camera held at the scene's first key every frame, as a measured path
+                // poses it, so no input moves the view between windows.
+                let (mut transform, mut cam, _) = camera.single_mut().map_err(|e| e.to_string())?;
+                pose(&mut transform, &mut cam, run.scene().waypoints[0]);
+                // Inside a window only, kept as a measured frame is.
                 if let Some(mut w) = run.window {
                     if w.end.is_none() {
                         run.push_frame(&inputs, cpu, w.previous, now)?;

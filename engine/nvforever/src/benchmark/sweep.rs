@@ -117,7 +117,10 @@ pub(crate) const DISPLAY_HEADINGS: &[(&str, Option<&str>)] = &[
     ),
     ("Interface", Some("the game's interface, which a benchmark does not draw")),
     ("Colours", Some("the game's interface, which a benchmark does not draw")),
-    ("Performance Overlay", Some("the performance overlay, which a benchmark does not draw")),
+    (
+        "Performance Overlay",
+        Some("its rows are not registered in a benchmark: the overlay stays as --benchmark-overlay sets it (drawn by default) in every measurement"),
+    ),
 ];
 
 /// Why a Display heading the table above does not name is left out.
@@ -309,6 +312,25 @@ fn fresh_parent_reason(parent: &Row) -> String {
 #[cfg(test)]
 pub(crate) fn plan(sections: &[Section], rows: &[Row], mode: Mode) -> Plan {
     plan_rows(sections, rows, mode, &[])
+}
+
+/// Whether the sweep takes a section's rows: the Graphics tab, and the Display headings
+/// [`DISPLAY_HEADINGS`] sweeps.
+fn swept_section(section: &Section) -> bool {
+    let placement = &section.placement;
+    match placement.tab {
+        "Display" => DISPLAY_HEADINGS.iter().any(|(h, why)| Some(*h) == placement.heading && why.is_none()),
+        tab => tab == SWEPT_TAB,
+    }
+}
+
+/// The keys of `--benchmark-sweep-rows` that name no row the sweep takes (any case), so a
+/// misspelt key is refused rather than measuring nothing.
+pub(crate) fn unknown_rows(sections: &[Section], only: &[String]) -> Vec<String> {
+    only.iter()
+        .filter(|k| !sections.iter().filter(|s| swept_section(s)).any(|s| s.keys.iter().any(|key| key.eq_ignore_ascii_case(k))))
+        .cloned()
+        .collect()
 }
 
 /// [`plan`] limited to the rows `only` names (`--benchmark-sweep-rows`; empty: every row). A
@@ -803,6 +825,13 @@ pub(crate) fn run(args: &crate::Args, line: &[String]) -> Result<(), String> {
     if measure && mode == Mode::Long {
         return Err("--benchmark-sweep long is not measured yet: --benchmark-sweep-plan prints its plan".into());
     }
+    let unknown = unknown_rows(nvf_play::settings_layout::SECTIONS, &args.benchmark_sweep_rows);
+    if !unknown.is_empty() {
+        return Err(format!(
+            "--benchmark-sweep-rows: {} is no row the sweep takes (the Graphics tab and Display's Upscaling and Anti-Aliasing rows, by their settings keys)",
+            unknown.join(", ")
+        ));
+    }
     if cfg!(target_os = "android") {
         return Err("benchmark runs require the desktop executable".into());
     }
@@ -1167,6 +1196,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
         let limited = parse(&["--benchmark-sweep", "--benchmark-sweep-rows", "bloom,fog"]).unwrap();
         assert_eq!(limited.benchmark_sweep_rows, ["bloom", "fog"]);
+        // A key the sweep does not take is refused before any process starts.
+        let misspelt = parse(&["--benchmark-sweep", "--benchmark-sweep-rows", "bloom,blom"]).unwrap();
+        let refused = run(&misspelt, &[]).unwrap_err();
+        assert!(refused.starts_with("--benchmark-sweep-rows: blom is no row the sweep takes"), "{refused}");
     }
 
     #[test]
@@ -1262,6 +1295,15 @@ mod tests {
         assert!(plan.variants.iter().find(|v| v.row().key == "t-switch").unwrap().reference_only);
         assert_eq!(reason(&plan, "t-list", None), Some(NOT_ASKED));
         assert_eq!(reason(&plan, "quality", None), Some("it sets other rows"), "left out for its own reason first");
+    }
+
+    #[test]
+    fn rows_the_sweep_does_not_take_are_named() {
+        let (sections, _) = fixture();
+        let only = |keys: &[&str]| keys.iter().map(|k| (*k).to_string()).collect::<Vec<_>>();
+        assert!(unknown_rows(&sections, &only(&["t-switch", "T-UPSCALE"])).is_empty(), "a Graphics row and a swept Display heading's, any case");
+        assert_eq!(unknown_rows(&sections, &only(&["t-swich", "t-display", "t-gameplay"])), ["t-swich", "t-display", "t-gameplay"], "a misspelt key, a left-out heading's row, another tab's");
+        assert!(unknown_rows(nvf_play::settings_layout::SECTIONS, &only(&["bloom", "anti-aliasing"])).is_empty(), "the smoke scenario's rows");
     }
 
     #[test]

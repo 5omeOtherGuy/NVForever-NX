@@ -488,7 +488,8 @@ baseline's, is listed as `the upscaler asked for does not draw: ...` and not ran
 | Display: Screen | The window is the benchmark's own (`--size`) |
 | Display: Frame Rate | A benchmark paces its own frames, uncapped, and runs none of the play mode's physics |
 | Display: Frame Generation and Latency | No generated frames; latency reduction changes when input shows, which a sweep does not measure |
-| Display: Interface, Colours, Performance Overlay | What a benchmark does not draw |
+| Display: Interface, Colours | What a benchmark does not draw |
+| Display: Performance Overlay | Its rows are not registered in a benchmark: the overlay stays as `--benchmark-overlay` sets it (drawn by default) in every measurement |
 
 The table is `benchmark/sweep.rs` (`SWEEP_ABSENT`, `SWEEP_FRESH`, `DISPLAY_HEADINGS`) over
 settings.rs `BENCHMARK_ABSENT`. A test keeps every row the sweep takes in the plan exactly
@@ -512,7 +513,10 @@ compared with it, whatever the merges above left, so a run measures it first.
 [design, #5229] `--benchmark-sweep` starts one engine process on `goodsprings-day`, a
 benchmark job with the rows registered as for the plan, and loads and warms up as a
 benchmark scene does. Then, instead of the camera path, the camera stands at the scene's
-first key (runtime.rs `Phase::Sweep`) and `benchmark/sweep_run.rs` plans the sweep from the
+first key, posed there every frame as a measured path poses it, so no key or mouse input
+moves the view (runtime.rs `Phase::Sweep`). The performance overlay is drawn in every window
+as `--benchmark-overlay` sets it (drawn by default), and both report files say which.
+`benchmark/sweep_run.rs` plans the sweep from the
 rows as they stand (the upscaler's status exists by then) and walks its steps: a baseline,
 four variants, a baseline, and so on, ending with a baseline. For each step:
 
@@ -523,21 +527,30 @@ four variants, a baseline, and so on, ending with a baseline. For each step:
 2. It waits until at least 1 s has passed, the pipeline gate has reported two render frames
    since the change and none pending, streaming has settled and no distant LOD is waiting
    (`SETTLE_MIN`, the same gate and streamer the warm-up reads); 60 s without that leaves
-   the variant not measured (a baseline that does not settle ends the run).
+   the variant not measured (a baseline that does not settle ends the run). A variant whose
+   upscaler request does not draw is not measured only when what does not draw differs from
+   the baseline's: a stored request this machine cannot draw, left as it is, skips nothing.
 3. A window of 3 s: runtime.rs keeps each frame as it keeps a measured frame (frame time, the
    split clock's main-thread and render-thread time) and the GPU samples recorded inside it
    (the whole frame, `zz:wall`, and each pass), waiting 0.5 s after it for late timestamps.
-   A window in which the gate counted a pipeline pending, or a new pipeline was asked for, is
+   A window in which the gate counted a pipeline pending, or a new pipeline was asked for
+   (read until the drain ends, for the main world's reading may be a frame or two old), is
    measured again, up to twice; a third such window is kept and marked `a pipeline still
    compiled`.
 4. The rows go back to their baseline values, the last set first.
 
-The run's measuring stops at nine minutes (`MEASURE_CEILING`), so with loading and warm-up
-the short run stays within its **stated ceiling of ten minutes**; variants left then are
-listed as `the short run's ten-minute ceiling was reached first`, and a last baseline is still
-measured. A step takes about 4.5 s (1 s settle at the least, 3 s window, 0.5 s drain); the
-measured length of a whole short run on one machine is still to be recorded here
-[hypothesis: under ten minutes for the Graphics rows registered today].
+The short run's **stated ceiling is ten minutes** from the engine process's launch, its
+loading and warm-up included (`sweep_run.rs` `CEILING`). After 9 min 30 s (`DEADLINE`) no
+variant begins, a variant still settling is put back, no window is measured again, and every
+variant left is listed as `the short run's ten-minute ceiling was reached first`; then only
+the last baseline is measured, with a 10 s settle limit counted from the deadline (it is left
+out of the results if it does not settle). What can run after the deadline is a window under
+way and that baseline, 17 s at most (`AFTER_DEADLINE`), so the process writes its results
+before ten minutes, well before the driver stops a job at fifteen (`deadline`), which would
+lose them. A unit test holds these numbers together. A step takes about 4.5 s (1 s settle at
+the least, 3 s window, 0.5 s drain); the measured length of a whole short run on one machine
+is still to be recorded here [hypothesis: under ten minutes for the Graphics rows registered
+today].
 
 [design] The noise rule: the baselines' **spread** (largest less smallest) is the noise, per
 time (frame, GPU, main thread, render thread). Each variant is compared with the mean of the
@@ -574,7 +587,8 @@ nothing).
 | `mode`, `baseline_source` | `short`; `defaults` or `stored` |
 | `scene`, `preset` | `goodsprings-day`; the look (`vanilla` unless `--graphics`) |
 | `machine` | `cpu`, `adapter`, `backend`, `driver`, `width_px`, `height_px` |
-| `window_s`, `duration_s` | Each window's length; the measuring's length |
+| `window_s`, `duration_s` | Each window's length; the measuring's length (after warm-up) |
+| `overlay` | Whether the performance overlay was drawn in every window (`--benchmark-overlay`) |
 | `noise_factor`, `floor_ms` | 2 and 0.2: the rule above |
 | `baseline_rows` | Every row a benchmark reads, at the baseline, as the INI would keep it |
 | `baselines` | Each baseline measurement, in order |

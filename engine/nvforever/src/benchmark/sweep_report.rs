@@ -187,6 +187,9 @@ pub(crate) struct Raw {
     pub headings: Vec<(String, String)>,
     pub window_s: f64,
     pub elapsed_s: f64,
+    /// The performance overlay drawn in every window, as `--benchmark-overlay` set it.
+    #[serde(default)]
+    pub overlay: bool,
 }
 
 /// One measured row in the report, against the baselines around it (or its reference).
@@ -241,6 +244,8 @@ pub(crate) struct SweepReport {
     pub machine: Machine,
     pub window_s: f64,
     pub duration_s: f64,
+    /// The performance overlay drawn in every window, as `--benchmark-overlay` set it.
+    pub overlay: bool,
     pub noise_factor: f64,
     pub floor_ms: f64,
     pub baseline_rows: BTreeMap<String, String>,
@@ -389,6 +394,7 @@ impl Raw {
             machine: self.machine,
             window_s: self.window_s,
             duration_s: self.elapsed_s,
+            overlay: self.overlay,
             noise_factor: NOISE_FACTOR,
             floor_ms: FLOOR_MS,
             baseline_rows: self.baseline_rows,
@@ -463,7 +469,12 @@ impl SweepReport {
             m.driver.as_deref().unwrap_or("unknown").trim()
         );
         let _ = writeln!(out, "- Window: {} x {}", m.width_px, m.height_px);
-        let _ = writeln!(out, "- Each measurement: {:.1} s; the run took {:.0} s", self.window_s, self.duration_s);
+        let _ = writeln!(out, "- Each measurement: {:.1} s; the measuring took {:.0} s", self.window_s, self.duration_s);
+        let _ = writeln!(
+            out,
+            "- Performance overlay: {} in every measurement (--benchmark-overlay)",
+            if self.overlay { "drawn" } else { "not drawn" }
+        );
         let _ = writeln!(
             out,
             "- Noise (the spread of {} baselines): frame {} ms, GPU {} ms, main thread {} ms, render thread {} ms. A change is real above {} times that and {} ms.\n",
@@ -641,6 +652,7 @@ mod tests {
             headings: vec![("Screen".into(), "the window is the benchmark's own (--size)".into())],
             window_s: 3.0,
             elapsed_s: 42.0,
+            overlay: true,
         }
     }
 
@@ -671,6 +683,7 @@ mod tests {
         assert!(md.contains("- quality: it sets other rows"), "{md}");
         assert!(md.contains("- Display > Screen: "), "{md}");
         assert!(md.contains("- the long run (--benchmark-sweep long): "), "{md}");
+        assert!(md.contains("- Performance overlay: drawn in every measurement (--benchmark-overlay)"), "{md}");
     }
 
     #[test]

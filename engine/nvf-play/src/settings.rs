@@ -620,6 +620,13 @@ impl Settings {
         self.11.contains(&key)
     }
 
+    /// Whether the game answers row `key`'s NEEDS rules itself ([`set_needs_in_game`]): its
+    /// greyed status is then this run's own answer, which the rows it needs may not decide
+    /// (nvforever's settings sweep checks it once those rows are set).
+    pub fn needs_in_game(&self, key: &str) -> bool {
+        self.10.iter().any(|(k, _)| *k == key)
+    }
+
     /// Every row's state as a number: [`Setting::value`], a list's chosen index (-1: not
     /// listed).
     pub fn values(&self, world: &World) -> Vec<f32> {

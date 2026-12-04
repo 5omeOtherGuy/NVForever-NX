@@ -2148,7 +2148,7 @@ fn with_choice(state: RowsState, choice: UpscalerChoice) -> RowsState {
 }
 
 /// The Upscaler row's choice of this name (any case).
-fn upscaler_named(name: &str) -> Option<Upscaler> {
+pub(crate) fn upscaler_named(name: &str) -> Option<Upscaler> {
     UPSCALERS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, u)| *u)
 }
 

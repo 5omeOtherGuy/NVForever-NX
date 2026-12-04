@@ -335,6 +335,8 @@ const MASTERS: [&str; 10] = [
 /// read from `schemas/` beside the program when it is there (the release archive).
 #[derive(Parser, Clone, Resource)]
 #[command(name = "nvforever", version)]
+// What --benchmark-out goes with: a benchmark or a settings sweep.
+#[command(group(clap::ArgGroup::new("benchmark_runs").args(["benchmark", "benchmark_sweep"]).multiple(true)))]
 struct Args {
     /// On Windows, use the parent terminal or open a console for this game run.
     #[cfg(windows)]
@@ -726,8 +728,8 @@ struct Args {
     /// Benchmark with placed actors and their NPC packages active.
     #[arg(long, requires = "benchmark")]
     benchmark_actors: bool,
-    /// Write benchmark reports to this new directory.
-    #[arg(long, requires = "benchmark")]
+    /// Write benchmark reports (or a settings sweep's) to this new directory.
+    #[arg(long, requires = "benchmark_runs")]
     benchmark_out: Option<PathBuf>,
     /// Save one screenshot per scene and preset after the measured path.
     #[arg(long, requires = "benchmark")]
@@ -763,8 +765,9 @@ struct Args {
     benchmark_quality: Option<benchmark::QualityArg>,
     /// A settings sweep: a baseline, then each Graphics row (and Display's upscaling and
     /// anti-aliasing rows) changed alone. short (the default): the list and slider ends at
-    /// one scene; long: every choice, restart rows in processes of their own. Only the plan
-    /// exists so far: give --benchmark-sweep-plan.
+    /// one scene, measured, writing sweep.json and sweep.md (a stated ceiling of ten minutes);
+    /// long: every choice, restart rows in processes of their own, planned only so far
+    /// (--benchmark-sweep-plan).
     /// It refuses what --benchmark refuses (its engine process is a benchmark job).
     #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "short", value_name = "short|long", conflicts_with_all = [
         "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
@@ -782,6 +785,10 @@ struct Args {
     /// Graphics and Display rows (only read), as --benchmark-settings stored reads them.
     #[arg(long, value_enum, requires = "benchmark_sweep")]
     benchmark_sweep_baseline: Option<benchmark::SweepBaseline>,
+    /// With --benchmark-sweep: only these rows (settings keys, comma-separated), each with the
+    /// rows it needs; the others are listed as left out. For a quick check (the smoke test).
+    #[arg(long, value_delimiter = ',', value_name = "KEY,...", requires = "benchmark_sweep")]
+    benchmark_sweep_rows: Vec<String>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1395,8 +1402,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The settings sweep's driver; its engine process is a benchmark job (`--benchmark-job`).
     // Its options without it are refused here too: with no mode on the line the default mode's
     // `--play` makes clap drop their `requires`.
-    if args.benchmark_sweep.is_none() && (args.benchmark_sweep_plan || args.benchmark_sweep_baseline.is_some()) {
-        return benchmark::exit_status(Err("--benchmark-sweep-plan and --benchmark-sweep-baseline need --benchmark-sweep".into()));
+    if args.benchmark_sweep.is_none() && (args.benchmark_sweep_plan || args.benchmark_sweep_baseline.is_some() || !args.benchmark_sweep_rows.is_empty()) {
+        return benchmark::exit_status(Err("--benchmark-sweep-plan, --benchmark-sweep-baseline and --benchmark-sweep-rows need --benchmark-sweep".into()));
     }
     if args.benchmark_sweep.is_some() && !args.benchmark_job {
         return benchmark::exit_status(benchmark::sweep::run(&args, &line));

@@ -5,6 +5,8 @@ mod path;
 mod report;
 mod runtime;
 pub(crate) mod sweep;
+mod sweep_report;
+mod sweep_run;
 mod torture;
 mod upload;
 
@@ -224,10 +226,11 @@ pub(crate) struct Job {
     /// them (sent: the scene process cannot see the test aid's folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<QualityJob>,
-    /// `--benchmark-sweep --benchmark-sweep-plan`: the process prints the sweep's plan once
-    /// the rows are registered and exits before anything is measured (sweep.rs).
+    /// `--benchmark-sweep`: the process plans the settings sweep once the rows are registered,
+    /// then prints the plan and exits (`--benchmark-sweep-plan`) or measures it after warm-up
+    /// (sweep.rs, sweep_run.rs).
     #[serde(default)]
-    sweep_plan: Option<sweep::PlanRequest>,
+    sweep: Option<sweep::Request>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -329,24 +332,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         );
         job
     });
-    let out = match &args.benchmark_out {
-        Some(path) => path.clone(),
-        None => fnv_install::EngineHome::default_root()
-            .ok_or("benchmark output requires --benchmark-out when no engine home is available")?
-            .join("benchmarks")
-            .join(uuid::Uuid::new_v4().to_string()),
-    };
-    let out = std::path::absolute(&out).map_err(|e| e.to_string())?;
-    fnv_install::guard_write(&out, Some(&install)).map_err(|e| e.to_string())?;
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::create_dir(&out).map_err(|e| {
-        format!(
-            "benchmark requires a new output directory ({}): {e}",
-            out.display()
-        )
-    })?;
+    let out = output_dir(args, &install)?;
     if args.benchmark_screenshots {
         std::fs::create_dir(out.join("screenshots")).map_err(|e| e.to_string())?;
     }
@@ -420,7 +406,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 stored,
                 overlay: true,
                 quality: quality.clone(),
-                sweep_plan: None,
+                sweep: None,
             };
             run_job(&executable, &line[1..], &job, &label)?;
             for scene in &job.scenes {
@@ -517,6 +503,30 @@ fn run_job(executable: &std::path::Path, args: &[String], job: &Job, label: &str
     }
 }
 
+/// The run's new output folder: `--benchmark-out`, else a new one under the engine home's
+/// `benchmarks`; never in the game folder (`fnv_install::guard_write`).
+fn output_dir(args: &Args, install: &fnv_install::GameInstall) -> Result<PathBuf, String> {
+    let out = match &args.benchmark_out {
+        Some(path) => path.clone(),
+        None => fnv_install::EngineHome::default_root()
+            .ok_or("benchmark output requires --benchmark-out when no engine home is available")?
+            .join("benchmarks")
+            .join(uuid::Uuid::new_v4().to_string()),
+    };
+    let out = std::path::absolute(&out).map_err(|e| e.to_string())?;
+    fnv_install::guard_write(&out, Some(install)).map_err(|e| e.to_string())?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::create_dir(&out).map_err(|e| {
+        format!(
+            "benchmark requires a new output directory ({}): {e}",
+            out.display()
+        )
+    })?;
+    Ok(out)
+}
+
 fn revision() -> Result<String, &'static str> {
     let built = std::env::current_exe()
         .and_then(std::fs::metadata)
@@ -539,7 +549,7 @@ impl Job {
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
         job.check(args.benchmark_actors)?;
         job.stored =
-            args.benchmark_settings == Some(SettingsSource::Stored) || job.sweep_plan.is_some();
+            args.benchmark_settings == Some(SettingsSource::Stored) || job.sweep.is_some();
         job.overlay = args.benchmark_overlay.unwrap_or_default() == Overlay::On;
         let first = &job.scenes[0].scene;
         let start = first.waypoints[0];
@@ -608,6 +618,12 @@ impl Job {
         self.torture.is_some()
     }
 
+    /// A settings sweep that measures: after warm-up the process stands at the first key and
+    /// the sweep drives it (sweep_run.rs), instead of the scene's path.
+    pub(crate) fn sweeps(&self) -> bool {
+        self.sweep.as_ref().is_some_and(|s| s.measure)
+    }
+
     /// `--benchmark-settings stored`, or a settings sweep: the rows are registered.
     pub(crate) fn stored_settings(&self) -> bool {
         self.stored
@@ -628,8 +644,9 @@ impl Job {
     pub(crate) fn reads_ini(&self) -> bool {
         self.stored
             && self
-                .sweep_plan
-                .is_none_or(|plan| plan.baseline == sweep::Baseline::Stored)
+                .sweep
+                .as_ref()
+                .is_none_or(|sweep| sweep.baseline == sweep::Baseline::Stored)
     }
 
     /// Without the TTW masters every scene of the job is written as skipped.
@@ -816,18 +833,24 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
                 .before(nvf_play::settings::fix_smooth_terrain),
         );
     }
-    let sweep_plan = job.sweep_plan;
+    let sweep = job.sweep.clone();
     app.add_plugins(crate::pipeline_gate::PipelineGatePlugin)
         .init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
         .insert_resource(bevy::winit::WinitSettings::continuous())
         .add_systems(Update, runtime::tick.before(crate::fly::fly));
-    if let Some(request) = sweep_plan {
-        // The plan from the rows as registered and read, then the process ends (sweep.rs).
-        app.insert_resource(request).add_systems(
-            PostStartup,
-            sweep::print_plan.after(nvf_play::settings::apply_stored),
-        );
+    if let Some(request) = sweep {
+        if request.measure {
+            // Planned once warm-up is over, then measured row by row (sweep_run.rs).
+            app.insert_resource(request);
+            sweep_run::install(app);
+        } else {
+            // The plan from the rows as registered and read, then the process ends (sweep.rs).
+            app.insert_resource(request).add_systems(
+                PostStartup,
+                sweep::print_plan.after(nvf_play::settings::apply_stored),
+            );
+        }
     } else if stored {
         // The rows as the INI left them, once read (settings.rs `register_for_benchmark`):
         // nothing in the run changes them after.
@@ -874,7 +897,7 @@ fn test_job(selection: &str, process: Process) -> Job {
         stored: false,
         overlay: true,
         quality: None,
-        sweep_plan: None,
+        sweep: None,
     }
 }
 

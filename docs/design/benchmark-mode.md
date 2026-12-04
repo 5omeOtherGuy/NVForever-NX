@@ -367,16 +367,25 @@ the choice yet: it comes with the page (#5388) in a later change.
 ## Settings sweep
 
 [design, #5229] A settings sweep measures what each graphics row costs on the machine it runs
-on: a baseline, then each row changed alone. **So far only its plan exists**: which rows are
-changed, to which values, in what order, and which are left out and why. Nothing applies a
-row or measures a frame yet, and `--benchmark-sweep` without `--benchmark-sweep-plan` fails
-with `not implemented yet: only --benchmark-sweep-plan`, so an unmeasured run is never
-taken for a sweep.
+on: a baseline, then each row changed alone. The **short run** is measured
+([Measuring](#measuring-the-short-run)) and writes `sweep.json` and `sweep.md`; the **long
+run** has only its plan so far (`--benchmark-sweep long` without `--benchmark-sweep-plan`
+fails with `--benchmark-sweep long is not measured yet`). `--benchmark-sweep-plan` prints
+either run's plan and measures nothing: which rows are changed, to which values, in what
+order, and which are left out and why.
 
 ```text
+nvforever --benchmark-sweep
+nvforever --benchmark-sweep --benchmark-sweep-rows bloom,anti-aliasing --benchmark-out sweep-1
 nvforever --benchmark-sweep --benchmark-sweep-plan
 nvforever --benchmark-sweep long --benchmark-sweep-plan --benchmark-sweep-baseline stored
 ```
+
+`--benchmark-sweep-rows KEY,...` limits a run (or a plan) to the rows named by their
+settings keys, each with the rows it needs; the others are listed as `not in
+--benchmark-sweep-rows`. It is for a quick check, the smoke scenario among them; a table for
+#5197 is a whole run. `--benchmark-out` names the new output folder as for a benchmark
+(default: a new folder under the engine home's `benchmarks`).
 
 [design] `--benchmark-sweep` is a mode of its own (`short` when given bare, or `long`) and
 picks its own scenes, so it refuses `--benchmark`, and what `--benchmark` refuses (`--cell`,
@@ -429,7 +438,14 @@ row is greyed while DLSS does not draw, the FSR library while FSR does not, anti
 while an upscaler does), so the row is planned and its line says
 `greyed at the baseline (<reason>): checked once the rows it needs are set`; a reason of its
 own that survives the change (the FSR library with `NVF_FFX_API=0`) shows only when the
-measuring run sets it.
+measuring run sets it, which then lists the variant as `still greyed once the rows it needs
+are set: <reason>`. For a row whose rules the game answers itself
+(`nvf_play::settings::set_needs_in_game`: eye adaptation, terrain parallax, Sun shafts) the
+checked reason is that answer, not only its module's: it may hold whatever the needed rows
+say (Sun shafts yield to the light in the air). A needed row that is on at the baseline but
+greyed itself (its own reason, or a rule of its own that fails) leaves its dependant out,
+`needs <row>, which is on but greyed here: <reason>`: what it switches does not draw, so a
+change under it would read as costing nothing.
 
 [design] Rows read once at the start (`nvf_play::settings::set_applies_at_start`): Smooth
 terrain, Authored materials, Reflections on authored materials, Physical lighting,
@@ -440,8 +456,24 @@ the reverse: over the benchmark's rows, and over the scale rows in nvf-play; the
 is marked but under no test. The short run lists these rows as `needs a restart; measured in
 the long run`, and a live row that needs one of them as `needs <row>, which needs a restart;
 measured in the long run`; the long run plans them, and every row that needs one of them, in
-a process of its own, against a baseline measured the same way. Anisotropic filtering counts as one too: it applies to the textures
-loaded after the change, so a process that switches it measures the ones it loaded before.
+a process of its own, against a baseline measured the same way. Anisotropic filtering counts
+as one too: it applies to the textures loaded after the change, so a process that switches it
+measures the ones it loaded before. The short run gives it, and a row that needs it, that
+reason (`needs Anisotropic filtering, which applies to textures loaded after the change;
+measured in the long run`), not a restart.
+
+[design] The Upscaler row's choices are held to what draws in this run, by the rule
+`upscaler::resolve` uses (`sweep.rs` `upscaler_reach`): FSR 3.1 or SGSR 2 where they cannot
+run here (the row itself holds only DLSS and SGSR 2 out of reach, so FSR would otherwise be
+planned and measured as native drawing), and DLSS while Streamline was not loaded at the start
+(`DLSS needs a restart in this run (Streamline was not loaded at the start); measured in the
+long run`), where picking it changes nothing until a restart. The session is the upscaler
+status's once the first frame made it; the plan of `--benchmark-sweep-plan`, printed before
+that, reads the FSR and SGSR 2 supports as they stand at `PostStartup`, a support not decided
+yet counting as there [hypothesis: whether they are decided by then is not checked; a measured
+run plans after warm-up, so it is not affected]. The measuring run checks
+again after each change: a variant whose upscaler request does not draw, unlike the
+baseline's, is listed as `the upscaler asked for does not draw: ...` and not ranked.
 
 | Left out | Why |
 | --- | --- |
@@ -465,11 +497,6 @@ decision, a stale `DISPLAY_HEADINGS` entry or a layout row no benchmark register
 new Graphics row, which is swept. Another keeps each key of `SWEEP_ABSENT` and `SWEEP_FRESH`
 a row the sweep takes.
 
-[design] Known gap for the slice that measures: the Upscaler row's DLSS choice counts as in
-reach while Streamline is not loaded, when picking it waits for a restart
-(`upscaler::UpscalerStatus::restart_pending`, the row's `DLSS (restart)`); the registry says
-so only once it is picked, so the plan cannot tell it from a live choice.
-
 [design] The plan prints each variant in order (`variant 3: bloom = On (Bloom; baseline
 Off), against the baseline`, with the needed rows, the variant it is compared with and
 `in a process of its own` where so), then each row or choice left out with its reason, each
@@ -477,8 +504,88 @@ Display heading left out, a counts line (`sweep plan: N variants (R references, 
 process of their own), …`) and an estimate: per scene and pass its variants and the
 baselines between them, a baseline at the start and after every four variants (and as many
 again for the variants in processes of their own), times the scenes and passes. The
-estimate counts measurements, not minutes; the short run's measured length is for the
-slice that measures.
+estimate counts measurements, not minutes. Each reference is placed before the variants
+compared with it, whatever the merges above left, so a run measures it first.
+
+### Measuring the short run
+
+[design, #5229] `--benchmark-sweep` starts one engine process on `goodsprings-day`, a
+benchmark job with the rows registered as for the plan, and loads and warms up as a
+benchmark scene does. Then, instead of the camera path, the camera stands at the scene's
+first key (runtime.rs `Phase::Sweep`) and `benchmark/sweep_run.rs` plans the sweep from the
+rows as they stand (the upscaler's status exists by then) and walks its steps: a baseline,
+four variants, a baseline, and so on, ending with a baseline. For each step:
+
+1. The variant's rows are set in order, the rows it needs first, each as a change on the
+   page sets it (`nvf_play::settings` `flip`, `pick`, `set_slider`, logged `settings: <key>
+   <value>`). A row the registry refuses (greyed, a choice out of reach) leaves the variant
+   `not measured` with the reason.
+2. It waits until at least 1 s has passed, the pipeline gate has reported two render frames
+   since the change and none pending, streaming has settled and no distant LOD is waiting
+   (`SETTLE_MIN`, the same gate and streamer the warm-up reads); 60 s without that leaves
+   the variant not measured (a baseline that does not settle ends the run).
+3. A window of 3 s: runtime.rs keeps each frame as it keeps a measured frame (frame time, the
+   split clock's main-thread and render-thread time) and the GPU samples recorded inside it
+   (the whole frame, `zz:wall`, and each pass), waiting 0.5 s after it for late timestamps.
+   A window in which the gate counted a pipeline pending, or a new pipeline was asked for, is
+   measured again, up to twice; a third such window is kept and marked `a pipeline still
+   compiled`.
+4. The rows go back to their baseline values, the last set first.
+
+The run's measuring stops at nine minutes (`MEASURE_CEILING`), so with loading and warm-up
+the short run stays within its **stated ceiling of ten minutes**; variants left then are
+listed as `the short run's ten-minute ceiling was reached first`, and a last baseline is still
+measured. A step takes about 4.5 s (1 s settle at the least, 3 s window, 0.5 s drain); the
+measured length of a whole short run on one machine is still to be recorded here
+[hypothesis: under ten minutes for the Graphics rows registered today].
+
+[design] The noise rule: the baselines' **spread** (largest less smallest) is the noise, per
+time (frame, GPU, main thread, render thread). Each variant is compared with the mean of the
+baselines around it, the nearest before and after; a variant planned against a reference
+reads its change less the reference's change, both measured that way. A change is **real**
+when it is more than twice the spread and more than 0.2 ms, and reads `within noise`
+otherwise; with fewer than two baselines nothing is real. The table ranks the rows with a
+real change first, each part by cost, the larger of the frame and GPU change, dearest first.
+
+[design] The engine process writes what it measured (the steps, the plan's variants and
+everything left out) to a hidden file in the output folder; the driver reads it, works out
+the noise and the ranking (`benchmark/sweep_report.rs`, plain data under unit tests), writes
+`sweep.json` and `sweep.md`, prints the table and logs `benchmark sweep complete: N rows
+measured, M not measured, S s: <folder>`. Neither file holds a path, a user name or a plugin
+name: the machine is its processor, GPU, backend and driver strings, the window's size, the
+scene and the look.
+
+[design] What the short run of this slice does not do, also listed in both files as not in
+this run: the long run; rows that take effect at the next start (each needs a process of its
+own, which comes with the long run, and is listed `needs a restart; measured in the long
+run`); uploading the report (#5090); a launcher entry. A run never writes the player's
+`NVForever.ini` (the rows are registered with no file to write, `setup_rows_only`) and never
+sends a player report (the job's process runs with `NVF_REPORTS=0`, and the driver sends
+nothing).
+
+### Sweep report schema 1
+
+`sweep.json`:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | 1 |
+| `engine_version`, `engine_revision`, `revision_unavailable` | The build, as a benchmark report records it |
+| `mode`, `baseline_source` | `short`; `defaults` or `stored` |
+| `scene`, `preset` | `goodsprings-day`; the look (`vanilla` unless `--graphics`) |
+| `machine` | `cpu`, `adapter`, `backend`, `driver`, `width_px`, `height_px` |
+| `window_s`, `duration_s` | Each window's length; the measuring's length |
+| `noise_factor`, `floor_ms` | 2 and 0.2: the rule above |
+| `baseline_rows` | Every row a benchmark reads, at the baseline, as the INI would keep it |
+| `baselines` | Each baseline measurement, in order |
+| `noise` | The spread per time: `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` |
+| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurement`, `delta` (per time), `real` (per time), `passes` (the three that moved most, ms), `remeasured`, `compiled` |
+| `not_measured` | `key`, `choice`, `reason`: the plan's left-out rows and choices, and the run's |
+| `headings_left_out` | Display headings and why |
+| `out_of_scope` | What this run does not measure, and why |
+
+A measurement is `frames`, `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` (means
+over the window, ms) and `passes_ms` (each GPU pass's mean).
 
 ## Optional suites
 

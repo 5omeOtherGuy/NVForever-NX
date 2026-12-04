@@ -1,7 +1,8 @@
 //! The settings sweep's plan (#5229; docs/design/benchmark-mode.md, "Settings sweep"): which
 //! settings rows a sweep changes, to which values, in what order, and which it leaves out and
-//! why. A sweep measures a baseline, then each row changed alone; this module only plans it.
-//! Nothing here applies a row or measures a frame.
+//! why. A sweep measures a baseline, then each row changed alone; this module plans it and
+//! drives it from the command line ([`run`]). The engine process's measuring is
+//! `sweep_run.rs`, the report `sweep_report.rs`.
 //!
 //! The rows are the settings page's Graphics tab and the Display tab's Upscaling and
 //! Anti-Aliasing heading (`nvf_play::settings_layout::SECTIONS`), so a row added to the
@@ -30,7 +31,7 @@ pub(crate) enum Mode {
 }
 
 impl Mode {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Mode::Short => "short",
             Mode::Long => "long",
@@ -68,6 +69,14 @@ pub(crate) enum Baseline {
 }
 
 impl Baseline {
+    /// The option's own word, as the report records it.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Baseline::Defaults => "defaults",
+            Baseline::Stored => "stored",
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Baseline::Defaults => "defaults (a fresh install's)",
@@ -76,11 +85,18 @@ impl Baseline {
     }
 }
 
-/// What the sweep's engine process is asked for (the job's `sweep_plan`).
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct PlanRequest {
+/// What the sweep's engine process is asked for (the job's `sweep`).
+#[derive(Resource, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct Request {
     pub mode: Mode,
     pub baseline: Baseline,
+    /// Measure the plan (`--benchmark-sweep` alone); false: print it and exit
+    /// (`--benchmark-sweep-plan`).
+    #[serde(default)]
+    pub measure: bool,
+    /// `--benchmark-sweep-rows`: only these rows are swept; empty: every row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<String>,
 }
 
 /// The tab whose every row is swept.
@@ -128,6 +144,9 @@ pub(crate) const NOT_REGISTERED: &str = "not registered in this run";
 
 /// Why a choice that is an action is left out.
 const ACTION: &str = "an action, not a setting";
+
+/// Why a row is left out of a sweep limited by `--benchmark-sweep-rows`.
+pub(crate) const NOT_ASKED: &str = "not in --benchmark-sweep-rows";
 
 /// How many swept rows go between two measurements of the baseline [design, #5229].
 const BASELINE_EVERY: usize = 4;
@@ -197,6 +216,10 @@ pub(crate) struct Row {
     /// What it needs of other rows to apply or be shown (`settings_layout::needs`, then
     /// `shown_with`).
     pub needs: Vec<Rule>,
+    /// The game answers its rules itself (`set_needs_in_game`): `status` is the run's own
+    /// answer, which setting the rows it needs may not change (eye adaptation also applies
+    /// under Physical lighting, Sun shafts yield to the light in the air).
+    pub in_game: bool,
 }
 
 /// One row set to one value, as a variant changes it.
@@ -221,8 +244,9 @@ pub(crate) struct Variant {
     pub fresh_process: bool,
     /// Only the reference of the rows that need it, not a row's own variant.
     pub reference_only: bool,
-    /// The measured row's own greyed reason at the baseline, while a row it needs was not set
-    /// there: whether it still holds once that row is set is for the run to see.
+    /// The measured row's own greyed reason at the baseline (for a row whose rules the game
+    /// answers, that answer: [`Row::in_game`]), while a row it needs was not set there: whether
+    /// it still holds once that row is set is for the run to see.
     pub greyed_now: Option<String>,
 }
 
@@ -251,6 +275,8 @@ pub(crate) struct Plan {
     pub headings: Vec<(&'static str, String)>,
     /// The list choices between the first and the last the short run leaves to the long run.
     pub left_to_long: usize,
+    /// `--benchmark-sweep-rows`: the rows asked for; empty: every row.
+    pub only: Vec<String>,
 }
 
 /// Why the sweep leaves row `key` as it is, when it does: its own table, then the
@@ -268,11 +294,27 @@ fn fresh_reason(key: &str) -> Option<&'static str> {
     SWEEP_FRESH.iter().find(|entry| entry.0 == key).map(|entry| entry.1)
 }
 
+/// Why a row that needs `parent`, which is measured in a process of its own, is left out of
+/// the short run: the parent's own reason (a restart, or anisotropic filtering's textures).
+fn fresh_parent_reason(parent: &Row) -> String {
+    match fresh_reason(parent.key) {
+        Some(why) => format!("needs {}, which {why}", parent.label),
+        None => format!("needs {}, which {RESTART}", parent.label),
+    }
+}
+
 /// The plan for `rows` over the layout's `sections` in `mode`: every row of the Graphics tab
 /// and of the Display headings [`DISPLAY_HEADINGS`] sweeps, in the page's order, each either
-/// planned or left out with its reason.
+/// planned or left out with its reason. The run limits it with [`plan_rows`].
+#[cfg(test)]
 pub(crate) fn plan(sections: &[Section], rows: &[Row], mode: Mode) -> Plan {
-    let mut plan = Plan { mode, variants: Vec::new(), skipped: Vec::new(), headings: Vec::new(), left_to_long: 0 };
+    plan_rows(sections, rows, mode, &[])
+}
+
+/// [`plan`] limited to the rows `only` names (`--benchmark-sweep-rows`; empty: every row). A
+/// row it names still has the rows it needs set with it.
+pub(crate) fn plan_rows(sections: &[Section], rows: &[Row], mode: Mode, only: &[String]) -> Plan {
+    let mut plan = Plan { mode, variants: Vec::new(), skipped: Vec::new(), headings: Vec::new(), left_to_long: 0, only: only.to_vec() };
     for section in sections {
         let placement = &section.placement;
         if placement.tab == "Display" {
@@ -295,6 +337,7 @@ pub(crate) fn plan(sections: &[Section], rows: &[Row], mode: Mode) -> Plan {
             plan.row(rows, key);
         }
     }
+    plan.order_references();
     plan
 }
 
@@ -307,6 +350,9 @@ impl Plan {
     fn row(&mut self, rows: &[Row], key: &'static str) {
         if let Some(why) = left_out(key) {
             return self.skip(key, None, why);
+        }
+        if !self.only.is_empty() && !self.only.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+            return self.skip(key, None, NOT_ASKED);
         }
         let Some(row) = rows.iter().find(|r| r.key == key) else {
             return self.skip(key, None, NOT_REGISTERED);
@@ -323,6 +369,12 @@ impl Plan {
                 return self.skip(key, None, format!("needs {}, which this run does not register", rule.parent));
             };
             if holds(parent, rule) {
+                // On, but greyed itself (its own module's reason, or a rule of its own that
+                // does not hold): what it switches does not draw, so neither does this row's
+                // change (review point 1).
+                if let Some(status) = &parent.status {
+                    return self.skip(key, None, format!("needs {}, which is on but greyed here: {status}", parent.label));
+                }
                 continue;
             }
             if left_out(parent.key).is_some() {
@@ -335,7 +387,7 @@ impl Plan {
                 return self.skip(key, None, format!("needs {} on {}, out of reach here", parent.label, rule.choices.join(" or ")));
             };
             if fresh_parent.is_none() && (parent.at_start || fresh_reason(parent.key).is_some()) {
-                fresh_parent = Some(parent.label);
+                fresh_parent = Some(parent);
             }
             needed.push(change(parent, value));
         }
@@ -347,7 +399,7 @@ impl Plan {
         let fresh = own_fresh || fresh_parent.is_some();
         if fresh && self.mode == Mode::Short {
             let why = match (own_fresh, fresh_parent) {
-                (false, Some(parent)) => format!("needs {parent}, which needs a restart; measured in the long run"),
+                (false, Some(parent)) => fresh_parent_reason(parent),
                 _ => fresh_reason(key).unwrap_or(RESTART).to_string(),
             };
             return self.skip(key, None, why);
@@ -367,7 +419,14 @@ impl Plan {
             return self.skip(key, None, "no other value in reach here");
         }
         let reference = (!needed.is_empty()).then(|| self.reference_for(&needed, fresh));
-        let greyed_now = if needed.is_empty() { None } else { row.own_status.clone() };
+        // Checked by the run once the needed rows are set: the module's own reason, or for a
+        // row whose rules the game answers, that answer (review point 2: it may hold whatever
+        // the needed rows say).
+        let greyed_now = match (needed.is_empty(), row.in_game) {
+            (true, _) => None,
+            (false, true) => row.status.clone(),
+            (false, false) => row.own_status.clone(),
+        };
         for value in values {
             let mut changes = needed.clone();
             changes.push(change(row, value));
@@ -404,6 +463,69 @@ impl Plan {
         }
         self.variants.push(Variant { changes: needed.to_vec(), reference: None, fresh_process: fresh, reference_only: true, greyed_now: None });
         self.variants.len() - 1
+    }
+
+    /// Put each reference before the variants compared with it (review point 6): a reference
+    /// planned before its row became that row's own variant keeps the earlier place, and that
+    /// row's own reference, planned later, moves up before it. Stable otherwise.
+    fn order_references(&mut self) {
+        fn visit(at: usize, variants: &[Variant], seen: &mut [bool], order: &mut Vec<usize>) {
+            if seen[at] {
+                return;
+            }
+            seen[at] = true;
+            if let Some(r) = variants[at].reference {
+                visit(r, variants, seen, order);
+            }
+            order.push(at);
+        }
+        let mut seen = vec![false; self.variants.len()];
+        let mut order = Vec::with_capacity(self.variants.len());
+        for at in 0..self.variants.len() {
+            visit(at, &self.variants, &mut seen, &mut order);
+        }
+        let mut new_index = vec![0; order.len()];
+        for (new, old) in order.iter().enumerate() {
+            new_index[*old] = new;
+        }
+        let old = std::mem::take(&mut self.variants);
+        self.variants = order.iter().map(|&i| old[i].clone()).collect();
+        for v in &mut self.variants {
+            v.reference = v.reference.map(|r| new_index[r]);
+        }
+    }
+
+    /// The order the run measures in, one scene and pass: the variants measured in this
+    /// process (`None`: a baseline), a baseline at the start, after every [`BASELINE_EVERY`]
+    /// variants and at the end, as [`Plan::measurements`] counts them. The variants measured in
+    /// a process of their own are not in it.
+    pub(crate) fn steps(&self) -> Vec<Option<usize>> {
+        let shared: Vec<usize> = (0..self.variants.len()).filter(|&i| !self.variants[i].fresh_process).collect();
+        let mut steps = vec![None];
+        for group in shared.chunks(BASELINE_EVERY) {
+            steps.extend(group.iter().map(|&i| Some(i)));
+            steps.push(None);
+        }
+        steps
+    }
+
+    /// The variants as the report names them.
+    pub(crate) fn variant_infos(&self) -> Vec<super::sweep_report::VariantInfo> {
+        self.variants
+            .iter()
+            .map(|v| {
+                let row = v.row();
+                super::sweep_report::VariantInfo {
+                    key: row.key.to_owned(),
+                    label: row.label.to_owned(),
+                    value: row.text.clone(),
+                    baseline: row.baseline.clone(),
+                    with: v.changes[..v.changes.len() - 1].iter().map(|c| (c.key.to_owned(), c.text.clone())).collect(),
+                    reference: v.reference,
+                    reference_only: v.reference_only,
+                }
+            })
+            .collect()
     }
 
     /// How many measurements the plan takes: per scene and pass, its variants and the
@@ -609,7 +731,9 @@ pub(crate) fn describe(world: &World) -> Vec<Row> {
                     let choices = (list.names)(world)
                         .into_iter()
                         .map(|name| Choice {
-                            unavailable: settings.choice_unavailable(world, i, &name),
+                            unavailable: settings
+                                .choice_unavailable(world, i, &name)
+                                .or_else(|| (s.key == crate::settings::UPSCALER_KEY).then(|| upscaler_reach(world, &name)).flatten()),
                             action: action.is_some_and(|is_action| is_action(&name)),
                             name,
                         })
@@ -628,72 +752,136 @@ pub(crate) fn describe(world: &World) -> Vec<Row> {
                 status: settings.disabled_status(world, i).map(str::to_owned),
                 at_start: settings.applies_at_start(s.key),
                 needs: layout::needs(s.key).into_iter().chain(layout::shown_with(s.key)).collect(),
+                in_game: settings.needs_in_game(s.key),
             }
         })
         .collect()
 }
 
-/// `--benchmark-sweep`: with `--benchmark-sweep-plan`, one engine process of the run's first
-/// scene registers the rows (and, with `--benchmark-sweep-baseline stored`, reads the INI),
-/// prints the plan and exits; without it, refused, for nothing measures yet.
+/// Why an Upscaler choice the row offers cannot draw in this run, by the rule that decides
+/// what draws (`upscaler::resolve`): FSR or SGSR 2 where they cannot run (the row holds only
+/// DLSS and SGSR 2 out of reach itself; review point 3), DLSS where it would need a restart
+/// because Streamline was not loaded at the start (review point 4). The session is the
+/// upscaler status's once it exists (the first frame), else read now from the supports (one
+/// not decided yet counts as there).
+fn upscaler_reach(world: &World, name: &str) -> Option<String> {
+    use crate::upscaler::{DlssState, Upscaler, UpscalerStatus};
+    let session = match world.get_resource::<UpscalerStatus>() {
+        Some(status) => status.session,
+        // A support not decided yet counts as there: the plan does not claim what it cannot see.
+        None => crate::upscaler::session_now(
+            world.get_resource::<crate::fsr::FsrSupport>().is_none_or(|s| s.0),
+            world.get_resource::<crate::upscaler::sgsr2::Support>().is_none_or(|s| s.0),
+        ),
+    };
+    match crate::settings::upscaler_named(name)? {
+        Upscaler::Off => None,
+        Upscaler::Fsr => session.fsr.map(|why| why.words().to_owned()),
+        Upscaler::Sgsr2 => session.sgsr2.map(|why| why.words().to_owned()),
+        Upscaler::Dlss => match session.dlss {
+            DlssState::Ready => None,
+            DlssState::Unavailable(why) => Some(why.words().to_owned()),
+            DlssState::NotLoaded => Some(DLSS_RESTART.to_owned()),
+        },
+    }
+}
+
+/// Why DLSS is left out of a run that started without Streamline.
+pub(crate) const DLSS_RESTART: &str = "DLSS needs a restart in this run (Streamline was not loaded at the start); measured in the long run";
+
+/// `--benchmark-sweep`: one engine process of the run's first scene registers the rows (and,
+/// with `--benchmark-sweep-baseline stored`, reads the INI). With `--benchmark-sweep-plan` it
+/// prints the plan and exits; otherwise it measures the short run (`sweep_run.rs`) and this
+/// driver writes `sweep.json` and `sweep.md` into the output folder. The long run is planned
+/// only so far.
 pub(crate) fn run(args: &crate::Args, line: &[String]) -> Result<(), String> {
     let Some(mode) = args.benchmark_sweep else { return Err("no --benchmark-sweep".into()) };
-    if !args.benchmark_sweep_plan {
-        return Err("--benchmark-sweep is not implemented yet: only --benchmark-sweep-plan".into());
-    }
     if args.benchmark.is_some() {
         return Err("--benchmark-sweep chooses its own scenes; leave out --benchmark".into());
+    }
+    let measure = !args.benchmark_sweep_plan;
+    if measure && mode == Mode::Long {
+        return Err("--benchmark-sweep long is not measured yet: --benchmark-sweep-plan prints its plan".into());
     }
     if cfg!(target_os = "android") {
         return Err("benchmark runs require the desktop executable".into());
     }
-    let request = PlanRequest { mode, baseline: args.benchmark_sweep_baseline.unwrap_or_default() };
+    let request = Request {
+        mode,
+        baseline: args.benchmark_sweep_baseline.unwrap_or_default(),
+        measure,
+        rows: args.benchmark_sweep_rows.clone(),
+    };
     let first = mode.scenes()[0];
     let (scenes, builtin) = path::Suite::load(first)?;
     let preset = args.graphics.unwrap_or(crate::graphics::Preset::Vanilla);
+    let out = if measure {
+        let install = crate::setup::game_install(args.data.as_deref())?;
+        Some(super::output_dir(args, &install)?)
+    } else {
+        None
+    };
     eprintln!(
-        "benchmark sweep plan: {} run, baseline {}, scenes {}",
+        "benchmark sweep{}: {} run, baseline {}, scenes {}",
+        if measure { "" } else { " plan" },
         mode.name(),
         request.baseline.name(),
         mode.scenes().join(", ")
     );
+    let raw_path = |scene: &path::Scene| match &out {
+        Some(out) => out.join(".sweep.json"),
+        // Nothing is measured, so no capture is written.
+        None => std::env::temp_dir().join(format!(".nvf-sweep-plan-{}.json", scene.id)),
+    };
     let job = Job {
         preset: super::preset_name(preset).to_owned(),
         builtin,
         ttw: false,
         process: Process::Fresh,
         torture: None,
-        // Nothing is measured, so no capture is written.
-        scenes: scenes
-            .into_iter()
-            .map(|scene| SceneJob {
-                report: std::env::temp_dir().join(format!(".nvf-sweep-plan-{}.json", scene.id)),
-                scene,
-                screenshot: None,
-            })
-            .collect(),
+        scenes: scenes.into_iter().map(|scene| SceneJob { report: raw_path(&scene), scene, screenshot: None }).collect(),
         lamp_shadows: None,
         clouds: false,
         stored: true,
         // Set from the child's own command line (`Job::receive`).
         overlay: true,
         quality: None,
-        sweep_plan: Some(request),
+        sweep: Some(request),
     };
     let mut child = line[1..].to_vec();
     child.extend(["--benchmark".to_owned(), first.to_owned()]);
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    super::run_job(&executable, &child, &job, "sweep plan")?;
-    eprintln!("benchmark sweep plan: done; nothing was measured");
+    let label = if measure { "sweep" } else { "sweep plan" };
+    super::run_job(&executable, &child, &job, label)?;
+    let Some(out) = out else {
+        eprintln!("benchmark sweep plan: done; nothing was measured");
+        return Ok(());
+    };
+    let raw_file = &job.scenes[0].report;
+    let raw: Option<super::sweep_report::Raw> = super::report::read_json(raw_file)?;
+    let raw = raw.ok_or("sweep: the engine process wrote no measurements")?;
+    let report = raw.analyse(super::revision());
+    super::report::write_json(&out.join("sweep.json"), &report)?;
+    let markdown = report.markdown();
+    std::fs::write(out.join("sweep.md"), &markdown).map_err(|e| format!("sweep.md: {e}"))?;
+    std::fs::remove_file(raw_file).map_err(|e| e.to_string())?;
+    println!("{markdown}");
+    eprintln!(
+        "benchmark sweep complete: {} rows measured, {} not measured, {:.0} s: {}",
+        report.rows.len(),
+        report.not_measured.len(),
+        report.duration_s,
+        out.display()
+    );
     Ok(())
 }
 
-/// In the sweep's engine process, once the rows are registered and read (`apply_stored`): the
-/// plan, on standard output, then the process ends.
+/// In the sweep's engine process with `--benchmark-sweep-plan`, once the rows are registered
+/// and read (`apply_stored`): the plan, on standard output, then the process ends.
 pub(super) fn print_plan(world: &mut World) {
-    let Some(request) = world.get_resource::<PlanRequest>().copied() else { return };
+    let Some(request) = world.get_resource::<Request>().cloned() else { return };
     let rows = describe(world);
-    let plan = plan(nvf_play::settings_layout::SECTIONS, &rows, request.mode);
+    let plan = plan_rows(nvf_play::settings_layout::SECTIONS, &rows, request.mode, &request.rows);
     print!("{}", plan.text());
     world.write_message(AppExit::Success);
 }
@@ -708,7 +896,7 @@ mod tests {
     }
 
     fn row(key: &'static str, kind: Kind, baseline: Value) -> Row {
-        Row { key, label: key, kind, baseline, own_status: None, status: None, at_start: false, needs: Vec::new() }
+        Row { key, label: key, kind, baseline, own_status: None, status: None, at_start: false, needs: Vec::new(), in_game: false }
     }
 
     /// One row of each kind the plan meets (none of them the game's own keys but `quality`).
@@ -964,17 +1152,116 @@ mod tests {
         // (main.rs refuses them itself); on the bare line clap's own rule holds.
         assert!(crate::Args::try_parse_from(["nvforever", "--benchmark-sweep-plan"]).is_err());
         assert!(crate::Args::try_parse_from(["nvforever", "--benchmark-sweep-baseline", "stored"]).is_err());
-        // Nothing measures yet: a sweep without the plan is refused before any process starts.
-        let measure = parse(&["--benchmark-sweep"]).unwrap();
+        // The long run is planned only: measuring it is refused before any process starts.
+        let measure = parse(&["--benchmark-sweep", "long"]).unwrap();
         let refused = run(&measure, &[]).unwrap_err();
-        assert!(refused.contains("not implemented yet: only --benchmark-sweep-plan"), "{refused}");
+        assert!(refused.contains("long is not measured yet"), "{refused}");
+        let out = parse(&["--benchmark-sweep", "--benchmark-out", "somewhere"]).unwrap();
+        assert!(out.benchmark_out.is_some(), "--benchmark-out goes with a sweep");
         let with_scene = parse(&["--benchmark-sweep", "--benchmark-sweep-plan", "--benchmark", "all"]).unwrap();
         assert!(run(&with_scene, &[]).unwrap_err().contains("leave out --benchmark"));
         // The engine process's job carries the request.
-        let request = PlanRequest { mode: Mode::Long, baseline: Baseline::Stored };
+        let request = Request { mode: Mode::Long, baseline: Baseline::Stored, measure: false, rows: Vec::new() };
         let json = serde_json::to_string(&request).unwrap();
-        assert_eq!(json, r#"{"mode":"long","baseline":"stored"}"#);
-        assert_eq!(serde_json::from_str::<PlanRequest>(&json).unwrap(), request);
+        assert_eq!(json, r#"{"mode":"long","baseline":"stored","measure":false}"#);
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
+        let limited = parse(&["--benchmark-sweep", "--benchmark-sweep-rows", "bloom,fog"]).unwrap();
+        assert_eq!(limited.benchmark_sweep_rows, ["bloom", "fog"]);
+    }
+
+    #[test]
+    fn a_parent_that_is_on_but_greyed_leaves_its_dependant_out() {
+        // Review point 1: the parent holds at the baseline but is greyed itself.
+        let mut parent = row("t-parent", Kind::Switch, Value::Switch(true));
+        parent.label = "Parent";
+        parent.status = Some("Not on this GPU".into());
+        let mut child = row("t-child", Kind::Switch, Value::Switch(false));
+        child.needs = vec![Rule { parent: "t-parent", choices: &[], why: "" }];
+        static KEYS: [&str; 1] = ["t-child"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let plan = plan(&sections, &[parent, child], Mode::Short);
+        assert_eq!(reason(&plan, "t-child", None), Some("needs Parent, which is on but greyed here: Not on this GPU"));
+        assert!(plan.variants.is_empty());
+    }
+
+    #[test]
+    fn a_row_whose_rules_the_game_answers_is_checked_by_that_answer() {
+        // Review point 2: its status is the game's own answer, not only its module's reason.
+        let parent = row("t-parent", Kind::Switch, Value::Switch(false));
+        let mut child = row("t-in-game", Kind::Switch, Value::Switch(false));
+        child.needs = vec![Rule { parent: "t-parent", choices: &[], why: "" }];
+        child.in_game = true;
+        child.status = Some("Yields to the light in the air".into());
+        static KEYS: [&str; 1] = ["t-in-game"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let plan = plan(&sections, &[parent, child], Mode::Short);
+        let v = plan.variants.iter().find(|v| v.row().key == "t-in-game").unwrap();
+        assert_eq!(v.greyed_now.as_deref(), Some("Yields to the light in the air"));
+    }
+
+    #[test]
+    fn a_row_needing_anisotropic_filtering_says_why_it_waits_for_the_long_run() {
+        // Review point 5: the parent's own reason, not a restart it does not need.
+        let mut aniso = row("anisotropic", Kind::Switch, Value::Switch(false));
+        aniso.label = "Anisotropic filtering";
+        let mut child = row("t-sharp", Kind::Switch, Value::Switch(false));
+        child.needs = vec![Rule { parent: "anisotropic", choices: &[], why: "" }];
+        static KEYS: [&str; 2] = ["anisotropic", "t-sharp"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let plan = plan(&sections, &[aniso, child], Mode::Short);
+        assert_eq!(reason(&plan, "anisotropic", None), Some(SWEEP_FRESH[0].1));
+        assert_eq!(
+            reason(&plan, "t-sharp", None),
+            Some("needs Anisotropic filtering, which applies to textures loaded after the change; measured in the long run")
+        );
+    }
+
+    #[test]
+    fn a_merged_reference_comes_before_the_variants_compared_with_it() {
+        // Review point 6: whatever the merges leave, a variant is measured after the one it is
+        // compared with, and the indices follow the move.
+        let change = |key: &'static str| Change { key, label: key, value: Value::Switch(true), text: "On".into(), baseline: "Off".into() };
+        let variant = |key, reference| Variant { changes: vec![change(key)], reference, fresh_process: false, reference_only: false, greyed_now: None };
+        let mut plan = Plan { mode: Mode::Short, variants: vec![variant("a", Some(2)), variant("b", None), variant("c", Some(1))], skipped: Vec::new(), headings: Vec::new(), left_to_long: 0, only: Vec::new() };
+        plan.order_references();
+        let order: Vec<(&str, Option<usize>)> = plan.variants.iter().map(|v| (v.row().key, v.reference)).collect();
+        assert_eq!(order, [("b", None), ("c", Some(0)), ("a", Some(1))]);
+        // A plan that merged a reference into its row's own variant keeps the rule too.
+        let mut list = row("t-up", Kind::List { choices: choices(&["Off", "A"]), ask_keep: false }, Value::Choice("Off".into()));
+        list.label = "Up";
+        let mut needs_a = row("t-needs-a", Kind::Switch, Value::Switch(false));
+        needs_a.needs = vec![Rule { parent: "t-up", choices: &["A"], why: "" }];
+        static KEYS: [&str; 2] = ["t-needs-a", "t-up"];
+        let sections = [section("Graphics", None, &KEYS)];
+        let plan = super::plan(&sections, &[list, needs_a], Mode::Short);
+        for (i, v) in plan.variants.iter().enumerate() {
+            assert!(v.reference.is_none_or(|r| r < i), "variant {} before its reference", i + 1);
+        }
+    }
+
+    #[test]
+    fn the_steps_put_a_baseline_first_after_every_four_variants_and_last() {
+        let (sections, rows) = fixture();
+        let plan = plan(&sections, &rows, Mode::Short);
+        let steps = plan.steps();
+        assert_eq!(steps, [None, Some(0), Some(1), Some(2), Some(3), None, Some(4), Some(5), Some(6), None]);
+        let (per, baselines, _) = plan.measurements();
+        assert_eq!((steps.len(), steps.iter().filter(|s| s.is_none()).count()), (per, baselines), "as the estimate counts them");
+        let infos = plan.variant_infos();
+        let child = infos.iter().find(|i| i.key == "t-child").unwrap();
+        assert_eq!(child.with, [("t-switch".to_string(), "On".to_string())]);
+        assert_eq!(child.reference.map(|r| infos[r].key.as_str()), Some("t-switch"));
+    }
+
+    #[test]
+    fn a_limited_sweep_keeps_the_rows_asked_for_and_what_they_need() {
+        let (sections, rows) = fixture();
+        let plan = plan_rows(&sections, &rows, Mode::Short, &["t-child".to_string(), "T-Slider".to_string()]);
+        let keys: Vec<&str> = plan.variants.iter().map(|v| v.row().key).collect();
+        assert_eq!(keys, ["t-slider", "t-slider", "t-switch", "t-child"], "t-switch only as t-child's reference");
+        assert!(plan.variants.iter().find(|v| v.row().key == "t-switch").unwrap().reference_only);
+        assert_eq!(reason(&plan, "t-list", None), Some(NOT_ASKED));
+        assert_eq!(reason(&plan, "quality", None), Some("it sets other rows"), "left out for its own reason first");
     }
 
     #[test]

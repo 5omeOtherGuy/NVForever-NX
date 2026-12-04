@@ -186,3 +186,42 @@ others (the rows above say how). What still differs, explained:
   navmesh answerer (`nav_ask`, §9); in a game run the engine's navmesh answers.
 - `perkblockers.wildwasteland.kind.1`: an index past the end is a script error in the game
   (no row) and 0 in NVForever's VM (an extra row): the VM's array reads, not ITR.
+
+## 14. Active magic effect events (#5698)
+
+The [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922) changelog for version 1.0.10 describes application as
+commitment past the “resist/reflect/absorb gates” and identifies
+“target, parent form, effect-item index, and caster”. See the [GECK ITR event index](https://geckwiki.com/index.php?title=Category:Event_Handlers_(itr-nvse)).
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [observed] Original-game probe of 2026-12-04 in GSProspectorSaloonInterior
+  (FNV 1.4.0.525, xNVSE 6.4.9, ITR NVSE 20300/2.3.0), catalogued in
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json).
+  Equipping Stimpak (00015169) fired OnEffectApplied four times with
+  (00000014, 00015169, 0..3, 00000014). DispelAllSpells fired OnEffectRemoved
+  twice with the same target, parent and caster, for timed slots 2 and 3.
+- [design] Use the zero-based parent effect-list slot and the target as the
+  calling reference. An unassigned caster is reference zero.
+- [design] Application is queued at commitment and delivered after the
+  initial value change, archetype action and start script. Duration extensions
+  emit no new application. Ingestible slots report on initial application,
+  including slots with failing conditions. Their listed timed slots report on
+  expiry or dispel, including slots that were condition-inactive.
+- [design] Condition rechecks on other magic items report transitions into
+  and out of active state. Suspension dispatches after the finish script and
+  modifier release. Removing an already inactive spell effect emits no
+  duplicate removal.
+- [design] Expiry, dispel, unequip and death use the normal removal path.
+  Timed or persistent effects report removal after the finish script,
+  teardown and wear-off handling. Instant effects report application only.
+  Save restoration and missing-plugin cleanup emit neither event.
+- [design] Deliver transitions in FIFO order. Finish every listener for an
+  application before delivering a removal from a reentrant dispel. This also
+  holds for conditional activation. Check the event name before allocating
+  arguments, then apply listener filters during dispatch. Stop after 256
+  combined application and removal events per synchronous drain
+  and discard pending notifications if a handler cycle exhausts the budget.
+- [design] The live hit-effect path applies its existing dead-target, immunity,
+  effect condition and resistance checks. The regression exercises full
+  resistance at that boundary. Reflection and absorption are outside this
+  hit path's implemented gates.

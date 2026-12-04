@@ -1546,6 +1546,17 @@ impl Combat {
     pub fn player_reloading(&self) -> bool {
         self.cycle.as_ref().is_some_and(Cycle::reloading)
     }
+
+    #[cfg(test)]
+    pub(crate) fn begin_reload_for_swap_test(&mut self, weapon: FormId) {
+        let stats = &self.forms.weapons[&weapon];
+        let timing = Timing::of(stats, &ClipTiming::default(), &self.tuning);
+        let mut cycle = Cycle::new(stats, timing, false, 10);
+        cycle.phase = Phase::Reloading { left: 1.0 };
+        self.equipped = Some(Some(weapon));
+        self.weapon = Some(weapon);
+        self.cycle = Some(cycle);
+    }
 }
 
 impl Combat {

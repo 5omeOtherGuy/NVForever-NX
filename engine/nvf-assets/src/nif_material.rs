@@ -32,7 +32,10 @@
 //! own rule is not known; docs/spec-notes/nif.md §6 "Soft intersections"]. Where the
 //! shape lies along that surface (its facing within about 25° of the surface's, both
 //! taken from screen derivatives) it is not faded, so light pools and grime cards laid on
-//! a floor or wall stay. One rule for every such shape, not a setting per model.
+//! a floor or wall stay. One rule for every such shape, not a setting per model. The same
+//! shapes fade out near the eye (gone within 8 units, whole from 32: `NEAR_FADE_GONE`,
+//! `NEAR_FADE_FULL` in the shader), so a beam the camera runs through is not cut along the
+//! near plane [design, #5500].
 //!
 //! Soft edges: where the view is multisampled, the cut-out edges of alpha-tested shapes
 //! (plants, fences, hair) are anti-aliased ([`soft_edges`]), as the game's transparency

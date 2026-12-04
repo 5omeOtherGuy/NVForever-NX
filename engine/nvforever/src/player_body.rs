@@ -5239,7 +5239,7 @@ mod tests {
     /// The glance's shift and turn are made in the camera's own frame at any heading and pitch, so the raised
     /// Pip-Boy keeps its place in the view looking up or down: the lens frame was the shortest arc from the
     /// heading's direction to the view's, which is rolled about the view line once the view is both turned
-    /// and pitched (the owner's glance clips, 2026-12-02 and 12-03).
+    /// and pitched (seen with the glance raised at a heading and pitch other than level, #5573).
     #[test]
     fn the_glance_lens_frame_is_the_cameras_own_at_any_heading_and_pitch() {
         let (shift, ahead, turn) = (Vec2::new(-9.0, -7.0), 3.0, Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.2));

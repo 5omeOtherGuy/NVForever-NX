@@ -231,19 +231,57 @@ fn a_temporary_magazine_moves_to_the_published_node_and_is_picked_up_by_alias() 
     assert_eq!(g.world.temporary_scene_base(alias).unwrap().model_override.as_deref(), Some(r"owned\replacement-magazine.nif"));
     assert!(g.extra[&placed].destroyed);
     assert!(!g.events.iter().any(|e| matches!(e.kind, fnv_game::trace::EventKind::CallFailed { .. })));
-    assert!(g.checked_snapshot().err().is_some_and(|e| e.contains("temporary cloned base")));
 
     let pickup = g.activate(player, placed, ActMode::Hand).unwrap();
     assert_eq!((pickup["result"].clone(), pickup["item"].clone(), pickup["count"].clone()), (json!("picked_up"), json!(alias), json!(3)));
     assert_eq!(g.world.item_count(player, alias).unwrap(), 3);
     assert_eq!(g.world.item_count(player, FormId(0xD30)).unwrap(), 0);
-    assert!(g.checked_snapshot().err().is_some_and(|e| e.contains("inventory item of temporary cloned base")));
-    g.world.remove_item(player, alias, 3).unwrap();
+}
+
+#[test]
+fn saves_omit_placed_and_carried_temporary_misc_without_losing_normal_items() {
+    use fnv_game::game::ActMode;
+
+    let f = fixture();
+    let mut g = game(&f);
+    let player = FormId::PLAYER_REF;
+    let normal_item = FormId(0xD30);
+    let make_magazine = |g: &mut Game| {
+        let XVal::Ref(id) = retired_query(g, "
+            let ownBase := TempCloneForm OwnedMagazineBase 1
+            let ownPlaced := player.PlaceAtMe ownBase 3
+            SetFunctionValue ownPlaced
+        ") else { panic!("expected a placed magazine") };
+        assert_ne!(id, 0);
+        let r = FormId(id);
+        (r, g.world.peek(r).unwrap().base)
+    };
+    let (placed, placed_alias) = make_magazine(&mut g);
+    let (picked_up, carried_alias) = make_magazine(&mut g);
+    g.activate(player, picked_up, ActMode::Hand).unwrap();
+    g.world.add_item(player, normal_item, 2).unwrap();
+    let ordinary = place(&mut g, false);
+    let ordinary_before = g.world.peek(ordinary).unwrap().clone();
+    let player_before = g.world.get(player).unwrap().pos;
+
     let snapshot = g.checked_snapshot().unwrap();
-    assert_eq!(snapshot.retired_scene_bases[&alias].kind, *b"MISC");
-    let restored = restore_scene(&f, &serde_json::to_value(snapshot).unwrap()).unwrap();
-    assert_eq!(restored.world.deleted_base(placed), Some(alias));
-    assert!(restored.world.resolve_item(alias).is_none());
+    assert!(!snapshot.sim.refs.contains_key(&placed));
+    assert_eq!(snapshot.retired_scene_bases[&placed_alias].kind, *b"MISC");
+    assert_eq!(snapshot.retired_scene_bases[&carried_alias].kind, *b"MISC");
+    assert!(g.world.peek(placed).is_some(), "saving must leave the live magazine in place");
+    assert_eq!(g.world.item_count(player, carried_alias).unwrap(), 3);
+
+    let mut restored = restore_scene(&f, &serde_json::to_value(snapshot).unwrap()).unwrap();
+    for (r, alias) in [(placed, placed_alias), (picked_up, carried_alias)] {
+        assert!(!restored.present(r));
+        assert_eq!(restored.world.deleted_base(r), Some(alias));
+        assert!(restored.world.resolve_item(alias).is_none());
+        assert_eq!(restored.world.peek(player).unwrap().inventory.as_ref().unwrap().count(alias), 0);
+    }
+    assert_eq!(restored.world.item_count(player, normal_item).unwrap(), 2);
+    assert_eq!(restored.world.peek(player).unwrap().pos, player_before);
+    assert_eq!(restored.world.peek(ordinary).unwrap(), &ordinary_before);
+    assert!(restored.checked_snapshot().is_ok());
 }
 
 #[test]

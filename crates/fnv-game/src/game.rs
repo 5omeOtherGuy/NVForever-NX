@@ -8262,9 +8262,9 @@ impl<'a> Game<'a> {
 
     // ---- snapshots -----------------------------------------------------------------
 
-    /// Actual save boundaries must refuse unsupported temporary scene references
-    /// before serializing/enqueueing, rather than dropping their reference closure.
-    /// Native placed-clone save semantics are not established by this preview guard.
+    /// Build the save copy and refuse unsupported temporary scene references
+    /// before serializing or enqueueing it. Temporary MISC clones are omitted
+    /// from the save copy by the policy in docs/spec-notes/temporary-scene-bases.md.
     pub fn checked_snapshot(&self) -> Result<GameSnapshot, String> {
         let snapshot = self.snapshot();
         let unsupported = snapshot
@@ -8306,6 +8306,7 @@ impl<'a> Game<'a> {
                 };
             }
         }
+        let omitted_misc = self.omit_temporary_misc(&mut sim);
         let retired_scene_bases = self.retired_scene_snapshot(&sim);
         let clone_sequence_floor = (!retired_scene_bases.is_empty()).then_some(self.clone_seq);
         GameSnapshot {
@@ -8325,11 +8326,11 @@ impl<'a> Game<'a> {
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.refs.clone(),
+            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id)).map(|(&id, e)| (id, e.clone())).collect(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
-            moved: self.moved.clone(),
+            moved: self.moved.difference(&omitted_misc).copied().collect(),
             menu: self.menu,
             loading: self.loading,
             message_box: self.message_box.clone(),

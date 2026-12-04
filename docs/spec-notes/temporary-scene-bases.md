@@ -199,7 +199,10 @@ B42 Dropmag's reload. The authored tests cover the scripted hand-off, pickup
 and the engine's model selection. Visible magazine behavior during a full
 reload with the mod still needs a live check.
 
-[design, #5507] Checked saves continue to reject live placed aliases. A MISC
-tombstone can use the existing retired-scene provenance only after the alias is
-gone from inventories too. Saving a carried alias would otherwise lose the
-temporary item definition on reload.
+[design, #5507] Ordinary saves, quicksaves and autosaves omit live placed
+temporary MISC references and all inventory stacks of their temporary MISC
+aliases from the snapshot. A placed clone leaves only a tombstone and its
+retired provenance, as a picked-up clone does. The alias and item definition
+are absent on reload. Saving leaves the current session's placed magazines
+and inventory intact. Authored items and normal placed references save as
+usual. Other live scene-clone kinds continue to use the existing save guard.

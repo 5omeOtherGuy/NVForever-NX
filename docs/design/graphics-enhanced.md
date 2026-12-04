@@ -4897,6 +4897,16 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   the sun's light (`sky.rs`, `sky.wesl`) [documented: Bruneton and Neyret 2008, "Precomputed
   Atmospheric Scattering"; Hillaire 2020, "A Scalable and Production Ready Sky and
   Atmosphere Rendering Technique", for the model and the Earth and atmosphere radii].
+  Within about 6 degrees of sunset and sunrise a twilight glow is added to it (a horizon
+  band, brighter on the sun's side, and a broad arch above), whose colour is the weather's
+  own Horizon colour times the sky's display scale and whose shape and gains
+  (`atmo_luts.rs` `TWILIGHT_GATE`, `TWILIGHT_HORIZON_GAIN`, `TWILIGHT_ARCH_GAIN`) are look
+  choices [design]. It replaced three fixed colours (peach, mauve, violet) on 2026-12-04:
+  their mauve arch outweighed the scattering four to six times above 8 degrees, so the
+  dusk sky was a flat magenta [observed: a CPU simulation of the sky]. The dome, the
+  clouds' daylight, the horizon colour of the fog and the image-based light all add the
+  same glow; the physical aerial perspective leans the air toward that horizon colour at
+  twilight (`physical_aerial_lut.wesl` `TWILIGHT_AIR_SHARE`).
 - *Fog*: the game's fog (fog.rs), with the Desert haze and Aerial perspective rows over it
   as in the display-value look, and with Volumetric light its air [design: agreed with the
   volumetric work, 2026-11-26]; outdoors its colour is the physical dome's horizon

@@ -47,6 +47,9 @@ const ATMO_TRANS_H: f32 = 64.0;
 const ATMO_MS_N: f32 = 32.0;
 const ATMO_LUT_H: f32 = 96.0;
 const SKY_PI: f32 = 3.14159265;
+// The share of the air's light handed to the dome's horizon colour at the twilight gate's
+// peak: a look choice, the same as physical_aerial.rs `TWILIGHT_AIR_SHARE` [design].
+const TWILIGHT_AIR_SHARE: f32 = 0.8;
 
 fn ray_sphere_exit(r: f32, mu: f32, rad: f32) -> f32 {
     let disc = max(r * r * (mu * mu - 1.0) + rad * rad, 0.0);
@@ -130,7 +133,7 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     let clear_air = phys_weight * (1.0 - overcast_amt);
     // The sun-elevation gate of sky.wesl's twilight glow (zero below a sun elevation sine of
     // -0.11, about -6.3 degrees, and above 0.11; full from -0.01 to 0.015), times clearness
-    // and (1 - overcast). Gates the look term `twi_air` below [design].
+    // and (1 - overcast). Gates the air's lean toward the horizon colour below [design].
     let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clearness * (1.0 - overcast_amt);
     // A look choice, not physics [design]: only with a short authored weather fog (far under
     // 45,000 units fully, none from 110,000) does the weather fog's own cutoff still darken
@@ -194,6 +197,7 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         var phys_l = accum * ATMO_SUN_IRRADIANCE;
         let phys_t = clamp(dot(trans_v, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+<<<<<<< HEAD
         // A painted look term, not part of the scattering integral and not derived from the
         // atmosphere model [design]: a constant cool violet added to the air's in-scatter in
         // proportion to how much the air hides (1 - mean transmittance), gated by `twilight`
@@ -201,6 +205,20 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         // ridges at dusk lean violet like sky.wesl's twilight glow instead of orange-brown.
         let twi_air = vec3<f32>(0.09, 0.08, 0.16) * (1.0 - phys_t) * twilight;
         phys_l += twi_air;
+=======
+        // At twilight the air's light leans toward the horizon colour the dome shows
+        // (`weather_fog_rgb`, sky.rs `physical_horizon_color`: the physical sky 4 degrees up
+        // across the sun plus its twilight glow in the weather's colour), as a thick slab of
+        // that air would show it: (1 - mean transmittance) times that colour, by `twilight`
+        // above times TWILIGHT_AIR_SHARE. A look choice, not part of the scattering integral; it
+        // replaces a fixed violet added to the air, so far ridges at dusk fade into the sky's
+        // own horizon colour [design].
+        phys_l = mix(phys_l, weather_fog_rgb * (1.0 - phys_t), twilight * TWILIGHT_AIR_SHARE);
+        if aerial.preset.x != 1.0 || aerial.preset.y != 1.0 {
+            let luma = dot(phys_l, vec3<f32>(0.2126, 0.7152, 0.0722));
+            phys_l = max(vec3<f32>(luma) + (phys_l - vec3<f32>(luma)) * aerial.preset.y, vec3<f32>(0.0)) * aerial.preset.x;
+        }
+>>>>>>> fda6f19d4 (sky: take the twilight glow's colour from the weather, not three fixed tints)
 
         // Weather fog curve for smooth harmonization on hazy/overcast/stormy weathers.
         let fog_t = clamp((cur_d - fog_near) / max(fog_far - fog_near, 1.0), 0.0, 1.0);

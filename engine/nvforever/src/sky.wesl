@@ -38,6 +38,10 @@ struct SkyLight {
     // texture's middle, 0 for none; y the radius of that middle in the texture (uv); z the
     // factor on the sun texture outside the disc.
     disc: vec4<f32>,
+    // Physical lighting only (zero otherwise): rgb the colour of the twilight glow, the
+    // weather's Horizon colour now times the sky's display scale (sky.rs
+    // `SkyState::twilight_horizon`); w unused.
+    twilight: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -194,32 +198,55 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
         trans_v *= step_t;
     }
 
-    // Twilight glow: a painted look term added on top of the scattering integral above, not
-    // computed by it and not derived from the atmosphere model (no ozone absorption band or
-    // Earth-shadow geometry is modelled here) [design]. Three constant colours: a peach
-    // horizon band (view elevation sine below 0.24, brighter on the sun's side), a mauve arch
-    // (view elevation sine about 0.02 to 0.78) and a faint violet upper sky (above 0.20), all
-    // times `twilight`, a gate on the sun's elevation sine: zero below -0.11 (about -6.3
-    // degrees) and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015 (about -0.6 to
-    // +0.9 degrees), times clearness; so zero by day and at night. The same block is in
-    // atmo_luts.rs `eval_physical_sky` (atmo_luts.rs test `shared_literals_match_the_shaders`).
-    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * c_clamped;
-    let horizon_band = pow(1.0 - smoothstep(0.0, 0.24, mu_v), 1.35);
-    let mauve_arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
-    let sun_az = 0.65 + 0.35 * (0.5 + 0.5 * cos_t);
-    let twilight_glow = (vec3<f32>(0.88, 0.62, 0.48) * horizon_band * sun_az
-        + vec3<f32>(0.32, 0.19, 0.31) * mauve_arch
-        + vec3<f32>(0.07, 0.06, 0.12) * smoothstep(0.20, 0.75, mu_v))
-        * twilight;
-
+    // The scattering integral and a faint night floor, nothing painted (atmo_luts.rs
+    // `eval_physical_sky`); the dusk glow, coloured by the weather, is added by the caller.
     let night_factor = 1.0 - mu_v;
     let night = vec3<f32>(0.0007, 0.0016, 0.0040) * (0.6 + 0.5 * night_factor * night_factor);
-    var sky_col = accum * ATMO_SUN_IRRADIANCE + twilight_glow + night;
+    var sky_col = accum * ATMO_SUN_IRRADIANCE + night;
     if d.y < 0.0 {
         let ground_tint = smoothstep(0.0, 0.15, -d.y);
         sky_col = mix(sky_col, sky_col * vec3<f32>(0.30, 0.24, 0.17), ground_tint);
     }
     return sky_col;
+}
+
+// Gains of the twilight glow's horizon band and upper arch on the weather's colour: look
+// choices to fit by picture, the same as atmo_luts.rs `TWILIGHT_HORIZON_GAIN` and
+// `TWILIGHT_ARCH_GAIN` (test `shared_literals_match_the_shaders`) [design].
+const TWILIGHT_HORIZON_GAIN: f32 = 3.5;
+const TWILIGHT_ARCH_GAIN: f32 = 1.0;
+
+// The twilight glow (atmo_luts.rs `twilight_glow`, number for number): `horizon`, the
+// weather's own Horizon colour times the sky's display scale (`sky.twilight`), in a horizon
+// band (view elevation sine below 0.24, brighter on the sun's side) and an arch (about 0.02
+// to 0.78), times a gate on the sun's elevation sine: zero below -0.11 (about -6.3 degrees)
+// and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015, times clearness. The shape
+// and gate are look choices, not computed by the scattering integral; the colour follows
+// the weather [design].
+fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>) -> vec3<f32> {
+    let s = normalize(sun_dir);
+    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clamp(clearness, 0.0, 1.0);
+    if twilight <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let d = normalize(dir);
+    var d_sky = d;
+    if d.y < 0.004 {
+        let h2 = d.x * d.x + d.z * d.z;
+        let h_dir = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(d.x, 0.0, d.z) * inverseSqrt(max(h2, 1e-8)), h2 > 1e-8);
+        d_sky = normalize(h_dir + vec3<f32>(0.0, 0.004, 0.0));
+    }
+    let mu_v = max(d_sky.y, 0.004);
+    let cos_t = clamp(dot(d_sky, s), -1.0, 1.0);
+    let horizon_band = pow(1.0 - smoothstep(0.0, 0.24, mu_v), 1.35);
+    let arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
+    let sun_az = 0.65 + 0.35 * (0.5 + 0.5 * cos_t);
+    var glow = max(horizon, vec3<f32>(0.0)) * ((TWILIGHT_HORIZON_GAIN * horizon_band * sun_az + TWILIGHT_ARCH_GAIN * arch) * twilight);
+    if d.y < 0.0 {
+        let ground_tint = smoothstep(0.0, 0.15, -d.y);
+        glow = mix(glow, glow * vec3<f32>(0.30, 0.24, 0.17), ground_tint);
+    }
+    return glow;
 }
 
 // ---- Night sky detail (night_sky.rs, docs/design/graphics-enhanced.md §3.19) ----
@@ -339,7 +366,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let moon_alpha = select(0.0, pow(a, 2.6), a > 1e-5);
             out.color = vec4(c.rgb * 4.5, moon_alpha);
         } else if sky.params.w > 1.5 {
-            let phys_sky = eval_physical_sky(dir, sd, clearness);
+            let phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb);
             let scaled_base = select(base_rgb, base_rgb * sky.params.x, sky.params.z > 0.5);
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;

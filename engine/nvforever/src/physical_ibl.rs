@@ -84,6 +84,10 @@ enum IblParams {
         sun_dir: Vec3,
         flash: Vec3,
         clearness: f32,
+        /// The physical sky's twilight glow colour (sky.rs `SkyState::twilight_horizon`, the
+        /// weather's Horizon colour times the sky's display scale), added to the physical sky
+        /// table as the dome adds it (`atmo_luts::twilight_glow`).
+        twilight: Vec3,
     },
     Indoors {
         ambient: Vec3,
@@ -115,7 +119,8 @@ impl IblParams {
             let sun_color = Vec3::from_array(sky.physical_sun_color()) * sky.sun_scale();
             let sun_dir = sky.sun_dir().normalize_or(Vec3::Y);
             let flash = Vec3::from_array(sky.flash);
-            Self::Outdoors { zenith, mid, horizon, ambient, sun_color, sun_dir, flash, clearness }
+            let twilight = sky.twilight_horizon();
+            Self::Outdoors { zenith, mid, horizon, ambient, sun_color, sun_dir, flash, clearness, twilight }
         }
     }
 
@@ -123,11 +128,11 @@ impl IblParams {
         let Some(prev) = prev else { return true };
         match (self, prev) {
             (
-                Self::Outdoors { zenith: z1, mid: m1, horizon: h1, ambient: a1, sun_color: sc1, sun_dir: sd1, flash: f1, clearness: c1 },
-                Self::Outdoors { zenith: z2, mid: m2, horizon: h2, ambient: a2, sun_color: sc2, sun_dir: sd2, flash: f2, clearness: c2 },
+                Self::Outdoors { zenith: z1, mid: m1, horizon: h1, ambient: a1, sun_color: sc1, sun_dir: sd1, flash: f1, clearness: c1, twilight: t1 },
+                Self::Outdoors { zenith: z2, mid: m2, horizon: h2, ambient: a2, sun_color: sc2, sun_dir: sd2, flash: f2, clearness: c2, twilight: t2 },
             ) => {
                 let d = |x: Vec3, y: Vec3| (x - y).abs().max_element() > 0.008;
-                d(z1, z2) || d(m1, m2) || d(h1, h2) || d(a1, a2) || d(sc1, sc2) || d(f1, f2) || (c1 - c2).abs() > 0.02 || sd1.dot(sd2) < 0.9985
+                d(z1, z2) || d(m1, m2) || d(h1, h2) || d(a1, a2) || d(sc1, sc2) || d(f1, f2) || d(t1, t2) || (c1 - c2).abs() > 0.02 || sd1.dot(sd2) < 0.9985
             }
             (
                 Self::Indoors { ambient: a1, dir_color: d1, dir_to_light: l1 },
@@ -284,7 +289,7 @@ fn sample_cube_lut(lut: &[[Vec3; 256]; 6], dir: Vec3) -> Vec3 {
 impl CompiledEnvironment {
     fn new(params: IblParams) -> Self {
         match params {
-            IblParams::Outdoors { zenith, mid, horizon, ambient, sun_color, sun_dir, flash, clearness } => {
+            IblParams::Outdoors { zenith, mid, horizon, ambient, sun_color, sun_dir, flash, clearness, twilight } => {
                 let target_sky = (ambient * (AMBIENT_SHARE * OUTDOOR_IBL_SCALE) + flash).max(Vec3::ZERO);
                 // Integrate raw sky gradient cosine-weighted over upper hemisphere y in [0, 1].
                 let raw_dome = |y: f32| -> Vec3 {
@@ -315,13 +320,14 @@ impl CompiledEnvironment {
                         let lo = h_lit.lerp(m_lit, smoothstep(0.0, 0.35, y));
                         lo.lerp(z_lit, smoothstep(0.35, 1.0, y)) * sky_scale
                     };
-                    // 1. The physical sky alone.
+                    // 1. The physical sky alone, with the dome's twilight glow in the weather's
+                    // colour (zero by day and at night).
                     let mut lut = Box::new([[Vec3::ZERO; 256]; 6]);
                     for face in 0..6u32 {
                         for y in 0..SKY_LUT_SIZE {
                             for x in 0..SKY_LUT_SIZE {
                                 let dir = lut_texel_dir(face, x, y);
-                                lut[face as usize][y * SKY_LUT_SIZE + x] = crate::sky::eval_physical_sky(dir, sun_dir, clearness);
+                                lut[face as usize][y * SKY_LUT_SIZE + x] = crate::sky::eval_physical_sky(dir, sun_dir, clearness) + crate::sky::twilight_glow(dir, sun_dir, clearness, twilight);
                             }
                         }
                     }
@@ -690,6 +696,7 @@ fn clear_day_sun_sky_ratio(elevation_deg: f32) -> SunSkyRatio {
         sun_dir,
         flash: Vec3::ZERO,
         clearness,
+        twilight: Vec3::ZERO,
     });
     let sky = convolve_diffuse(&env, Vec3::Y);
     let ratio = luma(sun) / luma(sky).max(1e-9);
@@ -948,6 +955,7 @@ mod tests {
             sun_dir: Vec3::Y,
             flash: Vec3::ZERO,
             clearness: 0.0,
+            twilight: Vec3::ZERO,
         };
         let (diff_u, _) = build_cubemaps(pure_uniform);
         let env = CompiledEnvironment::new(pure_uniform);
@@ -964,6 +972,7 @@ mod tests {
             sun_dir: Vec3::new(0.0, 0.8, -0.6).normalize(),
             flash: Vec3::ZERO,
             clearness: 0.0,
+            twilight: Vec3::ZERO,
         });
         let blue_irr = convolve_diffuse(&blue_sky, Vec3::Y);
         assert!(blue_irr.z > blue_irr.x, "chromatic sky zenith keeps cool sky fill above: {blue_irr}");
@@ -982,6 +991,7 @@ mod tests {
             sun_dir,
             flash: Vec3::ZERO,
             clearness: 0.0,
+            twilight: Vec3::ZERO,
         };
         let (_, spec) = build_cubemaps(params);
         let data = spec.data.as_ref().unwrap();
@@ -1145,6 +1155,7 @@ mod tests {
             sun_dir: Vec3::new(0.0, 0.55, -0.835).normalize(),
             flash: Vec3::ZERO,
             clearness: 1.0,
+            twilight: Vec3::ZERO,
         });
         assert!(env.sky_lut.is_some());
         let up_irr = convolve_diffuse(&env, Vec3::Y);
@@ -1184,6 +1195,7 @@ mod tests {
             sun_dir: Vec3::new(0.0, sun_y, -(1.0 - sun_y * sun_y).max(0.0).sqrt()),
             flash: Vec3::ZERO,
             clearness: 1.0,
+            twilight: Vec3::ZERO,
         }
     }
 

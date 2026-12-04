@@ -546,6 +546,17 @@ mod tests {
             .any(|e| e.stage == naga::ShaderStage::Compute && e.name == "aerial_lut_compute"));
     }
 
+    /// At twilight the air leans toward the dome's horizon colour (`weather_fog`, sky.rs
+    /// `physical_horizon_color`, which carries the twilight glow in the weather's colour)
+    /// rather than a fixed colour of its own.
+    #[test]
+    fn twilight_air_leans_to_the_domes_horizon_colour() {
+        let src: String = include_str!("physical_aerial_lut.wesl").chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(src.contains("constTWILIGHT_AIR_SHARE:f32=0.8;"), "the share, a look choice");
+        assert!(src.contains("phys_l=mix(phys_l,weather_fog_rgb*(1.0-phys_t),twilight*TWILIGHT_AIR_SHARE);"));
+        assert!(!src.contains("twi_air"), "no fixed twilight colour is added to the air");
+    }
+
     #[test]
     fn effective_km_per_unit_scales_monotonically_with_fog_far() {
         assert!((effective_km_per_unit(120_000.0) - AERIAL_KM_PER_UNIT).abs() < 1e-8);

@@ -406,6 +406,12 @@ pub(crate) fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec
     crate::atmo_luts::eval_physical_sky(dir, sun_dir, clearness)
 }
 
+/// The physical sky's twilight glow in the weather's colour `horizon`
+/// (`atmo_luts::twilight_glow`, sky.wesl `twilight_glow`), added to [`eval_physical_sky`].
+pub(crate) fn twilight_glow(dir: Vec3, sun_dir: Vec3, clearness: f32, horizon: Vec3) -> Vec3 {
+    crate::atmo_luts::twilight_glow(dir, sun_dir, clearness, horizon)
+}
+
 /// Light level that makes a colour of 1.0 light a white surface to 1.0 on screen: the
 /// inverse of the camera's exposure (Bevy's default, EV100 9.7). The game's lighting is
 /// treated as texture × (ambient + sunlight · N·L) in display units [hypothesis], so the
@@ -477,6 +483,9 @@ pub struct SkyLight {
     /// The sun's disc enlarged (the fair sun aid): x the magnification of the sun texture's
     /// middle (0: none), y that middle's radius in the texture (uv), z the factor on the rest.
     pub disc: Vec4,
+    /// Physical lighting only (zero otherwise): rgb the twilight glow's colour
+    /// ([`SkyState::twilight_horizon`], sky.wesl `twilight_glow`); w unused.
+    pub twilight: Vec4,
 }
 
 impl MaterialExtension for SkyDisplay {
@@ -1577,7 +1586,18 @@ impl SkyState {
         let scale = self.sky_scale().max(1e-6);
         let level = 0.45 + (1.35 - 0.45) * day_vis;
         let weather = Vec3::from_array(weather) * level;
-        weather.lerp(eval_physical_sky(dir, sun_dir, clearness) / scale, phys_weight).to_array()
+        let phys = eval_physical_sky(dir, sun_dir, clearness) + twilight_glow(dir, sun_dir, clearness, self.twilight_horizon());
+        weather.lerp(phys / scale, phys_weight).to_array()
+    }
+
+    /// The colour of the physical sky's twilight glow (atmo_luts.rs `twilight_glow`, sky.wesl
+    /// through [`SkyLight::twilight`]): the weather's Horizon colour now (linear, blended over
+    /// the hour and across a weather fade), times the sky's display scale ([`Self::sky_scale`]),
+    /// as the dome shows it [design: the glow's colour follows the weather instead of a fixed
+    /// tint; NVWastelandClear's Horizon colour at its sunset key is a pale peach, observed in
+    /// FalloutNV.esm's WTHR NAM0 on 2026-12-04].
+    pub(crate) fn twilight_horizon(&self) -> Vec3 {
+        Vec3::from_array(self.color(ColorType::Horizon)) * self.sky_scale()
     }
 
     /// The level direction at right angles to the sun's azimuth (Bevy axes; `sun_dir` the
@@ -1605,7 +1625,7 @@ impl SkyState {
         let phys_weight = smoothstep(0.10, 0.85, clearness);
         let perp = Vec3::new(-sun_dir.z, 0.0, sun_dir.x).normalize_or(Vec3::X);
         let horizon_ray = (perp * 0.9975 + Vec3::Y * 0.07).normalize();
-        let phys_horizon = eval_physical_sky(horizon_ray, sun_dir, clearness);
+        let phys_horizon = eval_physical_sky(horizon_ray, sun_dir, clearness) + twilight_glow(horizon_ray, sun_dir, clearness, self.twilight_horizon());
         let weather_fog = Vec3::from_array(self.color(ColorType::Fog));
         let mut col = weather_fog.lerp(phys_horizon, phys_weight);
         if sun_dir.y < -0.05 {
@@ -1646,6 +1666,8 @@ impl SkyState {
             // Written by night_sky.rs alone (update_sky keeps them).
             moon: Vec4::ZERO,
             night: Vec4::ZERO,
+            // The twilight glow's colour, only where the physical sky is drawn.
+            twilight: if clearness > 0.0 { self.twilight_horizon().extend(0.0) } else { Vec4::ZERO },
         }
     }
 
@@ -2991,7 +3013,7 @@ pub fn update_sky(
         // The night sky detail's fields are night_sky.rs's own: kept as they are.
         let new = SkyLight { params: light.params.with_y(old.params.y).with_z(old.params.z).with_w(old.params.w), moon: old.moon, night: old.night, ..light };
         let same = |a: Vec4, b: Vec4| if ended { a == b } else { a.abs_diff_eq(b, 1e-3) };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) {
+        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {

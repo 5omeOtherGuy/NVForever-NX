@@ -54,7 +54,8 @@
 //! - **Through a helmet or a speaker** ([`crate::voice_filter`]): a speaker wearing an
 //!   armour that "modulates voice" (power armour helmets) is heard through the voice
 //!   filter (`voice: playing … through the voice filter`). A talking activator's lines play
-//!   as their files: the intercoms' files are already processed (issue #992).
+//!   through its mild EQ instead, as the original's do (`… through the intercom EQ`; issues
+//!   #992, #4486).
 //!
 //! - **In the room** ([`crate::reverb::for_voice`]): a line heard where it is said goes,
 //!   after the voice filter, into the reverb of the place the listener is in, and its
@@ -377,6 +378,10 @@ struct Said {
     place: FormId,
     /// Said through a talking activator: no distance attenuation ([`line_gain`]).
     through: bool,
+    /// Heard through a talking activator's intercom EQ (issue #4486): a line said through
+    /// one, or a conversation held through one (`fnv_game::dialogue::Conversation::through`,
+    /// whose lines are placed on the actor and keep their distance).
+    intercom: bool,
     info: FormId,
     /// Index in record order.
     response: usize,
@@ -399,11 +404,11 @@ struct Said {
 fn said_now(g: &Game, sim: &SimState) -> Vec<Said> {
     let hosts: Vec<FormId> = g.speech.iter().filter(|s| s.remote).map(|s| s.speaker).collect();
     let mut out: Vec<Said> =
-        g.speech.iter().filter(|s| s.remote || !hosts.contains(&s.speaker)).map(|s| Said { speaker: s.speaker, place: s.place(), through: s.through.is_some(), info: s.info, response: speech_response(g, sim, s), remaining: s.remaining, conversation: false, two_d: s.two_d }).collect();
+        g.speech.iter().filter(|s| s.remote || !hosts.contains(&s.speaker)).map(|s| Said { speaker: s.speaker, place: s.place(), through: s.through.is_some(), intercom: s.through.is_some(), info: s.info, response: speech_response(g, sim, s), remaining: s.remaining, conversation: false, two_d: s.two_d }).collect();
     if let Some((c, line)) = g.dialogue.as_ref().and_then(|c| Some((c, c.line.as_ref()?))) {
         let order = g.data.infos.get(&line.info).map(|d| d.response_order()).unwrap_or_default();
         if let Some(&r) = order.get(line.response) {
-            out.push(Said { speaker: c.actor, place: c.actor, through: false, info: line.info, response: r, remaining: line.remaining, conversation: true, two_d: false });
+            out.push(Said { speaker: c.actor, place: c.actor, through: false, intercom: c.through.is_some(), info: line.info, response: r, remaining: line.remaining, conversation: true, two_d: false });
         }
     }
     out
@@ -718,6 +723,8 @@ fn play(
                 // Said through a helmet or a speaker: the voice filter (crate::voice_filter).
                 // The player's tweak leaves voices unfiltered [design: docs/design/tweaks.md].
                 let filtered = !g.tweaks.no_voice_filter && crate::voice_filter::speaker_filtered(&sim, s.speaker);
+                // Said through an intercom: its mild EQ (crate::voice_filter, #4486).
+                let intercom = !filtered && s.intercom;
                 // Said at a place: into the listener's room, cut at the line's end.
                 let room = sfx.as_ref().and_then(|x| x.room_reverb);
                 let reverb_on = sfx_settings.as_ref().is_some_and(|x| x.reverb);
@@ -727,7 +734,7 @@ fn play(
                     (true, Some((pcm, ..)), Some(cut_sounds)) => {
                         let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.volume.max(0.0)));
                         let pan = pan.clone().unwrap_or_else(|| Pan::new([1.0, 1.0]));
-                        let handle = cut_sounds.add(Panned { voice_filter: filtered, reverb, ..Panned::new(pcm.clone(), pan) });
+                        let handle = cut_sounds.add(Panned { voice_filter: filtered, intercom_eq: intercom, reverb, ..Panned::new(pcm.clone(), pan) });
                         Some(commands.spawn((AudioPlayer::<Panned<PcmSound>>(handle), playback, VoiceSound, SoundCategory::Voice)).id())
                     }
                     _ => match (settings.play, sounds.as_mut(), bank.read(path).and_then(|b| crate::sfx::checked(path, b))) {
@@ -736,10 +743,10 @@ fn play(
                             let volume = Volume::Linear(settings.volume.max(0.0));
                             let playback = PlaybackSettings::DESPAWN.with_volume(volume);
                             // The conversation's line, filtered, at both ears whole.
-                            let pan = pan.clone().or_else(|| filtered.then(|| Pan::new([1.0, 1.0])));
+                            let pan = pan.clone().or_else(|| (filtered || intercom).then(|| Pan::new([1.0, 1.0])));
                             match (&pan, panned.as_mut()) {
                                 (Some(pan), Some(panned)) => {
-                                    let handle = panned.add(Panned { voice_filter: filtered, reverb, ..Panned::new(source, pan.clone()) });
+                                    let handle = panned.add(Panned { voice_filter: filtered, intercom_eq: intercom, reverb, ..Panned::new(source, pan.clone()) });
                                     Some(commands.spawn((AudioPlayer::<Panned<AudioSource>>(handle), playback, VoiceSound, SoundCategory::Voice)).id())
                                 }
                                 _ => Some(commands.spawn((AudioPlayer::new(assets.add(source)), playback, VoiceSound, SoundCategory::Voice)).id()),
@@ -766,7 +773,13 @@ fn play(
                     (None, None) => " [silent: voice playback is off]".to_string(),
                     (None, Some(_)) => String::new(),
                 };
-                let filter = if filtered { " through the voice filter" } else { "" };
+                let filter = if filtered {
+                    " through the voice filter"
+                } else if intercom {
+                    " through the intercom EQ"
+                } else {
+                    ""
+                };
                 info!("voice: playing {path} ({seconds:.2} s) {who} line {} response {number}{place}{filter}{silent}", g.data.name(s.info));
                 if let Some(r) = reverb {
                     info!("voice: {who} line {} response {number} in the room's reverb: {} (send {:.2}, cut at its end)", g.data.name(s.info), r.preset.name, r.send);

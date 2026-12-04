@@ -57,6 +57,14 @@ During Combat, read from the use's own package as `Game::package_def` gives it):
   when no weapon of class 22 is carried [documented: GECK wiki Use Weapon Package,
   Notes]), else the gun drawn on it (including object type 23 until confirmed in the
   original); a melee or unarmed weapon, or none, swings instead (§3.1).
+- **Takes it up**: when a package's weapon type picks a weapon (or the fists) other than
+  the one equipped, the actor equips it, or puts the held weapon away for its fists
+  (`Game::arm_for_weapon_use`), and swings once `outfits.rs` has redressed it and it is
+  drawn; the weapon put away (`WeaponUse::set_aside`) is held again when the use ends
+  (the package changes, a new use, a script's use spent, ResetAI) if the actor still
+  carries it and holds what the use gave it [design, #3668 follow-up: the TTW Citadel
+  initiates, given a frag grenade by their script, stood holding it in their boxing ring,
+  their fist blows played with a grenade in hand].
 - **Holds fire** while restrained, while the target is more than 256 units from the
   "target should be here" reference, and, with Hold Fire When Blocked, while anyone else
   stands in the line of fire (`combat_tactics::in_line_of_fire`); also until its weapon

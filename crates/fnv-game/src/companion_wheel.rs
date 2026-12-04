@@ -232,6 +232,7 @@ impl Game<'_> {
         if !self.has_companion_wheel(companion) || self.menu.is_some() || self.dialogue.is_some() {
             return false;
         }
+        self.consume_wake_talk(companion);
         self.companions.wheel = Some(companion);
         self.open_menu(MENU_CODE);
         true

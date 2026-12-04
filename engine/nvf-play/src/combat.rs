@@ -5258,7 +5258,7 @@ fn melee(
     // Block is enabled (`instant_power`, docs/design/tweaks.md; #3753).
     let blocking = control.aiming && !vats_tap;
     let instant_power = blocking && tweaks.as_ref().is_some_and(|t| t.power_attack_if_blocking);
-    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power };
+    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic };
     let mut strike = None;
     for e in c.swings.tick(input, &c.tuning, SwingTiming::of(None, None, None, speed, fallback)) {
         match e {

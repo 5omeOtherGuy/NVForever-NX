@@ -7028,6 +7028,19 @@ expect = [
 ]
 
 [[scenario]]
+name = "automatic-melee-held"
+source = "#5684 (player report R-LVBQLQCH: the Ripper swung once per press, a hold made a heavy attack): an Automatic melee weapon (WEAP flags; the Ripper, 00004349) keeps swinging while Use is held and its hold is no power attack (docs/spec-notes/combat-rules.md, GECK wiki Weapons: Automatic)"
+areas = ["combat", "melee"]
+paths = ["crates/fnv-combat/src/melee.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_EQUIP = "00004349", NVF_PLAY_TEST_CONTROL = "14:weapon,17:fire,20:fire" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 24
+expect = [
+  { re = 'combat: WeapRipper swing attackspin', min = 3, label = "held 3 s, it swings again and again (the clip's next-attack key apart)" },
+  { re = 'combat: WeapRipper swing \S*power', count = 0, label = "the hold makes no power attack" },
+]
+
+[[scenario]]
 name = "hide-backpack"
 source = "ESM audit 2026-10-24 gap 29 (docs/spec-notes/weapon-data-fields.md §7): the T-45d power armour's backpack addon (PowerArmorBackPack, Backpack slot) is not drawn while the Minigun (0000433F, Hide Backpack) is equipped"
 note = "the power-armor-training console lines: training first, then the armour (00014E13), then the minigun"

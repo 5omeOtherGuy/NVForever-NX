@@ -136,6 +136,10 @@ pub fn suite_version(selection: &str, builtin: bool) -> Option<u32> {
 pub const CUSTOM: &str = "custom";
 /// Most scenes a run takes.
 pub const MAX_SCENES: usize = 32;
+/// The largest scene file read [design, #5740 review: checked before the file is read]. 32
+/// scenes of 128 waypoints at about 100 bytes a key are under 0.5 MiB, so 1 MiB leaves room
+/// for comments and a battle table.
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 impl Suite {
     /// The stock suite, a stock, TTW or torture scene by id, or a scene file: no scene
@@ -187,6 +191,10 @@ impl Suite {
     /// A scene file's suite (`.toml` or `.json`, by its extension), checked: schema 1, 1–32
     /// valid scenes, unique ids.
     pub fn read_file(file: &Path) -> Result<Suite, String> {
+        let size = std::fs::metadata(file).map_err(|e| format!("{}: {e}", file.display()))?.len();
+        if size > MAX_FILE_BYTES {
+            return Err(format!("the file is {size} bytes; a scene file takes at most {MAX_FILE_BYTES}"));
+        }
         let source =
             std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);

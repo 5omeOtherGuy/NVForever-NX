@@ -122,6 +122,7 @@ pub fn scan(dir: &Path) -> Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::path::MAX_FILE_BYTES;
 
     /// A made-up route of `ids` (not a built-in scene's keys).
     fn file(ids: &[&str]) -> String {
@@ -216,6 +217,21 @@ mod tests {
         let gone = scan_missing(&dir);
         assert!(gone.scenes.is_empty() && gone.warnings.len() == 1);
         assert!(Suite::select("custom", Some(&dir)).unwrap_err().starts_with("no valid scene files in "));
+    }
+
+    /// A file over the size limit is skipped unread, with its size in the warning.
+    #[test]
+    fn a_scene_file_over_the_size_limit_is_skipped_unread() {
+        let dir = temp_folder();
+        std::fs::write(dir.join("a.toml"), file(&["kept-view"])).unwrap();
+        let big = format!("{}\n# {}", file(&["big-view"]), "x".repeat(MAX_FILE_BYTES as usize));
+        std::fs::write(dir.join("b.toml"), big).unwrap();
+        let scan = scan(&dir);
+        assert_eq!(scan.scenes.iter().map(|(_, s)| s.id.as_str()).collect::<Vec<_>>(), ["kept-view"]);
+        assert_eq!(scan.warnings.len(), 1);
+        assert!(scan.warnings[0].starts_with("benchmark: b.toml: skipped: the file is "), "{}", scan.warnings[0]);
+        assert!(scan.warnings[0].ends_with(&format!("a scene file takes at most {MAX_FILE_BYTES}")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn scan_missing(dir: &Path) -> Scan {

@@ -725,6 +725,10 @@ pub struct NifSurface {
     /// kept for shapes that may take one, so a change of diffuse can apply the new one's set
     /// or go back; `None` for every other material. CPU only.
     pub legacy: Option<crate::authored::LegacyLook>,
+    /// Path only until an external emissive track drives this actor shape.
+    pub actor_clip_glow_path: Option<std::sync::Arc<str>>,
+    /// The active track owns the emissive binding and clears it when the track ends.
+    pub actor_clip_glow_image: Option<AssetId<Image>>,
     /// An authored height map (#2981 stage 4) is on the material: `crate::authored` put its
     /// depth map and parallax settings over the legacy look's (`apply_height`), and takes
     /// them off only while this is set. Tracked explicitly, not by comparing handles, so a
@@ -903,6 +907,8 @@ impl Default for NifSurface {
             anti_tiling: false,
             metal_gain: 0.0,
             legacy: None,
+            actor_clip_glow_path: None,
+            actor_clip_glow_image: None,
             height_overlay: false,
             env: Vec4::ZERO,
             env_how: Vec4::ZERO,

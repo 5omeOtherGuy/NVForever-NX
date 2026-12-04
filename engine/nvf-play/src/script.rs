@@ -1479,6 +1479,9 @@ impl Runtime {
                         });
                     }
                     let ctx = fnv_game::game::RunCtx { self_ref: on, ..Default::default() };
+                    // The caller, as a compiled script's call names its own (`Game::other`):
+                    // not the last script's (TogglePipBoy logs it, issue #5713).
+                    (g.other.plugin, g.other.script) = ("test aid".to_string(), None);
                     return match fnv_game::nvse::call(g, &ctx, &func.to_ascii_lowercase(), on, &values) {
                         Some(Ok(value)) => {
                             info!("script: test aid calls {func}{} = {value:?}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());

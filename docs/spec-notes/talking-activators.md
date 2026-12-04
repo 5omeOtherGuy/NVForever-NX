@@ -62,8 +62,12 @@ package aimed at one: `a_dialogue_package_aimed_at_a_talking_activator_talks_to_
   only for Yes Man's body, and its script (`VHDControlOverrideBoxSCRIPT`) tests no GetDead, so a dead body
   left the panel with no line and No Gods, No Masters at stage 10 [observed: after the
   upload step the support quest's script disables the body and stops its own quest, so nothing
-  resurrects a body dead at the dam]. The player's own use of
-  such an activator still gets nothing. What the original does: observer check
+  resurrects a body dead at the dam]. After such a force greet
+  the player's own talk to the same activator opens the dead actor's lines too, as it would for
+  a living one: leaving the conversation early and talking again picks the greeting a plain
+  greet of him picks (for Yes Man a Goodbye line, which ends at once; his topics come only from
+  the box's own force greet [observed: chain dam-panel-yes-man-dead]). The player's first
+  use of an activator no script has made speak still gets nothing. What the original does: observer check
   5689-dead-talking-actor.
 - **No talking actor set yet**: a talking activator no SetTalkingActivatorActor has
   reached speaks for the one actor the load order's scripts give it, when they name

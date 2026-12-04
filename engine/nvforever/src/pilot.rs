@@ -3768,6 +3768,108 @@ fn across_point(p: &mut Pilot, h: &mut Hands, target: FormId) -> Option<Place> {
     None
 }
 
+fn trigger_npc(g: &Game, actor: Option<&str>) -> Result<Option<FormId>, String> {
+    let actor = actor.map(|name| runner::resolve(g, name)).transpose()?;
+    Ok(actor.filter(|&id| id != FormId::PLAYER_REF))
+}
+
+/// Whether the trigger's cell is loaded, and its occupancy if it is available.
+fn npc_trigger_sample(g: &Game, trigger: FormId, inside: bool) -> (bool, Option<bool>) {
+    let loaded = g.cell_of(trigger).is_some_and(|cell| g.loaded_cells.contains(&cell));
+    (loaded, (loaded && g.present(trigger)).then_some(inside))
+}
+
+/// Check the non-player trigger's occupancy after the runtime runs its scripts.
+fn npc_trigger_reached(leave: bool, seen_inside: &mut bool, inside: Option<bool>) -> bool {
+    let Some(inside) = inside else {
+        // The runtime drops occupancy without firing NPC OnTriggerLeave when
+        // the trigger unloads or is disabled or deleted.
+        *seen_inside = false;
+        return false;
+    };
+    if leave {
+        let was_inside = *seen_inside;
+        *seen_inside = inside;
+        was_inside && !inside
+    } else {
+        inside
+    }
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    use super::{FormId, Game, npc_trigger_reached, npc_trigger_sample, trigger_npc};
+
+    const TRIGGER: FormId = FormId(0x100);
+    const CELL: FormId = FormId(0x101);
+
+    fn trigger_game() -> Game<'static> {
+        use crate::outfits::tests::{game, placed_ref};
+        let mut trigger = placed_ref(TRIGGER.0, *b"REFR");
+        trigger.cell = Some(CELL);
+        let mut refs = fnv_sim::RefTable::default();
+        refs.refs.insert(TRIGGER, trigger);
+        let mut g = game(fnv_sim::World::new(Box::leak(Box::default()), Box::leak(Box::new(refs)), Default::default()));
+        g.loaded_cells.insert(CELL);
+        g
+    }
+
+    #[test]
+    fn player_aliases_route_to_the_player_trigger_path() {
+        let g = trigger_game();
+        for name in [None, Some("player"), Some("Player"), Some("PlayerRef"), Some("0x00000014")] {
+            assert_eq!(trigger_npc(&g, name), Ok(None));
+        }
+        assert_eq!(trigger_npc(&g, Some("0x00000102")), Ok(Some(FormId(0x102))));
+    }
+
+    #[test]
+    fn non_player_leave_does_not_count_a_disabled_or_deleted_trigger() {
+        for delete in [false, true] {
+            let mut g = trigger_game();
+            let mut seen_inside = false;
+            let (loaded, inside) = npc_trigger_sample(&g, TRIGGER, true);
+            assert_eq!((loaded, inside), (true, Some(true)));
+            assert!(!npc_trigger_reached(true, &mut seen_inside, inside));
+            assert!(seen_inside);
+            if delete {
+                g.world.set_deleted(TRIGGER, true).unwrap();
+            } else {
+                g.world.set_enabled(TRIGGER, false).unwrap();
+            }
+            let (loaded, inside) = npc_trigger_sample(&g, TRIGGER, false);
+            assert_eq!((loaded, inside), (true, None));
+            assert!(!npc_trigger_reached(true, &mut seen_inside, inside));
+            assert!(!seen_inside);
+        }
+    }
+
+    #[test]
+    fn non_player_enter_waits_until_the_actor_is_inside() {
+        let mut seen_inside = false;
+        assert!(!npc_trigger_reached(false, &mut seen_inside, None));
+        assert!(!npc_trigger_reached(false, &mut seen_inside, Some(false)));
+        assert!(npc_trigger_reached(false, &mut seen_inside, Some(true)));
+    }
+
+    #[test]
+    fn non_player_leave_waits_until_the_actor_exits() {
+        let mut seen_inside = false;
+        assert!(!npc_trigger_reached(true, &mut seen_inside, Some(false)));
+        assert!(!npc_trigger_reached(true, &mut seen_inside, Some(true)));
+        assert!(!npc_trigger_reached(true, &mut seen_inside, Some(true)));
+        assert!(npc_trigger_reached(true, &mut seen_inside, Some(false)));
+    }
+
+    #[test]
+    fn non_player_leave_does_not_count_an_unloaded_trigger() {
+        let mut seen_inside = false;
+        assert!(!npc_trigger_reached(true, &mut seen_inside, Some(true)));
+        assert!(!npc_trigger_reached(true, &mut seen_inside, None));
+        assert!(!npc_trigger_reached(true, &mut seen_inside, Some(false)));
+    }
+}
+
 /// One frame of the current step. `Some(error)` when the step is over.
 fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
     let a = p.actions[p.i].clone();
@@ -3844,16 +3946,51 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
             walk_phase(p, h)
         }
-        Action::TriggerEnter { trigger, actor: Some(actor), .. } if actor != "player" => {
-            info!("pilot: step {}: left to the AI: {actor} entering {trigger}", p.i);
-            if let Some((a, at)) = h.game(|g| runner::resolve(g, actor).ok().zip(runner::resolve(g, trigger).ok())).flatten() {
-                if !p.ai_due.iter().any(|d| d.actor == a && d.at == at) {
-                    p.ai_due.push(AiDue { step: p.i, actor: a, at, within: AI_DUE_NEAR, what: format!("{actor} entering {trigger}"), since: p.now });
+        Action::TriggerEnter { trigger, face, actor, event, .. } => {
+            let npc = match h.game(|g| trigger_npc(g, actor.as_deref()))? {
+                Ok(npc) => npc,
+                Err(e) => return Some(Some(e)),
+            };
+            if let (Some(a), Some(actor)) = (npc, actor.as_deref()) {
+                if !matches!(event.as_deref(), None | Some("enter" | "leave")) {
+                    let what = format!("{actor} entering {trigger}");
+                    info!("pilot: step {}: left to the AI: {what}", p.i);
+                    if let Some(at) = h.game(|g| runner::resolve(g, trigger).ok()).flatten().filter(|&at| !p.ai_due.iter().any(|d| d.actor == a && d.at == at)) {
+                        p.ai_due.push(AiDue { step: p.i, actor: a, at, within: AI_DUE_NEAR, what, since: p.now });
+                    }
+                    return Some(None);
                 }
+                let rt = h.script.rt.as_mut()?;
+                let (loaded, inside) = match with_world(rt, h.sim, |rt| {
+                    runner::resolve(&rt.game, trigger).map(|t| npc_trigger_sample(&rt.game, t, rt.triggers.inside.contains(&(t, a))))
+                }) {
+                    Ok(sample) => sample,
+                    Err(e) => return Some(Some(e)),
+                };
+                let leave = event.as_deref() == Some("leave");
+                let mut seen_inside = p.part != 0;
+                let reached = npc_trigger_reached(leave, &mut seen_inside, inside);
+                p.part = u8::from(seen_inside);
+                if reached {
+                    return Some(None);
+                }
+                // Entry across a load door needs the triggers on the other side to be live.
+                // Travel toward the volume only while its cell is still unloaded.
+                if !leave && !loaded {
+                    if matches!(p.phase, Phase::Begin) {
+                        match h.place_of(trigger) {
+                            Ok((_, place)) => p.phase = Phase::Walk(walk_to(place, None, NEAR_MARKER, p.now, h.feet())),
+                            Err(e) => return Some(Some(e)),
+                        }
+                    }
+                    if let Some(Some(e)) = walk_phase(p, h) {
+                        return Some(Some(e));
+                    }
+                } else {
+                    p.phase = Phase::Begin;
+                }
+                return None;
             }
-            Some(None)
-        }
-        Action::TriggerEnter { trigger, face, .. } => {
             if matches!(p.phase, Phase::Begin) {
                 match h.place_of(trigger) {
                     Ok((_, place)) => {

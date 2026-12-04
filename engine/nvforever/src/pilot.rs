@@ -3994,7 +3994,7 @@ fn preferred_goodbye(
 #[cfg(test)]
 mod goodbye_tests {
     use super::{FormId, TalkExit, TalkExitWay, preferred_goodbye, talk_exit_way};
-    use fnv_game::dialogue::{Choice, Conversation};
+    use fnv_game::dialogue::{Choice, Conversation, Line};
 
     const SCRIPTLESS: FormId = FormId(1);
     const SCRIPTED: FormId = FormId(2);
@@ -4020,6 +4020,23 @@ mod goodbye_tests {
         let choices = [goodbye(SCRIPTED, false)];
         assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| true), Some(0));
         assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| false), None);
+    }
+
+    #[test]
+    fn end_talk_waits_for_a_playing_line_before_choices() {
+        let conversation = Conversation {
+            actor: FormId(3),
+            through: None,
+            line: Some(Line { topic: SCRIPTED, info: SCRIPTED, response: 0, remaining: 1.0 }),
+            choices: Vec::new(),
+            topic_list: false,
+            lines: 1,
+            then: None,
+            ending: false,
+        };
+        for mode in [TalkExit::GoodbyeOnly, TalkExit::Leave, TalkExit::GoAlong] {
+            assert_eq!(talk_exit_way(&conversation, mode, |_| true, |_| true, |_| false, |_| true), TalkExitWay::NotYet);
+        }
     }
 
     #[test]
@@ -4068,7 +4085,7 @@ fn talk_exit_way(
     ending: impl Fn(&fnv_game::dialogue::Choice) -> bool,
 ) -> TalkExitWay {
     use TalkExitWay as Way;
-    if c.choices.is_empty() && (mode != TalkExit::GoodbyeOnly || c.ending) {
+    if c.choices.is_empty() {
         return Way::NotYet;
     }
     if let Some(i) = preferred_goodbye(&c.choices, scriptless, allowed) {
@@ -4963,7 +4980,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // A conversation can hold a world line even at its choice list. Leave it
             // as a player does, with the usual say_info fallback still in force.
             if status == Some(SayInfoStatus::WorldSpeech { paused: true }) {
-                leave_talk(p, h, false);
+                leave_talk(p, h, TalkExit::Leave);
                 return None;
             }
             // Its other lines are heard out (and skipped) on the way.

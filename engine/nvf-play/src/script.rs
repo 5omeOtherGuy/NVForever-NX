@@ -316,9 +316,6 @@ pub struct Runtime {
     new_game_files_waited: u32,
     /// A save's Script Runner files (`Moment::Load`) wait for the player's models too.
     load_files: bool,
-    /// An actor the player woke by talking to it, and when (`Game::time`): the
-    /// conversation starts once it is off its bed ([`Runtime::talk_when_awake`]).
-    wake_talk: Option<(FormId, f64)>,
     /// The quest the opening starts (`crate::game_start`).
     start: GameStart,
     /// The corner message of a New Game whose `sCharGenQuest` named no quest of the load
@@ -749,7 +746,6 @@ impl Runtime {
             new_game_files: false,
             new_game_files_waited: 0,
             load_files: false,
-            wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
             location: None,
@@ -1228,10 +1224,10 @@ impl Runtime {
             }
             // Asleep in its bed: it wakes and gets up first; the conversation starts
             // once it is up ([`Runtime::talk_when_awake`]; `Game::wake`).
-            if g.asleep(actor) && self.wake_talk.is_none() {
+            if g.asleep(actor) && g.wake_talk.is_none() {
                 g.wake(actor);
                 self.skip.insert(i);
-                self.wake_talk = Some((actor, g.time));
+                g.wake_talk = Some((actor, g.time));
                 info!("dialogue: the player talks to {}, asleep: it wakes and gets up first", g.data.name(actor));
                 done = Some(ByHand::Woken);
                 continue;
@@ -1276,8 +1272,8 @@ impl Runtime {
     /// is off its bed (getting off played), or after [`WAKE_TALK_SECONDS`] whatever
     /// the engine did; not while a menu or another conversation holds the game.
     pub(crate) fn talk_when_awake(&mut self) {
-        let Some((actor, since)) = self.wake_talk else { return };
         let g = &mut self.game;
+        let Some((actor, since)) = g.wake_talk else { return };
         if g.dialogue.is_some() || g.in_menu() {
             return;
         }
@@ -1285,7 +1281,7 @@ impl Runtime {
         if !up && g.time - since < WAKE_TALK_SECONDS {
             return;
         }
-        self.wake_talk = None;
+        g.wake_talk = None;
         match g.start_dialogue(actor, None) {
             Ok(info) if g.dialogue.is_some() => {
                 info!("dialogue: {} is up after {:.1} s{}: the player talks to it, its greeting is {}", g.data.name(actor), g.time - since, if up { "" } else { " (still on its bed)" }, g.data.name(info))
@@ -3218,7 +3214,6 @@ impl ScriptState {
             new_game_files: false,
             new_game_files_waited: 0,
             load_files: false,
-            wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
             location: None,

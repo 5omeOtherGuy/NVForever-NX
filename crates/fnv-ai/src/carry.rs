@@ -746,6 +746,14 @@ pub struct Ai {
     pub events: Vec<Logged>,
     /// Furniture in use: the reference and its user.
     taken: BTreeMap<FormId, FormId>,
+    /// Idle markers a sandbox chose, kept for the actor going to or standing at them: the
+    /// reference and its user. Apart from [`Self::taken`], which says what an actor sits
+    /// or lies on ([`Self::furniture_of`]); a sandbox's choice passes over both. Without
+    /// it several actors chose one marker, and those put at their choice on the player's
+    /// arrival stood on one spot (#5499: four of Vikki and Vance's residents on
+    /// DefaultHumanIdleMarker 0x00162C27) [design: the original lets one actor use an
+    /// idle marker at a time, GECK wiki Idle Marker, "an actor" uses it; not captured].
+    markers: BTreeMap<FormId, FormId>,
     /// Which furniture an actor may be given ([`Ai::set_furniture_facts`]).
     pub(crate) furniture: crate::furniture::Eligibility,
     /// Hellos and random conversations ([`Ai::social`]).
@@ -985,7 +993,7 @@ fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -1523,7 +1531,7 @@ impl Ai {
         a.search = None;
         a.following = None;
         a.errand = None;
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
     }
 
     /// Keep `actor` where it is from now on: no package moves it, no sandbox, no walk,
@@ -1540,7 +1548,7 @@ impl Ai {
         a.chat = None;
         a.errand = None;
         self.set_using(game, actor, None);
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
     }
 
     /// A rooted actor that never turns either: no conversation, spoken line, script Look
@@ -1997,7 +2005,7 @@ impl Ai {
             a.walk_up = None;
             a.walk_pace = None;
             self.set_using(game, actor, None);
-            self.taken.retain(|_, user| *user != actor);
+            self.release(actor);
             // What the old package had it use ends with it.
             if let Some(e) = game.extra.get_mut(&actor) {
                 e.used_item = None;
@@ -2735,6 +2743,12 @@ impl Ai {
         goal::cell_of_place(game.world.placed, &place).is_some_and(|c| game.loaded_cells.contains(&c))
     }
 
+    /// What `actor` had kept for it, furniture and idle markers, is free again.
+    fn release(&mut self, actor: FormId) {
+        self.taken.retain(|_, user| *user != actor);
+        self.markers.retain(|_, user| *user != actor);
+    }
+
     /// Furniture kept for, or used by, actors other than `actor`.
     pub(crate) fn taken_by_others(&self, actor: FormId) -> Vec<FormId> {
         self.taken.iter().filter(|(_, u)| **u != actor).map(|(f, _)| *f).collect()
@@ -2742,7 +2756,7 @@ impl Ai {
 
     /// Keep furniture for `actor` (it is on its way to it).
     pub(crate) fn reserve(&mut self, actor: FormId, furniture: FormId) {
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
         self.taken.insert(furniture, actor);
     }
 
@@ -2755,7 +2769,7 @@ impl Ai {
         a.held_seat = None;
         if let Some(f) = furniture.filter(|_| a.using.is_none() && game.body_looks().iter().any(|(w, _)| *w == actor)) {
             a.held_seat = Some(f);
-            self.taken.retain(|_, user| *user != actor);
+            self.release(actor);
             self.taken.insert(f, actor);
             return;
         }
@@ -2764,7 +2778,7 @@ impl Ai {
         }
         a.using = furniture;
         // What the actor had, or had its eye on, is free again.
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
         if let Some(f) = furniture {
             self.taken.insert(f, actor);
         }
@@ -2956,7 +2970,7 @@ impl Ai {
         self.set_using(game, actor, None);
         // A pending choice or a Look-held seat can reserve furniture without using
         // it. set_using(None) alone does not release those reservations.
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
     }
 
     /// A sandboxing actor whose behaviour is over chooses the next one and sets off.
@@ -2967,7 +2981,13 @@ impl Ai {
             return;
         }
         let at = Place { space: a.walker.space, pos: a.walker.feet };
-        let choice = sb.next(game, nav, &self.taken, actor, at, &mut self.furniture);
+        // Furniture and idle markers held by others are passed over alike.
+        let held: BTreeMap<FormId, FormId> = if self.markers.is_empty() {
+            self.taken.clone()
+        } else {
+            self.taken.iter().chain(self.markers.iter()).map(|(o, u)| (*o, *u)).collect()
+        };
+        let choice = sb.next(game, nav, &held, actor, at, &mut self.furniture);
         // A guard's small area reaches its spots closer than the usual arrival distance.
         let reach = sb.reach();
         // Up from what it was on, unless it stays on the same thing; the furniture it
@@ -2976,9 +2996,12 @@ impl Ai {
             sb.got_up = a.using.is_some();
             self.set_using(game, actor, None);
         }
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
         if let Some(f) = choice.doing.furniture() {
             self.taken.insert(f, actor);
+        }
+        if let crate::sandbox::Doing::AtIdleMarker(m) = choice.doing {
+            self.markers.insert(m, actor);
         }
         let near = choice.target.is_none_or(|to| match reach {
             Some(r) => to.space == at.space && hdist(at.pos, to.pos) <= r && (at.pos[2] - to.pos[2]).abs() <= 256.0,
@@ -3010,7 +3033,7 @@ impl Ai {
             }
             Err(_) => {
                 a.sandbox.as_mut().expect("checked").failed(game, &choice);
-                self.taken.retain(|_, user| *user != actor);
+                self.release(actor);
             }
         }
     }

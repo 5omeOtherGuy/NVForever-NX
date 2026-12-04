@@ -2169,6 +2169,9 @@ pub struct Game<'a> {
     /// On a co-op host: what its scripts gave the player around each completed quest, for
     /// the guests (`crate::coop_rewards`). Not saved.
     pub coop_rewards: crate::coop_rewards::RewardLedger,
+    /// The dead talking actor whose lines the conversation now running says through a
+    /// talking activator ([`Game::open_dialogue`]), so its death is not what ends it.
+    pub(crate) dead_through: Option<FormId>,
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
@@ -3342,6 +3345,7 @@ impl<'a> Game<'a> {
             coop_host_story: crate::coop::HostStory::default(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
+            dead_through: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),

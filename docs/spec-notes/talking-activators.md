@@ -53,9 +53,18 @@ package aimed at one: `a_dialogue_package_aimed_at_a_talking_activator_talks_to_
 - **Who speaks**: the activator's talking actor while it lives, else the activator itself
   [documented: SetTalkingActivatorActor "makes a talking activator use the dialogue of a
   given actor; with no actor it reverts to normal behaviour"; hypothesis: a dead actor
-  counts as none — the scripts test GetDead before setting it]. Its lines are chosen with
+  counts as none — most scripts test GetDead before setting it, the dam panel's does not]. Its lines are chosen with
   the actor as the speaker and said in its voice; the activator must be there, the actor
   need not be (Ramos is in the bunker, Benny in his suite).
+  **Exception [design, #5689]:** a script's `StartConversation player` (a force greet) on an
+  activator whose script-given talking actor is dead, when the activator has no line of its
+  own, says the dead actor's lines through the activator: Hoover Dam's control panel speaks
+  only for Yes Man's body, and its script (`VHDControlOverrideBoxSCRIPT`) tests no GetDead, so a dead body
+  left the panel with no line and No Gods, No Masters at stage 10 [observed: after the
+  upload step the support quest's script disables the body and stops its own quest, so nothing
+  resurrects a body dead at the dam]. The player's own use of
+  such an activator still gets nothing. What the original does: observer check
+  5689-dead-talking-actor.
 - **No talking actor set yet**: a talking activator no SetTalkingActivatorActor has
   reached speaks for the one actor the load order's scripts give it, when they name
   exactly one: the calls in its base's own script (on itself) and the calls of any

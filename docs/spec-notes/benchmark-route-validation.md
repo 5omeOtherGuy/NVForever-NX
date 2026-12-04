@@ -42,6 +42,15 @@ the water. `tops-casino` (`fnvtool world refs --cell TOPSCasino`): the first key
 units over the gaming floor (tables at z 8063–8065); the route runs between the two table
 columns, then east between the second hall's slot-machine rows, where the nearest object
 standing above the floor is a slot stool 48 units from the path (the first draft of the
-route passed 7 units from a slot machine there and was moved). `battle-goodsprings` flies
-`goodsprings-day`'s keys over 20 s; its lowest point clears the maximum of cell (-18, 0)
-by 114 units. Captures of the three routes are still to be reviewed.
+route passed 7 units from a slot machine there and was moved). `battle-goodsprings` arcs
+over 20 s south of the fight, 9700–9750 high (about 1,250 over the ground of cell (-17, 1),
+8336–8856 [observed: `fnvtool world heights`]), each key turned to the fight's centre
+(-68375, 4800).
+
+[observed: 2026-12-04, `--benchmark-screenshots` at 1280x720 on the dev PC] The last key
+of `lake-mead-water` looks over open water with the shores and sky reflected, no shore in
+the way; the last key of `tops-casino` stands over the gaming floor facing the stairs,
+clear of tables and walls. `battle-goodsprings` first flew `goodsprings-day`'s keys: its
+last frame showed no fighter, as the camera looked east while the fight stood north. The
+arc above was shot at each key (custom files ending there): fighters in view at all three,
+left of centre, centre, and right (some behind the Prospector Saloon's roof at the end).

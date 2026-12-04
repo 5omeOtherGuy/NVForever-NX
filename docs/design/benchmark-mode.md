@@ -95,8 +95,9 @@ TOPSCasino`: 1,579 references, 80 lights, tables at z 8063–8065;
 docs/spec-notes/benchmark-route-validation.md]; the battle's sides stand 2,000 units apart
 on the open ground by the town's road where the stress battle stages its fight
 (`tools/stress/stress/battle.py`, `CENTRE`).
-Whether each route's picture is clear of walls, tables and shores is checked in screenshots
-[hypothesis until those are taken].
+The three routes were checked in screenshots [observed: 2026-12-04, notes in
+docs/spec-notes/benchmark-route-validation.md]; the battle's camera arcs south of the fight
+with every key turned to its centre, so the fighters stay in view.
 
 [design, #5421] The stock suite has a version: version 1 was the first five scenes,
 version 2 (since #5421) the eight above. A run of `default`, `all` or one stock scene

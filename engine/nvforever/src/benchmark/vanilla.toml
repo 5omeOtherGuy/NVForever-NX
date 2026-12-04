@@ -112,9 +112,9 @@ weather = "NVWastelandClear"
 day = 1.0
 warmup_secs = 12.0
 waypoints = [
-  { x = -72650, y = 2150, z = 9210, yaw = 92, pitch = -17, duration_secs = 0 },
-  { x = -69750, y = 2220, z = 8890, yaw = 46, pitch = -15, duration_secs = 10 },
-  { x = -68100, y = 2250, z = 9400, yaw = 78, pitch = -9, duration_secs = 10 },
+  { x = -69900, y = 2800, z = 9700, yaw = 35, pitch = -24, duration_secs = 0 },
+  { x = -68375, y = 2700, z = 9750, yaw = 0, pitch = -27, duration_secs = 10 },
+  { x = -66850, y = 2800, z = 9700, yaw = 323, pitch = -24, duration_secs = 10 },
 ]
 
 [scenes.battle]

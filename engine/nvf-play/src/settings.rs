@@ -1139,6 +1139,19 @@ pub(crate) fn setup(app: &mut App) {
     app.add_systems(Update, revert_unkept);
 }
 
+/// The play mode inside a benchmark process (`crate::BenchmarkRun`): the registry the play
+/// systems read, with no INI ([`SettingsFile`] `None`), no key bindings read and no
+/// launcher page written; the UI scale is fixed as at any start (systems order after it).
+/// nvforever's benchmark registration ([`setup_rows_only`]) adds its own one read of the
+/// rows it takes, when it takes any, and so the only `apply_stored` and
+/// `fix_smooth_terrain`: neither is added here, as a second copy of a system others order
+/// against is refused by the schedule.
+pub(crate) fn setup_for_benchmark(app: &mut App) {
+    app.init_resource::<Settings>();
+    app.insert_resource(SettingsFile(None));
+    app.add_systems(PostStartup, fix_ui_scale.after(apply_stored));
+}
+
 /// The rows' INI for a run without the settings page (nvforever's benchmark with
 /// `--benchmark-settings stored`): `file` is read once at `PostStartup` ([`apply_stored`],
 /// then the landscape's smoothing is fixed and the notes checked), then let go

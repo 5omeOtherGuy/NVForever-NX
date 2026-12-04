@@ -4924,7 +4924,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   26 km for those 250,000 units; the game's own scale is 70 units per metre, 3.6 km) hide
   far less than the original's fog does [hypothesis: worked from the shader's constants].
   At twilight the light that floor and the air's lean toward the horizon colour add is
-  dimmed (`TWILIGHT_AIR_DIM`, 0.78 at the twilight gate's peak, none by day), so far ranges
+  dimmed (`TWILIGHT_AIR_DIM`, 0.9 at the twilight gate's peak, none by day), so far ranges
   stay dark silhouettes against the bright dusk horizon [design].
 - *Exposure and tone*: the world view keeps Bevy's Tony McMapface curve in place of the
   display-value clip (lights.rs `physical_tony`), the curve the volumetric clouds and the

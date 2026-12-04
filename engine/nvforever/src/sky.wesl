@@ -214,7 +214,7 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
 // Gains of the twilight glow's horizon band and upper arch on the weather's colour: look
 // choices to fit by picture, the same as atmo_luts.rs `TWILIGHT_HORIZON_GAIN` and
 // `TWILIGHT_ARCH_GAIN` (test `shared_literals_match_the_shaders`) [design].
-const TWILIGHT_HORIZON_GAIN: f32 = 1.4;
+const TWILIGHT_HORIZON_GAIN: f32 = 2.4;
 const TWILIGHT_ARCH_GAIN: f32 = 0.5;
 
 // The twilight glow (atmo_luts.rs `twilight_glow`, number for number): the weather's own

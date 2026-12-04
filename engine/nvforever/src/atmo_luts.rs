@@ -87,7 +87,7 @@ pub const TWILIGHT_GATE: [f32; 4] = [-0.11, -0.01, 0.015, 0.11];
 /// saturation 1.32) 1.4 gives a peach band of hue 24-27, saturation 0.19]. Raise it for a
 /// brighter, paler horizon at dusk; lower it to let more of the physical sky's own orange
 /// show. Also in sky.wesl.
-pub const TWILIGHT_HORIZON_GAIN: f32 = 1.4;
+pub const TWILIGHT_HORIZON_GAIN: f32 = 2.4;
 /// Gain on [`TwilightColours::upper`] in the twilight glow's upper arch (view elevation sine
 /// about 0.02 to 0.78) [design: a look choice to fit by picture; in the same simulation 0.5
 /// gives an upper sky of saturation 0.11-0.13]. Lower it for a darker, bluer upper sky at

@@ -64,7 +64,7 @@ const TWILIGHT_AIR_SHARE: f32 = 0.8;
 // the bright horizon, only somewhat lifted. A look choice to fit by picture [design; a CPU
 // simulation of NVWastelandClear at 19:57 put a far range at value 0.67 with none, 0.47 at
 // 0.7, 0.37 at 0.85, against a horizon of 0.80]. 0 by day (the gate is 0 there).
-const TWILIGHT_AIR_DIM: f32 = 0.78;
+const TWILIGHT_AIR_DIM: f32 = 0.9;
 // The far air floor (look choices to fit by picture; physical_aerial.rs test `far_air_hidden` is
 // the same arithmetic): under clear air the air hides at least AIR_FLOOR_SHARE of what the
 // weather's own fog curve (WTHR fog near, far and power) hides at that distance, from

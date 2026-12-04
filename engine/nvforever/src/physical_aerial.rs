@@ -597,15 +597,15 @@ mod tests {
 
     /// With NVWastelandClear's fog (near -10, far 200,000, power 0.6) and the Mojave Vista
     /// preset's aerial_strength 0.88 the floor leaves the first ~35,000 units alone, hides
-    /// about a quarter at 60,000, about 0.6 at 120,000 and the whole share from the fog's far
+    /// about a sixth at 60,000, about 0.4 at 120,000 and the whole share from the fog's far
     /// distance on; it hides nothing up in the sky, without clear air or (almost) without air.
     #[test]
     fn far_air_floor_follows_the_weathers_fog_distance() {
         let level = |d: f32| far_air_hidden(d, 0.0, -10.0, 200_000.0, 0.6, 1.0, 0.88, 1.0);
         assert_eq!(level(20_000.0), 0.0, "crisp near ground");
         assert!(level(35_000.0) < 0.02, "{}", level(35_000.0));
-        assert!((0.2..0.35).contains(&level(60_000.0)), "{}", level(60_000.0));
-        assert!((0.55..0.68).contains(&level(120_000.0)), "{}", level(120_000.0));
+        assert!((0.13..0.24).contains(&level(60_000.0)), "{}", level(60_000.0));
+        assert!((0.36..0.46).contains(&level(120_000.0)), "{}", level(120_000.0));
         assert!((level(250_000.0) - AIR_FLOOR_SHARE).abs() < 1e-6, "{}", level(250_000.0));
         let mut last = 0.0;
         for i in 0..=72 {
@@ -631,7 +631,7 @@ mod tests {
         assert!(src.contains("phys_l=mix(phys_l,air_rgb*(1.0-phys_t),twilight*TWILIGHT_AIR_SHARE);"));
         // At twilight both terms add the horizon colour dimmed, so far land stays dark; by
         // day (the gate 0) they add it in full.
-        assert!(src.contains("constTWILIGHT_AIR_DIM:f32=0.78;"), "the dimming, a look choice");
+        assert!(src.contains("constTWILIGHT_AIR_DIM:f32=0.9;"), "the dimming, a look choice");
         assert!(src.contains("letdusk_light=1.0-TWILIGHT_AIR_DIM*twilight;letair_rgb=weather_fog_rgb*dusk_light;"));
         assert!(!src.contains("twi_air"), "no fixed twilight colour is added to the air");
     }

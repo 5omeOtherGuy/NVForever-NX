@@ -521,6 +521,61 @@ struct Coasting {
 }
 
 /// Whether `walker` is in the space whose collision `phys` has loaded.
+/// How often standing actors are looked at for a floor that has gone, seconds
+/// ([`Core::fall`]) [engineering choice: a ray or two an actor twice a second].
+const FALL_CHECK_EVERY: f32 = 0.25;
+/// It falls once it has had nothing under it for this long, seconds: collision that is
+/// only late (a reference enabled this frame, a cell streaming in) is back sooner
+/// [engineering choice].
+const FALL_AFTER: f32 = 0.25;
+/// Feet this near to where they stood on collision are at the same spot, game units.
+const FALL_SAME_SPOT: f32 = 16.0;
+
+/// Whether feet at `b` are where feet at `a` stood ([`FALL_SAME_SPOT`]).
+fn same_spot(a: [f32; 3], b: [f32; 3]) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() <= FALL_SAME_SPOT)
+}
+
+/// Whether a standing actor with no collision under its feet falls ([`Core::fall`]):
+/// when the floor it stood on there has gone, or when no navmesh is at its height
+/// either. With a navmesh and no floor ever seen, the floor is taken to be late.
+fn falls_without_floor(floor_gone: bool, navmesh: bool) -> bool {
+    floor_gone || !navmesh
+}
+
+#[cfg(test)]
+mod fall_tests {
+    use super::{falls_without_floor, same_spot};
+
+    #[test]
+    fn a_floor_that_has_gone_drops_its_actor_and_a_late_floor_does_not() {
+        // Calvert Mansion's drop-in tribal: stood on the marker, navmesh under him.
+        assert!(falls_without_floor(true, true));
+        // Enabled in mid-air, nothing there at all.
+        assert!(falls_without_floor(false, false));
+        assert!(falls_without_floor(true, false));
+        // Tobar on the Duchess Gambit's deck before her collision is back.
+        assert!(!falls_without_floor(false, true));
+    }
+
+    #[test]
+    fn the_spot_is_the_same_within_a_step() {
+        assert!(same_spot([0.0, 0.0, 100.0], [4.0, -3.0, 101.0]));
+        assert!(!same_spot([0.0, 0.0, 100.0], [40.0, 0.0, 100.0]));
+        assert!(!same_spot([0.0, 0.0, 100.0], [0.0, 0.0, 60.0]));
+    }
+}
+/// Nothing within this far under an actor's feet, collision or navmesh, and it falls, game
+/// units [engineering choice: as `nvf_play::phys`'s snap limit for a new character; over
+/// any marker left floating above a floor, under a storey].
+const FALL_GAP: f32 = 96.0;
+/// The rays under its feet start this far above them (feet resting in the contact shell).
+const FALL_RAY_UP: f32 = 8.0;
+/// An actor with no ground within this far below it is left where it is: nowhere to land.
+const FALL_REACH: f32 = 4000.0;
+/// A fall is given up after this long, seconds (caught on something it cannot stand on).
+const FALL_MAX: f32 = 8.0;
+
 fn in_loaded_space(walker: &Walker, phys: &PhysState) -> bool {
     match (walker.space, phys.space) {
         (Space::Interior(c), nvf_play::phys::cells::Space::Interior(i)) => c == i,
@@ -1326,6 +1381,17 @@ struct Core {
     /// The actors carried in the last update: their characters are kept for it. Each
     /// with where its feet were when the carry began and the travel asked of it since.
     carried: HashMap<u32, ([f32; 3], f32)>,
+    /// The actors falling ([`Core::fall`]): their characters are kept until they land.
+    /// Each with where its feet were when it began to fall and when that was.
+    falling: HashMap<u32, ([f32; 3], f32)>,
+    /// When the standing actors are next looked at for a floor that has gone.
+    fall_check: f32,
+    /// Where each standing actor was last seen with collision under its feet, and since
+    /// when one has had none ([`Core::fall`]).
+    stood_on: HashMap<u32, [f32; 3]>,
+    unsupported: HashMap<u32, f32>,
+    /// Actors that began to fall and that landed, for the exit report.
+    falls: [usize; 2],
     /// Actors whose carry a hit reaction broke: the rest of that attack does not carry
     /// them (gone when the attack's travel ends).
     carry_broken: HashSet<u32>,
@@ -1741,6 +1807,11 @@ impl Residents {
             breaking: HashSet::new(),
             travel: HashMap::new(),
             carried: HashMap::new(),
+            falling: HashMap::new(),
+            fall_check: 0.0,
+            stood_on: HashMap::new(),
+            unsupported: HashMap::new(),
+            falls: [0; 2],
             carry_broken: HashSet::new(),
             carries: [0; 2],
             knocks: HashMap::new(),
@@ -2790,6 +2861,113 @@ impl Core {
         }
     }
 
+    /// Standing actors whose floor has gone fall (#5331). An NPC that is drawn, alive
+    /// and not walking has no character (only a walk, a knockback or an attack clip gives
+    /// it one), so it stayed at its height when what it stood on left the world: Calvert
+    /// Mansion's drop-in tribal stands on a collision marker over a hole in the ceiling,
+    /// and the script takes the marker away so that he falls into the room [observed:
+    /// DLC04MQ02LDSeq01Spawn03Dropin1, its enable parent ...Spawn03Spawner and the marker
+    /// 0x0A00DD80 with the opposite parent ...Spawn03Swap; the last wave is enabled in
+    /// mid-air the same way]. Every [`FALL_CHECK_EVERY`] seconds each such actor is looked
+    /// at for collision within [`FALL_GAP`] under its feet. One that has none for
+    /// [`FALL_AFTER`] seconds, with ground further down, gets a character where it stands
+    /// and the physics steps drop it, if either it was seen standing on collision at
+    /// that spot before (its floor has gone: the marker is navmeshed, two triangles of
+    /// NAVM 0x0A00B728, so the navmesh says nothing here) or there is no navmesh at its
+    /// height (it was put in the air). One that never had collision there but has a
+    /// navmesh stays: its floor is only not in the physics world yet (the Duchess Gambit's
+    /// deck, back some frames after Tobar is put on it, #5332). Its walker and its place
+    /// in the game follow the character until it stands or swims, or [`FALL_MAX`] seconds
+    /// have passed; then the character goes as any standing actor's does. People only:
+    /// creatures hover, fly and wait under water [engineering choice]. A knocked-out
+    /// actor falls as its ragdoll (`knockouts.rs`), a dead one as its corpse.
+    fn fall(&mut self, game: &mut Game, graph: &NavGraph, phys: &mut PhysState, now: f32) {
+        let gone = |game: &Game, id: u32| game.extra.get(&FormId(id)).is_some_and(|e| e.dead || e.knocked_out.is_some());
+        for (id, (from, since)) in std::mem::take(&mut self.falling) {
+            let Some(b) = phys.npcs.get_mut(&id) else { continue };
+            let (feet, landed) = (b.ch.feet, b.ch.grounded || b.ch.swimming);
+            let Some(a) = self.ai.agents.get_mut(&FormId(id)) else { continue };
+            // Walking again: the walk has its character and follows it itself.
+            if a.activity == Activity::Travelling && a.walker.follower.is_some() {
+                continue;
+            }
+            b.velocity = [0.0, 0.0];
+            a.walker.feet = feet;
+            a.walker.tri = fnv_nav::graph::NONE;
+            let place = fnv_nav::path::Place { space: a.walker.space, pos: feet };
+            let cell = fnv_ai::goal::cell_of_place(game.world.placed, &place);
+            let _ = game.set_actor_place(FormId(id), cell, feet, a.walker.heading);
+            if landed || gone(game, id) || now - since > FALL_MAX {
+                self.falls[1] += usize::from(landed);
+                info!(
+                    "ai [{}] {} {id:08X}: fell {:.0} units in {:.1} s, from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0}){}",
+                    self.clock_text,
+                    game.data.name(FormId(id)),
+                    from[2] - feet[2],
+                    now - since,
+                    from[0],
+                    from[1],
+                    from[2],
+                    feet[0],
+                    feet[1],
+                    feet[2],
+                    if landed { "" } else { " (not landed: let go)" }
+                );
+            } else {
+                self.falling.insert(id, (from, since));
+            }
+        }
+        if now < self.fall_check {
+            return;
+        }
+        self.fall_check = now + FALL_CHECK_EVERY;
+        for r in self.list.iter().filter(|r| r.joined && !r.failed && r.present && r.spawned && !r.creature) {
+            let id = r.actor.0;
+            if self.falling.contains_key(&id) || phys.npcs.contains_key(&id) || self.on_furniture.contains(&id) || !matches!(r.seat, Seat::None) || gone(game, id) {
+                continue;
+            }
+            if game.extra.get(&r.actor).is_some_and(|e| e.restrained) {
+                continue;
+            }
+            let Some(a) = self.ai.agents.get(&r.actor).filter(|a| a.activity != Activity::Travelling) else { continue };
+            let feet = a.walker.feet;
+            if !in_loaded_space(&a.walker, phys) || !phys.ready_at(feet) {
+                continue;
+            }
+            if phys.ground_below(feet, FALL_RAY_UP, FALL_GAP).is_some() {
+                self.stood_on.insert(id, feet);
+                self.unsupported.remove(&id);
+                continue;
+            }
+            let floor_gone = self.stood_on.get(&id).is_some_and(|at| same_spot(*at, feet));
+            if !falls_without_floor(floor_gone, graph.locate(a.walker.space, feet, FALL_GAP).is_some()) {
+                self.unsupported.remove(&id);
+                continue;
+            }
+            let since = *self.unsupported.entry(id).or_insert(now);
+            if now - since < FALL_AFTER || phys.ground_below(feet, FALL_RAY_UP, FALL_REACH).is_none() {
+                continue;
+            }
+            self.unsupported.remove(&id);
+            self.stood_on.remove(&id);
+            if phys.add_npc_in_air(id, feet) {
+                info!(
+                    "ai [{}] {} {id:08X}: no collision within {FALL_GAP:.0} units under it at ({:.0}, {:.0}, {:.0}) ({}): it falls",
+                    self.clock_text,
+                    r.label,
+                    feet[0],
+                    feet[1],
+                    feet[2],
+                    if floor_gone { "what it stood on has gone" } else { "no navmesh there either" }
+                );
+                self.unstuck.remove(&id);
+                self.skip_refusals.forget(id);
+                self.falling.insert(id, (feet, now));
+                self.falls[0] += 1;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
@@ -2972,17 +3150,27 @@ impl Core {
             let _span = info_span!("ai::social").entered();
             self.ai.social(game, &nav.graph, dt);
         }
+        if let Some(p) = phys.as_deref_mut() {
+            self.fall(game, &nav.graph, p, now);
+        }
         // No character is kept for an actor that is not on its way, nor for one that is
         // dead, restrained or out cold: the AI no longer walks it (`fnv_ai`), so its
         // character would go on at the velocity of its last step, the body drawn gliding
         // along with it and its block pushing the player (playtest list 7 item 14).
         if let Some(p) = phys {
             let held = |id: FormId| game.extra.get(&id).is_some_and(|e| e.dead || e.restrained || e.out_cold());
-            for (&id, b) in p.npcs.iter().filter(|(id, _)| held(FormId(**id))) {
+            for (&id, b) in p.npcs.iter().filter(|(id, _)| held(FormId(**id)) && !self.falling.contains_key(*id)) {
                 let f = b.ch.feet;
                 info!("ai [{}] {} {id:08X}: its character stops (dead, restrained or out cold) at ({:.0}, {:.0}, {:.0}), walking at {:.0} units/s", self.clock_text, game.data.name(FormId(id)), f[0], f[1], f[2], b.velocity[0].hypot(b.velocity[1]));
             }
-            let idle: Vec<u32> = p.npcs.keys().copied().filter(|id| held(FormId(*id)) || (!self.carried.contains_key(id) && self.ai.agents.get(&FormId(*id)).is_none_or(|a| a.activity != Activity::Travelling))).collect();
+            // (One falling keeps its character until it lands: `Core::fall` lets go of it.)
+            let idle: Vec<u32> = p
+                .npcs
+                .keys()
+                .copied()
+                .filter(|id| !self.falling.contains_key(id))
+                .filter(|id| held(FormId(*id)) || (!self.carried.contains_key(id) && self.ai.agents.get(&FormId(*id)).is_none_or(|a| a.activity != Activity::Travelling)))
+                .collect();
             for id in idle {
                 p.remove_npc(id);
                 self.unstuck.remove(&id);
@@ -4378,6 +4566,7 @@ pub fn report(
         each.join("; ")
     );
     info!("ai: attack clips carried actors in {} actor updates, {} times there was no character to carry one", core.carries[0], core.carries[1]);
+    info!("ai: {} standing actors fell when nothing was under them, {} landed", core.falls[0], core.falls[1]);
     info!("knockback summary: {} knockbacks on actors, {:.0} units asked in all", core.knocked.0, core.knocked.1);
     let st = core.ai.social_stats();
     info!(

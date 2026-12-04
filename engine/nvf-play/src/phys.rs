@@ -1368,7 +1368,15 @@ impl PhysState {
                 debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
-            debug!("collision of {form_id:08X} restored");
+            // A cell's clutter is added asleep, staying where it was placed; a reference
+            // enabled while the game runs starts awake and falls or settles from there
+            // [hypothesis from the data, #5331: Calvert Mansion's four planks
+            // (DLC04WoodPlank02MSTT, dynamic bodies of mass 10) are placed in mid-air
+            // under the ceiling's hole with the falling-rocks effect and are enabled, by
+            // their enable parent, in the frame the collision marker over the hole is
+            // taken away: asleep they hung there and held up the tribal who drops in].
+            let woken = self.world.wake_ref(form_id);
+            debug!("collision of {form_id:08X} restored{}", if woken > 0 { format!(": {woken} dynamic bodies awake") } else { String::new() });
         }
     }
 
@@ -1907,6 +1915,23 @@ impl PhysState {
         b.jump = false;
         b.lift = Default::default();
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
+        self.npcs.insert(id, b);
+        true
+    }
+
+    /// Give actor `id` a character at `feet` itself, in the air: nothing is looked for
+    /// under it, and the physics steps drop it (an actor whose floor has gone,
+    /// nvforever `residents`: `Core::fall`). False when it has one already or the
+    /// collision around `feet` is not loaded.
+    pub fn add_npc_in_air(&mut self, id: u32, feet: [f32; 3]) -> bool {
+        if self.npcs.contains_key(&id) || !self.ready_at(feet) {
+            return false;
+        }
+        let params = npc_params(self.actor_heights.get(&id).copied());
+        let mut ch = self.world.add_character(id, params, feet);
+        ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+        let standing_height = ch.params.height;
+        let b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
         self.npcs.insert(id, b);
         true
     }

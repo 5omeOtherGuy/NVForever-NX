@@ -642,3 +642,11 @@ mod tests {
         assert_eq!(travel(Some(FREESIDE), None).destination(inside), freeside);
     }
 }
+
+/// Tests that set the process-wide mod-file roots (`fnv_game::mod_files::set_roots`) hold
+/// this while they do, so tests running beside them never read each other's (#5645).
+#[cfg(test)]
+pub(crate) fn mod_roots_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}

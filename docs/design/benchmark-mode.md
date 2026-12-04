@@ -88,7 +88,14 @@ the load order, then `--benchmark ttw` as a second invocation, each with `--benc
 `benchmarks` and no `--data`. The second starts only after the first wrote its report. Two
 kinds of run:
 
-- Fixed look: `--benchmark-presets vanilla` or `enhanced`, in the default `--size` window.
+- Fixed look: `--benchmark-presets vanilla` or `enhanced`, in the default `--size` window,
+  with `--benchmark-quality` and the page's Quality choice ([Quality presets](#quality-presets)):
+  one selectable per preset file the game folder has (Low, Medium, High, Very High; the test
+  aid's folder when the launcher's environment sets it, as the driver it starts reads), High by
+  default, else the nearest below, else Very High. Not the player's own Quality row: the fixed
+  look is the same on every PC. Steam Deck is not offered. Without any of the files the page
+  has no Quality choice, says so, and the run gets no `--benchmark-quality`. The driver's
+  `benchmark: quality preset <name> from <folder>` line is a notice to the page, not a reason.
 - My settings: `--benchmark-settings stored` ([Stored settings](#stored-settings)) plus the
   window the player plays in, which a stored run does not read from the INI: `--window
   borderless` when `[Settings] borderless` is on, else `--size` from the window part of

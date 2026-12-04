@@ -16,11 +16,15 @@ run = 8639
 # 3 of them since #1127: the axis-2 SetReputation lines (INFO 0x00119094, 0x00131F74,
 # 0x001543A9) fail and stop the script, as in the original (o5_00/o5_01).
 # 117 before #1113: `RemoveItem <item> 0` removes nothing and goes on (observer check 44).
-with_problems = 104
+# 104 before #5035: an EquipItem of an item not carried goes on (observed
+# w6d7p2_28/w6d7p2_29), so INFO 0x00157ECF and three others no longer stop (#5716).
+with_problems = 100
 
 [summary.scripts.package]
 run = 558
-with_problems = 95
+# 95 before #5035 (the not-carried EquipItem goes on): PACK 0x000CB118, 0x000CB135,
+# 0x000CB136, 0x000CB144 (#5716).
+with_problems = 91
 
 [summary.scripts.stage]
 run = 1040
@@ -38,8 +42,10 @@ with_problems = 50
 # their first such call meet their next ones (Activate +11, IsAnimPlaying 11 new,
 # SetUnconscious +9); no more scripts have problems.
 # +1 cause, +7 scripts since #1299 (AddReputation with axis 2 or 3).
-causes = 55
-scripts = 390
+# 55 causes, 390 scripts before #5035: "EquipItem: # has no unequipped #" (8 scripts) is
+# gone, a not-carried item's EquipItem going on (#5716).
+causes = 54
+scripts = 382
 
 [summary.problems.script_error]
 causes = 1

@@ -178,6 +178,26 @@ pub fn pose_material(m: &mut NifMaterial, look: &Look, driven: Driven, unlit_glo
     }
 }
 
+/// Pose an actor material and acquire its authored glow map on the first emissive sample.
+pub fn pose_actor_material(
+    m: &mut NifMaterial,
+    look: &Look,
+    write: Driven,
+    driven: Driven,
+    load_glow: impl FnOnce(&str) -> Option<Handle<Image>>,
+) {
+    if driven.emissive && m.base.emissive_texture.is_none() {
+        m.base.emissive_texture = m.extension.actor_clip_glow_path.as_deref().and_then(load_glow);
+        m.extension.actor_clip_glow_image = m.base.emissive_texture.as_ref().map(Handle::id);
+    } else if write.emissive && !driven.emissive {
+        let owned = m.extension.actor_clip_glow_image.take();
+        if owned.is_some() && m.base.emissive_texture.as_ref().map(Handle::id) == owned {
+            m.base.emissive_texture = None;
+        }
+    }
+    pose_material(m, look, write, true);
+}
+
 /// On the root of a rig whose clips drive materials.
 #[derive(Component, Debug, Clone)]
 pub struct RigMaterials {

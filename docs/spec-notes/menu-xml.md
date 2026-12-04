@@ -413,8 +413,11 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   [design] RGB clamps to 0–255; brightness passes unchanged. Colour does not multiply
   through ancestors. Numeric `systemcolor` is retained for the renderer to map; unknown
   named constants retain their names as well, and absence stays absent.
-- [design] `locus`, `id`, `target`, input traits, menu fades and stacking traits have
-  no extra layout effect yet. No undocumented meaning is assigned to them.
+- [design] In the baseline additive layout, children use their parent's origin regardless
+  of `locus`. The StartMenu Mods page uses the `by_locus` rule (§10.1), and the default
+  HUD mod-overlay draw honors explicitly false `locus` (§3.1.2).
+- [design] `id`, `target`, input traits, menu fades and stacking traits have no extra
+  layout effect here. No undocumented meaning is assigned to them.
 
 ### 3.1.2 Drawing interpretation (T5 part C)
 
@@ -424,6 +427,11 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
 - [documented: hud.md §14] Places are interface units, 960 to the view's height at
   every size (`screen()` is 960 × width/height wide); [design] one unit is
   height/960 window pixels (`interface::u`), as the current HUD.
+- [design] The default HUD mod-overlay draw honors an explicitly false locus
+  (#5784). Its children use the incoming origin, so a child that copies the parent's
+  coordinates applies that offset once. True and omitted locus both retain additive
+  placement. This rule is specific to the HUD mod-overlay draw. The whole HUD keeps
+  its existing layout, and HUD overlays have no tile hit testing.
 - [design] Which tiles: §7's `mod_added_tiles` roots, and inside them each tile
   `mod_tile_drawn` accepts: Injected and Template always, Code never, File tiles only
   against the archived file's name paths. Since #975 `fnv_vfs::Vfs` keeps the highest
@@ -885,9 +893,19 @@ that also have operators; observer check §8 item 3].
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].
 
-[design] Before dispatching ContainerMenu or BarterMenu open callbacks, NVForever
-builds and evaluates that menu's tiles so the callbacks can read them. The
-ordinary frame update retires closed menu trees.
+- [design] The shared menu-open dispatch builds and evaluates ContainerMenu
+  and BarterMenu tiles before their open callbacks. This covers
+  ShowBarterMenu before the engine draws Barter.
+- [design] The engine acknowledges ShowBarterMenu and Classic Trade
+  requests whose callers already opened Barter. A tutorial opened by
+  the Barter callback remains on top. Dismissing it resumes Barter and
+  dispatches the tutorial close event.
+- [design] A tutorial open during input handling owns the frame's item-menu
+  input, including the press that dismisses it. Its wheel input neither
+  accumulates toward an item-menu step nor sets the wheel hold. Barter accepts
+  fresh input on a later frame without another Barter open callback.
+- [design] The ordinary frame update retires closed item-menu trees so
+  a reopened Container menu starts with fresh tiles.
 
 ### 6.1 Structural `childcount` in expressions
 

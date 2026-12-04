@@ -1748,6 +1748,8 @@ pub struct Game<'a> {
     debug_plugins: BTreeSet<String>,
     /// The events being handled, innermost last (GetCurrentEventName).
     event_names: Vec<String>,
+    /// Actors whose ITR frenzy callbacks are running. Fresh on save reload.
+    pub(crate) frenzy_handlers_running: BTreeSet<FormId>,
     /// The scripts that saw GetGameLoaded / GetGameRestarted true (by unit key).
     loaded_seen: BTreeSet<String>,
     restarted_seen: BTreeSet<String>,
@@ -3209,6 +3211,7 @@ impl<'a> Game<'a> {
             scene: crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks()),
             input: Default::default(),
             event_names: Vec::new(),
+            frenzy_handlers_running: BTreeSet::new(),
             loaded_seen: BTreeSet::new(),
             restarted_seen: BTreeSet::new(),
             toggles: Default::default(),

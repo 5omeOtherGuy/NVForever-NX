@@ -416,7 +416,13 @@ impl TargetPicker<'_,'_,'_>{
         }
         // GetCrosshairRef: what is in activation reach; GetCrosshairRefEx: at any range.
         let now = hit.as_ref().and_then(|h| h.form_id).map(FormId);
-        rt.game.set_crosshair_ref(now);
+        // Use the event's collision reference, even when the prompt picker below
+        // promotes a different reference. Avoid formatting on steady frames.
+        let figures = now.filter(|_| now != rt.game.senses.crosshair_ref).and_then(|id| {
+            let (_, action) = describe(sim, play.index, id.0)?;
+            crate::reticle::item_figures(sim, id.0, &action)
+        });
+        rt.game.set_crosshair_ref_with_item_figures(now, figures.as_ref());
         rt.game.senses.crosshair_far = far_ref.map(FormId);
     }
     // Beds an actor lies on among the candidates, and who (`pick::to_occupant`, #3231):

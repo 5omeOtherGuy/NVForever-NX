@@ -6752,6 +6752,7 @@ impl<'a> Game<'a> {
                 }
             }
         }
+        self.softlock_seen.complete_line(info);
         // The force greet a farewell's end script asked for starts now, after the end
         // script and the Add Topics, as after a Goodbye line that ends in its conversation
         // (`Game::finish_line`). Refusals are not errors, as for StartConversation.

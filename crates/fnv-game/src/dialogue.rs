@@ -987,6 +987,7 @@ impl<'a> Game<'a> {
         if !def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
         }
+        self.softlock_seen.complete_line(info);
         for t in self.player.topics.learn(&def.add_topics) {
             self.emit(EventKind::TopicAdded { topic: t, by: Some(info) });
         }

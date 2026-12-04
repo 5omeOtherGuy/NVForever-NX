@@ -47,6 +47,13 @@ use crate::tone_presets::{presets_dir, TonePresets};
 pub const MIN_LUT_SIZE: u32 = 2;
 pub const MAX_LUT_SIZE: u32 = 65;
 
+/// The narrowest `DOMAIN_MAX - DOMAIN_MIN` taken per channel [design]: 1/1024, about one code
+/// value of a 10-bit encoding of the shader's `0..1` input. A narrower domain would spread less
+/// than one such step over the whole cube, which only a broken file does, and the bound keeps
+/// the shader's `1 / span` at most 1024, finite, so `(x - DOMAIN_MIN) / span` is never `0 * inf`
+/// (NaN) for black pixels.
+pub const MIN_DOMAIN_SPAN: f32 = 1.0 / 1024.0;
+
 /// Safety cap on `.cube` file size so an accidental large file never stalls startup [design].
 const MAX_CUBE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -145,8 +152,15 @@ impl CubeLut {
             return Err("missing LUT_3D_SIZE".into());
         };
         for i in 0..3 {
-            if domain_max[i] <= domain_min[i] {
-                return Err(format!("DOMAIN_MAX[{i}] ({}) must be greater than DOMAIN_MIN[{i}] ({})", domain_max[i], domain_min[i]));
+            let (lo, hi) = (domain_min[i], domain_max[i]);
+            let span = hi - lo;
+            if !lo.is_finite() || !hi.is_finite() || !span.is_finite() || !(1.0 / span).is_finite() {
+                return Err(format!("DOMAIN_MIN[{i}] {lo} / DOMAIN_MAX[{i}] {hi}: not a finite range"));
+            }
+            if span < MIN_DOMAIN_SPAN {
+                return Err(format!(
+                    "DOMAIN_MAX[{i}] ({hi}) must be at least {MIN_DOMAIN_SPAN} above DOMAIN_MIN[{i}] ({lo})"
+                ));
             }
         }
         let expected = (size as usize).pow(3);
@@ -704,6 +718,30 @@ LUT_3D_SIZE 2
         assert!(CubeLut::parse("LUT_3D_SIZE 66\n").unwrap_err().contains("out of range"));
         assert!(CubeLut::parse("LUT_3D_SIZE 2\n0 0 0\n").unwrap_err().contains("expected 8"));
         assert!(CubeLut::parse("DOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").is_err());
+    }
+
+    #[test]
+    fn cube_domain_must_be_finite_and_wide_enough() {
+        let body = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        let with = |header: &str| CubeLut::parse(&format!("{header}{body}"));
+        // A reversed or empty domain.
+        assert!(with("DOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\n").is_err());
+        assert!(with("DOMAIN_MIN 0.5 0 0\nDOMAIN_MAX 0.5 1 1\n").is_err());
+        // A span so small its inverse is infinite (1e-45 is a subnormal f32).
+        assert!(with("DOMAIN_MAX 1e-45 1 1\n").is_err());
+        assert!(with("LUT_3D_INPUT_RANGE 0 1e-45\n").is_err());
+        // Narrower than the bound, finite inverse or not.
+        assert!(with(&format!("DOMAIN_MAX {} 1 1\n", MIN_DOMAIN_SPAN * 0.5)).is_err());
+        // A span that overflows f32, from two finite ends.
+        assert!(with("DOMAIN_MIN -3e38 0 0\nDOMAIN_MAX 3e38 1 1\n").is_err());
+        // Non-finite ends.
+        assert!(with("DOMAIN_MAX inf 1 1\n").is_err());
+        assert!(with("DOMAIN_MIN NaN 0 0\n").is_err());
+        // At the bound, and a wide HDR-style domain, are taken, and the inverse is finite.
+        let narrow = with(&format!("DOMAIN_MAX {MIN_DOMAIN_SPAN} 1 1\n")).unwrap();
+        assert!(narrow.domain_inv_span().iter().all(|v| v.is_finite() && *v <= 1024.0 + 1e-3));
+        let wide = with("DOMAIN_MIN -0.25 -0.25 -0.25\nDOMAIN_MAX 16 16 16\n").unwrap();
+        assert!(wide.domain_inv_span().iter().all(|v| v.is_finite() && *v > 0.0));
     }
 
     #[test]

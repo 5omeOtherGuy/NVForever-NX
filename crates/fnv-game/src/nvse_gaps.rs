@@ -166,6 +166,11 @@ impl GapsState {
 }
 
 impl Game<'_> {
+    /// Player biped slots hidden by `ToggleBipedSlotVisibility`, as BMDT bits.
+    pub fn hidden_biped_slots_mask(&self) -> u32 {
+        self.gaps.hidden_slots.iter().fold(0, |mask, &slot| mask | (1 << slot))
+    }
+
     /// Queue a one-shot `ReloadEquippedModels` slot bitmask for `actor` (OR-coalescing
     /// repeated calls in the same frame; `PLAYER_REF` is never evicted) [design].
     pub(crate) fn queue_equipped_model_reload(&mut self, actor: FormId, mask: u32) {
@@ -1965,12 +1970,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 None => XVal::Num(-2048.0),
             }
         }
-        // `[max]`: the distance along the crosshair to what it meets (the engine's
+        // `[filter] [maxRange]`: the distance along the crosshair to what it meets (the engine's
         // crosshair ray) [observed: gaps8, 93.84 on the save]; -1 for nothing there
         // [documented: GetReticleRange, -1 when the point is invalid].
         "getreticlerange" => {
             let hit = g.senses.reticle.as_ref().and_then(|r| r.hit);
-            let max = num(args, 0, 0.0);
+            let max = num(args, 1, 0.0);
             XVal::Num(hit.map_or(-1.0, |h| f64::from(h).min(if max > 0.0 { max } else { f64::MAX })))
         }
         // An attack is on the way: the body's attack, follow-through or return action
@@ -1981,7 +1986,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             yes(g.senses.anim.get(&a).and_then(|s| s.action).is_some_and(|x| matches!(x, AnimAction::Attack | AnimAction::FollowThrough | AnimAction::AttackReturn)))
         }
         // [documented: IsPCInCombat] the player is hunted (`awareness`).
-        "ispcincombat" => yes(g.awareness.hunted(FormId::PLAYER_REF)),
+        "ispcincombat" => yes(g.player_in_combat()),
         // `[equipSlot]`: reloads the calling actor's equipped weapon/armour 3D models on
         // the next engine frame (all slots `0..=19` when omitted; single biped slot bit
         // when `0..=19` is given; alias `ReloadModels`) [documented: ReloadEquippedModels].

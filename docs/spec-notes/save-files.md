@@ -244,6 +244,10 @@ to 55 done and 60 not done]:
 - flag bit 1: one byte of quest flags (`0x31` in B where VCG01 is running, `0x32` in C; `0x21`
   when running) [observed: vanilla 1.4.0.525 A/B save pairs on `VCG02` `0x0010A214` (`flags =
   0xE0000006`) and `VMS01` `0x00080664` (`flags = 0xE0000002`): bit 0 running, bit 1 completed].
+  A quest record without bit 1 keeps the flags the plugin gives it: 446 of the 467 quest
+  records of a vanilla save on the Strip carry no flags, the "Start game enabled" dialogue
+  quests among them, which the original runs there [observed: the owner's `nvfstrip.fos`;
+  converted as stopped, its NPCs offered only Goodbye, issue #5686].
 - bit 2: an f32 first (9.0, 5.0, 0.05 seen) [observed: vanilla 1.4.0.525 A/B save pairs:
   bit 2 prepends `00 00 a0 40 7c` (`5.0f`) / `2.5f` before bit 30 variables: quest script
   processing delay, `SetQuestDelay`].

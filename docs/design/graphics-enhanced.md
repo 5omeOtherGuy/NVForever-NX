@@ -3665,7 +3665,18 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
   models while the next four cells' models are asked for. What the 1 ms bounds: starting
   lists, the scan for cells to judge again, and the cells planned and spawned stop at the
   deadline between items; one cell's plan and one reference's spawn (every shape of its
-  model) are never split, so a frame can pass by one of them. Taking finished lists in is
+  model) are never split, so a frame can pass by one of them. Starting lists, planning and
+  spawning each take at least one item a frame even past the deadline, which counts from
+  the system's start [design, #5229]: before, each checked it ahead of its first item, so
+  when the frame's earlier work (the fades of a few hundred cells drawn) used the whole
+  1 ms on a slow processor, a reach grown from 8 to 12 cells started no list and spawned
+  nothing, frame after frame [observed: 2026-12-04, the benchmark's settings sweep on a
+  Ryzen 7 5700X virtual machine, three runs alike; after the change the same step came to
+  rest in all three runs]. **In play** this changes slow machines too: a frame there can
+  now pass the 1 ms by one list started, one cell planned and one reference spawned, where
+  before it did none of them and the cells beyond 8 never came [hypothesis: the same
+  starvation in play, at 12 cells on a slow processor such as the Steam Deck's; not
+  measured in play]. Taking finished lists in is
   bounded by the eight in flight; the override check is one pass over the overrides. A
   settled frame (nothing under way, every loaded and ring cell at rest, the re-judge scan
   through a whole lap for the current block revision, centre, reach and ratio table,
@@ -4770,6 +4781,18 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
 
 **Carried over** from #3828's branch (its split, part 5, #4199): the light loop, lamps, fog, the sky and its image-based light, exposure and tone, bloom and the materials below. The rest of that branch's physical work comes in its own pull requests, each stacked on this one: the ambient occlusion's physical channels and its place inside the physical light loop (part 2, #4287, below), the canopy shading (part 3b, #4266), and skin, eyes and hair (part 6, #4262, §3.26). Not measured or pictured yet.
 
+**The weather's grade outdoors** (imagespace.rs `effective_grade_base`, #5502): the
+grade runs after the tonemapper on display values under either lighting, so the weather's
+tint, saturation and contrast apply under this row as in vanilla; only its brightness is
+set aside, the physical sun, sky and exposure setting how bright the scene is. Without the
+tint and saturation, clear midday came out grey under a deep blue sky where the original is
+warm brown under a pale one [observed: Goodsprings at 12:06, NVWastelandClear, the lab's
+frame `goodsprings_noon`: the ground's saturation 0.24 against the original's 0.53, 0.54
+with them]; with the clear weather's brightness 1.30 too it overshot the original's noon by
+about 60 % [observed, same frame]. Not matched yet: the ground is still about a fifth
+brighter than the original's and the sky darker than its pale haze (the physical exposure
+and sky) [observed, same frame].
+
 **With the volumetric rows** [design: agreed with the volumetric work, 2026-11-26]: Volumetric
 clouds and Volumetric light run under Physical lighting. The clouds are lit as the physical
 dome they lie on is drawn, by the surfaces' sun colour and the physical sky's colours, in
@@ -5121,20 +5144,29 @@ lit picture onto nearby surfaces (`ssgi.rs`, `ssgi.wesl`), on the world camera a
 temporal upscaler and before bloom and tonemapping:
 
 1. a multisampled depth is resolved once (its first sample);
-2. a half-resolution horizon march gathers the light of nearby lit surfaces [documented:
+2. a prefilter makes, per half-resolution texel, the light its drawn texels give off,
+   leaving out the sky, first-person shapes and the Pip-Boy's screen, with up to five
+   levels, and an emitter normal [design, #5222];
+3. a half-resolution horizon march gathers the light of nearby lit surfaces [documented:
    the horizon-based form of Jimenez et al. 2016, "Practical Real-Time Strategies for
-   Accurate Indirect Occlusion", as in §3.1.1], leaving out the sky, first-person shapes
-   and the Pip-Boy's screen;
-3. a half-resolution plane-aware bilateral denoise, as the ambient occlusion's;
-4. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
+   Accurate Indirect Occlusion", as in §3.1.1]: at each step one depth, one sample of the
+   prefilter's light at the level as wide as the step's footprint, and one normal;
+4. a half-resolution plane-aware bilateral denoise in two stages, as the ambient
+   occlusion's, which skips pixels past 1.5 times the fade end [design, #5222];
+5. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
    linear picture.
+
+"Half resolution" is half the drawn texels: under an upscaler, half the render size, not
+half the picture's [design, #5222]. Every pass writes its whole target, so none loads or
+clears it (`DontCare`, as §3.25's passes).
 
 The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
 It does not need Physical lighting, though it was tuned under it [design, decided on #4264].
 It is not to run together with the interior bounce light of #3009. RTGI has no settings row
 yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so the exclusion goes in with that
-row. Its four pipelines (resolve, trace, both denoise stages) are queued the first time a
-view has the row on, so with the row off (every preset) nothing is compiled.
+row. Its six pipelines (resolve, prefilter, downsample, trace, both denoise stages) are
+queued the first time a view has the row on, so with the row off (every preset) nothing is
+compiled.
 
 | Constant | Value | Tag and basis |
 |---|---|---|
@@ -5142,11 +5174,18 @@ view has the row on, so with the row off (every preset) nothing is compiled.
 | `SSGI_FADE_START`, `SSGI_FADE_END` | 3,500, 6,500 units | [design] |
 | `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design] |
 | ssgi.wesl: slices, steps, horizon bias, denoise tolerances, plane weights, sparse limits, soft pull | 4, 8, 0.04, 0.03 / 0.05, 1.0 / 2.0, 3 / 8, 0.4 / 0.65 | [design] |
+| `LIGHT_MIPS` (ssgi.rs); ssgi.wesl `BEYOND_FADE` | 5 levels; 1.5 x the fade end | [design, #5222] |
 
 - **Cost** [observed, 2026-11-27, #4264]: within the run-to-run noise at 1920 x 1080 on an
   AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
   without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
   GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
+- **Cost after #5222**: `--log-frame-times` logs each stage (`gpu time in SSGI:`, the
+  `nvf_ssgi/…` spans). [observed 2026-12-02, RTX 4080 SUPER (Vulkan), 3 alternated runs a
+  build, medians of the 5 s periods] `nvf_ssgi` before -> after: Goodsprings at noon,
+  1920 x 1080, FSR Quality 1.61 -> 0.46 ms; the Strip at night, 1920 x 1080, TAA 2.20 ->
+  1.15 ms; Goodsprings at noon, 3840 x 2160, FSR Quality 6.73 -> 1.36 ms (GPU wall 12.08 ->
+  6.49 ms). The trace was 87-89 % of the cost before, 60-65 % after.
 - **Screenshots**: before and after, posted on #4264.
 
 ## 4. Tried and dropped

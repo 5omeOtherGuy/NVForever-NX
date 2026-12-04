@@ -14710,7 +14710,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 148 of 148 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15352,7 +15352,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 148 of 148 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15426,7 +15426,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 144 of 144 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 148 of 148 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -37145,7 +37145,7 @@ source = "controller holds, double taps and combos act in the game, not only on 
 note = "the synthetic controller (NVF_PLAY_TEST_KEYS pad-…) through the bindings' resolver (pad/resolver.rs). While paused from 1 to 4.5 s (the pause aid's second number is when it resumes): Controller picked, Toggle Light on Hold Back (Wait keeps Back's tap), Holster Weapon on Double X (Ready / Reload keeps X's tap). A 10mm pistol equipped at 5 s; X tapped once at 6 s draws it, X twice at 8 s holsters it, Back held a second at 10 s lights the light. Start at 13 s, the D-pad and A open Settings, B three times: the rail, the column, the game. Frames in target/smoke (pad_play_*.png)"
 areas = ["main-menu", "controller"]
 paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/pad.rs", "engine/nvf-play/src/pad/**", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/flashlight.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/key_repeat.rs"]
-env = { NVFOREVER_HOME = "pad-bindings-play-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "1:4.5", NVF_PLAY_TEST_SETTINGS = "2:device:Controller,2.5:padbind:Toggle Light=Hold Back,3.5:padbind:Holster Weapon=Double X", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:Weap10mmPistol:1,5:call:player:EquipItem:Weap10mmPistol", NVF_PLAY_TEST_KEYS = "6:pad-X,8:pad-X,8.15:pad-X,10:pad-Back:1.0,13:pad-Start,14:pad-D-Pad Down,14.4:pad-D-Pad Down,14.8:pad-D-Pad Down,15.3:pad-A,16.5:pad-B,17.5:pad-B,18.5:pad-B", NVF_PLAY_TEST_SHOTS = "7:pad_play_drawn.png,9.2:pad_play_holstered.png,11.5:pad_play_light.png,16:pad_play_settings.png,17:pad_play_rail.png,18:pad_play_column.png,19.5:pad_play_resumed.png" }
+env = { NVFOREVER_HOME = "pad-bindings-play-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "1:4.5", NVF_PLAY_TEST_SETTINGS = "2:device:Controller,2.5:padbind:Toggle Light=Hold Back,3.5:padbind:Holster Weapon=Double X", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:Weap10mmPistol:1,5:call:player:EquipItem:Weap10mmPistol", NVF_PLAY_TEST_KEYS = "6:pad-X,8:pad-X,8.15:pad-X,10:pad-Back:1.0,13:pad-Start,14:pad-D-Pad Down,14.4:pad-D-Pad Down,14.8:pad-D-Pad Down,15.2:pad-D-Pad Down,15.6:pad-A,16.5:pad-B,17.5:pad-B,18.5:pad-B", NVF_PLAY_TEST_SHOTS = "7:pad_play_drawn.png,9.2:pad_play_holstered.png,11.5:pad_play_light.png,16:pad_play_settings.png,17:pad_play_rail.png,18:pad_play_column.png,19.5:pad_play_resumed.png" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 22
 expect = [
@@ -37170,7 +37170,7 @@ source = "the controller must work the whole pause menu; B backing out of a sub 
 note = "only the synthetic controller's buttons (NVF_PLAY_TEST_KEYS pad-…), through crate::pad::menu_keys: Start opens the menu, the D-pad and A pick, RT steps the settings tab, B goes back. Settings opens on its kept tab (Controls in a fresh home)"
 areas = ["main-menu"]
 paths = ["engine/nvf-play/src/pause.rs", "engine/nvf-play/src/pad.rs", "engine/nvf-play/src/pad/**", "engine/nvf-play/src/settings_view.rs"]
-env = { NVFOREVER_HOME = "pause-menu-pad-back-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "1:2.5", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_KEYS = "6:pad-Start,7:pad-D-Pad Down,7.4:pad-D-Pad Down,7.8:pad-D-Pad Down,8.3:pad-A,9.5:pad-B,10.5:pad-B,11.5:pad-B,13:pad-Start,14:pad-D-Pad Down,14.4:pad-D-Pad Down,14.9:pad-A,16:pad-B,17:pad-D-Pad Down,17.5:pad-A,18.5:pad-RT,19.5:pad-D-Pad Down,20:pad-A,21:pad-B,22:pad-B,23:pad-B" }
+env = { NVFOREVER_HOME = "pause-menu-pad-back-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "1:2.5", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_KEYS = "6:pad-Start,7:pad-D-Pad Down,7.4:pad-D-Pad Down,7.8:pad-D-Pad Down,8.2:pad-D-Pad Down,8.6:pad-A,9.5:pad-B,10.5:pad-B,11.5:pad-B,13:pad-Start,14:pad-D-Pad Down,14.4:pad-D-Pad Down,14.9:pad-A,16:pad-B,17:pad-D-Pad Down,17.4:pad-D-Pad Down,17.8:pad-A,18.5:pad-RT,19.5:pad-D-Pad Down,20:pad-A,21:pad-B,22:pad-B,23:pad-B" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 26
 expect = [

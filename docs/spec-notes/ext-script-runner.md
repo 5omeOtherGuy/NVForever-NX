@@ -21,10 +21,8 @@ game yet (§5).
 - Only the folder's own files run unless registered: of the 203, 202 lie directly in the
   folder and one in a subfolder [observed], and a subfolder's file needs RegisterSRScript
   (§3) [documented: "must include at least one subfolder"].
-- Original-game ordering at a single moment is undocumented. NVForever runs
-  the folder's files in prefix buckets (§2), case-insensitive by name within
-  each bucket [design]. The order is listed under clean-room checklist Clause 4
-  in the PR body.
+- NVForever runs the folder's files in lifecycle prefix buckets (§2), with
+  case-insensitive filename order within each bucket [design].
 - Text is UTF-8 when it is, else 8-bit text in the run's code page, as CompileScript reads
   its files.
 - The folder is read in NVForever's own layer first, then in Data (an MO2 run sees the
@@ -69,17 +67,15 @@ and ends the old process with `AppExit`, `gx_` also runs as the handed-off proce
 so in-memory cached writes are not lost [design; in the original game a load stays in the
 same process, hypothesis].
 
-[design, #3705] Run the folder's `ln_` bucket first at both New Game and Load,
-with case-insensitive alphabetical order inside each bucket. Registered files
-still follow the folder's files in registration order. The historical
-`p2_script_runner_prefixes` catalog at `23f97d451` specifies
-`gr_fired, ln_fired, gn_fired, ln_fired, gl_fired, gx_fired` on boot 1 and
-`gr_fired, ln_fired, gl_fired, gx_fired` on boot 2 as expected tokens. That catalog records expectations, not an original-game
-observation of the order. Unknown prefixes such as `zz_` have no dispatch moment. The committed
-`b3_sr_01_register_sr_script_edges` probe expects
-`missing=0, badPrefix=0`. Its print format in
-`tools/capture/nvse/catalogs/wave4b_extenders.json:1407` uses the exact labels
-`miss` and `badPfx` and tests registration rather than lifecycle order.
+[design, #3705] Folder scripts run in `gr_ -> ln_ -> gn_` order for a
+new game and `gr_ -> ln_ -> gl_` order when loading a save. The shared
+`ln_` bucket runs before the event-specific `gn_` or `gl_` bucket so
+the same initialization order applies to both paths. Within each bucket,
+files run in case-insensitive alphabetical order. Registered files follow
+the folder files in registration order. This implements the lifecycle
+ordering requested in [#3705](https://github.com/LootJunkieAzza/NVForever/issues/3705).
+A committed runtime probe on main has yet to establish the original
+game's order.
 
 ## 3. RegisterSRScript `filePath` (JIP 57.15)
 

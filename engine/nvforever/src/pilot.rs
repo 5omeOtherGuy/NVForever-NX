@@ -1367,6 +1367,76 @@ enum Walked {
     No(String),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DoorAction {
+    Pass,
+    WaitForAnimation,
+    Activate,
+    CheckAttempt,
+    RecoverAnimation,
+}
+
+fn in_place_door_action(phase: Option<fnv_collide::anim::DoorPhase>, sim_open: bool, since: &mut Option<f64>, now: f64) -> DoorAction {
+    use fnv_collide::anim::DoorPhase;
+    match phase {
+        Some(DoorPhase::Open) => DoorAction::Pass,
+        // Scripts and actors can update the simulation before the animation sees it.
+        _ if phase == Some(DoorPhase::Opening) || sim_open => {
+            let started = *since.get_or_insert(now);
+            if now - started > LOCKED_SECS {
+                DoorAction::RecoverAnimation
+            } else {
+                DoorAction::WaitForAnimation
+            }
+        }
+        _ if since.is_some() => DoorAction::CheckAttempt,
+        _ => DoorAction::Activate,
+    }
+}
+
+#[cfg(test)]
+mod in_place_door_tests {
+    use super::{DoorAction, LOCKED_SECS, in_place_door_action};
+    use fnv_collide::anim::DoorPhase::{Closed, Closing, Open, Opening};
+
+    #[test]
+    fn closed_or_closing_door_is_activated_once() {
+        for phase in [Closed, Closing] {
+            assert_eq!(in_place_door_action(Some(phase), false, &mut None, 0.0), DoorAction::Activate);
+            assert_eq!(in_place_door_action(Some(phase), false, &mut Some(0.0), 0.0), DoorAction::CheckAttempt);
+        }
+    }
+
+    #[test]
+    fn opening_door_waits_for_the_animation() {
+        assert_eq!(in_place_door_action(Some(Opening), true, &mut None, 0.0), DoorAction::WaitForAnimation);
+        assert_eq!(in_place_door_action(Some(Opening), false, &mut Some(0.0), 0.0), DoorAction::WaitForAnimation);
+    }
+
+    #[test]
+    fn simulation_open_request_waits_for_animation_to_catch_up() {
+        assert_eq!(in_place_door_action(Some(Closed), true, &mut None, 0.0), DoorAction::WaitForAnimation);
+    }
+
+    #[test]
+    fn stalled_or_unregistered_animation_reaches_recovery() {
+        for (phase, sim_open) in [(Some(Opening), false), (None, true)] {
+            let mut since = None;
+            for elapsed in [0.0, 1.0, LOCKED_SECS] {
+                assert_eq!(in_place_door_action(phase, sim_open, &mut since, 10.0 + elapsed), DoorAction::WaitForAnimation);
+            }
+            assert_eq!(since, Some(10.0));
+            assert_eq!(in_place_door_action(phase, sim_open, &mut since, 10.25 + LOCKED_SECS), DoorAction::RecoverAnimation);
+        }
+    }
+
+    #[test]
+    fn fully_open_door_can_be_passed() {
+        assert_eq!(in_place_door_action(Some(Open), true, &mut None, 0.0), DoorAction::Pass);
+        assert_eq!(in_place_door_action(Some(Open), false, &mut Some(0.0), 0.0), DoorAction::Pass);
+    }
+}
+
 /// One frame of a walk.
 fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     let feet = h.feet();
@@ -2032,20 +2102,25 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
         }
         Steer::OpenDoor { door, .. } => {
-            if h.doors.is_open(door) == Some(true) || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
+            let phase = h.doors.get(door).map(|d| d.motion.phase);
+            let sim_open = h.sim.world.peek(FormId(door)).is_some_and(|d| d.open);
+            let action = in_place_door_action(phase, sim_open, &mut w.door_since, p.now);
+            if action == DoorAction::Pass || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
                 f.door_opened();
                 w.door_since = None;
-            } else if w.door_since.is_none() {
+            } else if action == DoorAction::WaitForAnimation {
+                // The original timestamp also bounds the wait if the animation stalls.
+            } else if action == DoorAction::Activate {
                 w.door_since = Some(p.now);
                 let r = h.activate(FormId(door));
                 info!("pilot: step {}: opens door {door:08X}: {}", p.i, outcome(r.as_ref()));
-            } else if h.locks.movement || h.locks.fighting {
+            } else if action == DoorAction::CheckAttempt && (h.locks.movement || h.locks.fighting) {
                 // A script holds the player's controls (The Pitt's Hole: the arena's script
                 // takes fighting and the Pip-Boy, `DisablePlayerControls 0 1 1 0 0 0 0`, while
                 // the announcer speaks, then opens the player's gate): what it is doing is
                 // waited for, so the door's time counts from when they are back.
                 w.door_since = Some(p.now);
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
+            } else if action == DoorAction::CheckAttempt && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
                 // Picked: the next frame opens it, as the menu activates the door it opened.
                 w.door_since = None;
             } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target) {
@@ -2061,7 +2136,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 // away, 750 units for Wernher's, PKE2), and goes through when it is open.
                 w.owner_door = Some(door);
                 keep_by(h, feet, owner);
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && pick_lock(p, h, door, true) {
+            } else if action == DoorAction::CheckAttempt && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && pick_lock(p, h, door, true) {
                 // A lock past the character's skill, only after a switch beside it, its key
                 // and its owner were tried: picked at once, Hidden Valley's bunker door let the
                 // player in past its intercom, and Ramos's intruder talk took Veronica's

@@ -1023,6 +1023,10 @@ searching: it breaks out at once); `StopIdle` / `ForceStopIdle`; another idle as
 (it replaces it); a stagger (the hit reaction plays over it and holds the actor anyway).
 A conversation that does not move holds the actor anyway, and its dialogue idles play.
 
+[design] The script catalogue accepts `ref.StopIdle [idleForm:form]` for the call shape
+reported in #3580. With or without the optional form, NVForever queues an actor-wide
+stop using the existing idle stop path.
+
 **Log**: `idle: <name> plays <idle> (...) (<source>), its legs held`, then `idle hold:
 <name> (<ref>) stands while its idle shows`, `idle hold: <name> (<ref>) breaks out of its
 idle to walk` (or `for combat`) and `idle hold: <name> (<ref>) may walk again: its idle

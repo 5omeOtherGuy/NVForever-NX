@@ -501,7 +501,7 @@ pub(super) fn replicate(
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
     (grab, mut phys, mut repose, mut changed): (Option<Res<nvf_play::grab::GrabState>>, Option<ResMut<nvf_play::phys::PhysState>>, MessageWriter<nvf_play::RefRepose>, MessageWriter<nvf_play::RefChanged>),
-    solo: Option<Res<nvf_play::save::SoloBase>>,
+    (solo, nav): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<crate::nav::NavState>>),
 ) {
     let started = Instant::now();
     let now = time.elapsed_secs();
@@ -530,7 +530,7 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now)
+        host_side(coop, sim, script.as_deref_mut(), (actor_world.as_deref(), nav.as_deref().map(|n| &n.graph)), phys.as_deref(), now)
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::SoloBase`,
         // coop.rs module notes): what the host's stream changes here (an NPC dressed as the
@@ -627,7 +627,7 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
 }
 
 /// The host's side; the references a guest's carry moved (their collision follows).
-fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
+fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, (aw, nav): (Option<&ActorWorld>, Option<&fnv_nav::NavGraph>), phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
@@ -672,15 +672,30 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         return None;
                     }
                     // Only the guests within sight of where the host stood go along
-                    // [design: a cutscene pulls in the players within sight].
-                    let (near, far) = near_guests(r.host_was, &guests);
+                    // [design: a cutscene pulls in the players within sight], and those
+                    // out of sight with no walkable way to where the host went (#5364:
+                    // Ramos's MoveTo into Hidden Valley's inner bunker, whose only door
+                    // needs a key no player can get, left a guest outside for good).
+                    let (mut near, far) = near_guests(r.host_was, &guests);
+                    let to = fnv_nav::Place {
+                        space: match sim.world.placed.world_of(cell) {
+                            Some(w) => fnv_nav::Space::World(w.0),
+                            None => fnv_nav::Space::Interior(cell.0),
+                        },
+                        pos: s.pos,
+                    };
+                    let (stranded, far): (Vec<u8>, Vec<u8>) = far.into_iter().partition(|id| {
+                        nav.zip(guests.iter().find(|g| g.0 == *id)).is_some_and(|(graph, g)| no_way(graph, &sim.world, nav_place(g.1, g.2), to))
+                    });
                     let names = |ids: &[u8]| ids.iter().map(|i| format!("player {}", i + 1)).collect::<Vec<_>>().join(", ");
                     info!(
-                        "replication: a script moved the host to {cell} {:?}: {} go with it{}",
+                        "replication: a script moved the host to {cell} {:?}: {} go with it{}{}",
                         s.pos,
                         if near.is_empty() { "no guest within sight".to_string() } else { names(&near) },
+                        if stranded.is_empty() { String::new() } else { format!("; {} out of sight with no walkable way there, taken along too", names(&stranded)) },
                         if far.is_empty() { String::new() } else { format!("; {} too far, left where they are", names(&far)) }
                     );
+                    near.extend(stranded);
                     r.left_behind = near.is_empty().then(|| (now, summon.clone()));
                     if !near.is_empty() {
                         summons.push((summon, near));
@@ -1638,6 +1653,31 @@ fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], 
     };
     let (n, f): (Vec<&GuestAt>, Vec<_>) = guests.iter().partition(|g| near(g.1, g.2));
     (n.iter().map(|g| g.0).collect(), f.iter().map(|g| g.0).collect())
+}
+
+/// A player's place as the nav graph names it.
+fn nav_place(place: Place, feet: [f32; 3]) -> fnv_nav::Place {
+    let space = match place {
+        Place::Interior(c) => fnv_nav::Space::Interior(c),
+        Place::Exterior(w) => fnv_nav::Space::World(w),
+    };
+    fnv_nav::Place { space, pos: feet }
+}
+
+/// Whether a player at `from` has no walkable way to `to` (#5364): the nav graph's door
+/// search with its ledges, through the doors standing open and those out of the world, and
+/// not through a locked door (a guest's keys are not known here: with one it carries, it
+/// is taken along where it could have walked) [design]. Only a search that looked
+/// everywhere it could go counts (`Unreachable`); no navmesh near either end, or a search
+/// cut short, says nothing, and that guest stays where it is.
+fn no_way(graph: &fnv_nav::NavGraph, world: &fnv_sim::World, from: fnv_nav::Place, to: fnv_nav::Place) -> bool {
+    let mut params = fnv_nav::PathParams { opens_doors: true, ledges: true, ..Default::default() };
+    params.open_doors = world.changed().filter(|(_, s)| s.open).map(|(id, _)| id.0).collect();
+    // A locked door out of the world stands in no one's way (the pilot's rule, pilot.rs).
+    let gone: Vec<u32> = graph.door_locks.keys().copied().filter(|&d| world.peek(FormId(d)).is_some_and(|s| !s.enabled())).collect();
+    params.owned_doors.extend(gone.iter().copied());
+    params.open_doors.extend(gone);
+    matches!(graph.find_path(from, to, &params), Err(fnv_nav::PathError::Unreachable { .. }))
 }
 
 #[cfg(test)]

@@ -8,9 +8,12 @@ struct OwnedInputs {
     root: PathBuf,
     data: PathBuf,
     nvf: PathBuf,
+    /// The process-wide mod-file roots are this fixture's until it is dropped (#5645).
+    _roots: std::sync::MutexGuard<'static, ()>,
 }
 impl OwnedInputs {
     fn new() -> Self {
+        let roots = crate::mod_roots_test_lock();
         let base = std::env::var_os("NVF_STEWIE_PROFILE_HOME")
             .expect("set NVF_STEWIE_PROFILE_HOME to a dedicated test directory");
         let base = PathBuf::from(base);
@@ -34,7 +37,7 @@ impl OwnedInputs {
             write: None,
             ..default()
         });
-        Self { root, data, nvf }
+        Self { root, data, nvf, _roots: roots }
     }
     fn profile(&self, ignore_rate: u8, scale: f64) {
         std::fs::write(self.data.join("NVSE/Plugins/nvse_stewie_tweaks.ini"), format!("[Tweaks]\nbCritChanceIgnoresFireRate={ignore_rate}\nbScaleCriticalDamage=1\n[Critical Hits]\nfCriticalDamageMult={scale}\n")).unwrap();

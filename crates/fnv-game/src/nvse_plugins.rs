@@ -686,6 +686,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // The special idle stops (the engine takes it at its next frame); optional
         // `playerPOV` 1/2 scopes `ForceStopIdle` to one player rig [documented: ForceStopIdle].
+        // StopIdle accepts an optional idle form and queues the same actor-wide stop [design].
         "stopidle" | "forcestopidle" => {
             if let Some(a) = subject {
                 let pov = if name == "forcestopidle" {

@@ -111,6 +111,7 @@ fn combat_snap_app(snap: BulletSnap) -> App {
         splashes: Vec::new(),
         ghosts: Vec::new(),
         looping: None,
+        melee_loop: None,
         ejects_seen: 0,
         vats_throw: None,
         last_shot: 0.0,

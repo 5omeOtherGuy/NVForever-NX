@@ -109,9 +109,9 @@ pub fn sync(game: &mut Game<'_>, paused: bool, main_menu: bool) -> LifetimeRepor
     sync_open(game, open, true)
 }
 
-/// [design] Load the engine menu before its synchronous open callbacks inspect the tree.
+/// [design] Load an item menu before its synchronous open callbacks inspect the tree.
 /// Menu retirement still follows the ordinary frame's lifetime synchronization.
-pub fn prepare_opening(game: &mut Game<'_>, code: u16) -> LifetimeReport {
+pub(crate) fn prepare_opening(game: &mut Game<'_>, code: u16) -> LifetimeReport {
     sync_open(game, BTreeSet::from([code]), false)
 }
 

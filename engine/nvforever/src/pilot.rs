@@ -836,8 +836,7 @@ struct Pilot {
     /// When the player last walked out of each unswitchable speaker's range: once in
     /// [`AWAY_AGAIN_SECS`], then the step's walk dashes through, as a player does.
     away_from: Vec<(FormId, f64)>,
-    /// The packages each actor of a coming `package … end` step has been on, in order: one
-    /// it has already left is not waited for, nor its end replayed ([`Action::Package`]).
+    /// Packages each actor of an upcoming package step has been on, in order.
     pkg_history: std::collections::HashMap<FormId, Vec<FormId>>,
     title: String,
     given: Vec<Json>,
@@ -4753,37 +4752,40 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
         // the actor, as a player escorts it, until the package has run and ended. Left
         // behind, the player ran ahead past the force fields Prime breaks, and the march's
         // end never came (Take It Back, 2026-11-18).
-        Action::Package { actor, package, event } if p.campaign && event.eq_ignore_ascii_case("end") => {
+        Action::Package { actor, package, event } => {
+            let Some(wait_for) = PackageWait::parse(event).filter(|_| p.campaign) else {
+                info!("pilot: step {}: left to the AI: {actor}'s package {package} ({event})", p.i);
+                return Some(None);
+            };
             let (r, place) = match h.place_of(actor) {
                 Ok(x) => x,
                 Err(e) => return Some(Some(e)),
             };
-            let wanted = h.game(|g| runner::resolve(g, package).ok()).flatten();
-            let now_running = h.game(|g| g.extra.get(&r).and_then(|e| e.current_package)).flatten();
-            // Already run and left before the step came: neither waited for nor replayed.
-            // General Chase's move-to-marker package was over and his briefing on when the
-            // step began; its end script, replayed after 900 s, undid OA3Explain and the
-            // tent door never opened (Paving the Way, rerun 3 [observed]). Liberty Prime's
-            // march was never his package before its step, so it is still waited for.
-            if p.part == 0 && wanted.is_some() && now_running != wanted && p.pkg_history.get(&r).is_some_and(|v| v.iter().position(|x| Some(*x) == wanted).is_some_and(|i| i + 1 < v.len())) {
-                info!("pilot: step {}: {actor}'s {package} already ran and ended: not replayed", p.i);
+            let wanted = match h.game(|g| runner::resolve(g, package))? {
+                Ok(wanted) => wanted,
+                Err(e) => return Some(Some(e)),
+            };
+            let (current, goal_met) = h.game(|g| g.extra.get(&r).map(|e| (e.current_package, e.package_goal_met))).flatten().unwrap_or_default();
+            let history = p.pkg_history.get(&r).map_or(&[][..], Vec::as_slice);
+            if wait_for.completed(wanted, current, goal_met, history) {
+                info!("pilot: step {}: {actor}'s {package} reached {event} {:.0} s into the step", p.i, p.now - p.step_from);
                 (h.intent.forward, h.intent.right) = (0.0, 0.0);
                 return Some(None);
             }
-            if wanted.is_some() && now_running == wanted && p.part == 0 {
+            if current == Some(wanted) && p.part == 0 {
                 p.part = 1;
-                info!("pilot: step {}: {actor} is on {package}: the player goes along until it ends", p.i);
-            }
-            if p.part == 1 && now_running != wanted {
-                info!("pilot: step {}: {actor}'s {package} ended {:.0} s into the step", p.i, p.now - p.step_from);
-                (h.intent.forward, h.intent.right) = (0.0, 0.0);
-                return Some(None);
+                let history = p.pkg_history.entry(r).or_default();
+                if history.last() != Some(&wanted) {
+                    history.push(wanted);
+                }
+                info!("pilot: step {}: {actor} is on {package}: the player goes along until {event}", p.i);
             }
             if p.now - p.step_from > PACKAGE_FOLLOW_SECS {
-                p.finding("package_not_ended", format!("{actor}'s {package} did not {} in {PACKAGE_FOLLOW_SECS:.0} s with the player alongside: ended as the headless run ends it", if p.part == 0 { "begin" } else { "end" }));
-                p.headless("package (an AI walk not over)");
+                p.finding("package_not_ended", format!("{actor}'s {package} did not reach {event} in {PACKAGE_FOLLOW_SECS:.0} s with the player alongside: applies the headless package event"));
+                p.headless("package (the AI did not reach the event)");
+                let fallback = Action::Package { actor: actor.clone(), package: package.clone(), event: normalize_package_event(event).to_owned() };
                 let mut applier = std::mem::take(&mut p.applier);
-                let r = h.game(|g| runner::apply_now(g, &mut applier, &a));
+                let r = h.game(|g| runner::apply_now(g, &mut applier, &fallback));
                 p.applier = applier;
                 return Some(r.and_then(|r| r.err()));
             }
@@ -4804,7 +4806,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // Out of the scene, a walk that is not running is one the scene already had: Colonel
             // Autumn walks up to the player in Vault 87 before the fade, then a script puts
             // her in Raven Rock beside it (the same run, step 34, 13 minutes waited).
-            let over = p.scene_left.is_some() && p.part == 0 && now_running != wanted;
+            let over = p.scene_left.is_some() && p.part == 0 && current != Some(wanted);
             if (p.scene_left == Some(place.space) && here != place.space) || over {
                 info!("pilot: step {}: a script moved the player away from {actor}: its {package} is left to the AI", p.i);
                 p.headless("package (a script moved the player away)");
@@ -4825,10 +4827,6 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
             p.phase = phase;
             None
-        }
-        Action::Package { actor, package, event } => {
-            info!("pilot: step {}: left to the AI: {actor}'s package {package} ({event})", p.i);
-            Some(None)
         }
         Action::PatrolPoint { actor, point } => {
             info!("pilot: step {}: left to the AI: {actor} reaching {point}", p.i);
@@ -5447,6 +5445,94 @@ mod fight_dialogue_tests {
 /// The longest the player goes along with an actor whose package a step waits to end,
 /// seconds [design]: Liberty Prime's march takes minutes.
 const PACKAGE_FOLLOW_SECS: f64 = 900.0;
+
+enum PackageWait {
+    Start,
+    Done,
+    Change,
+}
+
+fn normalize_package_event(event: &str) -> &str {
+    // The pilot has always accepted mixed-case "end"; the headless runner requires lowercase.
+    if event.eq_ignore_ascii_case("end") { "end" } else { event }
+}
+
+impl PackageWait {
+    fn parse(event: &str) -> Option<Self> {
+        // The walkthrough event names accepted by runner::apply_now.
+        match normalize_package_event(event) {
+            "start" => Some(Self::Start),
+            "done" | "end" => Some(Self::Done),
+            "change" => Some(Self::Change),
+            _ => None,
+        }
+    }
+
+    fn completed(&self, wanted: FormId, current: Option<FormId>, goal_met: bool, history: &[FormId]) -> bool {
+        let running = current == Some(wanted);
+        let seen = history.contains(&wanted);
+        let left = !running && seen;
+        match self {
+            Self::Start => running || seen,
+            // Goal completion can run OnPackageDone while the package is still selected.
+            // Also accept departure as the pilot historically did for an end step.
+            Self::Done => (running && goal_met) || left,
+            Self::Change => left,
+        }
+    }
+}
+
+#[cfg(test)]
+mod package_tests {
+    use super::*;
+
+    #[test]
+    fn start_waits_for_the_named_package() {
+        let wanted = FormId(1);
+        let other = FormId(2);
+        let wait = PackageWait::parse("start").unwrap();
+        assert!(!wait.completed(wanted, Some(other), true, &[other]));
+        assert!(wait.completed(wanted, Some(wanted), false, &[other]));
+        assert!(wait.completed(wanted, Some(other), false, &[wanted, other]));
+    }
+
+    #[test]
+    fn done_and_end_wait_for_completion_or_departure() {
+        let wanted = FormId(1);
+        let running = Some(wanted);
+        let other = FormId(2);
+        for event in ["done", "end"] {
+            let wait = PackageWait::parse(event).unwrap();
+            assert!(!wait.completed(wanted, Some(other), true, &[other]));
+            assert!(!wait.completed(wanted, running, false, &[wanted]));
+            assert!(wait.completed(wanted, running, true, &[wanted]));
+            assert!(wait.completed(wanted, None, false, &[wanted]));
+        }
+    }
+
+    #[test]
+    fn mixed_case_end_waits_and_uses_the_headless_spelling() {
+        let wanted = FormId(1);
+        for event in ["End", "END"] {
+            let wait = PackageWait::parse(event).unwrap();
+            assert!(!wait.completed(wanted, Some(wanted), false, &[wanted]));
+            assert!(wait.completed(wanted, None, false, &[wanted]));
+            assert_eq!(normalize_package_event(event), "end");
+        }
+    }
+
+    #[test]
+    fn change_waits_until_the_named_package_is_replaced() {
+        let wanted = FormId(1);
+        let running = Some(wanted);
+        let other = FormId(2);
+        let wait = PackageWait::parse("change").unwrap();
+        assert!(!wait.completed(wanted, Some(other), true, &[other]));
+        assert!(!wait.completed(wanted, running, true, &[wanted]));
+        assert!(wait.completed(wanted, Some(other), false, &[wanted, other]));
+        assert!(PackageWait::parse("finish").is_none());
+    }
+}
 /// How long the player stands by for a Dialogue package's actor to walk up and open the
 /// conversation the chain answers next [hypothesis: a force-greet walk across a room].
 const DIALOGUE_PACKAGE_SECS: f64 = 60.0;
@@ -6017,10 +6103,10 @@ fn drive(
         (Some(m), _) => p.menu_since = Some((m, p.now)),
         (None, _) => p.menu_since = None,
     }
-    // The packages of the actors the chain's `package … end` steps escort, as they change.
+    // Track package transitions for actors the remaining package steps escort.
     if p.campaign && *state.get() != PlayState::Loading {
         let actors: Vec<String> = p.actions.iter().skip(p.i).filter_map(|a| match a {
-            Action::Package { actor, event, .. } if event.eq_ignore_ascii_case("end") => Some(actor.clone()),
+            Action::Package { actor, event, .. } if PackageWait::parse(event).is_some() => Some(actor.clone()),
             _ => None,
         }).collect();
         if !actors.is_empty() {
@@ -6244,7 +6330,7 @@ fn drive(
             Some(error) => p.next(error),
             // No step holds the run up for good, whatever went wrong in it.
             // (An escorted package step keeps its own, longer limit: PACKAGE_FOLLOW_SECS.)
-            None if p.now - p.step_from > STEP_SECS && !matches!(p.actions[p.i], Action::CallUntil { .. }) && !(p.campaign && matches!(&p.actions[p.i], Action::Package { event, .. } if event.eq_ignore_ascii_case("end"))) => {
+            None if p.now - p.step_from > STEP_SECS && !matches!(p.actions[p.i], Action::CallUntil { .. }) && !(p.campaign && matches!(&p.actions[p.i], Action::Package { event, .. } if PackageWait::parse(event).is_some())) => {
                 p.finding("step_timed_out", format!("the step was not over after {STEP_SECS:.0} s: given up"));
                 h.control.trigger = false;
                 p.next(Some("the step timed out".into()));

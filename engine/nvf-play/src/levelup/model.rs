@@ -55,8 +55,8 @@ pub struct LevelUp {
     pub page: Page,
     pub selected: usize,
     pub scroll: usize,
-    /// The description's first line shown: a text longer than its box scrolls
-    /// [observed: Lucky Number's text ran out of the box over the counter].
+    /// The description's first line shown: a text longer than its box scrolls [design]
+    /// (a long text, such as Lucky Number's, used to run out of the box over the counter).
     pub text_scroll: usize,
     /// The part under the pointer (drawn lit).
     pub hover: Option<Part>,

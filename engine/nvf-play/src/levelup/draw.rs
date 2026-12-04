@@ -134,7 +134,7 @@ pub struct TextBox {
     pub clip_h: f32,
 }
 
-/// [design, the owner's wish 2026-12-04] The letters' room from the first line to the
+/// [design] The letters' room from the first line to the
 /// top of the rectangle stays what it was (the text 20 down), and the room from the last
 /// shown line's letters to the second line is the same: as many lines as come closest to
 /// that, centred between the two lines. `ink` is [`ink`]'s.
@@ -304,8 +304,8 @@ mod tests {
 
     #[test]
     fn the_room_above_and_below_the_lines_is_the_same() {
-        // Letters reaching 7 over a line's top and 23 under it [observed on the owner's
-        // 2026-12-04 screenshot, about 1.5 pixels to the unit].
+        // Letters reaching 7 over a line's top and 23 under it: the menu font's ink as
+        // NVForever draws it, measured at about 1.5 pixels to the unit.
         let ink = (-7.0, 23.0);
         let tb = text_box(ink);
         assert_eq!(tb.shown, 9, "Lucky Number's eleven lines: two to scroll");

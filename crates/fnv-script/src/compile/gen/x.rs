@@ -876,6 +876,13 @@ impl Gen<'_> {
             }
             args.push(a);
         }
+        if self.runtime && matches!(&f.func, FuncId::Name(name) if name.eq_ignore_ascii_case("GetEligiblePerksEx")) {
+            if args.is_empty() {
+                self.diag("missing_arguments", true, "GetEligiblePerksEx needs integer flags");
+            } else if args.iter().any(|a| matches!(a, XExpr::Ref { .. } | XExpr::Var { form: true, .. } | XExpr::Str { .. })) {
+                self.diag("wrong_parameter_type", true, "GetEligiblePerksEx accepts integers");
+            }
+        }
         Some(args)
     }
 

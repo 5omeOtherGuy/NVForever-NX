@@ -142,6 +142,43 @@ another function is indeterminate, without one the game's own condition answers 
 [documented]. Requirements are combined with their OR flags as conditions are
 (`cond::combine`); when they fail, each failed condition is a blocker [hypothesis].
 
+### GetEligiblePerksEx (#5697)
+
+The [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922) changelog for version 2.1.3 says “Added GetEligiblePerksEx for
+runtime-compiled scripts and flag 256 to include requirement-blocked level-up
+perks”. See the [GECK ITR function index](https://geckwiki.com/index.php?title=Category:Functions_(itr-nvse)).
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [observed] The 2026-12-04 probe catalogued in
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  used FNV 1.4.0.525, xNVSE 6.4.9, and ITR NVSE 20300/2.3.0 after fresh
+  coc to GSProspectorSaloonInterior and Goodsprings. The opcode is 16608
+  (0x40E0). The typed command accepts flags:int and optional
+  overrideLevel:int. Zero arguments and an actor argument failed to
+  compile. Callerless, player and Trudy calls evaluated the player.
+- [observed] The packed array's StringMap rows have perk, name, status,
+  eligible, ownedRank, nextRank, maxRank, blockers and indeterminate.
+  Blocker StringMaps have argForm, argValue, comparison, currentValue,
+  function, kind, missingValue, requiredValue and text. For the sampled
+  Level blocker, text was “Level 1/6, missing 5” and argForm was null.
+- [observed] Flags 0 returned five takeable playable, non-trait level-up
+  perks at level 2. Bit 4 adds traits, bit 8 exposes owned/maxed perks, bit
+  16 adds hidden/challenge perks, and bit 256 exposes requirement-blocked
+  rows. A positive overrideLevel overrides DATA.min_level. GetLevel CTDAs
+  use the actual player level.
+- [design] Flag 256 admits requirement-blocked rows that pass the metadata
+  filters and still have a rank available. The raw FNV count was 117 for
+  `GetEligiblePerksEx 256` and 120 for both `GetEligiblePerksEx 256 1` and
+  `GetEligiblePerksEx 256 2`. The three extra FormIDs and their admission
+  rule are undetermined. Reproducing that count delta with a positive
+  override remains a follow-up.
+- [design] Reuse level-up ordering and CTDA reporting, including non-Level
+  blocker kinds and indeterminate conditions. Treat hidden or non-trait
+  level-zero records as challenge candidates, and keep co-op perks
+  restricted to co-op. Unprobed bits have no effect. Label maxed entries
+  “maxed”, set eligible to 0, and clamp nextRank to maxRank. Missing or
+  unreadable requirements follow the existing eligibility evaluator.
+
 ## 11. Recipes, containers, references, menus (batch 2)
 
 | Function | NVForever |

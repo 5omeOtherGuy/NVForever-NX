@@ -27,6 +27,7 @@ pub struct MemNow {
     pub ram_mb: Option<(u64, u64)>,
 }
 
+#[cfg(windows)]
 const MB: u64 = 1024 * 1024;
 
 impl MemNow {

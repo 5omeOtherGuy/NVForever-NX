@@ -69,6 +69,7 @@ mod idles_holstered;
 mod idles;
 mod imagespace_weather_fog_gmst;
 mod ini_display_size;
+mod itr_contact_events;
 mod item_ref_health;
 mod jg_nif;
 mod jg10;

@@ -2723,6 +2723,11 @@ pub(crate) fn run_scripts(
         rt.game.loading = loading;
         if !rt.game.paused() {
             crate::script_trigger::update(rt, &play, &phys, player_capsule, joining.is_some());
+            if let Some(contacts) = crate::phys::itr_contacts::collect(&rt.game, &mut phys, &rt.triggers.inside) {
+                with_ray_caster(&mut phys, &play.0, location.world, || rt.game.update_itr_contacts(contacts));
+            } else {
+                rt.game.update_itr_contacts(Default::default());
+            }
         }
         rt.game.cfg.frame_seconds = dt;
         // Scripts' GetFallTimeElapsed (`fnv_game::nvse_gaps`).

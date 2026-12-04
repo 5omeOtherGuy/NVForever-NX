@@ -98,6 +98,7 @@ pub struct ItrState {
     pub crouch: BTreeMap<FormId, bool>,
     /// SetOnContactWatch's references.
     pub contact_watch: BTreeSet<FormId>,
+    pub(crate) active_contacts: BTreeSet<crate::itr_contacts::Contact>,
     /// SetAlertNS's alerts: the game time it ends, `None` for no timer.
     pub alerts: BTreeMap<FormId, Option<f64>>,
     /// SetAimZoomFirstPersonOnly; `None` never set (the INI's value: off, NVForever reads
@@ -411,14 +412,14 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         "getnoweaponsearch" => yes(actor.is_some_and(|a| g.other.itr.kept.no_weapon_search.contains(&a))),
         "getpreventweaponswitch" => yes(actor.is_some_and(|a| g.other.itr.kept.prevent_weapon_switch.contains(&a))),
-        // [documented: SetOnContactWatch; GetOnContactWatch]: the contact events are the
-        // engine's physics' (follow-up); the switch is kept.
+        // Contact watches and their active pairs are reset when a save is loaded.
         "setoncontactwatch" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
             if num(args, 0, 0.0) != 0.0 {
                 g.other.itr.contact_watch.insert(r);
             } else {
                 g.other.itr.contact_watch.remove(&r);
+                g.other.itr.active_contacts.retain(|contact| contact.watched != r);
             }
             one
         }

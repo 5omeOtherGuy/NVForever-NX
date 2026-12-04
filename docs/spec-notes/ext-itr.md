@@ -34,10 +34,31 @@ handlers (`ItrKept` in `Game::take_session`).
 | GetFallDamageMult `[actor]`, SetFallDamageMult `mult [actor]`, ClearFallDamageMult `[actor]` | the actor's override, else the global multiplier, 1 when unset; below 0 kept at 0; an actor's 1 clears its override; ClearFallDamageMult with no actor at all clears every override and the global one [documented; observed: itr probes, 2 global, 0.5 the player, -3 read back 0, all 1 after the clear]. The engine's falls (`nvf-play` `falls.rs`) multiply the damage by it. Kept across a load [documented] |
 | DisableCrouching `disable`, ForceCrouch `crouch` | `Game::sneaks` (read by IsSneaking and the engine's NPC stance) answers ForceCrouch's word, else DisableCrouching's "no", before every other rule [documented: "regardless of what the combat AI, follower behaviour, or movement packages request"; ForceCrouch "bypasses DisableCrouching"]; a new DisableCrouching call drops a forced stance [hypothesis]. 0 on a non-actor [documented] |
 | Set/GetNoWeaponSearch, Set/GetPreventWeaponSwitch `flag` | the switch, kept across a load [documented; observed: each setter returns 1 and the getter reads it back]. NVForever's combat AI has no mid-combat item search or weapon re-choice to switch off yet: follow-up for the combat AI to read `ItrKept` |
-| Set/GetOnContactWatch `flag` | the switch [documented; observed]; the ITR:OnContactBegin/End events need the engine's physics contacts: follow-up |
+| Set/GetOnContactWatch `flag` | the switch [documented; observed]; see Contact events below |
 | SetAlertNS `toggle [seconds]`, GetAlertNS | alert for the seconds (at most 86400) or until cleared; 0 clears it and its timer; a timer that runs out while the actor fights holds until combat ends [documented]. GetIsAlerted reads it (`Game::is_alerted`). GetAlertNS: seconds left, -1 with no timer, 0 untracked [documented; observed: 10, -1, GetIsAlerted 1, 0 after clearing] |
 | GetHairColorAlt `[channel] [npc]`, SetHairColorAlt `r g b [npc]` | the NPC base's HCLR: channel 1-3 red, green, blue, else red + green·256 + blue·65536 (GetHairColor's packing) [documented; the packing observed for GetHairColor]; the setter keeps each channel's low 8 bits [documented; observed: red 300 reads 44, Doc Mitchell's packed 12040127]; 0 for no NPC. The NPC given as an argument raised a script error in the game for both a base and a reference [observed]; the calling reference works. NVForever still reads the argument [decision: a superset that harms nothing] |
 | SetCreatureCombatSkill `value [creature]` | the creature base's DATA combat skill, at most 255 (below 0: 0 [hypothesis]); GetCreatureCombatSkill reads it [documented] |
+
+### Contact events
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] “0 for contacts against static geometry.”
+  [GECK Wiki OnContactBegin](https://geckwiki.com/index.php?title=ITR:OnContactBegin)
+- [documented] “0 = rigid body, 1 = character proxy, 2 = phantom, 3 = dead actor proximity.”
+  [Nexus description](https://www.nexusmods.com/newvegas/mods/96922?tab=description)
+- [documented] “Watch state does not persist across save/load.”
+  [GECK Wiki SetOnContactWatch](https://geckwiki.com/index.php?title=SetOnContactWatch)
+- [documented] The v1.0.8 changelog says SetOnContactWatch “can now watch a base form”.
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [design] Watching matches reference IDs. The base-form fan-out from v1.0.8
+  is pending. The watched reference is the calling reference and filter slot 0.
+  Active pairs use the other reference or static collider identity, plus the
+  channel. Static contacts pass zero only to the handler. Disabling the watch
+  or the watched reference drops active pairs without an end callback.
+- [design] Collection uses solver contacts, the controller skin plus 1/16 game
+  unit, loaded scripted trigger overlaps, and corpse volumes within one
+  extra capsule radius of the controller. These engine rules are unprobed.
 
 ## 3. Camera, keys, eyes (batch 1)
 
@@ -161,7 +182,7 @@ The navmesh answerer (`nav_ask::with_nav` around the script tick, as `ray::with_
 the radio's songs and file names (`Game::set_radio_playing`) and the injected queue,
 the dialogue camera and camera angle, the custom dialogue entries and their alphas, the
 barter filter, gestures, ragdolls, impacts, reloads, eye meshes, the weapon emissive
-colour, contact events, the new-game request and the primitives switch: each is kept on `Game::other.itr` / `itr2` for the engine to read.
+colour, the new-game request and the primitives switch: each is kept on `Game::other.itr` / `itr2` for the engine to read.
 The UI alpha maps and texture offsets are drawn by the tile renderer (#1833). The combat
 AI's weapon search and switch (`ItrKept`) waits on that system; the dialogue's
 own rules read SetDialogueInfoFlags since SUP batch 2 (ext-sup2.md §1).

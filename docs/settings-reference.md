@@ -850,7 +850,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: Machine and game CPU use, read once a second. Game use is cores kept busy:
   1.0 is one full core.
 - In full: Machine and game CPU use, read once a second while shown. Windows uses
-  performance counters; Linux uses /proc. Missing machine readings say Not available. Game
+  performance counters; Linux uses /proc; macOS uses Mach host statistics and getrusage. Missing machine readings say Not available. Game
   use is cores kept busy: 1.0 is one full core.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
@@ -858,10 +858,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 ### `fps-counter-gpu`: Counter: GPU use
 
 - On the page: GPU use, read once a second: on Windows the busiest engine across programs;
-  on Linux the whole device's, or the game's own where the driver tells.
+  on Linux the whole device's, or the game's own where the driver tells; on macOS the whole
+  GPU's.
 - In full: GPU use, read once a second while shown. Windows: busiest engine across programs.
   Linux: NVIDIA NVML, then amdgpu, then DRM client time. DRM reads game use and says game;
-  the other Linux sources read whole-device use. Missing readings say Not available.
+  the other Linux sources read whole-device use. macOS: the GPU driver's whole-GPU utilisation
+  (IORegistry `PerformanceStatistics`). Missing readings say Not available.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
 

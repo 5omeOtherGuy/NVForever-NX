@@ -662,8 +662,8 @@ unavailable and game-GPU wording uses `lang/*.toml`.
 
 | Existing setting | Systems and scope [design: `perf_overlay/usage.rs`] |
 |---|---|
-| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time. Other systems show Not available. |
-| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. Unsupported telemetry shows Not available. |
+| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time; macOS `host_statistics(HOST_CPU_LOAD_INFO)` machine use and `getrusage` process time. Other systems show Not available. |
+| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. macOS reads the first `IOAccelerator`'s `PerformanceStatistics` → `Device Utilization %`, the whole GPU over all programs [observed: Apple M5 Pro, macOS 27.2, `ioreg -r -c IOAccelerator`]. Unsupported telemetry shows Not available. |
 
 [design, #2249] `usage::linux::GPU_SOURCE_ORDER` prefers NVML then amdgpu to keep
 whole-device use where available; DRM is the fallback and shows **game 71%**, for

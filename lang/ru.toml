@@ -413,7 +413,7 @@ name = "Русский"
 "Not available" = "Недоступно"
 "game {percent}%" = "игра {percent}%"
 "Machine and game CPU use, read once a second. Game use is cores kept busy: 1.0 is one full core." = "Загрузка процессора компьютером и игрой, раз в секунду. Загрузка игры считается в занятых ядрах: 1.0 — одно полностью занятое ядро."
-"GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells." = "Загрузка видеокарты, раз в секунду: в Windows самый занятый блок среди всех программ; в Linux всего устройства или самой игры, где драйвер это сообщает."
+"GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells; on macOS the whole GPU's." = "Загрузка видеокарты, раз в секунду: в Windows самый занятый блок среди всех программ; в Linux всего устройства или самой игры, где драйвер это сообщает; в macOS всей видеокарты."
 
 # [design, #2242] The upscaling row (perf_overlay/readings.rs, settings.rs).
 "model {model}" = "модель {model}"

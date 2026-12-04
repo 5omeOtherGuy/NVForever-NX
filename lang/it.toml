@@ -413,7 +413,7 @@ name = "Italiano"
 "Not available" = "Non disponibile"
 "game {percent}%" = "gioco {percent}%"
 "Machine and game CPU use, read once a second. Game use is cores kept busy: 1.0 is one full core." = "Uso della CPU del computer e del gioco, letto ogni secondo. Il gioco conta i core occupati: 1.0 è un core completo."
-"GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells." = "Uso della GPU, letto ogni secondo: su Windows il motore più occupato tra tutti i programmi; su Linux quello dell'intero dispositivo, o quello del gioco se il driver lo indica."
+"GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells; on macOS the whole GPU's." = "Uso della GPU, letto ogni secondo: su Windows il motore più occupato tra tutti i programmi; su Linux quello dell'intero dispositivo, o quello del gioco se il driver lo indica; su macOS quello dell'intera GPU."
 
 # [design, #2242] The upscaling row (perf_overlay/readings.rs, settings.rs).
 "model {model}" = "modello {model}"

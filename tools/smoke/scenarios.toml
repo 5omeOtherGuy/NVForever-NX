@@ -8865,6 +8865,7 @@ expect = [
   { re = 'ragdoll: actor 000E744A at rest at .*, trunk (?P<h>-?\d+) units over its lowest bone', range = [-1000, 60], label = "the first corpse lies down" },
   { re = 'ragdoll: actor 000E744C at rest at .*, trunk (?P<h>-?\d+) units over its lowest bone', range = [-1000, 60], label = "the second corpse lies down" },
 ]
+forbid = [{ re = 'ragdoll: actor 000E744[AC] at rest at .* after 0\.0 s of physics', label = "a corpse held in its stored pose without physics (#5765: 77 units over its lowest bone, floating)" }]
 
 [[scenario]]
 name = "dead-on-spawn"

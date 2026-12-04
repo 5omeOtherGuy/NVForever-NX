@@ -1344,6 +1344,10 @@ enum Walked {
 
 /// One frame of a walk.
 fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
+    walk_to_arrival(p, w, h, false)
+}
+
+fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> Walked {
     let feet = h.feet();
     let here = h.here();
     // A script has moved the player to another space and the travel has not happened yet
@@ -1393,7 +1397,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     }
     // To a switch for a locked door first; then the walk goes on with a new path.
     if let Some((switch, door, mut side)) = w.side.take() {
-        match walk(p, &mut side, h) {
+        match walk_to_arrival(p, &mut side, h, true) {
             Walked::Going => {
                 w.side = Some((switch, door, side));
                 w.seen = (p.now, feet);
@@ -1401,9 +1405,17 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
             Walked::No(why) => info!("pilot: step {}: the switch for door {door:08X} cannot be reached ({why})", p.i),
             Walked::There | Walked::Put => {
-                let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
-                let done = h.activate(switch);
-                info!("pilot: step {}: the player uses {name} for door {door:08X}: {}", p.i, outcome(done.as_ref()));
+                let live = h.game(|g| where_is(g, switch)).flatten();
+                if live.is_some_and(|(cell, pos)| {
+                    cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) == Some(h.here().space)
+                        && switch_in_reach(h, switch, pos)
+                }) {
+                    let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
+                    let done = h.activate(switch);
+                    info!("pilot: step {}: the player uses {name} for door {door:08X}: {}", p.i, outcome(done.as_ref()));
+                } else {
+                    info!("pilot: step {}: the switch for door {door:08X} is still out of reach or obstructed", p.i);
+                }
             }
         }
         (w.follower, w.door_since, w.seen) = (None, None, (p.now, feet));
@@ -1541,7 +1553,16 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             w.follower = None;
         }
     }
-    if here.space == w.goal.space && hdist(feet, w.goal.pos) <= w.radius && (feet[2] - w.goal.pos[2]).abs() < 160.0 {
+    let arrived = if switch {
+        // The navmesh goal may be snapped. The switch itself must be within reach.
+        w.target.is_some_and(|r| {
+            h.game(|g| where_is(g, r)).flatten()
+                .is_some_and(|(_, pos)| switch_in_reach(h, r, pos))
+        })
+    } else {
+        hdist(feet, w.goal.pos) <= w.radius && (feet[2] - w.goal.pos[2]).abs() < 160.0
+    };
+    if here.space == w.goal.space && arrived {
         return Walked::There;
     }
     let Some(nav) = h.nav else {
@@ -1659,7 +1680,8 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 // script enables it: another way round, as a player finds one. Lonesome Road's
                 // direct door into Ashton silo (0x0100CB7D) stays disabled until the player is
                 // down there; the way in is the lift, whose far door the lift's button enables.
-                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, d, &[]).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
+                let world = h.world;
+                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, world, d, &[]).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
                 if let Some(d) = gone {
                     info!("pilot: step {}: door {d:08X} on the way is not in the world and nothing the player can use enables it: another way round", p.i);
                     w.tried.push((d, "not in the world, no switch".into()));
@@ -1670,7 +1692,12 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.locked_way = false;
                 w.snapped = path.end();
                 p.walked_from = Some(here);
-                w.follower = Some(Follower::new(path));
+                let mut follower = Follower::new(path);
+                if switch {
+                    // [design] Close the last gap when the ordinary goal radius leaves it out of reach.
+                    follower.goal_radius = 4.0;
+                }
+                w.follower = Some(follower);
                 w.seen = (p.now, feet);
             }
             Err(e) => {
@@ -1722,7 +1749,8 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                         // A door out of the world was refused: another one into the same place
                         // that a switch enables is the way (a lift: its button, then its ride).
                         let gone: Vec<u32> = w.tried.iter().filter(|(_, l)| l.starts_with("not in the world")).map(|(d, _)| *d).collect();
-                        if let Some((door, (r, cell, pos, away, _))) = h.game(|g| gone.iter().find_map(|&d| door_instead(g, d))).flatten() {
+                        let world = h.world;
+                        if let Some((door, (r, cell, pos, away, _))) = h.game(|g| gone.iter().find_map(|&d| door_instead(g, world, d))).flatten() {
                             if !w.poked.iter().any(|(_, x)| *x == door) {
                                 w.poked.push((r.0, door));
                                 let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
@@ -2355,7 +2383,7 @@ fn is_disabled(g: &mut Game, r: u32) -> bool {
 /// whose script enables it: the door and its switch. Lonesome Road's Ashton silo: the direct
 /// door (0x0100CB7D) is disabled; the lift's far door (0x01007877, on a navmesh the ride
 /// enables) leads to the same silo cell, and the lift's button names it.
-fn door_instead(g: &mut Game, gone: u32) -> Option<(u32, Switch)> {
+fn door_instead(g: &mut Game, world: &crate::world::WorldData, gone: u32) -> Option<(u32, Switch)> {
     let to = g.world.placed.get(FormId(gone))?.teleport.as_ref()?.door;
     let (cell, _) = where_is(g, to)?;
     let others: Vec<u32> = g.world.placed.by_cell.get(&cell?)?.iter().filter_map(|&r| Some(g.world.placed.get(r)?.teleport.as_ref()?.door.0)).filter(|&d| d != gone).collect();
@@ -2363,7 +2391,7 @@ fn door_instead(g: &mut Game, gone: u32) -> Option<(u32, Switch)> {
         if !is_disabled(g, d) {
             continue;
         }
-        if let Some(s) = door_switch(g, d, &[]).filter(|s| s.4 == WORKS_DOOR) {
+        if let Some(s) = door_switch(g, world, d, &[]).filter(|s| s.4 == WORKS_DOOR) {
             return Some((d, s));
         }
     }
@@ -2379,28 +2407,70 @@ fn opens_a_menu(g: &Game, program: &fnv_script::ir::Program) -> bool {
     ["ShowRecipeMenu", "ShowBarterMenu", "ShowRepairMenu", "ShowEnchantment"].iter().filter_map(|n| g.data.table.by_name(n)).any(|op| calls.contains_key(&op))
 }
 
-fn door_switch(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<Switch> {
+#[cfg(test)]
+mod door_control_tests;
+
+const LINKED_DOOR: &str = "its linked reference is the door";
+
+fn exterior_space(g: &Game, cell: Option<FormId>) -> Option<FormId> {
+    g.world.placed.cell_world.get(&cell?).copied()
+}
+
+/// Find the cells around the door's actual position, including when the door is
+/// stored in the worldspace's persistent cell instead of its exterior grid cell.
+fn nearby_door_controls(placed: &fnv_sim::RefTable, cell: Option<FormId>, world: Option<FormId>, at: [f32; 3]) -> impl Iterator<Item = FormId> + '_ {
+    let grid = world.and_then(|w| placed.world_grid.get(&w));
+    let (min_x, min_y) = fnv_world::cell_of(at[0] - SWITCH_RANGE, at[1] - SWITCH_RANGE);
+    let (max_x, max_y) = fnv_world::cell_of(at[0] + SWITCH_RANGE, at[1] + SWITCH_RANGE);
+    let nearby = grid.into_iter().flat_map(move |grid| {
+        (min_x..=max_x).flat_map(move |x| (min_y..=max_y).filter_map(move |y| grid.get(&(x, y)).copied()))
+    });
+    cell.into_iter().chain(nearby.filter(move |&c| Some(c) != cell))
+        .filter_map(|c| placed.by_cell.get(&c)).flatten().copied()
+}
+
+fn door_switch(g: &Game, index: &crate::world::WorldData, door: u32, used: &[(u32, u32)]) -> Option<Switch> {
     use fnv_script::unit::RefSlot;
     if used.iter().filter(|(_, d)| *d == door).count() >= SWITCHES {
         return None;
     }
     let (cell, at) = where_is(g, FormId(door))?;
-    let mut found: Vec<(u8, f32, FormId, [f32; 3], &'static str)> = Vec::new();
+    let mut found: Vec<(u8, Switch)> = Vec::new();
     // The door's activate parents (XAPR) set it off: a door that only they open (XAPD,
     // Vault 112's floor hatch Vault112SecretHatchREF under the Tenpenny wall switch
     // [observed]) refuses the player. A parent that is a trigger volume is not a switch.
     let parents: Vec<FormId> = g.world.placed.get(FormId(door)).map(|p| p.activate_parents.iter().map(|a| a.reference).collect()).unwrap_or_default();
     for r in parents {
-        if used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.world.placed.get(r).is_none_or(|p| p.primitive.is_some()) {
+        if used.contains(&(r.0, door)) || g.world.is_enabled(r) != Ok(true) || g.world.placed.get(r).is_none_or(|p| p.primitive.is_some()) {
             continue;
         }
-        let Some((_, pos)) = where_is(g, r) else { continue };
-        found.push((0, hdist(pos, at).hypot(pos[2] - at[2]), r, pos, "the door's activate parent"));
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
+        found.push((0, (r, switch_cell, pos, hdist(pos, at).hypot(pos[2] - at[2]), "the door's activate parent")));
     }
     let scripted = |r: FormId| {
         let unit = g.data.scripts.get(&g.ref_script(r)?).map(|u| g.data.unit(*u))?;
         unit.program.blocks.iter().any(|b| b.event == fnv_game::game::event::ON_ACTIVATE).then_some(unit)
     };
+    let world = exterior_space(g, cell);
+    for r in nearby_door_controls(g.world.placed, cell, world, at) {
+        if r.0 == door || used.contains(&(r.0, door)) || g.linked_ref(r) != Some(FormId(door)) {
+            continue;
+        }
+        let Some(placed) = g.world.placed.get(r) else { continue };
+        if placed.primitive.is_some()
+            || !matches!(g.data.sig(placed.base).as_ref(), Some(b"ACTI" | b"TACT"))
+            || g.world.is_enabled(r) != Ok(true)
+            || g.activation_refused(r)
+            || !scripted(r).is_some_and(|u| !opens_a_menu(g, &u.program))
+        {
+            continue;
+        }
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
+        let away = hdist(pos, at).hypot(pos[2] - at[2]);
+        if away < SWITCH_RANGE && (switch_cell == cell || world.is_some() && exterior_space(g, switch_cell) == world) {
+            found.push((1, (r, switch_cell, pos, away, LINKED_DOOR)));
+        }
+    }
     // What the scripts that work the door also name (their variables' holders, the
     // switches they watch): a switch whose script names one of these works the door
     // through them. Broken Steel's turret hall: its trigger's script locks and unlocks
@@ -2425,27 +2495,29 @@ fn door_switch(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<Switch> {
         // dam's Legion battle triggers, "used" as Oliver's door's switch, set the battle
         // state, Oliver fought and died, and the Lanius scene held the player's controls
         // (dam-panel, rerun 3 [observed]).
-        if r.0 == door || used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.is_dead(r) || g.world.placed.get(r).is_some_and(|p| p.primitive.is_some()) {
+        if r.0 == door || used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.is_dead(r) || g.world.is_enabled(r) != Ok(true) || g.world.placed.get(r).is_some_and(|p| p.primitive.is_some()) {
             continue;
         }
-        let Some((_, pos)) = where_is(g, r) else { continue };
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
         let away = hdist(pos, at).hypot(pos[2] - at[2]);
         let unit = scripted(r);
         let names_door = unit.is_some_and(|u| u.unit.refs.iter().any(|s| matches!(s, RefSlot::Form(f) if *f == door)));
         let actor = g.world.placed.get(r).is_some_and(|p| g.data.actors.contains_key(&p.base));
         let works_through = unit.is_some_and(|u| !opens_a_menu(g, &u.program) && u.unit.refs.iter().any(|s| matches!(s, RefSlot::Form(f) if *f != r.0 && through.binary_search(f).is_ok())));
         if names_door && away < SWITCH_RANGE {
-            found.push((0, away, r, pos, WORKS_DOOR));
+            found.push((0, (r, switch_cell, pos, away, WORKS_DOOR)));
         } else if works_through && !actor && away < SWITCH_RANGE {
-            found.push((1, away, r, pos, "its script works the door's own script"));
+            found.push((2, (r, switch_cell, pos, away, "its script works the door's own script")));
         } else if g.is_talking_activator(r) && away < BESIDE_DOOR {
-            found.push((1, away, r, pos, "a talking activator beside the door"));
+            found.push((2, (r, switch_cell, pos, away, "a talking activator beside the door")));
         } else if unit.is_some_and(|u| !opens_a_menu(g, &u.program)) && !actor && away < BESIDE_DOOR {
-            found.push((2, away, r, pos, "a scripted activator beside the door"));
+            found.push((3, (r, switch_cell, pos, away, "a scripted activator beside the door")));
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    found.first().map(|&(_, away, r, pos, what)| (r, cell, pos, away, what))
+    found.into_iter()
+        .filter(|(_, switch)| switch.1.and_then(|c| crate::nav::space_of_cell(index, c.0)).is_some())
+        .min_by(|(a_priority, a), (b_priority, b)| a_priority.cmp(b_priority).then(a.3.total_cmp(&b.3)))
+        .map(|(_, switch)| switch)
 }
 
 /// A terminal of the door's cell with an entry whose result script names the door: the
@@ -2487,16 +2559,38 @@ fn door_terminal(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<DoorTermina
     found.first().map(|&(_, r, menu, i, pos)| (r, menu, i, cell, pos))
 }
 
+/// Use the activation picker's reach and collision layers for an eye-to-switch ray.
+fn switch_in_reach(h: &mut Hands, switch: FormId, pos: [f32; 3]) -> bool {
+    use bevy::math::Vec3;
+    use fnv_phys::world::{Filter, Owner};
+
+    let eye = h.player.eye();
+    let delta = Vec3::from_array(pos) - Vec3::from_array(eye);
+    let distance = delta.length();
+    if !(0.0..=nvf_play::activate::pick::REACH).contains(&distance) {
+        return false;
+    }
+    if distance == 0.0 {
+        return true;
+    }
+    let mut filter = Filter::default();
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter.exclude_layers.insert(fnv_phys::layers::INVISIBLE_WALL);
+    h.phys.ray(eye, (delta / distance).to_array(), distance, filter)
+        .is_none_or(|hit| matches!(hit.owner, Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } if form_id == switch.0))
+}
+
 /// A door stays locked: what opens it is used, or walked to first (`Walk::side`).
 /// Whether there was something to use.
 #[allow(clippy::too_many_arguments)]
 fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId, u32, Box<Walk>)>, errands: &mut Option<(Errand, Place)>, h: &mut Hands, door: u32, feet: [f32; 3], target: Option<FormId>) -> bool {
     let used = poked.clone();
-    let switch = h.game(|g| door_switch(g, door, &used)).flatten();
-    // A terminal entry that names the door comes before an activator that only stands
-    // beside it: the Temple of the Union's maintenance terminal unlocks Ulysses' door
+    let world = h.world;
+    let switch = h.game(|g| door_switch(g, world, door, &used)).flatten();
+    // A panel that explicitly links or names the door takes precedence. A terminal entry
+    // that names the door comes before a generic nearby activator: the Temple of the Union's maintenance terminal unlocks Ulysses' door
     // (0x010084CF), and the commissary terminal and Auto-Doc beside it were tried for good.
-    let terminal = if switch.as_ref().is_none_or(|s| s.4 != WORKS_DOOR) { h.game(|g| door_terminal(g, door, &used)).flatten() } else { None };
+    let terminal = if switch.as_ref().is_none_or(|s| !matches!(s.4, WORKS_DOOR | LINKED_DOOR)) { h.game(|g| door_terminal(g, door, &used)).flatten() } else { None };
     let Some((r, cell, pos, away, what)) = switch.filter(|_| terminal.is_none()) else {
         // No switch: a terminal with an entry for the door is an errand of its own.
         let Some((terminal, menu, item, cell, pos)) = terminal else { return false };
@@ -2516,8 +2610,11 @@ fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId,
     };
     poked.push((r.0, door));
     let name = h.game(|g| g.data.name(r)).unwrap_or_default();
-    if hdist(pos, feet) > 2.0 * NEAR_TARGET {
-        let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
+    let here = space_of(h.location);
+    let Some(space) = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) else {
+        return false;
+    };
+    if here != space || !switch_in_reach(h, r, pos) {
         info!("pilot: step {}: door {door:08X} stays locked: the player goes to {name} ({what}, {away:.0} units from the door)", p.i);
         *side = Some((r, door, Box::new(walk_to(Place { space, pos }, Some(r), NEAR_TARGET, p.now, feet))));
         return true;

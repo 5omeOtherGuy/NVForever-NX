@@ -260,6 +260,7 @@ fn neutral_frame(dt: f32) -> Frame {
         spin_now: false,
         wind_now: false,
         throw_held: false,
+        attack_held: false,
     }
 }
 

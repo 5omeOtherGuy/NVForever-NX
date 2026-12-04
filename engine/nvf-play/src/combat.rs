@@ -145,6 +145,8 @@ pub mod held_grenade_probe;
 mod projectile_launch;
 mod projectile_launch_probe;
 #[cfg(test)]
+mod hasscope_override_tests;
+#[cfg(test)]
 mod projectile_launch_tests;
 #[cfg(test)]
 mod critical_damage_hit_tests;
@@ -215,6 +217,10 @@ pub struct WeaponAnim {
     pub swing: Option<String>,
     /// Set by the body: the attack stem whose clip [`Self::timing`] was read from.
     pub timed: Option<String>,
+    /// Set by combat: an automatic melee weapon's swing is held (`fnv_combat::melee::
+    /// Melee::holding`): the body keeps its attack clip going round from its `Fire` key
+    /// to its `Loop` key, as combat does, until it is let go (#5805).
+    pub attack_held: bool,
     /// Set by the body: the weapon is being drawn, or put away (GetAnimAction 0 and 1).
     pub drawing: bool,
     pub holstering: bool,
@@ -929,6 +935,11 @@ pub fn is_dead(script: Option<&ScriptState>, form_id: u32) -> bool {
     script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(FormId(form_id)))
 }
 
+/// Whether the placed actor is out cold (unconscious or knocked out), by the game state.
+pub fn is_out_cold(script: Option<&ScriptState>, form_id: u32) -> bool {
+    script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_out_cold(FormId(form_id)))
+}
+
 /// What the HUD shows about hits [design].
 #[derive(Resource, Default, Debug, Clone)]
 pub struct HitFeedback {
@@ -1340,6 +1351,9 @@ pub struct Combat {
     /// The weapon's looping shoot sound while it plays, and the seconds it has left
     /// unless another shot comes.
     looping: Option<(FormId, f32)>,
+    /// The Attack Loop sound of an automatic melee weapon's swing while it plays
+    /// ([`melee`], #5805).
+    melee_loop: Option<FormId>,
     /// The last [`WeaponAnim::ejects`] seen, and when (`time`) the last shot was fired.
     ejects_seen: u32,
     last_shot: f32,
@@ -1484,6 +1498,7 @@ impl Combat {
             splashes: Vec::new(),
             ghosts: Vec::new(),
             looping: None,
+            melee_loop: None,
             ejects_seen: 0,
             vats_throw: None,
             last_shot: 0.0,
@@ -1538,6 +1553,17 @@ impl Combat {
     /// (`crate::sprint`).
     pub fn player_reloading(&self) -> bool {
         self.cycle.as_ref().is_some_and(Cycle::reloading)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_reload_for_swap_test(&mut self, weapon: FormId) {
+        let stats = &self.forms.weapons[&weapon];
+        let timing = Timing::of(stats, &ClipTiming::default(), &self.tuning);
+        let mut cycle = Cycle::new(stats, timing, false, 10);
+        cycle.phase = Phase::Reloading { left: 1.0 };
+        self.equipped = Some(Some(weapon));
+        self.weapon = Some(weapon);
+        self.cycle = Some(cycle);
     }
 }
 
@@ -1863,10 +1889,18 @@ impl Combat {
         (fov > 0.0).then_some((w, fov))
     }
 
-    /// The gun in use has its scope (weapon-scopes.md §2: Has Scope, with its scope mod
-    /// when the scope comes from one).
-    pub fn player_weapon_scoped(&self) -> bool {
-        self.sight_fov().and_then(|(w, _)| self.player_stats(w)).is_some_and(|s| s.scope_model().is_some())
+    /// The scope model and night vision for a weapon with an eligible Sight FOV.
+    pub(crate) fn player_scope(&self, weapon: FormId, game: Option<&fnv_game::Game<'_>>) -> Option<(String, bool)> {
+        let stats = self.player_stats(weapon)?;
+        let has_scope = game.and_then(|g| g.weapon_flags1_override(weapon))
+            .map_or_else(|| stats.has_flag("Has Scope"), |flags| flags & (1 << 2) != 0);
+        let model = stats.scope_model_with_has_scope(has_scope)?;
+        Some((model.to_owned(), stats.has_flag("Scope has NightVision")))
+    }
+
+    /// The gun in use has a scope (weapon-scopes.md §2), including live Has Scope edits.
+    pub fn player_weapon_scoped(&self, game: Option<&fnv_game::Game<'_>>) -> bool {
+        self.sight_fov().is_some_and(|(w, _)| self.player_scope(w, game).is_some())
     }
 
     /// The PROJ the weapon in use fires with the ammunition loaded, if it fires one.
@@ -5205,7 +5239,7 @@ fn melee(
     mut hud: Option<ResMut<HudMessage>>,
     (mut messages, mut pushes, mut broken, mut forced): (MessageWriter<ActorHit>, MessageWriter<ActorPush>, MessageWriter<WeaponBroken>, MessageWriter<ForcedHitReaction>),
     (parts, limbs): (Res<ActorParts>, Res<PlayerLimbs>),
-    (sfx, mut sounds, mut impacts): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>),
+    (sfx, mut sounds, mut impacts, mut loops): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>, MessageWriter<LoopSound>),
     (mut vats, mut dm, mut knocks): (Option<ResMut<crate::vats_mode::VatsMode>>, ResMut<crate::dismember::Dismemberment>, MessageWriter<Knockback>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
@@ -5214,10 +5248,15 @@ fn melee(
     let c = &mut *c;
     // VATS mode's swing due now: one tap of Use (vats-mode.md §16.2).
     let vats_tap = vats.as_deref_mut().is_some_and(|v| v.take_swing());
-    let Some(id) = c.weapon.filter(|_| c.melee) else { return };
+    let was_held = std::mem::take(&mut anim.attack_held);
+    let Some(id) = c.weapon.filter(|_| c.melee) else {
+        melee_loop_sound(&mut c.melee_loop, None, &mut loops);
+        return;
+    };
     if !anim.ready {
         c.swings.reset();
         anim.swing = None;
+        melee_loop_sound(&mut c.melee_loop, None, &mut loops);
         return;
     }
     let mut w = c.player_stats(id).expect("weapon present");
@@ -5241,7 +5280,7 @@ fn melee(
     anim.attack_rate = speed;
     if let Some(stem) = anim.timed.as_deref() {
         let t = &anim.timing;
-        c.swings.set_timing(stem, SwingTiming::of(t.attack_len, t.hit_time, t.next_attack, speed, 1.0));
+        c.swings.set_timing(stem, SwingTiming::of(t.attack_len, t.hit_time, t.next_attack, speed, 1.0).with_hold(t.spin_up, t.loop_end, speed));
     }
     let fallback = Timing::of(&w, &ClipTiming::default(), &c.tuning).interval;
     let first = fnv_actor::player_clips::attack_stem(anim.attack.as_deref());
@@ -5253,7 +5292,7 @@ fn melee(
     // Block is enabled (`instant_power`, docs/design/tweaks.md; #3753).
     let blocking = control.aiming && !vats_tap;
     let instant_power = blocking && tweaks.as_ref().is_some_and(|t| t.power_attack_if_blocking);
-    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power };
+    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic.then(|| automatic_blow_interval(&w)) };
     let mut strike = None;
     for e in c.swings.tick(input, &c.tuning, SwingTiming::of(None, None, None, speed, fallback)) {
         match e {
@@ -5320,6 +5359,21 @@ fn melee(
             }
             MeleeEvent::Strike { power } => strike = Some(power),
             MeleeEvent::Ended => {}
+        }
+    }
+    anim.attack_held = c.swings.holding();
+    // An automatic melee weapon's Attack Loop sound (WEAP `NAM7`: the Ripper's
+    // WPNRipperFireLPM, the Chainsaw's and the Lance's own) for as long as its swing
+    // plays, from the press to the end of the pull back [hypothesis: the original plays
+    // it while the weapon attacks; the weapons have no other attack sound, #5805].
+    let attack_loop = c.swings.swing.as_ref().filter(|_| w.automatic).and(sfx.as_deref().and_then(|s| s.forms.weapons.get(&id)).and_then(|f| f.shoot_loop));
+    melee_loop_sound(&mut c.melee_loop, attack_loop, &mut loops);
+    if anim.attack_held != was_held {
+        let name = w.edid.as_deref().unwrap_or("?");
+        if anim.attack_held {
+            info!("combat: {name} held: the blade stays out, a blow each {:.2} s", automatic_blow_interval(&w));
+        } else {
+            info!("combat: {name} let go: the swing plays out");
         }
     }
     if let Some(power) = strike {
@@ -7332,7 +7386,7 @@ fn throw_casing(casings: &mut MessageWriter<CasingFx>, anim: &WeaponAnim, fx: Op
     }
 }
 
-pub fn clip_timing(attack: Option<(f32, Option<f32>, bool)>, reload: Option<(f32, Option<f32>)>, reload_open: Option<f32>, next_attack: Option<(f32, &str)>, attach: Option<f32>) -> ClipTiming {
+pub fn clip_timing(attack: Option<(f32, Option<f32>, Option<f32>)>, reload: Option<(f32, Option<f32>)>, reload_open: Option<f32>, next_attack: Option<(f32, &str)>, attach: Option<f32>) -> ClipTiming {
     ClipTiming {
         attach_time: attach,
         next_attack: next_attack.and_then(|(t, v)| fnv_combat::melee::NextAttack::parse(v).map(|n| (t, n))),
@@ -7341,9 +7395,33 @@ pub fn clip_timing(attack: Option<(f32, Option<f32>, bool)>, reload: Option<(f32
         reload_len: reload.map(|r| r.0).filter(|l| *l > 0.0),
         reload_hit: reload.and_then(|r| r.1),
         reload_open_len: reload_open,
-        spin_up: attack.filter(|a| a.2).and_then(|a| a.1),
+        spin_up: attack.filter(|a| a.2.is_some()).and_then(|a| a.1),
+        loop_end: attack.and_then(|a| a.1.and(a.2)),
         jam_len: None,
     }
+}
+
+/// Turn the melee Attack Loop sound to `wanted`: the one playing off, the new one on.
+fn melee_loop_sound(playing: &mut Option<FormId>, wanted: Option<FormId>, loops: &mut MessageWriter<LoopSound>) {
+    if *playing == wanted {
+        return;
+    }
+    if let Some(old) = playing.take() {
+        loops.write(LoopSound { sound: old, on: false });
+    }
+    if let Some(sound) = wanted {
+        loops.write(LoopSound { sound, on: true });
+    }
+    *playing = wanted;
+}
+
+/// Seconds between an automatic melee weapon's blows while Use is held: 1 ÷ Fire Rate
+/// (automatic weapons fire Fire Rate times a second while held [documented: GECK wiki
+/// Weapons]; hypothesis that a melee weapon's blows follow it, #5805), else 1 ÷ Attack
+/// Shots/Sec, else a second. The Ripper and the Thermic Lance have Fire Rate 1.
+pub fn automatic_blow_interval(w: &fnv_combat::data::WeaponStats) -> f32 {
+    let rate = if w.fire_rate > 0.0 { w.fire_rate } else if w.attack_shots_per_sec > 0.0 { w.attack_shots_per_sec } else { 1.0 };
+    1.0 / rate
 }
 
 /// A SOUN's editor ID for a log line (its form ID without one).
@@ -7503,18 +7581,18 @@ mod tests {
         c.forms.weapons.insert(gun,WeaponStats {sight_fov:35.0,scope_nif:Some("fixture-scope.nif".into()),flags:vec!["Has Scope".into()],..default()});
         let mut control=PlayerControl {weapon_out:true,..default()};let mut anim=WeaponAnim {ready:true,..default()};
         c.weapon=Some(melee);c.equipped=Some(Some(melee));c.melee=true;
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Block);
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Block);
         c.weapon=Some(fists);c.equipped=Some(None);
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Block,"runtime fists fallback, not an ID guess");
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Block,"runtime fists fallback, not an ID guess");
         c.weapon=Some(gun);c.equipped=Some(Some(gun));c.melee=false;
-        for aiming in [false,true] {control.aiming=aiming;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Scope,"scope capability is independent of a held aim key");}
+        for aiming in [false,true] {control.aiming=aiming;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Scope,"scope capability is independent of a held aim key");}
         c.forms.weapons.get_mut(&gun).unwrap().scope_nif=None;
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim,"a flag without a real scope model is not scoped");
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim,"a flag without a real scope model is not scoped");
         c.weapon=Some(melee);c.melee=true;
-        anim.ready=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
-        anim.ready=true;control.weapon_out=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
-        control.weapon_out=true;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),false),AimRole::Aim,"modal context is generic");
-        c.weapon=None;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
+        anim.ready=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
+        anim.ready=true;control.weapon_out=false;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
+        control.weapon_out=true;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),false,None),AimRole::Aim,"modal context is generic");
+        c.weapon=None;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
     }
 
     #[test]
@@ -7525,10 +7603,10 @@ mod tests {
             mods:vec![fnv_combat::data::WeaponMod {slot:1,item:None,effect:Some("Increase Zoom".into()),value_a:10.0,value_b:0.0}],..default()});
         c.weapon=Some(gun);c.equipped=Some(Some(gun));c.melee=false;
         let control=PlayerControl {weapon_out:true,..default()};let anim=WeaponAnim {ready:true,..default()};
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
         c.mods=fnv_combat::data::mod_flag(1);
-        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Scope);
-        c.mods=0;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true),AimRole::Aim);
+        assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Scope);
+        c.mods=0;assert_eq!(aim_role(Some(&c),Some(&control),Some(&anim),true,None),AimRole::Aim);
     }
 
     #[test]
@@ -7605,7 +7683,7 @@ mod tests {
             .init_resource::<CombatStats>().init_resource::<HitFeedback>().init_resource::<ActorParts>()
             .init_resource::<PlayerLimbs>().init_resource::<crate::dismember::Dismemberment>()
             .add_message::<ActorHit>().add_message::<ActorPush>().add_message::<WeaponBroken>().add_message::<ForcedHitReaction>()
-            .add_message::<PlaySound>().add_message::<ImpactFx>().add_message::<Knockback>()
+            .add_message::<PlaySound>().add_message::<ImpactFx>().add_message::<Knockback>().add_message::<LoopSound>()
             .add_systems(Startup, init_combat).add_systems(Update, melee.after(crate::control::read_controls));
         app.update();
         let weapon = FormId(1);
@@ -8383,6 +8461,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -8609,6 +8688,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -8976,6 +9056,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -9316,6 +9397,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -9401,6 +9483,7 @@ mod tests {
                 .add_message::<PlaySound>()
                 .add_message::<ImpactFx>()
                 .add_message::<Knockback>()
+                .add_message::<LoopSound>()
                 .add_systems(Update, (read_controls, melee).chain());
             app
         }

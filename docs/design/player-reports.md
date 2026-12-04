@@ -237,6 +237,22 @@ tells them apart is the process's exit code, which only another process can read
   run is still reported as not ended normally. `NVF_RUN_END=0` turns it off.
 - An allocation that fails writes `out of memory: an allocation of N bytes failed` into
   the run log before Rust aborts (the game's global allocator, crash.rs).
+- A main loop that stops drawing frames (#5370) [documented: `stall_watch.rs`]:
+  - A thread of the game logs `stall: the main loop has drawn no frame for 10 s` and later
+    `stall: frames again after N s`.
+  - Once a run, it asks the watcher for a minidump by writing `<run log>.hang`, which holds
+    the dump's path. The watcher writes the dump from its own process (`crash-<stamp>-<pid>.dmp`,
+    a native crash's name), because a dump written inside the frozen process can deadlock on
+    a lock the stalled thread holds.
+  - If the run then ends uncleanly, the watcher's exit line names the dump, and the next start
+    sends it as a native end's (with reports on).
+  - A player who closes the game from Windows' "not responding" prompt leaves exit code
+    `0xCFFFFFFF`, named as such [hypothesis].
+  - Checked [observed, 2026-12-04, `NVF_PLAY_TEST_STALL`]:
+    - A 14 s sleep of the main thread logged the stall at 10 s, a 729 KB dump was written, and
+      the game logged frames again after 14.0 s.
+    - A game ended mid-stall got the exit line and `run log: a dump of the game was written
+      while its main loop drew no frames: crash-….dmp`.
 - A lost graphics device (the driver stopped answering) ends the run as one (#2934): the
   frames in flight usually panic first on the dead device, so from Bevy's loss line on a
   panic's crash report says `thread: the graphics driver`, `message: graphics device lost:

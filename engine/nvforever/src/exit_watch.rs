@@ -280,10 +280,11 @@ mod tests {
         std::fs::write(&log, "first line, cut of").unwrap();
         std::fs::write(&other, "x").unwrap();
         assert!(may_write(&log) && !may_write(&other) && !may_write(&dir.join("nvforever-none.log")));
-        append(&log, 0xC000_0005);
+        append(&log, 0xC000_0005, Some("crash-1-7.dmp"));
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.starts_with("first line, cut of\n"), "{text}");
-        assert!(said(&text).is_some_and(|s| s == "0xC0000005 (access violation)"), "{text}");
+        assert!(said(&text).is_some_and(|s| s == "0xC0000005 (access violation)"), "the dump's line does not hide the exit line: {text}");
+        assert!(text.trim_end().ends_with("main loop drew no frames: crash-1-7.dmp"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -292,7 +293,7 @@ mod tests {
     #[test]
     fn another_processs_exit_code_is_read() {
         let mut child = std::process::Command::new("cmd").args(["/c", "exit 7"]).spawn().unwrap();
-        assert_eq!(win::exit_code(child.id()), Some(7));
+        assert_eq!(win::exit_code(child.id(), || {}), Some(7));
         let _ = child.wait();
     }
 }

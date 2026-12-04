@@ -65,8 +65,12 @@
 //!   before the first item then started no list and spawned nothing, frame after frame
 //!   [observed: 2026-12-04, a benchmark settings sweep on a Ryzen 7 5700X virtual machine,
 //!   three runs alike: from 8 cells at rest to 12, three cells more in 60 s, no new model
-//!   prepared, about 1.2 ms of this module's time a frame; hypothesis: this starvation, for
-//!   the next run to confirm (`DistantState::busy_reason`)]. Taking finished lists in is bounded
+//!   prepared, about 1.2 ms of this module's time a frame; after the change the step came
+//!   to rest in three runs alike]. This is play's behaviour as much as the sweep's: on a
+//!   slow machine a frame can now pass the budget by one list started, one cell planned and
+//!   one reference spawned, where before it did none and the cells beyond the first reach
+//!   never came (docs/design/graphics-enhanced.md §3.21) [hypothesis: the same starvation
+//!   in play at 12 cells on a slow processor; not measured in play]. Taking finished lists in is bounded
 //!   by [`MAX_LISTING`]; the override check is one pass over the overrides. A settled frame
 //!   (nothing under way, every wanted cell at rest and judged for now, the inputs the
 //!   same: centre, radii, the loaded cells' and the ring's counts and fades, the blocks'

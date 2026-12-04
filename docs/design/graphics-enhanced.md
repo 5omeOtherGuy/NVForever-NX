@@ -3665,7 +3665,18 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
   models while the next four cells' models are asked for. What the 1 ms bounds: starting
   lists, the scan for cells to judge again, and the cells planned and spawned stop at the
   deadline between items; one cell's plan and one reference's spawn (every shape of its
-  model) are never split, so a frame can pass by one of them. Taking finished lists in is
+  model) are never split, so a frame can pass by one of them. Starting lists, planning and
+  spawning each take at least one item a frame even past the deadline, which counts from
+  the system's start [design, #5229]: before, each checked it ahead of its first item, so
+  when the frame's earlier work (the fades of a few hundred cells drawn) used the whole
+  1 ms on a slow processor, a reach grown from 8 to 12 cells started no list and spawned
+  nothing, frame after frame [observed: 2026-12-04, the benchmark's settings sweep on a
+  Ryzen 7 5700X virtual machine, three runs alike; after the change the same step came to
+  rest in all three runs]. **In play** this changes slow machines too: a frame there can
+  now pass the 1 ms by one list started, one cell planned and one reference spawned, where
+  before it did none of them and the cells beyond 8 never came [hypothesis: the same
+  starvation in play, at 12 cells on a slow processor such as the Steam Deck's; not
+  measured in play]. Taking finished lists in is
   bounded by the eight in flight; the override check is one pass over the overrides. A
   settled frame (nothing under way, every loaded and ring cell at rest, the re-judge scan
   through a whole lap for the current block revision, centre, reach and ratio table,

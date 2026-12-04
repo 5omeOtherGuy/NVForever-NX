@@ -152,7 +152,7 @@ const ACTION: &str = "an action, not a setting";
 pub(crate) const NOT_ASKED: &str = "not in --benchmark-sweep-rows";
 
 /// How many swept rows go between two measurements of the baseline [design, #5229].
-const BASELINE_EVERY: usize = 4;
+pub(crate) const BASELINE_EVERY: usize = 4;
 
 /// A list's choice as the registry gives it.
 #[derive(Clone, Debug, PartialEq)]

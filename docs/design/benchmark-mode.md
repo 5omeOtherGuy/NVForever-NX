@@ -546,6 +546,16 @@ four variants, a baseline, and so on, ending with a baseline. For each step:
    something` (`compiled`, `loading` in `sweep.json`).
 4. The rows go back to their baseline values, the last set first.
 
+After the main pass's last baseline, each variant whose one window reads real in some time
+(by the main pass's baselines: `sweep_report.rs` `to_confirm`) is **measured again**, the
+same way (set, settle, a fresh window, put back), four at a time with a baseline after each
+four [design, #5229]. A confirmation is a variant like the others for the ceiling: none
+begins after the deadline. It costs a step (about 4.5 to 6 s) per row that read real and a
+baseline per four of them; in the VM's runs at 222d731ae 0, 2 and 10 rows read real in some
+column (main-thread and render-thread jitter among them), so 0 to about 70 s on top of their
+337 s of measuring, within the deadline [observed: the rows and step lengths of those runs;
+the confirmation itself not yet run].
+
 The short run's **stated ceiling is ten minutes** from the engine process's launch, its
 loading and warm-up included (`sweep_run.rs` `CEILING`). After 9 min 30 s (`DEADLINE`) no
 variant begins, a variant still settling is put back, no window is measured again, and every
@@ -568,8 +578,14 @@ baseline moves from one to the next;
 the spread of all the baselines (largest less smallest, the first rule) also counted how far
 the run drifted over minutes, which no comparison spans. A variant planned against a
 reference reads its change less the reference's change, both measured that way. A change is
-**real** when it is more than twice the noise and more than 0.2 ms, and reads `within
-noise` otherwise; with fewer than two baselines nothing is real. The table ranks the rows
+**real** when, in each of two windows, it is more than twice the noise and more than 0.2 ms,
+and the two windows change it the same way (`confirmed`); the row then reads the mean of the
+two windows, and `sweep.json` keeps both measurements and each window's change. A time that
+one window reads real and the other does not reads `within noise, not confirmed`; one that
+no window reads real reads `within noise`. A row measured once is never real: if its window
+read real it says `not confirmed` with why (its second window was not measured, or it was
+real only by the whole run's noise and was never sent). With fewer than two baselines
+nothing is real. The table ranks the rows
 with a real change first, each part by cost, the larger of the frame and GPU change, dearest
 first.
 
@@ -589,6 +605,16 @@ to the next (frame noise 3.68 ms and 1.76 ms by the first rule, 2.62 ms and 1.45
 neighbouring differences): at about 4 to 5 ms a frame with the GPU at about 2 ms, those
 times are the processor's and jitter from window to window, so the GPU column is the one
 these runs could rank by.
+
+[observed: 2026-12-04, VM, three runs at 222d731ae] With the progress fix, Distant objects
+12 cells came to rest and was measured in all three runs (GPU +0.29, +0.37 and +0.30 ms).
+The median change over all rows was +0.048, +0.027 and +0.026 ms of GPU (about +0.07 before
+the median reference); the GPU changes agreed from run to run and none crossed the GPU rule
+(noise 0.35 to 0.37 ms). Runs took 357 to 369 s. The frame column marked a row real in one
+run only, from single 3 s windows of CPU jitter: Cloud shadows On (+2.53 ms real in one run,
++0.69 and +0.02 in the others), Ambient occlusion Performance (+1.53 real in one, +1.53
+within noise in another whose frame noise was 0.98 ms, +0.36 in the third), Upscaler FSR
+3.1 (+0.62 real in one). This is why a real change is now confirmed by a second window.
 
 [observed: 2026-12-04, VM] Three short runs on the test VM (RTX 4080 SUPER, Ryzen 7 5700X,
 1280 x 720, a fresh home and a cold cache each, 415 to 461 s) agreed with each other: most
@@ -654,7 +680,7 @@ nothing).
 | `baseline_rows` | Every row a benchmark reads, at the baseline, as the INI would keep it |
 | `baselines` | Each baseline measurement, in order |
 | `noise` | The largest difference between neighbouring baselines, per time: `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` |
-| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurement`, `delta` (per time), `real` (per time), `passes` (the three that moved most, ms), `remeasured`, `compiled`, `loading` |
+| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurements` (one window, or two where the first read real), `window_deltas` (each window's change, with two), `delta` (per time, the windows' mean), `real` (per time, confirmed by both windows), `unconfirmed` (per time, real in one window only), `confirmation` (what the second window said), `passes` (the three that moved most, ms), `remeasured`, `compiled`, `loading` |
 | `not_measured` | `key`, `choice`, `reason`: the plan's left-out rows and choices, and the run's |
 | `headings_left_out` | Display headings and why |
 | `out_of_scope` | What this run does not measure, and why |

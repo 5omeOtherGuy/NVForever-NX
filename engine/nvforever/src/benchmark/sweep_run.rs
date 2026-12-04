@@ -13,7 +13,7 @@
 //!
 //! [`Phase::Sweep`]: super::runtime
 
-use super::sweep::{self, Plan, Request, Row, Value};
+use super::sweep::{self, Plan, Request, Row, Value, BASELINE_EVERY};
 use super::sweep_report::{self, Machine, Measurement, NotMeasured, Raw, Step};
 use super::Runtime;
 use bevy::prelude::*;
@@ -85,6 +85,13 @@ struct SweepRun {
     deadline: Instant,
     /// When a long settle last said what it waits on ([`SETTLE_NOTE`]).
     settle_note: Option<Instant>,
+    /// The steps of the run's main pass; those after them measure variants again to confirm
+    /// them ([`SweepRun::plan_confirmation`]).
+    main_steps: usize,
+    /// The confirmation's steps are planned (once, at the end of the main pass).
+    confirm_planned: bool,
+    /// The variants sent to be measured again.
+    confirming: Vec<usize>,
     baseline_rows: std::collections::BTreeMap<String, String>,
     /// What the upscaler did not draw of the request at the baseline, if anything, as
     /// `UpscalerStatus::describe` says it ([`upscaler_drawn`]).
@@ -186,6 +193,9 @@ fn drive(world: &mut World) {
             }
         }
     }
+    if run.at >= run.steps.len() && !run.confirm_planned {
+        run.plan_confirmation(now);
+    }
     if run.at >= run.steps.len() {
         finish(world, run);
     } else {
@@ -273,6 +283,9 @@ fn start(world: &mut World) {
         deadline,
         settle_note: None,
         baseline_rows: crate::settings::benchmark_texts(world),
+        main_steps: steps.len(),
+        confirm_planned: false,
+        confirming: Vec::new(),
         plan,
         rows,
         steps,
@@ -311,7 +324,9 @@ fn apply(world: &mut World, run: &mut SweepRun, now: Instant) {
         .and_then(|()| set_value(world, change.key, &change.value));
         if let Err(why) = result {
             restore(world, &run.rows, &changes[..n]);
-            run.not_measured.push(NotMeasured { key: run.plan.variants[v].row().key.to_owned(), choice: Some(run.plan.variants[v].row().text.clone()), reason: why.clone() });
+            if !run.confirming_now() {
+                run.not_measured.push(NotMeasured { key: run.plan.variants[v].row().key.to_owned(), choice: Some(run.plan.variants[v].row().text.clone()), reason: why.clone() });
+            }
             info!("benchmark sweep: {} not measured: {why}", run.step_name());
             run.at += 1;
             return;
@@ -339,7 +354,10 @@ impl SweepRun {
         }
         let last = self.steps.len() - 1;
         let left: Vec<usize> = self.steps[self.at..last].iter().flatten().copied().collect();
-        for v in &left {
+        // Variants of the main pass are not measured; a confirmation left keeps its first
+        // window, and its row says it is not confirmed (sweep_report.rs).
+        let main_left: Vec<usize> = self.steps[self.at.min(self.main_steps)..last.min(self.main_steps)].iter().flatten().copied().collect();
+        for v in &main_left {
             let row = self.plan.variants[*v].row();
             self.not_measured.push(NotMeasured { key: row.key.to_owned(), choice: Some(row.text.clone()), reason: CEILING_REASON.into() });
         }
@@ -347,6 +365,36 @@ impl SweepRun {
         self.remeasured = 0;
         self.at = last;
         self.stage = Stage::settle(now);
+    }
+
+    /// The step measures a variant again, to confirm it.
+    fn confirming_now(&self) -> bool {
+        self.at >= self.main_steps
+    }
+
+    /// At the end of the main pass, before the deadline: each variant whose one window reads
+    /// real in some time is measured once more (sweep_report.rs `to_confirm`), four at a
+    /// time with a baseline after each four, as the main pass goes [design, #5229: a single
+    /// window of CPU-bound frames read real in one run and not the next].
+    fn plan_confirmation(&mut self, now: Instant) {
+        self.confirm_planned = true;
+        if now >= self.deadline {
+            return;
+        }
+        let again = sweep_report::to_confirm(&self.plan.variant_infos(), &self.results);
+        if again.is_empty() {
+            info!("benchmark sweep: no variant read real; nothing to confirm");
+            return;
+        }
+        let names: Vec<String> = again.iter().map(|v| format!("{} = {}", self.plan.variants[*v].row().key, self.plan.variants[*v].row().text)).collect();
+        info!("benchmark sweep: measuring {} variants again to confirm them: {}", again.len(), names.join(", "));
+        self.main_steps = self.steps.len();
+        for group in again.chunks(BASELINE_EVERY) {
+            self.steps.extend(group.iter().map(|&v| Some(v)));
+            self.steps.push(None);
+        }
+        self.confirming = again;
+        self.stage = Stage::Apply;
     }
 
     /// The step as the log names it.
@@ -361,6 +409,9 @@ impl SweepRun {
                     name.push_str(&format!(", with {} = {}", c.key, c.text));
                 }
                 name.push(')');
+                if self.confirming_now() {
+                    name.push_str(" again");
+                }
                 name
             }
         }
@@ -370,7 +421,7 @@ impl SweepRun {
     /// follows.
     fn skip_step(&mut self, world: &mut World, why: String) {
         info!("benchmark sweep: {} not measured: {why}", self.step_name());
-        if let Some(v) = self.step_variant() {
+        if let (Some(v), false) = (self.step_variant(), self.confirming_now()) {
             let row = self.plan.variants[v].row();
             self.not_measured.push(NotMeasured { key: row.key.to_owned(), choice: Some(row.text.clone()), reason: why });
         }
@@ -492,7 +543,8 @@ fn finish(world: &mut World, run: SweepRun) {
     });
     // The performance overlay as `--benchmark-overlay` set it, drawn in every window.
     let overlay = runtime.conditions().is_some_and(|c| c.overlay);
-    let measured = run.results.iter().filter(|s| s.variant.is_some()).count();
+    let measured = run.results.iter().filter_map(|s| s.variant).collect::<std::collections::BTreeSet<_>>().len();
+    let again = run.confirming.len();
     let elapsed = run.began.elapsed();
     let raw = Raw {
         mode: request.mode.name().to_owned(),
@@ -508,9 +560,14 @@ fn finish(world: &mut World, run: SweepRun) {
         window_s: WINDOW.as_secs_f64(),
         elapsed_s: elapsed.as_secs_f64(),
         overlay,
+        confirming: run.confirming,
     };
     let path = path.to_owned();
-    info!("benchmark sweep: done: {measured} of {} variants measured in {:.0} s", run.plan.variants.len(), elapsed.as_secs_f64());
+    info!(
+        "benchmark sweep: done: {measured} of {} variants measured in {:.0} s, {again} sent to be confirmed",
+        run.plan.variants.len(),
+        elapsed.as_secs_f64()
+    );
     let result = super::report::write_json(&path, &Some(raw));
     world.resource_mut::<Runtime>().finish();
     world.write_message(super::exit_status(result));

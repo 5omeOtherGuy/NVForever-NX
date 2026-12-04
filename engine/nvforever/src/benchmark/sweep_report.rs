@@ -194,6 +194,9 @@ pub(crate) struct Raw {
     /// The performance overlay drawn in every window, as `--benchmark-overlay` set it.
     #[serde(default)]
     pub overlay: bool,
+    /// The variants sent to be measured again to confirm them ([`to_confirm`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirming: Vec<usize>,
 }
 
 /// One measured row in the report, against the baselines around it (or its reference).
@@ -208,11 +211,23 @@ pub(crate) struct RowResult {
     pub with: Vec<(String, String)>,
     /// "the baselines" or "variant n" (its reference, the rows it needs alone).
     pub against: String,
-    pub measurement: Measurement,
-    /// The change in each time.
+    /// Each window measured of it: one, or two where the first read real (the second
+    /// confirms it).
+    pub measurements: Vec<Measurement>,
+    /// With two windows, each one's change; `delta` is their mean.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub window_deltas: Vec<Times>,
+    /// The change in each time (the windows' mean).
     pub delta: Times,
-    /// Which changes are real ([`is_real`]).
+    /// Which changes are real: real ([`is_real`]) in two windows that agree in sign
+    /// ([`confirmed`]).
     pub real: RealTimes,
+    /// The times real in one window only: "within noise, not confirmed".
+    #[serde(default)]
+    pub unconfirmed: RealTimes,
+    /// What the second window said, where a window read real ([`CONFIRMED`] and the rest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
     /// The GPU passes that moved most: (pass, change in ms).
     pub passes: Vec<(String, f64)>,
     pub remeasured: u32,
@@ -333,61 +348,171 @@ fn change(steps: &[Step], at: usize) -> (Times, BTreeMap<String, f64>) {
     (times, passes)
 }
 
+/// One measured window of a variant: its step, its change per time and per pass (less its
+/// reference's change where it has one).
+struct Window<'a> {
+    step: &'a Step,
+    times: Times,
+    passes: BTreeMap<String, f64>,
+}
+
+/// [`is_real`] for each time of `times`.
+fn real_times(times: &Times, noise: &Times) -> RealTimes {
+    RealTimes {
+        frame: times.frame_ms.is_some_and(|d| is_real(d, noise.frame_ms)),
+        gpu: times.gpu_ms.is_some_and(|d| is_real(d, noise.gpu_ms)),
+        main_thread: times.main_thread_ms.is_some_and(|d| is_real(d, noise.main_thread_ms)),
+        render_thread: times.render_thread_ms.is_some_and(|d| is_real(d, noise.render_thread_ms)),
+    }
+}
+
+/// Which times two windows confirm (review of the first VM runs, #5229) [design]: real in
+/// both, and changed the same way.
+pub(crate) fn confirmed(a: (&Times, RealTimes), b: (&Times, RealTimes)) -> RealTimes {
+    let both = |x: Option<f64>, y: Option<f64>, rx: bool, ry: bool| rx && ry && x.zip(y).is_some_and(|(x, y)| x.signum() == y.signum());
+    let ((ta, ra), (tb, rb)) = (a, b);
+    RealTimes {
+        frame: both(ta.frame_ms, tb.frame_ms, ra.frame, rb.frame),
+        gpu: both(ta.gpu_ms, tb.gpu_ms, ra.gpu, rb.gpu),
+        main_thread: both(ta.main_thread_ms, tb.main_thread_ms, ra.main_thread, rb.main_thread),
+        render_thread: both(ta.render_thread_ms, tb.render_thread_ms, ra.render_thread, rb.render_thread),
+    }
+}
+
+/// The baselines' noise per time ([`noise`]).
+fn noise_of(steps: &[Step]) -> Times {
+    let baselines: Vec<&Measurement> = steps.iter().filter(|s| s.variant.is_none()).map(|s| &s.measurement).collect();
+    Times::from_fn(|m| noise(&baselines, m))
+}
+
+/// Each variant's windows in step order, their change from the baselines around each.
+fn windows_of(steps: &[Step]) -> BTreeMap<usize, Vec<(usize, Times, BTreeMap<String, f64>)>> {
+    let mut out: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+    for (at, s) in steps.iter().enumerate() {
+        if let Some(v) = s.variant {
+            let (times, passes) = change(steps, at);
+            out.entry(v).or_default().push((at, times, passes));
+        }
+    }
+    out
+}
+
+/// The mean of a variant's windows' changes: what a reference stands for.
+fn mean_change(ws: &[(usize, Times, BTreeMap<String, f64>)]) -> (Times, BTreeMap<String, f64>) {
+    let times = Times::from_fn(|m| mean(ws.iter().filter_map(|w| w.1.get(m))));
+    let mut passes: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for w in ws {
+        for (p, ms) in &w.2 {
+            passes.entry(p.clone()).or_default().push(*ms);
+        }
+    }
+    (times, passes.into_iter().map(|(p, v)| (p, v.iter().sum::<f64>() / ws.len() as f64)).collect())
+}
+
+/// Variant `v`'s windows, each less its reference's mean change; `Err` with the reason when
+/// its reference was not measured.
+fn variant_windows<'a>(steps: &'a [Step], all: &BTreeMap<usize, Vec<(usize, Times, BTreeMap<String, f64>)>>, info: &VariantInfo, v: usize) -> Result<Vec<Window<'a>>, String> {
+    let reference = match info.reference {
+        None => None,
+        Some(r) => Some(all.get(&r).map(|ws| mean_change(ws)).ok_or_else(|| format!("measured, but its reference (variant {}) was not", r + 1))?),
+    };
+    Ok(all
+        .get(&v)
+        .into_iter()
+        .flatten()
+        .map(|(at, times, passes)| {
+            let mut times = *times;
+            let mut passes = passes.clone();
+            if let Some((rt, rp)) = &reference {
+                times = Times::from_fn(|m| Some(times.get(m)? - rt.get(m)?));
+                for (pass, ms) in rp {
+                    *passes.entry(pass.clone()).or_default() -= ms;
+                }
+            }
+            Window { step: &steps[*at], times, passes }
+        })
+        .collect())
+}
+
+/// The variants whose one window reads real in some time: each is measured once more to
+/// confirm it (sweep_run.rs, after the run's last baseline). Reference-only variants are
+/// not rows and are not confirmed.
+pub(crate) fn to_confirm(variants: &[VariantInfo], steps: &[Step]) -> Vec<usize> {
+    let noise = noise_of(steps);
+    let all = windows_of(steps);
+    all.iter()
+        .filter(|(v, ws)| ws.len() == 1 && !variants[**v].reference_only)
+        .filter(|(v, _)| variant_windows(steps, &all, &variants[**v], **v).is_ok_and(|ws| ws.iter().any(|w| real_times(&w.times, &noise).any())))
+        .map(|(v, _)| *v)
+        .collect()
+}
+
+/// What the second window said of a row ([`RowResult::confirmation`]).
+pub(crate) const CONFIRMED: &str = "confirmed by a second window";
+pub(crate) const NOT_CONFIRMED: &str = "not confirmed by a second window";
+/// Real by the whole run's noise, but not by the main pass's when the run chose what to
+/// confirm, so never measured again.
+pub(crate) const NOT_MEASURED_AGAIN: &str = "not confirmed: not sent to be measured again";
+/// Sent to be measured again, but its second window never came (the ceiling first, or it
+/// could not be set or did not settle: the log says which).
+pub(crate) const CEILING_FIRST: &str = "not confirmed: its second window was not measured";
+
 impl Raw {
     /// The report: the noise, each measured variant's change (from the baselines around it,
-    /// less its reference's change where it has one), ranked; the build's revision is the
-    /// driver's.
+    /// less its reference's change where it has one), confirmed by its second window where
+    /// its first read real, ranked; the build's revision is the driver's.
     pub(crate) fn analyse(self, revision: Result<String, &str>) -> SweepReport {
-        let baselines: Vec<&Measurement> = self.steps.iter().filter(|s| s.variant.is_none()).map(|s| &s.measurement).collect();
-        let noise = Times::from_fn(|m| noise(&baselines, m));
-        let changes: BTreeMap<usize, (usize, Times, BTreeMap<String, f64>)> = self
-            .steps
-            .iter()
-            .enumerate()
-            .filter_map(|(at, s)| {
-                let v = s.variant?;
-                let (times, passes) = change(&self.steps, at);
-                Some((v, (at, times, passes)))
-            })
-            .collect();
+        let noise = noise_of(&self.steps);
+        let all = windows_of(&self.steps);
         let mut not_measured = self.not_measured.clone();
         let mut rows = Vec::new();
-        for (v, (at, times, passes)) in &changes {
-            let info = &self.variants[*v];
+        for v in all.keys().copied() {
+            let info = &self.variants[v];
             if info.reference_only {
                 continue;
             }
-            let (times, passes, against) = match info.reference {
-                None => (*times, passes.clone(), "the baselines".to_string()),
-                Some(r) => match changes.get(&r) {
-                    Some((_, ref_times, ref_passes)) => {
-                        let t = Times::from_fn(|m| Some(times.get(m)? - ref_times.get(m)?));
-                        let mut p = passes.clone();
-                        for (pass, ms) in ref_passes {
-                            *p.entry(pass.clone()).or_default() -= ms;
-                        }
-                        (t, p, format!("variant {}", r + 1))
-                    }
-                    None => {
-                        not_measured.push(NotMeasured {
-                            key: info.key.clone(),
-                            choice: Some(info.value.clone()),
-                            reason: format!("measured, but its reference (variant {}) was not", r + 1),
-                        });
-                        continue;
-                    }
-                },
+            let ws = match variant_windows(&self.steps, &all, info, v) {
+                Ok(ws) => ws,
+                Err(reason) => {
+                    not_measured.push(NotMeasured { key: info.key.clone(), choice: Some(info.value.clone()), reason });
+                    continue;
+                }
             };
-            let real = RealTimes {
-                frame: times.frame_ms.is_some_and(|d| is_real(d, noise.frame_ms)),
-                gpu: times.gpu_ms.is_some_and(|d| is_real(d, noise.gpu_ms)),
-                main_thread: times.main_thread_ms.is_some_and(|d| is_real(d, noise.main_thread_ms)),
-                render_thread: times.render_thread_ms.is_some_and(|d| is_real(d, noise.render_thread_ms)),
+            let reals: Vec<RealTimes> = ws.iter().map(|w| real_times(&w.times, &noise)).collect();
+            // A time is real only when two windows agree on it; one window says nothing alone.
+            let (real, confirmation) = match (&ws[..], &reals[..]) {
+                ([a, b, ..], [ra, rb, ..]) => {
+                    let c = confirmed((&a.times, *ra), (&b.times, *rb));
+                    let said = (ra.any() || rb.any()).then(|| if c.any() { CONFIRMED } else { NOT_CONFIRMED }.to_owned());
+                    (c, said)
+                }
+                (_, [ra]) if ra.any() => {
+                    let why = if self.confirming.contains(&v) { CEILING_FIRST } else { NOT_MEASURED_AGAIN };
+                    (RealTimes::default(), Some(why.to_owned()))
+                }
+                _ => (RealTimes::default(), None),
+            };
+            let seen = reals.iter().fold(RealTimes::default(), |a, r| RealTimes {
+                frame: a.frame || r.frame,
+                gpu: a.gpu || r.gpu,
+                main_thread: a.main_thread || r.main_thread,
+                render_thread: a.render_thread || r.render_thread,
+            });
+            let unconfirmed = RealTimes { frame: seen.frame && !real.frame, gpu: seen.gpu && !real.gpu, main_thread: seen.main_thread && !real.main_thread, render_thread: seen.render_thread && !real.render_thread };
+            let (times, passes) = {
+                let n = ws.len() as f64;
+                let times = Times::from_fn(|m| mean(ws.iter().filter_map(|w| w.times.get(m))));
+                let mut p: BTreeMap<String, f64> = BTreeMap::new();
+                for w in &ws {
+                    for (pass, ms) in &w.passes {
+                        *p.entry(pass.clone()).or_default() += ms / n;
+                    }
+                }
+                (times, p)
             };
             let mut moved: Vec<(String, f64)> = passes.into_iter().collect();
             moved.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()).then_with(|| a.0.cmp(&b.0)));
             moved.truncate(TOP_PASSES);
-            let step = &self.steps[*at];
             rows.push(RowResult {
                 rank: 0,
                 key: info.key.clone(),
@@ -395,17 +520,24 @@ impl Raw {
                 value: info.value.clone(),
                 baseline: info.baseline.clone(),
                 with: info.with.clone(),
-                against,
-                measurement: step.measurement.clone(),
+                against: match info.reference {
+                    None => "the baselines".to_string(),
+                    Some(r) => format!("variant {}", r + 1),
+                },
+                measurements: ws.iter().map(|w| w.step.measurement.clone()).collect(),
+                window_deltas: if ws.len() > 1 { ws.iter().map(|w| w.times).collect() } else { Vec::new() },
                 delta: times,
                 real,
+                unconfirmed,
+                confirmation,
                 passes: moved,
-                remeasured: step.remeasured,
-                compiled: step.compiled,
-                loading: step.loading,
+                remeasured: ws.iter().map(|w| w.step.remeasured).sum(),
+                compiled: ws.iter().any(|w| w.step.compiled),
+                loading: ws.iter().any(|w| w.step.loading),
             });
         }
         rank(&mut rows);
+        let baselines: Vec<Measurement> = self.steps.iter().filter(|s| s.variant.is_none()).map(|s| s.measurement.clone()).collect();
         SweepReport {
             schema_version: SCHEMA_VERSION,
             engine_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -422,7 +554,7 @@ impl Raw {
             noise_factor: NOISE_FACTOR,
             floor_ms: FLOOR_MS,
             baseline_rows: self.baseline_rows,
-            baselines: baselines.into_iter().cloned().collect(),
+            baselines,
             noise,
             rows,
             not_measured,
@@ -453,11 +585,13 @@ pub(crate) fn rank(rows: &mut [RowResult]) {
     }
 }
 
-/// A change as the table shows it: signed, two places, "(within noise)" unless real.
-fn cell(delta: Option<f64>, real: bool) -> String {
+/// A change as the table shows it: signed, two places, "(within noise)" unless real, and
+/// "(within noise, not confirmed)" where one window read it real and the other did not.
+fn cell(delta: Option<f64>, real: bool, unconfirmed: bool) -> String {
     match delta {
         None => "-".into(),
         Some(d) if real => format!("{d:+.2}"),
+        Some(d) if unconfirmed => format!("{d:+.2} (within noise, not confirmed)"),
         Some(d) => format!("{d:+.2} (within noise)"),
     }
 }
@@ -501,7 +635,7 @@ impl SweepReport {
         );
         let _ = writeln!(
             out,
-            "- Noise (the largest difference between neighbouring baselines, of {}): frame {} ms, GPU {} ms, main thread {} ms, render thread {} ms. A change is real above {} times that and {} ms.\n",
+            "- Noise (the largest difference between neighbouring baselines, of {}): frame {} ms, GPU {} ms, main thread {} ms, render thread {} ms. A change is real above {} times that and {} ms, in two windows that agree.\n",
             self.baselines.len(),
             ms(self.noise.frame_ms),
             ms(self.noise.gpu_ms),
@@ -524,6 +658,9 @@ impl SweepReport {
             if r.loading {
                 value.push_str("; the world still loaded something");
             }
+            if r.measurements.len() > 1 {
+                value.push_str("; the mean of two windows");
+            }
             let passes: Vec<String> = r.passes.iter().map(|(p, d)| format!("{p} {d:+.2}")).collect();
             let _ = writeln!(
                 out,
@@ -532,10 +669,10 @@ impl SweepReport {
                 escape(&r.label),
                 escape(&value),
                 r.against,
-                cell(r.delta.frame_ms, r.real.frame),
-                cell(r.delta.gpu_ms, r.real.gpu),
-                cell(r.delta.main_thread_ms, r.real.main_thread),
-                cell(r.delta.render_thread_ms, r.real.render_thread),
+                cell(r.delta.frame_ms, r.real.frame, r.unconfirmed.frame),
+                cell(r.delta.gpu_ms, r.real.gpu, r.unconfirmed.gpu),
+                cell(r.delta.main_thread_ms, r.real.main_thread, r.unconfirmed.main_thread),
+                cell(r.delta.render_thread_ms, r.real.render_thread, r.unconfirmed.render_thread),
                 escape(&passes.join(", "))
             );
         }
@@ -687,20 +824,25 @@ mod tests {
                 step(Some(2), measured(12.0, 10.0, 0.0)),
                 step(Some(3), measured(12.6, 10.6, 0.0)),
                 step(None, measured(10.0, 8.0, 0.0)),
+                // The two rows that read real, measured again (sweep_run.rs).
+                step(Some(0), measured(11.5, 9.4, 1.4)),
+                step(Some(3), measured(12.6, 10.6, 0.0)),
+                step(None, measured(10.0, 8.0, 0.0)),
             ],
             not_measured: vec![NotMeasured { key: "quality".into(), choice: None, reason: "it sets other rows".into() }],
             headings: vec![("Screen".into(), "the window is the benchmark's own (--size)".into())],
             window_s: 3.0,
             elapsed_s: 42.0,
             overlay: true,
+            confirming: vec![0, 3],
         }
     }
 
     #[test]
     fn rows_are_compared_with_the_baselines_around_them_and_ranked_by_cost() {
         let report = raw().analyse(Ok("abc".into()));
-        // Three baselines: frame 10.0, 10.1, 10.0 -> neighbours 0.1 apart at most.
-        assert_eq!(report.baselines.len(), 3);
+        // Four baselines: frame 10.0, 10.1, 10.0, 10.0 -> neighbours 0.1 apart at most.
+        assert_eq!(report.baselines.len(), 4);
         assert!((report.noise.frame_ms.unwrap() - 0.1).abs() < 1e-9);
         let keys: Vec<&str> = report.rows.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["bloom", "child", "fog"], "real changes first by cost; the reference alone is no row");
@@ -708,6 +850,8 @@ mod tests {
         // Against the median of the three baselines around it (10.0, 10.1, 10.0).
         assert!((bloom.delta.frame_ms.unwrap() - 1.5).abs() < 1e-9);
         assert!(bloom.real.frame && bloom.real.gpu && !bloom.real.main_thread);
+        assert_eq!((bloom.measurements.len(), bloom.window_deltas.len()), (2, 2), "both windows kept");
+        assert_eq!(bloom.confirmation.as_deref(), Some(CONFIRMED));
         assert_eq!(bloom.passes[0].0, "bloom", "the pass that moved most first");
         assert_eq!(bloom.against, "the baselines");
         let child = &report.rows[1];
@@ -715,7 +859,8 @@ mod tests {
         assert!((child.delta.frame_ms.unwrap() - 0.6).abs() < 1e-9);
         assert_eq!(child.against, "variant 3");
         let fog = &report.rows[2];
-        assert!(!fog.real.frame, "0.05 ms is within noise");
+        assert!(!fog.real.frame, "0.1 ms is within noise");
+        assert_eq!((fog.measurements.len(), fog.confirmation.as_deref()), (1, None), "nothing to confirm");
         assert_eq!(report.rows.iter().map(|r| r.rank).collect::<Vec<_>>(), [1, 2, 3]);
         let md = report.markdown();
         assert!(md.contains("| 1 | bloom | On (Off) | the baselines | +1.50 | +1.40 |"), "{md}");
@@ -724,6 +869,47 @@ mod tests {
         assert!(md.contains("- Display > Screen: "), "{md}");
         assert!(md.contains("- the long run (--benchmark-sweep long): "), "{md}");
         assert!(md.contains("- Performance overlay: drawn in every measurement (--benchmark-overlay)"), "{md}");
+    }
+
+    #[test]
+    fn two_windows_confirm_a_time_only_when_both_are_real_and_agree_in_sign() {
+        let t = |d: f64| Times { frame_ms: Some(d), gpu_ms: Some(d), main_thread_ms: None, render_thread_ms: None };
+        let r = |real: bool| RealTimes { frame: real, gpu: real, main_thread: false, render_thread: false };
+        let c = confirmed((&t(1.0), r(true)), (&t(1.2), r(true)));
+        assert!(c.frame && c.gpu && !c.main_thread, "real + real, same sign: real");
+        assert!(!confirmed((&t(1.0), r(true)), (&t(0.1), r(false))).any(), "real + within noise: not confirmed");
+        assert!(!confirmed((&t(1.0), r(true)), (&t(-1.0), r(true))).any(), "a sign flip: not confirmed");
+    }
+
+    #[test]
+    fn a_window_real_alone_is_marked_not_confirmed() {
+        let mut raw = raw();
+        // Bloom's second window reads nothing: its first is not confirmed.
+        raw.steps[7] = step(Some(0), measured(10.05, 8.05, 0.0));
+        let report = raw.analyse(Ok("abc".into()));
+        let bloom = report.rows.iter().find(|r| r.key == "bloom").unwrap();
+        assert!(!bloom.real.frame && !bloom.real.gpu);
+        assert!(bloom.unconfirmed.frame && bloom.unconfirmed.gpu && !bloom.unconfirmed.main_thread);
+        assert_eq!(bloom.confirmation.as_deref(), Some(NOT_CONFIRMED));
+        assert!((bloom.delta.frame_ms.unwrap() - (1.5 + 0.05) / 2.0).abs() < 1e-9, "the mean of the two windows");
+        assert!(report.markdown().contains("(within noise, not confirmed)"));
+        // Measured once, sent to be confirmed, the ceiling first.
+        let mut raw = self::raw();
+        raw.steps.truncate(7);
+        let report = raw.analyse(Ok("abc".into()));
+        let bloom = report.rows.iter().find(|r| r.key == "bloom").unwrap();
+        assert!(!bloom.real.any() && bloom.unconfirmed.frame);
+        assert_eq!(bloom.confirmation.as_deref(), Some(CEILING_FIRST));
+    }
+
+    #[test]
+    fn the_rows_to_confirm_are_those_one_window_reads_real() {
+        let mut raw = raw();
+        raw.steps.truncate(7);
+        // Bloom and the child read real; fog does not; the parent is a reference only.
+        assert_eq!(to_confirm(&raw.variants, &raw.steps), [0, 3]);
+        // Once measured again, nothing is left to confirm.
+        assert!(to_confirm(&raw.variants, &self::raw().steps).is_empty());
     }
 
     #[test]

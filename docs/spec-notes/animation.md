@@ -824,7 +824,9 @@ track) on `Fallout - Meshes.bsa` and `Update.bsa`.
   for where shots are drawn from, §9.9); placed NPCs'
   weapons, which are still drawn as one rigid model (`nvforever::weapons`; NPCs play no
   attack or reload clips yet). The spinning melee weapons (`1hm` and `2hm`
-  `attackspin`) keep combat's swing timing: no spin-up for them.
+  `attackspin`) keep combat's swing timing: no spin-up for them; held, their clip goes
+  round from `Fire` to `Loop` while combat holds the swing (`WeaponAnim::attack_held`,
+  combat-rules.md §10, #5805).
 - NPCs (`nvforever::attack_anims`, since 2026-10-16): a shot from a weapon whose attack
   clip has a `Fire` and a `Loop` key starts the clip at `Fire` (NPCs do not spin up
   [design]); the shots that follow while it plays do not start it again, and it goes

@@ -217,6 +217,10 @@ pub struct WeaponAnim {
     pub swing: Option<String>,
     /// Set by the body: the attack stem whose clip [`Self::timing`] was read from.
     pub timed: Option<String>,
+    /// Set by combat: an automatic melee weapon's swing is held (`fnv_combat::melee::
+    /// Melee::holding`): the body keeps its attack clip going round from its `Fire` key
+    /// to its `Loop` key, as combat does, until it is let go (#5805).
+    pub attack_held: bool,
     /// Set by the body: the weapon is being drawn, or put away (GetAnimAction 0 and 1).
     pub drawing: bool,
     pub holstering: bool,
@@ -5240,6 +5244,7 @@ fn melee(
     let c = &mut *c;
     // VATS mode's swing due now: one tap of Use (vats-mode.md §16.2).
     let vats_tap = vats.as_deref_mut().is_some_and(|v| v.take_swing());
+    let was_held = std::mem::take(&mut anim.attack_held);
     let Some(id) = c.weapon.filter(|_| c.melee) else { return };
     if !anim.ready {
         c.swings.reset();
@@ -5267,7 +5272,7 @@ fn melee(
     anim.attack_rate = speed;
     if let Some(stem) = anim.timed.as_deref() {
         let t = &anim.timing;
-        c.swings.set_timing(stem, SwingTiming::of(t.attack_len, t.hit_time, t.next_attack, speed, 1.0));
+        c.swings.set_timing(stem, SwingTiming::of(t.attack_len, t.hit_time, t.next_attack, speed, 1.0).with_hold(t.spin_up, t.loop_end, speed));
     }
     let fallback = Timing::of(&w, &ClipTiming::default(), &c.tuning).interval;
     let first = fnv_actor::player_clips::attack_stem(anim.attack.as_deref());
@@ -5279,7 +5284,7 @@ fn melee(
     // Block is enabled (`instant_power`, docs/design/tweaks.md; #3753).
     let blocking = control.aiming && !vats_tap;
     let instant_power = blocking && tweaks.as_ref().is_some_and(|t| t.power_attack_if_blocking);
-    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic };
+    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic.then(|| automatic_blow_interval(&w)) };
     let mut strike = None;
     for e in c.swings.tick(input, &c.tuning, SwingTiming::of(None, None, None, speed, fallback)) {
         match e {
@@ -5346,6 +5351,15 @@ fn melee(
             }
             MeleeEvent::Strike { power } => strike = Some(power),
             MeleeEvent::Ended => {}
+        }
+    }
+    anim.attack_held = c.swings.holding();
+    if anim.attack_held != was_held {
+        let name = w.edid.as_deref().unwrap_or("?");
+        if anim.attack_held {
+            info!("combat: {name} held: the blade stays out, a blow each {:.2} s", automatic_blow_interval(&w));
+        } else {
+            info!("combat: {name} let go: the swing plays out");
         }
     }
     if let Some(power) = strike {
@@ -7358,7 +7372,7 @@ fn throw_casing(casings: &mut MessageWriter<CasingFx>, anim: &WeaponAnim, fx: Op
     }
 }
 
-pub fn clip_timing(attack: Option<(f32, Option<f32>, bool)>, reload: Option<(f32, Option<f32>)>, reload_open: Option<f32>, next_attack: Option<(f32, &str)>, attach: Option<f32>) -> ClipTiming {
+pub fn clip_timing(attack: Option<(f32, Option<f32>, Option<f32>)>, reload: Option<(f32, Option<f32>)>, reload_open: Option<f32>, next_attack: Option<(f32, &str)>, attach: Option<f32>) -> ClipTiming {
     ClipTiming {
         attach_time: attach,
         next_attack: next_attack.and_then(|(t, v)| fnv_combat::melee::NextAttack::parse(v).map(|n| (t, n))),
@@ -7367,9 +7381,19 @@ pub fn clip_timing(attack: Option<(f32, Option<f32>, bool)>, reload: Option<(f32
         reload_len: reload.map(|r| r.0).filter(|l| *l > 0.0),
         reload_hit: reload.and_then(|r| r.1),
         reload_open_len: reload_open,
-        spin_up: attack.filter(|a| a.2).and_then(|a| a.1),
+        spin_up: attack.filter(|a| a.2.is_some()).and_then(|a| a.1),
+        loop_end: attack.and_then(|a| a.1.and(a.2)),
         jam_len: None,
     }
+}
+
+/// Seconds between an automatic melee weapon's blows while Use is held: 1 ÷ Fire Rate
+/// (automatic weapons fire Fire Rate times a second while held [documented: GECK wiki
+/// Weapons]; hypothesis that a melee weapon's blows follow it, #5805), else 1 ÷ Attack
+/// Shots/Sec, else a second. The Ripper and the Thermic Lance have Fire Rate 1.
+pub fn automatic_blow_interval(w: &fnv_combat::data::WeaponStats) -> f32 {
+    let rate = if w.fire_rate > 0.0 { w.fire_rate } else if w.attack_shots_per_sec > 0.0 { w.attack_shots_per_sec } else { 1.0 };
+    1.0 / rate
 }
 
 /// A SOUN's editor ID for a log line (its form ID without one).

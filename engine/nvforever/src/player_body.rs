@@ -2886,6 +2886,9 @@ struct Frame {
     /// The throw is held at its release (`nvf_play::combat::WeaponAnim::throw_held`): the
     /// wound-up clip waits at its `Hit` key.
     throw_held: bool,
+    /// An automatic melee weapon's swing is held (`nvf_play::combat::WeaponAnim::
+    /// attack_held`): its attack clip goes round its repeated part until let go.
+    attack_held: bool,
 }
 
 /// Where a rig stands in the frame and what it plays beside its own clips.
@@ -3545,10 +3548,11 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         (Some(from), Some(to), Some((_, key))) => from < *key && to >= *key,
         _ => false,
     };
-    // While the shots keep coming, an attack clip with a repeated part goes round it;
-    // after the last it plays out from where it is.
+    // While the shots keep coming, or an automatic melee weapon's swing is held, an
+    // attack clip with a repeated part goes round it; after the last shot, or let go, it
+    // plays out from where it is.
     rig.since_attack += f.dt;
-    if let Some((from, to)) = rig.attack_loop.filter(|_| rig.since_attack <= LOOP_HOLD) {
+    if let Some((from, to)) = rig.attack_loop.filter(|_| rig.since_attack <= LOOP_HOLD || f.attack_held) {
         for l in a.layers.iter_mut().filter(|l| (TAG_ATTACK..TAG_ATTACK + 3).contains(&l.tag)) {
             l.time = loop_time(l.time, from, to);
         }
@@ -4442,7 +4446,7 @@ fn drive_body(
     let jam = anim.jam.clone().map(|j| m.intern(j));
     let jam_len = jam.and_then(|j| timing_rig.clip(&mut ctx, ClipKey::Reload(stance, prefix, j))).map(|c| c.clip.length()).filter(|l| *l > 0.0);
     anim.timing = nvf_play::combat::clip_timing(
-        attack_clip.as_ref().map(|c| (c.clip.length(), c.keys.hit, c.keys.hit.zip(c.keys.loop_end).is_some_and(|(fire, back)| fire < back))),
+        attack_clip.as_ref().map(|c| (c.clip.length(), c.keys.hit, c.keys.hit.zip(c.keys.loop_end).filter(|(fire, back)| fire < back).map(|(_, back)| back))),
         reload_clip.as_ref().map(|c| (c.clip.length(), c.keys.hit)),
         reload_open.as_ref().map(|c| c.clip.length()),
         attack_clip.as_ref().and_then(|c| c.keys.next_attack.as_ref()).map(|(t, v)| (*t, v.as_str())),
@@ -4579,6 +4583,7 @@ fn drive_body(
         spin_now,
         wind_now,
         throw_held: anim.throw_held,
+        attack_held: anim.attack_held,
     };
     // The body stands on the drawn ground under the feet (`nvf_play::phys::drawn_sink`);
     // its eye counts from the feet as before: without the sink, and without the share of

@@ -120,6 +120,7 @@ mod projectile_trait_overrides;
 mod quest_marker_data;
 mod radiation;
 mod radio_data;
+mod itr_radio_track;
 mod respawn;
 mod save_pairs;
 mod script_events;

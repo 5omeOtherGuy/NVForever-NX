@@ -1079,6 +1079,9 @@ pub struct Applied {
     /// World references the player picked up from the menu (a corpse's dropped weapon,
     /// [`Row::reference`]): gone from the world, as a pick-up there would leave them.
     pub picked: Vec<FormId>,
+    /// World references the player bought from the merchant ([`buy_owned_loose`]): gone
+    /// from the world as [`Applied::picked`], but paid for, never theft (#5913).
+    pub bought: Vec<FormId>,
 }
 
 /// Take a corpse's dropped weapon from its loot menu: the player picks the reference up,
@@ -1188,8 +1191,9 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
 
 /// Buy `left` units of `item` from the merchant's owned loose items ([`owned_loose`]):
 /// each reference goes into the player's inventory (owned by no one: bought, not
-/// stolen) and leaves the world, as a pick-up there would. Returns the units moved.
-fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut left: i32, picked: &mut Vec<FormId>) -> Result<i32, SimError> {
+/// stolen) and leaves the world, as a pick-up there would ([`Applied::bought`]). Returns
+/// the units moved.
+fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut left: i32, bought: &mut Vec<FormId>) -> Result<i32, SimError> {
     let mut moved = 0;
     for r in owned_loose(world, merchant) {
         if left <= 0 {
@@ -1208,7 +1212,7 @@ fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut le
         if n == have {
             world.set_deleted(r, true)?;
         }
-        picked.push(r);
+        bought.push(r);
         (moved, left) = (moved + n, left - n);
     }
     Ok(moved)
@@ -2602,7 +2606,7 @@ impl MenuModel {
             // From its stock first, then from its owned loose items (`owned_loose`).
             let moved = world.transfer_at(t.stock, PLAYER, u.0, n, units_pick(u))?;
             if moved < n && u.1.is_none() && u.2 == 0 {
-                buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.picked)?;
+                buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.bought)?;
             }
         }
         let paid = t.paid();

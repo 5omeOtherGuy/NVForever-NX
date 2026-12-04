@@ -77,6 +77,8 @@ pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 /// keeps the player's capsule out (or `world.queries()` after `world.update_queries()`).
 #[derive(Resource)]
 pub struct PhysState {
+    /// Increments after physics applies a player travel, including within one space.
+    pub travel_serial: u64,
     pub world: PhysWorld,
     pub stepper: Stepper,
     /// The player's character, once placed.
@@ -232,6 +234,7 @@ fn play_world() -> PhysWorld {
 impl Default for PhysState {
     fn default() -> Self {
         PhysState {
+            travel_serial: 0,
             world: play_world(),
             stepper: Stepper::default(),
             player: None,
@@ -2276,6 +2279,7 @@ fn travel(
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     player.feet = feet;
     player.placed = Some(feet);
+    phys.travel_serial = phys.travel_serial.wrapping_add(1);
     player.heading = t.heading_deg.to_radians();
     if let Some(p) = t.pitch_deg {
         player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);

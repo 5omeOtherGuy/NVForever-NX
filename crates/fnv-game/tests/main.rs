@@ -152,6 +152,7 @@ mod ui_ysi;
 mod ysi_expression_text_shift;
 mod unconscious;
 mod unlisted;
+mod use_weapon_arms;
 mod vendor_services;
 mod voice_gate;
 mod w6d_jip_lutana_parity;

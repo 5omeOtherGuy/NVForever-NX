@@ -2164,6 +2164,15 @@ pub struct Game<'a> {
     /// A co-op guest's: the host's story, read by the world's scripts ([`crate::coop::HostStory`]).
     /// Not saved.
     pub coop_host_story: crate::coop::HostStory,
+    /// The (reference, variable) pairs the load order's scripts read from outside, on a
+    /// reference that is no quest ([`Game::remote_ref_reads`]); found once. Not saved.
+    pub(crate) remote_reads: std::sync::OnceLock<Vec<(FormId, u16)>>,
+    /// A co-op guest's: the (reading reference, written reference, variable) triples where
+    /// a placed-reference script has written another reference's variable; that same
+    /// reference's script reads its own value from then on, not the host's
+    /// ([`Game::remote_ref_reads`]), so a counter it keeps on another reference advances.
+    /// Another script's write leaves the host's value in place. Not saved.
+    pub(crate) guest_wrote: BTreeSet<(FormId, FormId, u16)>,
     /// On a guest: the host's character name, for "Wait for <host>".
     pub coop_host_name: Option<String>,
     /// On a co-op host: what its scripts gave the player around each completed quest, for
@@ -3340,6 +3349,8 @@ impl<'a> Game<'a> {
             coop_host_ended: Vec::new(),
             coop_host_objectives: BTreeMap::new(),
             coop_host_story: crate::coop::HostStory::default(),
+            remote_reads: std::sync::OnceLock::new(),
+            guest_wrote: BTreeSet::new(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
             coop_kills: crate::coop_kills::CoopKills::default(),
@@ -8872,9 +8883,20 @@ impl Host for Exec<'_, '_> {
                     let unit = self.unit.key();
                     self.game.emit(EventKind::UndeclaredVariable { owner: key.label(), index, unit });
                 }
-                // A co-op guest's world reads the host's story (`crate::coop::HostStory`).
-                if let (InstKey::Quest { quest }, Locals::Instance(own)) = (key, &self.locals) {
-                    if let Some(v) = self.game.host_story(Some(*own)).and_then(|h| h.vars.get(&(quest, index))) {
+                // A co-op guest's world reads the host's story (`crate::coop::HostStory`):
+                // a quest's variables, and the variables of a reference's script that the
+                // scripts read from outside (a companion's Waiting, a door's counter).
+                if let Locals::Instance(own) = &self.locals {
+                    let host = match key {
+                        InstKey::Quest { quest } => Some(quest),
+                        // Not where this reference's own script wrote the pair.
+                        InstKey::Ref { reference } => match own {
+                            InstKey::Ref { reference: me } if self.game.guest_wrote.contains(&(*me, reference, index)) => None,
+                            _ => Some(reference),
+                        },
+                        _ => None,
+                    };
+                    if let Some(v) = host.and_then(|form| self.game.host_story(Some(*own)).and_then(|h| h.vars.get(&(form, index)))) {
                         return Ok(*v);
                     }
                 }
@@ -8918,6 +8940,11 @@ impl Host for Exec<'_, '_> {
                 let (key, script) = self.remote(r)?;
                 let unit = self.unit.key();
                 self.game.store(key, Some(script), index, value, &unit, short(letter));
+                // A guest's script's own write to a reference's variable is read back by
+                // that script, not the host's.
+                if let (true, InstKey::Ref { reference }, Locals::Instance(InstKey::Ref { reference: me })) = (self.game.coop_guest, key, &self.locals) {
+                    self.game.guest_wrote.insert((*me, reference, index));
+                }
                 let value = self.game.var(key, index);
                 let name = self.game.var_name(Some(script), index);
                 self.game.emit(EventKind::VarSet { owner: key.label(), index, name, value });

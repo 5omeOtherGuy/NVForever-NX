@@ -19,7 +19,24 @@ const GATE_SCRIPT: u32 = 0x902;
 const GATE: u32 = 0x903;
 const CELL: u32 = 0x200;
 const GATE_REF: u32 = 0x300;
+/// A door that asks a companion's variable, as Caesar's tent flap asks Arcade's Waiting.
+const DOOR_SCRIPT: u32 = 0x904;
+const DOOR: u32 = 0x905;
+const DOOR_REF: u32 = 0x301;
+const COMP_SCRIPT: u32 = 0x906;
+const COMP: u32 = 0x907;
+const COMP_REF: u32 = 0x302;
 
+const DOOR_SRC: &str = "scn TDoorScript
+short nWait
+begin OnActivate player
+  set nWait to Comp.Waiting
+  set Comp.Waiting to nWait + 1
+end
+";
+const COMP_SRC: &str = "scn TCompScript
+short Waiting
+";
 const QUEST_SRC: &str = "scn TQScript\nshort iPapers\n";
 /// As Long 15's gate asks it: the quest's variable, its stage and whether it runs.
 const GATE_SRC: &str = "scn TGateScript\nshort nOpen\nshort nStage\nshort nRunning\nbegin OnActivate player\n  set nOpen to 0\n  if TQ.iPapers == 1\n    set nOpen to 1\n  endif\n  set nStage to GetStage TQ\n  set nRunning to GetQuestRunning TQ\nend\n";
@@ -63,6 +80,7 @@ impl Env for Names {
     fn form(&self, editor_id: &str) -> Option<FormInfo> {
         match editor_id.to_ascii_lowercase().as_str() {
             "tq" => Some(FormInfo { form: QUEST, sig: *b"QUST" }),
+            "comp" => Some(FormInfo { form: COMP_REF, sig: *b"REFR" }),
             "player" => Some(FormInfo { form: 0x14, sig: *b"REFR" }),
             _ => None,
         }
@@ -70,18 +88,27 @@ impl Env for Names {
     fn info(&self, form: u32) -> Option<FormInfo> {
         match form {
             QUEST => Some(FormInfo { form, sig: *b"QUST" }),
+            COMP_REF => Some(FormInfo { form, sig: *b"REFR" }),
             0x14 => Some(FormInfo { form, sig: *b"REFR" }),
             _ => None,
         }
     }
     fn editor_id(&self, form: u32) -> Option<String> {
-        (form == QUEST).then(|| "TQ".to_string())
+        match form {
+            QUEST => Some("TQ".to_string()),
+            COMP_REF => Some("Comp".to_string()),
+            _ => None,
+        }
     }
     fn local_form(&self, local: u32) -> Option<u32> {
         Some(local)
     }
     fn script_vars(&self, form: u32) -> Option<Vec<VarDecl>> {
-        (form == QUEST).then(|| vec![VarDecl { index: 1, name: "iPapers".into(), ty: VarType::Int }])
+        match form {
+            QUEST => Some(vec![VarDecl { index: 1, name: "iPapers".into(), ty: VarType::Int }]),
+            COMP_REF => Some(vec![VarDecl { index: 1, name: "Waiting".into(), ty: VarType::Int }]),
+            _ => None,
+        }
     }
 }
 
@@ -118,6 +145,8 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
     let scpt = [
         record(b"SCPT", 0, QUEST_SCRIPT, &[vec![sub(b"EDID", z("TQScript"))], unit(table, 1, QUEST_SRC)].concat()),
         record(b"SCPT", 0, GATE_SCRIPT, &[vec![sub(b"EDID", z("TGateScript"))], unit(table, 0, GATE_SRC)].concat()),
+        record(b"SCPT", 0, DOOR_SCRIPT, &[vec![sub(b"EDID", z("TDoorScript"))], unit(table, 0, DOOR_SRC)].concat()),
+        record(b"SCPT", 0, COMP_SCRIPT, &[vec![sub(b"EDID", z("TCompScript"))], unit(table, 0, COMP_SRC)].concat()),
     ]
     .concat();
     // The quest: start game enabled; stage 20 (no result).
@@ -133,10 +162,17 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
             sub(b"QSDT", vec![0]),
         ],
     );
-    let acti = record(b"ACTI", 0, GATE, &[sub(b"EDID", z("TGate")), sub(b"SCRI", GATE_SCRIPT.to_le_bytes().to_vec())]);
+    let acti = [
+        record(b"ACTI", 0, GATE, &[sub(b"EDID", z("TGate")), sub(b"SCRI", GATE_SCRIPT.to_le_bytes().to_vec())]),
+        record(b"ACTI", 0, DOOR, &[sub(b"EDID", z("TDoor")), sub(b"SCRI", DOOR_SCRIPT.to_le_bytes().to_vec())]),
+        record(b"ACTI", 0, COMP, &[sub(b"EDID", z("TComp")), sub(b"SCRI", COMP_SCRIPT.to_le_bytes().to_vec())]),
+    ]
+    .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TCell"))]);
     let gate = record(b"REFR", 0, GATE_REF, &[sub(b"EDID", z("TGateREF")), sub(b"NAME", GATE.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
-    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &gate));
+    let door = record(b"REFR", 0, DOOR_REF, &[sub(b"EDID", z("TDoorREF")), sub(b"NAME", DOOR.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let comp = record(b"REFR", 0, COMP_REF, &[sub(b"EDID", z("Comp")), sub(b"NAME", COMP.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[gate, door, comp].concat()));
     [
         tes4,
         top(b"SCPT", &scpt),
@@ -242,4 +278,71 @@ fn a_quest_the_host_did_not_send_is_the_guests_own() {
     g.coop_host_story = HostStory::default();
     g.store(InstKey::Quest { quest: quest() }, Some(FormId(QUEST_SCRIPT)), ix(&f, QUEST_SCRIPT, "iPapers"), Value::Num(1.0), "test", true);
     assert_eq!(use_gate(&f, &mut g), (1.0, 0.0, 1.0));
+}
+
+fn door() -> FormId {
+    FormId(DOOR_REF)
+}
+
+fn comp() -> FormId {
+    FormId(COMP_REF)
+}
+
+/// The host's game with the companion told to wait: the variable another script reads.
+fn host_with_waiting(f: &Fixture) -> Game<'_> {
+    let mut host = game(f);
+    host.store(InstKey::Ref { reference: comp() }, Some(FormId(COMP_SCRIPT)), ix(f, COMP_SCRIPT, "Waiting"), Value::Num(1.0), "test", true);
+    host
+}
+
+/// Activate the door; the Waiting it read.
+fn use_door(f: &Fixture, g: &mut Game) -> f64 {
+    g.activate(FormId::PLAYER_REF, door(), ActMode::Hand).unwrap();
+    g.var(InstKey::Ref { reference: door() }, ix(f, DOOR_SCRIPT, "nWait")).num()
+}
+
+#[test]
+fn the_host_sends_the_reference_variables_other_scripts_read() {
+    let f = fixture();
+    let host = host_with_waiting(&f);
+    let w = ix(&f, COMP_SCRIPT, "Waiting");
+    assert!(host.remote_ref_reads().contains(&(comp(), w)), "the door's script reads Comp.Waiting");
+    let s = host.story_view();
+    assert_eq!(s.vars.get(&(comp(), w)), Some(&Value::Num(1.0)));
+    // A reference's variable that no script reads from outside is not sent.
+    let mut host = host_with_waiting(&f);
+    host.store(InstKey::Ref { reference: gate() }, Some(FormId(GATE_SCRIPT)), ix(&f, GATE_SCRIPT, "nOpen"), Value::Num(1.0), "test", true);
+    assert!(!host.story_view().vars.contains_key(&(gate(), ix(&f, GATE_SCRIPT, "nOpen"))));
+}
+
+#[test]
+fn a_guests_door_reads_the_hosts_companion_variable() {
+    let f = fixture();
+    let story = host_with_waiting(&f).story_view();
+    let mut g = game(&f);
+    g.coop_guest = true;
+    g.coop_host_story = story;
+    assert_eq!(use_door(&f, &mut g), 1.0, "Caesar's tent flap: Waiting is the host's");
+    // The door then wrote Waiting + 1 on the guest's own companion; the guest reads its own
+    // value back from then on, not the host's again (a counter on a reference advances).
+    assert_eq!(g.var(InstKey::Ref { reference: comp() }, ix(&f, COMP_SCRIPT, "Waiting")), Value::Num(2.0));
+    assert_eq!(use_door(&f, &mut g), 2.0);
+    assert_eq!(use_door(&f, &mut g), 3.0);
+}
+
+#[test]
+fn a_game_that_is_no_guest_reads_its_own_companion_variable() {
+    let f = fixture();
+    let story = host_with_waiting(&f).story_view();
+    let mut g = game(&f);
+    g.coop_host_story = story;
+    assert_eq!(use_door(&f, &mut g), 0.0);
+}
+
+#[test]
+fn a_guest_before_the_hosts_story_comes_reads_its_own_companion_variable() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.coop_guest = true;
+    assert_eq!(use_door(&f, &mut g), 0.0, "the companion was never told to wait here");
 }

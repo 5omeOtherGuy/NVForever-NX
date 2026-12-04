@@ -348,6 +348,12 @@ pub const HOST_STAGES_DONE: usize = 32;
 ///   references are the host's world's; a quest's own script (a mod's settings, the
 ///   guest's own story), a result script and a condition read the guest's own game, so
 ///   a guest's mod settings kept in quest variables stay its own [design].
+/// - **Reference variables.** The variables of a reference's script that other scripts read
+///   from outside (`SomeREF.var`, [`Game::remote_ref_reads`]: a companion's `Waiting`, which
+///   Caesar's tent flap tests next to `Arcade.hired`, a quest variable the guest already had) go
+///   the same way, keyed by the reference, and a guest's door script reads the host's
+///   [design: the guest's own copy of a companion is never told to wait, so the flap sent the
+///   guest to the guard's conversation and did nothing, a 0.9.0 report].
 /// - Nothing is written into the guest's quests: its own game, and its saves, keep them
 ///   [design: `save::KeepSolo`]. Not saved.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -387,6 +393,26 @@ impl HostQuestState {
             return true;
         }
         self.done.len() >= HOST_STAGES_DONE && self.done.first().is_some_and(|&low| stage < low)
+    }
+}
+
+/// Every variable an expression names, to `f`.
+fn expr_var_reads(e: &Expr, f: &mut impl FnMut(&fnv_script::ir::VarRef)) {
+    for t in &e.0 {
+        match t {
+            Token::Var { var } => f(var),
+            Token::Call { call } => call_var_reads(call, f),
+            _ => {}
+        }
+    }
+}
+
+/// Every variable a call's arguments name, to `f`.
+fn call_var_reads(call: &fnv_script::ir::Call, f: &mut impl FnMut(&fnv_script::ir::VarRef)) {
+    for a in &call.args {
+        if let Arg::Var(v) = a {
+            f(v);
+        }
     }
 }
 
@@ -654,13 +680,15 @@ impl Game<'_> {
 
     /// The host's quest view and ended quests are forgotten: this game is no guest now.
     pub fn coop_forget_host_quests(&mut self) {
+        self.guest_wrote.clear();
         self.coop_host_quest = None;
         self.coop_host_ended.clear();
         self.coop_host_objectives.clear();
     }
 
     /// The host's: its story now, for the guests ([`HostStory`]): each quest with a state
-    /// (running, ended or with a stage done) and every variable of the quests' scripts.
+    /// (running, ended or with a stage done), every variable of the quests' scripts, and the variables
+    /// of references' scripts that other scripts read from outside ([`Game::remote_ref_reads`]).
     pub fn story_view(&self) -> HostStory {
         let quests = self
             .quests
@@ -681,7 +709,54 @@ impl Game<'_> {
             })
             .flat_map(|(q, i)| i.vars.iter().map(move |(ix, v)| ((q, *ix), *v)))
             .collect();
+        let mut vars: BTreeMap<(FormId, u16), fnv_script::vm::Value> = vars;
+        // The variables of the references' scripts that other scripts read from outside
+        // (a companion's `Waiting` in a door's OnActivate): the host's values, so a guest's
+        // door sees what the host's does [design]. Only those the host's game holds.
+        for &(r, ix) in self.remote_ref_reads() {
+            if let Some(v) = self.instances.get(&crate::game::InstKey::Ref { reference: r }).and_then(|i| i.vars.get(&ix)) {
+                // A reference the host made at run time (its FormID is no load-order form) is
+                // nothing a guest's game has.
+                if matches!(v, fnv_script::vm::Value::Ref(f) if *f >= 0xFF00_0000) {
+                    continue;
+                }
+                vars.insert((r, ix), *v);
+            }
+        }
         HostStory { quests, vars }
+    }
+
+    /// The (reference, variable index) pairs the load order's scripts read from outside:
+    /// `SomeREF.var` in a condition, an expression or a call's arguments, where `SomeREF` is a
+    /// reference that is no quest. Found once from the compiled scripts. Not covered: the
+    /// extended expression forms (`let`, `eval`, `while`, `foreach`; the base game's scripts
+    /// have none), a call's message-format variables, and a read through a reference
+    /// variable (`rComp.Waiting`): a guest reads its own value there unless another script
+    /// names the same pair.
+    pub fn remote_ref_reads(&self) -> &[(FormId, u16)] {
+        self.remote_reads.get_or_init(|| {
+            let data = self.data;
+            let mut found = BTreeSet::new();
+            for c in &data.units {
+                let mut read = |v: &fnv_script::ir::VarRef| {
+                    if let (Some(r), VarSlot::Local { index, .. }) = (v.on, v.var) {
+                        if let Some(RefSlot::Form(f)) = c.unit.slot(r) {
+                            if !data.is_quest(FormId(f)) {
+                                found.insert((FormId(f), index));
+                            }
+                        }
+                    }
+                };
+                c.program.walk(&mut |st| match st {
+                    Stmt::Set { expr, .. } => expr_var_reads(expr, &mut read),
+                    Stmt::If { arms, .. } => arms.iter().for_each(|a| expr_var_reads(&a.cond, &mut read)),
+                    Stmt::Unmatched { cond: Some(e), .. } => expr_var_reads(e, &mut read),
+                    Stmt::Call { call } => call_var_reads(call, &mut read),
+                    _ => {}
+                });
+            }
+            found.into_iter().collect()
+        })
     }
 
     /// A guest's: the host's story for a script running as `inst`, when it reads the

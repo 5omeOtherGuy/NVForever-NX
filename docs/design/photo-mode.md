@@ -54,7 +54,7 @@ description. This page is the summary.
   the largest one behind it, so a wall by the lens melts wide. It runs only while photo mode is open with
   Aperture above Off; gameplay's depth of field (VATS, conversations, the modifiers) is the
   game's Gaussian one as before. Motion blur is off while photo mode is open.
-  **Camera hands** [owner 2026-11-30]: Alt (the left stick's click on a controller) is the
+  **Camera hands** [design: asked for in #5207]: Alt (the left stick's click on a controller) is the
   fine-tune modifier: the fly speed and the look slow to a fifth, for small adjustments (Shift
   still flies three times as fast). L (the right stick's click) locks the camera: it stays
   exactly where it is whatever the mouse and the movement keys do, so the sliders can be

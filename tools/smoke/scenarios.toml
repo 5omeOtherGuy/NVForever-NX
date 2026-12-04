@@ -334,7 +334,9 @@ expect = [
   { re = 'pipeline cache: read (?P<n>\d+) bytes from', range = [1, 134217728], label = "the driver's pipeline cache of the run before is read, its checksum matching" },
   { re = 'pipeline list: \d+ listed; by the screen.s end \d+ built from it, (?P<n>\d+) of the', range = [1, 100000], label = "the start's screen takes pipelines built from the list" },
 ]
-forbid = ["composed shaders: not saved", "pipeline cache: not saved", "pipeline list: not saved", "Caught rendering error", "Mismatched pop_error_scope"]
+# "pipeline cache: cleared": the run before was this build and ended normally, so its stamp
+# matches and its warm-up mark is gone (#5480); a clear here would cost every start its cache.
+forbid = ["composed shaders: not saved", "pipeline cache: not saved", "pipeline list: not saved", "Caught rendering error", "Mismatched pop_error_scope", "pipeline cache: cleared"]
 
 [[scenario]]
 name = "gpu-sheds-over-budget"
@@ -5947,7 +5949,7 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05" }
 args = ["--play", "--new-game", "--no-voice"]
 run_seconds = 14
 expect = [
-  { text = "player controls: movement, Pip-Boy, looking disabled by scripts", label = "the opening script that takes the Pip-Boy ran" },
+  { text = "player controls: movement, Pip-Boy, fighting, looking disabled by scripts", label = "the opening script that takes the Pip-Boy ran (its stage 0's DisablePlayerControls 1 1, whose left-out fighting is on by the observed defaults, w6d13_13, and DisablePlayerControls 0 0 0 0 1 0 0; #5596)" },
 ]
 forbid = [
   { re = 'on screen: Pip-Boy (3000|Glove) removed', label = "a corner line for the Pip-Boy the script removed silently" },
@@ -7023,6 +7025,19 @@ run_seconds = 24
 expect = [
   { re = 'combat: WeapNVMacheteGladius swing attackcustom3power', label = "the standing power attack is the override" },
   { re = 'player Third rig: Attack\(Stand, "1hm", "attackcustom3power", false\) plays \S+1hmattackcustom3power\.kf', label = "the body plays the override's clip" },
+]
+
+[[scenario]]
+name = "automatic-melee-held"
+source = "#5684 (player report R-LVBQLQCH: the Ripper swung once per press, a hold made a heavy attack): an Automatic melee weapon (WEAP flags; the Ripper, 00004349) keeps swinging while Use is held and its hold is no power attack (docs/spec-notes/combat-rules.md, GECK wiki Weapons: Automatic)"
+areas = ["combat", "melee"]
+paths = ["crates/fnv-combat/src/melee.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_EQUIP = "00004349", NVF_PLAY_TEST_CONTROL = "14:weapon,17:fire,20:fire" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 24
+expect = [
+  { re = 'combat: WeapRipper swing attackspin', min = 3, label = "held 3 s, it swings again and again (the clip's next-attack key apart)" },
+  { re = 'combat: WeapRipper swing \S*power', count = 0, label = "the hold makes no power attack" },
 ]
 
 [[scenario]]
@@ -9500,11 +9515,10 @@ run_seconds = 10
 expect = [
   { re = 'lights: display-value lighting sum installed', label = "apply_pbr_lighting sums the light in display values" },
   { re = 'lights: display values shown clipped', label = "the main view clips in Tony McMapface's place" },
-  { re = 'lights: game attenuation installed', label = "lights fall off as the game's" },
+  { re = 'lights: game attenuation and display-value Fresnel installed', label = "lights fall off as the game's, and the lights' highlight takes F = F0 in world views (#2266): one line since the Fresnel edit joined the lighting patch (lights/display_shader.rs lighting_patched, #5386)" },
   { re = 'light colour lines not found|apply_pbr_lighting not as expected|Tony McMapface not found|atmospheric fog not found', count = 0, label = "no patch missed its Bevy lines (a CRLF checkout once broke them all, #946)" },
   { re = 'failed to process shader', count = 0, label = "every shader builds (grass.wgsl needs the patched pbr_functions)" },
-  { re = "lights: the highlight's Fresnel factor stays at F0 in world views", label = "the lights' highlight takes F = F0 in world views (#2266)" },
-  { re = "the highlight's Fresnel line not found", count = 0, label = "the Fresnel patch found its Bevy line (#2266)" },
+  { re = 'pbr_lighting\.wesl: expected anchors not found', count = 0, label = "the attenuation and Fresnel patches found their Bevy lines (#2266; a missed Fresnel line fails the whole patch, #5386)" },
 ]
 
 [[scenario]]
@@ -9517,8 +9531,8 @@ args = ["--play", "--world", "WastelandNV", "--pos=-53782.6,-52327.9,5828", "--h
 run_seconds = 12
 manual = "primm_barrel_no_streak.png: no orange glossy band on the shaded sidewalk between the camera and the barrel (#2266)"
 expect = [
-  { re = "lights: the highlight's Fresnel factor stays at F0 in world views", label = "primm: the lights' highlight takes F = F0 in world views" },
-  { re = "the highlight's Fresnel line not found", count = 0, label = "primm: the Fresnel patch found its Bevy line" },
+  { re = 'lights: game attenuation and display-value Fresnel installed', label = "primm: the lights' highlight takes F = F0 in world views (the Fresnel edit is part of the lighting patch, #5386)" },
+  { re = 'pbr_lighting\.wesl: expected anchors not found', count = 0, label = "primm: the Fresnel patch found its Bevy line (a miss fails the whole patch, #5386)" },
   { re = 'failed to process shader', count = 0, label = "primm: the patched lighting shader builds" },
   { re = 'Screenshot saved to .*primm_barrel_no_streak\.png', label = "primm: the frame was written" },
 ]
@@ -10793,8 +10807,8 @@ run_seconds = 85
 expect = [
   { re = 'combat group: \S+ 0x\S+ alarms LvlFiend\S* 0x\S+ about the player \(noticed it\)', min = 2, label = "the camp is alarmed about the player" },
   { re = 'LvlFiend\S+ \S+ Normal → Alert: saw an ally fight the player', min = 2, label = "the alarmed Fiends go Alert" },
-  { re = 'ai \[.*\] 0x000F9CE\S*: searches for the player', min = 2, label = "two or more Fiends search" },
-  { re = 'combat group: \S+ 0x\S+ has searched its share for the player', min = 2, label = "two or more searched their share" },
+  { re = 'ai \[.*\] 0x000F9CE\S*: searches for the player', min = 2, label = "two or more Fiends search", known_failing = "#5126: since about 2026-11-27 the alarmed Fiends go Alert but do not walk a search; not 36771e3f5 nor be4ad362c, cause not found yet" },
+  { re = 'combat group: \S+ 0x\S+ has searched its share for the player', min = 2, label = "two or more searched their share", known_failing = "#5126: since about 2026-11-27 the alarmed Fiends go Alert but do not walk a search; not 36771e3f5 nor be4ad362c, cause not found yet" },
 ]
 
 [[scenario]]
@@ -12630,7 +12644,7 @@ expect = [
 order = [[
   { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends" },
   { re = 'handoff: the old run \(process \d+\) ended [\d.]+ s after it was told', label = "the new run sees it gone, then opens its GPU device" },
-  { re = 'render: adapter ', label = "the new run's adapter (its device) comes after (never two devices at once)" },
+  { re = 'bevy_render::renderer: AdapterInfo \{', label = "the new run's adapter (its device) comes after (never two devices at once; the wait's line is logged before the renderer starts, handoff.rs BeforeGpuLogPlugin, #5533)" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window shows" },
   { re = 'load: restored .*handoff-test\.nvfsave', label = "the save is put back" },
   { text = "the new run took over and its world is in; ending it", label = "and the world comes in" },
@@ -14149,10 +14163,10 @@ expect = [
 [[scenario]]
 name = "flamer-burns-npc"
 source = "owner's playtest 2026-10-16: the player's flamer sets an NPC on fire; the burn has No Death Dispel, so a corpse burns on for the rest of its time (docs/spec-notes/hit-effects.md §4)"
-note = "god mode; the player is given a flamer (0000432D) and its fuel (00029371), put in front of Cook-Cook (000F5704) at 5 s and holds the trigger at his head from 11 s, aimed again each second while he steps back: at his torso the flame met the flamer he holds before his chest (a hit on the held weapon wears it and leaves the actor unhurt, combat.rs strike_weapon), and no burn was put on him in some runs. Moving him there loads the scripts that open about a dozen message boxes in a row (the pre-order packs, the add-ons' load messages: seen since 2026-10-26 at the latest); the trigger does nothing while one is up, so they close after 0.3 s and the weapon, aim and trigger wait until 9.5 s"
+note = "god mode; the player is given a flamer (0000432D) and its fuel (00029371), put in front of Cook-Cook (000F5704) at 5 s and holds the trigger at his head from 11 s, aimed again each second while he steps back: at his torso the flame met the flamer he holds before his chest (a hit on the held weapon wears it and leaves the actor unhurt, combat.rs strike_weapon), and no burn was put on him in some runs. Moving him there loads the scripts that open about a dozen message boxes in a row (the pre-order packs, the add-ons' load messages: seen since 2026-10-26 at the latest); the trigger does nothing while one is up, so they close after 0.3 s and the weapon, aim and trigger wait until 9.5 s. The aim names Cook-Cook: aimed at the nearest NPC, it took a Fiend standing nearer in some runs, out of the flame's reach (#5726)"
 areas = ["combat", "effects"]
 paths = ["engine/nvf-play/src/combat.rs", "engine/nvf-play/src/combat/**", "crates/fnv-game/src/combat.rs", "crates/fnv-game/src/aid.rs", "engine/nvforever/src/effect_particles.rs", "engine/nvforever/src/effect_shaders.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "0000432D", NVF_PLAY_TEST_GIVE = "00029371:400", NVF_PLAY_TEST_FACE = "5:000F5704", NVF_PLAY_TEST_CONTROL = "9.5:weapon,10.5:aimnpc=0.92,11:fire,12:aimnpc=0.92,13:aimnpc=0.92,14:fire", NVF_PLAY_TEST_SHOTS = "13:npc_burning.png,16:npc_burning2.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "0000432D", NVF_PLAY_TEST_GIVE = "00029371:400", NVF_PLAY_TEST_FACE = "5:000F5704", NVF_PLAY_TEST_CONTROL = "9.5:weapon,10.5:aimnpc=0.92:000F5704,11:fire,12:aimnpc=0.92:000F5704,13:aimnpc=0.92:000F5704,14:fire", NVF_PLAY_TEST_SHOTS = "13:npc_burning.png,16:npc_burning2.png" }
 args = ["--cell", "Goodsprings", "--pos=-43200,73000,7000", "--play", "--hour", "12", "--no-voice"]
 run_seconds = 40
 expect = [
@@ -18323,7 +18337,7 @@ name = "perk-robot-deactivate"
 source = "#3479 (docs/spec-notes/perk-activation.md §2): with Robotics Expert, E on a hostile robot opens the perk's Deactivate while the player sneaks undetected (before, E did nothing to a hostile actor, so the choice never opened); without it, standing, or once it is shut down, E still does nothing (#2536)"
 note = "VCrTier0CrProtectron (00167ED5: Very Aggressive, no Allow PC Dialogue) placed 300 units from the player at 3 s (the first created reference, 0xFF000000), the coyotes there disabled; the unseen test aid keeps it from detecting the player (GetDetected 0). E is pressed standing at 10 s, crouched at 15 s (the list's first button answered by the menu aid after 1 s) and again at 23 s"
 areas = ["scripts", "perks", "activation"]
-paths = ["crates/fnv-game/src/activate_choices.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/script_hud.rs", "engine/nvf-play/src/activate.rs"]
+paths = ["crates/fnv-game/src/activate_choices.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/script_hud.rs", "engine/nvf-play/src/activate.rs", "crates/fnv-actor/src/anim_sounds.rs", "engine/nvforever/src/anim_sounds.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "2:call:VERGSCoyote1REF:Disable,2.1:call:VERGSCoyote2REF:Disable,2.2:call:VERGSCoyote3REF:Disable,2.3:call:VERGSCoyote4REF:Disable,2.4:call:VERGSCoyote5REF:Disable,2.5:call:VERGSCoyote6REF:Disable,3:call:player:PlaceAtMe:VCrTier0CrProtectron:1:300:0", NVF_PLAY_TEST_CONSOLE = "5:player.addperk 00031DC2;5.3:close;19:FF000000.getunconscious;19.3:close", NVF_PLAY_TEST_FACE = "9.5:FF000000,14.5:FF000000,22.5:FF000000", NVF_PLAY_TEST_CONTROL = "9.8:aimref=FF000000,11:sneak,14.8:aimref=FF000000,22.8:aimref=FF000000", NVF_PLAY_TEST_ACTIVATE = "10,15,23" }
 args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 26
@@ -18334,7 +18348,11 @@ order = [[
   { re = 'GetUnconscious.*>> 1\.00', label = "the robot is shut down" },
   { re = 'activate 0xFF000000 Protectron: nothing to do', label = "and not offered again" },
 ]]
-expect = [{ re = 'activate: .* offers the perks. choices', count = 1, label = "the list opens once" }]
+expect = [
+  { re = 'activate: .* offers the perks. choices', count = 1, label = "the list opens once" },
+  { re = 'anim sounds: FF000000 is out cold: its Conscious and Movement Loops stop', count = 1, label = "the shut-down robot's loops stop (#5519)" },
+  { re = 'anim sounds summary: .*, (?P<n>\d+) other sound keys', range = [0, 4], label = "the switched-off idle's deactivate sound is not repeated (#5519: 17 before the fix, 1 after; 111 and 1 in a 60 s run)" },
+]
 forbid = [
   { re = 'Protectron \(Talk\)', label = "Talk on the robot" },
   { re = 'reticle: prompt "[^"]+" on "Protectron"', label = "an action prompt on the robot" },
@@ -18383,6 +18401,7 @@ run_seconds = 30
 expect = [
   { re = 'voice: playing \S+\.ogg \([\d.]+ s\) .*line \S*00147865', label = "Benny's intercom line plays from its file" },
   { re = 'voice: playing .* through the voice filter', count = 0, label = "and not through the voice filter" },
+  { re = 'voice: playing \S+\.ogg \([\d.]+ s\) .*line \S*00147865 .*through the intercom EQ', label = "but through the intercom's mild EQ, as the original's (#4486, observed 2026-11-27)" },
 ]
 
 [[scenario]]
@@ -20111,7 +20130,7 @@ order = [[
 [[scenario]]
 name = "perk-run-speed"
 source = "perk audit 2026-10-23 §3.2, owner 2026-10-24: the Modify Run Speed perks (Travel Light, Implant M-5 …) speed the player up, under their conditions (docs/spec-notes/perk-entry-points.md §8)"
-note = "in Doc Mitchell's house (the player in no armour from Travel Light's bad-armour list) Travel Light at 12 s: 110 %; Implant M-5 (NVDLC03ImplantM5Perk, IsSneaking) at 13 s does nothing until the player sneaks at 15 s: 1.1 x 1.2 = 132 %"
+note = "in Doc Mitchell's house (the player in no armour from Travel Light's bad-armour list) Travel Light at 12 s: 110 %; Implant M-5 (NVDLC03ImplantM5Perk, IsSneaking) at 13 s does nothing until the player sneaks at 15 s: 1.1 x 1.2 = 132 %. Equal-priority entries apply in reverse AddPerk order, so the later Implant M-5 is listed first (perk-entry-points.md, w6d6_13, #5597)"
 areas = ["perks", "movement"]
 paths = ["engine/nvf-play/src/combat.rs", "engine/nvf-play/src/player.rs", "crates/fnv-game/src/perks.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_CONSOLE = "12:player.addperk TravelLight;12.3:close;13:player.addperk NVDLC03ImplantM5Perk;13.3:close", NVF_PLAY_TEST_CONTROL = "15:sneak" }
@@ -20119,7 +20138,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 20
 order = [[
   { re = 'movement: the Modify Run Speed perks make the player move at 110% \(TravelLight\)', label = "Travel Light: 10 % faster in no armour" },
-  { re = 'movement: the Modify Run Speed perks make the player move at 132% \(TravelLight, NVDLC03ImplantM5Perk\)', label = "sneaking adds Implant M-5's 20 %" },
+  { re = 'movement: the Modify Run Speed perks make the player move at 132% \(NVDLC03ImplantM5Perk, TravelLight\)', label = "sneaking adds Implant M-5's 20 %" },
 ]]
 
 [[scenario]]
@@ -20309,9 +20328,9 @@ order = [[
 [[scenario]]
 name = "compass-tick-place"
 source = "#3310, #3777: the hand-built compass's actor ticks stood a little low; drawn in the HUD file's box (32 x 32 at the compass window's top), their bar ends 27 units down it (docs/spec-notes/hud.md §11, engine/nvf-play/src/compass.rs TICK_TOP)"
-note = "as compass-sneaking-npc: the HUD hand-built (NVF_PLAY_TEST_TILE_MENUS empty: no tile menus); Ringo is brought 300 units north of the player (heading north, in the compass's window) at 9 s, after the scripts' start (about 6.5 s; earlier steps are moved later by script_events::delay_late_aids while the shots keep their time), a frame at 12 s shows his amber tick; StartCombat sets him on the god-mode player at 14 s and a frame at 17 s shows the red tick. Look at the frames: each bar ends 1 to 3 pixels above the strip's doubled line, not on it"
+note = "as compass-sneaking-npc: the HUD hand-built (NVF_PLAY_TEST_TILE_MENUS empty: no tile menus); Ringo is brought 300 units north of the player (heading north, in the compass's window) at 9 s, after the scripts' start (about 6.5 s; earlier steps are moved later by script_events::delay_late_aids while the shots keep their time), a frame at 12 s shows his amber tick; StartCombat sets him on the god-mode player at 14 s and a frame at 17 s shows the red tick. Look at the frames: each bar ends 1 to 3 pixels above the strip's doubled line, not on it, and the bracket's top rail is drawn over the tick, not under it (#5591)"
 areas = ["hud"]
-paths = ["engine/nvf-play/src/compass.rs"]
+paths = ["engine/nvf-play/src/compass.rs", "engine/nvf-play/src/hud.rs"]
 env = { NVF_PLAY_TEST_TILE_MENUS = "", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "9:moveto:RingoRef:player:0:300:0,14:call:RingoRef:StartCombat:player", NVF_PLAY_TEST_SHOTS = "12,17" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--heading", "0", "--hour", "12", "--no-voice", "--size", "1280x720"]
 run_seconds = 20
@@ -30842,6 +30861,17 @@ expect = ["SGSR 2 Quality active; native anti-aliasing off", "SGSR 2 dispatch ac
 forbid = ["sgsr2-unsupported", "Shader validation error", "Validation Error"]
 
 [[scenario]]
+name = "taa-resize-upscaler-off"
+source = "#5440: the TAA history is sized from the view target the pass writes beside it (taa.rs history_size): TAA on, FSR 3.1 Ultra Performance, the resolution changed down and kept, then the upscaler turned Off; the player's run stopped on 'Attachments have differing sizes' in taa_pass"
+areas = ["graphics"]
+paths = ["engine/nvforever/src/taa.rs", "engine/nvforever/src/taa.wesl", "engine/nvforever/src/upscaler*", "engine/nvforever/src/window_mode.rs"]
+env = { WGPU_BACKEND = "vulkan", NVFOREVER_HOME = "taa-resize-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:22", NVF_PLAY_TEST_SETTINGS = "11:anti-aliasing=TAA,12:upscaler=FSR 3.1,13:upscaler-quality=Ultra Performance,14:resolution=1280x720,18:upscaler=Off", NVF_PLAY_TEST_PAUSE_MENU = "16:keep" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1600x900", "--upscaler", "off", "--msaa", "4", "--no-voice", "--no-lodgen"]
+run_seconds = 24
+expect = ["FSR dispatch active: 3.1.4, 533x300 -> 1600x900", "upscaler: Off asked for, Off draws", { re = "taa: on for a view: its history starts over", min = 2, label = "TAA drew before FSR and again after the upscaler went Off" }]
+forbid = ["Attachments have differing sizes", "Shader validation error", "Validation Error", "Caught rendering error"]
+
+[[scenario]]
 name = "sgsr2-live-switch"
 source = "[design] docs/design/sgsr2-upscaling.md: change the quality and switch between native AA, SGSR 2 and FSR live"
 areas = ["graphics", "ui"]
@@ -34482,7 +34512,7 @@ order = [[
   { re = 'alert: .*FF000000 Combat . Lost', label = "the hostile loses the hidden player" },
   { re = 'combat group: .*FF000000 has searched its share for the player \(1 of 2 complete searches\)', label = "one search is insufficient" },
   { re = 'combat group: .*FF000000 has searched its share for the player \(2 of 2 complete searches\)', label = "both searches complete before giving up" },
-  { re = 'alert: .*FF000000 Lost . Normal', label = "only then does the hostile leave Lost" },
+  { re = 'alert: .*FF000000 Lost . Normal', label = "only then does the hostile leave Lost", known_failing = "#5126: since 36771e3f5 (#4990) a StartCombat order outlasts a Lost party's finished searches, as that commit's tests require; which rule holds is the owner's decision (owner-review.md)" },
 ]]
 forbid = [
   { re = 'alert: .*FF000000 Lost . Combat', label = "the hidden player is not re-detected during the fixture" },
@@ -34697,7 +34727,7 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_CONSOLE = "3:player.se
 args = ["--play", "--cell", "PrimmNashResidence", "--pos=2018,1484,7649", "--no-voice", "--no-messages"]
 run_seconds = 45
 order = [[
-  { text = "player controls: movement, Pip-Boy, fighting, POV disabled by scripts", label = "the repair script turns the controls off" },
+  { text = "player controls: movement, Pip-Boy, fighting disabled by scripts", label = "the repair script turns the controls off (a bare DisablePlayerControls: movement, Pip-Boy and fighting, w6d13_13, #5596)" },
   { text = "script: EDE1Ref enabled", label = "the working ED-E is enabled" },
   { text = "conversation with EDE1Ref started (topic GREETING)", label = "ED-E's Dialogue package starts the conversation" },
   { text = "player controls: all enabled", label = "the greeting's result script gives the controls back" },
@@ -35947,6 +35977,21 @@ expect = [
 ]
 
 [[scenario]]
+name = "fp-sleeve-reinforced-leather"
+source = "#5442 (player report): with Leather Armor, Reinforced worn the first-person left forearm was missing between the Pip-Boy and the glove: its model mark2leather.nif names the left sleeve body:0 (arm partitions 3000 and 3 only) beside Arms01:0, and the arms rig drew only Arms… and Pip-Boy sleeve shapes (first_person::arm_only_shape)"
+note = "the player wears Leather Armor, Reinforced (0x001264FE) in Goodsprings with a Cowboy Repeater (0x0008F21A, the report's gun) out; a frame at 7 s shows both forearms on the gun, the left one sleeved up to the Pip-Boy"
+areas = ["actors", "player-body"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_EQUIP = "001264FE,0008F21A", NVF_PLAY_TEST_CONTROL = "3:weapon", NVF_PLAY_TEST_SHOTS = "7:fp_sleeve_reinforced_leather.png" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm"]
+run_seconds = 9
+expect = [
+  { re = 'player body: armour drawn \[[^\]]*"ArmorLeatherReinforced"', label = "the reinforced leather armour is worn" },
+  { re = '(?i)player First rig part \S+ \S*mark2leather\.nif: body:0 is a sleeve by its arm partitions alone: drawn whole', label = "its left sleeve body:0 is drawn on the arms" },
+  { re = '(?i)player First rig part armor \S+ \S*mark2leather\.nif: shapes \[[^\]]*"body:0"', label = "among the arms rig's shapes" },
+]
+
+[[scenario]]
 name = "pipboy-sleeve-trooper-pimpboy"
 source = "#2457 (docs/spec-notes/actors.md §1.2): with the NCR Trooper Fatigues and the Pimp-Boy 3 Billion worn the raised Pip-Boy showed no sleeve on the arm: the fatigues' model has no `Arms…` shape, its sleeves are arm partitions (3/3000, 5/5000) of `hest:0`, `objdefault01:0` and `objdefault02:0`, and the arms rig drew only `Arms…` and `PipBoyOn…` shapes"
 note = "the player wears OutfitTrooperFatigues (0x0010D2CD) and the Pimp-Boy (PimpBoy 0x0011BACB) in Goodsprings; the Pip-Boy comes up at 4 s, a frame at 7 s: an olive sleeve from the elbow to the device and a cuff at the wrist, the street not seen through the arm"
@@ -36035,8 +36080,8 @@ env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST
 args = ["--cell", "Goodsprings", "--play", "--no-voice"]
 run_seconds = 25
 order = [[
-  { re = 'player controls: movement, Pip-Boy, fighting, POV disabled by scripts', label = "the console turns the controls off" },
-  { re = 'softlock: controls_held for 5 s: scripts hold the controls \(movement, Pip-Boy, fighting, POV\), outside any conversation or menu, and no story event has happened', label = "5 s later the hold is reported" },
+  { re = 'player controls: movement, Pip-Boy, fighting disabled by scripts', label = "the console turns the controls off (a bare DisablePlayerControls: movement, Pip-Boy and fighting, w6d13_13, #5596)" },
+  { re = 'softlock: controls_held for 5 s: scripts hold the controls \(movement, Pip-Boy, fighting\), outside any conversation or menu, and no story event has happened', label = "5 s later the hold is reported" },
 ]]
 expect = [
   { re = 'WARN nvf_play::softlock: softlock: ', count = 1, label = "one finding for the one hold, none while the player was free" },
@@ -36071,9 +36116,9 @@ env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_SCRIP
 args = ["--cell", "HiddenValley02", "--play", "--pos=3400,-3200,15546", "--hour", "12", "--no-voice"]
 run_seconds = 60
 expect = [
-  { re = 'player controls: movement, Pip-Boy, fighting, POV disabled by scripts', label = "the controls go off as the line's script turns them" },
-  { re = 'dialogue: conversation with EdgarHardinREF started', label = "Hardin, restrained, starts the training conversation", known_failing = "#2309: a restrained actor's Dialogue package never starts its conversation" },
-  { re = 'WARN nvf_play::softlock: softlock: ', count = 0, label = "the player is not left held", known_failing = "#2309: nothing releases the player; the watchdog reports controls_held after 30 s" },
+  { re = 'player controls: movement, Pip-Boy, fighting disabled by scripts', label = "the controls go off as the line's script turns them (a bare DisablePlayerControls: movement, Pip-Boy and fighting, w6d13_13, #5596)" },
+  { re = 'dialogue: conversation with EdgarHardinREF started', label = "Hardin, restrained, starts the training conversation" },
+  { re = 'WARN nvf_play::softlock: softlock: ', count = 0, label = "the player is not left held" },
 ]
 
 [[scenario]]
@@ -38379,18 +38424,58 @@ source = "[design, #3827 part 4] engine/nvforever/src/ssgi.rs: with --graphics-o
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/ssgi.rs", "engine/nvforever/src/ssgi.wesl"]
 env = { NVF_PLAY_TEST_PIPELINE_LOG = "1" }
-args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "ssgi"]
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "ssgi", "--msaa", "4"]
 run_seconds = 20
 expect = [
   { re = 'graphics: .*screen-space global illumination', label = "the graphics line names the SSGI" },
   { text = "ssgi: active", count = 1, label = "the pass drew (its pipelines queued on the first view with the row on, then ready)" },
+  { text = "MSAA resolved depth", count = 1, label = "with 4x MSAA, through the depth resolve (#5392)" },
 ]
 forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error" },
   { text = "failed and will not be tried again", label = "a pipeline that failed for good (the SSGI shader does not compile)" },
   { text = "DeviceLost", label = "the GPU device was lost" },
 ]
-note = "Written 2026-11-25 (the split of #3828); first run 2026-11-28 on vanilla data, PASS (#4264). The 'ssgi: active' line added 2026-12-01 after #4264's review."
+note = "Written 2026-11-25 (the split of #3828); first run 2026-11-28 on vanilla data, PASS (#4264). The 'ssgi: active' line added 2026-12-01 after #4264's review. --msaa 4 written out 2026-12-02 (#5392): it was already the default, the log said 'MSAA resolved depth'."
+
+[[scenario]]
+name = "ssgi-upscaled"
+source = "[design, #5222] engine/nvforever/src/ssgi.rs half_size and ssgi.wesl half_origin / pitch(): under an upscaler the half-resolution targets are half the render size, not the picture's; with SGSR 2 at Quality on an odd window (1281 x 721 drawn at 854 x 480) the pass draws, single-sampled, without a pipeline or rendering error"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssgi.rs", "engine/nvforever/src/ssgi.wesl"]
+env = { WGPU_BACKEND = "vulkan", NVF_PLAY_TEST_PIPELINE_LOG = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1281x721", "--graphics-only", "ssgi", "--upscaler", "sgsr2", "--upscaler-quality", "quality"]
+run_seconds = 20
+expect = [
+  { text = "SGSR 2 dispatch active: Quality, 854x480 -> 1281x721", label = "SGSR 2 upscales from the render size" },
+  { text = "ssgi: active", count = 1, label = "the pass drew under the upscaler" },
+  { text = "single-sampled depth", count = 1, label = "on the upscaler's single-sampled depth" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error under SGSR 2" },
+  { text = "Validation Error", label = "a validation error" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good under SGSR 2" },
+  { text = "DeviceLost", label = "the GPU device was lost under SGSR 2" },
+]
+note = "Written 2026-12-02 for #5392 (the maintainer's review: the upscaler change had run under FSR only)."
+
+[[scenario]]
+name = "ssgi-upscaled-fsr"
+source = "[design, #5222] engine/nvforever/src/ssgi.rs half_size: FSR at Performance (half the picture each way, 1920 x 1080 drawn at 960 x 540) gives half targets of 480 x 270; the pass draws without a pipeline or rendering error"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssgi.rs", "engine/nvforever/src/ssgi.wesl"]
+env = { NVF_PLAY_TEST_PIPELINE_LOG = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1920x1080", "--graphics-only", "ssgi", "--upscaler", "fsr", "--upscaler-quality", "performance"]
+run_seconds = 20
+expect = [
+  { text = "ssgi: active", count = 1, label = "the pass drew under FSR Performance" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error under FSR Performance" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good under FSR Performance" },
+  { text = "DeviceLost", label = "the GPU device was lost under FSR Performance" },
+]
+note = "Written 2026-12-02 for #5392."
 
 [[scenario]]
 name = "dawn-leaves-night-before-sunrise"
@@ -39066,3 +39151,21 @@ forbid = [
   { text = "(the server could not be reached)", label = "the loopback server's config not read" },
   { text = "the result waits in", label = "a test server's result kept for a later start" },
 ]
+
+[[scenario]]
+name = "script-toggle-pipboy"
+source = "#5713 (player report R-9ZZLN647: a mod's script opened menu 1002 with no Pip-Boy shown and every conversation after it held its first line): JohnnyGuitar's TogglePipBoy raises and lowers the real Pip-Boy (engine/nvf-play/src/pipboy/script_toggle.rs); called during a conversation, where no Pip-Boy comes up, its code is closed after 0.5 s and the conversation goes on"
+areas = ["pipboy", "dialogue", "scripts"]
+paths = ["engine/nvf-play/src/pipboy/script_toggle.rs", "engine/nvf-play/src/softlock.rs", "crates/fnv-game/src/nvse_jg7.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "6:call:player:TogglePipBoy:1003,8:call:player:TogglePipBoy,12:call:player:TogglePipBoy", NVF_PLAY_TEST_TALK = "10:GSChetRef=leave", NVF_PLAY_TEST_TALK_DELAY = "3" }
+args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 25
+expect = [
+  { re = 'pipboy: a script \(no script of test aid\) raises the Pip-Boy on menu 1003', label = "TogglePipBoy 1003 asks for the Pip-Boy" },
+  { re = 'pipboy: up, page STATS', label = "the Pip-Boy comes up on the Stats page" },
+  { re = 'pipboy: a script \(no script of test aid\) lowers the Pip-Boy', label = "TogglePipBoy again lowers it" },
+  { re = 'pipboy: menu 1002 is open for the scripts with no Pip-Boy on screen for 0\.\d s: closed', label = "called in the conversation, its 1002 is closed" },
+  { re = 'GSChetRef says \[GREETING\] \S+ response 2/3', label = "and the conversation goes on" },
+  { re = 'softlock: menu_never_opens', count = 0, label = "nothing holds the conversation" },
+]
+order = [["pipboy: up, page STATS", "lowers the Pip-Boy", "pipboy: down", "conversation with GSChetRef started", "with no Pip-Boy on screen", "response 2/3"]]

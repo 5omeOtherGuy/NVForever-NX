@@ -599,8 +599,11 @@ impl Plugin for PipBoyPlugin {
             .init_resource::<data::travel::Pending>()
             .init_resource::<data::travel::WeatherHold>()
             .init_resource::<data::WaveScope>()
+            .init_resource::<script_toggle::UnshownHold>()
             .add_systems(Startup, setup_screen)
             .add_systems(First, clear_keys_taken)
+            // Before the menus open this frame's requests (`crate::menu::open_menus`).
+            .add_systems(Update, script_toggle::scripts_toggle.before(crate::menu::MenuSystems))
             .add_systems(Update, hotkey_panel::controller.before(crate::tiles::inventory_menu::feed).before(PlaySet::Activation))
             .add_systems(
                 Update,
@@ -614,6 +617,7 @@ impl Plugin for PipBoyPlugin {
                     hotkey_panel::track,
                     items::keys.run_if(takes_keys),
                     (report_menu, advance, sync_pipboy_mode).chain(),
+                    script_toggle::drop_unshown,
                     camera_on,
                     (image_scale, flat_screen),
                     // With `MapMenu` on, the DATA page's preparation too, before the tile pages'
@@ -752,6 +756,8 @@ fn sync_pipboy_mode(pip: Res<PipBoy>, script: Option<ResMut<crate::script::Scrip
 
 #[cfg(test)]
 mod mode_transition_tests;
+
+pub mod script_toggle;
 
 /// ResetPipboyManager (`fnv_game::functions::ui::reset_pipboy_manager`): the Pip-Boy's
 /// pages start again on their defaults (ITEMS, every page on its first tab) and its

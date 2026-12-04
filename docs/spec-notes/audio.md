@@ -331,6 +331,13 @@ were not read.
   s) from its start; no actor steps or rustles twice within 0.2 s (crossfading clips).
 - `Sound:` keys play the SOUN of that editor ID; the node after the name is not used.
   The player's sounds play at the listener, an actor's at its feet.
+  [design, #5656] All resolved actor and player `Sound:` keys, including stock clips,
+  publish their SOUN and source reference to `IsSoundPlaying` for the same half-second
+  window used by footsteps, with the usual two-frame query delay. `StopSound` clears
+  that visibility on the next frame. The engine one-shot continues playing on its audio
+  route, which has no script playback ID. `GetSoundPlayers` and `StopSoundLooping` ignore
+  these animation-key entries, preserving stock script behavior and avoiding a false
+  report that an engine one-shot was stopped.
 - `Enum: Left`/`Right`: a ray down from the feet; on the landscape, the texture showing
   most there (the default texture where none shows on more than half) gives the
   material, on a placed object the triangle's code; the family by

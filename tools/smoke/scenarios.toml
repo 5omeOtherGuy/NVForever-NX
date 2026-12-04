@@ -12645,7 +12645,7 @@ expect = [
 order = [[
   { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends" },
   { re = 'handoff: the old run \(process \d+\) ended [\d.]+ s after it was told', label = "the new run sees it gone, then opens its GPU device" },
-  { re = 'render: adapter ', label = "the new run's adapter (its device) comes after (never two devices at once)" },
+  { re = 'bevy_render::renderer: AdapterInfo \{', label = "the new run's adapter (its device) comes after (never two devices at once; the wait's line is logged before the renderer starts, handoff.rs BeforeGpuLogPlugin, #5533)" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window shows" },
   { re = 'load: restored .*handoff-test\.nvfsave', label = "the save is put back" },
   { text = "the new run took over and its world is in; ending it", label = "and the world comes in" },

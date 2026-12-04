@@ -159,6 +159,13 @@ period in `[lighting.exterior.day]`, `[lighting.exterior.sunset]`,
 | `sky_saturation` | 0 … 2 | 1 | Sky dome saturation multiplier outdoors (`1` unchanged; horizon fog and aerial perspective follow) |
 | `shafts` | 0 … 3 | 1 | Light shafts and volumetric light strength multiplier (respects off switches; volumetric air strength is capped at `2.0`) |
 
+### `[lut]` (optional `.cube` 3D LUT)
+
+| Value | Range | Default | What it does |
+|---|---|---|---|
+| `file` | relative `.cube` path | none | Adobe `.cube` 3D LUT (`LUT_3D_SIZE` 2…65, optional `DOMAIN_MIN`/`DOMAIN_MAX` or `LUT_3D_INPUT_RANGE` defaulting to `0..1`, RGB triples ordered R fastest then G then B `[documented: Adobe Cube LUT Specification 1.0]`) inside `<NVForever home>\Tonemapping\` (absolute paths, `..` traversal, symlinks escaping the folder, and 1D LUTs are rejected) |
+| `strength` | 0 … 1 | 1 | Blend weight between the ungraded picture (`0`) and the 3D LUT (`1`). Applied post-tonemap before `ImageSpaceGrade` so Pip-Boy screen pixels, IMAD fades, VATS, and letterbox bars stay intact; HDR excess above `1.0` is passed through ungraded (consistent with `ImageSpaceGrade`); zero GPU work when absent or `0` |
+
 All values and ranges are `[design]`.
 
 Display calibration and hardware quality settings are never part of a preset: HDR output's
@@ -234,6 +241,9 @@ longer on disk falls back to Default.
    `[adaptation]`, and `[atmosphere]` sections): separate exterior day/sunset/night and
    interior multipliers for direct light, sky/ambient bounce, eye adaptation, AO, fog,
    haze, sky saturation, and light shafts / volumetric air.
-3. **In-game panel, import/export, and optional `.cube` 3D LUTs** (building with `#4690`
-   stages 2–3): live sliders over the game, duplicate/save/cancel, single-file import and
-   export, and optional 3D LUT support.
+3. **Optional `.cube` 3D LUTs** (this page's `[lut]` section, `lut.rs` and `lut.wesl`):
+   a preset may name a `.cube` file in the Tonemapping folder, applied after tonemapping
+   at a set strength and reloaded live when the file changes on disk.
+
+An in-game preset editor (live sliders over the game, duplicate/save/cancel) together with
+single-file preset import and export is a later, separate piece, not part of these stages.

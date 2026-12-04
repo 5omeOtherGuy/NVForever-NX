@@ -1,0 +1,697 @@
+//! Optional `.cube` 3D LUT support for visual presets (`docs/design/tonemapping-presets.md`
+//! stage 3) [design].
+//!
+//! - Parses Adobe `.cube` 3D LUT files (`LUT_3D_SIZE` 2..=65, optional `DOMAIN_MIN` /
+//!   `DOMAIN_MAX` defaulting to `0..1`, `LUT_3D_INPUT_RANGE`, `N^3` RGB triples ordered R
+//!   fastest, then G, then B [documented: Adobe Cube LUT Specification 1.0]) with strict
+//!   path sandboxing inside `<NVForever home>\Tonemapping\`.
+//! - Uploads active LUTs as filterable `Rgba16Float` 3D textures and applies them in a
+//!   fullscreen post-tonemap pass (`lut.wesl`) immediately before `ImageSpaceGrade`, keeping
+//!   Pip-Boy screen pixels (`SCREEN_MARK = 0.25`), fades, VATS, letterbox bars, and HDR
+//!   `> 1.0` excess intact (values above 1.0 skip the SDR-domain LUT, consistent with
+//!   `ImageSpaceGrade`).
+//! - On `Default`, bypassed presets, creator studio, or any preset with no LUT / strength 0,
+//!   the render pass returns immediately before opening a render pass (zero GPU cost and
+//!   bit-identical output).
+
+use bevy::asset::RenderAssetUsages;
+use bevy::core_pipeline::fullscreen_material::fullscreen_material_system;
+use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_3d, uniform_buffer_sized};
+use bevy::render::render_resource::{
+    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferUsages,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TextureDimension, TextureFormat, TextureSampleType,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use half::f16;
+use std::path::{Component, Path};
+use std::time::SystemTime;
+
+use crate::FlyCam;
+use crate::imagespace::{blur_pass, ImageSpaceGrade};
+use crate::tone_presets::{presets_dir, TonePresets};
+
+/// Minimum and maximum supported 3D LUT cube edge sizes (`N` in `N x N x N`) [design].
+pub const MIN_LUT_SIZE: u32 = 2;
+pub const MAX_LUT_SIZE: u32 = 65;
+
+/// Safety cap on `.cube` file size so an accidental large file never stalls startup [design].
+const MAX_CUBE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Parsed Adobe `.cube` 3D LUT data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CubeLut {
+    pub title: Option<String>,
+    pub size: u32,
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+    /// `size^3` RGB entries in `.cube` order (R varies fastest, then G, then B).
+    pub entries: Vec<[f32; 3]>,
+}
+
+impl CubeLut {
+    /// Parse an Adobe `.cube` 3D LUT from text ([documented: Adobe Cube LUT Specification 1.0]:
+    /// R varies fastest, then G, then B; default domain is `0..1`).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut title = None;
+        let mut size: Option<u32> = None;
+        let mut domain_min = [0.0f32; 3];
+        let mut domain_max = [1.0f32; 3];
+        let mut entries: Vec<[f32; 3]> = Vec::new();
+
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+        for (idx, raw_line) in text.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed_raw = raw_line.trim();
+            if trimmed_raw.is_empty() || trimmed_raw.starts_with('#') {
+                continue;
+            }
+            // Handle TITLE before stripping `#` so titles like `TITLE "Film #1"` keep `#1`.
+            if let Some(rest) = trimmed_raw.strip_prefix("TITLE") {
+                if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                    let rest = rest.trim();
+                    let t = if let Some(after_open) = rest.strip_prefix('"') {
+                        after_open.split('"').next().unwrap_or("").trim()
+                    } else {
+                        rest.split('#').next().unwrap_or("").trim()
+                    };
+                    if !t.is_empty() {
+                        title = Some(t.to_string());
+                    }
+                    continue;
+                }
+            }
+            let line = trimmed_raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with("LUT_1D_SIZE") {
+                return Err("1D .cube LUTs are not supported; expected LUT_3D_SIZE".into());
+            }
+            if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
+                if rest.starts_with(char::is_whitespace) {
+                    if size.is_some() {
+                        return Err(format!("line {line_no}: duplicate LUT_3D_SIZE"));
+                    }
+                    let n: u32 = rest.trim().parse().map_err(|_| format!("line {line_no}: invalid LUT_3D_SIZE"))?;
+                    if !(MIN_LUT_SIZE..=MAX_LUT_SIZE).contains(&n) {
+                        return Err(format!("line {line_no}: LUT_3D_SIZE {n} out of range ({MIN_LUT_SIZE}..={MAX_LUT_SIZE})"));
+                    }
+                    size = Some(n);
+                    entries.reserve((n as usize).pow(3));
+                    continue;
+                }
+            }
+            if let Some(rest) = line.strip_prefix("DOMAIN_MIN") {
+                if rest.starts_with(char::is_whitespace) {
+                    domain_min = parse_triple(rest, line_no, "DOMAIN_MIN")?;
+                    continue;
+                }
+            }
+            if let Some(rest) = line.strip_prefix("DOMAIN_MAX") {
+                if rest.starts_with(char::is_whitespace) {
+                    domain_max = parse_triple(rest, line_no, "DOMAIN_MAX")?;
+                    continue;
+                }
+            }
+            if line.starts_with("LUT_1D_INPUT_RANGE") {
+                return Err("1D .cube LUTs are not supported; expected LUT_3D_SIZE".into());
+            }
+            if let Some(rest) = line.strip_prefix("LUT_3D_INPUT_RANGE") {
+                if rest.starts_with(char::is_whitespace) {
+                    let [lo, hi] = parse_pair(rest, line_no, "LUT_3D_INPUT_RANGE")?;
+                    domain_min = [lo; 3];
+                    domain_max = [hi; 3];
+                    continue;
+                }
+            }
+            let rgb = parse_triple(line, line_no, "LUT entry")?;
+            entries.push([rgb[0].clamp(0.0, 1.0), rgb[1].clamp(0.0, 1.0), rgb[2].clamp(0.0, 1.0)]);
+        }
+
+        let Some(size) = size else {
+            return Err("missing LUT_3D_SIZE".into());
+        };
+        for i in 0..3 {
+            if domain_max[i] <= domain_min[i] {
+                return Err(format!("DOMAIN_MAX[{i}] ({}) must be greater than DOMAIN_MIN[{i}] ({})", domain_max[i], domain_min[i]));
+            }
+        }
+        let expected = (size as usize).pow(3);
+        if entries.len() != expected {
+            return Err(format!("expected {expected} RGB entries for LUT_3D_SIZE {size}, found {}", entries.len()));
+        }
+        Ok(Self { title, size, domain_min, domain_max, entries })
+    }
+
+    /// Encode this 3D LUT as a filterable `Rgba16Float` Bevy 3D [`Image`].
+    pub fn to_image(&self) -> Image {
+        let mut bytes = Vec::with_capacity(self.entries.len() * 8);
+        let one = f16::from_f32(1.0).to_le_bytes();
+        for &[r, g, b] in &self.entries {
+            bytes.extend_from_slice(&f16::from_f32(r).to_le_bytes());
+            bytes.extend_from_slice(&f16::from_f32(g).to_le_bytes());
+            bytes.extend_from_slice(&f16::from_f32(b).to_le_bytes());
+            bytes.extend_from_slice(&one);
+        }
+        let mut img = Image::new(
+            Extent3d { width: self.size, height: self.size, depth_or_array_layers: self.size },
+            TextureDimension::D3,
+            bytes,
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            address_mode_u: ImageAddressMode::ClampToEdge,
+            address_mode_v: ImageAddressMode::ClampToEdge,
+            address_mode_w: ImageAddressMode::ClampToEdge,
+            ..default()
+        });
+        img
+    }
+
+    pub fn domain_inv_span(&self) -> [f32; 3] {
+        [
+            1.0 / (self.domain_max[0] - self.domain_min[0]),
+            1.0 / (self.domain_max[1] - self.domain_min[1]),
+            1.0 / (self.domain_max[2] - self.domain_min[2]),
+        ]
+    }
+}
+
+fn parse_pair(s: &str, line_no: usize, label: &str) -> Result<[f32; 2], String> {
+    let mut parts = s.split_whitespace();
+    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("line {line_no}: expected 2 numbers for {label}"));
+    };
+    let parse_f = |tok: &str| -> Result<f32, String> {
+        let v: f32 = tok.parse().map_err(|_| format!("line {line_no}: invalid number '{tok}' in {label}"))?;
+        if !v.is_finite() {
+            return Err(format!("line {line_no}: non-finite number in {label}"));
+        }
+        Ok(v)
+    };
+    Ok([parse_f(a)?, parse_f(b)?])
+}
+
+fn parse_triple(s: &str, line_no: usize, label: &str) -> Result<[f32; 3], String> {
+    let mut parts = s.split_whitespace();
+    let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("line {line_no}: expected 3 numbers for {label}"));
+    };
+    let parse_f = |tok: &str| -> Result<f32, String> {
+        let v: f32 = tok.parse().map_err(|_| format!("line {line_no}: invalid number '{tok}' in {label}"))?;
+        if !v.is_finite() {
+            return Err(format!("line {line_no}: non-finite number in {label}"));
+        }
+        Ok(v)
+    };
+    Ok([parse_f(a)?, parse_f(b)?, parse_f(c)?])
+}
+
+/// Validate a relative `.cube` path referenced from `[lut] file` in a preset file.
+/// Rejects empty strings, absolute paths, drive prefixes, parent directory traversal (`..`),
+/// and non-`.cube` extensions so shared presets can only read LUTs inside `<home>\Tonemapping\`.
+pub fn validate_lut_rel_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("lut.file is empty".into());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let path = Path::new(&normalized);
+    if path.is_absolute() {
+        return Err("lut.file must be a relative path inside the Tonemapping folder".into());
+    }
+    let mut clean_parts = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_str().ok_or_else(|| "lut.file is not valid UTF-8".to_string())?;
+                if s.is_empty() {
+                    continue;
+                }
+                clean_parts.push(s);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("lut.file must stay inside the Tonemapping folder (no '..' or root paths)".into());
+            }
+        }
+    }
+    if clean_parts.is_empty() {
+        return Err("lut.file is empty".into());
+    }
+    let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cube"));
+    if !ext_ok {
+        return Err("lut.file must end in .cube".into());
+    }
+    Ok(clean_parts.join("/"))
+}
+
+/// Read and parse a `.cube` file under `base_dir` (`<home>\Tonemapping\`), verifying that a
+/// resolved symlink never escapes `base_dir`.
+pub fn read_cube_under(base_dir: &Path, rel: &str) -> Result<CubeLut, String> {
+    let clean = validate_lut_rel_path(rel)?;
+    let full = base_dir.join(&clean);
+    let meta = std::fs::metadata(&full).map_err(|e| format!("{clean}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{clean}: not a file"));
+    }
+    if meta.len() > MAX_CUBE_BYTES {
+        return Err(format!("{clean}: file exceeds {} MiB limit", MAX_CUBE_BYTES / (1024 * 1024)));
+    }
+    if let (Ok(canon_base), Ok(canon_file)) = (std::fs::canonicalize(base_dir), std::fs::canonicalize(&full)) {
+        if !canon_file.starts_with(&canon_base) {
+            return Err(format!("{clean}: resolves outside the Tonemapping folder"));
+        }
+    }
+    let text = std::fs::read_to_string(&full).map_err(|e| format!("{clean}: {e}"))?;
+    CubeLut::parse(&text).map_err(|e| format!("{clean}: {e}"))
+}
+
+/// World-camera component extracted into the render world for the optional 3D LUT pass.
+#[derive(Component, Clone, Default, ExtractComponent)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct PresetLut {
+    pub image: Option<Handle<Image>>,
+    pub domain_min: Vec3,
+    pub domain_inv_span: Vec3,
+    pub strength: f32,
+    pub size: f32,
+}
+
+#[derive(Resource, Default)]
+struct LutCache {
+    /// Currently loaded relative `.cube` path, file stamp, and uploaded GPU image + domain.
+    loaded_key: Option<(String, Option<(SystemTime, u64)>)>,
+    loaded_handle: Option<Handle<Image>>,
+    domain_min: Vec3,
+    domain_inv_span: Vec3,
+    size: f32,
+    /// Last logged failure `(rel, error)` so a broken `.cube` warns once until changed.
+    last_error: Option<(String, String)>,
+}
+
+pub struct PresetLutPlugin;
+
+impl Plugin for PresetLutPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::asset::embedded_asset!(app, "lut.wesl");
+        app.init_resource::<LutCache>()
+            .add_plugins(ExtractComponentPlugin::<PresetLut>::default())
+            .add_systems(PostUpdate, sync_preset_lut.after(crate::tone_presets::apply_preset));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .add_systems(RenderStartup, init_lut_pipeline)
+            .add_systems(Render, prepare_lut.in_set(RenderSystems::Prepare))
+            .add_systems(
+                Core3d,
+                lut_pass
+                    .in_set(Core3dSystems::PostProcess)
+                    .after(tonemapping)
+                    .after(blur_pass)
+                    .before(fullscreen_material_system::<ImageSpaceGrade>),
+            );
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Sync the active preset's optional `.cube` 3D LUT onto the world camera (`FlyCam`).
+/// Does zero filesystem or GPU work when `Default` is active or no LUT file is referenced.
+#[allow(clippy::too_many_arguments)]
+fn sync_preset_lut(
+    presets: Option<Res<TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
+    mut cache: ResMut<LutCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut cams: Query<(Entity, Option<&mut PresetLut>), With<FlyCam>>,
+    mut commands: Commands,
+    mut was_studio: Local<bool>,
+    mut poll_elapsed: Local<f32>,
+    time: Option<Res<Time<Real>>>,
+) {
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let studio_changed = in_studio != *was_studio;
+    *was_studio = in_studio;
+
+    let Some(presets) = presets else { return };
+    let has_loaded_lut = cache.loaded_key.is_some() || cache.last_error.is_some();
+    let poll_due = if has_loaded_lut {
+        *poll_elapsed += time.as_deref().map_or(0.0, Time::delta_secs);
+        if *poll_elapsed >= 0.5 {
+            *poll_elapsed = 0.0;
+            true
+        } else {
+            false
+        }
+    } else {
+        *poll_elapsed = 0.0;
+        false
+    };
+    let any_missing = cams.iter().any(|(_, l)| l.is_none());
+    if !presets.is_changed() && !studio_changed && !poll_due && !any_missing {
+        return;
+    }
+
+    let lut_cfg = presets.effective_lut(in_studio);
+    let want = match lut_cfg.file.as_deref() {
+        Some(rel) if lut_cfg.strength > 0.0 => {
+            if let Some(home) = fnv_install::EngineHome::default_root() {
+                let base = presets_dir(&home);
+                let stamp = validate_lut_rel_path(rel).ok().and_then(|c| file_stamp(&base.join(&c)));
+                let key = (rel.to_string(), stamp);
+                if cache.loaded_key.as_ref() != Some(&key) {
+                    match read_cube_under(&base, rel) {
+                        Ok(parsed) => {
+                            let size = parsed.size as f32;
+                            let domain_min = Vec3::from_array(parsed.domain_min);
+                            let domain_inv_span = Vec3::from_array(parsed.domain_inv_span());
+                            let handle = images.add(parsed.to_image());
+                            info!(
+                                "visual preset LUT: loaded {} ({}x{}x{}, strength {:.0}%)",
+                                rel,
+                                parsed.size,
+                                parsed.size,
+                                parsed.size,
+                                lut_cfg.strength * 100.0
+                            );
+                            cache.loaded_key = Some(key);
+                            cache.loaded_handle = Some(handle);
+                            cache.domain_min = domain_min;
+                            cache.domain_inv_span = domain_inv_span;
+                            cache.size = size;
+                            cache.last_error = None;
+                        }
+                        Err(err) => {
+                            let err_key = (rel.to_string(), err.clone());
+                            if cache.last_error.as_ref() != Some(&err_key) {
+                                warn!("visual preset LUT: could not load {rel}: {err}");
+                                cache.last_error = Some(err_key);
+                            }
+                            cache.loaded_key = Some(key);
+                            cache.loaded_handle = None;
+                            cache.size = 0.0;
+                        }
+                    }
+                }
+                PresetLut {
+                    image: cache.loaded_handle.clone(),
+                    domain_min: cache.domain_min,
+                    domain_inv_span: cache.domain_inv_span,
+                    strength: if cache.loaded_handle.is_some() { lut_cfg.strength } else { 0.0 },
+                    size: cache.size,
+                }
+            } else {
+                PresetLut::default()
+            }
+        }
+        _ => {
+            if cache.loaded_key.is_some() || cache.loaded_handle.is_some() {
+                cache.loaded_key = None;
+                cache.loaded_handle = None;
+                cache.last_error = None;
+                cache.size = 0.0;
+            }
+            PresetLut::default()
+        }
+    };
+
+    for (entity, existing) in &mut cams {
+        match existing {
+            Some(mut comp) => {
+                if comp.image != want.image
+                    || comp.domain_min != want.domain_min
+                    || comp.domain_inv_span != want.domain_inv_span
+                    || comp.strength != want.strength
+                    || comp.size != want.size
+                {
+                    *comp = want.clone();
+                }
+            }
+            None => {
+                commands.entity(entity).insert(want.clone());
+            }
+        }
+    }
+}
+
+// ---- Render world 3D LUT pass ----
+
+#[derive(Resource)]
+struct LutPipelines {
+    layout: BindGroupLayoutDescriptor,
+    screen_sampler: Sampler,
+    lut_sampler: Sampler,
+    base: RenderPipelineDescriptor,
+    by_format: HashMap<TextureFormat, CachedRenderPipelineId>,
+    uniform_buf: Buffer,
+    last_uniform: [f32; 8],
+}
+
+#[derive(Component)]
+struct LutPipelineId(CachedRenderPipelineId, TextureFormat);
+
+fn init_lut_pipeline(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
+    let layout = BindGroupLayoutDescriptor::new(
+        "preset_lut_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                uniform_buffer_sized(false, std::num::NonZeroU64::new(32)),
+            ),
+        ),
+    );
+    let screen_sampler = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Nearest,
+        min_filter: FilterMode::Nearest,
+        address_mode_u: AddressMode::ClampToEdge,
+        address_mode_v: AddressMode::ClampToEdge,
+        ..default()
+    });
+    let lut_sampler = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        address_mode_u: AddressMode::ClampToEdge,
+        address_mode_v: AddressMode::ClampToEdge,
+        address_mode_w: AddressMode::ClampToEdge,
+        ..default()
+    });
+    let base = RenderPipelineDescriptor {
+        label: Some("preset_lut_pipeline".into()),
+        layout: vec![layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState { shader: assets.load("embedded://nvforever/lut.wesl"), ..default() }),
+        ..default()
+    };
+    let uniform_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("preset_lut_uniform"),
+        size: 32,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    commands.insert_resource(LutPipelines {
+        layout,
+        screen_sampler,
+        lut_sampler,
+        base,
+        by_format: HashMap::default(),
+        uniform_buf,
+        last_uniform: [f32::NAN; 8],
+    });
+}
+
+fn prepare_lut(
+    mut commands: Commands,
+    cache: Res<PipelineCache>,
+    mut pipelines: ResMut<LutPipelines>,
+    views: Query<(Entity, &ExtractedView, &PresetLut)>,
+) {
+    for (entity, view, lut) in &views {
+        if lut.strength <= 0.0 || lut.image.is_none() || lut.size < MIN_LUT_SIZE as f32 {
+            continue;
+        }
+        let format = view.target_format;
+        let id = match pipelines.by_format.get(&format) {
+            Some(id) => *id,
+            None => {
+                let mut d = pipelines.base.clone();
+                if let Some(f) = d.fragment.as_mut() {
+                    f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
+                }
+                let id = cache.queue_render_pipeline(d);
+                pipelines.by_format.insert(format, id);
+                id
+            }
+        };
+        commands.entity(entity).insert(LutPipelineId(id, format));
+    }
+}
+
+fn lut_pass(
+    view: ViewQuery<(&ViewTarget, &PresetLut, Option<&LutPipelineId>)>,
+    mut pipelines: ResMut<LutPipelines>,
+    cache: Res<PipelineCache>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut ctx: RenderContext,
+) {
+    let (target, lut, pid) = view.into_inner();
+    if lut.strength <= 0.0 || lut.size < MIN_LUT_SIZE as f32 {
+        return;
+    }
+    let Some(pid) = pid else { return };
+    if !crate::ssao::format_matches(target, pid.1) {
+        return;
+    }
+    let Some(gpu_lut) = lut.image.as_ref().and_then(|h| gpu_images.get(h)) else { return };
+    let Some(pipeline) = cache.get_render_pipeline(pid.0) else { return };
+
+    let data: [f32; 8] = [
+        lut.domain_min.x,
+        lut.domain_min.y,
+        lut.domain_min.z,
+        lut.strength.clamp(0.0, 1.0),
+        lut.domain_inv_span.x,
+        lut.domain_inv_span.y,
+        lut.domain_inv_span.z,
+        lut.size,
+    ];
+    if pipelines.last_uniform != data {
+        let mut bytes = [0u8; 32];
+        for (i, v) in data.iter().enumerate() {
+            bytes[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        queue.write_buffer(&pipelines.uniform_buf, 0, &bytes);
+        pipelines.last_uniform = data;
+    }
+
+    let layout = cache.get_bind_group_layout(&pipelines.layout);
+    let post = target.post_process_write();
+    let bind_group = device.create_bind_group(
+        "preset_lut_bind_group",
+        &layout,
+        &BindGroupEntries::sequential((
+            post.source,
+            &pipelines.screen_sampler,
+            &gpu_lut.texture_view,
+            &pipelines.lut_sampler,
+            pipelines.uniform_buf.as_entire_binding(),
+        )),
+    );
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("preset_lut_pass"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: post.destination,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations::default(),
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity_2x2x2() -> String {
+        "\
+# Identity 2x2x2 cube LUT
+TITLE \"Identity\"
+DOMAIN_MIN 0.0 0.0 0.0
+DOMAIN_MAX 1.0 1.0 1.0
+LUT_3D_SIZE 2
+0.0 0.0 0.0
+1.0 0.0 0.0
+0.0 1.0 0.0
+1.0 1.0 0.0
+0.0 0.0 1.0
+1.0 0.0 1.0
+0.0 1.0 1.0
+1.0 1.0 1.0
+"
+        .into()
+    }
+
+    #[test]
+    fn parses_valid_cube_lut_and_encodes_3d_image() {
+        let lut = CubeLut::parse(&identity_2x2x2()).unwrap();
+        assert_eq!(lut.title.as_deref(), Some("Identity"));
+        assert_eq!(lut.size, 2);
+        assert_eq!(lut.entries.len(), 8);
+        assert_eq!(lut.entries[1], [1.0, 0.0, 0.0]);
+        assert_eq!(lut.entries[7], [1.0, 1.0, 1.0]);
+        let img = lut.to_image();
+        assert_eq!(img.texture_descriptor.dimension, TextureDimension::D3);
+        assert_eq!(img.texture_descriptor.size, Extent3d { width: 2, height: 2, depth_or_array_layers: 2 });
+        assert_eq!(img.data.as_ref().unwrap().len(), 8 * 8);
+
+        // UTF-8 BOM, `#` inside TITLE quotes, and Resolve `LUT_3D_INPUT_RANGE` all parse cleanly.
+        let resolve = format!(
+            "\u{FEFF}TITLE \"Film #1\"\nLUT_3D_INPUT_RANGE 0.1 0.9\nLUT_3D_SIZE 2\n{}",
+            "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n"
+        );
+        let parsed = CubeLut::parse(&resolve).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("Film #1"));
+        assert_eq!(parsed.domain_min, [0.1; 3]);
+        assert_eq!(parsed.domain_max, [0.9; 3]);
+    }
+
+    #[test]
+    fn rejects_invalid_cube_luts_and_path_traversal() {
+        assert!(CubeLut::parse("LUT_1D_SIZE 32\n0 0 0\n").unwrap_err().contains("1D"));
+        assert!(CubeLut::parse("LUT_3D_SIZE 1\n0 0 0\n").unwrap_err().contains("out of range"));
+        assert!(CubeLut::parse("LUT_3D_SIZE 66\n").unwrap_err().contains("out of range"));
+        assert!(CubeLut::parse("LUT_3D_SIZE 2\n0 0 0\n").unwrap_err().contains("expected 8"));
+        assert!(CubeLut::parse("DOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").is_err());
+
+        assert_eq!(validate_lut_rel_path("mojave.cube").unwrap(), "mojave.cube");
+        assert_eq!(validate_lut_rel_path("luts\\warm.CUBE").unwrap(), "luts/warm.CUBE");
+        assert!(validate_lut_rel_path("").is_err());
+        assert!(validate_lut_rel_path("../secret.cube").is_err());
+        assert!(validate_lut_rel_path("C:\\Windows\\a.cube").is_err());
+        assert!(validate_lut_rel_path("/etc/a.cube").is_err());
+        assert!(validate_lut_rel_path("not_a_lut.toml").is_err());
+    }
+
+    #[test]
+    fn lut_shader_composes_cleanly() {
+        let modules = vec![
+            (
+                "embedded://bevy_core_pipeline/fullscreen_vertex_shader.wesl".into(),
+                "struct FullscreenVertexOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }".into(),
+            ),
+            ("embedded://nvforever/lut.wesl".into(), include_str!("lut.wesl").into()),
+        ];
+        let wgsl = crate::mesh_blend_shader_tests::compose(&modules, "embedded://nvforever/lut.wesl", &[]);
+        assert!(wgsl.contains("textureSampleLevel"), "composed lut.wesl missing textureSampleLevel");
+    }
+}

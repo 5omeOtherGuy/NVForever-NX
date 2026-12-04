@@ -901,12 +901,14 @@ impl Game<'_> {
         self.jip_event("reloadweapon", Some(actor), vec![XVal::Ref(weapon.0)])
     }
 
-    /// The main-loop callbacks due this frame (`Game::tick`).
+    /// The main-loop callbacks due this frame (`Game::tick`, `Game::page_tick`).
     pub(crate) fn run_main_loop(&mut self) {
         if self.jip.main_loop.is_empty() {
             return;
         }
-        let menu = self.menu.is_some() || self.dialogue.is_some();
+        // A page standing in for a menu (the pause menu's Mods page) is menu mode, as
+        // the original's start menu is.
+        let menu = self.menu.is_some() || self.page_menu.is_some() || self.dialogue.is_some();
         let want = if menu { 2 } else { 1 };
         let frame = self.frame;
         let due: Vec<(MainLoop, Option<Arc<Registrar>>)> = self

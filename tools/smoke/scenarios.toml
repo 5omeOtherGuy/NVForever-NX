@@ -9895,10 +9895,11 @@ expect = [
 [[scenario]]
 name = "aid-hardcore"
 source = "aid leftovers (docs/spec-notes/aid-items.md §11): Hardcore needs, their stage effects, water lowering dehydration and a sleep lowering sleep deprivation"
+note = "15:00, not 22:00 (#5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage, `fnvtool ai day`), and activating a bed someone lies in talks to them; from 14:00 to 22:00 he keeps to his chair, so the three hours' sleep (to 18:00) has the bed free. The script aid sets the needs, so the hour changes none of the figures"
 areas = ["aid", "wait", "hardcore"]
 paths = ["crates/fnv-game/src/needs.rs", "crates/fnv-game/src/aid.rs", "crates/fnv-game/src/data.rs", "engine/nvf-play/src/aid.rs", "engine/nvf-play/src/wait.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_GIVE = "000151A3:1", NVF_PLAY_TEST_SCRIPT = "3:hardcore:1,3.2:set_av:player:Dehydration:205,3.4:set_av:player:SleepDeprivation:250", NVF_PLAY_TEST_DROP = "8:000151A3:use", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=3,24.5:accept" }
-args = ["--cell", "GSHouseInterior03", "--play", "--hour", "22", "--no-voice"]
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15", "--no-voice"]
 run_seconds = 32
 expect = [
   "test aid: Hardcore mode on",

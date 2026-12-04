@@ -716,6 +716,8 @@ impl App {
                 }
             });
         }
+        // The temporary folders of installs a launcher stopped before they ended (#5395).
+        std::thread::spawn(|| crate::fomod::sweep_stale_temps(&std::env::temp_dir(), crate::fomod::process_alive));
         // Test aid: NVF_LAUNCHER_PAGE=mods opens the mod page for a layout shot.
         if std::env::var("NVF_LAUNCHER_PAGE").ok().as_deref() == Some("mods") {
             app.page = Page::Mods;

@@ -13,7 +13,7 @@
 //!   the activator speaks for itself, in its own voice type (TACT VNAM), except that a
 //!   script's `StartConversation player` (a force greet) finding no line of the activator's own then says
 //!   the dead actor's lines through it, and from then on the player's own talk to it too
-//!   (`RefExtra::dead_voice`, cleared when a script sets another actor) [design: Hoover Dam's control panel, whose lines are
+//!   (`RefExtra::dead_voice`, cleared when a script sets another actor or none, kept for the same one) [design: Hoover Dam's control panel, whose lines are
 //!   all Yes Man's, would otherwise never open, and No Gods, No Masters would stay at
 //!   stage 10; whether the original does is
 //!   observer check 5689-dead-talking-actor] [documented:

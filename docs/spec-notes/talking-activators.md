@@ -67,10 +67,11 @@ package aimed at one: `a_dialogue_package_aimed_at_a_talking_activator_talks_to_
   a living one (the mark is cleared when a script sets another actor or none, kept when the
   same actor is set again, and not cleared if the body is resurrected and dies again [design]):
   leaving the conversation early and talking again picks the greeting a plain
-  greet of him picks (for Yes Man a Goodbye line, which ends at once; his topics come only from
-  the box's own force greet [observed: chain dam-panel-yes-man-dead, for the talk after
-  stage 20; the talk after an early leave, before stage 20, is run by no chain, so a player who
-  leaves early may need the box's button again: unverified]). The player's first
+  greet of him picks (for Yes Man a Goodbye line, which ends with that line and offers no topics;
+  his topics come only from the box's own force greet [observed: the greeting's record carries
+  the Goodbye flag; chain dam-panel-yes-man-dead shows only that the talk after stage 20 opens
+  a line, not how it ends; the talk after an early leave, before stage 20, is run by no chain,
+  so a player who leaves early may need the box's button again: unverified]). The player's first
   use of an activator no script has made speak still gets nothing. What the original does: observer check
   5689-dead-talking-actor.
 - **No talking actor set yet**: a talking activator no SetTalkingActivatorActor has

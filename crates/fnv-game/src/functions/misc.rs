@@ -461,7 +461,7 @@ pub fn show_trait_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 pub fn show_barter_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let merchant = ctx.subject()?;
     let discount = a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32;
-    g.barter_requests.push(crate::game::BarterRequest { merchant, discount });
+    g.barter_requests.push(crate::game::BarterRequest { merchant, discount, opened_in_game: true });
     open(g, menus::BARTER)
 }
 

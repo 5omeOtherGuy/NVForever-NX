@@ -1236,6 +1236,8 @@ pub struct MenuPicks {
 pub struct BarterRequest {
     pub merchant: FormId,
     pub discount: i32,
+    /// The caller synchronously opened the script menu before the engine draws it.
+    pub opened_in_game: bool,
 }
 
 /// A script's request to raise the Pip-Boy on a page (`open`: its menu code, 1002
@@ -6108,6 +6110,17 @@ impl<'a> Game<'a> {
     /// hypothesis: a second menu replaces the first].
     pub fn open_menu(&mut self, code: u16) {
         if self.menu != Some(code) {
+            // ShowBarterMenu can reach this before the engine consumes its request.
+            // Prepare at dispatch so both callers see evaluated tiles in their handlers.
+            if matches!(code, menus::CONTAINER | menus::BARTER) {
+                let report = crate::ui_loading::prepare_opening(self, code);
+                for change in report.changes {
+                    tracing::info!("ui: {change}");
+                }
+                for warning in report.warnings {
+                    tracing::warn!("ui: {warning}");
+                }
+            }
             self.menu = Some(code);
             self.hud_cursor_menu_opened();
             self.emit(EventKind::MenuOpened { menu: code });
@@ -6354,13 +6367,12 @@ impl<'a> Game<'a> {
         let m = self.menu.take()?;
         self.other.jip9.invalidate_cursor_warp();
         if m == menus::TUTORIAL {
-            // The menu under it is the open one again (`Game::show_tutorial`).
+            // The underlying menu was open throughout the tutorial.
+            self.menu = self.menu_under.take();
             self.tutorial.clear();
             self.emit(EventKind::MenuClosed { menu: m });
             self.jip_menu_event("menuclose", m);
-            if let Some(under) = self.menu_under.take() {
-                self.open_menu(under);
-            } else if !self.boxes.is_empty() {
+            if self.menu.is_none() && !self.boxes.is_empty() {
                 self.open_menu(menus::MESSAGE);
             }
             return Some(m);

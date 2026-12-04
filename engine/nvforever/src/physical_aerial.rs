@@ -552,7 +552,7 @@ mod tests {
     /// of a point's light hidden at least, at `distance` game units along a ray whose
     /// direction rises `ray_y` (Bevy y), under the weather's fog (`near`, `far`, `power`,
     /// `alpha`), the preset's `aerial_strength` and the clear-air weight `clear_air`.
-    const AIR_FLOOR_SHARE: f32 = 0.9;
+    const AIR_FLOOR_SHARE: f32 = 0.6;
     const AIR_FLOOR_START: f32 = 30_000.0;
     const AIR_FLOOR_FULL: f32 = 80_000.0;
     const AIR_FLOOR_RISE_START: f32 = 8_000.0;
@@ -589,7 +589,7 @@ mod tests {
             "letrise=max(ray_dir.y,0.0)*cur_d;",
             "letlow_air=1.0-smoothstep(AIR_FLOOR_RISE_START,AIR_FLOOR_RISE_END,rise);",
             "letfloor_hidden=select(0.0,pow(floor_fog_t,fog_power),floor_fog_t>0.0)*fog_alpha*AIR_FLOOR_SHARE*smoothstep(AIR_FLOOR_START,AIR_FLOOR_FULL,cur_d)*low_air*clear_air;",
-            "iffloor_t<phys_t{phys_l*=(1.0-floor_t)/max(1.0-phys_t,1e-4);phys_t=floor_t;}",
+            "iffloor_t<phys_t{phys_l+=weather_fog_rgb*(phys_t-floor_t);phys_t=floor_t;}",
         ] {
             assert!(src.contains(line), "shader: {line}");
         }

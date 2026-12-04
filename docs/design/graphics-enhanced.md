@@ -4913,9 +4913,9 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   (sky.rs `physical_horizon_color`), so far land fades into the sky behind it.
   The physical aerial perspective (`physical_aerial.rs`, `physical_aerial_lut.wesl`) keeps
   the clear air near the camera thin (`near_clarity`, the first ~34,000 units) and, from
-  30,000 to 80,000 units on, hides far land at least `AIR_FLOOR_SHARE` (0.9) of what the
-  weather's own fog curve (WTHR fog near, far, power) hides at that distance, in the colour
-  of the ray's own air, and only in the low air (none once the ray has risen 20,000 units)
+  30,000 to 80,000 units on, hides far land at least `AIR_FLOOR_SHARE` (0.6) of what the
+  weather's own fog curve (WTHR fog near, far, power) hides at that distance, the added part in the
+  dome's horizon colour, and only in the low air (none once the ray has risen 20,000 units)
   [design]. Without that floor a range 250,000 units away kept about 0.73 of its light in
   NVWastelandClear, whose fog (far 200,000, power 0.6) hides it all; the air's own optics
   at the LUT's scale (1/6,000 km per unit times the weather's and preset's factors, about

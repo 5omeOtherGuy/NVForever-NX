@@ -64,7 +64,7 @@ const TWILIGHT_AIR_SHARE: f32 = 0.8;
 // AIR_FLOOR_START game units (none) to AIR_FLOOR_FULL (all of the share, a smoothstep), and
 // only in the low air: none once the ray has risen AIR_FLOOR_RISE_END units above the eye,
 // all of it below AIR_FLOOR_RISE_START (a smoothstep) [design].
-const AIR_FLOOR_SHARE: f32 = 0.9;
+const AIR_FLOOR_SHARE: f32 = 0.6;
 const AIR_FLOOR_START: f32 = 30000.0;
 const AIR_FLOOR_FULL: f32 = 80000.0;
 const AIR_FLOOR_RISE_START: f32 = 8000.0;
@@ -227,9 +227,8 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         phys_l = mix(phys_l, weather_fog_rgb * (1.0 - phys_t), twilight * TWILIGHT_AIR_SHARE);
         // The far air floor (constants above): the clear air near the camera stays as thin as
         // the scattering integral and `near_clarity` make it, but far land is hidden at least
-        // as the weather's own fog distance says, in the colour of this ray's own air (its
-        // in-scatter over what it hides, which the scattering integral converges to: the sky's
-        // horizon in this direction), so far ranges fade into the horizon.
+        // as the weather's own fog distance says, the added part in the dome's horizon colour,
+        // so far ranges fade into the horizon.
         let floor_fog_t = clamp((cur_d * aerial_strength - fog_near) / max(fog_far - fog_near, 1.0), 0.0, 1.0);
         let rise = max(ray_dir.y, 0.0) * cur_d;
         let low_air = 1.0 - smoothstep(AIR_FLOOR_RISE_START, AIR_FLOOR_RISE_END, rise);
@@ -237,7 +236,11 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
             * smoothstep(AIR_FLOOR_START, AIR_FLOOR_FULL, cur_d) * low_air * clear_air;
         let floor_t = 1.0 - floor_hidden;
         if floor_t < phys_t {
-            phys_l *= (1.0 - floor_t) / max(1.0 - phys_t, 1e-4);
+            // The added part takes the dome's horizon colour (`weather_fog_rgb`), not the thin
+            // air's own in-scatter scaled up: over a short path that is a saturated blue, and
+            // scaled to the floor it drew far ranges brighter and bluer than the horizon they
+            // should fade into [observed: Goodsprings toward New Vegas at 17:00, 2026-12-04].
+            phys_l += weather_fog_rgb * (phys_t - floor_t);
             phys_t = floor_t;
         }
 

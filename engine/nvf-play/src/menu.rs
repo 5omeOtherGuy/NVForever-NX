@@ -1619,6 +1619,40 @@ mod wheel_hold_tests {
     }
 
     #[test]
+    fn container_menu_category_keys_and_wheel_work_without_tile_targets() {
+        let run_key = |key: KeyCode| {
+            let mut app = App::new();
+            let mut model = MenuModel::test_empty(Mode::Container(FormId(0x100)));
+            model.focus = Side::Player;
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(key);
+            app.insert_resource(keys)
+                .insert_resource(ActiveMenu(Some(model)))
+                .insert_resource(FreshMenu(false))
+                .add_message::<MenuInput>()
+                .add_systems(Update, menu_keys);
+            app.update();
+            app.world_mut()
+                .resource_mut::<bevy::ecs::message::Messages<MenuInput>>()
+                .drain()
+                .map(|event| event.0)
+                .collect::<Vec<_>>()
+        };
+        let at = crate::pad::at_menu(crate::script::MENU_CONTAINER);
+        for (key, button, step) in [
+            (KeyCode::BracketLeft, GamepadButton::DPadLeft, -1),
+            (KeyCode::BracketRight, GamepadButton::DPadRight, 1),
+        ] {
+            let category = vec![Command::Category(Side::Player, step)];
+            assert_eq!(run_key(key), category);
+            assert_eq!(run_key(crate::pad::menu_key_at(button, at).unwrap()), category);
+        }
+        assert_eq!(run_key(KeyCode::KeyD), vec![Command::Focus(Side::Container)]);
+        assert_eq!(Command::wheel(Some(Side::Player), -1), Command::Category(Side::Player, 1));
+        assert_eq!(Command::wheel(None, -1), Command::Scroll(1));
+    }
+
+    #[test]
     fn wasd_as_arrow_keys_switches_barter_columns_and_steps_quantity_only_when_enabled() {
         let run_barter_key = |wasd: bool, key: KeyCode| -> Vec<Command> {
             let mut app = App::new();

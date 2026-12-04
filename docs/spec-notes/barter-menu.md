@@ -480,6 +480,34 @@ What the tile path does with these, and where it differs:
     `tiles-container`'s `card_*` shots hold them (a weapon, armour, an aid item).
 
 
+### Optional ContainerMenu filter arrows (#5938)
+
+[documented] The Nexus release page describes Barter Categories Icons 0.1.8 as
+“Replaces vanilla text barter and container categories with icons.”
+[Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)
+
+[documented] The deployed plain-text NVSE startup script `gr_BarterCategories.txt` reports
+version 0.1.8. Its menu-open handler calls `BarterCategories/UnloadDefaultComponents.txt`,
+the deployed plain-text NVSE script containing the following verbatim ContainerMenu calls
+in script order.
+
+~~~text
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_LeftFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_RightFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_LeftFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_RightFilterArrow"
+~~~
+
+The handler then calls `BarterCategories/InjectCategories.txt` to inject a
+category icon strip under each pane. The implementation details come from the deployed
+loose scripts and XML. No DLL or third-party C++ implementation source was consulted.
+
+[design] Tiled ContainerMenu treats these four filter arrows as optional. An
+arrow present in the tree keeps its existing click, hover and wheel behavior.
+The normal required paths and row template still control fallback. This
+change applies to ContainerMenu, while BarterMenu retains its own required
+filter arrows.
+
 ## 9. The barter menu from its file (issue #1468)
 
 [design: `engine/nvf-play/src/tiles/barter_menu.rs`, `tiles/vanilla.rs`] With

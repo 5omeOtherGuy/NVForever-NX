@@ -3444,7 +3444,8 @@ pub(crate) fn sync(
         if c.remember_history != tweaks.remember_console_history {
             c.remember(tweaks.remember_console_history);
         }
-        if tweaks.console_output_file && !c.auto_output_done {
+        // A benchmark's play mode writes no file into the home (#5421).
+        if tweaks.console_output_file && !c.auto_output_done && !crate::benchmark_run() {
             c.auto_output();
         }
     }

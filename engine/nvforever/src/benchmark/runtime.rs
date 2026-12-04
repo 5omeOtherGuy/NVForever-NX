@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 const MAX_FRAMES: usize = 250_000;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// A battle scene's process starts the play mode (its scripts, actors and loading screen)
+/// before its first cells count as loaded [our choice: the stress battle's play start
+/// took far longer than a route's load, docs/design/stress-tests.md].
+const BATTLE_LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const GPU_DRAIN: Duration = Duration::from_millis(500);
 /// Frames drawn with the black cover up before a shared process leaves a scene, as many
 /// as the play mode's loading screen shows before its travel (`nvf_play::loading`).
@@ -27,7 +31,7 @@ pub(crate) struct Runtime {
     /// When the scene began loading: the process's launch for the first, the travel
     /// into it for the others.
     launched: Instant,
-    phase: Phase,
+    pub(super) phase: Phase,
     load_s: f64,
     warmup_s: f64,
     conditions: Option<Conditions>,
@@ -38,6 +42,11 @@ pub(crate) struct Runtime {
     cover: Option<Entity>,
     /// The pipeline gate's render frames when the scene began loading.
     gate_frames: u32,
+    /// The view the path asks for now: its first key until measuring, then the pose of the
+    /// frame (a battle scene's free camera takes it, `battle::drive`).
+    pub(super) view: Waypoint,
+    /// A battle scene's staging and tallies, once staged (`battle::drive`).
+    pub(super) battle: Option<super::battle::Tally>,
     /// A settings sweep's measurement window, while one is open ([`Phase::Sweep`]).
     window: Option<SweepWindow>,
 }
@@ -52,7 +61,7 @@ struct SweepWindow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Phase {
+pub(super) enum Phase {
     Loading,
     Warmup(Instant),
     Measuring {
@@ -278,7 +287,10 @@ impl Runtime {
     }
 
     pub(super) fn new(job: Job, launched: Instant) -> Self {
+        let view = job.scenes[0].scene.waypoints[0];
         Self {
+            view,
+            battle: None,
             job,
             index: 0,
             launched,
@@ -295,8 +307,30 @@ impl Runtime {
         }
     }
 
-    fn scene(&self) -> &Scene {
+    pub(super) fn scene(&self) -> &Scene {
         &self.job.scenes[self.index].scene
+    }
+
+    /// The run is over, or failed.
+    pub(super) fn done(&self) -> bool {
+        self.phase == Phase::Done
+    }
+
+    /// End the run with `why` (a battle scene's staging that failed).
+    pub(super) fn fail(&mut self, exit: &mut MessageWriter<AppExit>, why: String) {
+        let id = self.scene().id.clone();
+        self.phase = Phase::Done;
+        exit.write(exit_status(Err(format!("{id}: {why}"))));
+    }
+
+    /// End the run for a data error (`why`): a scene-folder job writes its scene as skipped
+    /// (`Job::skip`, #5088), any other fails.
+    pub(super) fn fail_or_skip(&mut self, exit: &mut MessageWriter<AppExit>, why: String) {
+        if !self.job.skips_data_errors() {
+            return self.fail(exit, why);
+        }
+        self.phase = Phase::Done;
+        exit.write(self.job.skip(&why));
     }
 
     /// Go on to the next scene: its keys, a new load clock and nothing measured yet;
@@ -308,6 +342,8 @@ impl Runtime {
         self.phase = Phase::Loading;
         self.load_s = 0.0;
         self.warmup_s = 0.0;
+        self.view = self.job.scenes[self.index].scene.waypoints[0];
+        self.battle = None;
         self.conditions = None;
         self.frames.clear();
         self.gpu_samples.clear();
@@ -413,6 +449,7 @@ impl Runtime {
                 frames,
                 gpu_samples: std::mem::take(&mut self.gpu_samples),
                 workload: self.job.torture.map(super::torture::Workload::descriptor),
+                battle: self.battle.as_ref().map(super::battle::Tally::outcome).transpose()?,
             },
         )
     }
@@ -438,9 +475,25 @@ pub(super) struct Inputs<'w, 's> {
     simulation: Option<Res<'w, super::torture::Simulation>>,
     stored: Option<Res<'w, StoredSettings>>,
     quality: Option<Res<'w, QualityApplied>>,
+    /// The play mode's (a battle scene's process, #5421): its loading screen, physics and
+    /// state.
+    play_loading: Option<Res<'w, nvf_play::loading::Loading>>,
+    phys: Option<Res<'w, nvf_play::phys::PhysState>>,
+    play_state: Option<Res<'w, State<nvf_play::PlayState>>>,
+    free_cam: Option<Res<'w, nvf_play::free_cam::FreeCam>>,
 }
 
 impl Inputs<'_, '_> {
+    /// The play mode's own loading is done: its loading screen down, the physics' cells
+    /// in, playing (the stress battle aid's condition, nvf-play `stress.rs`). True without
+    /// the play mode.
+    fn play_ready(&self) -> bool {
+        let Some(state) = self.play_state.as_ref() else { return true };
+        *state.get() == nvf_play::PlayState::Playing
+            && self.play_loading.as_ref().is_none_or(|l| !l.active())
+            && self.phys.as_ref().is_some_and(|p| p.loading_done())
+    }
+
     fn conditions(
         &self,
         msaa_samples: u32,
@@ -512,10 +565,17 @@ pub(super) fn tick(
     let result = (|| -> Result<(), String> {
         match run.phase {
             Phase::Loading => {
-                if now - run.launched >= LOAD_TIMEOUT {
+                let battle = run.job.battle();
+                let timeout = if battle { BATTLE_LOAD_TIMEOUT } else { LOAD_TIMEOUT };
+                if now - run.launched >= timeout {
                     return Err("benchmark start cell loading timed out".into());
                 }
-                if run.job.synthetic() || (inputs.streamer.settled && inputs.lod.gen_pending() == 0)
+                // A battle scene's warm-up begins once the play mode's own loading is done:
+                // its first frame stages the battle (`battle::drive`).
+                if run.job.synthetic()
+                    || (inputs.streamer.settled
+                        && inputs.lod.gen_pending() == 0
+                        && (!battle || inputs.play_ready()))
                 {
                     run.load_s = (now - run.launched).as_secs_f64();
                     run.phase = Phase::Warmup(now);
@@ -527,7 +587,11 @@ pub(super) fn tick(
                 if elapsed > warmup + LOAD_TIMEOUT.as_secs_f64() {
                     return Err("benchmark render pipeline warmup timed out".into());
                 }
+                // A battle scene measures once its battle is staged and the free camera holds
+                // the view (`battle::drive`).
                 if elapsed >= warmup
+                    && (!run.job.battle()
+                        || (run.battle.is_some() && inputs.free_cam.as_ref().is_some_and(|f| f.on)))
                     && pipelines_ready(
                         inputs.pipelines.frames(),
                         run.gate_frames,
@@ -579,6 +643,7 @@ pub(super) fn tick(
                 let elapsed = (now - start).as_secs_f64();
                 let key = run.scene().pose(elapsed);
                 pose(&mut transform, &mut cam, key);
+                run.view = key;
                 run.phase = if elapsed >= run.scene().duration() {
                     Phase::Drain { start, end: now }
                 } else {
@@ -590,7 +655,10 @@ pub(super) fn tick(
             }
             Phase::Drain { start, end } => {
                 run.gpu(&inputs, start, end);
-                if now - end >= GPU_DRAIN {
+                // A battle scene's standing at the end is taken on the first drain frame
+                // (`battle::drive`, after this system).
+                let tallied = !run.job.battle() || run.battle.as_ref().is_some_and(|t| t.ended());
+                if now - end >= GPU_DRAIN && tallied {
                     run.save()?;
                     if run.job.scenes[run.index].screenshot.is_some() {
                         // The overlay goes this frame (below); the capture the next.
@@ -836,9 +904,10 @@ mod tests {
     #[test]
     fn a_shared_process_covers_only_the_change_between_scenes() {
         let launched = Instant::now();
-        let mut run = Runtime::new(super::super::test_job("all", Process::Shared), launched);
+        // The stock suite's world routes: all but the battle, which runs alone (#5421).
+        let mut run = Runtime::new(super::super::shared_routes_job(), launched);
         let scenes = run.job.scenes.len();
-        assert_eq!(scenes, 5);
+        assert_eq!(scenes, 7);
         // The first scene loads as a fresh process does: no cover.
         assert!(!cover_up(Phase::Loading, 0));
         for phase in [

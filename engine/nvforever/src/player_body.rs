@@ -186,6 +186,15 @@ pub fn glance_ease(t: f32) -> f32 {
     e * e * (3.0 - 2.0 * e)
 }
 
+/// The turn of the view about the eye, game space: heading about the up axis, then pitch about the right
+/// axis, as the camera is turned (`space::look_rotation`). Not the shortest arc from the heading's
+/// direction to the view's, which carries a roll about the view line once the view is both turned and
+/// pitched: the glance's shift and turn, made in this frame, were rolled off the camera's.
+pub fn look_frame(forward: Vec3) -> Quat {
+    let forward = forward.normalize_or(Vec3::Y);
+    Quat::from_rotation_z(-forward.x.atan2(forward.y)) * Quat::from_rotation_x(forward.z.clamp(-1.0, 1.0).asin())
+}
+
 /// Where the Pip-Boy clip is shown at `t` seconds into it with movement inertia: eased into
 /// its hold at the `Hit` key and out of it, so the arm settles there and sets off from rest
 /// (a cubic with the clip's own speed at the far ends, none at the hold); without, the clip
@@ -3832,13 +3841,21 @@ fn keep_sights_facing(a: &mut Animator, spine: usize) -> f32 {
 fn place_lens(rig: &Rig, eye: Vec3, forward: Vec3, k: f32, shift: Vec2, ahead: f32, turn: Quat, transforms: &mut Query<&mut Transform>) {
     let Some([outer, inner]) = rig.lens else { return };
     let Ok(root) = transforms.get(rig.root).copied() else { return };
-    let at = Transform { translation: eye, rotation: Quat::from_rotation_arc(Vec3::Y, forward.normalize_or(Vec3::Y)), scale: Vec3::ONE };
-    let local = Transform::from_matrix(at.to_matrix().inverse() * root.to_matrix());
-    for (e, t) in [(outer, at), (inner, Transform { translation: Vec3::new(shift.x, ahead, shift.y), rotation: turn, scale: Vec3::new(k, 1.0, k) }), (rig.root, local)] {
+    let [at, lens, local] = lens_nodes(eye, forward, root, k, shift, ahead, turn);
+    for (e, t) in [(outer, at), (inner, lens), (rig.root, local)] {
         if let Ok(mut m) = transforms.get_mut(e) {
             *m = t;
         }
     }
+}
+
+/// The lens nodes' transforms ([`place_lens`]): the outer node at the eye in the camera's own frame
+/// ([`look_frame`]), the inner one's scale, shift and turn made in that frame, and the rig's root under them
+/// keeping its world place.
+fn lens_nodes(eye: Vec3, forward: Vec3, root: Transform, k: f32, shift: Vec2, ahead: f32, turn: Quat) -> [Transform; 3] {
+    let at = Transform { translation: eye, rotation: look_frame(forward), scale: Vec3::ONE };
+    let local = Transform::from_matrix(at.to_matrix().inverse() * root.to_matrix());
+    [at, Transform { translation: Vec3::new(shift.x, ahead, shift.y), rotation: turn, scale: Vec3::new(k, 1.0, k) }, local]
 }
 
 /// Pose the third-person rig with a furniture clip alone and place it at `root`
@@ -5398,6 +5415,42 @@ mod tests {
         const { assert!(GLANCE_SCALE < 1.0 && GLANCE_SCALE > 0.3) };
         const { assert!(GLANCE_SHIFT.x < 0.0 && GLANCE_SHIFT.y < 0.0) };
         
+    }
+
+    /// The glance's shift and turn are made in the camera's own frame at any heading and pitch, so the raised
+    /// Pip-Boy keeps its place in the view looking up or down: the lens frame was the shortest arc from the
+    /// heading's direction to the view's, which is rolled about the view line once the view is both turned
+    /// and pitched (seen with the glance raised at a heading and pitch other than level, #5573).
+    #[test]
+    fn the_glance_lens_frame_is_the_cameras_own_at_any_heading_and_pitch() {
+        let (shift, ahead, turn) = (Vec2::new(-9.0, -7.0), 3.0, Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.2));
+        // The screen's middle in the view's frame (the arm hangs from `Bip01 Looking` and `Camera1st`, which
+        // turn with the view's pitch, so it is the same there at any pitch): the rig's root is put there, and
+        // where the lens puts that point is read in the camera's frame.
+        let place = |heading_deg: f32, pitch_deg: f32| {
+            let (h, p) = (heading_deg.to_radians(), pitch_deg.to_radians());
+            let forward = Vec3::new(p.cos() * h.sin(), p.cos() * h.cos(), p.sin());
+            let eye = Vec3::new(100.0, -40.0, 120.0);
+            // The camera's rotation (`nvf_play::space::look_rotation`'s, in game space).
+            let camera = Quat::from_rotation_z(-h) * Quat::from_rotation_x(p);
+            let root = Transform { translation: eye + camera * Vec3::new(-6.0, 25.0, -12.0), rotation: camera, scale: Vec3::ONE };
+            let [at, lens, local] = lens_nodes(eye, forward, root, 0.8, shift, ahead, turn);
+            let world = at.to_matrix() * lens.to_matrix() * local.to_matrix() * Vec4::new(0.0, 0.0, 0.0, 1.0);
+            (at.rotation, camera, camera.inverse() * (world.truncate() - eye), forward)
+        };
+        let (_, _, level, _) = place(0.0, 0.0);
+        for heading in [0.0, 90.0, 37.0, 200.0] {
+            for pitch in [60.0, -60.0, 30.0, -80.0, 0.0] {
+                let (at, camera, in_camera, forward) = place(heading, pitch);
+                // Axis by axis (`angle_between` loses its digits in f32 near zero).
+                for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                    assert!((at * axis).distance(camera * axis) < 1e-4, "heading {heading}, pitch {pitch}: the lens frame's {axis} is off the camera's: {} against {}", at * axis, camera * axis);
+                }
+                assert!((at * Vec3::Y).distance(forward) < 1e-4);
+                // Where the screen sits against the eye does not depend on where the view looks.
+                assert!((in_camera - level).length() < 1e-3, "heading {heading}, pitch {pitch}: the screen's middle sits at {in_camera}, level {level}");
+            }
+        }
     }
 
     #[test]

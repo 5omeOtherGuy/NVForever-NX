@@ -963,7 +963,7 @@ fn follow_pointer(
                 }
                 static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 if up && FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(90) {
-                    info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch)", face.yaw.to_degrees(), face.pitch.to_degrees());
+                    info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch; the view looks {:.0} degrees up; the screen's middle {:.0} right, {:.0} ahead, {:.0} up)", face.yaw.to_degrees(), face.pitch.to_degrees(), (at.rotation() * Vec3::NEG_Z).y.clamp(-1.0, 1.0).asin().to_degrees(), next.centre[0], next.centre[1], next.centre[2]);
                 }
             }
             _ if !turning && *face != nvf_play::pipboy::glance::GlanceFace::default() => *face = default(),

@@ -330,6 +330,30 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
     let zero = XVal::Num(0.0);
     let actor = subject.filter(|&a| g.itr_is_actor(a));
     let v = match name {
+        "getlimbgonetype" | "setdismemberedlimbvelocity" | "setdismlimbvel" => {
+            let location = match args.first() {
+                Some(XVal::Num(n)) if (0.0..=14.0).contains(n) && n.fract() == 0.0 => *n as i32,
+                _ => return Some(Ok(zero)),
+            };
+            let Some(actor) = subject.filter(|&r| g.itr_is_actor(r) || g.def_following(r, |_| false).is_some()) else {
+                return Some(Ok(zero));
+            };
+            let Some(extra) = g.extra.get_mut(&actor) else { return Some(Ok(zero)) };
+            let Some(&exploded) = extra.limbs_gone.get(&location) else { return Some(Ok(zero)) };
+            if name == "getlimbgonetype" {
+                XVal::Num(if exploded { 2.0 } else { 1.0 })
+            } else {
+                let [Some(XVal::Num(x)), Some(XVal::Num(y)), Some(XVal::Num(z))] = [args.get(1), args.get(2), args.get(3)] else {
+                    return Some(Ok(zero));
+                };
+                let velocity = [*x as f32, *y as f32, *z as f32];
+                if !velocity.iter().all(|v| v.is_finite()) {
+                    return Some(Ok(zero));
+                }
+                extra.dismembered_limb_velocity.insert(location, velocity);
+                one
+            }
+        }
         // ---- fall damage ----
         // `[actor]`: the actor's override, else the global multiplier, 1 when unset
         // [documented: GetFallDamageMult].

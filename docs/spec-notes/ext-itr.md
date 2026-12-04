@@ -186,3 +186,29 @@ others (the rows above say how). What still differs, explained:
   navmesh answerer (`nav_ask`, §9); in a game run the engine's navmesh answers.
 - `perkblockers.wildwasteland.kind.1`: an index past the end is a script error in the game
   (no row) and 0 in NVForever's VM (an extra row): the VM's array reads, not ITR.
+
+## ITR limb state and velocity (#5725)
+
+No plugin DLL or C++ source code was consulted.
+
+- [observed] In GSProspectorSaloonInterior on 2026-12-04 (FNV 1.4.0.525,
+  xNVSE 6.4.9, ITR NVSE 20300/2.3.0), GetCommandOpcode identified
+  GetLimbGoneType as 0x40E6 (16614) and SetDismemberedLimbVelocity as
+  0x40DB (16603). See [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json).
+- [documented] GECK names the third KillActor argument `CauseOfDeath`.
+  [GECK KillActor](https://geckwiki.com/index.php?title=KillActor)
+- [observed] GetLimbGoneType returned 0 for intact limbs 0, 1 and 2 and
+  for invalid indices -1 and 99. The probe ran `rT.KillActor rP 1 1`
+  on Trudy with limb `1` (head) and `CauseOfDeath = 1`.
+  The subsequent `GetLimbGoneType 1` returned `2`.
+  The remaining tested limbs 0, 2, 3 and 4 returned 0.
+  SetDismemberedLimbVelocity returned 0 for an intact limb and 1 for a gone limb.
+- [design] Use GetHitLocation indices 0 through 14 and the saved per-actor
+  severed/exploded flags. Encode a severed limb as 1 [design] and an
+  exploded limb as 2 [observed for Trudy's head]. Use the seeded actor pick
+  for LVLN and LVLC placements. Missing callers and other forms return 0.
+- [design] SetDismLimbVel is an alias. Keep the last finite three-axis velocity
+  for each gone limb in session state and clear it when resurrection restores
+  the limb. Accept the optional integer arguments and leave their effects
+  undefined in NVForever. The session record is available to a physics
+  consumer. This patch does not apply it to rendered debris.

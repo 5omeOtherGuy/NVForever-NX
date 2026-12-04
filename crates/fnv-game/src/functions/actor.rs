@@ -474,6 +474,11 @@ pub fn damage_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     {
         return none();
     }
+    let amount = if code == crate::actor_values::HEALTH {
+        g.itr_health_damage(r, None, amount)
+    } else {
+        amount
+    };
     let is_limb = crate::actor_values::LIMB_CONDITIONS.contains(&code);
     let limb_before = if is_limb { Some(actor_value(g, r, code)?) } else { None };
     let mut d = damage(g, r, code) + amount;
@@ -539,7 +544,7 @@ pub fn get_dead(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
 /// `actor.KillActor [killer] [limb] [cause]`: the actor dies at once; its OnDeath blocks
 /// run when the calling script has finished [hypothesis: `Game::on_death`], and the kill counts for GetDeadCount of its base (`Game::kill`,
 /// shared with combat deaths). The cause is what GetCauseofDeath then reads [documented:
-/// GECK wiki KillActor, "See GetCauseofDeath for death values"]. A limb given (≥ 0) is
+/// GECK wiki KillActor, "See GetCauseofDeath for death values"]. A valid body-part index is
 /// dismembered, on a dead actor too ("KillActor can be called on dead actors to dismember
 /// limbs" [documented: GECK wiki KillActor notes]); the engine, which knows the actor's
 /// body parts, does it (docs/spec-notes/dismemberment.md §5).
@@ -551,15 +556,17 @@ pub fn kill_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         g.knock_out(r, crate::unconscious::Cause::Essential, a.opt_form(0));
         return none();
     }
-    if g.kill(r, a.opt_form(0)) {
-        if let Ok(cause) = a.int(2) {
+    let killer = a.opt_form(0);
+    // BodyPart::location and GECK KillActor use indices 0 (torso) through 14 (weapon).
+    let limb = a.int(1).ok().filter(|location| (0..=14).contains(location) && r != FormId::PLAYER_REF);
+    let cause = a.int(2).ok();
+    if g.kill_scripted(r, killer, limb, cause) {
+        if let Some(cause) = cause {
             g.extra.entry(r).or_default().death_cause = Some(cause);
         }
     }
-    if let Ok(location) = a.int(1) {
-        if location >= 0 && g.is_dead(r) && r != FormId::PLAYER_REF {
-            g.combat_requests.push(crate::combat::CombatRequest::Dismember { actor: r, location, by: a.opt_form(0), explode: None });
-        }
+    if let Some(location) = limb.filter(|_| g.is_dead(r)) {
+        g.combat_requests.push(crate::combat::CombatRequest::Dismember { actor: r, location, by: killer, explode: None });
     }
     none()
 }

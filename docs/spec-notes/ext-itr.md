@@ -107,6 +107,30 @@ events.
 | IsRigidBodyAtRest `[node] [recursive]` | 0 for an actor, which has a character controller and no rigid body [observed: the player; hypothesis for other actors]; 1 for another reference: the engine does not report its bodies to the game [hypothesis; follow-up] |
 | CreateDetectionSoundAt `x y z level`, CreateAnonymousDetectionSoundAt `x y z level radius [flags] [topic]` | a detection event at the point (`Game::queue_detection_event`), the calling actor's or no one's, the level in place of the action sound as CreateDetectionEvent's [hypothesis: the scale]; radius, flags and topic are not read (a radius ≤ 0 refuses) |
 
+### ITR health loss and death
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] “A numeric value returned with SetFunctionValue multiplies the change.”
+  [OnPreHealthDamage](https://geckwiki.com/index.php?title=ITR:OnPreHealthDamage)
+- [documented] “Gibbing, dismemberment, explosions, and VATS finishing moves cannot be vetoed by this event.”
+  [OnPreDeath](https://geckwiki.com/index.php?title=ITR:OnPreDeath)
+- [documented] The v2.1.0 event list includes “ITR:OnPreDeath, ITR:OnPreHitDamage and ITR:OnPreHealthDamage events”.
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- Probe reference: `tools/capture/jip-probes/itr230.steps.json` (#5742).
+- [design] Positive damage magnitude from combat, damaging effects or DamageAV
+  is offered before the health write. All handlers see the original signed delta.
+  Their finite nonnegative multipliers apply before the existing health floor.
+  Recursive health damage applies without a nested ITR event.
+- [design] Pre-death runs for a living nonessential actor before recording death.
+  Nested attempts on that actor are ignored during delivery. A veto keeps an
+  NPC alive and puts it in the essential-down state. In the engine, a vetoed
+  scripted kill with a limb argument waits for the dismemberment pass. The
+  pass can override the veto only by committing the requested limb loss from
+  the actor's current posed BPTD. If the part is unavailable, the veto holds.
+  Player death, fatal explosions, and VATS playback hits are observer-only.
+  Other combat dismemberment and finisher exceptions remain unmodeled.
+
 ## 9. Paths, navmeshes, ground, doors, references (batch 2)
 
 The navmeshes live in the engine (`nvforever` `nav.rs`), so the game asks through a

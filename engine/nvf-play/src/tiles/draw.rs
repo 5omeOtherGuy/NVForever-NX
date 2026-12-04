@@ -913,10 +913,16 @@ pub fn pieces_with_fonts(
 ) -> (Vec<Piece>, usize) {
     let roots = ui.mod_added_tiles(menu);
     let items: Vec<(Option<TileId>, layout::DrawItem)> = match select {
-        Select::Mods { by_locus, .. } => roots
-            .iter()
-            .flat_map(|&r| if by_locus { layout::layout_by_locus_visible(ui, r, measure, t15) } else { layout::layout_visible(ui, r, measure, t15) }.into_iter().map(move |i| (Some(r), i)))
-            .collect(),
+        Select::Mods { by_locus, .. } => {
+            let lay_out = if by_locus {
+                layout::layout_by_locus_visible
+            } else if ui.menu(HUD_MENU) == Some(menu) {
+                layout::layout_hud_overlay
+            } else {
+                layout::layout_visible
+            };
+            roots.iter().flat_map(|&r| lay_out(ui, r, measure, t15).into_iter().map(move |i| (Some(r), i))).collect()
+        }
         Select::Whole { .. } => layout::layout_visible(ui, menu, measure, t15).into_iter().map(|i| (roots.iter().copied().find(|&r| under(ui, i.tile, &[r])), i)).collect(),
     };
     let whole = matches!(select, Select::Whole { .. });
@@ -2660,6 +2666,44 @@ mod tests {
         ui.set_trait(hidden, "visible", Value::Num(1.0));
         ui.set_float("HUDMainMenu/Piece/Mod/alpha", 0.0);
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
+    }
+
+    #[test]
+    fn hud_overlay_respects_explicit_false_locus_without_changing_additive_layout() {
+        let src = MemSource::default().with("hud.xml", r#"<menu name="HUDMainMenu"><locus>&true;</locus></menu>"#);
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "hud.xml").unwrap();
+        let overlay = Select::Mods { vanilla: None, by_locus: false };
+        assert!(!ui.has_mod_added_tiles(menu));
+        assert_eq!(pieces(&ui, menu, &plain, overlay, false), (Vec::new(), 0));
+
+        let prompt = r#"<text name="Prompt"><x><copy src="parent()" trait="x"/></x>
+            <y><copy src="parent()" trait="y"/></y><string>Prompt</string></text>"#;
+        for (name, locus) in [("False", "<locus>&false;</locus>"), ("True", "<locus>&true;</locus>"), ("Omitted", "")] {
+            assert!(ui.inject_text(&src, HUD_MENU, &format!(
+                r#"<rect name="{name}"><x>100</x><y>50</y>{locus}{prompt}</rect>"#
+            )));
+        }
+        assert!(ui.inject_text(&src, HUD_MENU, &format!(
+            r#"<rect name="Outer"><x>30</x><y>20</y><locus>&true;</locus>
+                <rect name="Inner"><x>100</x><y>50</y><locus>&false;</locus>{prompt}</rect></rect>"#
+        )));
+        ui.update();
+
+        let positions = |select| {
+            let (drawn, roots) = pieces(&ui, menu, &plain, select, false);
+            assert_eq!(roots, 4);
+            drawn.into_iter().map(|p| (ui.path_of(p.tile), (p.rect.left, p.rect.top))).collect::<std::collections::HashMap<_, _>>()
+        };
+        let drawn = positions(overlay);
+        assert_eq!(drawn["HUDMainMenu/False/Prompt"], (100.0, 50.0));
+        assert_eq!(drawn["HUDMainMenu/True/Prompt"], (200.0, 100.0));
+        assert_eq!(drawn["HUDMainMenu/Omitted/Prompt"], (200.0, 100.0));
+        assert_eq!(drawn["HUDMainMenu/Outer/Inner/Prompt"], (130.0, 70.0));
+
+        let whole = positions(Select::Whole { kept: &[], strip: None });
+        assert_eq!(whole["HUDMainMenu/False/Prompt"], (200.0, 100.0));
+        assert_eq!(whole["HUDMainMenu/Outer/Inner/Prompt"], (230.0, 120.0));
     }
 
     #[test]

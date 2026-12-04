@@ -209,6 +209,13 @@ pub struct MeleeInput<'a> {
     /// NVForever's Power Attack If Blocking tweak (docs/design/tweaks.md): a press of Use
     /// starts a power attack at once, with no hold.
     pub instant_power: bool,
+    /// The weapon is Automatic (WEAP DNAM flags, `WeaponStats::automatic`: the Ripper,
+    /// the Chainsaw, the Thermic Lance): while Use is held it swings again each time the
+    /// swing before allows, starting on the press, and a hold is not a power attack
+    /// [documented: GECK wiki, Weapons: "Holding the attack button down will cause the
+    /// weapon to fire continuously"; hypothesis: that holding no longer makes a power
+    /// attack, as the hold is taken; issue #5684].
+    pub automatic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -286,6 +293,12 @@ impl Melee {
             if released && self.held.take().is_some() {
                 self.tap = true;
             }
+            if input.automatic {
+                // Held: one swing after another, never a power attack from the hold; let
+                // go, no further swing waits.
+                self.held = None;
+                self.tap = input.trigger && !self.power;
+            }
         }
 
         if let Some(s) = self.swing.as_mut() {
@@ -361,7 +374,7 @@ mod tests {
         let mut now = 0.0;
         let mut i = 0u32;
         while now < secs {
-            let input = MeleeInput { trigger: trigger(now), dt: DT, forward, right: 0.0, first: "attackright", rolls: [0.25, (i % 2) as f32 * 0.6], power_override, blocking: false, instant_power: false };
+            let input = MeleeInput { trigger: trigger(now), dt: DT, forward, right: 0.0, first: "attackright", rolls: [0.25, (i % 2) as f32 * 0.6], power_override, blocking: false, instant_power: false, automatic: false };
             out.extend(m.tick(input, &t, SwingTiming::of(None, None, None, 1.0, 1.0)));
             if let Some(s) = m.swing.clone() {
                 let timing = if s.stem.starts_with("attackright_") { right() } else if s.stem.starts_with("attackleft_") { left() } else { power() };
@@ -420,7 +433,7 @@ mod tests {
         let t = CombatTuning::default();
         for (blocking, instant, want) in [(false, false, None), (true, true, Some(PowerDir::Stand))] {
             let mut m = Melee::default();
-            let input = |trigger| MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking, instant_power: instant };
+            let input = |trigger| MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking, instant_power: instant, automatic: false };
             let mut ev = m.tick(input(true), &t, SwingTiming::of(None, None, None, 1.0, 1.0));
             ev.extend(m.tick(input(false), &t, SwingTiming::of(None, None, None, 1.0, 1.0)));
             let power = ev.iter().find_map(|e| match e {
@@ -435,7 +448,7 @@ mod tests {
     fn blocking_without_tweak_suppresses_taps_and_holds_until_block_ends() {
         let t = CombatTuning::default();
         let prov = SwingTiming::of(None, None, None, 1.0, 1.0);
-        let mk = |trigger, blocking| MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking, instant_power: false };
+        let mk = |trigger, blocking| MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking, instant_power: false, automatic: false };
         let mut m = Melee::default();
 
         // Tap while blocking: neither press nor release starts a swing.
@@ -465,7 +478,7 @@ mod tests {
     fn raising_block_mid_charge_cancels_pending_attack() {
         let t = CombatTuning::default();
         let prov = SwingTiming::of(None, None, None, 1.0, 1.0);
-        let mk = |trigger, blocking| MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking, instant_power: false };
+        let mk = |trigger, blocking| MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking, instant_power: false, automatic: false };
         let mut m = Melee::default();
         assert!(m.tick(mk(true, false), &t, prov).is_empty());
         assert!(m.tick(mk(true, true), &t, prov).is_empty());
@@ -484,7 +497,7 @@ mod tests {
         let mut now = 0.0f32;
         while now < 1.5 {
             let trigger = now < 0.05 || (0.25..0.3).contains(&now);
-            let input = MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking: false, instant_power: false };
+            let input = MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking: false, instant_power: false, automatic: false };
             for e in m.tick(input, &t, SwingTiming::of(None, None, None, 1.0, 1.0)) {
                 if let MeleeEvent::Started { stem, .. } = e {
                     starts.push((now, stem));
@@ -562,5 +575,43 @@ mod tests {
         assert_eq!(t, SwingTiming { len: 0.6, hit: 0.15, chain: Some((0.3, NextAttack::Left)) });
         let f = SwingTiming::of(None, None, None, 1.0, 0.8);
         assert!((f.hit - 0.32).abs() < 1e-6 && f.chain.is_none());
+    }
+
+    /// Issue #5684: an automatic melee weapon (the Ripper) held swings on and on from the
+    /// press, never turning the hold into a power attack; let go, it stops.
+    #[test]
+    fn an_automatic_weapon_held_keeps_swinging_and_makes_no_power_attack() {
+        let t = CombatTuning::default();
+        let mut m = Melee::default();
+        let mut starts = Vec::new();
+        let mut now = 0.0f32;
+        while now < 4.0 {
+            let trigger = now < 3.0;
+            let input = MeleeInput { trigger, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking: false, instant_power: false, automatic: true };
+            for e in m.tick(input, &t, SwingTiming::of(None, None, None, 1.0, 1.0)) {
+                if let MeleeEvent::Started { power, .. } = e {
+                    starts.push((now, power));
+                }
+            }
+            if let Some(s) = m.swing.clone() {
+                m.set_timing(&s.stem, right());
+            }
+            now += DT;
+        }
+        // The first swing on the press, then one each 0.63 s (the clip's next-attack key)
+        // while held: 0, 0.63, 1.27, 1.90, 2.53; none after the release at 3.0.
+        assert_eq!(starts.len(), 5, "{starts:?}");
+        assert!(starts[0].0 < 2.0 * DT, "{starts:?}");
+        assert!(starts.iter().all(|(at, power)| power.is_none() && *at < 3.0), "{starts:?}");
+        // The same hold on a weapon that is not automatic is one power attack.
+        let mut m = Melee::default();
+        let mut powers = 0;
+        let mut now = 0.0f32;
+        while now < 3.0 {
+            let input = MeleeInput { trigger: true, dt: DT, forward: 0.0, right: 0.0, first: "attackright", rolls: [0.0, 0.0], power_override: None, blocking: false, instant_power: false, automatic: false };
+            powers += m.tick(input, &t, SwingTiming::of(None, None, None, 1.0, 1.0)).iter().filter(|e| matches!(e, MeleeEvent::Started { power: Some(_), .. })).count();
+            now += DT;
+        }
+        assert_eq!(powers, 1);
     }
 }

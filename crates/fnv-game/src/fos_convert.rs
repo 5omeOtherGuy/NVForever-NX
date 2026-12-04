@@ -745,6 +745,17 @@ pub fn convert_fos_with_cosave(
         map_id(id)
     };
 
+    // 4a. The quests a new game starts ("Start game enabled") run unless the save says
+    // otherwise: a quest record carries its flags only when they changed, and 446 of the
+    // 467 quest records of a vanilla save on the Strip carry none, its dialogue quests
+    // among them, which the original was running [observed: the owner's nvfstrip.fos,
+    // issue #5686: converted without this, Isaac, Simon and Veronica offered only
+    // Goodbye]. A quest the player's game stopped has its flags, running bit clear.
+    let start: Vec<FormId> = data.quests.values().filter(|q| q.start_enabled()).map(|q| q.form).collect();
+    for q in start {
+        g.quest(q).running = true;
+    }
+
     // 4. Quests (flags, delay, stages, objectives, script variables).
     for qres in fos.quests() {
         let Ok(q) = qres else {

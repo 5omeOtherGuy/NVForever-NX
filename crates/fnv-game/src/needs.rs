@@ -249,13 +249,14 @@ impl Game<'_> {
         }
     }
 
-    /// Re-evaluate one player stage track after its threshold changes.
     pub(crate) fn update_need_stage(&mut self, code: u16) {
-        let Some(stages) = self.data.need_stages.get(&code) else { return };
+        let data = self.data;
         let p = FormId::PLAYER_REF;
+        let Some(stages) = data.need_stages.get(&code) else { return };
+        let hardcore = self.hardcore();
         let held = self.player.need_stages.get(&code).copied();
         let value = fa::actor_value(self, p, code).unwrap_or(0.0);
-        let want = if code == RAD_LEVEL || self.hardcore() { stages.iter().rev().find(|s| value >= self.stage_threshold(s.stage, s.threshold) as f64) } else { None };
+        let want = if code == RAD_LEVEL || hardcore { stages.iter().rev().find(|s| value >= self.stage_threshold(s.stage, s.threshold) as f64) } else { None };
         if want.map(|s| s.stage) == held {
             return;
         }

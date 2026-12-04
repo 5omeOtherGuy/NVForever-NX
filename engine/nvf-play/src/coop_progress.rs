@@ -1004,7 +1004,10 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
     let id_of = |a: FormId| p.peer_actors.iter().find(|(_, x)| **x == a).map(|(id, _)| *id);
     let mut credits = Vec::new();
     for c in rt.game.take_coop_kill_credits() {
-        let Some(to) = id_of(c.player) else { continue };
+        let Some(to) = id_of(c.player) else {
+            warn!("co-op: a kill credit for {} was dropped: no player has that actor", c.player);
+            continue;
+        };
         credits.push(Shared::KillCredit { to, target: c.target.0, target_base: c.target_base.map_or(0, |b| b.0), npc: c.npc, xp: c.xp.max(0.0).round() as u32, karma: c.karma.round() as i32, killer: c.killer, infamy: c.infamy.iter().map(|(r, d)| (r.0, d.round() as i32)).collect() });
     }
     for h in rt.game.take_coop_hit_credits() {

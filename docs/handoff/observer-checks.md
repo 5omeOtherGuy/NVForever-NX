@@ -4343,3 +4343,13 @@ capture setup, so every part of a check that needs an interior is still open.
      the water and sky in view. Verify the tint is confined to the scope overlay:
      the water reflection itself receives zero `SuperRedFilter:0` tint and no
      mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.
+
+## Added 2026-12-04 (a LAND without heights, #5681)
+
+297. **Where is the ground in a cell whose LAND has no heights?** (P2; #5681,
+     `docs/spec-notes/world.md` §3.) Ours [hypothesis]: flat at the worldspace's default
+     land height. Stand inside a Sharecropper Farms greenhouse over GreenhouseWorld01's
+     (-1, -2) (e.g. `player.setpos x -700`, `y -8100` there) and note the player's z and
+     whether textured ground is drawn under the racks (ours: z 1000, the default). Then
+     in FreesideWorld stand at the edge of a cell without VHGT (e.g. (-5, -3)) and note
+     the ground's z and look.

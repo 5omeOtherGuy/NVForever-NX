@@ -554,9 +554,9 @@ begins after the deadline. It costs a step (about 4.5 to 6 s) per row that read 
 baseline per four of them; in the VM's runs at 222d731ae 0, 2 and 10 rows read real in some
 column (main-thread and render-thread jitter among them), so 0 to about 70 s on top of their
 337 s of measuring, within the deadline [observed: the rows and step lengths of those runs].
-With the robust noise below, 14 to 17 rows a run read real in one window in
-the VM's runs (recomputed below), so about 100 s, still within the deadline [hypothesis:
-from those step lengths].
+With the robust noise below, 16, 15 and 23 rows a run were measured twice in the VM's runs
+at 2ee646de0, and the measuring took 426 to 472 s against 337 s, so about 90 to 135 s for
+the confirmation, within the deadline [observed: 2026-12-04, VM, three runs at 2ee646de0].
 
 The short run's **stated ceiling is ten minutes** from the engine process's launch, its
 loading and warm-up included (`sweep_run.rs` `CEILING`). After 9 min 30 s (`DEADLINE`) no
@@ -638,7 +638,23 @@ confirm Ambient occlusion Performance, Desert haze On or Tree distance 2,500; ru
 SSGI On, Water mirror Off, Ambient occlusion Performance, Anti-aliasing TAA and Full-detail
 scenery 9 x 9. Read real in one window and so sent to be confirmed, had the rule run: 14,
 17 and 14 rows, among them Sun shadows Off, Shadow distance 0 %, FSR 3.1 and Distant terrain
-and objects Off in all three runs. A run with the new rule is to show the verdicts.
+and objects Off in all three runs. The runs with the new rule follow.
+
+[observed: 2026-12-04, VM, three runs at 2ee646de0] Three short runs with the robust noise
+and the confirmation (RTX 4080 SUPER, Ryzen 7 5700X, 1280 x 720, a fresh home and a cold
+cache each) took 462, 447 and 492 s from launch as timed outside the process (the engine's
+log spans 451, 446 and 490 s; the measuring 431, 426 and 472 s), with noise frame 0.16 /
+0.09 / 0.09 ms and GPU 0.06 / 0.04 / 0.06 ms, and measured 16, 15 and 23 rows twice. Real in
+all three runs: Sun shadows Off and Shadow distance 0 % (GPU among their times in all
+three), Full-detail scenery 9 x 9 (all four times in all three), Distant terrain and objects
+Off, Distant objects 12 cells (the main thread in all three, all four times in run 3),
+Upscaler FSR 3.1 (frame and render thread) and Tree distance 125,000 units (the main
+thread). In two of three: Light glow Off and Object distance 10 %. In run 3 only:
+Anti-aliasing TAA, Screen-space bounce light On, Upscaler SGSR 2, Upscaling mode Native AA
+and Ultra Performance, and Volumetric clouds High and Performance, most of them in the
+frame and render-thread times. Whether those are noise is not shown: run 3 was the longest
+and measured the most rows twice, and the VM's host does other work, so they may be real
+changes run 3 caught, or two windows that the host's load moved alike.
 
 [observed: 2026-12-04, VM, three runs at 222d731ae] With the progress fix, Distant objects
 12 cells came to rest and was measured in all three runs (GPU +0.29, +0.37 and +0.30 ms).

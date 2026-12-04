@@ -28,7 +28,7 @@
 //! - **Blast** ([`check_blast`]): `explosion` not 0, the position finite and within
 //!   [`BLAST_REACH`] of the guest's feet by its last accepted state, and, when the host
 //!   knows its forms, an explosion record. The rate is the
-//!   guard's (a burst of 12, 6 a second).
+//!   guard's (a burst of 24, 12 a second).
 //! - **Effects**: a guest's effects item holds the syncing screen's ask
 //!   (`Effect::Sync { done: false }`) alone; any other effect is the host's only. The
 //!   ask's rate is the guard's (one per 5 seconds).

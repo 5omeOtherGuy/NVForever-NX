@@ -595,8 +595,11 @@ impl Game<'_> {
                 if self.stays_out(helper, victim) {
                     continue;
                 }
+                // [design] A stored fight only recruits help against a foe in
+                // the loaded space, as for the player's teammates.
+                let space = self.space_of(helper);
                 for &(attacker, at) in &foes {
-                    if attacker == helper || self.provocations.holds(helper, attacker) {
+                    if attacker == helper || self.provocations.holds(helper, attacker) || !self.present_in_loaded_space(attacker, space) {
                         continue;
                     }
                     // Narrowed to the #3459 HELIOS One cross-faction creature bridge:
@@ -666,8 +669,9 @@ impl Game<'_> {
             if !self.detection.pairs.get(&(escort, charge)).is_some_and(|(d, _)| d.band != Band::Hidden) {
                 continue;
             }
+            let space = self.space_of(escort);
             for (attacker, at) in self.attackers_of(charge) {
-                if attacker == escort || self.is_dead(attacker) {
+                if attacker == escort || !self.present_in_loaded_space(attacker, space) || self.is_dead(attacker) {
                     continue;
                 }
                 let knows = self.awareness.get(escort).is_some_and(|a| a.targets.contains_key(&attacker) || a.alarms.iter().any(|x| x.owner == attacker));
@@ -777,7 +781,7 @@ impl Game<'_> {
                 if helper == FormId::PLAYER_REF || self.is_dead(helper) || !self.present(helper) || self.awareness.state(helper) == State::Combat || self.combat_disabled(helper) {
                     continue;
                 }
-                if self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
+                if !self.present_in_loaded_space(attacker, self.space_of(helper)) || self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
                     continue;
                 }
                 // A Very Aggressive attacker whose aggro radius leaves `helper` (a Neutral

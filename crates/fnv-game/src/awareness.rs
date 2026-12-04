@@ -494,6 +494,10 @@ impl Awareness {
         }
     }
 
+    fn hunts(&self, who: FormId) -> bool {
+        self.state.in_combat() && (self.targets.contains_key(&who) || self.alarms.iter().any(|x| x.owner == who))
+    }
+
     /// Forget an actor (dead, gone, no longer hostile).
     pub fn forget(&mut self, who: FormId) {
         self.forget_target(who);
@@ -730,7 +734,7 @@ impl Awarenesses {
 
     /// Whether any actor in a combat state has `who` on its target list or alert list.
     pub fn hunted(&self, who: FormId) -> bool {
-        self.actors.values().any(|a| a.state.in_combat() && (a.targets.contains_key(&who) || a.alarms.iter().any(|x| x.owner == who)))
+        self.actors.values().any(|a| a.hunts(who))
     }
 
     /// Take the changes since the last call.
@@ -1341,6 +1345,15 @@ impl Game<'_> {
         }
     }
 
+    /// [design] A pursuit counts for the player while its actor is present in the
+    /// player's loaded space or shares its cell-less headless world. Offscreen
+    /// awareness can time out normally.
+    pub(crate) fn player_in_combat(&self) -> bool {
+        let player = FormId::PLAYER_REF;
+        let space = self.space_of(player);
+        self.awareness.actors.iter().any(|(&id, a)| a.hunts(player) && self.present_in_loaded_space(id, space))
+    }
+
     /// After a round of measurements: every actor's alarms and targets time out and its
     /// state changes as documented; the changes are kept for the engine
     /// ([`Awarenesses::take_changes`]) and the Detection topics are said
@@ -1425,11 +1438,12 @@ impl Game<'_> {
                     self.awareness.tactics.started.entry(id).or_insert(now);
                 }
                 self.awareness.changes.push(c);
-                if let Some(topic) = c.from.topic_to(c.to) {
+                // [design] An unloaded actor's awareness can settle without audible barks.
+                if let Some(topic) = c.from.topic_to(c.to).filter(|_| self.present_in_loaded_space(id, None)) {
                     self.detection_bark(id, c.about, topic);
                 }
             } else if idle_due {
-                if let Some(topic) = state.idle_topic() {
+                if let Some(topic) = state.idle_topic().filter(|_| self.present_in_loaded_space(id, None)) {
                     self.detection_bark(id, about, topic);
                 }
             }
@@ -1791,11 +1805,13 @@ pub fn stop_combat_alarm_on_actor(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<
 /// `actor.IsInCombat`: 1 in a combat state (Alert, Combat, Lost) [documented: GECK wiki
 /// Category:Detection, the three are combat states]; the player is in combat while an
 /// actor in a combat state has it on its target or alert list [documented: GECK wiki
-/// IsInCombat, "will return 1 if enemies are actively searching for the player"].
+/// IsInCombat, "will return 1 if enemies are actively searching for the player"]. The
+/// actor must share the player's loaded space or cell-less headless world
+/// ([`Game::player_in_combat`], [design]).
 pub fn is_in_combat(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if r == FormId::PLAYER_REF {
-        return yes(g.awareness.hunted(r));
+        return yes(g.player_in_combat());
     }
     yes(g.awareness.state(r).in_combat())
 }

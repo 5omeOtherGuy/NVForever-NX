@@ -3455,8 +3455,6 @@ mod exit_script_tests {
     use super::*;
     use fnv_game::mod_files::{set_roots, Roots};
 
-    static ROOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn fresh_app() -> App {
         let mut app = App::new();
         let st = ScriptState::over_no_plugins();
@@ -3474,7 +3472,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_runs_gx_scripts_once_and_flushes_cached_ini_to_disk() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::mod_roots_test_lock();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-exit-{}-{stamp}", std::process::id()));
         let data = base.join("game/Data");
@@ -3526,7 +3524,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_without_gx_scripts_is_a_vanilla_no_op() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::mod_roots_test_lock();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-empty-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();

@@ -112,6 +112,15 @@ tree and functions), **fixed** (wrong before #2298, right now), **partly**, **op
 | Defaults button resets all the mod's options | MCM sets `_Default` 1; the mod's block answers | ok (by the files) |
 | Quest-stage result scripts for big menus (`SetStage` with repeated stages) | SetStage runs result scripts | ok |
 
+### First visit to Mods
+
+- [design] The Mods page supplies the trigger's native `clicked` input while
+  it waits for MCM to open. The XML computes `_clicked` from `clicked` and
+  the framework's `_UnClick` mask (menu-xml.md §10). UI getter calls can
+  recalculate that expression before the script reads it, so an override of
+  its result alone cannot reliably stand in for a press. Clear the native
+  input when MCM opens or the existing timeout expires.
+
 ### 2.5 Drawing
 
 | Guide / MCM item | NVForever | Status |

@@ -1583,10 +1583,16 @@ mod tests {
             tips
         };
 
-        // Default off: mixes location-specific and generic tips across rolls (vanilla behavior).
+        // Default off: mixes location-specific and generic tips across rolls (vanilla
+        // behavior). The trips' rolls come from the clock, so they only pick among the two;
+        // the mix is checked over fixed rolls (8 clock rolls all fell on one screen about 1
+        // run in 128, #5641).
         let vanilla = run_trips(false);
-        assert!(vanilla.iter().any(|t| t == "Generic tip"), "off must still pick generic screens: {vanilla:?}");
-        assert!(vanilla.iter().any(|t| t == "Saloon tip"), "off must also pick location screens: {vanilla:?}");
+        assert!(vanilla.iter().all(|t| t == "Generic tip" || t == "Saloon tip"), "off picks among the screens: {vanilla:?}");
+        let to = Destination { interior: Some(CELL), exterior: None };
+        let fixed: Vec<&str> = (0..64u64).filter_map(|r| choose_with(&screens, &to, r, false)).map(|s| s.text.as_str()).collect();
+        assert!(fixed.contains(&"Generic tip"), "off must still pick generic screens: {fixed:?}");
+        assert!(fixed.contains(&"Saloon tip"), "off must also pick location screens: {fixed:?}");
 
         // Enabled: every trip to CELL chooses the matching location-specific screen.
         let preferred = run_trips(true);

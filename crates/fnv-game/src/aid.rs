@@ -436,6 +436,14 @@ impl Game<'_> {
                 self.count_stat(code, n);
             }
             self.challenge_used(item);
+            // An instant drink takes effect even in MenuMode, where the needs tick is
+            // held. Bring the dehydration stage along with that change without advancing
+            // the needs clock or ticking other effects (#5305).
+            if self.in_menu() && self.hardcore() && applied.iter().any(|a| !a.extended && a.change.is_some_and(|c| {
+                c.code == DEHYDRATION && c.kind == ChangeKind::Once && c.amount > 0.0
+            })) {
+                self.update_need_stage(DEHYDRATION);
+            }
         }
         let effects = applied.iter().filter(|a| !a.extended).map(|a| a.id).collect();
         let has_monitor = self.data.effect_items.get(&self.unclone(item)).is_some_and(|l| l.iter().any(|e| e.effect == USAGE_MONITOR));

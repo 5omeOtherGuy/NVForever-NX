@@ -195,9 +195,13 @@ fn togglebipedslotvisibility_rejects_out_of_range_slots() {
     let (data, forms, refs) = minimal_fixture("W6D13BipVis.esm");
     let mut g = new_game(&data, &forms, &refs);
     let call = |g: &mut Game<'_>, a: &[XVal]| crate::nvse_gaps::call(g, &Default::default(), "togglebipedslotvisibility", None, a).unwrap().unwrap();
+    assert_eq!(g.hidden_biped_slots_mask(), 0);
     assert_eq!(call(&mut g, &[XVal::Num(2.0)]), XVal::Num(1.0));
     assert_eq!(call(&mut g, &[XVal::Num(2.0), XVal::Num(0.0)]), XVal::Num(0.0));
+    assert_eq!(call(&mut g, &[XVal::Num(19.0), XVal::Num(0.0)]), XVal::Num(0.0));
+    assert_eq!(g.hidden_biped_slots_mask(), (1 << 2) | (1 << 19));
     assert_eq!(call(&mut g, &[XVal::Num(2.0), XVal::Num(1.0)]), XVal::Num(1.0));
+    assert_eq!(g.hidden_biped_slots_mask(), 1 << 19);
     assert_eq!(call(&mut g, &[XVal::Num(-1.0)]), XVal::Num(0.0));
     assert_eq!(call(&mut g, &[XVal::Num(25.0)]), XVal::Num(0.0));
     assert_eq!(call(&mut g, &[XVal::Num(-1.0), XVal::Num(0.0)]), XVal::Num(0.0));

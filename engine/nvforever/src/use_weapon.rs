@@ -18,7 +18,9 @@
 //!   carried weapon of that class (fists / creature attack for unarmed; nothing when the
 //!   actor carries no melee weapon for 22 [documented: GECK wiki Use Weapon Package,
 //!   Notes]), else the gun drawn on it; any other weapon, or none, swings (**Melee**
-//!   below) [design]. Its drawn model is the one it was spawned with: a use naming
+//!   below) [design]. A weapon type's pick the actor does not hold is taken up first
+//!   (`takes_up`, `Game::arm_for_weapon_use`: a held grenade put away for the fists),
+//!   and the swings wait until `outfits.rs` has redressed it [design, #3668]. Its drawn model is the one it was spawned with: a use naming
 //!   another weapon fires that weapon's shots from the model it holds (models are not
 //!   swapped live yet).
 //! - **Always Hit**: no spread at all, aimed at the chest or object aim point [design: the
@@ -359,6 +361,16 @@ fn pick_arm(
     }
 }
 
+/// What a use asking for a weapon type (`WeaponUse::weapon_type`) has its actor take up
+/// for `arm` (`Some(None)`: its fists); `None` for any other use, and for a creature's
+/// own attack, which needs nothing in hand [design, #3668].
+fn takes_up(w: &fnv_game::use_weapon::WeaponUse, arm: Arm) -> Option<Option<FormId>> {
+    match (w.weapon, w.weapon_type, arm) {
+        (None, Some(_), Arm::Melee(wp)) => Some(wp),
+        _ => None,
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Shooters {
     by: HashMap<u32, Shooter>,
@@ -410,6 +422,9 @@ struct Stats {
     harmless_blow_scripts: usize,
     missed: usize,
     chained: usize,
+    /// Times an actor took up the weapon (or the fists) its use's weapon type asks for
+    /// in place of the one it held (`takes_up`).
+    took_up: usize,
     /// The farthest off its heading a shooter had its target at a shot, radians.
     widest_shot: f32,
     /// Uses that went on with the cycle of the actor's last use (the same gun).
@@ -511,6 +526,18 @@ pub(crate) fn shoot(
             // else its fists or a creature's own attack (module notes).
             let scale = global.affine().transform_vector3(Vec3::Z).length().max(0.1);
             let Some(arm) = pick_arm(c, g, me, &w, weapons.get(&id).copied(), &rig.skeleton, scale) else { continue };
+            // A package's weapon type the held weapon is not of: the actor takes up what
+            // was picked (the fists for a held grenade, #3668) and swings once it is
+            // drawn (`outfits.rs` redresses it from the rules' equipment).
+            if let Some(want) = takes_up(&w, arm) {
+                let held = g.weapon_equipped(me);
+                if g.arm_for_weapon_use(me, want) {
+                    let name_of = |f: Option<FormId>| f.map_or("its fists".to_string(), |f| g.data.name(f));
+                    info!("use weapon: {name} {me} takes up {} in place of {} for its use on {target_name}", name_of(want), name_of(held));
+                    s.stats.took_up += 1;
+                    continue;
+                }
+            }
             let gun = match arm {
                 Arm::Gun(gun) => gun,
                 melee => {
@@ -922,6 +949,7 @@ fn report(mut exit: MessageReader<AppExit>, shooters: Res<Shooters>, stats: Opti
         Some((gap, gun, who)) => info!("use weapon summary: {} uses went on with the gun's cycle from the actor's last use; the shortest time between two shots of a semi-automatic gun: {gap:.2} s ({gun}, {who})", s.went_on),
         None => info!("use weapon summary: {} uses went on with the gun's cycle from the actor's last use; no semi-automatic gun fired twice", s.went_on),
     }
+    info!("use weapon summary: {} times an actor took up the weapon or fists its use's weapon type asks for", s.took_up);
 }
 
 #[cfg(test)]

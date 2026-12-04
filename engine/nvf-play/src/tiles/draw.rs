@@ -40,7 +40,7 @@ use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use fnv_font::Font;
-use fnv_ui::{TileId, Ui, Value};
+use fnv_ui::{Origin, TileId, Ui, Value};
 use nvf_assets::GameData;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -198,15 +198,23 @@ pub struct TileFonts {
     /// What each notice text copy's width was last measured from
     /// ([`super::notices::write_widths`]).
     notice_widths: super::notices::WidthsWritten,
-    /// What each mod-added HUD text's width was last measured from: its string and wrap
-    /// ([`FontKit::write_mod_widths`]).
-    mod_widths: HashMap<TileId, (String, f64)>,
+    /// The inputs and engine-owned height from the last HUD text measurement.
+    mod_widths: HashMap<TileId, ModTextMeasurement>,
     /// Cached `(ui_instance_id, ui_shape, ui_value_gen, faces_len)` from the last
     /// `write_widths` pass, plus cached `unmeasured_texts` list keyed by `(ui_instance_id,
     /// ui_shape)` so unchanged frames avoid walking `HUDMainMenu` and save loads never alias
     /// stale `TileId`s [design].
     widths_last_gen: Option<(u64, u64, u64, usize)>,
     unmeasured_cache: Option<(u64, u64, Vec<TileId>)>,
+}
+
+struct ModTextMeasurement {
+    ui_instance: u64,
+    string: String,
+    font: f64,
+    wrap: f64,
+    height_write: Option<fnv_ui::TraitWriteSerial>,
+    height_dirty: bool,
 }
 
 #[derive(SystemParam)]
@@ -370,15 +378,45 @@ impl FontKit<'_> {
             let Some(string) = t.get("string").map(Value::text) else { continue };
             let font = t.get("font").map_or(0.0, Value::num);
             let wrap = t.get("wrapwidth").map_or(0.0, Value::num);
-            if self.fonts.mod_widths.get(&tile).is_some_and(|(s, w)| *s == string && *w == wrap) {
+            // A templated row can size its clip from its text. Static HUD text can use
+            // height to position a heading across a border, so keep its width-only path.
+            let clipped_row_text = t.origin == Origin::Template
+                && t.parent.is_some_and(|parent| fnv_ui::input::clips_children(ui.tile(parent)));
+            let previous = self.fonts.mod_widths.get(&tile)
+                .filter(|m| m.ui_instance == instance_id);
+            let owned_write = previous.and_then(|m| m.height_write)
+                .filter(|serial| ui.trait_write_serial(tile, "height") == Some(*serial));
+            let owns_height = owned_write.is_some();
+            let write_height = clipped_row_text && (owns_height || t.get("height").is_none());
+            if previous.is_some_and(|m| {
+                m.string == string && m.wrap == wrap
+                    && (!(clipped_row_text || owns_height) || m.font == font)
+                    && (!write_height || (owns_height && !m.height_dirty))
+            })
+            {
                 continue;
             }
             self.load(font);
             let Some(face) = self.face(font).filter(|f| f.image.is_some()) else { continue };
-            let (width, _) = measure(&face.font, self.font_number(font), &string, Some(wrap).filter(|w| *w > 0.0));
+            let (width, height) = measure(&face.font, self.font_number(font), &string, Some(wrap).filter(|w| *w > 0.0));
             ui.set_trait(tile, "width", Value::Num(width));
+            // Keep ownership while clipping is off only if nothing else wrote the
+            // trait. An explicit write can leave the same numeric value in place.
+            let height_write = if write_height {
+                ui.set_trait(tile, "height", Value::Num(height));
+                ui.trait_write_serial(tile, "height")
+            } else {
+                owned_write
+            };
             ui.set_trait(tile, fnv_game::ui_hud::MEASURED_MARK, Value::Num(1.0));
-            self.fonts.mod_widths.insert(tile, (string, wrap));
+            self.fonts.mod_widths.insert(tile, ModTextMeasurement {
+                ui_instance: instance_id,
+                string,
+                font,
+                wrap,
+                height_write,
+                height_dirty: !write_height && owns_height,
+            });
         }
     }
 
@@ -2326,6 +2364,10 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
 #[cfg(test)]
 #[path = "hud_cache_tests.rs"]
 mod hud_cache_tests;
+
+#[cfg(test)]
+#[path = "hud_text_measure_tests.rs"]
+mod hud_text_measure_tests;
 
 /// A piece in its slot, in a clip wrapper when it has a clip: the wrapper and the piece's
 /// own outer node.

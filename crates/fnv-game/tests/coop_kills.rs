@@ -185,3 +185,61 @@ fn a_host_kill_after_a_guests_damage_still_earns() {
     assert_eq!(out.xp, full);
     assert_eq!(g.take_coop_kill_credits()[0].xp, share_of(full));
 }
+
+/// Many kills over a long session, across cell changes and a save and load: as host and
+/// as guest, every kill gives its killer all of its XP and each other player in combat
+/// its share (the player report: kill XP stopped after a while, discovery XP still came).
+#[test]
+fn every_kill_over_a_long_session_pays_its_killer_and_the_others() {
+    let f = fixture();
+    let (full, _) = host_alone(&f);
+    let share = share_of(full);
+    assert!(full > 0.0 && share > 0.0);
+    let mut host = game(&f);
+    let mut guest_a = game(&f);
+    let mut guest_b = game(&f);
+    let (mut host_xp, mut a_xp, mut b_xp) = (0.0, 0.0, 0.0);
+    let (h0, a0, b0) = (host.player.xp, guest_a.player.xp, guest_b.player.xp);
+    for round in 0..120u32 {
+        if round % 7 == 3 {
+            // A cell change.
+            host.player_entered(None);
+            host.player_entered(Some(FormId(CELL)));
+        }
+        if round == 60 {
+            // A save and a load: the stand-ins are made again by the engine.
+            let snap = host.snapshot();
+            let world = World::new(&f.forms, &f.refs, SimConfig::default());
+            host = Game::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
+            host.coop_actors.insert(GUEST_A, "A".into());
+            host.coop_actors.insert(GUEST_B, "B".into());
+        }
+        host.time += 90.0;
+        host.resurrect(TARGET_REF, false);
+        let killer = [FormId::PLAYER_REF, GUEST_A, GUEST_B][(round % 3) as usize];
+        // The two others hit it first, so all three are in combat with it.
+        for p in [FormId::PLAYER_REF, GUEST_A, GUEST_B].into_iter().filter(|p| *p != killer) {
+            host.hit(TARGET_REF, 1.0, by(p));
+        }
+        let out = host.hit(TARGET_REF, 10_000.0, by(killer));
+        assert!(out.died, "round {round}");
+        let credits = host.take_coop_kill_credits();
+        let want = |p: FormId| if p == killer { full } else { share };
+        assert_eq!(out.xp, if killer == FormId::PLAYER_REF { want(FormId::PLAYER_REF) } else { share }, "round {round}: the host");
+        host_xp += out.xp;
+        assert_eq!(credits.len(), 2, "round {round}: a credit for each guest: {credits:?}");
+        for c in &credits {
+            assert_eq!(c.xp, want(c.player), "round {round}");
+            assert_eq!(c.killer, c.player == killer, "round {round}");
+            let (g, total) = if c.player == GUEST_A { (&mut guest_a, &mut a_xp) } else { (&mut guest_b, &mut b_xp) };
+            let gained = g.take_coop_kill_credit(c);
+            assert_eq!(gained, c.xp, "round {round}: the guest takes it");
+            *total += gained;
+        }
+        assert!(host.coop_kills.hits.is_empty(), "round {round}: the target's hits are dropped with the kill");
+    }
+    assert_eq!(host.player.xp - h0, host_xp);
+    assert_eq!(guest_a.player.xp - a0, a_xp);
+    assert_eq!(guest_b.player.xp - b0, b_xp);
+    assert!(host_xp > 0.0 && a_xp > 0.0 && b_xp > 0.0);
+}

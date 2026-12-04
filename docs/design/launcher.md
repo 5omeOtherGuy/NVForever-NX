@@ -117,7 +117,9 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   driver's; in our words when the window was closed) and where its finished scenes are kept.
   Scenes the driver skipped are named in the end message. The look: **Fixed look** Vanilla or Enhanced
   (`--benchmark-presets`, the benchmark's own 1280×800 window: comparable between PCs and
-  builds), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
+  builds) at a **Quality** the game folder has a preset file for (`--benchmark-quality`; Low to
+  Very High, High by default, else the nearest below; no choice and a line saying so without
+  the files; Steam Deck is not offered), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
   borderless`, the main display at its own resolution, when `[Settings] borderless` is on (a
   benchmark does not read the Monitor row), else the window part of `[Settings]
   resolution` as `--size`). The stock New Vegas scenes load the base game only, so the
@@ -194,7 +196,9 @@ line-height setting for Markdown text, so the room comes from the font and its s
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a
   local server with a fixture release), `NVF_LAUNCHER_VERSION=0.6.9` makes the launcher take
   itself for that version so a real release counts as newer (the restarted launcher inherits
-  it), and plain `http` to this machine is allowed; a release's launcher fetches over HTTPS
+  it), `NVF_LAUNCHER_UPDATE=now` presses Update now once the dialog offers it (with
+  `NVF_LAUNCHER_PAGE=update`: a whole update without a hand on the window; the launcher the
+  update starts with `--updated` does not update again, #5453), and plain `http` to this machine is allowed; a release's launcher fetches over HTTPS
   only.
 
 ## DLSS (#2765)

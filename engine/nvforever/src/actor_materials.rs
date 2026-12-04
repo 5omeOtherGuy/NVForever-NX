@@ -25,10 +25,11 @@ use bevy::prelude::*;
 use nvf_assets::actor::ShapeName;
 use nvf_assets::anim_play::BlendPlayer;
 use bevy::ecs::system::SystemParam;
+use bevy::image::CompressedImageFormatSupport;
 use nvf_assets::anim_play::MaterialTarget;
-use nvf_assets::material_anim::{actor_material_values, animator_material_values, pose_material, Driven, Look, StoredLook};
+use nvf_assets::material_anim::{actor_material_values, animator_material_values, pose_actor_material, Driven, Look, StoredLook};
 use std::collections::HashMap;
-use nvf_assets::NifMaterial;
+use nvf_assets::{GameData, NifMaterial, TextureCache};
 use nvf_play::fade::Fading;
 use nvf_play::RefVisual;
 
@@ -94,6 +95,22 @@ fn find(root: Entity, name: &str, children: &Query<&Children>, names: &Query<&Sh
 /// see-through (wearing a copy of its own already).
 type DrivenShape = (&'static MeshMaterial3d<NifMaterial>, &'static StoredLook, Has<Fading>, Option<&'static nvf_assets::nif_material::MaterialOverride>);
 
+#[derive(SystemParam)]
+struct GlowTextures<'w> {
+    // GameData is installed when the game archives are mounted.
+    data: Option<Res<'w, GameData>>,
+    cache: Option<ResMut<'w, TextureCache>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
+    formats: Option<Res<'w, CompressedImageFormatSupport>>,
+}
+
+impl GlowTextures<'_> {
+    fn load(&mut self, path: &str) -> Option<Handle<Image>> {
+        self.cache.as_deref_mut()?.get(path, true, self.data.as_deref()?,
+            self.images.as_deref_mut()?, self.formats.as_deref())
+    }
+}
+
 /// What posing the driven materials of an actor needs.
 #[derive(SystemParam)]
 pub struct Posing<'w, 's> {
@@ -102,6 +119,7 @@ pub struct Posing<'w, 's> {
     names: Query<'w, 's, &'static ShapeName>,
     shapes: Query<'w, 's, DrivenShape>,
     materials: ResMut<'w, Assets<NifMaterial>>,
+    glow: GlowTextures<'w>,
     refs: Query<'w, 's, &'static RefVisual>,
     found: Local<'s, Vec<Entity>>,
     frame: Local<'s, u32>,
@@ -157,11 +175,11 @@ impl Posing<'_, '_> {
             // Installing it also tells the top layer to derive its cloak again.
             let handle = if fading || slot.mine.as_ref() == Some(source) {
                 if let Some(mut m) = self.materials.get_mut(source) {
-                    pose_material(&mut m, &look, write, true);
+                    pose_actor_material(&mut m, &look, write, driven, |path| self.glow.load(path));
                 }
                 source.clone()
             } else if let Some(mut m) = self.materials.get(source).cloned() {
-                pose_material(&mut m, &look, write, true);
+                pose_actor_material(&mut m, &look, write, driven, |path| self.glow.load(path));
                 let h = self.materials.add(m);
                 slot.mine = Some(h.clone());
                 h
@@ -251,3 +269,59 @@ pub fn pose_player(body: Option<Res<crate::player_body::PlayerBody>>, mut posing
 #[cfg(test)]
 #[path = "actor_materials/weapon_idle_tests.rs"]
 mod weapon_idle_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnv_nif::anim::{Channel, ValueTrack};
+    use nvf_assets::anim_play::{BoundClip, Clip, Layer, MaterialTrack};
+    use std::sync::Arc;
+
+    #[test]
+    fn actor_emissive_clip_binds_glow_only_on_the_driven_shape() {
+        let mut app = App::new();
+        app.init_resource::<Assets<NifMaterial>>().add_systems(Update, pose);
+        let (_inputs, mut fixture) = crate::decals::bc5_fixture::inputs();
+        app.insert_resource(fixture.remove_resource::<GameData>().unwrap())
+            .init_resource::<TextureCache>()
+            .init_resource::<Assets<Image>>();
+        let mut material = NifMaterial::default();
+        material.extension.actor_clip_glow_path = Some(Arc::from("textures/old.dds"));
+        let shared = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(material);
+        let root = app.world_mut().spawn(BlendPlayer::new(Vec::new(), Arc::new(Vec::new()))).id();
+        let mut spawn = |name: &str| app.world_mut().spawn((
+            MeshMaterial3d(shared.clone()), ShapeName(name.into()),
+            StoredLook(Look::stored([0.0; 3], 1.0, 1.0)), ChildOf(root),
+        )).id();
+        let lamp = spawn("lamp");
+        let body = spawn("body");
+        let track = MaterialTrack {
+            shape: "LAMP".into(), target: MaterialTarget::SelfIllum,
+            values: Arc::new(ValueTrack::Point3(Channel::Static(Some([0.5; 3])))),
+            cycle: None, priority: 0,
+        };
+        let clip = Arc::new(Clip::from_controllers(vec![track], Vec::new(), Vec::new()));
+        app.world_mut().get_mut::<BlendPlayer>(root).unwrap().layers[0] =
+            Some(Layer { clip: Arc::new(BoundClip::bind(clip, |_| None)), phase: 0.0, weight: 1.0 });
+        assert!(app.world().resource::<Assets<Image>>().is_empty());
+        app.update();
+
+        let bound = |app: &App, entity| app.world().get::<MeshMaterial3d<NifMaterial>>(entity).unwrap().0.clone();
+        let posed = bound(&app, lamp);
+        assert_ne!(posed, shared);
+        assert_eq!(bound(&app, body), shared);
+        let materials = app.world().resource::<Assets<NifMaterial>>();
+        let lit = materials.get(&posed).unwrap();
+        assert_eq!(lit.base.emissive, LinearRgba::rgb(0.5, 0.5, 0.5));
+        let images = app.world().resource::<Assets<Image>>();
+        assert_eq!(images.len(), 1);
+        assert!(images.get(lit.base.emissive_texture.as_ref().unwrap()).is_some());
+        assert!(materials.get(&shared).unwrap().base.emissive_texture.is_none());
+
+        app.world_mut().get_mut::<BlendPlayer>(root).unwrap().layers[0] = None;
+        app.update();
+        let restored = app.world().resource::<Assets<NifMaterial>>().get(&posed).unwrap();
+        assert_eq!(restored.base.emissive, LinearRgba::BLACK);
+        assert!(restored.base.emissive_texture.is_none());
+    }
+}

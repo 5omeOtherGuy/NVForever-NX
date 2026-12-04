@@ -495,6 +495,13 @@ pub struct RefExtra {
     /// from before this field with an actor set reads as set (`Game::talker`).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub talking_actor_set: bool,
+    /// A talking activator whose script-given talking actor is dead, and that a script's
+    /// force greet has already made speak for that actor (`Game::open_dialogue`): the
+    /// player's own talk to it does too from then on (a plain talk, not a script's force
+    /// greet: it opens the dead actor's greeting, as it would for a living one). Cleared
+    /// when a script sets another actor or none; kept if the same actor is set again.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub dead_voice: bool,
     /// SetCriticalStage (0 none, 1 goo start, 2 goo end, 3 disintegrate start, 4 end).
     #[serde(skip_serializing_if = "is_zero", default)]
     pub critical_stage: u16,
@@ -2196,6 +2203,9 @@ pub struct Game<'a> {
     /// On a co-op host: what its scripts gave the player around each completed quest, for
     /// the guests (`crate::coop_rewards`). Not saved.
     pub coop_rewards: crate::coop_rewards::RewardLedger,
+    /// The dead talking actor whose lines the conversation now running says through a
+    /// talking activator ([`Game::open_dialogue`]), so its death is not what ends it.
+    pub(crate) dead_through: Option<FormId>,
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
@@ -3396,6 +3406,7 @@ impl<'a> Game<'a> {
             coop_host_story: crate::coop::HostStory::default(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
+            dead_through: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),

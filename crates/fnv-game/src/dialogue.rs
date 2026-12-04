@@ -782,8 +782,36 @@ impl<'a> Game<'a> {
         let listener = Some(FormId::PLAYER_REF);
         // IsActorTalkingThroughActivator holds while its lines are chosen.
         self.talking_through = through.map(|t| (actor, t));
-        let info = self.select_line(actor, listener, topic);
+        let mut info = self.select_line(actor, listener, topic);
         self.talking_through = None;
+        // A talking activator whose talking actor is dead speaks for itself, and has no
+        // line of its own where every line is the actor's (the dam's control panel:
+        // Yes Man's, set by VHDIndependentBattle stage 10): the conversation never
+        // opened, and the quest stayed at stage 10 (a 0.9.0 report, 2026-12-03, a game in
+        // which Yes Man's body was dead). The dead actor's lines are said through the
+        // activator then, so a story step that waits for them is never closed for good
+        // [design; whether the original opens it is not known: observer check 5689-dead-talking-actor].
+        let mut actor = actor;
+        self.dead_through = None;
+        // Only a script's force greet (StartConversation), and then the player's own talk to
+        // that activator (`RefExtra::dead_voice`: its plain talk opens the dead actor's
+        // greeting, which for Yes Man (a Goodbye line) ends with that line and offers no
+        // topics; his topics come from the box's force greet), and only an actor a script gave the activator: the
+        // player's own use of an intercom whose owner died, that no script has made speak,
+        // still gets nothing, as before.
+        if info.is_none() && (forced || through.is_some_and(|t| self.extra.get(&t).is_some_and(|e| e.dead_voice))) {
+            if let Some((dead, t)) = through.and_then(|t| self.dead_talking_actor(t).map(|d| (d, t))) {
+                self.talking_through = Some((dead, t));
+                info = self.select_line(dead, listener, topic);
+                self.talking_through = None;
+                if info.is_some() {
+                    tracing::info!("dialogue: {} is dead: its lines are said through {}", data.name(dead), data.name(t));
+                    actor = dead;
+                    self.dead_through = Some(dead);
+                    self.extra.entry(t).or_default().dead_voice = true;
+                }
+            }
+        }
         let Some(info) = info else {
             self.emit(EventKind::NoLine { speaker: actor, topic });
             return Err(format!("{} has no line of {} to say", data.name(actor), data.name(topic)));
@@ -904,7 +932,10 @@ impl<'a> Game<'a> {
         const HELD_RESPONSE: f64 = 1e-6;
         let Some(c) = self.dialogue.as_ref() else { return };
         let actor = c.actor;
-        if !self.present(c.through.unwrap_or(actor)) || self.extra.get(&actor).is_some_and(|e| e.dead) {
+        // A conversation opened with the talking actor already dead (`Game::open_dialogue`)
+        // goes on through the activator, which is what is there; one whose actor dies while
+        // it runs ends, as it always did.
+        if !self.present(c.through.unwrap_or(actor)) || (self.dead_through != Some(actor) && self.extra.get(&actor).is_some_and(|e| e.dead)) {
             self.end_dialogue_as(ended::ACTOR_GONE);
             return;
         }
@@ -1711,6 +1742,7 @@ impl<'a> Game<'a> {
 
     fn end_dialogue_as(&mut self, reason: &'static str) -> bool {
         let Some(c) = self.dialogue.take() else { return false };
+        self.dead_through = None;
         if let Some(l) = c.line {
             self.emit(EventKind::LineEnded { speaker: c.actor, info: l.info, cut: true });
         }

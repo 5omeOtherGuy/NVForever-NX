@@ -413,8 +413,11 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   [design] RGB clamps to 0–255; brightness passes unchanged. Colour does not multiply
   through ancestors. Numeric `systemcolor` is retained for the renderer to map; unknown
   named constants retain their names as well, and absence stays absent.
-- [design] `locus`, `id`, `target`, input traits, menu fades and stacking traits have
-  no extra layout effect yet. No undocumented meaning is assigned to them.
+- [design] In the baseline additive layout, children use their parent's origin regardless
+  of `locus`. The StartMenu Mods page uses the `by_locus` rule (§10.1), and the default
+  HUD mod-overlay draw honors explicitly false `locus` (§3.1.2).
+- [design] `id`, `target`, input traits, menu fades and stacking traits have no extra
+  layout effect here. No undocumented meaning is assigned to them.
 
 ### 3.1.2 Drawing interpretation (T5 part C)
 
@@ -424,6 +427,11 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
 - [documented: hud.md §14] Places are interface units, 960 to the view's height at
   every size (`screen()` is 960 × width/height wide); [design] one unit is
   height/960 window pixels (`interface::u`), as the current HUD.
+- [design] The default HUD mod-overlay draw honors an explicitly false locus
+  (#5784). Its children use the incoming origin, so a child that copies the parent's
+  coordinates applies that offset once. True and omitted locus both retain additive
+  placement. This rule is specific to the HUD mod-overlay draw. The whole HUD keeps
+  its existing layout, and HUD overlays have no tile hit testing.
 - [design] Which tiles: §7's `mod_added_tiles` roots, and inside them each tile
   `mod_tile_drawn` accepts: Injected and Template always, Code never, File tiles only
   against the archived file's name paths. Since #975 `fnv_vfs::Vfs` keeps the highest
@@ -481,8 +489,13 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   fonts 1-8, two lines 67, 67, 63, 73, 53, 76, 80, 116 (fonts.md §3.1). NVForever's
   `draw::measure` gives that height (`tallest_glyph` + (lines - 1) × `line_pitch`; until
   this change lines × the font's size); the layout uses it for a text tile without its
-  own `height` (§3.1.1), and the code writes no text tile's `height` into the tree
-  [design: not yet needed].
+  own `height` (§3.1.1). In the HUD's mod text sizing pass, the code publishes
+  height for clipped runtime template rows and for injected text with no clipping
+  ancestor [design: #5471 and #5803, hud.md]. When an ancestor enables clipping,
+  remove the injected text's engine-owned height, preserving authored and script-owned
+  heights. Measure an absent height again once no ancestor clips. The HUD checks
+  injected sizing after scripts settle and evaluates dependent expressions before
+  drawing if sizing changed.
 - [hypothesis] Colour: a tile's own `systemcolor`; else its own non-black
   `red`/`green`/`blue` when it sets any; else the nearest tile above's `systemcolor` (so
   child prefabs that copy missing `red`/`green`/`blue` traits from a parent — evaluating to
@@ -509,8 +522,9 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   and `RadiationMeter/radiation_text_value` (`fnv_game::ui_hud::write_text_widths`),
   only with the game's fonts. A tile without a `string` keeps its width [design].
 - The other HUD text tiles whose file gives no `width` (the ones mods add) are measured the
-  same way, in their own font and wrap, again when their string changes; the engine marks
-  the width it wrote (`_NVFMeasured`) so it keeps measuring that tile (#4493)
+  same way, using their own font and wrap. The engine marks the width it wrote
+  (`_NVFMeasured`) to keep that tile eligible for measurement (#4493). A later script
+  write takes ownership of the width, even when it writes the same value [design: #5803].
   [hypothesis: the original measures every text tile; observed in FadedLight's Nuclear
   Sunset fork: MAPMO's clock centres itself by its own width, read 0 and ran off the right
   edge] (`fnv_game::ui_hud::unmeasured_texts`, `nvf-play/src/tiles/draw.rs`).
@@ -885,9 +899,19 @@ that also have operators; observer check §8 item 3].
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].
 
-[design] Before dispatching ContainerMenu or BarterMenu open callbacks, NVForever
-builds and evaluates that menu's tiles so the callbacks can read them. The
-ordinary frame update retires closed menu trees.
+- [design] The shared menu-open dispatch builds and evaluates ContainerMenu
+  and BarterMenu tiles before their open callbacks. This covers
+  ShowBarterMenu before the engine draws Barter.
+- [design] The engine acknowledges ShowBarterMenu and Classic Trade
+  requests whose callers already opened Barter. A tutorial opened by
+  the Barter callback remains on top. Dismissing it resumes Barter and
+  dispatches the tutorial close event.
+- [design] A tutorial open during input handling owns the frame's item-menu
+  input, including the press that dismisses it. Its wheel input neither
+  accumulates toward an item-menu step nor sets the wheel hold. Barter accepts
+  fresh input on a later frame without another Barter open callback.
+- [design] The ordinary frame update retires closed item-menu trees so
+  a reopened Container menu starts with fresh tiles.
 
 ### 6.1 Structural `childcount` in expressions
 
@@ -1096,7 +1120,13 @@ What the original can settle (copied to docs/handoff/observer-checks.md):
    holding what.
 3. **Whether a set trait holds.** `SetUIFloat` on a trait that has operators (a HUD
    piece's `x`), then change what it reads (a screen size change will do), and read it
-   again.
+   again. [hypothesis, 2026-12-04, from a mod's behaviour in the original: Forced Entry
+   hides its HUD bar with `SetUIFloat … visible 0` while the bar's `visible` copies HUD
+   pieces that the original writes to 0 under every menu (hud.md §14.3); the bar stays
+   hidden there after a menu closes, so the script's value outlasts the change.] Since
+   then the script setters (`SetUIFloat`, `SetUIFloatAlt`, `SetUIString`, `SetUIStringEx`,
+   `SetUIStringAlt`, `ModUIFloat`) drop the trait's expression (`fnv_ui::Ui::set_by_script`);
+   the engine's own writes keep it. Still worth the capture to confirm.
 4. **Whether SetUIFloat makes a missing trait.** `SetUIFloat "HUDMainMenu/_NewTrait" 5`
    then `GetUIFloat` on it.
 5. **What the deprecated forms' "children tiles bug" is.** The wiki says SetUIFloat,

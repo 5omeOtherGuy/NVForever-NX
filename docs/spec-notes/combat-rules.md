@@ -757,6 +757,23 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
   don't use the gun cycle.
   - A tap of Use swings on release (`fnv_combat::melee`). Holding Use for `power_hold`
     (0.4 s) starts a power attack [design].
+  - An **Automatic** melee weapon (WEAP flags: the Ripper, the Chainsaw, the Thermic
+    Lance) swings on the press. Their attack clips have an internal loop: the Ripper's
+    and the Chainsaw's `AttackSpin`, the Lance's `AttackSpin2` (`1hmattackspin.kf`:
+    `Fire` 0.433 s, `Loop` 0.600, end 0.867; `2hmattackspin.kf` and `2hmattackspin2.kf`:
+    `Fire` 0.267, `Loop` 1.0, end 1.533, both rigs) [observed: fnvtool combat form,
+    FalloutNV.esm; fnvtool nif decode, Fallout - Meshes.bsa]. `Fire` works like `Hit` and
+    starts the loop, `Loop` jumps back to it [documented: GECK wiki NiTextKeyExtraData].
+    So while Use is held the one swing keeps the blade out, its clip going round from
+    `Fire` to `Loop`, with a blow at `Fire` and then every 1 ÷ Fire Rate (1 s for all
+    three) [documented: GECK wiki, Weapons, Automatic: "Holding the attack button down
+    will cause the weapon to fire continuously", at Fire Rate shots a second; hypothesis:
+    that a melee weapon's blows follow Fire Rate, not each pass of the loop]. Let go, the
+    clip plays out from where it is (the pull back) with no further blow (#5805). An
+    automatic weapon whose clip has no such loop swings again each time the swing before
+    allows (its clip's next-attack key, else its end) (#5684). Its hold is never a power
+    attack [hypothesis, issue #5684: the hold is taken by the sustained attack; Power
+    Attack If Blocking still gives one].
   - **Combos.** An attack clip's `a:` text key names the attack group to play next,
     and its time is when the clip may be interrupted for it [documented: GECK wiki
     NiTextKeyExtraData: `a:R` plays AttackRight, `a:7` Attack7, a blank key a random

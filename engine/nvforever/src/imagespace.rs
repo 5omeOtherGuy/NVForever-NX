@@ -630,13 +630,19 @@ pub(crate) fn black_over(fade: [f32; 4], f: f32) -> [f32; 4] {
     [fade[0] * keep, fade[1] * keep, fade[2] * keep, covered]
 }
 
-/// Base cinematic grade used before applying active `IMAD` modifiers: under Physical
-/// lighting outdoors, set aside the weather's tint, contrast and brightness (made for the
-/// display values, not linear light) while keeping its HDR values and letting gameplay
-/// modifiers (`effect`) compose cleanly.
+/// Base cinematic grade used before applying active `IMAD` modifiers. Under Physical
+/// lighting outdoors the weather's brightness is set aside: the physical sun, sky and
+/// exposure already set how bright the scene is, and the clear weather's 1.30 on top of
+/// them overshot the original's noon. Its tint, saturation and contrast stay: the grade
+/// runs after the tonemapper on display values under either lighting (imagespace.wesl),
+/// and without them clear midday came out grey with a deep blue sky where the original
+/// is warm brown under a pale one (#5502) [observed: Goodsprings at 12:06,
+/// NVWastelandClear, the parity lab's frame `goodsprings_noon`: the ground's saturation
+/// 0.24 against the original's 0.53, 0.54 with them]. Its HDR values stay; gameplay
+/// modifiers (`effect`) compose on top as before.
 fn effective_grade_base(base: fnv_world::imagespace::Cinematic, physical: bool, indoors: bool) -> fnv_world::imagespace::Cinematic {
     if physical && !indoors {
-        fnv_world::imagespace::Cinematic { hdr: base.hdr, ..fnv_world::imagespace::Cinematic::default() }
+        fnv_world::imagespace::Cinematic { brightness: fnv_world::imagespace::Cinematic::default().brightness, ..base }
     } else {
         base
     }
@@ -1174,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_grade_base_neutralizes_exterior_wash_but_keeps_hdr_and_interiors() {
+    fn effective_grade_base_sets_aside_only_exterior_brightness_under_physical() {
         let mut hdr = Hdr::default();
         hdr.v[fnv_world::imagespace::HDR_TARGET_LUM] = 2.4;
         let base = fnv_world::imagespace::Cinematic {
@@ -1186,11 +1192,15 @@ mod tests {
             tint_amount: 0.35,
             hdr,
         };
+        // Outdoors under Physical lighting: the physical exposure owns the brightness;
+        // the weather's colour (tint, saturation, contrast) stays (#5502).
         let ext = effective_grade_base(base, true, false);
-        assert_eq!(ext.saturation, 1.0);
-        assert_eq!(ext.contrast, 1.0);
         assert_eq!(ext.brightness, 1.0);
-        assert_eq!(ext.tint_amount, 0.0);
+        assert_eq!(ext.saturation, 0.72);
+        assert_eq!(ext.contrast, 0.85);
+        assert_eq!(ext.contrast_avg_lum, 0.48);
+        assert_eq!(ext.tint, [0.85, 0.62, 0.31]);
+        assert_eq!(ext.tint_amount, 0.35);
         assert_eq!(ext.hdr.v[fnv_world::imagespace::HDR_TARGET_LUM], 2.4);
 
         let intr = effective_grade_base(base, true, true);

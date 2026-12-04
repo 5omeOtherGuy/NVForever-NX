@@ -1108,9 +1108,9 @@ the original plays one. The tree holds it under a root of its own that nothing a
 and B42Bash animation folders identify weapon and item overlays. Their camera
 tracks can add to the view while the player's look remains active. This policy
 does not replace explicit script control restrictions or scene camera holds.
-Only a scene hold can transfer its last camera direction to the player's look.
-This also applies to vanilla non-holding camera idles, including activation
-idles, which leave the player's look pitch where the player set it.
+Only the gameplay overlays keep player look when their camera track ends.
+Vanilla camera idles, including non-holding activation idles, still transfer
+their final camera direction to the player's look.
 
 [design] For first-person Inspect, aim, trigger and an accepted player holster
 end the idle before the requested weapon pose is rendered, even if holstering

@@ -221,6 +221,8 @@ pub struct Playing<C> {
     pub holds: bool,
     /// Whether a weapon action interrupts this first-person inspection.
     inspect: bool,
+    /// A first-person gameplay overlay keeps the player's look when its camera track ends.
+    pub(crate) gameplay_overlay: bool,
     /// Whether the actor was seated on furniture (`on_furniture`, state 3) when this
     /// idle started, so seated gestures and dialogue idles fade out if it starts getting
     /// off furniture (#3407).
@@ -282,7 +284,7 @@ impl<C> IdleSlot<C> {
             self.prev = Some(old);
         }
         self.serial = self.serial.wrapping_add(1);
-        self.cur = Some(Playing { idle, group: None, source, owner, clip, play, serial: self.serial, fresh: true, holds: false, inspect: false, seated: false, file });
+        self.cur = Some(Playing { idle, group: None, source, owner, clip, play, serial: self.serial, fresh: true, holds: false, inspect: false, gameplay_overlay: false, seated: false, file });
         true
     }
 
@@ -1743,6 +1745,7 @@ pub fn drive(
                     if let Some(current) = pi.first.cur.as_mut() {
                         current.holds = holds;
                         current.inspect = inspect;
+                        current.gameplay_overlay = gameplay;
                     }
                 }
                 match source {

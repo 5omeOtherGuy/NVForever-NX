@@ -2889,6 +2889,12 @@ struct Frame {
     throw_held: bool,
 }
 
+#[derive(Clone, Copy)]
+struct IdleView {
+    rotation: Quat,
+    preserve_look: bool,
+}
+
 /// Where a rig stands in the frame and what it plays beside its own clips.
 struct Posed<'a> {
     root: Transform,
@@ -2984,7 +2990,7 @@ fn back_share(dirs: Option<[(Dir, f32); 2]>) -> f32 {
 /// the rig's other clips are not played: a special idle takes the place of what the body
 /// would do by itself [hypothesis: the clips of the opening share track priorities with
 /// the standing idle, so both cannot play; idles.md §4].
-fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &mut ActorCtx, (transforms, parents): (&mut Query<&mut Transform>, &Query<&ChildOf>)) -> Option<(Vec3, Option<Quat>)> {
+fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &mut ActorCtx, (transforms, parents): (&mut Query<&mut Transform>, &Query<&ChildOf>)) -> Option<(Vec3, Option<IdleView>)> {
     let Posed { root, look_pitch, special, sequences, sequence_dt, pipboy_dt, pipboy, check, sway, sights } = posed;
     rig.carry = None;
     let pipboy = pipboy.filter(|_| rig.view == View::First).and_then(|t| Some((rig.clip(ctx, ClipKey::PipBoy(f.female))?, t)));
@@ -3416,6 +3422,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // idle starts a frame later), so the view it gives does not jump in between; the
     // rig's other clips are back under it meanwhile.
     let mut view_driven = false;
+    let mut preserve_look = true;
     for (p, w) in special.shown() {
         let newest = special.cur.as_ref().is_some_and(|c| c.serial == p.serial);
         let i = a.want(&p.clip, TAG_SPECIAL + p.serial % 1000, if newest { 1.0 } else { w }, Mode::Once, p.play.keys.blend_in);
@@ -3425,7 +3432,10 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             // The one before: its share shrinks as the new one fades in.
             l.weight = w;
         }
-        view_driven |= rig.camera.is_some() && p.clip.tracks.iter().any(|(n, _)| n == crate::idles::CAMERA_NODE);
+        if rig.camera.is_some() && p.clip.tracks.iter().any(|(n, _)| n == crate::idles::CAMERA_NODE) {
+            view_driven = true;
+            preserve_look &= p.gameplay_overlay;
+        }
     }
     for sequence in sequences {
         let tag = 0x4000_0000 | sequence.request.serial;
@@ -3635,7 +3645,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             let m = root_m * offset.unwrap_or(Affine3A::IDENTITY) * a.model_space(c);
             rig.script_turn = offset.map(|o| root.rotation * o.to_scale_rotation_translation().1 * root.rotation.inverse());
             rig.script_used = offset.map(|o| (o, root_m, a.model_space(c)));
-            Some((m.translation.into(), view_driven.then(|| m.to_scale_rotation_translation().1)))
+            Some((m.translation.into(), view_driven.then(|| IdleView { rotation: m.to_scale_rotation_translation().1, preserve_look })))
         }
         View::Third => rig.head.map(|h| ((root_m * a.model_space(h)).transform_point3(rig.eye_local), None)),
     }
@@ -4112,12 +4122,12 @@ fn sync_third_layers(
     }
 }
 
-/// Only a scene that owns the camera can hand its final direction to the player.
-fn apply_idle_view(player: &mut Player, scene_view: &mut Option<Quat>, view: Option<Quat>, held: bool) {
+/// Camera idles hand back their final direction. Gameplay overlays keep player look.
+fn apply_idle_view(player: &mut Player, idle_view: &mut Option<Quat>, view: Option<IdleView>) {
     if let Some(view) = view {
-        player.body_view = Some(view);
-        *scene_view = held.then_some(view);
-    } else if let Some(view) = scene_view.take() {
+        player.body_view = Some(view.rotation);
+        *idle_view = (!view.preserve_look).then_some(view.rotation);
+    } else if let Some(view) = idle_view.take() {
         let forward = view * Vec3::Y;
         player.heading = forward.x.atan2(forward.y);
         player.pitch = forward.z.clamp(-1.0, 1.0).asin();
@@ -4891,8 +4901,11 @@ fn drive_body(
         place_lens(f, eye, forward, k, shift, ahead, turn, &mut transforms);
         lens_k = k;
     }
-    let idle_view = first.and_then(|(_, v)| v).map(|v| Quat::from_rotation_z(held - player.heading) * v);
-    apply_idle_view(&mut player, &mut m.idle_view, idle_view, idles.held.is_some());
+    let idle_view = first.and_then(|(_, v)| v).map(|mut v| {
+        v.rotation = Quat::from_rotation_z(held - player.heading) * v.rotation;
+        v
+    });
+    apply_idle_view(&mut player, &mut m.idle_view, idle_view);
     // Sprint's side sway (`sprint_view.rs`, Camera Motion): a small roll of the first-person
     // view about its own line, so the crosshair's point and the aim stay.
     let stride = body.first.as_ref().map_or(0.0, |f| f.animator.phase);
@@ -5081,20 +5094,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_idle_overlay_does_not_commit_its_pitch_when_it_ends() {
+    fn only_gameplay_overlay_preserves_look_after_first_person_camera_idle() {
         let mut player = Player {
             heading: 0.2, pitch: 0.37, eye_height: 0.0, feet: [0.0; 3],
             body_eye: None, body_view: None, placed: None,
         };
         let animated = Quat::from_rotation_x(-0.4);
-        let mut scene = None;
-        apply_idle_view(&mut player, &mut scene, Some(animated), false);
+        let mut idle_view = None;
+        let overlay = IdleView { rotation: animated, preserve_look: true };
+        apply_idle_view(&mut player, &mut idle_view, Some(overlay));
         assert_eq!(player.body_view, Some(animated));
-        apply_idle_view(&mut player, &mut scene, None, false);
+        apply_idle_view(&mut player, &mut idle_view, None);
         assert_eq!((player.heading, player.pitch), (0.2, 0.37));
 
-        apply_idle_view(&mut player, &mut scene, Some(animated), true);
-        apply_idle_view(&mut player, &mut scene, None, false);
+        // Vanilla activation idles leave movement and look free during playback.
+        // When they end, main hands back the track's final direction.
+        let activation = IdleView { rotation: animated, preserve_look: false };
+        apply_idle_view(&mut player, &mut idle_view, Some(activation));
+        assert_eq!(player.body_view, Some(animated));
+        apply_idle_view(&mut player, &mut idle_view, None);
+        assert_eq!(player.heading, 0.0);
         assert!((player.pitch + 0.4).abs() < 1e-5);
     }
 

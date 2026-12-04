@@ -71,6 +71,27 @@ events.
 | ChangeRadioTrack | a skip for the engine; 0 with nothing playing [documented] |
 | PlayRadioFile `path`, QueueRadioTrack `path`, ClearRadioQueue, GetRadioQueueSize, SetRadioQueueLoop `on` | the injected queue: relative .wav/.ogg paths [documented] and .mp3 [observed: QueueRadioTrack "nvf\a.mp3" returns 1, against the page], an absolute path refused [observed], 8 tracks; PlayRadioFile puts its file first (the last dropped when full) and needs the Pip-Boy radio on a station; ClearRadioQueue returns how many it took off [documented; observed: 2]. Playing the queue is the engine's: follow-up |
 
+### Kill camera events
+
+Sources: [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922),
+[ITR:OnKillCamStart](https://geckwiki.com/index.php?title=ITR:OnKillCamStart),
+and [ITR:OnKillCamEnd](https://geckwiki.com/index.php?title=ITR:OnKillCamEnd).
+No itr-nvse.dll or C++ source code was consulted for these events.
+
+- [documented] The [Nexus Mods #96922 v1.0.7 changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  lists “Added ITR:OnKillCamStart (req. by Roy)” and “Added ITR:OnKillCamEnd (req. by Roy)”.
+- [observed, operator report] `tools/capture/jip-probes/itr230.steps.json`, 2026-12-04, Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9 (`0x06040090`), ITR NVSE 2.3.0 (`20300`):
+  SetEventHandler returned 1.0 for each event. The registration check did not
+  measure the payload.
+- [documented] The Start page lists “the actor passed to StartKillcamForActor” and
+  describes a start only when the kill camera actually begins.
+- [hypothesis] In NVForever, begin at the first playing kill-camera shot and end
+  when that sequence clears, including early exits after it has begun. Declined
+  and disabled requests, unplayable sequences, and ordinary attack cameras emit
+  neither event.
+- [design] Start carries the playback target reference. End has an empty
+  payload. Both events are global, without an implicit calling reference.
+
 ## 6. UI and items (batch 1)
 
 | Function | NVForever |

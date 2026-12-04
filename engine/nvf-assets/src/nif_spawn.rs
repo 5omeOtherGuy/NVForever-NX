@@ -179,11 +179,13 @@ pub(crate) struct Props {
     /// BSShaderFlags2 bit 2 "LOD_Building" [documented: nif.xml]: object LOD block
     /// geometry, cut out by its atlas's alpha (`shape_alpha_mode`).
     lod_building: bool,
-    /// A sequence of the model drives the shape's emissive colour or multiplier
-    /// (`crate::material_anim`): its glow map is loaded even when the stored colour is
+    /// A controller or model sequence drives the shape's emissive colour or multiplier
+    /// (`crate::material_anim`): its glow map is bound even when the stored colour is
     /// black, as the radios' dials store black and light up by their "Open" sequence
     /// (docs/spec-notes/activators.md §2).
     pub(crate) animated_emissive: bool,
+    /// Named actor shape. External clips are resolved after this shared material is built.
+    pub(crate) actor_clip_target: bool,
     /// A clip of the model drives the shape's material alpha ([`shape_alpha_mode`]).
     pub(crate) animated_alpha: bool,
     /// The environment-map inputs of a lit shader property that sets Environment_Mapping
@@ -695,15 +697,34 @@ fn vertex_alpha_below_one(dec: &Decoded, shape: usize) -> bool {
 /// controller of that type on it [documented: nif.xml ControlledBlock "Node Name",
 /// "Property Type", "Controller Type"]).
 pub(crate) fn material_alpha_controlled(file: &NifFile, dec: &Decoded, shape: usize) -> bool {
+    material_controller(file, dec, shape, false, |kind, _| kind == "NiAlphaController")
+}
+
+/// Whether a material or shader property carries a controller for emissive color or strength.
+pub(crate) fn material_emissive_controlled(file: &NifFile, dec: &Decoded, shape: usize) -> bool {
+    material_controller(file, dec, shape, true, |kind, block| {
+        kind == "BSMaterialEmittanceMultController"
+            || (kind == "NiMaterialColorController" && dec.get(block).and_then(|c| c.int("target_color")) == Some(3))
+    })
+}
+
+fn material_controller(
+    file: &NifFile,
+    dec: &Decoded,
+    shape: usize,
+    include_shaders: bool,
+    matches: impl Fn(&str, i32) -> bool,
+) -> bool {
     let Some(s) = dec.blocks.get(shape).and_then(|b| b.as_ref().ok()) else { return false };
     s.refs("properties").unwrap_or_default().iter().any(|&r| {
-        if !file.blocks.get(r as usize).is_some_and(|p| p.type_name == "NiMaterialProperty") {
+        let Some(property) = file.blocks.get(r as usize) else { return false };
+        if property.type_name != "NiMaterialProperty" && !(include_shaders && dec.is_a(r as usize, "BSShaderProperty")) {
             return false;
         }
         let mut c = dec.get(r).and_then(|m| m.block_ref("controller"));
         for _ in 0..64 {
             let Some(cr) = c.filter(|&x| x >= 0) else { return false };
-            if file.blocks.get(cr as usize).is_some_and(|b| b.type_name == "NiAlphaController") {
+            if file.blocks.get(cr as usize).is_some_and(|b| matches(&b.type_name, cr)) {
                 return true;
             }
             c = dec.get(cr).and_then(|b| b.block_ref("next_controller"));
@@ -1615,9 +1636,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // Emitted light × glow map, or uniform without a glow map. Not scaled by the camera
     // exposure (Bevy's default emissive_exposure_weight 0).
     let emissive = shape_emissive(props, alpha_mode);
-    let glow = (emissive.is_some() || props.animated_emissive)
-        .then_some(props.glow.as_deref())
-        .flatten()
+    let bind_glow = emissive.is_some() || props.animated_emissive;
+    let glow = props.glow.as_deref()
+        .filter(|_| bind_glow)
         .and_then(|t| textures.texture(t, true));
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
@@ -1663,6 +1684,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         ..default()
     };
     let mut material = nif_material(material);
+    if !bind_glow && props.actor_clip_target {
+        material.extension.actor_clip_glow_path = props.glow.as_deref().map(std::sync::Arc::from);
+    }
     if let Some(f) = shape_falloff(props, alpha_mode) {
         material.extension.falloff = f.params;
     }
@@ -3206,6 +3230,185 @@ mod tests {
         let by_block: HashMap<usize, &SceneObject> = objects.iter().map(|o| (o.block, o)).collect();
         let shape = objects.iter().find(|o| !o.is_node).expect("the shape");
         shape_props(&file, &dec, shape, &by_block)
+    }
+
+    #[derive(Default)]
+    struct ActorGlowAssets {
+        glow_requests: Vec<String>,
+        images: Assets<Image>,
+        materials: Assets<NifMaterial>,
+        mask: Handle<Image>,
+    }
+
+    impl TextureSource for ActorGlowAssets {
+        fn texture(&mut self, name: &str, srgb: bool) -> Option<Handle<Image>> {
+            if name.ends_with("_g.dds") {
+                assert!(srgb);
+                self.glow_requests.push(name.into());
+                return Some(self.mask.clone());
+            }
+            Some(self.images.add(Image::default()))
+        }
+
+        fn lacks_alpha(&self, _: &Handle<Image>) -> bool { true }
+        fn alpha_is_mask(&self, _: &str) -> bool { false }
+        fn alpha_is_opaque(&self, _: &str) -> bool { false }
+        fn resolve(&self, name: &str) -> String { fnv_vfs::texture_path(name) }
+        fn pbr_set(&mut self, _: &str) -> Option<crate::authored::PbrSet> { None }
+        fn authored_on(&self) -> bool { false }
+    }
+
+    impl crate::model::ModelSink for ActorGlowAssets {
+        fn data(&self) -> &crate::data::GameData { unreachable!("the fixture provides the decoded NIF") }
+        fn mesh(&mut self, _: Mesh) -> Handle<Mesh> { Handle::default() }
+        fn material(&mut self, material: NifMaterial) -> Handle<NifMaterial> { self.materials.add(material) }
+        fn bindposes(&mut self, _: bevy::mesh::skinning::SkinnedMeshInverseBindposes) -> Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes> {
+            unreachable!("the fixture is rigid")
+        }
+        fn morph(&mut self, _: AssetId<Mesh>, _: std::sync::Arc<crate::morph::ShapeMorph>) {
+            unreachable!("the fixture has no morphs")
+        }
+    }
+
+    #[test]
+    fn actor_emissive_glow_mask_binds_for_a_lit_clip_frame() {
+        use crate::anim_play::{BlendPlayer, BoundClip, Clip, Layer, MaterialTarget, MaterialTrack};
+        use crate::material_anim::{actor_material_values, pose_actor_material, Driven};
+        use bevy::pbr::{StandardMaterialFlags, StandardMaterialUniform};
+        use bevy::render::render_resource::{AsBindGroupShaderType, Extent3d, TextureDimension, TextureFormat};
+        use fnv_nif::anim::{Channel, ValueTrack};
+        use std::sync::Arc;
+
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        let bytes = nif(
+            &[
+                ("BSFadeNode", node(0, &[1, 2, 3])),
+                ("NiTriStrips", strips(1, &[4, 5], 7)),
+                ("NiTriStrips", strips(2, &[4, 8], 7)),
+                ("NiTriStrips", strips(u32::MAX, &[4, 5], 7)),
+                ("NiMaterialProperty", black_material(u32::MAX)),
+                ("BSShaderPPLightingProperty", lit_shader_env(1 << 22, 1.0, 6)),
+                ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "lamp_g.dds"])),
+                ("NiTriStripsData", square(0.0)),
+                ("BSShaderPPLightingProperty", lit_shader_env(1 << 22, 1.0, 9)),
+                ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "body_g.dds"])),
+            ],
+            &["Root", "Lamp", "Body"],
+        );
+        let file = NifFile::parse(&bytes, Some(&schema)).unwrap();
+        let dec = Decoded::new(&file, &bytes, &schema);
+        let mut sink = ActorGlowAssets::default();
+        let mask = sink.images.add(Image::new(
+            Extent3d { width: 2, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            vec![0, 0, 0, 255, 255, 255, 255, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        ));
+        sink.mask = mask.clone();
+        let part = crate::actor::prepare_part_into(&mut sink, "actor.nif", Ok((file, bytes, dec)), &mut Vec::new()).unwrap();
+        assert_eq!(part.shapes.len(), 3);
+        assert!(sink.glow_requests.is_empty());
+        let track = MaterialTrack {
+            shape: "LAMP".into(),
+            target: MaterialTarget::SelfIllum,
+            values: Arc::new(ValueTrack::Point3(Channel::Static(Some([0.75, 0.5, 0.25])))),
+            cycle: None,
+            priority: 0,
+        };
+        let clip = Arc::new(Clip::from_controllers(vec![track], Vec::new(), Vec::new()));
+        let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
+        player.layers[0] = Some(Layer { clip: Arc::new(BoundClip::bind(clip, |_| None)), phase: 0.5, weight: 1.0 });
+        let mut values = Vec::new();
+        actor_material_values(&player, &mut values);
+        assert_eq!(values.len(), 1);
+
+        for shape in &part.shapes {
+            let mut material = sink.materials.get(&shape.material).unwrap().clone();
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert!(material.base.emissive_texture.is_none());
+            let mut look = shape.stored_look().0;
+            let mut driven = Driven::default();
+            for &(target_shape, target, value, _) in &values {
+                if shape.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(target_shape)) {
+                    look.take(target, value);
+                    driven = driven.or(Driven::of(target));
+                }
+            }
+            pose_actor_material(&mut material, &look, driven, driven, |path| sink.texture(path, true));
+            if shape.name.as_deref() == Some("Lamp") {
+                assert!(!material.base.unlit);
+                assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
+                assert_eq!(material.extension.actor_clip_glow_image, Some(mask.id()));
+                pose_actor_material(&mut material, &look, driven, driven, |_| panic!("reload on a lit frame"));
+                assert_eq!(material.base.emissive_texture.as_ref(), Some(&mask));
+                let gpu: StandardMaterialUniform = material.base.as_bind_group_shader_type(&default());
+                assert_ne!(gpu.flags & StandardMaterialFlags::EMISSIVE_TEXTURE.bits(), 0);
+                assert_eq!(gpu.emissive.truncate(), Vec3::new(0.75, 0.5, 0.25));
+                // The PBR fragment multiplies this uniform by the bound mask's RGB.
+                let pixels = sink.images.get(&mask).unwrap().data.as_deref().unwrap();
+                let emission = |offset| gpu.emissive.truncate() * (f32::from(pixels[offset]) / 255.0);
+                assert_eq!(emission(0), Vec3::ZERO);
+                assert_eq!(emission(4), Vec3::new(0.75, 0.5, 0.25));
+                pose_actor_material(&mut material, &shape.stored_look().0, driven, Driven::default(), |_| panic!("load while restoring"));
+            }
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert!(material.base.emissive_texture.is_none());
+            assert!(material.extension.actor_clip_glow_image.is_none());
+        }
+        assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
+    }
+
+    fn black_material(controller: u32) -> Vec<u8> {
+        let mut material = vec![];
+        words(&mut material, &[u32::MAX, 0, controller]);
+        floats(&mut material, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0]);
+        material
+    }
+
+    #[test]
+    fn actor_emissive_property_and_shader_controllers_keep_the_rest_black_glow_mask() {
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        for (property_chain, shader_chain, linked_emittance) in
+            [(true, false, true), (true, false, false), (false, true, false), (false, false, false)]
+        {
+            let target = if property_chain { 2 } else { 3 };
+            let controller = |next: u32| {
+                let mut out = next.to_le_bytes().to_vec();
+                out.extend(0u16.to_le_bytes());
+                floats(&mut out, &[1.0, 0.0, 0.0, 1.0]);
+                words(&mut out, &[target, u32::MAX]);
+                out
+            };
+            let mut colour_controller = controller(if linked_emittance { 7 } else { u32::MAX });
+            let target_colour = if shader_chain { 3u16 } else { 0 };
+            colour_controller.extend(target_colour.to_le_bytes());
+            let material = black_material(if property_chain { 6 } else { u32::MAX });
+            let mut shader = lit_shader_env(1 << 22, 1.0, 4);
+            if shader_chain {
+                shader[8..12].copy_from_slice(&6u32.to_le_bytes());
+            }
+            let bytes = nif(
+                &[
+                    ("BSFadeNode", node(0, &[1])),
+                    ("NiTriStrips", strips(1, &[2, 3], 5)),
+                    ("NiMaterialProperty", material),
+                    ("BSShaderPPLightingProperty", shader),
+                    ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "lamp_g.dds"])),
+                    ("NiTriStripsData", square(0.0)),
+                    ("NiMaterialColorController", colour_controller),
+                    ("BSMaterialEmittanceMultController", controller(u32::MAX)),
+                ],
+                &["Root", "Torso"],
+            );
+            let file = NifFile::parse(&bytes, Some(&schema)).unwrap();
+            let dec = Decoded::new(&file, &bytes, &schema);
+            let mut sink = ActorGlowAssets::default();
+            let part = crate::actor::prepare_part_into(&mut sink, "actor.nif", Ok((file, bytes, dec)), &mut Vec::new()).unwrap();
+            let material = sink.materials.get(&part.shapes[0].material).unwrap();
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert_eq!(material.base.emissive_texture.is_some(), linked_emittance || shader_chain);
+        }
     }
 
     /// #2841's gate end to end: a lit shader property with Environment_Mapping (bit 7)

@@ -757,6 +757,13 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
   don't use the gun cycle.
   - A tap of Use swings on release (`fnv_combat::melee`). Holding Use for `power_hold`
     (0.4 s) starts a power attack [design].
+  - An **Automatic** melee weapon (WEAP flags: the Ripper, the Chainsaw, the Thermic
+    Lance) swings on the press and, while Use is held, again each time the swing before
+    allows (its clip's next-attack key, else its end); let go, no further swing starts
+    [documented: GECK wiki, Weapons, Automatic: "Holding the attack button down will cause
+    the weapon to fire continuously"]. Its hold is never a power attack [hypothesis, issue
+    #5684: the hold is taken by the sustained attack; Power Attack If Blocking still
+    gives one].
   - **Combos.** An attack clip's `a:` text key names the attack group to play next,
     and its time is when the clip may be interrupted for it [documented: GECK wiki
     NiTextKeyExtraData: `a:R` plays AttackRight, `a:7` Attack7, a blank key a random

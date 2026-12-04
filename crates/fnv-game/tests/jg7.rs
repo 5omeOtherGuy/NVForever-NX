@@ -201,6 +201,9 @@ fn interface_settings() {
     assert_eq!(n(&mut g, "MenuMode 1003"), 1.0);
     q(&mut g, "TogglePipBoy");
     assert_eq!(n(&mut g, "MenuMode 1003"), 0.0);
+    // The engine is asked to raise, then lower, the real Pip-Boy (issue #5713).
+    let asked: Vec<Option<u16>> = std::mem::take(&mut g.pipboy_requests).into_iter().map(|r| r.open).collect();
+    assert_eq!(asked, [Some(1003), None]);
 }
 
 #[test]

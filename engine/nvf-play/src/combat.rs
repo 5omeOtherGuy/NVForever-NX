@@ -217,6 +217,10 @@ pub struct WeaponAnim {
     pub swing: Option<String>,
     /// Set by the body: the attack stem whose clip [`Self::timing`] was read from.
     pub timed: Option<String>,
+    /// Set by combat: an automatic melee weapon's swing is held (`fnv_combat::melee::
+    /// Melee::holding`): the body keeps its attack clip going round from its `Fire` key
+    /// to its `Loop` key, as combat does, until it is let go (#5805).
+    pub attack_held: bool,
     /// Set by the body: the weapon is being drawn, or put away (GetAnimAction 0 and 1).
     pub drawing: bool,
     pub holstering: bool,
@@ -1347,6 +1351,9 @@ pub struct Combat {
     /// The weapon's looping shoot sound while it plays, and the seconds it has left
     /// unless another shot comes.
     looping: Option<(FormId, f32)>,
+    /// The Attack Loop sound of an automatic melee weapon's swing while it plays
+    /// ([`melee`], #5805).
+    melee_loop: Option<FormId>,
     /// The last [`WeaponAnim::ejects`] seen, and when (`time`) the last shot was fired.
     ejects_seen: u32,
     last_shot: f32,
@@ -1491,6 +1498,7 @@ impl Combat {
             splashes: Vec::new(),
             ghosts: Vec::new(),
             looping: None,
+            melee_loop: None,
             ejects_seen: 0,
             vats_throw: None,
             last_shot: 0.0,
@@ -5231,7 +5239,7 @@ fn melee(
     mut hud: Option<ResMut<HudMessage>>,
     (mut messages, mut pushes, mut broken, mut forced): (MessageWriter<ActorHit>, MessageWriter<ActorPush>, MessageWriter<WeaponBroken>, MessageWriter<ForcedHitReaction>),
     (parts, limbs): (Res<ActorParts>, Res<PlayerLimbs>),
-    (sfx, mut sounds, mut impacts): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>),
+    (sfx, mut sounds, mut impacts, mut loops): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>, MessageWriter<LoopSound>),
     (mut vats, mut dm, mut knocks): (Option<ResMut<crate::vats_mode::VatsMode>>, ResMut<crate::dismember::Dismemberment>, MessageWriter<Knockback>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
@@ -5240,10 +5248,15 @@ fn melee(
     let c = &mut *c;
     // VATS mode's swing due now: one tap of Use (vats-mode.md §16.2).
     let vats_tap = vats.as_deref_mut().is_some_and(|v| v.take_swing());
-    let Some(id) = c.weapon.filter(|_| c.melee) else { return };
+    let was_held = std::mem::take(&mut anim.attack_held);
+    let Some(id) = c.weapon.filter(|_| c.melee) else {
+        melee_loop_sound(&mut c.melee_loop, None, &mut loops);
+        return;
+    };
     if !anim.ready {
         c.swings.reset();
         anim.swing = None;
+        melee_loop_sound(&mut c.melee_loop, None, &mut loops);
         return;
     }
     let mut w = c.player_stats(id).expect("weapon present");
@@ -5267,7 +5280,7 @@ fn melee(
     anim.attack_rate = speed;
     if let Some(stem) = anim.timed.as_deref() {
         let t = &anim.timing;
-        c.swings.set_timing(stem, SwingTiming::of(t.attack_len, t.hit_time, t.next_attack, speed, 1.0));
+        c.swings.set_timing(stem, SwingTiming::of(t.attack_len, t.hit_time, t.next_attack, speed, 1.0).with_hold(t.spin_up, t.loop_end, speed));
     }
     let fallback = Timing::of(&w, &ClipTiming::default(), &c.tuning).interval;
     let first = fnv_actor::player_clips::attack_stem(anim.attack.as_deref());
@@ -5279,7 +5292,7 @@ fn melee(
     // Block is enabled (`instant_power`, docs/design/tweaks.md; #3753).
     let blocking = control.aiming && !vats_tap;
     let instant_power = blocking && tweaks.as_ref().is_some_and(|t| t.power_attack_if_blocking);
-    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic };
+    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic.then(|| automatic_blow_interval(&w)) };
     let mut strike = None;
     for e in c.swings.tick(input, &c.tuning, SwingTiming::of(None, None, None, speed, fallback)) {
         match e {
@@ -5346,6 +5359,21 @@ fn melee(
             }
             MeleeEvent::Strike { power } => strike = Some(power),
             MeleeEvent::Ended => {}
+        }
+    }
+    anim.attack_held = c.swings.holding();
+    // An automatic melee weapon's Attack Loop sound (WEAP `NAM7`: the Ripper's
+    // WPNRipperFireLPM, the Chainsaw's and the Lance's own) for as long as its swing
+    // plays, from the press to the end of the pull back [hypothesis: the original plays
+    // it while the weapon attacks; the weapons have no other attack sound, #5805].
+    let attack_loop = c.swings.swing.as_ref().filter(|_| w.automatic).and(sfx.as_deref().and_then(|s| s.forms.weapons.get(&id)).and_then(|f| f.shoot_loop));
+    melee_loop_sound(&mut c.melee_loop, attack_loop, &mut loops);
+    if anim.attack_held != was_held {
+        let name = w.edid.as_deref().unwrap_or("?");
+        if anim.attack_held {
+            info!("combat: {name} held: the blade stays out, a blow each {:.2} s", automatic_blow_interval(&w));
+        } else {
+            info!("combat: {name} let go: the swing plays out");
         }
     }
     if let Some(power) = strike {
@@ -7358,7 +7386,7 @@ fn throw_casing(casings: &mut MessageWriter<CasingFx>, anim: &WeaponAnim, fx: Op
     }
 }
 
-pub fn clip_timing(attack: Option<(f32, Option<f32>, bool)>, reload: Option<(f32, Option<f32>)>, reload_open: Option<f32>, next_attack: Option<(f32, &str)>, attach: Option<f32>) -> ClipTiming {
+pub fn clip_timing(attack: Option<(f32, Option<f32>, Option<f32>)>, reload: Option<(f32, Option<f32>)>, reload_open: Option<f32>, next_attack: Option<(f32, &str)>, attach: Option<f32>) -> ClipTiming {
     ClipTiming {
         attach_time: attach,
         next_attack: next_attack.and_then(|(t, v)| fnv_combat::melee::NextAttack::parse(v).map(|n| (t, n))),
@@ -7367,9 +7395,33 @@ pub fn clip_timing(attack: Option<(f32, Option<f32>, bool)>, reload: Option<(f32
         reload_len: reload.map(|r| r.0).filter(|l| *l > 0.0),
         reload_hit: reload.and_then(|r| r.1),
         reload_open_len: reload_open,
-        spin_up: attack.filter(|a| a.2).and_then(|a| a.1),
+        spin_up: attack.filter(|a| a.2.is_some()).and_then(|a| a.1),
+        loop_end: attack.and_then(|a| a.1.and(a.2)),
         jam_len: None,
     }
+}
+
+/// Turn the melee Attack Loop sound to `wanted`: the one playing off, the new one on.
+fn melee_loop_sound(playing: &mut Option<FormId>, wanted: Option<FormId>, loops: &mut MessageWriter<LoopSound>) {
+    if *playing == wanted {
+        return;
+    }
+    if let Some(old) = playing.take() {
+        loops.write(LoopSound { sound: old, on: false });
+    }
+    if let Some(sound) = wanted {
+        loops.write(LoopSound { sound, on: true });
+    }
+    *playing = wanted;
+}
+
+/// Seconds between an automatic melee weapon's blows while Use is held: 1 ÷ Fire Rate
+/// (automatic weapons fire Fire Rate times a second while held [documented: GECK wiki
+/// Weapons]; hypothesis that a melee weapon's blows follow it, #5805), else 1 ÷ Attack
+/// Shots/Sec, else a second. The Ripper and the Thermic Lance have Fire Rate 1.
+pub fn automatic_blow_interval(w: &fnv_combat::data::WeaponStats) -> f32 {
+    let rate = if w.fire_rate > 0.0 { w.fire_rate } else if w.attack_shots_per_sec > 0.0 { w.attack_shots_per_sec } else { 1.0 };
+    1.0 / rate
 }
 
 /// A SOUN's editor ID for a log line (its form ID without one).
@@ -7631,7 +7683,7 @@ mod tests {
             .init_resource::<CombatStats>().init_resource::<HitFeedback>().init_resource::<ActorParts>()
             .init_resource::<PlayerLimbs>().init_resource::<crate::dismember::Dismemberment>()
             .add_message::<ActorHit>().add_message::<ActorPush>().add_message::<WeaponBroken>().add_message::<ForcedHitReaction>()
-            .add_message::<PlaySound>().add_message::<ImpactFx>().add_message::<Knockback>()
+            .add_message::<PlaySound>().add_message::<ImpactFx>().add_message::<Knockback>().add_message::<LoopSound>()
             .add_systems(Startup, init_combat).add_systems(Update, melee.after(crate::control::read_controls));
         app.update();
         let weapon = FormId(1);
@@ -8409,6 +8461,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -8635,6 +8688,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -9002,6 +9056,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -9342,6 +9397,7 @@ mod tests {
                 splashes: Vec::new(),
                 ghosts: Vec::new(),
                 looping: None,
+                melee_loop: None,
                 ejects_seen: 0,
                 vats_throw: None,
                 last_shot: 0.0,
@@ -9427,6 +9483,7 @@ mod tests {
                 .add_message::<PlaySound>()
                 .add_message::<ImpactFx>()
                 .add_message::<Knockback>()
+                .add_message::<LoopSound>()
                 .add_systems(Update, (read_controls, melee).chain());
             app
         }

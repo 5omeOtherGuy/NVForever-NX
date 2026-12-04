@@ -1220,7 +1220,14 @@ Submerged 2,846, Start at Random Position 110. 2,423 keep the attenuation curve
 
 - **BRUS** Passthrough Sound: an index (0–11, `BushA`…) with no record linking it to a
   SOUN, and the 20 statics that set it are too few to infer the table from names.
-- **Loop points**: in what unit they count is not documented (32 sounds set them).
+- **Loop points** (the SOUN record's): in what unit they count is not documented (32
+  sounds set them). The sound files' own loop does play: a looping sound plays its WAV
+  once from the start, then the first loop of its `smpl` chunk over and over (Start to
+  End, End the last sample played) [documented: the WAVE `smpl` chunk; observed: the
+  weapon loops `wpn_ripper_idle_lpm.wav` (frames 17417–56328 of 83504, a fade to silence
+  after) and `wpn_ripper_fire_lpm.wav` (13824–87233 of 114882) carry one; before #5805
+  the whole file went round, so its fade made a gap each pass] (`nvf_play::sfx`,
+  `PcmSound::loop_region`).
   The attenuation curve and the reverb control are built (§15.5).
 - **ASPC walla** (a crowd loop with a trigger count) and **ALOC location / retrigger
   delays**: how the count and the delays act is not documented; music.md keeps the

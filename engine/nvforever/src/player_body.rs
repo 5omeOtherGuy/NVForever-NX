@@ -108,6 +108,8 @@ const TAG_JUMP: u32 = 30;
 const TAG_LAND: u32 = 31;
 const TAG_AIM: u32 = 40; // + 0 level, + 1 up, + 2 down
 const TAG_GRIP: u32 = 45;
+/// The weapon type's idle clip, its weapon-part tracks only ([`ClipKey::WeaponParts`]).
+const TAG_WEAPON_PARTS: u32 = 46;
 const TAG_HOLSTER: u32 = 50;
 const TAG_EQUIP: u32 = 60;
 const TAG_ATTACK: u32 = 70; // + 0 level, + 1 up, + 2 down
@@ -518,6 +520,9 @@ enum ClipKey {
     /// Weapon prefix and hand grip number: the grip clip (`1lmhandgrip1.kf`,
     /// `2hahandgrip1_plasmarifle.kf`).
     Grip(&'static str, u8),
+    /// The weapon type's idle (`1hmidle.kf`, `sneak1hmidle.kf`) with only its tracks on
+    /// weapon parts (`##…` nodes): the Ripper's running chain (#5805).
+    WeaponParts(Stance, &'static str),
 }
 
 impl ClipKey {
@@ -548,6 +553,10 @@ impl ClipKey {
             // [observed: `_1stperson\locomotion\female\pipboyfemale.kf` beside the
             // male one]
             ClipKey::Grip(p, n) => vec![format!("{p}handgrip{n}.kf")],
+            ClipKey::WeaponParts(s, p) => {
+                let own = (s == Stance::Sneak).then(|| format!("sneak{p}idle.kf"));
+                own.into_iter().chain([format!("{p}idle.kf")]).collect()
+            }
             ClipKey::PipBoyCheck => vec![crate::pipboy_check::GLANCE_CLIP.to_string()],
             ClipKey::PipBoy(female) => {
                 let own = if female { vec!["locomotion\\female\\pipboyfemale.kf".to_string()] } else { Vec::new() };
@@ -555,6 +564,29 @@ impl ClipKey {
             }
         }
     }
+}
+
+/// `clip` with only its transform tracks on weapon parts (nodes named `##…`), nothing
+/// else; `None` when it has none.
+fn weapon_parts_clip(clip: &Clip) -> Option<Clip> {
+    let mut c = clip.clone();
+    let keep: Vec<bool> = c.tracks.iter().map(|(n, _)| n.starts_with("##")).collect();
+    if !keep.contains(&true) {
+        return None;
+    }
+    let mut k = keep.iter();
+    c.tracks.retain(|_| *k.next().unwrap_or(&false));
+    let mut k = keep.iter();
+    c.priorities.retain(|_| *k.next().unwrap_or(&false));
+    c.accum_root = None;
+    c.text_keys.clear();
+    c.visibility.clear();
+    c.emitters.clear();
+    c.materials.clear();
+    c.free.clear();
+    c.free_visibility.clear();
+    c.lights.clear();
+    Some(c)
 }
 
 /// A loaded clip with what the body reads from it.
@@ -1277,6 +1309,13 @@ impl Rig {
                 let clip = Arc::new(crate::pipboy_check::upper_clip(&clip));
                 let speed = clip.root_speed();
                 return Some(Arc::new(ClipInfo::new(path, clip, speed)));
+            }
+            // The same for the weapon parts' idle: none when it moves no weapon part.
+            if matches!(key, ClipKey::WeaponParts(..)) {
+                let full: Arc<Clip> = ctx.clip(&path)?;
+                let clip = weapon_parts_clip(full.as_ref())?;
+                debug!("player rig: {path} moves {} weapon parts while the weapon is in hand", clip.tracks.len());
+                return Some(Arc::new(ClipInfo::new(path, Arc::new(clip), None)));
             }
             let norm = fnv_vfs::normalize(&path);
             if let Some(cached) = self.clip_info_by_path.get(&norm) {
@@ -2886,6 +2925,9 @@ struct Frame {
     /// The throw is held at its release (`nvf_play::combat::WeaponAnim::throw_held`): the
     /// wound-up clip waits at its `Hit` key.
     throw_held: bool,
+    /// An automatic melee weapon's swing is held (`nvf_play::combat::WeaponAnim::
+    /// attack_held`): its attack clip goes round its repeated part until let go.
+    attack_held: bool,
 }
 
 /// Where a rig stands in the frame and what it plays beside its own clips.
@@ -3158,6 +3200,14 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
                 if let Some(c) = rig.clip(ctx, ClipKey::Aim(f.stance, f.prefix, aim, sights_clips)) {
                     want.push((c, TAG_AIM + i as u32, w, Mode::Loop));
                 }
+            }
+            // The weapon type's idle, its weapon-part tracks only, going round under the
+            // rest: the Ripper's chain runs while it is in hand [observed: `1hmidle.kf`
+            // of both rigs keys the teeth, `1hmaim.kf` and the attack clips do not;
+            // hypothesis: that the original plays the type's idle with the weapon out,
+            // as its name says; #5805].
+            if let Some(c) = rig.clip(ctx, ClipKey::WeaponParts(f.stance, f.prefix)) {
+                want.push((c, TAG_WEAPON_PARTS, 1.0, Mode::Loop));
             }
             // The weapon's hand grip clip over the aim: WEAP DNAM Hand Grip, "a hand pose
             // animation for 3rd person" [documented: GECK wiki Weapons], so the body rig
@@ -3545,10 +3595,11 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         (Some(from), Some(to), Some((_, key))) => from < *key && to >= *key,
         _ => false,
     };
-    // While the shots keep coming, an attack clip with a repeated part goes round it;
-    // after the last it plays out from where it is.
+    // While the shots keep coming, or an automatic melee weapon's swing is held, an
+    // attack clip with a repeated part goes round it; after the last shot, or let go, it
+    // plays out from where it is.
     rig.since_attack += f.dt;
-    if let Some((from, to)) = rig.attack_loop.filter(|_| rig.since_attack <= LOOP_HOLD) {
+    if let Some((from, to)) = rig.attack_loop.filter(|_| rig.since_attack <= LOOP_HOLD || f.attack_held) {
         for l in a.layers.iter_mut().filter(|l| (TAG_ATTACK..TAG_ATTACK + 3).contains(&l.tag)) {
             l.time = loop_time(l.time, from, to);
         }
@@ -4442,7 +4493,7 @@ fn drive_body(
     let jam = anim.jam.clone().map(|j| m.intern(j));
     let jam_len = jam.and_then(|j| timing_rig.clip(&mut ctx, ClipKey::Reload(stance, prefix, j))).map(|c| c.clip.length()).filter(|l| *l > 0.0);
     anim.timing = nvf_play::combat::clip_timing(
-        attack_clip.as_ref().map(|c| (c.clip.length(), c.keys.hit, c.keys.hit.zip(c.keys.loop_end).is_some_and(|(fire, back)| fire < back))),
+        attack_clip.as_ref().map(|c| (c.clip.length(), c.keys.hit, c.keys.hit.zip(c.keys.loop_end).filter(|(fire, back)| fire < back).map(|(_, back)| back))),
         reload_clip.as_ref().map(|c| (c.clip.length(), c.keys.hit)),
         reload_open.as_ref().map(|c| c.clip.length()),
         attack_clip.as_ref().and_then(|c| c.keys.next_attack.as_ref()).map(|(t, v)| (*t, v.as_str())),
@@ -4579,6 +4630,7 @@ fn drive_body(
         spin_now,
         wind_now,
         throw_held: anim.throw_held,
+        attack_held: anim.attack_held,
     };
     // The body stands on the drawn ground under the feet (`nvf_play::phys::drawn_sink`);
     // its eye counts from the feet as before: without the sink, and without the share of

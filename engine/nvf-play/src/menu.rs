@@ -1383,7 +1383,7 @@ fn apply_input(
             // so its collision and drawing go (`model::Row::reference`).
             for id in &a.picked {
                 info!("menu: picked up reference {id} lying beside the container");
-                changed.write(RefChanged::new(id.0));
+                changed.write(RefChanged::picked_up(id.0, FormId::PLAYER_REF.0));
             }
             if a.close {
                 info!("menu: close");

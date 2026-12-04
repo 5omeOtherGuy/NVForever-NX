@@ -428,24 +428,31 @@ pub struct OpenContainer {
 /// happened now. Visuals and collision follow it all the same; what reads a change as a
 /// deed of this moment (`crate::crime`, `crate::world_sounds`) must not.
 ///
-/// `taker`: an actor other than the player that picked the reference up (a script's
-/// `ref.Activate actor`, #3918), when known; such a pick-up is not the player's theft.
+/// `taker`: the actor that successfully picked up the reference, when known.
+/// A scripted `ref.Activate actor` can credit an NPC (#3918).
 #[derive(Message, Clone, Copy, Debug)]
 pub struct RefChanged {
     pub form_id: u32,
     pub restored: bool,
     pub taker: Option<u32>,
+    /// The item and count from the committed pickup outcome, when available.
+    pub transfer: Option<(fnv_sim::FormId, i32)>,
 }
 
 impl RefChanged {
     /// A change happening now.
     pub fn new(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: false, taker: None }
+        RefChanged { form_id, restored: false, taker: None, transfer: None }
+    }
+
+    /// A successful transfer of a loose reference into an actor's inventory.
+    pub fn picked_up(form_id: u32, taker: u32) -> RefChanged {
+        RefChanged { taker: Some(taker), ..Self::new(form_id) }
     }
 
     /// A load's change: the reference as the save has it.
     pub fn restored(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: true, taker: None }
+        RefChanged { form_id, restored: true, ..Self::new(form_id) }
     }
 }
 

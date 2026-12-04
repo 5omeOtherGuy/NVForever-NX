@@ -1634,6 +1634,27 @@ pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, ta
     }
 }
 
+/// Preserve the committed item and quantity even if OnAdd or a later script
+/// consumes the entire stack before the engine reports the reference change.
+pub(crate) fn scripted_pickups(events: &[Event], skip: &BTreeSet<usize>) -> Vec<RefChanged> {
+    let mut pickups = Vec::new();
+    for (index, e) in events.iter().enumerate() {
+        // By-hand activations already publish their committed pickup in activate.rs.
+        if skip.contains(&index) {
+            continue;
+        }
+        let EventKind::Activated { reference, by, outcome: Some(value) } = &e.kind else { continue };
+        if value["result"] != "picked_up" {
+            continue;
+        }
+        let Some(activation) = crate::script_events::activation_from_json(value) else { continue };
+        let fnv_sim::world::Outcome::PickedUp { item, count, .. } = activation.outcome else { continue };
+        let change = RefChanged { transfer: Some((item, count)), ..RefChanged::picked_up(reference.0, by.0) };
+        pickups.push(change);
+    }
+    pickups
+}
+
 // ---- effects context -----------------------------------------------------------------
 
 struct PlayCtx<'a> {
@@ -2835,20 +2856,9 @@ pub(crate) fn run_scripts(
         info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
     }
     let mut sent = BTreeSet::new();
-    // References a script had an actor other than the player pick up this frame (Ringo
-    // taking his own ammo at the start of Ghost Town Gunfight, #3918): not the player's
-    // deed. A pick-up by the player in the same frame wins.
-    let mut takers: std::collections::HashMap<u32, Option<u32>> = std::collections::HashMap::new();
-    for e in &events {
-        if let EventKind::Activated { reference, by, outcome: Some(v) } = &e.kind {
-            if v["result"] == "picked_up" {
-                let other = (*by != FormId::PLAYER_REF).then_some(by.0);
-                let t = takers.entry(reference.0).or_insert(other);
-                if other.is_none() {
-                    *t = None;
-                }
-            }
-        }
+    for pickup in scripted_pickups(&events, &skip) {
+        sent.insert(pickup.form_id);
+        changed.write(pickup);
     }
     let feet = phys.player.as_ref().map(|c| c.feet);
     // A co-op guest's quests are the host's: the guest's game shows those messages
@@ -2860,7 +2870,7 @@ pub(crate) fn run_scripts(
         match e {
             ScriptEffect::RefChanged(id) => {
                 if sent.insert(id) {
-                    changed.write(RefChanged { taker: takers.get(&id).copied().flatten(), ..RefChanged::new(id) });
+                    changed.write(RefChanged::new(id));
                 }
             }
             ScriptEffect::Fade { form_id, fade_in } => {

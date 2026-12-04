@@ -117,6 +117,7 @@ pub struct ItrState {
     pub radio_play_now: Option<String>,
     pub radio_skips: u32,
     pub radio_playing: Option<RadioPlaying>,
+    pub(crate) casino_bans: Vec<FormId>,
     pub tile_watches: Vec<TileWatch>,
     pub next_watch: u32,
     /// SetUIAlphaMap's textures (as the script names them) and SetUITexOffset's offsets
@@ -280,11 +281,25 @@ impl Game<'_> {
         }
     }
 
+    /// Queue a transition for the ITR tick after the casino outcome commits.
+    pub(crate) fn itr_queue_casino_ban(&mut self, casino: FormId) {
+        if !self.tweaks.no_casino_bans && self.handled("itr:oncasinoban") && self.data.casinos.contains_key(&casino) && !self.other.itr.casino_bans.contains(&casino) {
+            self.other.itr.casino_bans.push(casino);
+        }
+    }
+
     /// Once a frame: SetAlertNS timers that ran out (kept while the actor still fights
     /// [documented: SetAlertNS]) and the watched tile traits that changed, each firing
     /// ITR:OnTileValueChange (numbers) or ITR:OnTileStrValueChange (text) with the watch
     /// id, the path and the new value (see docs/spec-notes/ext-itr.md §6).
     pub(crate) fn itr_tick(&mut self) {
+        if !self.other.itr.casino_bans.is_empty() {
+            for casino in std::mem::take(&mut self.other.itr.casino_bans) {
+                if crate::casino::script_winnings_level(self, casino) == 4 && self.handled("itr:oncasinoban") {
+                    self.dispatch_event("ITR:OnCasinoBan", vec![XVal::Ref(casino.0)], None);
+                }
+            }
+        }
         self.itr_drop_gone_tile_textures();
         if !self.other.itr.alerts.is_empty() {
             let now = self.time;
@@ -666,7 +681,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let max = i64::from(g.data.casinos.get(&c).map_or(0, |d| d.max_winnings));
             if num(args, 1, 0.0) != 0.0 {
                 g.player.casino_earnings.insert(c, max);
-                g.player.casino_levels.insert(c, 4);
+                let before = g.player.casino_levels.insert(c, 4).unwrap_or(0);
+                if before < 4 && max > 0 {
+                    g.itr_queue_casino_ban(c);
+                }
             } else if let Some(e) = g.player.casino_earnings.get_mut(&c) {
                 *e = max - 1;
                 let l = g.player.casino_levels.entry(c).or_insert(0);

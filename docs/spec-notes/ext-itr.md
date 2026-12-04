@@ -63,6 +63,64 @@ events.
 | GetWorldspaceOffsetScale, …X, …Y `worldspace` | WRLD ONAM's world map scale, cell X and Y offsets [documented: the pages; the fields: xEdit wbWorldMapOffset; observed: WastelandNV 1, 0, 0]; 0 for no worldspace |
 | GetDialogueInfoFlags `info`, SetDialogueInfoFlags `info flags` | INFO DATA's two flag bytes, the second from bit 8 [documented: the flag table]; the setter writes all 16 bits for the session, read back by the getter (`Game::info_flags`) [observed: 4 and 0 on two greetings, 258 set and read back]; since SUP batch 2 the write is a dialogue edit (`crate::dialogue_edits`, ext-sup2.md §1): the dialogue's Say Once, Goodbye and Random rules read it, and it rides across a load |
 
+### Casino, theft and witness events (#5706)
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] The GECK handler examples specify the argument order and types.
+  - `{ref rCasino}` for ITR:OnCasinoBan (introduced in 1.0.6).
+    [GECK OnCasinoBan](https://geckwiki.com/index.php?title=ITR%3AOnCasinoBan)
+  - `{ref rThief, ref rTarget, ref rItem, ref rOwner, int iQty}` for
+    ITR:OnSteal (introduced in 1.0.0).
+    [GECK OnSteal](https://geckwiki.com/index.php?title=ITR%3AOnSteal)
+  - `{ref rWitness, ref rPerpetrator, int iCrimeType, ref rVictim, int iDetection}`
+    for ITR:OnWitnessed (introduced in 1.0.3). The page identifies the
+    witness as the calling reference.
+    [GECK OnWitnessed](https://geckwiki.com/index.php?title=ITR%3AOnWitnessed)
+
+- [observed] On 2026-12-04, after a fresh `coc GSProspectorSaloonInterior`
+  in Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9
+  (`0x06040090`), and `itr-nvse` 20300 (2.3.0), `SetEventHandler`
+  returned 1.0 for `ITR:OnCasinoBan`, `ITR:OnSteal` and `ITR:OnWitnessed`.
+  PR #5742 contains the corresponding `itr230.register.ITR:*` steps in
+  `tools/capture/jip-probes/itr230.steps.json`. Callback timing and argument
+  values remain unprobed.
+
+- [hypothesis] Queue the casino form when a round or one of the two winnings
+  setters makes the level enter 4 at a positive limit. The ITR tick dispatches
+  it while the ban still holds, with no calling reference. Crossings for the same
+  casino coalesce before a tick. The No Casino Bans tweak, unbanning before
+  dispatch, and restoring a saved ban suppress the event.
+- [documented] “Fires for both player thefts and NPC thefts (including pickpocketing).”
+  [GECK OnSteal](https://geckwiki.com/index.php?title=ITR%3AOnSteal)
+- [design] Committed loose pickups, container transfers and successful
+  pickpockets report with the player as calling reference. Direct and scripted
+  activation pass the confirmed item and count to the reporter, even when
+  Quick Use or a script consumes the last copy. Each confirmed scripted pickup
+  reports in order, including repeated pickups of the same reference. A direct
+  pickup reports once even when the same activation also appears in script events.
+  Physics grabs keep their alarm path and do not emit OnSteal. Loose pickups
+  and containers without a world reference use target zero. A resolved
+  container or pickpocket victim supplies its reference. An unknown owner
+  uses zero. Zero or negative quantities and unowned or player-owned pickups
+  emit nothing. NPC inventory actions have no new theft reporting.
+- [hypothesis] The player is the perpetrator. Type values are theft 0,
+  pickpocket 1, trespass or owned lock 2, assault 3 and murder 4.
+- [design] Capture each witness's cached detection value before callbacks,
+  truncating to an integer and using zero for an absent pair. Grabs and
+  SendStealingAlarm report crime and karma independently of the transfer event.
+  A SendStealingAlarm call during witness dispatch skips repeat accounting.
+- [documented] The Nexus v2.0.0 changelog states “Changed ITR:OnWitnessed trespass alarms to fire max once per witness per 3 seconds”.
+  [Nexus #96922](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [hypothesis] Use the existing witnesses snapshot, including non-hostile
+  witnesses. Theft and owned locks use the ownership form as victim. A caught
+  pickpocket uses the victim actor. Qualifying trespass alarms use the ownership
+  form and can notify a witness who is already hostile. Assault includes the attacked actor
+  and murder excludes the killed actor. Cannibalism uses the assault type.
+  Scripted alarms with no detection and theft with alarms disabled emit no
+  witness event. No witness means no dispatch.
+- [design] Each hook checks for a listener before building event arguments.
+
 ## 5. The radio (batch 1)
 
 | Function | NVForever |

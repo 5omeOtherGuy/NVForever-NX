@@ -1179,7 +1179,14 @@ pub(crate) fn activate(
     for e in effects {
         match e {
             Effect::RefChanged(form_id) => {
-                changed.write(RefChanged::new(form_id));
+                let change = match &a.outcome {
+                    Outcome::PickedUp { item, count, .. } if form_id == t.form_id => RefChanged {
+                        transfer: Some((*item, *count)),
+                        ..RefChanged::picked_up(form_id, FormId::PLAYER_REF.0)
+                    },
+                    _ => RefChanged::new(form_id),
+                };
+                changed.write(change);
             }
             Effect::Travel { world, interior, feet, heading_deg } => {
                 let to = match (interior, world) {

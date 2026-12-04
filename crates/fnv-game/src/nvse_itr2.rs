@@ -761,6 +761,12 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             s.order.clear();
             XVal::Num(n as f64)
         }
+        "getcurrentdialogue" => {
+            if subject.is_none_or(|r| r == FormId(0)) {
+                return Some(Err("Function GetCurrentDialogue requires a calling reference but none or NULL was provided".into()));
+            }
+            XVal::Str(actor.map_or_else(String::new, |actor| g.current_dialogue_text(actor)))
+        }
         // The lines of the entries shown; no array (0) with the menu closed [documented].
         "getdisplayeddialogueinfos" => match g.dialogue.as_ref().map(|d| d.choices.iter().map(|c| XVal::Ref(c.info.0)).collect::<Vec<_>>()) {
             Some(infos) => list(g, infos),

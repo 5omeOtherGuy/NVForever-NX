@@ -3907,6 +3907,8 @@ impl Vm<'_, '_> {
                 self.host.no_reference_call(lname, on, c);
                 Err(VmError::NoReference(lname.to_string()))
             },
+            // A missing or null GetCurrentDialogue receiver aborts the script [observed].
+            Some(Err(e)) if lname == "getcurrentdialogue" => Err(VmError::RuntimeAbort(e)),
             Some(r) => r.map(Some).map_err(VmError::Host),
             None => Ok(None),
         }

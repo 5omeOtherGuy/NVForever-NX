@@ -9324,7 +9324,7 @@ impl Host for Exec<'_, '_> {
     }
 
     fn allows_null_receiver(&self, name: &str) -> bool {
-        functions::player_source::handles(name)
+        name == "getcurrentdialogue" || functions::player_source::handles(name)
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
@@ -9356,7 +9356,12 @@ impl Host for Exec<'_, '_> {
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };
             return functions::objects::call_source(self.game, &source_ctx, on, name, args);
         }
-        let on = on.and_then(|v| v.as_form()).map(FormId);
+        // GetCurrentDialogue distinguishes an explicit null from an implicit caller.
+        let on = if name == "getcurrentdialogue" {
+            on.map(|v| FormId(v.as_form().unwrap_or(0)))
+        } else {
+            on.and_then(|v| v.as_form()).map(FormId)
+        };
         let ctx = self.ctx;
         // Who calls: DisablePlayerControlsAlt keeps its locks by plugin, GetNthExplicitRef
         // reads the calling script.

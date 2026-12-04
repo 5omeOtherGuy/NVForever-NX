@@ -91,6 +91,27 @@ events.
 | IsSaying `topicOrInfo` | the line the actor says (Say, SayTo, or its line in the conversation with the player) is of the topic or is the line [documented] |
 | Gesture `type amplitude duration [speed]` | nod, shake or tilt in any case, speed 0.4 when 0 or left out, one per actor, 32 actors [documented; observed: "wave" 0, "Nod" 1]; kept for the engine's head bone (`Itr2State::gestures`): follow-up |
 
+### GetCurrentDialogue (#5696)
+
+The [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922) changelog for version 2.2.2 says
+“add GetCurrentDialogue command”. See the [GECK ITR function index](https://geckwiki.com/index.php?title=Category:Functions_(itr-nvse)).
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [observed] The earlier array probe did not compile and did not establish
+  a return type. See ext-unlisted-rest.md.
+- [observed] On 2026-12-04, the run catalogued in
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  used FNV 1.4.0.525, xNVSE 6.4.9 and ITR NVSE 20300/2.3.0 after fresh
+  coc to GSProspectorSaloonInterior and Goodsprings. GetCommandOpcode
+  returned 16610 (0x40E2). A missing or null calling reference failed in
+  xNVSE. PlayerREF and Trudy returned a String and empty text outside
+  dialogue. A Goodsprings settler also returned empty text after Say HELLO.
+- [design] Return the active response's text in the player conversation only
+  for its speaking actor. The response is already set before the Run
+  Immediately result scripts. Another actor, a choice list, and ambient
+  speech return an empty string. Missing and null callers raise the
+  required-calling-reference runtime error [observed].
+
 ## 8. Combat (batch 2)
 
 | Function | NVForever |

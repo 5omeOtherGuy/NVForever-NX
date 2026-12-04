@@ -1994,6 +1994,16 @@ impl<'a> Game<'a> {
         self.dialogue.as_ref().map(|c| c.actor)
     }
 
+    /// Text of the current response in the player's conversation with this speaker.
+    pub(crate) fn current_dialogue_text(&self, actor: FormId) -> String {
+        let Some(line) = self.dialogue.as_ref().filter(|c| c.actor == actor).and_then(|c| c.line.as_ref()) else {
+            return String::new();
+        };
+        let view = self.dialogue_view();
+        let Some(info) = view.info(&line.info) else { return String::new() };
+        info.response_order().get(line.response).map_or_else(String::new, |&i| info.responses[i].text.clone())
+    }
+
     /// The emotion type code of the response an actor is saying (GetDialogueEmotion):
     /// in a conversation, or the response of a SayTo line being said; 0 (Neutral) otherwise
     /// [documented: GECK wiki GetDialogueEmotion, the codes; hypothesis: 0 when silent].

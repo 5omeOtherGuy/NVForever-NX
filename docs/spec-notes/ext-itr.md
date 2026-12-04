@@ -126,6 +126,23 @@ is no path, no navmesh and no cover.
 | GetRefNextTeleportDoor `[ref] [refresh]` | the first load door on the fewest-doors way from the player's cell to the reference's, a worldspace's cells one place (`Game::door_route` takes every load door of the worldspace outdoors); 0 when already there or no way [observed: from GSGasStation to Doc Mitchell gives the gas station's door 0010903F; hypothesis: the fewest doors stands for the shortest path] |
 | GetRefsSortedByDistance `max [type] [depth] [taken] [heading] [count] [base]` | the references (the player left out) of the cells around the player's within `max` (3D), nearest first: type 0 any, 200 actors, 201 items, else a form type; depth -1 five cells, exteriors only; heading in degrees off the player's facing [hypothesis: the angle's measure]; count the most; base a base form [documented] |
 
+### ITR weather changes
+
+- [documented] The [Nexus Mods #96922 v2.0.0 changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  says “Added ITR:OnWeatherChange event (FinalCatalyst)”. The public changelog
+  confirms the event name. This review could not verify an upstream payload
+  description on the [GECK Wiki event page](https://geckwiki.com/index.php?title=ITR:OnWeatherChange).
+- [observed, operator report] On 2026-12-04, SetEventHandler returned 1.0
+  after a fresh `coc GSProspectorSaloonInterior` in Fallout: New Vegas
+  1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300.
+  See `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [design] Send the previous and new weather forms when the sky confirms a
+  transition, whether from a script request or the world. The first sky report
+  establishes the event baseline whether it matches or differs from the default weather.
+  Absent forms, unchanged forms, and fade or rain flag updates alone do not
+  emit. Queue observed transitions only with a
+  listener and deliver them at the next game tick with the live world.
+
 ## 10. Perks (batch 2)
 
 | Function | NVForever |

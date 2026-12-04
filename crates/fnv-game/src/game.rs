@@ -5515,6 +5515,7 @@ impl<'a> Game<'a> {
         // JIP's key-down and key-up events of the keys the engine says are held.
         self.jip_keys();
         self.run_delayed();
+        self.dispatch_weather_changes();
         // CacheUI's loops, tile scripts and typewriters; vheyes-nvse's moon fade, deferred
         // 3D refreshes and queued console command; kNVSE's SetAnimCurrentTime calls.
         self.small_tick();

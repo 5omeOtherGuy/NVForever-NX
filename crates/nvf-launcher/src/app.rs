@@ -5695,7 +5695,6 @@ impl App {
         std::fs::rename(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))
     }
 
-    /// Moves a mod folder into `recycle`. A real file in the game folder is not touched.
     /// Moves a mod folder to the system's bin ([`BIN`]): the Recycle Bin on Windows, the
     /// freedesktop Trash on Linux, where the player can restore it.
     fn trash_mod(mods: &Path, name: &str) -> Result<(), String> {
@@ -5705,6 +5704,7 @@ impl App {
         trash::delete(&src).map_err(|e| e.to_string())
     }
 
+    /// Moves a mod folder into `recycle`. A real file in the game folder is not touched.
     fn move_mod_aside(mods: &Path, recycle: &Path, name: &str) -> Result<PathBuf, String> {
         let name = Self::one_name(name)?;
         let src = mods.join(&name);

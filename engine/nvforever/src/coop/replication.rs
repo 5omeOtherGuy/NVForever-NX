@@ -51,7 +51,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use nvf_coop::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
+use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
 use bevy::text::FontSize;
@@ -138,6 +138,11 @@ pub(super) struct Repl {
     /// The host's: body parts gone here, for the guests ([`dismember_out`]); a guest's:
     /// those the host sent, to take off here ([`dismember_in`]).
     dismembered: Vec<Effect>,
+    /// The host's: explosions to send on, with the guest each came from (None: this
+    /// game's own) so it is not sent back; a guest's: none ([`blasts_out`] sends at once).
+    blasts: Vec<(Option<u8>, Blast)>,
+    /// Explosions the other players' games sent, to show and sound here ([`blasts_in`]).
+    blasts_in: Vec<Blast>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<(u8, u32)>,
@@ -637,6 +642,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     if guests.is_empty() {
         sim.world.set_tracking(false);
         r.dirty.clear();
+        r.blasts.clear();
+        r.blasts_in.clear();
         if let Some(g) = game {
             g.coop_effects = None;
         }
@@ -810,6 +817,14 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     host_loose(link, r, (host_checks, guest.as_ref(), phys), sim, id, l, now);
+                } else if let Some(b) = repl::unpack_blast(&item) {
+                    // A guest's explosion: it goes to the other guests in sight of it and
+                    // shows here when the host is (its damage came as hits).
+                    let from = guests.iter().find(|g| g.0 == id).map(|g| g.1);
+                    if from.zip(r.host_was).is_some_and(|(at, (here, feet))| at == here && near_blast(&b, feet)) {
+                        r.blasts_in.push(b);
+                    }
+                    r.blasts.push((Some(id), b));
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // A guest behind its syncing screen: its whole area again,
                     // at a sweep now, and then the answer.
@@ -829,6 +844,24 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 }
             }
             _ => {}
+        }
+    }
+    // The explosions of this game and of the guests, to the other guests in sight of them.
+    for (from, b) in std::mem::take(&mut r.blasts) {
+        let at = match from {
+            Some(f) => guests.iter().find(|g| g.0 == f).map(|g| g.1),
+            None => r.host_was.map(|(p, _)| p),
+        };
+        let to = blast_audience(&b, from, at, &guests);
+        if to.is_empty() {
+            continue;
+        }
+        info!("replication: an explosion {:#010X} {} goes to {} guest(s)", b.explosion, from.map_or("here".to_string(), |f| format!("of player {}", f + 1)), to.len());
+        let item = repl::pack_blast(&b);
+        r.effects_sent += to.len() as u64;
+        for id in to {
+            // A full stream refuses it; the guest misses a flash, not the world.
+            let _ = link.send_reliable(Some(id), item.clone());
         }
     }
     if now - r.last_tick < TICK {
@@ -1031,6 +1064,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     guest_loose(link, r, sim, l, &mut moved);
+                } else if let Some(b) = repl::unpack_blast(&item) {
+                    r.blasts_in.push(b);
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // Played as this game's own scripts' would be (the sound at the
                     // reference, which this game has too).
@@ -1528,6 +1563,84 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
     }
 }
 
+/// A projectile's, throw's or charge's blast (`shared`: it has a cause and no destructible
+/// emitted it) is shown and heard in the other players' games too. A projectile exists
+/// only in its shooter's game (the others see the muzzle flash alone), so each such blast
+/// has one source and nothing is shown twice [design]: the host sends its own (its
+/// player's and its NPCs') to the guests ([`Repl::blasts`]); a guest sends those its own
+/// player caused to the host, which shows them and passes them on to the other guests,
+/// never back to the sender. Their damage already reaches the host as hits, so only the
+/// look and the sound go. What each game sets off by itself as before (a mine nobody
+/// placed, a script's, a destructible's stage blast, gas) does not go, and neither does a
+/// body part's own blast (`gore`: it goes as its part does, `Effect::Dismember`) or one
+/// [`blasts_in`] showed (`remote`).
+pub(super) fn blasts_out(mut coop: ResMut<Coop>, mut booms: MessageReader<nvf_play::combat::ExplosionFx>) {
+    let Some(link) = coop.link.as_ref() else {
+        booms.clear();
+        return;
+    };
+    let host = link.is_host();
+    let sent: Vec<Blast> = booms.read().filter(|b| blast_goes(host, b.gore, b.remote, b.shared, b.own)).map(|b| Blast { explosion: b.explosion.0, pos: b.point, look: wire_look(b.look) }).collect();
+    if sent.is_empty() {
+        return;
+    }
+    if host {
+        if coop.peers.values().any(|p| !p.lost) {
+            coop.repl.blasts.extend(sent.into_iter().map(|b| (None, b)));
+        }
+    } else if let Some(link) = coop.link.as_ref() {
+        for b in sent {
+            let _ = link.send_reliable(None, repl::pack_blast(&b));
+        }
+    }
+}
+
+/// Whether this game sends a blast on (see [`blasts_out`]): `host`, and its
+/// [`ExplosionFx`](nvf_play::combat::ExplosionFx) `gore`, `remote`, `shared`, `own`.
+/// A guest sends only those its own player caused (its water splash too: it carries its
+/// blast's `own`).
+fn blast_goes(host: bool, gore: bool, remote: bool, shared: bool, own: bool) -> bool {
+    shared && !gore && !remote && (host || own)
+}
+
+/// How an explosion is drawn, as the item carries it (every look goes, the water's thrown-up
+/// surface as any other).
+fn wire_look(look: nvf_play::combat::ExplosionLook) -> u8 {
+    use nvf_play::combat::ExplosionLook;
+    match look {
+        ExplosionLook::Own => Blast::OWN,
+        ExplosionLook::Hidden => Blast::HIDDEN,
+        ExplosionLook::WaterSurface => Blast::SURFACE,
+    }
+}
+
+/// The explosions the other players' games sent: shown as this game's own are (the model,
+/// the light, the screen effect, the shake) and heard at the place, without a blast's
+/// damage (that is the host's world's, and came as hits).
+pub(super) fn blasts_in(
+    mut coop: ResMut<Coop>,
+    sfx: Option<Res<nvf_play::sfx::Sfx>>,
+    mut booms: MessageWriter<nvf_play::combat::ExplosionFx>,
+    mut sounds: MessageWriter<nvf_play::sfx::PlaySound>,
+) {
+    use nvf_play::combat::ExplosionLook;
+    for b in std::mem::take(&mut coop.repl.blasts_in) {
+        let look = match b.look {
+            Blast::HIDDEN => ExplosionLook::Hidden,
+            Blast::SURFACE => ExplosionLook::WaterSurface,
+            _ => ExplosionLook::Own,
+        };
+        let id = FormId(b.explosion);
+        debug!("replication: an explosion {id} went off at {:?} in another game: shown and heard here", b.pos);
+        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, shared: false, own: false, remote: true });
+        if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
+            for sound in e.sound_1.into_iter().chain(e.sound_2) {
+                sounds.write(nvf_play::sfx::PlaySound { sound, at: Some(b.pos) });
+            }
+        }
+    }
+}
+
 /// The host's: each body at rest here (`crate::ragdoll::Ragdolls::rest`, not one still
 /// falling) as a [`Value::Pose`], for the guests ([`corpses_in`]). Sent with the actors the
 /// host draws or simulates (`host_side`), so a guest that comes by later gets it too.
@@ -1642,6 +1755,24 @@ fn comp_name(c: u8) -> &'static str {
     }
 }
 
+/// A blast is shown to the players within this many units of it (like a guest's area).
+const BLAST_SIGHT: f32 = REACH;
+
+/// Whether `b` went off within [`BLAST_SIGHT`] of `feet`.
+fn near_blast(b: &Blast, feet: [f32; 3]) -> bool {
+    (0..3).map(|i| (b.pos[i] - feet[i]).powi(2)).sum::<f32>() <= BLAST_SIGHT * BLAST_SIGHT
+}
+
+/// The guests an explosion `b` that went off in `at` (the sender's place; None: not
+/// known, so to nobody: a flash missed beats one in the wrong cell) is sent to: not the
+/// one it came from (`from`), in that place and within sight of it. The place is the
+/// sender's, not the blast's own cell: a blast far from the host's player in another cell
+/// is taken to be in the host's [design].
+fn blast_audience(b: &Blast, from: Option<u8>, at: Option<Place>, guests: &[GuestAt]) -> Vec<u8> {
+    let Some(at) = at else { return Vec::new() };
+    guests.iter().filter(|g| Some(g.0) != from && g.1 == at && near_blast(b, g.2)).map(|g| g.0).collect()
+}
+
 /// A guest, where it is: its id, place, feet and yaw.
 type GuestAt = (u8, Place, [f32; 3], f32);
 
@@ -1683,6 +1814,39 @@ fn no_way(graph: &fnv_nav::NavGraph, world: &fnv_sim::World, from: fnv_nav::Plac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blast_goes_to_the_guests_in_its_place_and_in_sight_not_back_to_its_sender() {
+        let b = Blast { explosion: 0x0001_540D, pos: [0.0, 0.0, 0.0], look: Blast::OWN };
+        let here = Place::Exterior(0xDA726);
+        let guests: Vec<GuestAt> = vec![
+            (0, here, [100.0, 0.0, 0.0], 0.0),
+            (1, here, [REACH + 1.0, 0.0, 0.0], 0.0),
+            (2, Place::Interior(0x1555FD), [100.0, 0.0, 0.0], 0.0),
+            (3, here, [0.0, -2000.0, 0.0], 0.0),
+        ];
+        assert_eq!(blast_audience(&b, None, Some(here), &guests), vec![0, 3], "the host's: in place and in sight");
+        assert_eq!(blast_audience(&b, Some(0), Some(here), &guests), vec![3], "a guest's: not itself");
+        assert!(blast_audience(&b, None, None, &guests).is_empty(), "no place known: nobody");
+    }
+
+    #[test]
+    fn a_blast_goes_on_when_a_shot_of_its_own_game_caused_it() {
+        assert!(blast_goes(true, false, false, true, true) && blast_goes(true, false, false, true, false), "the host sends its player's and its NPCs'");
+        assert!(blast_goes(false, false, false, true, true), "a guest sends its own player's, its water splash too (it carries its blast's own)");
+        assert!(!blast_goes(false, false, false, true, false), "...and not another actor's");
+        assert!(!blast_goes(true, false, false, false, true), "a destructible's, a script's or a mine stays in its game");
+        assert!(!blast_goes(true, true, false, true, true), "gore goes as its part does");
+        assert!(!blast_goes(true, false, true, true, true), "one shown for another game goes no further");
+    }
+
+    #[test]
+    fn every_look_goes_the_waters_splash_too() {
+        use nvf_play::combat::ExplosionLook;
+        assert_eq!(wire_look(ExplosionLook::WaterSurface), Blast::SURFACE);
+        assert_eq!(wire_look(ExplosionLook::Hidden), Blast::HIDDEN);
+        assert_eq!(wire_look(ExplosionLook::Own), Blast::OWN);
+    }
 
     /// A host's object moving (#5002, the tumbleweeds) is followed, not corrected: a new
     /// place counts as a correction only when this game's copy is not where the host last

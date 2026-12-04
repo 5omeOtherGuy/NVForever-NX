@@ -35,6 +35,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use half::f16;
+use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -284,24 +285,32 @@ fn is_windows_device_name(segment: &str) -> bool {
         && matches!((digit.next(), digit.next()), (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None))
 }
 
-/// Read and parse a `.cube` file under `base_dir` (`<home>\Tonemapping\`), verifying that a
-/// resolved symlink never escapes `base_dir`.
-pub fn read_cube_under(base_dir: &Path, rel: &str) -> Result<CubeLut, String> {
+/// Read and parse a `.cube` file under `base_dir` (`<home>\Tonemapping\`). Fails closed: the
+/// folder and the file must both resolve (`canonicalize`), the resolved file must lie inside
+/// the resolved folder (so a link out of the folder is refused), and it is read through a
+/// reader bounded at [`MAX_CUBE_BYTES`].
+fn read_cube_under(base_dir: &Path, rel: &str) -> Result<CubeLut, String> {
+    read_cube_capped(base_dir, rel, MAX_CUBE_BYTES)
+}
+
+fn read_cube_capped(base_dir: &Path, rel: &str, cap: u64) -> Result<CubeLut, String> {
     let clean = validate_lut_rel_path(rel)?;
-    let full = base_dir.join(&clean);
-    let meta = std::fs::metadata(&full).map_err(|e| format!("{clean}: {e}"))?;
-    if !meta.is_file() {
+    let canon_base = std::fs::canonicalize(base_dir)
+        .map_err(|e| format!("{clean}: refused, the Tonemapping folder {} does not resolve ({e})", base_dir.display()))?;
+    let canon_file = std::fs::canonicalize(base_dir.join(&clean)).map_err(|e| format!("{clean}: refused, it does not resolve ({e})"))?;
+    if !canon_file.starts_with(&canon_base) {
+        return Err(format!("{clean}: refused, it resolves outside the Tonemapping folder"));
+    }
+    if !std::fs::metadata(&canon_file).map_err(|e| format!("{clean}: {e}"))?.is_file() {
         return Err(format!("{clean}: not a file"));
     }
-    if meta.len() > MAX_CUBE_BYTES {
-        return Err(format!("{clean}: file exceeds {} MiB limit", MAX_CUBE_BYTES / (1024 * 1024)));
+    let file = std::fs::File::open(&canon_file).map_err(|e| format!("{clean}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| format!("{clean}: {e}"))?;
+    if bytes.len() as u64 > cap {
+        return Err(format!("{clean}: refused, larger than the {cap}-byte limit"));
     }
-    if let (Ok(canon_base), Ok(canon_file)) = (std::fs::canonicalize(base_dir), std::fs::canonicalize(&full)) {
-        if !canon_file.starts_with(&canon_base) {
-            return Err(format!("{clean}: resolves outside the Tonemapping folder"));
-        }
-    }
-    let text = std::fs::read_to_string(&full).map_err(|e| format!("{clean}: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{clean}: not UTF-8 text"))?;
     CubeLut::parse(&text).map_err(|e| format!("{clean}: {e}"))
 }
 
@@ -775,6 +784,55 @@ LUT_3D_SIZE 2
         for raw in refused {
             assert!(validate_lut_rel_path(raw).is_err(), "{raw:?} should be refused");
         }
+    }
+
+    /// A fresh, empty folder under the system temp folder for one test.
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nvf-lut-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cube_reads_are_bounded_and_fail_closed() {
+        let dir = scratch_dir("read");
+        let base = dir.join("Tonemapping");
+        std::fs::create_dir_all(base.join("luts")).unwrap();
+        let text = identity_2x2x2();
+        std::fs::write(base.join("luts").join("id.cube"), &text).unwrap();
+        let len = text.len() as u64;
+
+        // At the cap it reads; one byte over the cap it is refused.
+        assert_eq!(read_cube_capped(&base, "luts/id.cube", len).unwrap().size, 2);
+        assert!(read_cube_capped(&base, "luts\\id.cube", len).is_ok());
+        assert!(read_cube_capped(&base, "luts/id.cube", len - 1).unwrap_err().contains("limit"));
+        assert!(read_cube_under(&base, "luts/id.cube").is_ok());
+
+        // A missing file or a missing folder does not resolve: refused, never read.
+        assert!(read_cube_under(&base, "luts/missing.cube").unwrap_err().contains("does not resolve"));
+        assert!(read_cube_under(&dir.join("absent"), "luts/id.cube").unwrap_err().contains("does not resolve"));
+        // A folder named like a .cube is not a file.
+        std::fs::create_dir_all(base.join("dir.cube")).unwrap();
+        assert!(read_cube_under(&base, "dir.cube").unwrap_err().contains("not a file"));
+        // A refused path is refused before the file system is asked.
+        assert!(read_cube_under(&base, "../Tonemapping/luts/id.cube").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cube_symlink_out_of_the_folder_is_refused() {
+        let dir = scratch_dir("link");
+        let base = dir.join("Tonemapping");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(dir.join("outside.cube"), identity_2x2x2()).unwrap();
+        std::fs::write(base.join("inside.cube"), identity_2x2x2()).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.cube"), base.join("escape.cube")).unwrap();
+        std::os::unix::fs::symlink(base.join("inside.cube"), base.join("alias.cube")).unwrap();
+        assert!(read_cube_under(&base, "escape.cube").unwrap_err().contains("outside the Tonemapping folder"));
+        assert!(read_cube_under(&base, "alias.cube").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

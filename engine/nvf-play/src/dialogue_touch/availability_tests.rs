@@ -1,9 +1,14 @@
 // Actual registrations, shared page action APIs and the ordinary INI consumer.
 // Rendering/input behavior stays covered by the unchanged owning raw/Taffy cases.
 struct AvailabilityFile(std::path::PathBuf);
+/// Each file's own number: the tests here run at once, and two started on the same clock
+/// tick named the same file, so one read the other's INI, or found it deleted by the
+/// other's drop (issue #5693).
+static AVAILABILITY_FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 impl AvailabilityFile {
     fn new(text: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("nvf-dialogue-availability-{}-{}.ini",
+        let n = AVAILABILITY_FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("nvf-dialogue-availability-{}-{n}-{}.ini",
             std::process::id(), std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::write(&path, text).unwrap();

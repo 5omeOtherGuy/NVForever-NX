@@ -17,8 +17,8 @@
 //!   world keeps running, slowly.
 //! - Slot 2 is Ammo Swap: tapping it, or letting go on it, asks `crate::combat` for the
 //!   next ammo (`PlayerControl::ammo_swap`).
-//! - A weapon equipped from a slot is drawn [design: as RDR2's wheel and the original's
-//!   hotkeys, which ready the weapon (hypothesis)].
+//! - A weapon equipped from a slot comes in holstered after the previous weapon is
+//!   put away [design: docs/design/weapon-wheel.md §4].
 //! - A slot used, by a tap or from the wheel, plays what the Pip-Boy's ITEMS page plays
 //!   for the same thing (`crate::ui_sounds`): the item's put-on or take-off sound, an aid
 //!   item's consume sound, the refusal sound for an item not carried or refused.
@@ -147,6 +147,8 @@ pub struct WeaponWheel {
     /// A key held, and for how long (real seconds), before the wheel opens.
     press: Option<(usize, f32)>,
     pub open: Option<Open>,
+    /// An accepted swap waiting for the previous weapon to be put away.
+    swap: SwapWait,
     /// 0 closed … 1 open: the clock's and the blur's easing.
     ease: f32,
     /// Closed this frame: the click or key that closed it is not the game's.
@@ -232,6 +234,10 @@ impl WeaponWheel {
 
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    pub(crate) fn swap_pending(&self) -> bool {
+        self.swap.slot.is_some()
     }
 
     /// The wheel has the mouse and the attack keys: open, or closed this frame.
@@ -421,7 +427,7 @@ fn read(
     mut wheel: ResMut<WeaponWheel>,
     mut control: ResMut<PlayerControl>,
     (hotkeys, mut sim, mut used, mut stats): (Res<Hotkeys>, ResMut<SimState>, MessageWriter<ItemUsed>, ResMut<WheelStats>),
-    (mut sounds, anim, mut wait): (MessageWriter<UiSound>, Option<Res<crate::combat::WeaponAnim>>, Local<SwapWait>),
+    (mut sounds, anim): (MessageWriter<UiSound>, Option<Res<crate::combat::WeaponAnim>>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     mut script: Option<ResMut<crate::script::ScriptState>>,
     (scroll, scope, combat): Extras<'_>,
@@ -447,11 +453,11 @@ fn read(
     // A swap waiting for the weapon in hand to go away: the clips of the last frame say
     // whether it has (`crate::combat::WeaponAnim`; no body to time it: at once).
     let away = anim.as_deref().is_none_or(|a| !a.ready && !a.drawing && !a.holstering);
-    match wait.step(clock.delta_secs(), control.weapon_out, away) {
+    match wheel.swap.step(clock.delta_secs(), control.weapon_out, away) {
         Some(SwapStep::Equip(n)) => match slot_unmet(&hotkeys, n, &mut sim, script.as_deref_mut()) {
             Some(why) => info!("hotkeys: slot {}: refused, {why} (tweak)", n + 1),
             None => {
-                act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wait, script.as_deref_mut(), true, toggle_in_hand, quiet);
+                act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wheel.swap, script.as_deref_mut(), true, away, toggle_in_hand, quiet);
             }
         },
         Some(SwapStep::CalledOff(n)) => info!("hotkeys: slot {}: the swap called off, the weapon in hand drawn again", n + 1),
@@ -558,7 +564,7 @@ fn read(
                         info!("hotkeys: slot {}: refused, {why} (tweak)", n + 1);
                         why
                     }
-                    None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wait, script.as_deref_mut(), false, toggle_in_hand, quiet),
+                    None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wheel.swap, script.as_deref_mut(), false, away, toggle_in_hand, quiet),
                 };
                 if matches!(o, Outcome::Chose(_)) {
                     info!("weapon wheel: closed: slot {}: {line}", n + 1);
@@ -582,7 +588,7 @@ fn read(
         if let Some(n) = next {
             let line = match slot_unmet(&hotkeys, n, &mut sim, script.as_deref_mut()) {
                 Some(why) => why,
-                None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wait, script.as_deref_mut(), false, toggle_in_hand, quiet),
+                None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wheel.swap, script.as_deref_mut(), false, away, toggle_in_hand, quiet),
             };
             info!("hotkeys: the mouse wheel or the D-pad steps to slot {}: {line} (tweak)", n + 1);
         }
@@ -619,7 +625,7 @@ fn sound_of(slot: Option<Slot>, outcome: &Used) -> Option<UiEvent> {
 /// Use slot `n` (a tap, or the wheel let go on it); returns what happened. `put_away`:
 /// a waiting swap whose weapon in hand has just gone away (`SwapWait`).
 #[allow(clippy::too_many_arguments)]
-fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, script: Option<&mut crate::script::ScriptState>, put_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
+fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, script: Option<&mut crate::script::ScriptState>, put_away: bool, animation_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
     // `quiet`: the player's No Hotkey Sounds tweak [design: docs/design/tweaks.md].
     if n == AMMO_SWAP {
         control.ammo_swap = true;
@@ -644,11 +650,11 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
             }
         }
     }
-    // A new weapon with one drawn: holster first, equip once it is away. Equipping now
-    // would swap the model at once and play the holster clip and the Unequip sound on
-    // the new weapon (the #1258 review). Another weapon picked while one waits takes
-    // its place.
-    if (control.weapon_out || wait.slot.is_some()) && hotkeys::takes_hand(&mut sim.world, slot) {
+    // A new weapon waits for the previous one's holster, including a holster already
+    // under way. This keeps its model and Unequip sound on the right weapon (#1258).
+    // Another weapon picked while one waits takes its place. A resumed swap also
+    // proceeds after the timeout even if the old clip is still busy.
+    if !put_away && (control.weapon_out || !animation_away || wait.slot.is_some()) && hotkeys::takes_hand(&mut sim.world, slot) {
         holster_for_new_weapon(control);
         *wait = SwapWait { slot: Some(n), waited: 0.0 };
         info!("hotkeys: slot {}: putting the weapon in hand away for {name}", n + 1);
@@ -734,6 +740,9 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<WheelStats>) {
     let chosen: Vec<String> = stats.chosen.iter().map(|n| (n + 1).to_string()).collect();
     info!("weapon wheel summary: {} taps, opened {} times, used slots [{}], {} cancelled", stats.taps, stats.opened, chosen.join(", "), stats.cancelled);
 }
+
+#[cfg(test)]
+mod swap_tests;
 
 #[cfg(test)]
 mod tests {

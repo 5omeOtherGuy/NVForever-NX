@@ -4620,8 +4620,7 @@ mod tests {
         assert!(s.is_finite() && (s - 5_000.0).abs() < 1.0);
         assert_fog_falloff(&fog.falloff, &crate::fog::falloff(100.0 * s, (2000.0 * s).max(100.0 * s + 1.0), 1.0, false, 1.0));
         // Outdoors the same: kept, finite, the weather's strength.
-        let mut out = SkyState::default();
-        out.fog_override = Some((300.0, 90_000.0));
+        let out = SkyState { fog_override: Some((300.0, 90_000.0)), ..Default::default() };
         let mut fog = DistanceFog::default();
         apply_cell_fog_scaled(&out, &mut fog, 1.0, false, 2e-4, 1.0, 1.0);
         assert_eq!(fog.color.alpha(), 1.0);

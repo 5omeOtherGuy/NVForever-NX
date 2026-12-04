@@ -675,6 +675,9 @@ pub(crate) fn run(args: &crate::Args, line: &[String]) -> Result<(), String> {
         lamp_shadows: None,
         clouds: false,
         stored: true,
+        // Set from the child's own command line (`Job::receive`).
+        overlay: true,
+        quality: None,
         sweep_plan: Some(request),
     };
     let mut child = line[1..].to_vec();

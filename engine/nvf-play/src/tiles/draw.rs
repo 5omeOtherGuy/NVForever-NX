@@ -189,7 +189,14 @@ pub fn tallest_glyph(font: &Font) -> f32 {
 struct GlobalsWidths {
     shape: Option<(u64, u64)>,
     tiles: Vec<TileId>,
-    measured: HashMap<TileId, (String, f64, f64)>,
+    measured: HashMap<TileId, GlobalsWidthMeasurement>,
+}
+
+struct GlobalsWidthMeasurement {
+    string: String,
+    wrap: f64,
+    font: f64,
+    width_write: Option<fnv_ui::TraitWriteSerial>,
 }
 
 impl GlobalsWidths {
@@ -501,6 +508,13 @@ impl FontKit<'_> {
         });
         for &id in &widths.tiles {
             let tile = ui.tile(id);
+            let previous = widths.measured.get(&id);
+            let has_width = tile.get("width").is_some();
+            let owns_width = previous.and_then(|m| m.width_write)
+                .is_some_and(|serial| ui.trait_write_serial(id, "width") == Some(serial));
+            if has_width && !owns_width {
+                continue;
+            }
             let Some(value) = tile.get("string") else { continue };
             let string = match value {
                 Value::Str(s) => Cow::Borrowed(s.as_str()),
@@ -508,14 +522,16 @@ impl FontKit<'_> {
             };
             let font = tile.get("font").map_or(0.0, Value::num);
             let wrap = tile.get("wrapwidth").map_or(0.0, Value::num);
-            if widths.measured.get(&id).is_some_and(|(s, w, f)| s.as_str() == string.as_ref() && *w == wrap && *f == font) {
+            if has_width && previous.is_some_and(|m| m.string == string.as_ref() && m.wrap == wrap && m.font == font) {
                 continue;
             }
             let Some(width) = self.automatic_width(font, &string, wrap) else { continue };
             let string = string.into_owned();
             ui.set_trait(id, "width", Value::Num(width));
             ui.set_trait(id, fnv_game::ui_hud::MEASURED_MARK, Value::Num(1.0));
-            widths.measured.insert(id, (string, wrap, font));
+            widths.measured.insert(id, GlobalsWidthMeasurement {
+                string, wrap, font, width_write: ui.trait_write_serial(id, "width"),
+            });
         }
         self.fonts.globals_widths = widths;
     }

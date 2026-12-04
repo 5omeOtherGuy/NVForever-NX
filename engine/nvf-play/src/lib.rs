@@ -12,6 +12,7 @@
 //! [`dialogue_look`] turns the player's view to the actor they talk to.
 
 pub mod after_combat;
+pub mod mem_status;
 pub mod game_files;
 pub mod activate;
 pub mod visual_root_cache;

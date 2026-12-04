@@ -7,7 +7,7 @@
 //! and here the time the shaders read (`globals.time`: water, grass and tree wind, fire)
 //! is the time photo mode opened at, with no time passing, until it closes [design, #5226: a frozen snapshot you fly around in].
 //!
-//! Stacked on #5296 (the co-op pause, which adds `IN_MENU` and protocol version 145): merge after it.
+//! Stacked on #5296 (the co-op pause, which adds `IN_MENU` and protocol version 156): merge after it.
 
 use bevy::prelude::*;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};

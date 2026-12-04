@@ -1470,7 +1470,8 @@ below cover them all.
 ### `tonemap-preset`: Tonemapping preset
 
 - On the page: Visual look preset: tonemapping, grading, bloom, post, lighting and
-  atmosphere. Default is the shipped look. Presets live in the Tonemapping folder.
+  atmosphere. Default is the shipped look. Presets live in the Tonemapping folder. Not in
+  the original.
 - In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
   presets found in `<NVForever home>\Tonemapping\` at the start
   (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under

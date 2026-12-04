@@ -715,6 +715,9 @@ enum Phase {
 /// A shot the player fires at an object ([`shoot_object`]).
 struct Shoot {
     target: FormId,
+    weapon: FormId,
+    /// The trigger input supplied on the previous firing frame.
+    pressed: bool,
     /// The player's hits on it that ran its scripts when the step began.
     from: u32,
     /// Since when it has been firing.
@@ -1439,6 +1442,7 @@ struct Hands<'a, 'w> {
     /// The player's own activations, as the activate key sends them (co-op shares the
     /// doors a guest used from these: without them the host's world shut them again).
     activated: &'a mut MessageWriter<'w, nvf_play::world_sounds::Activated>,
+    combat: Option<&'a nvf_play::combat::Combat>,
     /// The player's shots on objects that ran their hit scripts, by object.
     object_hits: Option<&'a std::collections::BTreeMap<u32, u32>>,
     dt: f32,
@@ -2989,7 +2993,7 @@ mod switch_detour_tests {
             doors: &nvf_play::doors::Doors::default(), in_menu: false,
             wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
             terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
-            travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.0,
+            travel: &mut travel, activated: &mut activated, combat: None, object_hits: None, dt: 0.0,
         };
         test(&mut h);
     }
@@ -3943,7 +3947,7 @@ mod say_info_completion_tests {
                 doors: &nvf_play::doors::Doors::default(), in_menu: false,
                 wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
                 terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
-                travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.25,
+                travel: &mut travel, activated: &mut activated, combat: None, object_hits: None, dt: 0.25,
             };
             let mut pilot = Pilot::new(Vec::new(), None, true);
             pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some("player".into()), force: false });
@@ -5994,7 +5998,7 @@ mod fight_dialogue_tests {
                 doors: &nvf_play::doors::Doors::default(), in_menu: false,
                 wait_menu: &WaitMenu::default(), wait_open: &mut messages.wait_open, wait_input: &mut messages.wait_input,
                 terminal: &TerminalScreen::default(), terminal_input: &mut messages.terminal_input,
-                travel: &mut messages.travel, activated: &mut messages.activated, object_hits: None, dt: 0.125,
+                travel: &mut messages.travel, activated: &mut messages.activated, combat: None, object_hits: None, dt: 0.125,
             };
             let target = FormId(0x100);
             let w = walk_to(h.here(), Some(target), FIGHT_RANGE, 0.0, h.feet());
@@ -6255,8 +6259,14 @@ fn sees_object(phys: &mut PhysState, eye: [f32; 3], aim: [f32; 3], target: FormI
     }
 }
 
+/// An automatic keeps firing while held. A semi-automatic needs a release
+/// between pulls and a ready attack cycle for the next one.
+fn object_trigger(automatic: bool, ready: bool, pressed: bool) -> bool {
+    automatic || (ready && !pressed)
+}
+
 /// A `hit` step the player makes (module notes): the step's weapon in hand, within
-/// [`SHOOT_OBJECT_FROM`] of the object, aimed at it, the trigger held until one of its
+/// [`SHOOT_OBJECT_FROM`] of the object, aimed and fired until one of its
 /// shots runs the object's OnHit / OnHitWith blocks. A weapon the player does not carry,
 /// or a shot that does not land in [`SHOOT_OBJECT_SECS`], is the headless hit.
 fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Action) -> Option<Option<String>> {
@@ -6294,7 +6304,7 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
         let from = h.object_hits.and_then(|m| m.get(&r.0)).copied().unwrap_or(0);
         let mut w = walk_to(place, Some(r), SHOOT_OBJECT_FROM, p.now, h.feet());
         w.stay = true;
-        p.phase = Phase::Shoot(Shoot { target: r, from, firing: None, backing: false, spots: 0, to_spot: false }, w);
+        p.phase = Phase::Shoot(Shoot { target: r, weapon: id, pressed: false, from, firing: None, backing: false, spots: 0, to_spot: false }, w);
     }
     let Phase::Shoot(mut s, mut w) = std::mem::replace(&mut p.phase, Phase::Begin) else { return Some(None) };
     let hits = h.object_hits.and_then(|m| m.get(&s.target.0)).copied().unwrap_or(0);
@@ -6381,8 +6391,12 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
         info!("pilot: step {}: fires {weapon} at {name} from {:.0} units (aimed at ({:.0}, {:.0}, {:.0}))", p.i, hdist(eye, pos), aim[0], aim[1], aim[2]);
         p.now
     });
-    // A moment to turn onto it, then the trigger held (an automatic weapon fires on).
-    h.control.trigger = p.now - since > 0.3;
+    // Let the aim settle and wait for combat to see the weapon selected for this shot.
+    let equipped = h.combat.is_none_or(|combat| combat.player_weapon() == Some(s.weapon));
+    let automatic = h.combat.and_then(|combat| combat.forms.weapons.get(&s.weapon)).is_some_and(|weapon| weapon.automatic);
+    let ready = h.combat.is_none_or(|combat| combat.player_attack_ready());
+    s.pressed = p.now - since > 0.3 && equipped && object_trigger(automatic, ready, s.pressed);
+    h.control.trigger = s.pressed;
     p.phase = Phase::Shoot(s, w);
     None
 }
@@ -6733,7 +6747,8 @@ fn drive(
     (mut script, mut sim, mut phys): (ResMut<ScriptState>, ResMut<SimState>, ResMut<PhysState>),
     (mut player, mut intent, mut control, locks): (ResMut<Player>, ResMut<MoveIntent>, ResMut<PlayerControl>, Res<ControlLocks>),
     (location, target, nav, world, doors): Places,
-    (watch, combat): (Option<Res<nvf_play::softlock::SoftlockWatch>>, Option<Res<nvf_play::combat::CombatStats>>),
+    (watch, stats): (Option<Res<nvf_play::softlock::SoftlockWatch>>, Option<Res<nvf_play::combat::CombatStats>>),
+    combat: Option<Res<nvf_play::combat::Combat>>,
     hud: Res<nvf_play::script_hud::ScriptHud>,
     (mut travel, mut save): (MessageWriter<TravelRequest>, MessageWriter<nvf_play::save::SaveRequest>),
     (terminal, mut terminal_input): (Res<nvf_play::terminal::TerminalScreen>, MessageWriter<nvf_play::terminal::TerminalInput>),
@@ -6773,7 +6788,8 @@ fn drive(
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
-        object_hits: combat.as_deref().map(|c| &c.player_object_hits),
+        combat: combat.as_deref(),
+        object_hits: stats.as_deref().map(|c| &c.player_object_hits),
         dt,
     };
     // A dead player plays no more of the chain: a player would load a save here. Played
@@ -7564,6 +7580,42 @@ mod tests {
         let p = tail_point(&pts, 100.0);
         assert!((p[0] - 50.0).abs() < 1e-3 && p[1] == 0.0 && (p[2] - 5.0).abs() < 1e-3, "{p:?}");
         assert_eq!(tail_point(&pts, 1000.0), [0.0, 0.0, 0.0], "a short path starts at its start");
+    }
+
+    fn object_trigger_trace(automatic: bool) -> (Vec<bool>, usize) {
+        use fnv_combat::attack::{Cycle, Event, Input, Phase, Timing};
+        let weapon = fnv_combat::data::WeaponStats { automatic, ..Default::default() };
+        let timing = Timing {
+            interval: 0.4, fire_delay: if automatic { 0.0 } else { 0.15 }, reload: 1.0,
+            spin_up: if automatic { 0.2 } else { 0.0 }, rounds: None, attach: None,
+        };
+        let mut cycle = Cycle::new(&weapon, timing, true, 0);
+        let tuning = fnv_combat::CombatTuning::default();
+        let mut pressed = false;
+        let mut shots = 0;
+        let mut triggers = Vec::new();
+        for _ in 0..20 {
+            pressed = object_trigger(automatic, matches!(cycle.phase, Phase::Ready), pressed);
+            triggers.push(pressed);
+            shots += cycle.step(&tuning, Input { trigger: pressed, dt: 0.05, reload: false, carried: 0 })
+                .iter().filter(|event| matches!(event, Event::Fired { .. })).count();
+        }
+        (triggers, shots)
+    }
+
+    #[test]
+    fn object_trigger_releases_and_presses_again_for_a_semi_automatic_camera() {
+        let (trigger, shots) = object_trigger_trace(false);
+        assert_eq!(trigger[..3], [true, false, false]);
+        assert!(shots >= 2, "the miss window allows a second physical shot");
+        assert!(trigger.windows(2).all(|frames| !(frames[0] && frames[1])));
+    }
+
+    #[test]
+    fn object_trigger_holds_an_automatic_through_spin_up_and_recovery() {
+        let (trigger, shots) = object_trigger_trace(true);
+        assert!(trigger.into_iter().all(|pressed| pressed));
+        assert!(shots >= 2, "the held trigger sustains automatic fire");
     }
 
     fn prompt_speaker_fixture(teammate: bool) -> (ScriptState, FormId) {

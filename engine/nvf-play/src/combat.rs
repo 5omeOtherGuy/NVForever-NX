@@ -1723,6 +1723,11 @@ impl Combat {
         self.weapon
     }
 
+    /// Whether the equipped weapon's firing cycle will accept a fresh trigger pull.
+    pub fn player_attack_ready(&self) -> bool {
+        self.cycle.as_ref().is_none_or(|cycle| matches!(cycle.phase, Phase::Ready))
+    }
+
     /// The current weapon uses the gameplay melee/Fists blocking route.
     /// Presentation reads this capability rather than guessing weapon IDs or names.
     pub fn player_weapon_blocks(&self) -> bool {

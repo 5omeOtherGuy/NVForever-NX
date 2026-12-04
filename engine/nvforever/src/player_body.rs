@@ -2562,6 +2562,11 @@ fn mixed_arm_shape(name: &str, partitions: &[Partition]) -> bool {
     first_person::mixed_arms_shape(name, partitions.iter().filter(|p| !p.cap && !p.indices.is_empty()).map(|p| p.body_part))
 }
 
+/// [`first_person::arm_only_shape`] over the partitions a shape draws.
+fn arm_only(name: &str, partitions: &[Partition]) -> bool {
+    first_person::arm_only_shape(name, partitions.iter().filter(|p| !p.cap && !p.indices.is_empty()).map(|p| p.body_part))
+}
+
 fn arm_partition_mesh(cpu: &Mesh, partitions: &[Partition], arms: bool) -> Mesh {
     dismember_mesh(cpu, partitions, |p| !p.cap && first_person::is_arm_body_part(p.body_part) == arms)
 }
@@ -2579,6 +2584,11 @@ fn body_arm_shapes(u: &mut PartUse, meshes: &mut Assets<Mesh>, show: Option<Show
     }
     for (si, arm) in arms.iter_mut().enumerate() {
         let s = &u.part.shapes[si];
+        // A sleeve by its partitions alone (#5442) is the first-person rig's, whole.
+        if !s.cap && s.name.as_deref().is_some_and(|n| arm_only(n, &s.partitions)) {
+            *arm = true;
+            continue;
+        }
         if s.cap || !s.name.as_deref().is_some_and(|n| mixed_arm_shape(n, &s.partitions)) {
             continue;
         }
@@ -2622,6 +2632,13 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
                 let mut cut: Vec<String> = Vec::new();
                 for (si, s) in u.part.shapes.iter().enumerate() {
                     let Some(name) = s.name.as_deref() else { continue };
+                    // A worn sleeve named for something else, beside `Arms…` shapes: drawn
+                    // whole (#5442: Leather Armor, Reinforced's left sleeve `body:0`).
+                    if !by_partition && p.role == "armor" && !s.cap && arm_only(name, &s.partitions) {
+                        info!("player First rig part {} {}: {name} is a sleeve by its arm partitions alone: drawn whole", p.form, p.model);
+                        cut.push(name.to_string());
+                        continue;
+                    }
                     let use_partitions = if by_partition {
                         first_person::partition_arm_shape(name, s.partitions.iter().map(|p| p.body_part))
                     } else {

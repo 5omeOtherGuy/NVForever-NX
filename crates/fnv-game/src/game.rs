@@ -1234,6 +1234,19 @@ pub struct BarterRequest {
     pub discount: i32,
 }
 
+/// A script's request to raise the Pip-Boy on a page (`open`: its menu code, 1002
+/// Inventory, 1003 Stats or 1023 Data) or to lower it (`open: None`): JohnnyGuitar's
+/// TogglePipBoy. The engine raises the real Pip-Boy, whose page then reports its code
+/// ([`Game::set_pipboy_menu`]); before, the call set [`Game::menu`] itself and a menu code
+/// with no screen held every conversation after it (issue #5713). `script` and `plugin`
+/// name the caller for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipBoyRequest {
+    pub open: Option<u16>,
+    pub script: Option<FormId>,
+    pub plugin: String,
+}
+
 /// A dialogue line being said outside a conversation (SayTo, Say, a greeting with the
 /// Goodbye flag, `Game::start_dialogue`, or the rest of a Goodbye line the player chose,
 /// `Game::choose`): docs/spec-notes/scripts.md §7.7.
@@ -1876,6 +1889,9 @@ pub struct Game<'a> {
     /// is open for scripts ([`menus::BARTER`]) until the engine closes it. Not part of
     /// the saved state.
     pub barter_requests: Vec<BarterRequest>,
+    /// Pip-Boy raises and lowers scripts asked for ([`PipBoyRequest`]), for the engine.
+    /// Not part of the saved state.
+    pub pipboy_requests: Vec<PipBoyRequest>,
     /// Recipe menus scripts opened (ShowRecipeMenu, `crate::crafting`), for the engine to
     /// draw; the menu is open for scripts ([`crate::crafting::RECIPE_MENU`]) until the
     /// engine closes it. Not part of the saved state.
@@ -3251,6 +3267,7 @@ impl<'a> Game<'a> {
             enable_event_active: BTreeSet::new(),
             anims: Default::default(),
             barter_requests: Vec::new(),
+            pipboy_requests: Vec::new(),
             recipe_requests: Vec::new(),
             repair_requests: Vec::new(),
             roulette_requests: Vec::new(),

@@ -106,8 +106,11 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     var half = max(own, floor_half(d));
     var share = clamp((own / half) * (own / half), glow.extra.x, 1.0);
     @if(NVF_PHYSICAL_PBR) {
-        // Distant city/town light clusters (beyond 35k) soften into an atmospheric mist halo
-        // feeding Physical HDR halation bloom without inflating into hard round discs.
+        // Physical lighting only: far glows (35,000 to 82,000 units, a smoothstep) are drawn
+        // up to 2.15 times wider (1 + 1.15) with 0.72 of the light per pixel, so a far town
+        // reads as a soft haze for the HDR bloom rather than hard round dots. The band and
+        // both factors are look choices of ours, fitted by picture, not an atmosphere model
+        // or a fact about the original [design].
         let far_mist = smoothstep(35000.0, 82000.0, d);
         half *= 1.0 + 1.15 * far_mist;
         share *= mix(1.0, 0.72, far_mist);
@@ -249,6 +252,20 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
         discard;
     }
     // The card's profile, in display values.
+    // Physical lighting only: round cards and placed lights' cores and halos fade from
+    // their own profile toward a wider soft spot over the same 35,000 to 82,000 unit band as
+    // the vertex stage; the colour (which already carries the peak, night share, reach fade
+    // and shimmer from the vertex stage) is made linear with an exponent of 1.85 in place of
+    // the display branch's 2.2, and the profile multiplies the linear value instead of being
+    // raised with it. The band, the profile weights and the 1.85 are look choices of ours
+    // [design].
+    // The result is returned as linear radiance with no `add_display(…, behind(…))`: the
+    // material is AlphaMode::Add, which Bevy draws with its premultiplied blend (source × 1
+    // + frame × (1 − alpha)), so with alpha 0 the value is added to the HDR frame as it is,
+    // without the display-value sum and its 2.0 ceiling, and may exceed it to feed the bloom.
+    // This is a look choice for the Physical frame, not a model of how the original adds
+    // light; the NIF materials' additive shapes still form the display-value sum under
+    // Physical lighting (nif_material.wesl, unless ADD_LINEAR) [design].
     @if(NVF_PHYSICAL_PBR) {
         let r2 = dot(corner, corner);
         let cam_d = distance(in.world_position, view.world_position.xyz);

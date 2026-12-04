@@ -1114,6 +1114,13 @@ reverb indoors, owner-review.md].
   inputs are scaled so an impulse's late tail carries its level's energy. Density scales
   the comb lengths (half to whole), Diffusion the all-passes' gain (up to 0.5). Room
   Rolloff Factor is 0 in every preset.
+- **The level** [design, #5830]: everything reflected, early and late, plays 10 dB
+  under the preset's levels (`reverb::LEVEL_TRIM_MB`). Taken as written, the presets
+  are very wet: Small Room's late reverb is 5 dB under the dry sound for a sound sent
+  whole, and rings 1.1 s (Large Room's is 10 dB under), and the owner heard Doc
+  Mitchell's house (Small Room) as a large open space. Since the original plays no
+  reverb on PC as shipped (above), the level is NVForever's choice; the presets' levels
+  relative to one another, their delays and decay times are kept.
 - **A sound stopped before its end** (#2217, §7) [design]: its fade (5 ms) takes the
   whole sound, reverb tail included, so a forced stop shortens the tail and frees the
   voice slot promptly; a sound that ends by itself keeps its whole tail.

@@ -106,6 +106,8 @@ fn atmo_sample_transmittance(r_in: f32, mu_s_in: f32) -> vec3<f32> {
     var earth_vis = 1.0;
     if mu_s_in < 0.0 {
         let min_r = r_in * sqrt(max(1.0 - mu_s_in * mu_s_in, 0.0));
+        // The Earth's shadow band (km below and above the surface radius): a look choice, the
+        // same as atmo_luts.rs `LIMB_SHADOW_*_KM` and physical_aerial_lut.wesl [design].
         earth_vis = smoothstep(ATMO_RE - 18.0, ATMO_RE + 4.0, min_r);
         if earth_vis <= 1e-4 {
             return vec3<f32>(0.0);
@@ -150,6 +152,7 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
     let mu_v = max(d_sky.y, 0.004);
     let cos_t = clamp(dot(d_sky, s), -1.0, 1.0);
 
+    // Hazy and clear-day Mie scattering (atmo_luts.rs `MIE_HAZY`, `MIE_CLEAR`).
     let beta_m_s = mix(18.0e-3, 2.7e-3, c_clamped);
     let beta_m_e = beta_m_s * 1.11;
     let sky_pi = 3.14159265;
@@ -163,6 +166,7 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
     var accum = vec3<f32>(0.0);
     var trans_v = vec3<f32>(1.0);
     var prev_t = 0.0;
+    // atmo_luts.rs `SKY_MARCH_STEPS` steps.
     for (var i: u32 = 0u; i < 32u; i++) {
         let u = f32(i + 1u) / 32.0;
         let cur_t = t_max * u * u;
@@ -190,8 +194,15 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
         trans_v *= step_t;
     }
 
-    // Civil-twilight stratospheric Chappuis ozone / Belt-of-Venus afterglow (pale peach horizon
-    // transitioning smoothly into rosy dusty-mauve upper sky; zero during daytime and deep night).
+    // Twilight glow: a painted look term added on top of the scattering integral above, not
+    // computed by it and not derived from the atmosphere model (no ozone absorption band or
+    // Earth-shadow geometry is modelled here) [design]. Three constant colours: a peach
+    // horizon band (view elevation sine below 0.24, brighter on the sun's side), a mauve arch
+    // (view elevation sine about 0.02 to 0.78) and a faint violet upper sky (above 0.20), all
+    // times `twilight`, a gate on the sun's elevation sine: zero below -0.11 (about -6.3
+    // degrees) and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015 (about -0.6 to
+    // +0.9 degrees), times clearness; so zero by day and at night. The same block is in
+    // atmo_luts.rs `eval_physical_sky` (atmo_luts.rs test `shared_literals_match_the_shaders`).
     let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * c_clamped;
     let horizon_band = pow(1.0 - smoothstep(0.0, 0.24, mu_v), 1.35);
     let mauve_arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));

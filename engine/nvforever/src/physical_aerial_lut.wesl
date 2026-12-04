@@ -14,7 +14,9 @@ struct PhysicalAerialUniform {
     unjittered_clip_from_world: mat4x4<f32>,
     // xyz: unit sun direction (Bevy world), w: weather clearness [0, 1].
     sun_dir: vec4<f32>,
-    // x: max_distance (game units), y: km_per_unit, z: phys_weight [0, 1], w: weather fog alpha.
+    // x: max_distance (game units), y: km_per_unit (the weather's times the preset's
+    // aerial_strength; used for each step's optical length and for the sampled position, so
+    // it also moves the altitudes sampled), z: phys_weight [0, 1], w: weather fog alpha.
     params: vec4<f32>,
     // rgb: weather fog linear colour, w: weather fog near (game units).
     weather_fog: vec4<f32>,
@@ -55,6 +57,8 @@ fn atmo_sample_transmittance(r_in: f32, mu_s_in: f32) -> vec3<f32> {
     var earth_vis = 1.0;
     if mu_s_in < 0.0 {
         let min_r = r_in * sqrt(max(1.0 - mu_s_in * mu_s_in, 0.0));
+        // The Earth's shadow band (km below and above the surface radius): a look choice, the
+        // same as atmo_luts.rs `LIMB_SHADOW_*_KM` and sky.wesl [design].
         earth_vis = smoothstep(ATMO_RE - 18.0, ATMO_RE + 4.0, min_r);
         if earth_vis <= 1e-4 {
             return vec3<f32>(0.0);
@@ -113,6 +117,8 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mist_scale_h = max(aerial.mist.w, 0.15);
 
     let cos_t = clamp(dot(ray_dir, s), -1.0, 1.0);
+    // Hazy and clear-day Mie scattering: the same two values as atmo_luts.rs `MIE_HAZY`,
+    // `MIE_CLEAR` and sky.wesl (test `shared_literals_match_the_shaders`).
     let beta_m_s = mix(18.0e-3, 2.7e-3, clearness);
     let beta_m_e = beta_m_s * 1.11;
     let phase_r = (3.0 / (16.0 * SKY_PI)) * (1.0 + cos_t * cos_t);
@@ -122,7 +128,14 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Under heavy overcast/storm decks the direct solar beam is diffused behind clouds.
     let direct_vis = 1.0 - 0.70 * clamp(overcast_amt + 0.5 * rain_amt, 0.0, 1.0);
     let clear_air = phys_weight * (1.0 - overcast_amt);
+    // The sun-elevation gate of sky.wesl's twilight glow (zero below a sun elevation sine of
+    // -0.11, about -6.3 degrees, and above 0.11; full from -0.01 to 0.015), times clearness
+    // and (1 - overcast). Gates the look term `twi_air` below [design].
     let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clearness * (1.0 - overcast_amt);
+    // A look choice, not physics [design]: only with a short authored weather fog (far under
+    // 45,000 units fully, none from 110,000) does the weather fog's own cutoff still darken
+    // far geometry below the physical transmittance (`base_t`, 0.85 of phys_weight as it was
+    // for every fog before); with long fog the physical transmittance is kept as it is.
     let short_fog = 1.0 - smoothstep(45000.0, 110000.0, fog_far);
     let cutoff_keep = mix(1.0, 0.85, short_fog);
 
@@ -142,8 +155,11 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sub_d0 = prev_d + seg_d * (f32(sub) * 0.5);
             let sub_d1 = prev_d + seg_d * (f32(sub + 1u) * 0.5);
             let mid_d = 0.5 * (sub_d0 + sub_d1);
-            // Keep clear-day desert foreground/midground (0..34k) crisp and high-contrast while
-            // letting full Rayleigh + clean desert Mie depth build across 60k..250k mountain rings.
+            // A look choice, not physical [design]: under clear air (`clear_air`) each step's
+            // optical depth is scaled down near the camera, to 14% up to 3,500 units, rising
+            // (smoothstep) to the full amount at 34,000 units, so the near and middle ground
+            // stays crisp; extinction and in-scatter both shrink with it. The sampled position
+            // (`mid_km`) and the mist's optical depth use the unscaled step.
             let near_clarity = mix(1.0, 0.14 + 0.86 * smoothstep(3500.0, 34000.0, mid_d), clear_air);
             let dt_km = (sub_d1 - sub_d0) * km_per_unit * near_clarity;
             let mid_km = mid_d * km_per_unit;
@@ -178,8 +194,11 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         var phys_l = accum * ATMO_SUN_IRRADIANCE;
         let phys_t = clamp(dot(trans_v, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-        // Harmonize far silhouettes with the civil-twilight Belt-of-Venus sky (cool indigo-slate
-        // mountains rather than muddy orange-brown haze).
+        // A painted look term, not part of the scattering integral and not derived from the
+        // atmosphere model [design]: a constant cool violet added to the air's in-scatter in
+        // proportion to how much the air hides (1 - mean transmittance), gated by `twilight`
+        // above (sun elevation sine between -0.11 and 0.11, about +-6.3 degrees), so far
+        // ridges at dusk lean violet like sky.wesl's twilight glow instead of orange-brown.
         let twi_air = vec3<f32>(0.09, 0.08, 0.16) * (1.0 - phys_t) * twilight;
         phys_l += twi_air;
 

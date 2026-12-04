@@ -76,6 +76,13 @@ pub struct PhysicalAerialUniform {
     pub world_from_clip: Mat4,
     pub unjittered_clip_from_world: Mat4,
     pub sun_dir: Vec4,
+    /// x: the march's farthest distance (game units); y: km per game unit, the weather's
+    /// ([`effective_km_per_unit`]) times the visual preset's `aerial_strength`
+    /// ([`preset_terms`]); z: physical weight [0, 1]; w: weather fog alpha. The LUT shader uses
+    /// y both for each step's optical length and for the sampled position along the ray
+    /// (`mid_km`, hence the altitude and density profile), so `aerial_strength` scales the
+    /// length of air integrated and also moves the altitudes sampled; the shader holds y at
+    /// least `1e-7`, so a strength of 0 leaves almost no air.
     pub params: Vec4,
     pub weather_fog: Vec4,
     pub weather_range: Vec4,
@@ -171,6 +178,13 @@ pub fn effective_km_per_unit(fog_far: f32) -> f32 {
     }
     let scale = (120_000.0 / fog_far.max(8_000.0)).clamp(0.70, 2.20);
     AERIAL_KM_PER_UNIT * scale
+}
+
+/// The visual preset's part of the uniform: `params.y` (km per game unit: the weather's
+/// `base_km_per_unit` times `aerial_strength`) and `preset` (`sky`, `sky_saturation`, 0, 0).
+/// A neutral preset (all 1) gives `base_km_per_unit` exactly and `(1, 1, 0, 0)`.
+pub fn preset_terms(base_km_per_unit: f32, sky: f32, sky_saturation: f32, aerial_strength: f32) -> (f32, Vec4) {
+    (base_km_per_unit * aerial_strength, Vec4::new(sky, sky_saturation, 0.0, 0.0))
 }
 
 /// Derive generic WTHR overcast/rain horizon mist parameters `(overcast, rain, density, scale_h)`.
@@ -538,5 +552,19 @@ mod tests {
         assert!(effective_km_per_unit(20_000.0) > AERIAL_KM_PER_UNIT);
         assert!(effective_km_per_unit(300_000.0) < AERIAL_KM_PER_UNIT);
         assert_eq!(effective_km_per_unit(0.0), AERIAL_KM_PER_UNIT);
+    }
+
+    /// A neutral preset leaves the weather's scale exactly and uploads (1, 1, 0, 0);
+    /// `aerial_strength` scales km per unit, `sky` and `sky_saturation` go to x and y.
+    #[test]
+    fn preset_terms_are_neutral_at_one_and_scale_km_per_unit() {
+        for base in [AERIAL_KM_PER_UNIT, effective_km_per_unit(20_000.0), effective_km_per_unit(300_000.0)] {
+            assert_eq!(preset_terms(base, 1.0, 1.0, 1.0), (base, Vec4::new(1.0, 1.0, 0.0, 0.0)));
+        }
+        let (km, preset) = preset_terms(AERIAL_KM_PER_UNIT, 1.3, 0.8, 2.0);
+        assert_eq!(km, AERIAL_KM_PER_UNIT * 2.0);
+        assert_eq!(preset, Vec4::new(1.3, 0.8, 0.0, 0.0));
+        assert_eq!(preset_terms(AERIAL_KM_PER_UNIT, 1.0, 1.0, 0.0).0, 0.0, "the shader holds it at 1e-7");
+        assert!(include_str!("physical_aerial_lut.wesl").contains("let km_per_unit = max(aerial.params.y, 1e-7);"));
     }
 }

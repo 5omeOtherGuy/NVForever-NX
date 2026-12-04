@@ -60,14 +60,29 @@ pub const MOJAVE_GROUND_ALBEDO: Vec3 = Vec3::new(0.32, 0.24, 0.16);
 /// Re-bake threshold for weather clearness changes [design].
 const CLEARNESS_STEP: f32 = 0.02;
 
-/// Arid desert Mie scattering coefficient (km⁻¹) as a function of weather `clearness` in `0..=1`:
-/// keeps realistic desert aerosols (`2.7e-3`) on clear days so the zenith stays pure Mojave
-/// azure while the horizon stays luminous and clean, rising to `18.0e-3` in hazy/stormy
-/// weather [design].
+/// Clear-day Mie scattering coefficient (km⁻¹) [design: fitted by picture for a deep blue
+/// zenith with a bright horizon; lowered from `3.6e-3`]. Also in sky.wesl and
+/// physical_aerial_lut.wesl (test `shared_literals_match_the_shaders`).
+pub const MIE_CLEAR: f32 = 2.7e-3;
+/// Hazy/stormy-weather Mie scattering coefficient (km⁻¹) [design]. Also in both shaders.
+pub const MIE_HAZY: f32 = 18.0e-3;
+/// The Earth's shadow band on the sun's transmittance: fully shadowed when the sun ray's
+/// lowest point is this many km below the surface radius, unshadowed this many km above it
+/// (a smoothstep) [design: a look choice softening the terminator, not a physical penumbra].
+/// Also in sky.wesl and physical_aerial_lut.wesl.
+pub const LIMB_SHADOW_BELOW_KM: f32 = 18.0;
+pub const LIMB_SHADOW_ABOVE_KM: f32 = 4.0;
+/// Quadratically spaced view-ray steps of the physical sky march ([`eval_physical_sky`]);
+/// sky.wesl `eval_physical_sky` takes the same count [design].
+pub const SKY_MARCH_STEPS: usize = 32;
+
+/// Mie scattering coefficient (km⁻¹) by weather `clearness` in `0..=1`: [`MIE_HAZY`] at 0,
+/// [`MIE_CLEAR`] at 1, linear between. Both ends are look choices fitted by picture, not
+/// measured Mojave aerosol data [design].
 #[inline]
 pub fn mie_scattering(clearness: f32) -> f32 {
     let c = clearness.clamp(0.0, 1.0);
-    18.0e-3 + (2.7e-3 - 18.0e-3) * c
+    MIE_HAZY + (MIE_CLEAR - MIE_HAZY) * c
 }
 
 /// Mie extinction coefficient (km⁻¹): slight desert dust absorption (single-scattering albedo ~0.90).
@@ -253,7 +268,7 @@ impl AtmoLuts {
         let mut earth_vis = 1.0f32;
         if mu_s < 0.0 {
             let min_r = r * (1.0 - mu_s * mu_s).max(0.0).sqrt();
-            earth_vis = smoothstep(ATMO_RE - 18.0, ATMO_RE + 4.0, min_r);
+            earth_vis = smoothstep(ATMO_RE - LIMB_SHADOW_BELOW_KM, ATMO_RE + LIMB_SHADOW_ABOVE_KM, min_r);
             if earth_vis <= 1e-4 {
                 return Vec3::ZERO;
             }
@@ -371,8 +386,8 @@ pub fn cached_luts(clearness: f32) -> Arc<AtmoLuts> {
     luts
 }
 
-/// Evaluate the 16-step Hillaire 2020 physical sky radiance on the CPU (matching `sky.wesl`
-/// `eval_physical_sky` 1:1).
+/// Evaluate the [`SKY_MARCH_STEPS`]-step Hillaire 2020 physical sky radiance on the CPU
+/// (matching `sky.wesl` `eval_physical_sky` 1:1), plus the twilight glow look term below.
 pub fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
     let d = dir.normalize_or(Vec3::Y);
     let s = sun_dir.normalize_or(Vec3::Y);
@@ -400,9 +415,8 @@ pub fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
     let mut accum = Vec3::ZERO;
     let mut trans_v = Vec3::ONE;
     let mut prev_t = 0.0f32;
-    const STEPS: usize = 32;
-    for i in 0..STEPS {
-        let u = (i + 1) as f32 / STEPS as f32;
+    for i in 0..SKY_MARCH_STEPS {
+        let u = (i + 1) as f32 / SKY_MARCH_STEPS as f32;
         let cur_t = t_max * u * u;
         let dt = cur_t - prev_t;
         let mid_t = 0.5 * (prev_t + cur_t);
@@ -429,8 +443,15 @@ pub fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
         trans_v *= step_t;
     }
 
-    // Civil-twilight stratospheric Chappuis ozone / Belt-of-Venus afterglow (pale peach horizon
-    // transitioning smoothly into rosy dusty-mauve upper sky; zero during daytime and deep night).
+    // Twilight glow: a painted look term added on top of the scattering integral above, not
+    // computed by it and not derived from the atmosphere model (no ozone absorption band or
+    // Earth-shadow geometry is modelled here) [design]. Three constant colours: a peach
+    // horizon band (view elevation sine below 0.24, brighter on the sun's side), a mauve arch
+    // (view elevation sine about 0.02 to 0.78) and a faint violet upper sky (above 0.20), all
+    // times `twilight`, a gate on the sun's elevation sine: zero below -0.11 (about -6.3
+    // degrees) and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015 (about -0.6 to
+    // +0.9 degrees), times clearness; so zero by day and at night. The same block is in
+    // sky.wesl `eval_physical_sky` (atmo_luts.rs test `shared_literals_match_the_shaders`).
     let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * c_clamped;
     let horizon_band = (1.0 - smoothstep(0.0, 0.24, mu_v)).powf(1.35);
     let mauve_arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
@@ -620,5 +641,110 @@ mod tests {
             let v = f16::from_le_bytes(*chunk).to_f32();
             assert!(v.is_finite() && v >= 0.0);
         }
+    }
+
+    /// `src` with all whitespace removed: the shader comparisons below ignore layout.
+    fn squash(src: &str) -> String {
+        src.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// The body of function `name` in squashed `src`, from its opening brace to the matching one.
+    fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
+        let at = src.find(&format!("fn{name}(")).unwrap_or_else(|| panic!("fn {name} not found"));
+        let open = at + src[at..].find('{').expect("a body");
+        let mut depth = 0usize;
+        for (i, ch) in src[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("fn {name}: no end");
+    }
+
+    /// The part of `text` from `start` to the first `end` after it (both included).
+    fn span<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+        let a = text.find(start).unwrap_or_else(|| panic!("{start} not found"));
+        let b = a + text[a..].find(end).unwrap_or_else(|| panic!("{end} not found after {start}"));
+        &text[a..b + end.len()]
+    }
+
+    /// The numeric literals of squashed text, in order, with their sign when a minus starts
+    /// an argument (`(-0.11`, `,-0.01`); digits inside identifiers (`vec3`, `f32`) skipped.
+    fn numbers(text: &str) -> Vec<f32> {
+        let b = text.as_bytes();
+        let (mut out, mut i) = (Vec::new(), 0);
+        while i < b.len() {
+            if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+            } else if b[i].is_ascii_digit() {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                    i += 1;
+                }
+                if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+                    i += 1;
+                    if i < b.len() && (b[i] == b'-' || b[i] == b'+') {
+                        i += 1;
+                    }
+                    while i < b.len() && b[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+                let v: f32 = text[start..i].parse().unwrap_or_else(|e| panic!("{}: {e}", &text[start..i]));
+                let negative = start >= 2 && b[start - 1] == b'-' && matches!(b[start - 2], b'(' | b',');
+                out.push(if negative { -v } else { v });
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// The numbers hand-copied between this file and the shaders (Mie ends, the Earth's
+    /// shadow band, the sky march's step count, the twilight glow block) are the same in
+    /// every copy, so a tweak to one side alone fails here.
+    #[test]
+    fn shared_literals_match_the_shaders() {
+        let sky = squash(include_str!("sky.wesl"));
+        let aerial = squash(include_str!("physical_aerial_lut.wesl"));
+        let rust = squash(include_str!("atmo_luts.rs"));
+        let sky_fn = fn_body(&sky, "eval_physical_sky");
+        let aerial_fn = fn_body(&aerial, "aerial_lut_compute");
+        let rust_fn = fn_body(&rust, "eval_physical_sky");
+
+        // Mie scattering: hazy at clearness 0, clear at 1.
+        assert_eq!(mie_scattering(0.0), MIE_HAZY);
+        assert!((mie_scattering(1.0) - MIE_CLEAR).abs() < 1e-9);
+        for (name, body) in [("sky.wesl", sky_fn), ("physical_aerial_lut.wesl", aerial_fn)] {
+            assert_eq!(numbers(span(body, "letbeta_m_s=mix(", ";")), [MIE_HAZY, MIE_CLEAR], "{name}: Mie ends");
+        }
+
+        // The Earth's shadow band, once in each shader's transmittance lookup.
+        for (name, text) in [("sky.wesl", &sky), ("physical_aerial_lut.wesl", &aerial)] {
+            assert_eq!(text.matches("earth_vis=smoothstep(").count(), 1, "{name}");
+            assert_eq!(numbers(span(text, "earth_vis=smoothstep(", ";")), [LIMB_SHADOW_BELOW_KM, LIMB_SHADOW_ABOVE_KM], "{name}: shadow band");
+        }
+
+        // The physical sky march's step count.
+        assert!(sky_fn.contains(&format!("i<{SKY_MARCH_STEPS}u;")) && sky_fn.contains(&format!("/{SKY_MARCH_STEPS}.0;")), "sky.wesl: {SKY_MARCH_STEPS} steps");
+        assert!(rust_fn.contains("foriin0..SKY_MARCH_STEPS{"));
+
+        // The twilight glow block, number for number.
+        let glow = |body: &str| numbers(span(body, "lettwilight=", "*twilight;"));
+        let ours = glow(rust_fn);
+        assert!(ours.len() > 25, "the whole block: {ours:?}");
+        assert_eq!(&ours[..5], [-0.11f32, -0.01, 1.0, 0.015, 0.11], "the sun elevation gate");
+        assert_eq!(glow(sky_fn), ours, "sky.wesl twilight glow");
+        // The aerial LUT's twilight term uses the same sun elevation gate.
+        assert_eq!(&numbers(span(aerial_fn, "lettwilight=", ";"))[..5], &ours[..5], "physical_aerial_lut.wesl gate");
     }
 }

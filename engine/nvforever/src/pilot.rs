@@ -623,6 +623,8 @@ struct Walk {
     stuck_at: Option<[f32; 3]>,
     /// What was used to open a locked door, with the door.
     poked: Vec<(u32, u32)>,
+    /// Targets of enclosing walks while following a switch detour.
+    switch_ancestors: Vec<FormId>,
     /// An errand the walk asks for (a terminal that works a door): the pilot takes it.
     errand: Option<(Errand, Place)>,
     /// A switch being walked to, for the door, before the walk goes on.
@@ -1753,7 +1755,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 // script enables it: another way round, as a player finds one. Lonesome Road's
                 // direct door into Ashton silo (0x0100CB7D) stays disabled until the player is
                 // down there; the way in is the lift, whose far door the lift's button enables.
-                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, d, &[]).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
+                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, d, &[], |_, _, _| true).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
                 if let Some(d) = gone {
                     info!("pilot: step {}: door {d:08X} on the way is not in the world and nothing the player can use enables it: another way round", p.i);
                     w.tried.push((d, "not in the world, no switch".into()));
@@ -1815,20 +1817,8 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                     Err(_) => {
                         // A door out of the world was refused: another one into the same place
                         // that a switch enables is the way (a lift: its button, then its ride).
-                        let gone: Vec<u32> = w.tried.iter().filter(|(_, l)| l.starts_with("not in the world")).map(|(d, _)| *d).collect();
-                        if let Some((door, (r, cell, pos, away, _))) = h.game(|g| gone.iter().find_map(|&d| door_instead(g, d))).flatten() {
-                            if !w.poked.iter().any(|(_, x)| *x == door) {
-                                w.poked.push((r.0, door));
-                                let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
-                                let name = h.game(|g| g.data.name(r)).unwrap_or_default();
-                                info!("pilot: step {}: the way there is door {door:08X}, out of the world until {name} is used ({away:.0} units from the door): the player goes to it", p.i);
-                                w.side = Some((r, door, Box::new(walk_to(Place { space, pos }, Some(r), NEAR_TARGET, p.now, feet))));
-                                return Walked::Going;
-                            }
-                            w.enable_wait.get_or_insert_with(|| {
-                                info!("pilot: step {}: door {door:08X} is not in the world yet after the player used its switch: waits for it (up to {ENABLE_WAIT:.0} s)", p.i);
-                                p.now
-                            });
+                        if try_alternate_door(p, w, h, feet) {
+                            return Walked::Going;
                         }
                         // Waited for, the way planned again each frame: the door comes into the
                         // world a frame or more before the navmesh its ride enables reaches the
@@ -2122,7 +2112,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             } else if action == DoorAction::CheckAttempt && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
                 // Picked: the next frame opens it, as the menu activates the door it opened.
                 w.door_since = None;
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target) {
+            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
                 w.door_since = Some(p.now);
                 return Walked::Going;
             } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
@@ -2146,7 +2136,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.tried.push((door, lock));
                 (w.follower, w.door_since) = (None, None);
                 return Walked::Going;
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target) {
+            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
                 // Not locked, but opened from elsewhere: the Fort's Securitron Vault hatch
                 // opens from the weather station's console ("Insert the Platinum Chip"),
                 // whose script names the hatch.
@@ -2216,7 +2206,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 let Some(lock) = lock else {
                     // A door opened from elsewhere (a vault door's console, a gate's
                     // switch): what names it, as for a locked one.
-                    if try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, d.door, feet, w.target) {
+                    if try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, d.door, feet, w.target, &w.switch_ancestors) {
                         w.door_since = Some(p.now);
                         return Walked::Going;
                     }
@@ -2237,7 +2227,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                     w.door_since = None;
                     return Walked::Going;
                 }
-                if try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, d.door, feet, w.target) {
+                if try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, d.door, feet, w.target, &w.switch_ancestors) {
                     w.door_since = Some(p.now);
                     return Walked::Going;
                 }
@@ -2308,7 +2298,7 @@ fn next_answers_talk(p: &Pilot) -> bool {
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
 
 /// How long after trying a locked door the player picks its lock.
@@ -2454,7 +2444,7 @@ fn is_disabled(g: &mut Game, r: u32) -> bool {
 /// whose script enables it: the door and its switch. Lonesome Road's Ashton silo: the direct
 /// door (0x0100CB7D) is disabled; the lift's far door (0x01007877, on a navmesh the ride
 /// enables) leads to the same silo cell, and the lift's button names it.
-fn door_instead(g: &mut Game, gone: u32) -> Option<(u32, Switch)> {
+fn door_instead(g: &mut Game, gone: u32, eligible: impl Fn(FormId) -> bool) -> Option<(u32, Switch)> {
     let to = g.world.placed.get(FormId(gone))?.teleport.as_ref()?.door;
     let (cell, _) = where_is(g, to)?;
     let others: Vec<u32> = g.world.placed.by_cell.get(&cell?)?.iter().filter_map(|&r| Some(g.world.placed.get(r)?.teleport.as_ref()?.door.0)).filter(|&d| d != gone).collect();
@@ -2462,11 +2452,34 @@ fn door_instead(g: &mut Game, gone: u32) -> Option<(u32, Switch)> {
         if !is_disabled(g, d) {
             continue;
         }
-        if let Some(s) = door_switch(g, d, &[]).filter(|s| s.4 == WORKS_DOOR) {
+        if let Some(s) = door_switch(g, d, &[], |r, _, what| what == WORKS_DOOR && eligible(r)) {
             return Some((d, s));
         }
     }
     None
+}
+
+// Disabled routes try one switch per alternate door, then give that door time to appear.
+fn try_alternate_door(p: &Pilot, w: &mut Walk, h: &mut Hands, feet: [f32; 3]) -> bool {
+    let alternative = h.game(|g| {
+        w.tried.iter().filter(|(_, why)| why.starts_with("not in the world")).find_map(|&(gone, _)| {
+            door_instead(g, gone, |r| switch_eligible(r, w.target, &w.switch_ancestors, true))
+        })
+    }).flatten();
+    let Some((door, (switch, cell, pos, away, _))) = alternative else { return false };
+    if w.poked.iter().any(|(_, tried)| *tried == door) {
+        w.enable_wait.get_or_insert_with(|| {
+            info!("pilot: step {}: door {door:08X} is not in the world yet after the player used its switch: waits for it (up to {ENABLE_WAIT:.0} s)", p.i);
+            p.now
+        });
+        return false;
+    }
+    w.poked.push((switch.0, door));
+    let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
+    let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
+    info!("pilot: step {}: the way there is door {door:08X}, out of the world until {name} is used ({away:.0} units from the door): the player goes to it", p.i);
+    w.side = Some((switch, door, switch_walk(Place { space, pos }, switch, p.now, feet, &w.poked, w.target, &w.switch_ancestors)));
+    true
 }
 
 /// Whether a script opens a menu of its own when used (a workbench's ShowRecipeMenu): not a
@@ -2478,7 +2491,7 @@ fn opens_a_menu(g: &Game, program: &fnv_script::ir::Program) -> bool {
     ["ShowRecipeMenu", "ShowBarterMenu", "ShowRepairMenu", "ShowEnchantment"].iter().filter_map(|n| g.data.table.by_name(n)).any(|op| calls.contains_key(&op))
 }
 
-fn door_switch(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<Switch> {
+fn door_switch(g: &Game, door: u32, used: &[(u32, u32)], eligible: impl Fn(FormId, [f32; 3], &'static str) -> bool) -> Option<Switch> {
     use fnv_script::unit::RefSlot;
     if used.iter().filter(|(_, d)| *d == door).count() >= SWITCHES {
         return None;
@@ -2544,7 +2557,7 @@ fn door_switch(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<Switch> {
         }
     }
     found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    found.first().map(|&(_, away, r, pos, what)| (r, cell, pos, away, what))
+    found.into_iter().find(|&(_, _, r, pos, what)| eligible(r, pos, what)).map(|(_, away, r, pos, what)| (r, cell, pos, away, what))
 }
 
 /// A terminal of the door's cell with an entry whose result script names the door: the
@@ -2586,16 +2599,32 @@ fn door_terminal(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<DoorTermina
     found.first().map(|&(_, r, menu, i, pos)| (r, menu, i, cell, pos))
 }
 
+fn switch_in_reach(pos: [f32; 3], feet: [f32; 3]) -> bool {
+    hdist(pos, feet) <= 2.0 * NEAR_TARGET
+}
+
+fn switch_eligible(switch: FormId, target: Option<FormId>, ancestors: &[FormId], detour: bool) -> bool {
+    // A switch in reach can be used without walking back to an enclosing goal.
+    Some(switch) != target && (!detour || !ancestors.contains(&switch))
+}
+
+fn switch_walk(goal: Place, switch: FormId, now: f64, feet: [f32; 3], poked: &[(u32, u32)], target: Option<FormId>, ancestors: &[FormId]) -> Box<Walk> {
+    let mut walk = walk_to(goal, Some(switch), NEAR_TARGET, now, feet);
+    walk.poked.extend_from_slice(poked);
+    walk.switch_ancestors.extend_from_slice(ancestors);
+    walk.switch_ancestors.extend(target);
+    Box::new(walk)
+}
+
 /// A door stays locked: what opens it is used, or walked to first (`Walk::side`).
 /// Whether there was something to use.
 #[allow(clippy::too_many_arguments)]
-fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId, u32, Box<Walk>)>, errands: &mut Option<(Errand, Place)>, h: &mut Hands, door: u32, feet: [f32; 3], target: Option<FormId>) -> bool {
-    let used = poked.clone();
-    let switch = h.game(|g| door_switch(g, door, &used)).flatten();
+fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId, u32, Box<Walk>)>, errands: &mut Option<(Errand, Place)>, h: &mut Hands, door: u32, feet: [f32; 3], target: Option<FormId>, switch_ancestors: &[FormId]) -> bool {
+    let switch = h.game(|g| door_switch(g, door, poked, |r, pos, _| switch_eligible(r, target, switch_ancestors, !switch_in_reach(pos, feet)))).flatten();
     // A terminal entry that names the door comes before an activator that only stands
     // beside it: the Temple of the Union's maintenance terminal unlocks Ulysses' door
     // (0x010084CF), and the commissary terminal and Auto-Doc beside it were tried for good.
-    let terminal = if switch.as_ref().is_none_or(|s| s.4 != WORKS_DOOR) { h.game(|g| door_terminal(g, door, &used)).flatten() } else { None };
+    let terminal = if switch.as_ref().is_none_or(|s| s.4 != WORKS_DOOR) { h.game(|g| door_terminal(g, door, poked)).flatten() } else { None };
     let Some((r, cell, pos, away, what)) = switch.filter(|_| terminal.is_none()) else {
         // No switch: a terminal with an entry for the door is an errand of its own.
         let Some((terminal, menu, item, cell, pos)) = terminal else { return false };
@@ -2615,15 +2644,233 @@ fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId,
     };
     poked.push((r.0, door));
     let name = h.game(|g| g.data.name(r)).unwrap_or_default();
-    if hdist(pos, feet) > 2.0 * NEAR_TARGET {
+    if !switch_in_reach(pos, feet) {
         let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
         info!("pilot: step {}: door {door:08X} stays locked: the player goes to {name} ({what}, {away:.0} units from the door)", p.i);
-        *side = Some((r, door, Box::new(walk_to(Place { space, pos }, Some(r), NEAR_TARGET, p.now, feet))));
+        *side = Some((r, door, switch_walk(Place { space, pos }, r, p.now, feet, poked, target, switch_ancestors)));
         return true;
     }
     let done = h.activate(r);
     info!("pilot: step {}: door {door:08X} stays locked: the player uses {name} ({what}, {away:.0} units from the door): {}", p.i, outcome(done.as_ref()));
     true
+}
+
+#[cfg(test)]
+mod switch_detour_tests {
+    use super::*;
+    use bevy::ecs::system::SystemState;
+    use fnv_sim::refs::ActivateParent;
+
+    const DOOR: FormId = FormId(0x100);
+    const INNER: FormId = FormId(0x101);
+    const CYCLIC: FormId = FormId(0x102);
+    const SWITCH: FormId = FormId(0x200);
+    const ALTERNATE: FormId = FormId(0x201);
+    const GONE: FormId = FormId(0x103);
+    const ALT_DOOR: FormId = FormId(0x104);
+    const FAR_DIRECT: FormId = FormId(0x105);
+    const FAR_ALT: FormId = FormId(0x106);
+    const ALT_SWITCH: FormId = FormId(0x202);
+
+    fn with_switches(test: impl FnOnce(&mut Hands<'_, '_>)) {
+        use fnv_game::{GameData, data::Compiled, game::GameEnv};
+        use fnv_script::{ScriptKind, ScriptUnit, UnitOwner};
+        use fnv_sim::{forms::{BaseData, BaseForm, Door}, refs::{FLAG_INITIALLY_DISABLED, Teleport}};
+
+        let door_base = FormId(0x300);
+        let switch_base = FormId(0x301);
+        let alternate_base = FormId(0x302);
+        let script_id = FormId(0x303);
+        let mut forms = fnv_sim::FormStore::default();
+        for (id, sig, data) in [
+            (door_base, *b"DOOR", BaseData::Door(Door { automatic: false, minimal_use: false })),
+            (switch_base, *b"ACTI", BaseData::Activator),
+            (alternate_base, *b"ACTI", BaseData::Activator),
+        ] {
+            forms.bases.insert(id, BaseForm { id, sig, edid: None, name: None, script: None, prompt: None, voice_filter: false, data });
+        }
+        let mut refs = fnv_sim::RefTable::default();
+        for (id, x, parents) in [
+            (DOOR, 900.0, vec![SWITCH]),
+            (INNER, 1050.0, vec![SWITCH, ALTERNATE]),
+            (CYCLIC, 1100.0, vec![SWITCH]),
+            (SWITCH, 1000.0, vec![]),
+            (ALTERNATE, 1300.0, vec![]),
+        ] {
+            let mut placed = crate::outfits::tests::placed_ref(id.0, *b"REFR");
+            placed.pos[0] = x;
+            placed.base = if parents.is_empty() { switch_base } else { door_base };
+            placed.parent_activate_only = !parents.is_empty();
+            placed.activate_parents = parents.iter().map(|&reference| ActivateParent { reference, delay: 0.0 }).collect();
+            refs.refs.insert(id, placed);
+        }
+        // Two load doors lead into the same cell. Only the alternate has an enabling switch.
+        let near = FormId(0x400);
+        let far = FormId(0x401);
+        for (id, cell, to) in [(GONE, near, FAR_DIRECT), (ALT_DOOR, near, FAR_ALT), (FAR_DIRECT, far, GONE), (FAR_ALT, far, ALT_DOOR)] {
+            let mut placed = crate::outfits::tests::placed_ref(id.0, *b"REFR");
+            placed.base = door_base;
+            placed.cell = Some(cell);
+            placed.pos[0] = 1400.0;
+            placed.teleport = Some(Teleport { door: to, pos: [0.0; 3], rot: [0.0; 3], no_alarm: false });
+            if cell == near {
+                placed.flags |= FLAG_INITIALLY_DISABLED;
+            }
+            refs.by_cell.entry(cell).or_default().push(id);
+            refs.refs.insert(id, placed);
+        }
+        let mut switch = crate::outfits::tests::placed_ref(ALT_SWITCH.0, *b"REFR");
+        switch.base = alternate_base;
+        switch.cell = Some(near);
+        switch.pos[0] = 1200.0;
+        refs.by_cell.entry(near).or_default().push(ALT_SWITCH);
+        refs.refs.insert(ALT_SWITCH, switch);
+
+        refs.activate_children.insert(SWITCH, vec![(DOOR, 0.0)]);
+        let forms = Box::leak(Box::new(forms));
+        let refs = Box::leak(Box::new(refs));
+        let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+        let mut script = nvf_play::script::fixtures::over_plugins(&[]);
+        let rt = script.rt.as_mut().unwrap();
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let catalogue = serde_json::from_slice(&std::fs::read(schemas.join("script/functions.json")).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let mut data = GameData::build(&order, &schema, rt.game.data.table.clone(), &catalogue, refs);
+        data.edids.insert("alternatedoorref".into(), ALT_DOOR);
+        data.sigs.insert(ALT_DOOR, *b"REFR");
+        let source = "Begin OnActivate\nAlternateDoorRef.Enable\nEnd";
+        let compiled = {
+            let g = Game::new(&data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
+            fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g: &g })
+        };
+        assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+        let decoded = fnv_script::decode(&compiled.bytes, &data.table);
+        let unit = ScriptUnit {
+            plugin: "fixture".into(), owner: UnitOwner::Other { sig: "SCPT".into(), form: script_id.0, ordinal: 0 },
+            kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
+            refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+        };
+        data.form_script.insert(alternate_base, script_id);
+        data.scripts.insert(script_id, data.units.len());
+        data.units.push(Compiled::new(unit, decoded.program, 0));
+        rt.game.data = Box::leak(Box::new(data));
+
+        let mut app = App::new();
+        app.add_message::<nvf_play::wait::OpenWait>()
+            .add_message::<nvf_play::wait::WaitInput>()
+            .add_message::<nvf_play::terminal::TerminalInput>()
+            .add_message::<TravelRequest>()
+            .add_message::<nvf_play::world_sounds::Activated>();
+        let mut writers = SystemState::<(
+            MessageWriter<nvf_play::wait::OpenWait>,
+            MessageWriter<nvf_play::wait::WaitInput>,
+            MessageWriter<nvf_play::terminal::TerminalInput>,
+            MessageWriter<TravelRequest>,
+            MessageWriter<nvf_play::world_sounds::Activated>,
+        )>::new(app.world_mut());
+        let (mut wait_open, mut wait_input, mut terminal_input, mut travel, mut activated) = writers.get_mut(app.world_mut()).unwrap();
+        let mut h = Hands {
+            script: &mut script, sim: &mut sim, phys: &mut PhysState::default(),
+            player: &mut Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None },
+            intent: &mut MoveIntent::default(), control: &mut PlayerControl::default(),
+            locks: &ControlLocks::default(), location: &Location { world: 0, interior: None },
+            target: &Target::default(), nav: None, world: &crate::outfits::tests::empty_world_data(),
+            doors: &nvf_play::doors::Doors::default(), in_menu: false,
+            wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
+            terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
+            travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.0,
+        };
+        test(&mut h);
+    }
+
+    fn beside(p: &Pilot, w: &mut Walk, h: &mut Hands, door: FormId) -> bool {
+        let feet = h.feet();
+        try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door.0, feet, w.target, &w.switch_ancestors)
+    }
+
+    #[test]
+    fn rejects_self_and_ancestor_switch_detours_and_keeps_an_alternate() {
+        with_switches(|h| {
+            let p = Pilot::new(Vec::new(), None, true);
+            let mut outer = walk_to(h.here(), Some(DOOR), NEAR_TARGET, 0.0, h.feet());
+            assert!(beside(&p, &mut outer, h, DOOR));
+            let (_, _, mut to_switch) = outer.side.take().unwrap();
+            assert_eq!(to_switch.poked, vec![(SWITCH.0, DOOR.0)]);
+            assert!(!beside(&p, &mut to_switch, h, CYCLIC));
+            assert!(to_switch.side.is_none());
+
+            assert!(beside(&p, &mut to_switch, h, INNER));
+            let (target, _, mut to_alternate) = to_switch.side.take().unwrap();
+            assert_eq!(target, ALTERNATE);
+            assert!(!beside(&p, &mut to_alternate, h, CYCLIC));
+            assert!(to_alternate.side.is_none());
+        });
+    }
+
+    #[test]
+    fn disabled_door_route_rejects_the_current_and_ancestor_targets() {
+        with_switches(|h| {
+            let p = Pilot::new(Vec::new(), None, true);
+            let feet = h.feet();
+            let mut w = walk_to(h.here(), Some(ALT_SWITCH), NEAR_TARGET, 0.0, feet);
+            w.tried.push((GONE.0, "not in the world".into()));
+            assert!(!try_alternate_door(&p, &mut w, h, feet));
+            assert!(w.side.is_none());
+            assert!(w.poked.is_empty());
+
+            // A locked-door detour toward SWITCH then runs into the disabled
+            // route that points back to the enclosing goal, ALT_SWITCH.
+            assert!(beside(&p, &mut w, h, DOOR));
+            let (_, _, mut child) = w.side.take().unwrap();
+            child.tried.push((GONE.0, "not in the world".into()));
+            assert_eq!(child.switch_ancestors, [ALT_SWITCH]);
+            assert!(!try_alternate_door(&p, &mut child, h, feet));
+            assert!(child.side.is_none());
+        });
+    }
+
+    #[test]
+    fn distinct_switch_detour_enables_an_alternate_disabled_door() {
+        with_switches(|h| {
+            let mut p = Pilot::new(Vec::new(), None, true);
+            let feet = h.feet();
+            let mut w = walk_to(h.here(), Some(DOOR), NEAR_TARGET, 0.0, feet);
+            w.poked.push((SWITCH.0, DOOR.0));
+            w.tried.push((GONE.0, "not in the world".into()));
+            assert_eq!(h.game(|g| is_disabled(g, ALT_DOOR.0)), Some(true));
+            assert!(try_alternate_door(&p, &mut w, h, feet));
+            let (switch, door, child) = w.side.as_ref().unwrap();
+            assert_eq!((*switch, *door), (ALT_SWITCH, ALT_DOOR.0));
+            assert_eq!(child.poked, [(SWITCH.0, DOOR.0), (ALT_SWITCH.0, ALT_DOOR.0)]);
+            assert_eq!(child.switch_ancestors, [DOOR]);
+
+            h.player.feet = [1200.0, 0.0, 0.0];
+            assert!(matches!(walk(&mut p, &mut w, h), Walked::Going));
+            assert!(w.side.is_none());
+            assert_eq!(h.game(|g| is_disabled(g, ALT_DOOR.0)), Some(false));
+        });
+    }
+
+    #[test]
+    fn reaches_and_activates_a_distinct_switch_then_replans_for_the_door() {
+        with_switches(|h| {
+            let mut p = Pilot::new(Vec::new(), None, true);
+            let mut w = walk_to(Place { pos: [900.0, 0.0, 0.0], ..h.here() }, Some(DOOR), NEAR_TARGET, 0.0, h.feet());
+            assert!(beside(&p, &mut w, h, DOOR));
+            w.door_since = Some(0.0);
+            h.player.feet = [1000.0, 0.0, 0.0];
+            assert!(matches!(walk(&mut p, &mut w, h), Walked::Going));
+            assert!(w.side.is_none());
+            assert!(w.door_since.is_none());
+            assert_eq!(h.game(|g| g.events.iter().any(|event| matches!(
+                event.kind, fnv_game::trace::EventKind::Activated { reference: SWITCH, .. }
+            ))), Some(true));
+            h.game(|g| g.tick());
+            assert_eq!(h.game(|g| g.world.peek(DOOR).is_some_and(|door| door.open)), Some(true));
+            assert!(!beside(&p, &mut w, h, DOOR));
+        });
+    }
 }
 
 /// A locked door's key the player does not carry: fetched as a player fetches it, from a

@@ -905,7 +905,7 @@ const OPEN_TEXEL: wgpu::Color = wgpu::Color { r: 1.0, g: 60000.0, b: 1.0, a: 1.0
 /// their attachment [engineering choice, #5170: skips redundant tile/attachment clears].
 /// wgpu rejects the `DontCare` load under `WGPU_STRICT_WEBGPU_COMPLIANCE` [documented:
 /// wgpu-core 30.0.2 `command/render.rs`]; the game leaves that flag to the environment.
-fn overwrite_ops<V>() -> Operations<V> {
+pub(crate) fn overwrite_ops<V>() -> Operations<V> {
     // SAFETY: Every pass using `overwrite_ops` draws a fullscreen triangle covering 100% of
     // the render target with blend disabled and no fragment discard, overwriting every texel.
     Operations { load: LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }), store: StoreOp::Store }

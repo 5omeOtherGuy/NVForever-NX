@@ -438,9 +438,11 @@ pub fn dik_key(code: u8) -> Option<KeyCode> {
         0x9D => ControlRight,
         0xB8 => AltRight,
         0xC8 => ArrowUp,
+        0xC9 => PageUp,
         0xCB => ArrowLeft,
         0xCD => ArrowRight,
         0xD0 => ArrowDown,
+        0xD1 => PageDown,
         _ => return None,
     })
 }
@@ -2018,6 +2020,12 @@ impl ControlInput<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dik_page_navigation_keys() {
+        assert_eq!(super::dik_key(0xC9), Some(bevy::prelude::KeyCode::PageUp));
+        assert_eq!(super::dik_key(0xD1), Some(bevy::prelude::KeyCode::PageDown));
+    }
+
     use super::*;
 
     #[test]

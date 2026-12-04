@@ -42,6 +42,7 @@ mod fos_start;
 mod reports;
 mod native_crash;
 mod exit_watch;
+mod log_queue;
 mod run_end;
 #[cfg(target_os = "linux")]
 mod native_crash_unix;
@@ -2267,6 +2268,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
         // The console's lines go to the run log too (crash.rs).
         .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
+        // A handoff's wait before the GPU device, logged before the renderer opens it.
+        .add_after::<bevy::log::LogPlugin>(handoff::BeforeGpuLogPlugin)
         .set(WindowPlugin {
             // Desktop screenshots use exact pixels; Android UI follows its display density.
             primary_window: Some(Window {
@@ -2955,7 +2958,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 Some(Err(e)) => warn!("handoff: started as the new run, but cannot tell the old run so ({}: {e}); it ends after {} s", handoff::started_marker(&file).display(), handoff::JOIN_WAIT_SECS),
                 _ => info!("handoff: started as the new run (ready file {})", file.display()),
             }
-            app.insert_resource(handoff::Hidden::new(file, args.window_maximized)).add_systems(First, handoff::watch_old_run).add_systems(Startup, handoff::log_before_gpu);
+            app.insert_resource(handoff::Hidden::new(file, args.window_maximized)).add_systems(First, handoff::watch_old_run);
             // The save waits from the first frame, not only once `hold_restore` has run:
             // the first frame's Update takes seconds (7.2 s observed), long enough for the
             // script data to come in during it, and `run_scripts` took it, putting the
@@ -2974,24 +2977,32 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             }
         });
     }
-    // `Update` runs its systems one after another on the main thread (Bevy's
-    // single-threaded executor). The game's Update is some hundreds of small systems,
-    // most of them chained or sharing data, so the multithreaded executor found little to
-    // run side by side and its own work (a task per system, woken on another thread) cost
-    // more than the systems did: at Goodsprings the schedule took about 4.2 ms of the
-    // main thread around 1.5 ms of systems [observed 2026-11-10, Ryzen 7 7700X, release
-    // build, frames held by the CPU: Goodsprings 5.67 -> 5.36 ms, the Strip 5.93 -> 5.68 ms,
-    // a 25-a-side battle 10.72 -> 10.62 ms, the Prospector Saloon unchanged;
-    // docs/design/frame-rate-audit.md section 9]. Systems that split their own work over
-    // the task pools (transform propagation, par_iter) still do. The other schedules
-    // measured no different either way and keep Bevy's default.
-    // `NVF_PLAY_TEST_UPDATE_EXECUTOR=multi` (test aid) puts Bevy's default back, for
-    // measuring one against the other.
-    if std::env::var("NVF_PLAY_TEST_UPDATE_EXECUTOR").as_deref() != Ok("multi") {
-        app.edit_schedule(Update, |s| {
-            s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
-        });
-    }
+    // Every schedule in the main app and the render sub-app runs on Bevy's single-threaded
+    // executor (#2059, #5237). Most schedules hold chains of small systems or run per view
+    // (`Core3d`), so `MultiThreadedExecutor` spends more time waking and parking
+    // `ComputeTaskPool` workers than the systems gain from running side by side [hypothesis].
+    // The frame times [observed 2026-12-01, Windows 11 virtual machine,
+    // Ryzen 7 5700X / RTX 4080 SUPER, enhanced preset at 1080p, frames held by the CPU,
+    // three alternated runs a mode, `update-only` -> `all`: Goodsprings 11.46 -> 9.16 ms,
+    // the Strip at night 11.48 -> 9.29 ms, RocketLabMid 11.87 -> 9.24 ms, the Prospector
+    // Saloon with ALC shadows on Quality 8.98 -> 6.52 ms, running east from Goodsprings
+    // 12.00 -> 9.66 ms]. The `Startup` schedules take about half a second longer in a row;
+    // the loading screen comes down about as soon or sooner.
+    // Systems that parallelize internally over `ComputeTaskPool` (`propagate_parent_transforms`,
+    // `check_visibility_cpu_culling`, `EarlyFinish`, `detection`) keep using the pool, whose
+    // size this does not change.
+    // Installed as a plugin so the switch happens in `finish()`: after every plugin's `build()`
+    // and after the `finish()` of the plugins added before this one, and before
+    // `PipelinedRenderingPlugin::cleanup()` takes `RenderApp` out of `App`. A schedule first
+    // created later would keep Bevy's default: in the `finish()` of a plugin added after this
+    // one (`benchmark::install` below may add some) or of a plugin registered on a sub-app
+    // (`App::finish` runs those last). None of them creates one today.
+    // On macOS and iOS the render sub-app's `Render` schedule keeps Bevy's default: see
+    // `SingleThreadedSchedulesPlugin`.
+    // Test aid `NVF_PLAY_TEST_UPDATE_EXECUTOR`: `multi` puts Bevy's default back everywhere;
+    // `update-only` keeps only `Update` single-threaded (#2059 baseline) for A/B checks.
+    // Measurements: docs/design/frame-rate-audit.md, section 9.
+    app.add_plugins(SingleThreadedSchedulesPlugin(ScheduleExecutorMode::from_env()));
     if let Some(job) = benchmark {
         benchmark::install(&mut app, job, launched);
     }
@@ -3003,7 +3014,103 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
     dlss::shutdown();
+    // The log lines still queued (log_queue.rs): the writer threads end with the process.
+    crash::flush_logs();
     exit
+}
+
+/// Which schedules run on Bevy's `SingleThreadedExecutor` (#2059, #5237).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScheduleExecutorMode {
+    /// Every schedule in both the main app and `RenderApp` (default).
+    All,
+    /// Only `Update` (pre-#5237 baseline, for A/B measurement).
+    UpdateOnly,
+    /// Keep Bevy's default `MultiThreadedExecutor` on every schedule.
+    Multi,
+}
+
+impl ScheduleExecutorMode {
+    /// The mode the test aid `NVF_PLAY_TEST_UPDATE_EXECUTOR` asks for; `All` without it. A set
+    /// variable is logged, and a value that is not a mode is warned about and read as `All`.
+    fn from_env() -> Self {
+        const VAR: &str = "NVF_PLAY_TEST_UPDATE_EXECUTOR";
+        let val = std::env::var(VAR).ok();
+        let mode = Self::from_env_val(val.as_deref());
+        match val.as_deref() {
+            Some(v) if Self::parse(v).is_some() => info!("{VAR}={v}: schedule executors {mode:?}"),
+            Some(v) => warn!("{VAR}={v} is not one of all, update-only, multi: using all"),
+            None => {}
+        }
+        mode
+    }
+
+    fn parse(val: &str) -> Option<Self> {
+        match val {
+            "all" => Some(Self::All),
+            "update-only" => Some(Self::UpdateOnly),
+            "multi" => Some(Self::Multi),
+            _ => None,
+        }
+    }
+
+    fn from_env_val(val: Option<&str>) -> Self {
+        val.and_then(Self::parse).unwrap_or(Self::All)
+    }
+}
+
+/// Puts every schedule of `world` on the single-threaded executor, except `keep_default`.
+fn set_all_schedules_single_threaded(world: &mut World, keep_default: Option<bevy::ecs::schedule::InternedScheduleLabel>) {
+    use bevy::ecs::schedule::ScheduleLabel;
+    let extract_label = bevy::render::ExtractSchedule.intern();
+    if let Some(mut schedules) = world.get_resource_mut::<bevy::ecs::schedule::Schedules>() {
+        for (_, schedule) in schedules.iter_mut() {
+            if Some(schedule.label()) == keep_default {
+                continue;
+            }
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            if schedule.label() == extract_label {
+                // `ExtractPlugin::build` sets `apply_final_deferred(false)` on the executor
+                // so extract commands apply on the render thread (`RenderSystems::ExtractCommands`)
+                // in parallel with the next main frame (`bevy_extract` `extract_plugin.rs`).
+                // Replacing the executor resets that flag to `true`, so restore it.
+                // `ExtractSchedule` is the only schedule that turns the flag off in Bevy 0.20.1
+                // and the vendored crates.
+                schedule.set_apply_final_deferred(false);
+            }
+        }
+    }
+}
+
+struct SingleThreadedSchedulesPlugin(ScheduleExecutorMode);
+
+impl Plugin for SingleThreadedSchedulesPlugin {
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        match self.0 {
+            ScheduleExecutorMode::All => {
+                set_all_schedules_single_threaded(app.world_mut(), None);
+                if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+                    // The single-threaded executor runs every system on the thread that runs
+                    // the schedule: the render thread, for the render sub-app. On macOS and iOS
+                    // `create_surfaces` (in `Render`) has to run on the main thread and says so
+                    // with a `NonSendMarker` (bevy_render `view/window/mod.rs`), which only the
+                    // default executor honours, so `Render` keeps the default there. It is the
+                    // only system pinned to the main thread in the render sub-app's schedules.
+                    use bevy::ecs::schedule::ScheduleLabel;
+                    let keep_default = cfg!(any(target_os = "macos", target_os = "ios")).then(|| bevy::render::Render.intern());
+                    set_all_schedules_single_threaded(render.world_mut(), keep_default);
+                }
+            }
+            ScheduleExecutorMode::UpdateOnly => {
+                app.edit_schedule(Update, |s| {
+                    s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+                });
+            }
+            ScheduleExecutorMode::Multi => {}
+        }
+    }
 }
 
 /// `--load <name>`: read the save in full for the plugins opened and start at its place
@@ -3663,6 +3770,195 @@ mod tests {
         assert!((v.to_degrees() - 59.84).abs() < 0.01);
         // The 16:9 angle the reference frames matched (docs/spec-notes/camera.md).
         assert!((horizontal(16.0 / 9.0) - 91.31).abs() < 0.01);
+    }
+
+    #[test]
+    fn schedule_executor_mode_parses_test_aid() {
+        use super::ScheduleExecutorMode;
+        assert_eq!(ScheduleExecutorMode::from_env_val(None), ScheduleExecutorMode::All);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("all")), ScheduleExecutorMode::All);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("update-only")), ScheduleExecutorMode::UpdateOnly);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("multi")), ScheduleExecutorMode::Multi);
+        // A value that is not a mode is read as the default (and warned about by `from_env`).
+        assert_eq!(ScheduleExecutorMode::parse("bogus"), None);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("bogus")), ScheduleExecutorMode::All);
+    }
+
+    /// The compute pool for the executor tests, and whether it has a worker thread.
+    ///
+    /// The executor tests tell the two executors apart by the thread a system ran on, not by
+    /// timing: the single-threaded executor runs every system on the thread that runs the
+    /// schedule, while Bevy's multi-threaded executor hands every `Send` system to the pool's
+    /// workers and never runs one on that thread (bevy_ecs 0.20.1
+    /// `schedule/executor/multi_threaded.rs`, `spawn_system_task` and its
+    /// `scope_with_executor(false, ..)`; bevy_tasks 0.20.1 `task_pool.rs`: the calling thread
+    /// ticks the pool's own queue only when the pool has no threads). The systems return at
+    /// once, so a busy pool only delays them; nothing spins. The pool is one for the whole test
+    /// binary, and another test may have made it first.
+    fn pool_has_workers() -> bool {
+        let pool = bevy::tasks::ComputeTaskPool::get_or_init(|| bevy::tasks::TaskPoolBuilder::new().num_threads(2).build());
+        if pool.thread_num() == 0 {
+            eprintln!("the compute pool has no worker: the checks that a schedule kept the multi-threaded executor are left out");
+        }
+        pool.thread_num() > 0
+    }
+
+    type Threads = std::sync::Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>;
+
+    /// A system that records the thread it ran on in `threads`.
+    fn record_thread(threads: Threads) -> impl FnMut() + Send + Sync + 'static {
+        move || threads.lock().unwrap().push(std::thread::current().id())
+    }
+
+    /// Whether the one system recorded in `threads` ran on `caller` (so its schedule ran on the
+    /// single-threaded executor) rather than on a pool worker (the multi-threaded one).
+    fn ran_on(threads: &Threads, caller: std::thread::ThreadId) -> bool {
+        let tids = threads.lock().unwrap();
+        assert_eq!(tids.len(), 1, "the schedule's system must run exactly once, got {tids:?}");
+        tids[0] == caller
+    }
+
+    #[test]
+    fn schedule_executor_modes_multi_and_update_only_leave_the_default() {
+        use super::{ScheduleExecutorMode, SingleThreadedSchedulesPlugin};
+        use bevy::prelude::*;
+        use bevy::render::{Render, RenderApp};
+
+        if !pool_has_workers() {
+            return;
+        }
+        let caller = std::thread::current().id();
+
+        for mode in [ScheduleExecutorMode::Multi, ScheduleExecutorMode::UpdateOnly] {
+            let update = Threads::default();
+            let post_update = Threads::default();
+            let render_threads = Threads::default();
+
+            let mut app = App::new();
+            app.init_schedule(Update);
+            app.init_schedule(PostUpdate);
+            app.add_systems(Update, record_thread(update.clone()));
+            app.add_systems(PostUpdate, record_thread(post_update.clone()));
+
+            let mut render = bevy::app::SubApp::new();
+            render.init_schedule(Render);
+            render.add_systems(Render, record_thread(render_threads.clone()));
+            app.insert_sub_app(RenderApp, render);
+            app.add_plugins(SingleThreadedSchedulesPlugin(mode));
+            app.finish();
+
+            app.world_mut().run_schedule(Update);
+            app.world_mut().run_schedule(PostUpdate);
+            app.sub_app_mut(RenderApp).world_mut().run_schedule(Render);
+
+            if mode == ScheduleExecutorMode::Multi {
+                // The control: under Bevy's default the system in `Update` runs on a pool worker.
+                // `All` and `UpdateOnly` cannot pass this.
+                assert!(!ran_on(&update, caller), "Multi: Update must keep the multi-threaded executor");
+            } else {
+                assert!(ran_on(&update, caller), "UpdateOnly: Update must run on the calling thread");
+            }
+            assert!(!ran_on(&post_update, caller), "{mode:?}: PostUpdate must keep the multi-threaded executor");
+            assert!(!ran_on(&render_threads, caller), "{mode:?}: Render must keep the multi-threaded executor");
+        }
+    }
+
+    #[test]
+    fn single_threaded_schedules_plugin_covers_main_and_render_apps() {
+        use super::{ScheduleExecutorMode, SingleThreadedSchedulesPlugin};
+        use bevy::ecs::schedule::ScheduleLabel;
+        use bevy::prelude::*;
+        use bevy::render::{ExtractSchedule, Render, RenderApp, renderer::RenderGraph};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Resource)]
+        struct Extracted;
+
+        // With `All`, systems across main and render schedules run on the calling thread even
+        // when `ComputeTaskPool` has worker threads, and `ExtractSchedule` keeps
+        // `apply_final_deferred(false)` so extract commands stay deferred for the render thread.
+        // On macOS and iOS `Render` keeps Bevy's default (its own test below), so it is left
+        // out of this one there.
+        pool_has_workers();
+        let render_labels = if cfg!(any(target_os = "macos", target_os = "ios")) { vec![RenderGraph.intern()] } else { vec![Render.intern(), RenderGraph.intern()] };
+        let caller = std::thread::current().id();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+
+        let mut app = App::new();
+        app.init_schedule(First);
+        app.init_schedule(Update);
+        app.init_schedule(PostUpdate);
+        for label in [First.intern(), Update.intern(), PostUpdate.intern()] {
+            let s = seen.clone();
+            app.add_systems(label, move || s.lock().unwrap().push(std::thread::current().id()));
+        }
+
+        let mut render = bevy::app::SubApp::new();
+        let mut extract = Schedule::new(ExtractSchedule);
+        extract.set_apply_final_deferred(false);
+        render.add_schedule(extract);
+        render.init_schedule(Render);
+        render.init_schedule(RenderGraph);
+        let s = seen.clone();
+        render.add_systems(ExtractSchedule, move |mut commands: Commands| {
+            s.lock().unwrap().push(std::thread::current().id());
+            commands.insert_resource(Extracted);
+        });
+        for &label in &render_labels {
+            let s = seen.clone();
+            render.add_systems(label, move || s.lock().unwrap().push(std::thread::current().id()));
+        }
+        app.insert_sub_app(RenderApp, render);
+        app.add_plugins(SingleThreadedSchedulesPlugin(ScheduleExecutorMode::All));
+        app.finish();
+
+        for label in [First.intern(), Update.intern(), PostUpdate.intern()] {
+            app.world_mut().run_schedule(label);
+        }
+        let render_world = app.sub_app_mut(RenderApp).world_mut();
+        render_world.run_schedule(ExtractSchedule);
+        assert!(
+            !render_world.contains_resource::<Extracted>(),
+            "ExtractSchedule must keep apply_final_deferred(false) after switching executors"
+        );
+        render_world.resource_scope(|w, mut schedules: Mut<Schedules>| {
+            schedules.get_mut(ExtractSchedule).unwrap().apply_deferred(w);
+        });
+        assert!(render_world.contains_resource::<Extracted>());
+        render_world.run_schedule(Render);
+        render_world.run_schedule(RenderGraph);
+
+        let tids = seen.lock().unwrap();
+        assert_eq!(tids.len(), 4 + render_labels.len());
+        assert!(tids.iter().all(|&id| id == caller), "expected every schedule on caller thread {caller:?}, got {tids:?}");
+    }
+
+    #[test]
+    fn a_schedule_named_to_keep_the_default_is_left_alone() {
+        // What macOS and iOS ask for `Render` (`SingleThreadedSchedulesPlugin::finish`), with
+        // the label passed in so that every platform runs it.
+        use super::set_all_schedules_single_threaded;
+        use bevy::ecs::schedule::ScheduleLabel;
+        use bevy::render::{Render, renderer::RenderGraph};
+
+        let has_workers = pool_has_workers();
+        let caller = std::thread::current().id();
+        let kept = Threads::default();
+        let switched = Threads::default();
+
+        let mut render = bevy::app::SubApp::new();
+        render.init_schedule(Render);
+        render.init_schedule(RenderGraph);
+        render.add_systems(Render, record_thread(kept.clone()));
+        render.add_systems(RenderGraph, record_thread(switched.clone()));
+        set_all_schedules_single_threaded(render.world_mut(), Some(Render.intern()));
+
+        render.world_mut().run_schedule(RenderGraph);
+        assert!(ran_on(&switched, caller), "RenderGraph must run on the calling thread");
+        if has_workers {
+            render.world_mut().run_schedule(Render);
+            assert!(!ran_on(&kept, caller), "Render, named to keep the default, must keep the multi-threaded executor");
+        }
     }
 }
 

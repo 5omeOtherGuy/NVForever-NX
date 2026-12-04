@@ -424,7 +424,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   the table props and the prompts do not appear at all.
 - Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's to
   change; a guest sees it greyed and follows the host's choice). The launcher's page still lists it here: a
-  Lobby-only row (docs/design/settings-page.md §0 item 6).
+  [design] Lobby-only row (docs/design/settings-page.md §0 item 6).
 - Greyed while Co-op is off.
 - Registered in `engine/nvf-play/src/extra_games.rs`
 

@@ -39069,7 +39069,7 @@ forbid = [
 
 [[scenario]]
 name = "coop-lobby-page"
-source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
+source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings, and the Extra co-op games row (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
 areas = ["coop", "menus"]
 paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
 note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off, then the host's \"Extra co-op games\" turned on (neither row is on the Settings page any more). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so the two rules it changes never touch a real home; a rerun there reads what the last run kept, so delete the folder's contents first."

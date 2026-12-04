@@ -38134,6 +38134,7 @@ env = { NVFOREVER_HOME = "visual-preset-lut-home", NVF_PLAY_TEST_TONE_PRESET = "
 args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "17.5", "--graphics-only", "physical-pbr,glow,bloom", "--no-voice", "--no-lodgen", "--no-messages"]
 run_seconds = 19
 expect = [
+  { text = "visual preset LUT: the pass draws (first frame of this run)", count = 1, label = "the LUT pass reaches its draw: pipeline ready, format matched, texture on the GPU" },
   { text = "visual preset LUT: loaded smoke-warm.cube (2x2x2, strength 75%)", count = 1, label = "the 3D .cube LUT parses and is uploaded once: picking Default and back and the A/B toggle keep it loaded" },
 ]
 order = [[

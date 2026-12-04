@@ -1,10 +1,13 @@
 //! Optional `.cube` 3D LUT support for visual presets (`docs/design/tonemapping-presets.md`
 //! stage 3) [design].
 //!
-//! - Parses Adobe `.cube` 3D LUT files (`LUT_3D_SIZE` 2..=65, optional `DOMAIN_MIN` /
-//!   `DOMAIN_MAX` defaulting to `0..1`, `LUT_3D_INPUT_RANGE`, `N^3` RGB triples ordered R
-//!   fastest, then G, then B [documented: Adobe Cube LUT Specification 1.0]) with strict
-//!   path sandboxing inside `<NVForever home>\Tonemapping\`.
+//! - Parses Adobe `.cube` 3D LUT files (`LUT_3D_SIZE`, optional `DOMAIN_MIN` /
+//!   `DOMAIN_MAX` defaulting to `0..1`, `N^3` RGB triples ordered R fastest, then G, then B
+//!   [documented: Adobe Cube LUT Specification 1.0]) with strict path sandboxing inside
+//!   `<NVForever home>\Tonemapping\`. Ours, not the specification's [design]: sizes 2..=65
+//!   only, the size before the table, the 32 MiB cap, the narrowest domain, output values
+//!   held to 0..1, and `LUT_3D_INPUT_RANGE lo hi` read as one domain for all three
+//!   channels (a line some grading tools write in place of the DOMAIN pair [hypothesis]).
 //! - Uploads active LUTs as filterable `Rgba16Float` 3D textures and applies them in a
 //!   fullscreen post-tonemap pass (`lut.wesl`) immediately before `ImageSpaceGrade`, leaving
 //!   Pip-Boy screen pixels (`SCREEN_MARK = 0.25`), fades, VATS and letterbox bars to it. With
@@ -147,6 +150,15 @@ impl CubeLut {
                     domain_max = [hi; 3];
                     continue;
                 }
+            }
+            // The table follows the size [design]: a file is refused at its first line past
+            // the size^3 entries, not read to its end first (a 32 MiB file of spare lines).
+            let Some(n) = size else {
+                return Err(format!("line {line_no}: LUT data before LUT_3D_SIZE"));
+            };
+            let expected = (n as usize).pow(3);
+            if entries.len() >= expected {
+                return Err(format!("line {line_no}: more than the expected {expected} RGB entries for LUT_3D_SIZE {n}"));
             }
             let rgb = parse_triple(line, line_no, "LUT entry")?;
             entries.push([rgb[0].clamp(0.0, 1.0), rgb[1].clamp(0.0, 1.0), rgb[2].clamp(0.0, 1.0)]);
@@ -655,6 +667,9 @@ fn lut_pass(
         pipelines.last_uniform = data;
     }
 
+    static DRAWN: std::sync::Once = std::sync::Once::new();
+    DRAWN.call_once(|| info!("visual preset LUT: the pass draws (first frame of this run)"));
+
     let layout = cache.get_bind_group_layout(&pipelines.layout);
     let post = target.post_process_write();
     let bind_group = device.create_bind_group(
@@ -739,6 +754,9 @@ LUT_3D_SIZE 2
         assert!(CubeLut::parse("LUT_3D_SIZE 1\n0 0 0\n").unwrap_err().contains("out of range"));
         assert!(CubeLut::parse("LUT_3D_SIZE 66\n").unwrap_err().contains("out of range"));
         assert!(CubeLut::parse("LUT_3D_SIZE 2\n0 0 0\n").unwrap_err().contains("expected 8"));
+        assert!(CubeLut::parse("0 0 0\nLUT_3D_SIZE 2\n").unwrap_err().contains("before LUT_3D_SIZE"));
+        let nine = format!("LUT_3D_SIZE 2\n{}", "0 0 0\n".repeat(9));
+        assert!(CubeLut::parse(&nine).unwrap_err().contains("line 10: more than the expected 8"));
         assert!(CubeLut::parse("DOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").is_err());
     }
 

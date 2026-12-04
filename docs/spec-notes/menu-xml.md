@@ -489,8 +489,13 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   fonts 1-8, two lines 67, 67, 63, 73, 53, 76, 80, 116 (fonts.md §3.1). NVForever's
   `draw::measure` gives that height (`tallest_glyph` + (lines - 1) × `line_pitch`; until
   this change lines × the font's size); the layout uses it for a text tile without its
-  own `height` (§3.1.1), and the code writes no text tile's `height` into the tree
-  [design: not yet needed].
+  own `height` (§3.1.1). In the HUD's mod text sizing pass, the code publishes
+  height for clipped runtime template rows and for injected text with no clipping
+  ancestor [design: #5471 and #5803, hud.md]. When an ancestor enables clipping,
+  remove the injected text's engine-owned height, preserving authored and script-owned
+  heights. Measure an absent height again once no ancestor clips. The HUD checks
+  injected sizing after scripts settle and evaluates dependent expressions before
+  drawing if sizing changed.
 - [hypothesis] Colour: a tile's own `systemcolor`; else its own non-black
   `red`/`green`/`blue` when it sets any; else the nearest tile above's `systemcolor` (so
   child prefabs that copy missing `red`/`green`/`blue` traits from a parent — evaluating to
@@ -517,8 +522,9 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   and `RadiationMeter/radiation_text_value` (`fnv_game::ui_hud::write_text_widths`),
   only with the game's fonts. A tile without a `string` keeps its width [design].
 - The other HUD text tiles whose file gives no `width` (the ones mods add) are measured the
-  same way, in their own font and wrap, again when their string changes; the engine marks
-  the width it wrote (`_NVFMeasured`) so it keeps measuring that tile (#4493)
+  same way, using their own font and wrap. The engine marks the width it wrote
+  (`_NVFMeasured`) to keep that tile eligible for measurement (#4493). A later script
+  write takes ownership of the width, even when it writes the same value [design: #5803].
   [hypothesis: the original measures every text tile; observed in FadedLight's Nuclear
   Sunset fork: MAPMO's clock centres itself by its own width, read 0 and ran off the right
   edge] (`fnv_game::ui_hud::unmeasured_texts`, `nvf-play/src/tiles/draw.rs`).

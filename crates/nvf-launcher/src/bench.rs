@@ -59,13 +59,11 @@ impl Suite {
         }
     }
 
-    /// About how long a run takes, in whole minutes. New Vegas [hypothesis: stock suite 2's
-    /// eight scenes (#5421), not yet timed; the five of version 1 took 113 s from start to
-    /// exit on an RTX 5070 Ti with a Ryzen 9 7945HX3D, 2026-12-02 (observed: the launcher's
-    /// command line, `--benchmark default --benchmark-presets vanilla`), plus about 22 s each
-    /// for the water and Tops routes (8 s warm-up, 14 or 16 s of route, their process's
-    /// start) and about 80 s for the battle (its play-mode start and load, the staging, 12 s
-    /// warm-up, 20 s of route): about 4 minutes; a slower PC loads and draws longer]. TTW
+    /// About how long a run takes, in whole minutes, rounded up. New Vegas [observed: stock
+    /// suite 2's eight scenes (#5421) took 198 s from start to exit on an RTX 5070 Ti with a
+    /// Ryzen 9 7945HX3D, 2026-12-04, with the launcher's command line, `--benchmark default
+    /// --benchmark-presets vanilla`; the five of version 1 took 113 s there on 2026-12-02; a
+    /// slower PC loads and draws longer]. TTW
     /// [hypothesis: three scenes of the same shape, each an 8 s warm-up, 10 to 16 s of route
     /// and its process's start and load; not measured, no TTW install].
     pub fn minutes(self) -> u64 {

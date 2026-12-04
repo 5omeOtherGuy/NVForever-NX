@@ -652,12 +652,15 @@ pub(crate) fn log_shadow_map(map: Option<Res<DirectionalLightShadowMap>>) {
         info!("sun shadows: maps {0} x {0} texels", map.size);
     }
 }
-/// With longer shadows they reach this many times `--shadow-distance`.
+/// With longer shadows they reach this many times `--shadow-distance`. Must stay under
+/// `sky::EXTENDED_REACH_FROM` (checked there).
 pub const FINE_SHADOW_REACH: f32 = 1.5;
 /// Extended cascade shadow reach under Physical lighting + `fine-shadows` [design]:
 /// extends the outer cascade to 28,000 units (~7 cells) while holding Cascades 0–1 unstretched,
 /// so midground cliffs, mesas, and structures cast crisp 3D shadows before handing off to the
 /// high-resolution heightfield shadow map. Display-value mode keeps [`FINE_SHADOW_REACH`].
+/// At or above `sky::EXTENDED_REACH_FROM` (halfway between the two reaches, checked there),
+/// so `sky::shadow_cascade_layout` also holds the next-to-last cascade's bound out.
 pub const FINE_SHADOW_REACH_PHYSICAL: f32 = 3.5;
 
 /// The multisampling of the main view: `--msaa`, then the settings page's anti-aliasing

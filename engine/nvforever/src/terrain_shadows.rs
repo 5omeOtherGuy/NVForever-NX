@@ -197,7 +197,7 @@ pub const STEP_MIN: f32 = 0.5;
 /// `EDGE_INSET`) [engineering choice: well over the f32 error of a position on a 512-texel
 /// map, about 1e-4 texel, so the last sample lies in the last texel the ray crosses before
 /// the map's edge, not on the edge where it would read outside the map].
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub const EDGE_INSET: f32 = 1.0e-3;
 /// The shortest time between two computations (real seconds) [engineering choice, #2671
 /// plan: 0.1 s].

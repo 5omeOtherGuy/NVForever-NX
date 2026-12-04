@@ -403,26 +403,97 @@ pub trait HeightSource: Send + Sync {
     }
 }
 
-/// Level-4 square size in cells (matches `lod.rs` `LEVEL = 4`).
-const LOD_BLOCK_CELLS: i32 = 4;
-
 /// Cached metadata for a worldspace's Level-4 object LOD blocks.
 #[derive(Clone)]
 struct LodWorldMeta {
+    /// The LOD world's name (`lod::lod_world_name`).
     name: String,
+    /// Its LOD grid origin (`lod::named_grid_origin`).
     origin: Cell,
 }
 
-/// Cached `4*per_cell × 4*per_cell` rasterized maximum heights for one Level-4 object LOD block.
-struct CachedLodBlock {
-    side: usize,
-    heights: Arc<Vec<f32>>,
+/// The south-west cell of the Level-4 object LOD square holding `cell`, on the LOD grid
+/// starting at `origin` (`lod::grid_origin`; not always a multiple of 4: Freeside's is
+/// (-10, -8)).
+pub fn lod_square_of(cell: Cell, origin: Cell) -> Cell {
+    (crate::lod::align(cell.0, origin.0, crate::lod::LEVEL), crate::lod::align(cell.1, origin.1, crate::lod::LEVEL))
 }
 
-/// Parse `.dlodsettings` south-west grid origin (mirrors `lod.rs::settings_origin`).
-fn dlod_origin(bytes: &[u8]) -> Option<Cell> {
-    let i = |k: usize| bytes.get(k..k + 2).map(|s| i16::from_le_bytes([s[0], s[1]]) as i32);
-    Some((i(12)?, i(14)?))
+/// Cell `cell`'s `per_cell × per_cell` tile (rows south to north) out of the rasterised
+/// heights of the Level-4 square whose south-west cell is `square` (`block`: `LEVEL ·
+/// per_cell` texels a side, rows south to north). `None` when the cell is not in that
+/// square or `block` is not that size.
+pub fn slice_cell_tile(block: &[f32], square: Cell, cell: Cell, per_cell: usize) -> Option<Vec<f32>> {
+    let level = crate::lod::LEVEL as usize;
+    let block_side = per_cell * level;
+    if block.len() != block_side * block_side {
+        return None;
+    }
+    let dx = usize::try_from(cell.0 - square.0).ok().filter(|&d| d < level)?;
+    let dy = usize::try_from(cell.1 - square.1).ok().filter(|&d| d < level)?;
+    let mut out = Vec::with_capacity(per_cell * per_cell);
+    for r in 0..per_cell {
+        let start = (dy * per_cell + r) * block_side + dx * per_cell;
+        out.extend_from_slice(&block[start..start + per_cell]);
+    }
+    Some(out)
+}
+
+/// Rasterised Level-4 object LOD squares kept by [`RecordSource`]: at most
+/// [`LOD_BLOCK_CACHE_SQUARES`]. The window of 32 × 32 cells touches at most 9 × 9 = 81
+/// squares (8 × 8 when it lines up with the LOD grid), so the cap keeps the whole window
+/// with room to spare. At Physical lighting's 32 texels a cell a square is 128 × 128 heights
+/// (64 KiB), so a full cache holds at most 8 MiB; squares without a block cost only their
+/// entry.
+pub const LOD_BLOCK_CACHE_SQUARES: usize = 128;
+
+/// A square's key: worldspace, then the square's south-west cell.
+type BlockKey = (u32, i32, i32);
+/// A square's rasterised heights, `None` where it has no block (or none could be read).
+type BlockHeights = Option<Arc<Vec<f32>>>;
+
+/// The cache behind [`RecordSource::cell_occluder_tile`] [engineering choice]: an entry
+/// answers only for the texel size it was made at (another is a miss and is made again),
+/// and when full, the entry evicted is one of another worldspace if any, otherwise the
+/// one farthest (Chebyshev, in cells) from the square being added, so the squares around
+/// the camera stay.
+#[derive(Default)]
+struct BlockCache {
+    entries: HashMap<BlockKey, (usize, BlockHeights)>,
+}
+
+impl BlockCache {
+    /// The square's rasterised heights made at `side` texels a side: `Some(None)` for a
+    /// square known to have no block, `None` when not cached at that side.
+    pub fn get(&self, key: BlockKey, side: usize) -> Option<BlockHeights> {
+        self.entries.get(&key).filter(|(s, _)| *s == side).map(|(_, h)| h.clone())
+    }
+
+    /// Keep a square's heights (`None`: no block there), evicting first when full.
+    pub fn insert(&mut self, key: BlockKey, side: usize, heights: BlockHeights) {
+        if !self.entries.contains_key(&key) && self.entries.len() >= LOD_BLOCK_CACHE_SQUARES {
+            let (world, x, y) = key;
+            let victim = self
+                .entries
+                .keys()
+                .copied()
+                .max_by_key(|&(w, kx, ky)| (w != world, (kx - x).abs().max((ky - y).abs()), kx, ky, w));
+            if let Some(victim) = victim {
+                self.entries.remove(&victim);
+            }
+        }
+        self.entries.insert(key, (side, heights));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn contains(&self, key: BlockKey) -> bool {
+        self.entries.contains_key(&key)
+    }
 }
 
 fn nif_affine(t: &fnv_nif::scene::Transform) -> Affine3A {
@@ -518,6 +589,12 @@ pub fn rasterize_triangle_max(
 
 /// Parse a Level-4 object LOD block `.nif` and rasterize its solid cliff/mesa/structure
 /// triangles into a `side × side` top-down max-height grid (`INVALID_HEIGHT` where empty).
+///
+/// A shape's vertices go to game space through every node above it, its tree's root
+/// included, the same product as `lod.rs` draws blocks with (`PreparedModel::root ∘
+/// PreparedShape::transform`, nvf_assets model.rs) for a file with one root. Unlike the
+/// model loader, it keeps shapes hidden in the file, editor markers and helper shapes, and
+/// gives a shape under a second root its own root's transform rather than the first's.
 pub fn rasterize_lod_block_heights(
     bytes: &[u8],
     schema: &fnv_nif::Schema,
@@ -564,8 +641,19 @@ pub fn rasterize_lod_block_heights(
 
     let mut grid = vec![INVALID_HEIGHT; side * side];
     let mut any = false;
+    // Hidden in the file (flags bit 0, on the shape or a node above it): the drawn model
+    // leaves these out (nvf_assets model.rs), so they cast nothing here either.
+    let hidden = |mut b: usize| loop {
+        if dec.get(b as i32).and_then(|s| s.int("flags")).unwrap_or(0) & 1 != 0 {
+            break true;
+        }
+        match by_block.get(&b).and_then(|obj| obj.parent) {
+            Some(parent) => b = parent,
+            None => break false,
+        }
+    };
     for o in &objects {
-        if o.is_node {
+        if o.is_node || hidden(o.block) {
             continue;
         }
         let Some(shape) = dec.get(o.block as i32) else { continue };
@@ -600,7 +688,7 @@ pub struct RecordSource {
     pub index: &'static WorldIndex,
     game: Option<nvf_assets::GameData>,
     lod_worlds: Mutex<HashMap<u32, Option<LodWorldMeta>>>,
-    lod_blocks: Mutex<HashMap<(u32, i32, i32), Option<CachedLodBlock>>>,
+    lod_blocks: Mutex<BlockCache>,
 }
 
 impl RecordSource {
@@ -610,22 +698,11 @@ impl RecordSource {
         if let Some(cached) = cache.get(&world) {
             return cached.clone();
         }
-        let lod_world = self.index.lod_world(world);
-        let meta = self
-            .index
-            .worldspaces
-            .get(&lod_world)
-            .and_then(|w| w.edid.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|edid| {
-                let name = edid.to_ascii_lowercase();
-                let origin = game
-                    .read(&format!("lodsettings\\{name}.dlodsettings"))
-                    .as_deref()
-                    .and_then(dlod_origin)
-                    .unwrap_or((0, 0));
-                LodWorldMeta { name, origin }
-            });
+        let name = crate::lod::lod_world_name(self.index, world);
+        let meta = (!name.is_empty()).then(|| {
+            let origin = crate::lod::named_grid_origin(game, &name);
+            LodWorldMeta { name, origin }
+        });
         cache.insert(world, meta.clone());
         meta
     }
@@ -641,46 +718,30 @@ impl HeightSource for RecordSource {
     fn cell_occluder_tile(&self, world: u32, cell: Cell, per_cell: usize) -> Option<Vec<f32>> {
         let game = self.game.as_ref()?;
         let meta = self.lod_meta(world)?;
-        let sq_x = meta.origin.0 + (cell.0 - meta.origin.0).div_euclid(LOD_BLOCK_CELLS) * LOD_BLOCK_CELLS;
-        let sq_y = meta.origin.1 + (cell.1 - meta.origin.1).div_euclid(LOD_BLOCK_CELLS) * LOD_BLOCK_CELLS;
-        let block_side = per_cell * LOD_BLOCK_CELLS as usize;
-        let key = (world, sq_x, sq_y);
+        let square = lod_square_of(cell, meta.origin);
+        let block_side = per_cell * crate::lod::LEVEL as usize;
+        let key = (world, square.0, square.1);
 
-        let block_heights = {
-            let cache = self.lod_blocks.lock().unwrap_or_else(PoisonError::into_inner);
-            cache.get(&key).map(|entry| entry.as_ref().filter(|b| b.side == block_side).map(|b| b.heights.clone()))
-        };
-        let block_heights = match block_heights {
+        // The lock is taken only to look up and to store, never across the file read and
+        // the parse below. Two loader threads asking for cells of the same square at once
+        // may both miss and both make it; the second store replaces the first with the same
+        // heights, which costs one parse and nothing else [engineering choice].
+        let cached = self.lod_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key, block_side);
+        let block_heights = match cached {
             Some(found) => found,
             None => {
-                let path = format!("meshes\\landscape\\lod\\{0}\\blocks\\{0}.level4.x{sq_x}.y{sq_y}.nif", meta.name);
-                let origin_xy = Vec2::new(sq_x as f32 * CELL_SIZE, sq_y as f32 * CELL_SIZE);
+                let path = crate::lod::block_path(&meta.name, square.0, square.1);
+                let origin_xy = Vec2::new(square.0 as f32 * CELL_SIZE, square.1 as f32 * CELL_SIZE);
                 let texel = CELL_SIZE / per_cell as f32;
                 let parsed = game
                     .read(&path)
                     .and_then(|bytes| rasterize_lod_block_heights(&bytes, &game.schema, origin_xy, texel, block_side))
                     .map(Arc::new);
-                let mut cache = self.lod_blocks.lock().unwrap_or_else(PoisonError::into_inner);
-                // Cap cache memory to ~128 squares (~8 MiB at 128x128 f32) while travelling across the Mojave.
-                if cache.len() >= 128 {
-                    cache.clear();
-                }
-                cache.insert(key, parsed.as_ref().map(|h| CachedLodBlock { side: block_side, heights: h.clone() }));
+                self.lod_blocks.lock().unwrap_or_else(PoisonError::into_inner).insert(key, block_side, parsed.clone());
                 parsed
             }
         }?;
-
-        let dx = (cell.0 - sq_x) as usize;
-        let dy = (cell.1 - sq_y) as usize;
-        if dx >= LOD_BLOCK_CELLS as usize || dy >= LOD_BLOCK_CELLS as usize {
-            return None;
-        }
-        let mut out = Vec::with_capacity(per_cell * per_cell);
-        for r in 0..per_cell {
-            let start = (dy * per_cell + r) * block_side + dx * per_cell;
-            out.extend_from_slice(&block_heights[start..start + per_cell]);
-        }
-        Some(out)
+        slice_cell_tile(&block_heights, square, cell, per_cell)
     }
 }
 
@@ -897,6 +958,16 @@ impl SunHeightfield {
     }
 }
 
+/// Texel size, texels per side and loader threads: Physical lighting's finer grid, or the
+/// display-value one.
+fn grid_layout(physical: bool) -> (f32, usize, usize) {
+    if physical {
+        (PHYSICAL_TEXEL, PHYSICAL_SIDE, PHYSICAL_LOADER_THREADS)
+    } else {
+        (TEXEL, SIDE, LOADER_THREADS)
+    }
+}
+
 /// What runs while wanted outdoors.
 struct Work {
     tracker: HeightTracker,
@@ -911,11 +982,7 @@ struct Work {
 impl Work {
     fn new(world: &WorldData, game: Option<nvf_assets::GameData>) -> Work {
         let physical = nvf_assets::authored::physical_pbr();
-        let (texel, side, threads) = if physical {
-            (PHYSICAL_TEXEL, PHYSICAL_SIDE, PHYSICAL_LOADER_THREADS)
-        } else {
-            (TEXEL, SIDE, LOADER_THREADS)
-        };
+        let (texel, side, threads) = grid_layout(physical);
         let tracker = HeightTracker::new(texel, side);
         let source = Arc::new(RecordSource {
             lo: world.lo,
@@ -923,7 +990,7 @@ impl Work {
             index: world.index,
             game: if physical { game } else { None },
             lod_worlds: Mutex::new(HashMap::new()),
-            lod_blocks: Mutex::new(HashMap::new()),
+            lod_blocks: Mutex::new(BlockCache::default()),
         });
         let loader = Loader::new(source, tracker.grid.step(), threads);
         Work { tracker, loader, index: world.index as *const WorldIndex as usize, placed: Instant::now(), last_publish: None }
@@ -1561,5 +1628,215 @@ mod tests {
         assert_eq!(grid[2 * side + 2], 640.0);
         assert_eq!(grid[3 * side + 2], 640.0);
         assert_eq!(grid[0], INVALID_HEIGHT);
+    }
+
+    /// The slope z = y over the grid's south-west: (0, 0), (1,024, 0), (0, 1,024, 1,024).
+    const SLOPE: [Vec3; 3] = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1024.0, 0.0, 0.0), Vec3::new(0.0, 1024.0, 1024.0)];
+
+    #[test]
+    fn rasterize_triangle_max_interpolates_a_slope() {
+        let (side, texel) = (8, 128.0);
+        let mut grid = vec![INVALID_HEIGHT; side * side];
+        rasterize_triangle_max(SLOPE[0], SLOPE[1], SLOPE[2], Vec2::ZERO, texel, side, &mut grid);
+        // Texel (1, 2): centre (192, 320), inside (x + y < 1,024): the height there is 320.
+        assert!((grid[2 * side + 1] - 320.0).abs() < 1e-3, "{}", grid[2 * side + 1]);
+        // Texel (3, 3): centre (448, 448), inside: 448.
+        assert!((grid[3 * side + 3] - 448.0).abs() < 1e-3, "{}", grid[3 * side + 3]);
+        // Texel (5, 5): centre (704, 704), outside (x + y > 1,024): untouched.
+        assert_eq!(grid[5 * side + 5], INVALID_HEIGHT);
+        // Texel (0, 0) holds vertex (0, 0, 0) and its centre's height 64: the larger.
+        assert!((grid[0] - 64.0).abs() < 1e-3, "{}", grid[0]);
+    }
+
+    #[test]
+    fn rasterize_triangle_max_winding_does_not_matter() {
+        let (side, texel) = (8, 128.0);
+        let mut ccw = vec![INVALID_HEIGHT; side * side];
+        let mut cw = vec![INVALID_HEIGHT; side * side];
+        rasterize_triangle_max(SLOPE[0], SLOPE[1], SLOPE[2], Vec2::ZERO, texel, side, &mut ccw);
+        rasterize_triangle_max(SLOPE[0], SLOPE[2], SLOPE[1], Vec2::ZERO, texel, side, &mut cw);
+        assert_eq!(ccw, cw);
+        assert!(ccw.iter().any(|&h| h != INVALID_HEIGHT));
+    }
+
+    #[test]
+    fn rasterize_triangle_max_clamps_to_the_grid() {
+        let (side, texel) = (4, 128.0);
+        // A flat triangle far larger than the 512-unit grid, reaching past it on every side
+        // but the north-east: every texel centre (x + y ≤ 896) is inside.
+        let mut grid = vec![INVALID_HEIGHT; side * side];
+        let big = [Vec3::new(-1000.0, -1000.0, 50.0), Vec3::new(2000.0, -1000.0, 50.0), Vec3::new(-1000.0, 2000.0, 50.0)];
+        rasterize_triangle_max(big[0], big[1], big[2], Vec2::ZERO, texel, side, &mut grid);
+        assert!(grid.iter().all(|&h| (h - 50.0).abs() < 1e-3), "{grid:?}");
+        // Wholly outside the grid: nothing changes, nothing panics.
+        let mut grid = vec![INVALID_HEIGHT; side * side];
+        let away = [Vec3::new(5000.0, 5000.0, 9.0), Vec3::new(6000.0, 5000.0, 9.0), Vec3::new(5000.0, 6000.0, 9.0)];
+        rasterize_triangle_max(away[0], away[1], away[2], Vec2::ZERO, texel, side, &mut grid);
+        let below = [Vec3::new(-6000.0, -6000.0, 9.0), Vec3::new(-5000.0, -6000.0, 9.0), Vec3::new(-6000.0, -5000.0, 9.0)];
+        rasterize_triangle_max(below[0], below[1], below[2], Vec2::ZERO, texel, side, &mut grid);
+        assert!(grid.iter().all(|&h| h == INVALID_HEIGHT));
+    }
+
+    #[test]
+    fn rasterize_triangle_max_ignores_non_finite_input() {
+        let (side, texel) = (4, 128.0);
+        let mut grid = vec![INVALID_HEIGHT; side * side];
+        for bad in [Vec3::new(f32::NAN, 0.0, 0.0), Vec3::new(0.0, f32::INFINITY, 0.0), Vec3::new(0.0, 0.0, f32::NEG_INFINITY)] {
+            rasterize_triangle_max(bad, Vec3::new(512.0, 0.0, 100.0), Vec3::new(0.0, 512.0, 100.0), Vec2::ZERO, texel, side, &mut grid);
+            rasterize_triangle_max(Vec3::new(0.0, 0.0, 100.0), Vec3::new(512.0, 0.0, 100.0), bad, Vec2::ZERO, texel, side, &mut grid);
+        }
+        // A zero or negative texel size, or an empty grid: nothing.
+        rasterize_triangle_max(Vec3::ZERO, Vec3::new(512.0, 0.0, 0.0), Vec3::new(0.0, 512.0, 0.0), Vec2::ZERO, 0.0, side, &mut grid);
+        rasterize_triangle_max(Vec3::ZERO, Vec3::new(512.0, 0.0, 0.0), Vec3::new(0.0, 512.0, 0.0), Vec2::ZERO, -128.0, side, &mut grid);
+        rasterize_triangle_max(Vec3::ZERO, Vec3::new(512.0, 0.0, 0.0), Vec3::new(0.0, 512.0, 0.0), Vec2::ZERO, texel, 0, &mut []);
+        assert!(grid.iter().all(|&h| h == INVALID_HEIGHT));
+    }
+
+    #[test]
+    fn rasterize_triangle_max_stamps_a_thin_spire() {
+        let (side, texel) = (4, 128.0);
+        let mut grid = vec![INVALID_HEIGHT; side * side];
+        // A small steep face inside texel (1, 1) that misses its centre (192, 192): only its
+        // vertices mark it, the highest (300) kept. Its horizontal area (2,496 doubled) and
+        // slope (normal z 0.16 of its length) pass the billboard test.
+        let spire = [Vec3::new(130.0, 130.0, 0.0), Vec3::new(180.0, 132.0, 0.0), Vec3::new(132.0, 180.0, 300.0)];
+        rasterize_triangle_max(spire[0], spire[1], spire[2], Vec2::ZERO, texel, side, &mut grid);
+        for (i, &h) in grid.iter().enumerate() {
+            assert_eq!(h, if i == side + 1 { 300.0 } else { INVALID_HEIGHT }, "texel {i}");
+        }
+    }
+
+    /// Flat LAND at `land` and a fixed occluder tile (`None`: the trait's default answer).
+    struct WithOccluders {
+        land: Option<f32>,
+        occ: Option<Vec<f32>>,
+    }
+
+    impl HeightSource for WithOccluders {
+        fn cell_heights(&self, _: u32, _: Cell) -> Option<Vec<f32>> {
+            self.land.map(|h| vec![h; LAND_SIDE * LAND_SIDE])
+        }
+
+        fn cell_occluder_tile(&self, world: u32, cell: Cell, per_cell: usize) -> Option<Vec<f32>> {
+            match &self.occ {
+                Some(t) => Some(t.clone()),
+                None => Synthetic(|_, _| None).cell_occluder_tile(world, cell, per_cell),
+            }
+        }
+    }
+
+    #[test]
+    fn run_request_max_merges_occluders() {
+        let req = Request { generation: 3, world: 1, cell: (-2, 5) };
+        let step = 2;
+        let per = (LAND_SIDE - 1) / step;
+        // Raises above LAND, lower ones and invalid texels leave LAND alone.
+        let mut occ = vec![INVALID_HEIGHT; per * per];
+        occ[0] = 500.0;
+        occ[1] = 50.0;
+        occ[per * per - 1] = 100.5;
+        let got = run_request(&WithOccluders { land: Some(100.0), occ: Some(occ) }, step, req);
+        assert_eq!((got.generation, got.cell), (3, (-2, 5)));
+        let tile = got.tile.unwrap();
+        assert_eq!(tile.len(), per * per);
+        assert_eq!((tile[0], tile[1], tile[2], tile[per * per - 1]), (500.0, 100.0, 100.0, 100.5));
+        assert!(tile[2..per * per - 1].iter().all(|&h| h == 100.0));
+        // A tile of the wrong length is ignored.
+        let got = run_request(&WithOccluders { land: Some(100.0), occ: Some(vec![900.0; per * per - 1]) }, step, req);
+        assert_eq!(got.tile, Some(vec![100.0; per * per]));
+        // No occluders (the trait's default): exactly the LAND-only result.
+        let plain = run_request(&Synthetic(|_, _| Some(100.0)), step, req);
+        assert_eq!(run_request(&WithOccluders { land: Some(100.0), occ: None }, step, req), plain);
+        assert_eq!(plain.tile, Some(downsample_max(&[100.0; LAND_SIDE * LAND_SIDE], step)));
+        // No LAND: no tile, whatever the occluders.
+        assert_eq!(run_request(&WithOccluders { land: None, occ: Some(vec![900.0; per * per]) }, step, req).tile, None);
+    }
+
+    #[test]
+    fn lod_squares_follow_the_lod_origin() {
+        // WastelandNV's origin (-64, -64), a multiple of 4.
+        assert_eq!(lod_square_of((-1, -1), (-64, -64)), (-4, -4));
+        assert_eq!(lod_square_of((0, 0), (-64, -64)), (0, 0));
+        assert_eq!(lod_square_of((3, -5), (-64, -64)), (0, -8));
+        // Freeside's (-10, -8), not a multiple of 4 (lod.rs tests).
+        assert_eq!(lod_square_of((-3, -6), (-10, -8)), (-6, -8));
+        assert_eq!(lod_square_of((-10, -8), (-10, -8)), (-10, -8));
+        assert_eq!(lod_square_of((-11, -9), (-10, -8)), (-14, -12));
+        assert_eq!(lod_square_of((0, 0), (-10, -8)), (-2, 0));
+    }
+
+    #[test]
+    fn slice_cell_tile_takes_one_cells_rows() {
+        // Two texels a cell: the square is 8 × 8, rows south to north, texel i holding i.
+        let per = 2;
+        let block: Vec<f32> = (0..64).map(|i| i as f32).collect();
+        let square = (-6, -8);
+        // The square's south-west cell: rows 0 and 1, columns 0 and 1.
+        assert_eq!(slice_cell_tile(&block, square, (-6, -8), per), Some(vec![0.0, 1.0, 8.0, 9.0]));
+        // One east, two north: rows 4 and 5, columns 2 and 3.
+        assert_eq!(slice_cell_tile(&block, square, (-5, -6), per), Some(vec![34.0, 35.0, 42.0, 43.0]));
+        // The north-east cell.
+        assert_eq!(slice_cell_tile(&block, square, (-3, -5), per), Some(vec![54.0, 55.0, 62.0, 63.0]));
+        // Every texel goes to exactly one of the 16 cells.
+        let b: &[f32] = &block;
+        let mut seen: Vec<f32> = (0..4).flat_map(move |y| (0..4).flat_map(move |x| slice_cell_tile(b, square, (square.0 + x, square.1 + y), per).unwrap())).collect();
+        seen.sort_by(f32::total_cmp);
+        assert_eq!(seen, block);
+        // Outside the square (west, south, east, north) or a block of the wrong size: none.
+        for cell in [(-7, -8), (-6, -9), (-2, -8), (-6, -4)] {
+            assert_eq!(slice_cell_tile(&block, square, cell, per), None, "{cell:?}");
+        }
+        assert_eq!(slice_cell_tile(&block[..63], square, square, per), None);
+    }
+
+    #[test]
+    fn block_cache_misses_on_another_side() {
+        let mut c = BlockCache::default();
+        let key = (1, -6, -8);
+        let heights = Arc::new(vec![7.0; 128 * 128]);
+        c.insert(key, 128, Some(heights.clone()));
+        assert_eq!(c.get(key, 128), Some(Some(heights)));
+        assert_eq!(c.get(key, 64), None, "made at another texel size: made again");
+        c.insert(key, 64, None);
+        assert_eq!(c.get(key, 64), Some(None), "known to have no block");
+        assert_eq!(c.get(key, 128), None);
+        assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn block_cache_keeps_the_squares_near_the_camera() {
+        let mut c = BlockCache::default();
+        c.insert((2, 0, 0), 128, None);
+        for i in 0..LOD_BLOCK_CACHE_SQUARES as i32 - 1 {
+            c.insert((1, 4 * i, 0), 128, None);
+        }
+        assert_eq!(c.len(), LOD_BLOCK_CACHE_SQUARES);
+        // Full: another worldspace's square goes first.
+        c.insert((1, 0, 4), 128, None);
+        assert!(!c.contains((2, 0, 0)));
+        assert_eq!(c.len(), LOD_BLOCK_CACHE_SQUARES);
+        // Then the one farthest from the square added.
+        let far = (1, 4 * (LOD_BLOCK_CACHE_SQUARES as i32 - 2), 0);
+        assert!(c.contains(far));
+        c.insert((1, 0, 8), 128, None);
+        assert!(!c.contains(far));
+        assert!(c.contains((1, 0, 0)) && c.contains((1, 0, 4)) && c.contains((1, 0, 8)));
+        assert_eq!(c.len(), LOD_BLOCK_CACHE_SQUARES);
+        // Replacing a cached square evicts nothing.
+        c.insert((1, 0, 8), 64, None);
+        assert_eq!(c.len(), LOD_BLOCK_CACHE_SQUARES);
+        assert!(c.contains((1, 4, 0)));
+    }
+
+    #[test]
+    fn display_value_grid_keeps_its_layout() {
+        assert_eq!(grid_layout(false), (TEXEL, SIDE, LOADER_THREADS));
+        assert_eq!(grid_layout(true), (PHYSICAL_TEXEL, PHYSICAL_SIDE, PHYSICAL_LOADER_THREADS));
+        // Both cover the same 32 × 32 cells.
+        for physical in [false, true] {
+            let (texel, side, _) = grid_layout(physical);
+            assert_eq!(texel * side as f32, 32.0 * CELL_SIZE);
+            assert_eq!(HeightTracker::new(texel, side).grid.side(), side);
+        }
     }
 }

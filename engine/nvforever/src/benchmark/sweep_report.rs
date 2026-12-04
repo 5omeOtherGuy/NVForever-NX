@@ -284,33 +284,49 @@ pub(crate) fn noise(baselines: &[&Measurement], m: Metric) -> Option<f64> {
     values.windows(2).map(|w| (w[1] - w[0]).abs()).reduce(f64::max)
 }
 
-/// The baselines around step `at`: the nearest before and the nearest after (one of them at
-/// the ends).
+/// How many baselines on each side of a variant its reference is taken from.
+pub(crate) const AROUND: usize = 2;
+
+/// The baselines around step `at`: the [`AROUND`] nearest before and after (fewer at the
+/// ends).
 fn around(steps: &[Step], at: usize) -> Vec<&Measurement> {
-    let before = steps[..at].iter().rev().find(|s| s.variant.is_none());
-    let after = steps[at + 1..].iter().find(|s| s.variant.is_none());
-    before.into_iter().chain(after).map(|s| &s.measurement).collect()
+    let before = steps[..at].iter().rev().filter(|s| s.variant.is_none()).take(AROUND);
+    let after = steps[at + 1..].iter().filter(|s| s.variant.is_none()).take(AROUND);
+    before.chain(after).map(|s| &s.measurement).collect()
 }
 
-/// Step `at`'s change from the baselines around it, per time and per pass.
+/// The median of `values` (the mean of the middle two for an even count); `None` for none.
+pub(crate) fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let mut v: Vec<f64> = values.collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    Some(if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 })
+}
+
+/// Step `at`'s change from the baselines around it ([`around`]: the median of up to four, so
+/// one baseline caught off its usual value does not move every variant beside it [design,
+/// #5229; observed 2026-12-04 on the VM: single baselines 0.3 ms under the rest, each right
+/// after a row with much to release or rebuild was put back]), per time and per pass.
 fn change(steps: &[Step], at: usize) -> (Times, BTreeMap<String, f64>) {
     let base = around(steps, at);
     let m = &steps[at].measurement;
     let times = Times::from_fn(|metric| {
-        let around = mean(base.iter().filter_map(|b| b.metric(metric)))?;
+        let around = median(base.iter().filter_map(|b| b.metric(metric)))?;
         Some(m.metric(metric)? - around)
     });
+    let pass_around = |pass: &str| median(base.iter().map(|b| b.passes_ms.get(pass).copied().unwrap_or(0.0))).unwrap_or(0.0);
     let mut passes = BTreeMap::new();
     for (pass, ms) in &m.passes_ms {
-        let around = mean(base.iter().map(|b| b.passes_ms.get(pass).copied().unwrap_or(0.0))).unwrap_or(0.0);
-        passes.insert(pass.clone(), ms - around);
+        passes.insert(pass.clone(), ms - pass_around(pass));
     }
     // A pass the baselines drew and the variant does not: all of its time is saved.
     for b in &base {
         for pass in b.passes_ms.keys() {
             if !m.passes_ms.contains_key(pass) {
-                let around = mean(base.iter().map(|b| b.passes_ms.get(pass).copied().unwrap_or(0.0))).unwrap_or(0.0);
-                passes.insert(pass.clone(), -around);
+                passes.insert(pass.clone(), -pass_around(pass));
             }
         }
     }
@@ -689,8 +705,8 @@ mod tests {
         let keys: Vec<&str> = report.rows.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["bloom", "child", "fog"], "real changes first by cost; the reference alone is no row");
         let bloom = &report.rows[0];
-        // Against the mean of 10.0 and 10.1.
-        assert!((bloom.delta.frame_ms.unwrap() - 1.45).abs() < 1e-9);
+        // Against the median of the three baselines around it (10.0, 10.1, 10.0).
+        assert!((bloom.delta.frame_ms.unwrap() - 1.5).abs() < 1e-9);
         assert!(bloom.real.frame && bloom.real.gpu && !bloom.real.main_thread);
         assert_eq!(bloom.passes[0].0, "bloom", "the pass that moved most first");
         assert_eq!(bloom.against, "the baselines");
@@ -702,12 +718,34 @@ mod tests {
         assert!(!fog.real.frame, "0.05 ms is within noise");
         assert_eq!(report.rows.iter().map(|r| r.rank).collect::<Vec<_>>(), [1, 2, 3]);
         let md = report.markdown();
-        assert!(md.contains("| 1 | bloom | On (Off) | the baselines | +1.45 | +1.35 |"), "{md}");
+        assert!(md.contains("| 1 | bloom | On (Off) | the baselines | +1.50 | +1.40 |"), "{md}");
         assert!(md.contains("(within noise)"), "{md}");
         assert!(md.contains("- quality: it sets other rows"), "{md}");
         assert!(md.contains("- Display > Screen: "), "{md}");
         assert!(md.contains("- the long run (--benchmark-sweep long): "), "{md}");
         assert!(md.contains("- Performance overlay: drawn in every measurement (--benchmark-overlay)"), "{md}");
+    }
+
+    #[test]
+    fn one_baseline_off_its_usual_value_does_not_move_the_variants_beside_it() {
+        assert_eq!(median([3.0, 2.67, 3.0, 3.1].into_iter()), Some(3.0));
+        assert_eq!(median([2.0].into_iter()), Some(2.0));
+        assert_eq!(median(std::iter::empty()), None);
+        let mut raw = raw();
+        // Baselines 3.0, a dip to 2.67, 3.0, 3.0 around variants that change nothing.
+        raw.variants = vec![variant("a", "On", None, false), variant("b", "On", None, false)];
+        raw.steps = vec![
+            step(None, measured(8.6, 3.0, 0.0)),
+            step(None, measured(8.6, 2.67, 0.0)),
+            step(Some(0), measured(8.6, 3.0, 0.0)),
+            step(None, measured(8.6, 3.0, 0.0)),
+            step(Some(1), measured(8.6, 3.0, 0.0)),
+            step(None, measured(8.6, 3.0, 0.0)),
+        ];
+        let report = raw.analyse(Ok("abc".into()));
+        for row in &report.rows {
+            assert!(row.delta.gpu_ms.unwrap().abs() < 1e-9, "{}: {:?}", row.key, row.delta);
+        }
     }
 
     #[test]

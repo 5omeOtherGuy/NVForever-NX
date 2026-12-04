@@ -33,6 +33,8 @@ const SETTLE_FRAMES: u32 = 2;
 const REST_HOLD: Duration = Duration::from_millis(500);
 /// A change that has not settled by then is not measured.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// While a settle waits on the world, what it waits on is logged this often.
+const SETTLE_NOTE: Duration = Duration::from_secs(10);
 /// GPU timestamps arrive a few frames late (runtime.rs's drain).
 const GPU_DRAIN: Duration = Duration::from_millis(500);
 /// The short run's stated ceiling, from the engine process's launch [design, #5229].
@@ -81,6 +83,8 @@ struct SweepRun {
     began: Instant,
     /// The process's launch plus [`DEADLINE`].
     deadline: Instant,
+    /// When a long settle last said what it waits on ([`SETTLE_NOTE`]).
+    settle_note: Option<Instant>,
     baseline_rows: std::collections::BTreeMap<String, String>,
     /// What the upscaler did not draw of the request at the baseline, if anything, as
     /// `UpscalerStatus::describe` says it ([`upscaler_drawn`]).
@@ -108,12 +112,19 @@ fn drive(world: &mut World) {
             let late = now >= run.deadline;
             let busy_with = still_busy(world);
             // At rest since the first frame nothing loaded, faded or unloaded; any work resets it.
-            let rest = match (busy_with, rest) {
+            let rest = match (&busy_with, rest) {
                 (Some(_), _) => None,
                 (None, Some(r)) => Some(r),
                 (None, None) => Some((now, gate.frames())),
             };
             run.stage = Stage::Settle { since, rest };
+            if let Some(why) = &busy_with {
+                let last = run.settle_note.filter(|t| *t >= since).unwrap_or(since);
+                if now - last >= SETTLE_NOTE {
+                    info!("benchmark sweep: {} still settling after {:.0} s: {why}", run.step_name(), (now - since).as_secs_f64());
+                    run.settle_note = Some(now);
+                }
+            }
             let held = rest.map(|(t, frames)| (now - t, gate.frames().saturating_sub(frames)));
             if late && !run.at_last() {
                 // Past the deadline only the last baseline is measured.
@@ -128,7 +139,7 @@ fn drive(world: &mut World) {
                 }
             } else if settle_timed_out(now - since, late.then(|| now - since.max(run.deadline))) {
                 let limit = if late { LATE_SETTLE_TIMEOUT } else { SETTLE_TIMEOUT };
-                let why = format!("did not settle within {} s ({}; {} pipelines still compiling)", limit.as_secs(), busy_with.unwrap_or("the world at rest"), gate.busy());
+                let why = format!("did not settle within {} s ({}; {} pipelines still compiling)", limit.as_secs(), busy_with.as_deref().unwrap_or("the world at rest"), gate.busy());
                 if run.step_variant().is_some() {
                     run.skip_step(world, why);
                 } else if late {
@@ -209,23 +220,24 @@ pub(crate) fn settled_for_window(since: Duration, held: Option<(Duration, u32)>,
 ///   workers, a millisecond a frame), fades and despawning in slices run for seconds after
 ///   the row changes, which `Streamer::settled` never covered [observed: 2026-12-04, the
 ///   12-cell variant and the grass variant after it on a cold disk].
-fn still_busy(world: &World) -> Option<&'static str> {
+fn still_busy(world: &World) -> Option<String> {
     let streamer = world.get_resource::<crate::world::Streamer>()?;
     if !streamer.settled || !streamer.spawning.is_empty() {
-        return Some("loaded cells loading");
+        return Some("loaded cells loading".into());
     }
     if !streamer.fades.is_empty() {
-        return Some("loaded cells fading");
+        return Some("loaded cells fading".into());
     }
     let centre = streamer.centre.filter(|_| streamer.interior.is_none());
     if world.get_resource::<crate::full_detail::FullDetailRing>().is_some_and(|ring| !ring.at_rest(centre, streamer.radius)) {
-        return Some("the full-detail ring loading, fading or unloading");
+        return Some("the full-detail ring loading, fading or unloading".into());
     }
     if world.get_resource::<crate::lod::LodState>().is_some_and(|lod| lod.gen_pending() > 0) {
-        return Some("the distant LOD generating");
+        return Some("the distant LOD generating".into());
     }
-    if world.get_resource::<crate::distant_objects::DistantState>().is_some_and(|d| !d.at_rest()) {
-        return Some("distant objects loading, fading or unloading");
+    // Their own word for what is under way, so a settle that times out says which part.
+    if let Some(why) = world.get_resource::<crate::distant_objects::DistantState>().and_then(|d| d.busy_reason()) {
+        return Some(format!("distant objects: {why}"));
     }
     None
 }
@@ -259,6 +271,7 @@ fn start(world: &mut World) {
     let run = SweepRun {
         upscaler_at_baseline: upscaler_drawn(world),
         deadline,
+        settle_note: None,
         baseline_rows: crate::settings::benchmark_texts(world),
         plan,
         rows,

@@ -561,8 +561,10 @@ distant objects, which adds their loading and unloading to the steps that change
 
 [design] The noise rule: the **noise** per time (frame, GPU, main thread, render thread) is
 the largest difference between two neighbouring baselines, measured one after the other a
-few variants apart. Each variant is compared with the mean of the baselines around it, the
-nearest before and after, so what matters is how far a baseline moves from one to the next;
+few variants apart. Each variant is compared with the median of the baselines around it, the
+two nearest before and the two nearest after (fewer at the ends), so one baseline caught off
+its usual value does not move every variant beside it, and what matters is how far a
+baseline moves from one to the next;
 the spread of all the baselines (largest less smallest, the first rule) also counted how far
 the run drifted over minutes, which no comparison spans. A variant planned against a
 reference reads its change less the reference's change, both measured that way. A change is
@@ -586,8 +588,38 @@ same runs' frame, main-thread and render-thread times moved by about 1 ms from o
 to the next (frame noise 3.68 ms and 1.76 ms by the first rule, 2.62 ms and 1.45 ms by
 neighbouring differences): at about 4 to 5 ms a frame with the GPU at about 2 ms, those
 times are the processor's and jitter from window to window, so the GPU column is the one
-these runs could rank by. Whether the fix makes two runs agree is for the next pair of runs
-to show.
+these runs could rank by.
+
+[observed: 2026-12-04, VM] Three short runs on the test VM (RTX 4080 SUPER, Ryzen 7 5700X,
+1280 x 720, a fresh home and a cold cache each, 415 to 461 s) agreed with each other: most
+rows' GPU changes matched within about 0.1 ms, and Distant objects 8 cells and Grass Off were
+no longer inflated once settling waited for the distant objects. Frames there are the
+processor's (about 8.6 ms a frame, the render thread about 8 ms, the GPU about 3 ms), so no
+row crossed the noise rule. Three things they showed:
+
+- Distant objects 12 cells never came to rest (`did not settle within 60 s`) in any run:
+  from 8 cells at rest the module published three cells more in 60 s, prepared no new model
+  and spent about 1.2 ms a frame. Its budget deadline counts from the system's start, and
+  starting lists, planning and spawning each checked it before their first item, so with
+  the frame's earlier work over the budget nothing began [hypothesis until a run confirms
+  it]. They now take at least one item a frame (distant_objects.rs module notes), and a
+  settle that waits on the distant objects logs, every 10 s and in its timeout, which part
+  of their work is under way (`DistantState::busy_reason`).
+- Rows that remove work read +0.15 to +0.4 ms of GPU where the baselines beside them dipped:
+  four of the sixteen baselines read about 0.3 ms under the rest, each the first after a row
+  with much to release or rebuild was put back (Volumetric clouds High, Full-detail scenery
+  9 x 9, Terrain height blending, Object distance 10 %), while rows between steady baselines
+  showed no such shift [hypothesis: the GPU's clocks after that work; not measured]. Over all
+  variants the median change was +0.07 ms against the two nearest baselines' mean and +0.05
+  to +0.06 ms against the median of the four nearest, the rule now.
+- Volumetric clouds High read +0.38 ms of GPU on the VM against +7 to +9 ms on the dev PC,
+  logged at the same quality (the same far buffer, 512 x 288, one ray in nine, quality 28).
+  It is not the sum: on the VM the passes' own times rose by about 0.3 ms (the trace +1.1 ms,
+  the opaque pass and the prepass −0.65 ms) and the frame did not lengthen, while on the dev
+  PC the frame grew with the GPU time (4.7 to 11.7 ms). Both read the same timestamps, so the
+  sweep reports what each GPU measured; why the trace costs five times more on the dev PC is
+  not known [hypothesis: the two GPUs' generations, and on the lightly loaded VM GPU, clocks
+  rising with the added work so the other passes run faster].
 
 [design] The engine process writes what it measured (the steps, the plan's variants and
 everything left out) to a hidden file in the output folder; the driver reads it, works out

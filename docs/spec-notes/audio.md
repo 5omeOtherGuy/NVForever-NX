@@ -1081,7 +1081,8 @@ reverb indoors, owner-review.md].
   `reverb: interior 00153159: acoustic space INTCave (001445CA) environment Cave -> Cave`.
 - **The sounds** [hypothesis]: every sound effect (§10–§14: shots, impacts, footsteps,
   doors, creatures, the random placed sounds) and the placed loops, as they start; not
-  the records with Environment Ignored or Menu Sound, the interface sounds (`UI…`), the
+  the records with Environment Ignored or Menu Sound, the interface sounds (`UI…`, a DLC's `NVDLC<nn>UI…` too: Old World Blues'
+  `NVDLC03UIRadioSignalFound` [observed, #5830]), the
   background loops (the room's own tone), music, radios, or the loops a weapon
   holds while it fires (they repeat their file, and the tail would break at each repeat).
 - **Voices** (`reverb::for_voice`, played by `voice.rs`; built 2026-11-01, #987): a line

@@ -2408,10 +2408,18 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
 }
 
 /// An interface sound by its SOUN editor ID (`UI…`: menus, VATS, the Pip-Boy), which keeps
-/// its speed in slow motion (`audio_out::SoundSpeed`) [hypothesis: the base game's
-/// interface records are named so, docs/spec-notes/audio.md].
+/// its speed in slow motion (`audio_out::SoundSpeed`) and stays out of the room's reverb
+/// [hypothesis: the base game's interface records are named so, docs/spec-notes/audio.md].
+/// A DLC's `NVDLC<nn>` prefix before the `UI` counts too [observed: Old World Blues'
+/// start-up script plays `NVDLC03UIRadioSignalFound`, the one such SOUN of the ten
+/// official .esm files, which rang in the room's reverb, #5830].
 pub(crate) fn is_interface(edid: Option<&str>) -> bool {
-    edid.and_then(|e| e.get(..2)).is_some_and(|p| p.eq_ignore_ascii_case("UI"))
+    let Some(e) = edid else { return false };
+    let e = match e.get(..5).filter(|p| p.eq_ignore_ascii_case("NVDLC")) {
+        Some(_) => e[5..].trim_start_matches(|c: char| c.is_ascii_digit()),
+        None => e,
+    };
+    e.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("UI"))
 }
 
 impl Sfx {
@@ -2604,6 +2612,9 @@ mod tests {
     fn interface_sounds_are_the_ui_records() {
         assert!(is_interface(Some("UIVATSEnter")) && is_interface(Some("uiMenuOK")));
         assert!(!is_interface(Some("WPNPistol10mmFire3D")) && !is_interface(Some("U")) && !is_interface(None));
+        // A DLC's prefix before the UI (#5830), not a DLC's other sounds.
+        assert!(is_interface(Some("NVDLC03UIRadioSignalFound")) && is_interface(Some("nvdlc01uiThing")));
+        assert!(!is_interface(Some("NVDLC03WPNProtonAxeFire")) && !is_interface(Some("NVDLC")) && !is_interface(Some("NVDLC03")));
     }
 
     #[test]

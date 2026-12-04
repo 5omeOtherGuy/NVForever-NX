@@ -39455,3 +39455,21 @@ expect = [
 ]
 forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
+
+[[scenario]]
+name = "patrol-ends-on-a-bench"
+source = "#5912 (report R-U9X24742): Pvt. Christina Morales (PrivateMoralesRef 0x000E8F64) runs DefaultPatrolCasual to her linked reference, the bench 0x000FC46F (VBench01, no patrol idle time), in the Camp McCarran terminal; a patrol that ends at furniture uses it (fnv_ai::carry::Ai::patrol_on) [hypothesis; observer check 5912-patrol-ending-at-a-bench]"
+note = "Before the fix she walked to the bench (`walks to ... (patrol point 0x000FC46F)`) and stood beside it."
+areas = ["ai", "packages"]
+paths = ["crates/fnv-ai/src/carry.rs"]
+args = ["--cell", "CampMCTermInt01", "--play", "--npc-packages", "PrivateMoralesRef", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 45
+expect = [
+  { text = "PrivateMoralesRef: package DefaultPatrolCasual", label = "her patrol package" },
+  { text = "PrivateMoralesRef: is to use furniture 0x000FC46F", label = "the patrol's last point, her bench, is hers to use" },
+  { text = "furniture: 000E8F64 is on 000FC46F", label = "she sits on it" },
+]
+forbid = [
+  { text = "PrivateMoralesRef: leaves its furniture", label = "and stays" },
+  { text = "panicked", label = "no panic" },
+]

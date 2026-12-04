@@ -5,8 +5,9 @@
 //! the drawn picture is held instead: `nvf_play::photo_mode` holds the drawn places and
 //! poses, the systems that only move the picture wait (`nvf_play::photo_mode::view_live`),
 //! and here the time the shaders read (`globals.time`: water, grass and tree wind, fire)
-//! is the time photo mode opened at, with no time passing, until it closes [design: owner
-//! request 2026-11-14, "a true frozen snapshot you fly around in"].
+//! is the time photo mode opened at, with no time passing, until it closes [design, #5226: a frozen snapshot you fly around in].
+//!
+//! Stacked on #5296 (the co-op pause, which adds `IN_MENU` and protocol version 145): merge after it.
 
 use bevy::prelude::*;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};

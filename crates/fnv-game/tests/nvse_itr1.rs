@@ -5,6 +5,7 @@
 //! radio queue, tile watches, item mods and the pure string functions.
 
 mod common;
+mod itr_radio_track;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};

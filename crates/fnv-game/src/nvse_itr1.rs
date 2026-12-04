@@ -110,6 +110,8 @@ pub struct ItrState {
     pub key_masks: BTreeMap<u16, BTreeSet<i64>>,
     /// SetEyeMesh's meshes by eyes form: left, right.
     pub eye_meshes: HashMap<FormId, (String, String)>,
+    /// Last audible track sent to ITR listeners, independent of broadcast scripts.
+    radio_track_event: Option<(FormId, FormId, String, bool)>,
     /// The injected radio queue (paths under Data\Sound\), at most 8, and its loop switch.
     pub radio_queue: VecDeque<String>,
     pub radio_loop: bool,
@@ -249,6 +251,24 @@ impl Game<'_> {
     /// file), `None` when it stops.
     pub fn set_radio_playing(&mut self, p: Option<RadioPlaying>) {
         self.other.itr.radio_playing = p;
+    }
+
+    /// Report what the player is listening to. With no handlers there is no
+    /// owned path or argument vector to build. Station and track forms identify
+    /// the playback for change detection. The handler receives the path and whether
+    /// it came from the injected queue.
+    pub fn report_itr_radio_track(&mut self, track: Option<(FormId, FormId, &str, bool)>) {
+        if !self.handled("itr:onradiotrackchange") {
+            self.other.itr.radio_track_event = None;
+            return;
+        }
+        let last = &mut self.other.itr.radio_track_event;
+        if last.as_ref().map(|(station, form, file, injected)| (*station, *form, file.as_str(), *injected)) == track {
+            return;
+        }
+        *last = track.map(|(station, form, file, injected)| (station, form, file.to_owned(), injected));
+        let (file, injected) = track.map_or(("", false), |(_, _, file, injected)| (file, injected));
+        self.dispatch_event("ITR:OnRadioTrackChange", vec![XVal::Str(file.to_owned()), XVal::Num(f64::from(u8::from(injected)))], None);
     }
 
     /// A station's line starts or ends (`crate::radio`): what GetPlayingRadioTrack reads

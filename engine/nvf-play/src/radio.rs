@@ -375,11 +375,14 @@ enum Track {
 /// Something sounding.
 struct Playing {
     entity: Entity,
+    file: String,
     level: Arc<AtomicU32>,
     meter: Arc<AtomicU32>,
     track: Track,
     /// A song (a response with a sound form), not talk or a loop.
     song: bool,
+    /// Whether this audio came from ITR's injected track queue.
+    injected: bool,
     /// The station (base) it plays.
     station: u32,
 }
@@ -1093,7 +1096,7 @@ fn play(
 
     let mut sounding: HashSet<u32> = HashSet::new();
     let cover_now = std::time::Instant::now();
-    for w in &wants {
+    for w in &mut wants {
         let gain = w.level * volume;
         sounding.insert(w.key);
         // A radio at a place, heard at the listener (`crate::sound_cover`).
@@ -1167,7 +1170,10 @@ fn play(
         if looping {
             radio.loops += 1;
         }
-        radio.playing.insert(w.key, Playing { entity, level, meter, track: w.track.clone(), song: w.response.is_some_and(|(_, _, song)| song), station: w.station });
+        radio.playing.insert(w.key, Playing {
+            entity, level, meter, file: std::mem::take(&mut w.path), track: w.track.clone(),
+            song: w.response.is_some_and(|(_, _, song)| song), injected: false, station: w.station,
+        });
     }
     // The Pip-Boy station's loudness as played, for the exit summary (#1077).
     if let Some((song, loud)) = radio.playing.get(&PIPBOY).map(|p| (p.song, f32::from_bits(p.meter.load(Ordering::Relaxed)) * f32::from_bits(p.level.load(Ordering::Relaxed)))).filter(|(_, l)| *l > 0.0) {
@@ -1192,6 +1198,15 @@ fn play(
     // tweak at 0, or the station all static.
     let muted = volume <= 0.0 || radio_volume <= 0.0 || pip_share.is_some_and(|s| s >= 1.0);
     let line_gain = pipboy_line_gain(&radio.playing, tuned, radio_volume);
+    if !held {
+        let active_tuning = tuned.filter(|_| !muted && table.is_none());
+        let track = if settings.play && volume > 0.0 {
+            active_radio_track(&rt.game, active_tuning, &places.station_ref, &wants, &radio.playing, radio_volume)
+        } else {
+            None
+        };
+        with_world(rt, &mut sim, |rt| rt.game.report_itr_radio_track(track));
+    }
     radio.pipboy_line_at = pipboy_line_seen(radio.pipboy_line_at, tuned.map(|(s, _)| s), line_gain, muted, now);
     radio.pipboy_playing = pipboy_holds_music(tuned.map(|(s, _)| s), held, radio_volume, radio.pipboy_line_at, now);
     for sink in &sinks {
@@ -1201,6 +1216,42 @@ fn play(
             _ => {}
         }
     }
+}
+
+/// Prefer the Pip-Boy's audible programme, then the table radio, then the
+/// lowest audible receiver ID. Ignore the Pip-Boy's separate static channel.
+/// A muted Radio category silences every receiver.
+fn active_radio_track<'a>(
+    game: &fnv_game::Game,
+    tuned: Option<(FormId, u32)>,
+    stations: &HashMap<u32, u32>,
+    wants: &[Want],
+    playing: &'a HashMap<u32, Playing>,
+    radio_volume: f32,
+) -> Option<(FormId, FormId, &'a str, bool)> {
+    if radio_volume <= 0.0 {
+        return None;
+    }
+    let (want, station, played) = wants.iter().filter_map(|w| {
+        let played = playing.get(&w.key)?;
+        if w.level <= 0.0 || w.key == PIPBOY_STATIC || played.track != w.track {
+            return None;
+        }
+        let station = if w.key == PIPBOY {
+            tuned.filter(|&(_, base)| base == w.station && (w.response.is_some() || played.injected))?.0
+        } else {
+            FormId(*stations.get(&w.station)?)
+        };
+        Some((w, station, played))
+    }).min_by_key(|(w, _, _)| (w.key != PIPBOY, w.key != TABLE, w.key))?;
+    let form = want.response.map_or(FormId(0), |(info, response, song)| {
+        if song {
+            game.data.infos.get(&info).and_then(|d| d.responses.get(response)).and_then(|r| r.sound).unwrap_or(info)
+        } else {
+            info
+        }
+    });
+    Some((station, form, played.file.as_str(), played.injected))
 }
 
 /// The level the Pip-Boy plays a line or song of the station it is tuned to (`tuned`:
@@ -1342,6 +1393,8 @@ pub const RECEIVED_SAVE_HOOK: crate::save::SaveHook = crate::save::SaveHook {
 
 #[cfg(test)]
 mod tests {
+    mod itr_track_tests;
+
     use super::*;
 
     /// A skipped line is put on its last part with that part's time run out at once.
@@ -1432,10 +1485,12 @@ mod tests {
     fn playing_line(station: u32, level: f32) -> Playing {
         Playing {
             entity: Entity::PLACEHOLDER,
+            file: "radio/a.wav".into(),
             level: Arc::new(AtomicU32::new(level.to_bits())),
             meter: Arc::new(AtomicU32::new(0)),
             track: Track::Line { info: FormId(1), part: 0 },
             song: true,
+            injected: false,
             station,
         }
     }

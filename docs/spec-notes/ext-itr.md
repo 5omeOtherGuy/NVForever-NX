@@ -71,6 +71,27 @@ events.
 | ChangeRadioTrack | a skip for the engine; 0 with nothing playing [documented] |
 | PlayRadioFile `path`, QueueRadioTrack `path`, ClearRadioQueue, GetRadioQueueSize, SetRadioQueueLoop `on` | the injected queue: relative .wav/.ogg paths [documented] and .mp3 [observed: QueueRadioTrack "nvf\a.mp3" returns 1, against the page], an absolute path refused [observed], 8 tracks; PlayRadioFile puts its file first (the last dropped when full) and needs the Pip-Boy radio on a station; ClearRadioQueue returns how many it took off [documented; observed: 2]. Playing the queue is the engine's: follow-up |
 
+### Radio track changes
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 2.1.0 introduced `ITR:OnRadioTrackChange`. It dispatches
+  `(string path, int injected)` for Pip-Boy and world radios.
+  [GECK Wiki OnRadioTrackChange](https://geckwiki.com/index.php?title=ITR%3AOnRadioTrackChange)
+  quotes the dispatched arguments as:
+
+  > 1. String: the track's file path.
+  > 2. Int: 1 if the track was injected by itr-nvse, otherwise 0.
+- [design] Compare decoded audible tracks after tuning and audio selection.
+  Prefer the Pip-Boy programme, then the table radio, then the audible
+  receiver with the lowest reference ID. Muting the Radio category silences
+  every receiver. A stable station, form, path and injected flag emits no
+  repeat event. When the last active track stops, report an empty path and 0.
+  Loading a save resets the comparison.
+- [design] The game and audio bridge carries the injected flag. Playback of
+  files queued by PlayRadioFile or QueueRadioTrack remains pending. The
+  event requires a playback report.
+
 ## 6. UI and items (batch 1)
 
 | Function | NVForever |

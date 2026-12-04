@@ -792,6 +792,9 @@ struct Pilot {
     /// God mode is on, and when the weapon is looked at next.
     god: bool,
     weapon_check: f64,
+    /// Weapon selected by a walkthrough call, while it remains equipped and usable.
+    walkthrough_weapon: Option<FormId>,
+    walkthrough_fallback_at: Option<f64>,
     /// The chain's save was asked for, and when the next chain may begin.
     saved: bool,
     resume_at: f64,
@@ -915,6 +918,8 @@ impl Pilot {
             set_given: false,
             god: false,
             weapon_check: 0.0,
+            walkthrough_weapon: None,
+            walkthrough_fallback_at: None,
             saved: false,
             resume_at: 0.0,
             menu_since: None,
@@ -976,6 +981,8 @@ impl Pilot {
         let Some(c) = self.queue.pop_front() else { return false };
         (self.chain, self.title, self.given, self.actions, self.ops, self.expect) = (c.name, c.title, c.given, c.actions, c.ops, c.expect);
         (self.chain_plugins, self.chain_raw) = (c.plugins, c.raw);
+        self.walkthrough_weapon = None;
+        self.walkthrough_fallback_at = None;
         (self.i, self.phase, self.part, self.given_applied, self.step_from) = (0, Phase::Begin, 0, false, self.now);
         true
     }
@@ -3395,7 +3402,7 @@ mod intense_training_tests {
 
 /// Give the player the pilot's weapon and ammo, once a run.
 fn arm(p: &mut Pilot, h: &mut Hands) {
-    if p.armed {
+    if p.armed || usable_walkthrough_weapon(p, h).is_some() {
         return;
     }
     p.armed = true;
@@ -3413,14 +3420,22 @@ fn arm(p: &mut Pilot, h: &mut Hands) {
     }
 }
 
-/// The weapon in the player's hand is whole, and it is the pilot's (module notes).
-fn keep_weapon(p: &mut Pilot, h: &mut Hands, fighting_for: f64) {
-    if !p.god || p.now < p.weapon_check {
-        return;
+/// Keep a usable walkthrough weapon, or maintain the normal escalation loadout.
+fn keep_weapon(p: &mut Pilot, h: &mut Hands, fighting_for: f64) -> Option<f32> {
+    if let Some(ready) = usable_walkthrough_weapon(p, h) {
+        return match ready {
+            WalkthroughReach::Melee(reach) => Some(reach),
+            WalkthroughReach::Ranged => None,
+        };
+    }
+    if (!p.god && p.walkthrough_fallback_at.is_none()) || p.now < p.weapon_check {
+        return None;
     }
     p.weapon_check = p.now + WEAPON_SECS;
-    let (_, name, ammo_name) = *ARMS.iter().rev().find(|(t, _, _)| fighting_for >= *t).unwrap_or(&ARMS[0]);
-    let Some(Ok(weapon)) = h.game(|g| runner::resolve(g, name)) else { return };
+    let escalation_for = p.walkthrough_fallback_at.map_or(fighting_for, |at| fighting_for.min(p.now - at));
+    let tier = if p.god { ARMS.iter().rev().find(|(t, _, _)| escalation_for >= *t) } else { None };
+    let (_, name, ammo_name) = *tier.unwrap_or(&ARMS[0]);
+    let Some(Ok(weapon)) = h.game(|g| runner::resolve(g, name)) else { return None };
     let ammo = h.game(|g| runner::resolve(g, ammo_name).ok()).flatten();
     let w = &mut h.sim.world;
     if let Some(ammo) = ammo.filter(|a| w.item_count(FormId::PLAYER_REF, *a).unwrap_or(0) < 50) {
@@ -3432,16 +3447,83 @@ fn keep_weapon(p: &mut Pilot, h: &mut Hands, fighting_for: f64) {
         let carried = w.item_count(FormId::PLAYER_REF, weapon).unwrap_or(0);
         let r = (if carried > 0 { w.remove_item(FormId::PLAYER_REF, weapon, carried).map(|_| ()) } else { Ok(()) }).and_then(|_| w.add_item(FormId::PLAYER_REF, weapon, 1)).and_then(|_| w.equip(FormId::PLAYER_REF, weapon));
         match r {
-            Ok(_) => info!("pilot: step {}: the player now fights with {name} ({fighting_for:.0} s into the fight)", p.i),
-            Err(e) => warn!("pilot: step {}: could not give the player {name}: {e}", p.i),
+            Ok(_) => {
+                p.armed |= name == PILOT_WEAPON;
+                info!("pilot: step {}: the player now fights with {name} ({escalation_for:.0} s into weapon escalation)", p.i);
+            }
+            Err(e) => {
+                warn!("pilot: step {}: could not give the player {name}: {e}", p.i);
+                return None;
+            }
         }
     }
-    if let Ok(inv) = w.inventory_mut(FormId::PLAYER_REF) {
+    if !p.god {
+        p.walkthrough_fallback_at = None;
+    } else if let Ok(inv) = w.inventory_mut(FormId::PLAYER_REF) {
         for item in inv.equipped() {
             inv.map_equipped(item, |e| fnv_sim::inventory::Extra { condition: Some(1.0), ..e });
         }
     }
+    None
 }
+
+enum WalkthroughReach {
+    Melee(f32),
+    Ranged,
+}
+
+fn usable_walkthrough_weapon(p: &mut Pilot, h: &mut Hands) -> Option<WalkthroughReach> {
+    use fnv_game::style_weapon::{Reach, reach_of};
+
+    let weapon = p.walkthrough_weapon?;
+    let radius = h.phys.player.as_ref().map_or(0.0, |p| p.params.radius);
+    let ready = h.game(|g| {
+        let inv = g.world.peek(FormId::PLAYER_REF)?.inventory.as_ref()?;
+        if !inv.is_equipped(weapon) || !inv.condition_in_use(weapon).is_some_and(|condition| condition > 0.0) {
+            return None;
+        }
+        let traits = g.world.forms.item(weapon)?.weapon_traits?;
+        match reach_of(g.data.weapon_anim_types.get(&weapon).copied()) {
+            Reach::Melee => {
+                let distance = g.world.forms.setting_f32("fCombatDistance").unwrap_or_else(|| fnv_combat::Rules::defaults().combat_distance);
+                let reach = g.data.record_field(weapon, "DNAM", "reach").and_then(Json::as_f64).filter(|reach| *reach > 0.0).unwrap_or(1.0);
+                Some(WalkthroughReach::Melee(nvf_play::combat::player_melee_reach(radius, distance * reach as f32, g.tweaks.melee_reach_mult)))
+            }
+            Reach::Ranged => {
+                let loaded = inv.equipped_magazine(weapon).is_some_and(|n| n > 0);
+                let has_ammo = |ammo| {
+                    if g.data.sig(ammo) == Some(*b"FLST") {
+                        fnv_game::functions::list_members(g, ammo).into_iter().any(|round| inv.count(round) > 0)
+                    } else {
+                        inv.count(ammo) > 0
+                    }
+                };
+                (p.god || loaded || traits.ammo.is_none_or(has_ammo)).then_some(WalkthroughReach::Ranged)
+            }
+            Reach::Other => None,
+        }
+    }).flatten();
+    if ready.is_none() {
+        p.walkthrough_weapon = None;
+        p.walkthrough_fallback_at = Some(p.now);
+        p.weapon_check = p.now;
+    }
+    ready
+}
+
+/// An explicit EquipItem can choose the weapon already in hand, so a state change
+/// alone does not identify every walkthrough selection.
+fn call_equips_weapon(g: &Game, line: &str, weapon: FormId) -> bool {
+    let mut words = line.split_whitespace();
+    let Some((who, call)) = words.next().and_then(|call| call.rsplit_once('.')) else { return false };
+    call.eq_ignore_ascii_case("EquipItem")
+        && runner::resolve(g, who).ok() == Some(FormId::PLAYER_REF)
+        && words.next().is_some_and(|arg| runner::resolve(g, arg.trim_matches('"')).ok() == Some(weapon))
+}
+
+#[cfg(test)]
+#[path = "pilot/walkthrough_weapon_tests.rs"]
+mod walkthrough_weapon_tests;
 
 /// The actors a shot from `eye` to `at` would meet before `target`, nearest first: those
 /// standing in the line of fire. Walls are `combat_tactics::shot_clear`'s.
@@ -3476,27 +3558,50 @@ fn people_in_the_way(phys: &mut PhysState, eye: [f32; 3], at: [f32; 3], target: 
 /// One frame of shooting at an actor: nearer while it is out of range, the view on its
 /// trunk and the trigger pulled when in range. `Some(why)`: the actor cannot be reached.
 fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk) -> Option<String> {
-    keep_weapon(p, h, p.now - f.began);
+    let melee = keep_weapon(p, h, p.now - f.began);
     let target = f.target;
     h.control.weapon_out = true;
     // In range with a clear line: it shoots from where it stands, as a player does, and
     // does not chase a target that moves about (Joe Cobb ran round the saloon and the walk
     // was planned again and again, the trigger never pulled).
-    let (reach, rise) = if f.afar { (LONG_SHOT, LONG_SHOT) } else { (w.radius.min(SHOOT_FROM), 400.0) };
+    let (reach, rise) = if let Some(reach) = melee { (reach, reach) } else if f.afar { (LONG_SHOT, LONG_SHOT) } else { (w.radius.min(SHOOT_FROM), 400.0) };
+    let clear_strike = |h: &mut Hands, eye: [f32; 3], at: [f32; 3]| {
+        let head = [at[0], at[1], at[2] + 40.0];
+        if melee.is_some() {
+            let filter = fnv_phys::world::Filter {
+                exclude_layers: fnv_phys::layers::melee_ignores(),
+                no_actors: true,
+                ..Default::default()
+            };
+            let queries = h.phys.world.queries();
+            [at, head].into_iter().find(|to| {
+                let d: [f32; 3] = std::array::from_fn(|i| to[i] - eye[i]);
+                let len = d[0].hypot(d[1]).hypot(d[2]);
+                len < 1e-4 || queries.ray(eye, d, len, &filter).is_none()
+            })
+        } else {
+            crate::combat_tactics::shot_clear(Some(&mut *h.phys), eye, None, at, head)
+        }
+    };
     let in_range = |h: &mut Hands, reach: f32, rise: f32| {
         h.phys.world.actor_aim_point(target.0).is_some_and(|at| {
             let eye = h.player.eye();
-            hdist(eye, at) <= reach && (eye[2] - at[2]).abs() < rise && crate::combat_tactics::shot_clear(Some(&mut *h.phys), eye, None, at, [at[0], at[1], at[2] + 40.0]).is_some()
+            hdist(eye, at) <= reach && (eye[2] - at[2]).abs() < rise && clear_strike(h, eye, at).is_some()
         })
     };
+    let (radius, stay, hold) = (w.radius, w.stay, w.hold);
+    if let Some(reach) = melee {
+        (w.radius, w.stay, w.hold) = (radius.min(reach * 0.8), false, false);
+    }
     let walked = if in_range(h, reach, rise) { Walked::There } else { walk(p, w, h) };
+    (w.radius, w.stay, w.hold) = (radius, stay, hold);
     match walked {
         Walked::No(why) => {
             f.shooting = None;
             h.control.trigger = false;
             // No way there on foot: a player with a clear line shoots from where it
             // stands, as it would at a White Leg on a ledge over the road.
-            if !f.afar && in_range(h, LONG_SHOT, LONG_SHOT) {
+            if melee.is_none() && !f.afar && in_range(h, LONG_SHOT, LONG_SHOT) {
                 f.afar = true;
                 p.take_back_unreachable();
                 info!("pilot: step {}: no way on foot to {name} ({why}): a clear line of fire, shot from where the player stands", p.i);
@@ -3509,6 +3614,11 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
             h.control.trigger = false;
         }
         Walked::There | Walked::Put => {
+            if melee.is_some() && !in_range(h, reach, rise) {
+                f.shooting = None;
+                h.control.trigger = false;
+                return Some(format!("reached the approach to {name} without a clear melee strike"));
+            }
             if f.shooting.is_none() {
                 f.health = h.game(|g| g.health_now_and_full(target).0);
             }
@@ -3516,7 +3626,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
             let at = h.phys.world.actor_aim_point(target.0).or_else(|| h.game(|g| where_is(g, target)).flatten().map(|(_, pos)| [pos[0], pos[1], pos[2] + 80.0]));
             // The line of fire, as the NPCs judge it: to the trunk, else the head.
             let eye = h.player.eye();
-            let clear = at.and_then(|at| crate::combat_tactics::shot_clear(Some(&mut *h.phys), eye, None, at, [at[0], at[1], at[2] + 40.0]));
+            let clear = at.and_then(|at| clear_strike(h, eye, at));
             if let Some(at) = clear.or(at) {
                 let cross: Option<Crosshair> = h.control.crosshair;
                 (h.player.heading, h.player.pitch) = Crosshair::aim_at(cross.as_ref(), eye, at);
@@ -5346,7 +5456,21 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             let r = h.game(|g| {
                 let god = g.toggles.god_mode;
                 g.toggles.god_mode &= !hurts;
+                let call = match &a {
+                    Action::Call { line, .. } => Some(line.as_str()),
+                    _ => None,
+                };
+                let before = call.and_then(|_| g.weapon_equipped(FormId::PLAYER_REF));
                 let r = runner::apply_now(g, &mut applier, &a);
+                if let Some(line) = call.filter(|_| r.is_ok()) {
+                    let after = g.weapon_equipped(FormId::PLAYER_REF);
+                    // A call that removes the weapon keeps its selection until the next fight
+                    // notices the loss and queues the fallback, even if arm ran before.
+                    if let Some(weapon) = after.filter(|&weapon| before != after || call_equips_weapon(g, line, weapon)) {
+                        p.walkthrough_weapon = Some(weapon);
+                        p.walkthrough_fallback_at = None;
+                    }
+                }
                 g.toggles.god_mode = god;
                 r
             });

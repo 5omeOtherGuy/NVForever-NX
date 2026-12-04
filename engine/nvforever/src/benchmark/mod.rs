@@ -6,11 +6,15 @@ mod folder;
 mod path;
 mod report;
 mod runtime;
+pub(crate) mod sweep;
+mod sweep_report;
+mod sweep_run;
 mod torture;
 mod upload;
 
 pub(crate) use report::Process;
 pub(crate) use runtime::{exit_status, Runtime};
+pub(crate) use sweep::{Baseline as SweepBaseline, Mode as SweepMode};
 pub(crate) use torture::Pool;
 
 use crate::{graphics::Preset, Args};
@@ -214,7 +218,7 @@ pub(crate) struct Job {
     #[serde(skip)]
     clouds: bool,
     /// `--benchmark-settings stored`: the player's stored rows stand, and no scene sets a
-    /// choice of its own.
+    /// choice of its own. Also for a settings sweep, whose rows must exist.
     #[serde(skip)]
     stored: bool,
     /// `--benchmark-overlay`: the performance overlay is drawn (the default).
@@ -229,6 +233,11 @@ pub(crate) struct Job {
     /// the reason beside its capture ([`Job::skip`]), not a failed run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     skip_data_errors: bool,
+    /// `--benchmark-sweep`: the process plans the settings sweep once the rows are registered,
+    /// then prints the plan and exits (`--benchmark-sweep-plan`) or measures it after warm-up
+    /// (sweep.rs, sweep_run.rs).
+    #[serde(default)]
+    sweep: Option<sweep::Request>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -350,24 +359,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         );
         job
     });
-    let out = match &args.benchmark_out {
-        Some(path) => path.clone(),
-        None => fnv_install::EngineHome::default_root()
-            .ok_or("benchmark output requires --benchmark-out when no engine home is available")?
-            .join("benchmarks")
-            .join(uuid::Uuid::new_v4().to_string()),
-    };
-    let out = std::path::absolute(&out).map_err(|e| e.to_string())?;
-    fnv_install::guard_write(&out, Some(&install)).map_err(|e| e.to_string())?;
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::create_dir(&out).map_err(|e| {
-        format!(
-            "benchmark requires a new output directory ({}): {e}",
-            out.display()
-        )
-    })?;
+    let out = output_dir(args, &install)?;
     if args.benchmark_screenshots {
         std::fs::create_dir(out.join("screenshots")).map_err(|e| e.to_string())?;
     }
@@ -454,55 +446,9 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 overlay: true,
                 quality: quality.clone(),
                 skip_data_errors: from_folder,
+                sweep: None,
             };
-            let mut command = Command::new(&executable);
-            command
-                .args(&line[1..])
-                .arg("--benchmark-job")
-                .stdin(Stdio::piped());
-            // Test aids can move the camera, override the renderer or write extra output.
-            for (key, _) in std::env::vars_os() {
-                if key.to_str().is_some_and(|key| {
-                    let key = key.to_ascii_uppercase();
-                    key.starts_with("NVF_PLAY_TEST_") || key == "NVF_PLAY_AIDS_FROM_SCRIPTS"
-                }) {
-                    command.env_remove(key);
-                }
-            }
-            command
-                .env("NVF_PLAY_TEST_PROFILE_ENCODERS", "1")
-                .env("NVF_REPORTS", "0");
-            let payload = serde_json::to_vec(&job).map_err(|e| e.to_string())?;
-            let mut child = command.spawn().map_err(|e| format!("{label}: {e}"))?;
-            if let Err(e) = child
-                .stdin
-                .take()
-                .expect("piped child stdin")
-                .write_all(&payload)
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{label}: {e}"));
-            }
-            let deadline = Instant::now() + deadline(batch.len());
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) if status.success() => break,
-                    Ok(Some(status)) => return Err(format!("{label} exited with {status}")),
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(100))
-                    }
-                    wait => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(format!(
-                            "{label}: {}",
-                            wait.err()
-                                .map_or_else(|| "scene timed out".into(), |e| e.to_string())
-                        ));
-                    }
-                }
-            }
+            run_job(&executable, &line[1..], &job, &label)?;
             for scene in &job.scenes {
                 let stem = stem(&scene.scene);
                 let result: Option<report::SceneReport> = report::read_json(&scene.report)?;
@@ -556,6 +502,78 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     Ok(())
 }
 
+/// Start one engine process for `job` with the command line `args` (after the program's name)
+/// and wait for it to end, for at most [`deadline`] of its scenes.
+fn run_job(executable: &std::path::Path, args: &[String], job: &Job, label: &str) -> Result<(), String> {
+    let mut command = Command::new(executable);
+    command.args(args).arg("--benchmark-job").stdin(Stdio::piped());
+    // Test aids can move the camera, override the renderer or write extra output.
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(|key| {
+            let key = key.to_ascii_uppercase();
+            key.starts_with("NVF_PLAY_TEST_") || key == "NVF_PLAY_AIDS_FROM_SCRIPTS"
+        }) {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("NVF_PLAY_TEST_PROFILE_ENCODERS", "1")
+        .env("NVF_REPORTS", "0");
+    let payload = serde_json::to_vec(job).map_err(|e| e.to_string())?;
+    let mut child = command.spawn().map_err(|e| format!("{label}: {e}"))?;
+    if let Err(e) = child
+        .stdin
+        .take()
+        .expect("piped child stdin")
+        .write_all(&payload)
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{label}: {e}"));
+    }
+    let deadline = Instant::now() + deadline(job.scenes.len());
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{label} exited with {status}")),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            wait => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{label}: {}",
+                    wait.err()
+                        .map_or_else(|| "scene timed out".into(), |e| e.to_string())
+                ));
+            }
+        }
+    }
+}
+
+/// The run's new output folder: `--benchmark-out`, else a new one under the engine home's
+/// `benchmarks`; never in the game folder (`fnv_install::guard_write`).
+fn output_dir(args: &Args, install: &fnv_install::GameInstall) -> Result<PathBuf, String> {
+    let out = match &args.benchmark_out {
+        Some(path) => path.clone(),
+        None => fnv_install::EngineHome::default_root()
+            .ok_or("benchmark output requires --benchmark-out when no engine home is available")?
+            .join("benchmarks")
+            .join(uuid::Uuid::new_v4().to_string()),
+    };
+    let out = std::path::absolute(&out).map_err(|e| e.to_string())?;
+    fnv_install::guard_write(&out, Some(install)).map_err(|e| e.to_string())?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::create_dir(&out).map_err(|e| {
+        format!(
+            "benchmark requires a new output directory ({}): {e}",
+            out.display()
+        )
+    })?;
+    Ok(out)
+}
+
 fn revision() -> Result<String, &'static str> {
     let built = std::env::current_exe()
         .and_then(std::fs::metadata)
@@ -577,7 +595,8 @@ impl Job {
         let mut job: Job =
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
         job.check(args.benchmark_actors)?;
-        job.stored = args.benchmark_settings == Some(SettingsSource::Stored);
+        job.stored =
+            args.benchmark_settings == Some(SettingsSource::Stored) || job.sweep.is_some();
         job.overlay = args.benchmark_overlay.unwrap_or_default() == Overlay::On;
         let first = &job.scenes[0].scene;
         let start = first.waypoints[0];
@@ -658,7 +677,13 @@ impl Job {
         self.scenes.len() == 1 && self.scenes[0].scene.battle.is_some()
     }
 
-    /// `--benchmark-settings stored`.
+    /// A settings sweep that measures: after warm-up the process stands at the first key and
+    /// the sweep drives it (sweep_run.rs), instead of the scene's path.
+    pub(crate) fn sweeps(&self) -> bool {
+        self.sweep.as_ref().is_some_and(|s| s.measure)
+    }
+
+    /// `--benchmark-settings stored`, or a settings sweep: the rows are registered.
     pub(crate) fn stored_settings(&self) -> bool {
         self.stored
     }
@@ -693,6 +718,16 @@ impl Job {
                 .and_then(|_| note.flush())
                 .map_err(|e| e.to_string())
         }))
+    }
+
+    /// Whether the registered rows take the INI's values: not for a sweep from a fresh
+    /// install's (`--benchmark-sweep-baseline defaults`).
+    pub(crate) fn reads_ini(&self) -> bool {
+        self.stored
+            && self
+                .sweep
+                .as_ref()
+                .is_none_or(|sweep| sweep.baseline == sweep::Baseline::Stored)
     }
 
     /// Without the TTW masters every scene of the job is written as skipped.
@@ -939,6 +974,7 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
         app.add_plugins(crate::pipeline_gate::PipelineGatePlugin);
     }
     let battle = job.battle();
+    let sweep = job.sweep.clone();
     app.init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
         .insert_resource(bevy::winit::WinitSettings::continuous());
@@ -959,7 +995,19 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
     } else {
         app.add_systems(Update, runtime::tick.before(crate::fly::fly));
     }
-    if stored {
+    if let Some(request) = sweep {
+        if request.measure {
+            // Planned once warm-up is over, then measured row by row (sweep_run.rs).
+            app.insert_resource(request);
+            sweep_run::install(app);
+        } else {
+            // The plan from the rows as registered and read, then the process ends (sweep.rs).
+            app.insert_resource(request).add_systems(
+                PostStartup,
+                sweep::print_plan.after(nvf_play::settings::apply_stored),
+            );
+        }
+    } else if stored {
         // The rows as the INI left them, once read (settings.rs `register_for_benchmark`):
         // nothing in the run changes them after.
         app.add_systems(
@@ -1006,6 +1054,7 @@ fn test_job(selection: &str, process: Process) -> Job {
         overlay: true,
         quality: None,
         skip_data_errors: false,
+        sweep: None,
     }
 }
 

@@ -47,6 +47,17 @@ pub(crate) struct Runtime {
     pub(super) view: Waypoint,
     /// A battle scene's staging and tallies, once staged (`battle::drive`).
     pub(super) battle: Option<super::battle::Tally>,
+    /// A settings sweep's measurement window, while one is open ([`Phase::Sweep`]).
+    window: Option<SweepWindow>,
+}
+
+/// A settings sweep's measurement window: frames are kept from `start` until `end`, GPU
+/// samples recorded in between until the sweep takes them (sweep_run.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SweepWindow {
+    start: Instant,
+    previous: Instant,
+    end: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +80,9 @@ pub(super) enum Phase {
     Covering(u32),
     /// [`enter_scene`] takes the process into the next scene this frame.
     Entering,
+    /// Warm-up is over and a settings sweep drives the process (sweep_run.rs): the camera
+    /// stands at the scene's first key, and frames are kept only inside the sweep's windows.
+    Sweep,
     Done,
 }
 
@@ -225,6 +239,53 @@ impl Runtime {
         matches!(self.phase, Phase::Measuring { .. })
     }
 
+    /// Warm-up is over and the settings sweep drives the process.
+    pub(super) fn sweeping(&self) -> bool {
+        self.phase == Phase::Sweep
+    }
+
+    /// Open a sweep window at `now`: what the last one kept goes.
+    pub(super) fn begin_window(&mut self, now: Instant) {
+        self.frames.clear();
+        self.gpu_samples.clear();
+        self.window = Some(SweepWindow { start: now, previous: now, end: None });
+    }
+
+    /// Stop keeping frames at `now`; GPU samples recorded before it still come in.
+    pub(super) fn end_window(&mut self, now: Instant) {
+        if let Some(w) = &mut self.window {
+            w.end = Some(now);
+        }
+    }
+
+    /// The window's frames and GPU samples; the window closes.
+    pub(super) fn take_window(&mut self) -> (Vec<Frame>, Vec<GpuSample>) {
+        self.window = None;
+        (std::mem::take(&mut self.frames), std::mem::take(&mut self.gpu_samples))
+    }
+
+    /// When the scene began loading: the process's launch for the first scene (the sweep's
+    /// ceiling counts from it).
+    pub(super) fn launched(&self) -> Instant {
+        self.launched
+    }
+
+    /// The conditions noted when warm-up ended.
+    pub(super) fn conditions(&self) -> Option<&Conditions> {
+        self.conditions.as_ref()
+    }
+
+    /// The scene, the look and the file the process writes its results to.
+    pub(super) fn sweep_target(&self) -> (&str, &str, &std::path::Path) {
+        (&self.scene().id, &self.job.preset, &self.job.scenes[self.index].report)
+    }
+
+    /// The sweep is over: nothing more is kept.
+    pub(super) fn finish(&mut self) {
+        self.window = None;
+        self.phase = Phase::Done;
+    }
+
     pub(super) fn new(job: Job, launched: Instant) -> Self {
         let view = job.scenes[0].scene.waypoints[0];
         Self {
@@ -242,6 +303,7 @@ impl Runtime {
             last_gpu_import: None,
             cover: None,
             gate_frames: 0,
+            window: None,
         }
     }
 
@@ -337,6 +399,33 @@ impl Runtime {
                 passes_ms,
             });
         }
+    }
+
+    /// Keep the frame that ended at `now` (began at `previous`), with the split clock's
+    /// `cpu` times and the counts beside it.
+    fn push_frame(
+        &mut self,
+        inputs: &Inputs,
+        cpu: crate::perf_overlay::split::Means,
+        previous: Instant,
+        now: Instant,
+    ) -> Result<(), String> {
+        if self.frames.len() == MAX_FRAMES {
+            return Err("benchmark exceeded the frame capture limit".into());
+        }
+        let vram = inputs.budget.as_ref().and_then(|b| b.vram_use_mb);
+        self.frames.push(Frame {
+            duration_ns: nanos(now - previous),
+            main_thread_ms: cpu.main,
+            render_thread_ms: cpu.render,
+            surface_wait_ms: cpu.wait,
+            loaded_cells: inputs.streamer.loaded.len(),
+            entities: inputs.entities.iter().len(),
+            vram_used_mib: vram.map(|(use_mb, _)| use_mb),
+            vram_budget_mib: vram.map(|(_, budget)| budget),
+            physics_step_ms: inputs.simulation.as_ref().and_then(|sim| sim.step_ms),
+        });
+        Ok(())
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -537,28 +626,18 @@ pub(super) fn tick(
                         run.load_s,
                         run.warmup_s
                     );
-                    run.phase = Phase::Measuring {
-                        start,
-                        previous: start,
+                    run.phase = if run.job.sweeps() {
+                        Phase::Sweep
+                    } else {
+                        Phase::Measuring {
+                            start,
+                            previous: start,
+                        }
                     };
                 }
             }
             Phase::Measuring { start, previous } => {
-                if run.frames.len() == MAX_FRAMES {
-                    return Err("benchmark exceeded the frame capture limit".into());
-                }
-                let vram = inputs.budget.as_ref().and_then(|b| b.vram_use_mb);
-                run.frames.push(Frame {
-                    duration_ns: nanos(now - previous),
-                    main_thread_ms: cpu.main,
-                    render_thread_ms: cpu.render,
-                    surface_wait_ms: cpu.wait,
-                    loaded_cells: inputs.streamer.loaded.len(),
-                    entities: inputs.entities.iter().len(),
-                    vram_used_mib: vram.map(|(use_mb, _)| use_mb),
-                    vram_budget_mib: vram.map(|(_, budget)| budget),
-                    physics_step_ms: inputs.simulation.as_ref().and_then(|sim| sim.step_ms),
-                });
+                run.push_frame(&inputs, cpu, previous, now)?;
                 run.gpu(&inputs, start, now);
                 let (mut transform, mut cam, _) = camera.single_mut().map_err(|e| e.to_string())?;
                 let elapsed = (now - start).as_secs_f64();
@@ -634,6 +713,21 @@ pub(super) fn tick(
                 } else {
                     Phase::Covering(drawn + 1)
                 };
+            }
+            Phase::Sweep => {
+                // The camera held at the scene's first key every frame, as a measured path
+                // poses it, so no input moves the view between windows.
+                let (mut transform, mut cam, _) = camera.single_mut().map_err(|e| e.to_string())?;
+                pose(&mut transform, &mut cam, run.scene().waypoints[0]);
+                // Inside a window only, kept as a measured frame is.
+                if let Some(mut w) = run.window {
+                    if w.end.is_none() {
+                        run.push_frame(&inputs, cpu, w.previous, now)?;
+                        w.previous = now;
+                    }
+                    run.gpu(&inputs, w.start, w.end.unwrap_or(now));
+                    run.window = Some(w);
+                }
             }
             Phase::Entering | Phase::Done => {}
         }

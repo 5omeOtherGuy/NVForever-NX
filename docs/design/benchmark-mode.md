@@ -367,6 +367,9 @@ and `--graphics enhanced` over every row a look sets (`--benchmark-presets` is n
 The list is `settings.rs` `BENCHMARK_ABSENT`; a test keeps every Graphics and Display row
 either read or on it with its reason.
 
+[design, #5229] A settings sweep reads the same rows, from the same table
+([Settings sweep](#settings-sweep)).
+
 [design] What stays forced in both modes: uncapped presentation, no frame generation,
 no sound, music or voice, the path's hour, weather, day and weather seed, the
 performance overlay's frame rate row and graph (unless `--benchmark-overlay off`) and
@@ -458,6 +461,380 @@ row kept from the command line). `benchmark.md` gets a line `Quality: Low (the q
 preset's 10 rows over the look, listed in benchmark.json)`. The upload sends `quality` with
 the other conditions, with no code of its own. The launcher's Benchmark page does not offer
 the choice yet: it comes with the page (#5388) in a later change.
+
+## Settings sweep
+
+[design, #5229] A settings sweep measures what each graphics row costs on the machine it runs
+on: a baseline, then each row changed alone. The **short run** is measured
+([Measuring](#measuring-the-short-run)) and writes `sweep.json` and `sweep.md`; the **long
+run** has only its plan so far (`--benchmark-sweep long` without `--benchmark-sweep-plan`
+fails with `--benchmark-sweep long is not measured yet`). `--benchmark-sweep-plan` prints
+either run's plan and measures nothing: which rows are changed, to which values, in what
+order, and which are left out and why.
+
+```text
+nvforever --benchmark-sweep
+nvforever --benchmark-sweep --benchmark-sweep-rows bloom,anti-aliasing --benchmark-out sweep-1
+nvforever --benchmark-sweep --benchmark-sweep-plan
+nvforever --benchmark-sweep long --benchmark-sweep-plan --benchmark-sweep-baseline stored
+```
+
+`--benchmark-sweep-rows KEY,...` limits a run (or a plan) to the rows named by their
+settings keys, each with the rows it needs; the others are listed as `not in
+--benchmark-sweep-rows`. It is for a quick check, the smoke scenario among them; a table for
+#5197 is a whole run. `--benchmark-out` names the new output folder as for a benchmark
+(default: a new folder under the engine home's `benchmarks`).
+
+[design] `--benchmark-sweep` is a mode of its own (`short` when given bare, or `long`) and
+picks its own scenes, so it refuses `--benchmark`, and what `--benchmark` refuses (`--cell`,
+`--world`, `--hour`, `--run-seconds` and the rest), by the option typed. The short run is one scene,
+`goodsprings-day`, one pass; the long run four, `goodsprings-day`, `strip-night`,
+`saloon-interior` and `hoover-vista` (day, night, an interior and water), two passes.
+`--benchmark-sweep-plan` starts one engine process on the run's first scene, as a
+benchmark job: it registers the rows (as `--benchmark-settings stored` does), prints the
+plan once they are read (`PostStartup`, after `apply_stored`) and exits before warm-up. The
+plan is made in that process, not in the driver, because which rows and choices are greyed
+or out of reach (DLSS, SGSR 2, latency reduction) is the renderer's answer on this machine.
+
+[design] `--benchmark-sweep-baseline` names the values the variants change from:
+`defaults` (the default), a fresh install's (the preset, vanilla unless `--graphics` names
+another, and the command line; no INI is read), so that tables from several machines
+compare (#5197); or `stored`, the player's `NVForever.ini` rows, only read, as a stored run
+reads them, for a player's own question. A sweep of the defaults reads no settings row of
+the INI, not even those decided before the renderer exists. What every benchmark reads
+there still is read: with `NVFOREVER_HOME` set the CPU placement row
+([Stored settings](#stored-settings)), and without `--data` the game folder.
+
+[design] What is swept: every row of the Graphics tab, and of the Display tab only the
+Upscaling and Anti-Aliasing heading (`nvf_settings_layout::SECTIONS`; the upscaler and
+anti-aliasing rows register in the Graphics group, but the page shows them there), in the
+page's order. A row added to the Graphics tab is swept by default, with no change to the
+sweep and no test failing; it is left out only by adding it to a table below. Each row's own
+values:
+
+| Row | Short run | Long run |
+| --- | --- | --- |
+| Switch | Flipped | Flipped |
+| List | The first and the last of its other choices in reach | Every other choice in reach |
+| Slider | Its two ends | Five points across its range, on its steps |
+
+The short run's plan says how many list choices between the ends it leaves to the long run.
+
+The baseline's own value is never a variant. A row that needs another (`NEEDS`,
+`NEEDS_CHOICE`, or shown only with another row's choice, `SHOWN_WITH`) and whose baseline
+does not have it is planned with the needed row set (a switch on, a list's last choice in
+reach or the named one, a slider's top), and compared not with the baseline but with a
+variant that changes only the needed row, measured the same way (in a process of its own
+for a row that needs one): that row's own variant where it has the same change; else one
+planned for it, which the needed row's own variant, later on the page, becomes, so the
+change is measured once. The needed row must be one the sweep can set: one left out, one
+that asks to be kept, one greyed here or one whose own rules do not hold at the baseline
+makes its dependant a skip that says so. Where a row's rules hold at the baseline, its
+greyed status (its module's reason, then the game's answer to its rules) leaves it out.
+Where they do not, the status at the baseline may be the needed row's doing (the DLSS model
+row is greyed while DLSS does not draw, the FSR library while FSR does not, anti-aliasing
+while an upscaler does), so the row is planned and its line says
+`greyed at the baseline (<reason>): checked once the rows it needs are set`; a reason of its
+own that survives the change (the FSR library with `NVF_FFX_API=0`) shows only when the
+measuring run sets it, which then lists the variant as `still greyed once the rows it needs
+are set: <reason>`. For a row whose rules the game answers itself
+(`nvf_play::settings::set_needs_in_game`: eye adaptation, terrain parallax, Sun shafts) the
+checked reason is that answer, not only its module's: it may hold whatever the needed rows
+say (Sun shafts yield to the light in the air). A needed row that is on at the baseline but
+greyed itself (its own reason, or a rule of its own that fails) leaves its dependant out,
+`needs <row>, which is on but greyed here: <reason>`: what it switches does not draw, so a
+change under it would read as costing nothing.
+
+[design] Rows read once at the start (`nvf_play::settings::set_applies_at_start`): Smooth
+terrain, Authored materials, Reflections on authored materials, Physical lighting,
+Subsurface scattering and Occlusion culling (the HUD and menu scale rows and the reports'
+Send row, which the sweep does not take, are marked too). A test fails while a row's note
+says it takes effect at the next start (or after a restart) and the row is not marked, and
+the reverse: over the benchmark's rows, and over the scale rows in nvf-play; the reports' row
+is marked but under no test. The short run lists these rows as `needs a restart; measured in
+the long run`, and a live row that needs one of them as `needs <row>, which needs a restart;
+measured in the long run`; the long run plans them, and every row that needs one of them, in
+a process of its own, against a baseline measured the same way. Anisotropic filtering counts
+as one too: it applies to the textures loaded after the change, so a process that switches it
+measures the ones it loaded before. The short run gives it, and a row that needs it, that
+reason (`needs Anisotropic filtering, which applies to textures loaded after the change;
+measured in the long run`), not a restart.
+
+[design] The Upscaler row's choices are held to what draws in this run, by the rule
+`upscaler::resolve` uses (`sweep.rs` `upscaler_reach`): FSR 3.1 or SGSR 2 where they cannot
+run here (the row itself holds only DLSS and SGSR 2 out of reach, so FSR would otherwise be
+planned and measured as native drawing), and DLSS while Streamline was not loaded at the start
+(`DLSS needs a restart in this run (Streamline was not loaded at the start); measured in the
+long run`), where picking it changes nothing until a restart. The session is the upscaler
+status's once the first frame made it; the plan of `--benchmark-sweep-plan`, printed before
+that, reads the FSR and SGSR 2 supports as they stand at `PostStartup`, a support not decided
+yet counting as there [hypothesis: whether they are decided by then is not checked; a measured
+run plans after warm-up, so it is not affected]. The measuring run checks
+again after each change: a variant whose upscaler request does not draw, unlike the
+baseline's, is listed as `the upscaler asked for does not draw: ...` and not ranked.
+
+| Left out | Why |
+| --- | --- |
+| Quality preset | It sets other rows |
+| World decal limit | Decals come from shots and blasts, and a benchmark fires none |
+| Actor distance | A sweep's scenes draw no actors |
+| The rows `BENCHMARK_ABSENT` lists (head tracking, feet follow the ground, the sky clock) | Their reasons there ([Stored settings](#stored-settings)) |
+| A list that asks to be kept | It changes the window |
+| A row greyed in this run, a choice out of reach | The registry's reason |
+| A choice that is an action (Download DLSS…) | An action, not a setting |
+| A row the layout names that no module registers in the run | Said so |
+| Display: Screen | The window is the benchmark's own (`--size`) |
+| Display: Frame Rate | A benchmark paces its own frames, uncapped, and runs none of the play mode's physics |
+| Display: Frame Generation and Latency | No generated frames; latency reduction changes when input shows, which a sweep does not measure |
+| Display: Interface, Colours | What a benchmark does not draw |
+| Display: Performance Overlay | Its rows are not registered in a benchmark: the overlay stays as `--benchmark-overlay` sets it (drawn by default) in every measurement |
+
+The table is `benchmark/sweep.rs` (`SWEEP_ABSENT`, `SWEEP_FRESH`, `DISPLAY_HEADINGS`) over
+settings.rs `BENCHMARK_ABSENT`. A test keeps every row the sweep takes in the plan exactly
+once, swept or left out with one reason, in both runs; it fails for a Display heading with no
+decision, a stale `DISPLAY_HEADINGS` entry or a layout row no benchmark registers, not for a
+new Graphics row, which is swept. Another keeps each key of `SWEEP_ABSENT` and `SWEEP_FRESH`
+a row the sweep takes.
+
+[design] The plan prints each variant in order (`variant 3: bloom = On (Bloom; baseline
+Off), against the baseline`, with the needed rows, the variant it is compared with and
+`in a process of its own` where so), then each row or choice left out with its reason, each
+Display heading left out, a counts line (`sweep plan: N variants (R references, F in a
+process of their own), …`) and an estimate: per scene and pass its variants and the
+baselines between them, a baseline at the start and after every four variants (and as many
+again for the variants in processes of their own), times the scenes and passes. The
+estimate counts measurements, not minutes. Each reference is placed before the variants
+compared with it, whatever the merges above left, so a run measures it first.
+
+### Measuring the short run
+
+[design, #5229] `--benchmark-sweep` starts one engine process on `goodsprings-day`, a
+benchmark job with the rows registered as for the plan, and loads and warms up as a
+benchmark scene does. Then, instead of the camera path, the camera stands at the scene's
+first key, posed there every frame as a measured path poses it, so no key or mouse input
+moves the view (runtime.rs `Phase::Sweep`). The performance overlay is drawn in every window
+as `--benchmark-overlay` sets it (drawn by default), and both report files say which.
+`benchmark/sweep_run.rs` plans the sweep from the
+rows as they stand (the upscaler's status exists by then) and walks its steps: a baseline,
+four variants, a baseline, and so on, ending with a baseline. For each step:
+
+1. The variant's rows are set in order, the rows it needs first, each as a change on the
+   page sets it (`nvf_play::settings` `flip`, `pick`, `set_slider`, logged `settings: <key>
+   <value>`). A row the registry refuses (greyed, a choice out of reach) leaves the variant
+   `not measured` with the reason.
+2. It waits until at least 1 s has passed since the change (`SETTLE_MIN`), the world has
+   been at rest for 0.5 s (`REST_HOLD`) and the pipeline gate has reported two render frames
+   since it came to rest and none pending. At rest (`sweep_run.rs` `still_busy`) means each
+   module's own word for nothing under way: no loaded cell spawning or fading, the
+   full-detail ring's cells all drawn and staying with none read, spawned or despawned
+   (`FullDetailRing::at_rest`), no distant LOD chunk being generated, and the distant
+   objects either every wanted cell drawn at rest or, off, every cell faded out and
+   despawned (`DistantState::at_rest`). The same checks run after a row is put back, since
+   the next step settles before its window. 60 s without that leaves the variant not
+   measured, naming what was still busy (a baseline that does not settle ends the run). A variant whose
+   upscaler request does not draw is not measured only when what does not draw differs from
+   the baseline's: a stored request this machine cannot draw, left as it is, skips nothing.
+3. A window of 3 s: runtime.rs keeps each frame as it keeps a measured frame (frame time, the
+   split clock's main-thread and render-thread time) and the GPU samples recorded inside it
+   (the whole frame, `zz:wall`, and each pass), waiting 0.5 s after it for late timestamps.
+   A window in which the gate counted a pipeline pending, or a new pipeline was asked for
+   (read until the drain ends, for the main world's reading may be a frame or two old), or
+   in which the world stopped being at rest, is measured again, up to twice; a third such
+   window is kept and marked `a pipeline still compiled` or `the world still loaded
+   something` (`compiled`, `loading` in `sweep.json`).
+4. The rows go back to their baseline values, the last set first.
+
+After the main pass's last baseline, each variant whose one window reads real in some time
+(by the main pass's baselines: `sweep_report.rs` `to_confirm`) is **measured again**, the
+same way (set, settle, a fresh window, put back), four at a time with a baseline after each
+four [design, #5229]. A confirmation is a variant like the others for the ceiling: none
+begins after the deadline. It costs a step (about 4.5 to 6 s) per row that read real and a
+baseline per four of them; in the VM's runs at 222d731ae 0, 2 and 10 rows read real in some
+column (main-thread and render-thread jitter among them), so 0 to about 70 s on top of their
+337 s of measuring, within the deadline [observed: the rows and step lengths of those runs].
+With the robust noise below, 16, 15 and 23 rows a run were measured twice in the VM's runs
+at 2ee646de0, and the measuring took 426 to 472 s against 337 s, so about 90 to 135 s for
+the confirmation, within the deadline [observed: 2026-12-04, VM, three runs at 2ee646de0].
+
+The short run's **stated ceiling is ten minutes** from the engine process's launch, its
+loading and warm-up included (`sweep_run.rs` `CEILING`). After 9 min 30 s (`DEADLINE`) no
+variant begins, a variant still settling is put back, no window is measured again, and every
+variant left is listed as `the short run's ten-minute ceiling was reached first`; then only
+the last baseline is measured, with a 10 s settle limit counted from the deadline (it is left
+out of the results if it does not settle). What can run after the deadline is a window under
+way and that baseline, 17 s at most (`AFTER_DEADLINE`), so the process writes its results
+before ten minutes, well before the driver stops a job at fifteen (`deadline`), which would
+lose them. A unit test holds these numbers together. A step takes about 4.5 s (1 s settle at
+the least, 3 s window, 0.5 s drain); the measured length of a whole short run on the dev PC was
+about 5 min 50 s from launch [observed: 2026-12-04, below], before settling waited for the
+distant objects, which adds their loading and unloading to the steps that change them.
+
+[design] The noise rule: the **noise** per time (frame, GPU, main thread, render thread) is a
+baseline's standard deviation, estimated from the median absolute difference between two
+neighbouring baselines (measured one after the other a few variants apart) divided by
+0.6745 · √2, the median such difference for normal noise (`MEDIAN_DIFF_TO_SD`, 1.048).
+Neighbours, because each variant is compared with the median of the baselines around it,
+the two nearest before and the two nearest after (fewer at the ends), so one baseline caught
+off its usual value does not move every variant beside it, and the run's slow drift over
+minutes is no part of any comparison; the median, because one jumpy baseline window set the
+bar for a whole run under the rules before (the spread of all baselines, then the largest
+neighbour difference: frame noise 1.42 ms in one VM run from a single window, 0.34 ms in the
+next). A variant planned against a
+reference reads its change less the reference's change, both measured that way. A change is
+**real** when, in each of two windows, it is more than three times the noise and more than
+0.2 ms, and the two windows change it the same way (`confirmed`); the row then reads the mean of the
+two windows, and `sweep.json` keeps both measurements and each window's change. A time that
+one window reads real and the other does not reads `within noise, not confirmed`; one that
+no window reads real reads `within noise`. A row measured once is never real: if its window
+read real it says `not confirmed` with why (its second window was not measured, or it was
+real only by the whole run's noise and was never sent). With fewer than two baselines
+nothing is real. The table ranks the rows
+with a real change first, each part by cost, the larger of the frame and GPU change, dearest
+first.
+
+[design] The factor and what it lets through. A change from the median of four baselines
+has about 1.14 times a baseline's deviation, so three times the noise is about 2.6 of the
+change's: for normal noise an unchanged row's column reads real in one window about one time
+in 120 and in two agreeing windows about one in 28,000. The baselines are not normal: from
+the three VM runs at af0ac362e, each baseline taken as an unchanged variant against the
+median of its own four nearest neighbours, 16 of 208 windows (per column, the 0.2 ms floor
+applied) read real at three times the noise (8 of 64, 3 of 72, 5 of 72 by run), and about as
+many at 2.5 or 4 times: they are whole windows a millisecond or so off (a frame-time jump to
+9.1 or 9.9 ms, a GPU dip to 2.5 ms after a heavy row was put back), not a tail the factor
+trims [observed: recomputed from those runs' sweep.json]. About 8 % in one window is about
+0.3 % for two agreeing windows if the two are independent, so about 0.7 falsely confirmed
+columns among a run's 228 (57 rows, four columns) [hypothesis: the windows' independence].
+The factor is 3 for the normal case; the confirmation carries the jumpy windows.
+
+[observed: 2026-12-04, two runs on the dev PC] Two short runs one after the other (RTX 5070
+Ti, 1280 x 720, a fresh install's baseline, 57 variants and 16 baselines, about 5 min 50 s
+from launch to the report, 341 s and 332 s of measuring) agreed on Volumetric clouds (both
+choices), Full-detail scenery 9 x 9 and Screen-space bounce light as real GPU costs, and
+disagreed on Distant objects (8 and 12 cells) and Grass Off, real only in the first run, on
+a cold disk: the 12-cell variant read 6.1 ms of GPU against 2.2 ms in the second, and Grass
+Off, measured right after it, 4.9 ms against 1.9 ms. Its log shows the distant objects'
+models still arriving during the 12-cell window and `distant objects: off, 0 cells left`
+only a second into the next step's settle, which waited on `Streamer::settled` (set once
+when the start's cells are in) and the pipeline gate, neither of which sees the distant
+objects. Settling now waits for them, the ring and the loaded cells' fades as above. The
+same runs' frame, main-thread and render-thread times moved by about 1 ms from one baseline
+to the next (frame noise 3.68 ms and 1.76 ms by the first rule, 2.62 ms and 1.45 ms by
+neighbouring differences): at about 4 to 5 ms a frame with the GPU at about 2 ms, those
+times are the processor's and jitter from window to window, so the GPU column is the one
+these runs could rank by.
+
+[observed: 2026-12-04, VM, three runs at af0ac362e; recomputed from their sweep.json] The
+measurements agreed (frame change: Sun shadows Off −0.99 / −0.82 / −0.91 ms, Shadow distance
+0 % −1.10 / −0.85 / −0.95, FSR 3.1 +0.58 / +0.62 / +0.58, SSGI On +0.98 / +0.74 / +1.53);
+the verdicts did not, because the largest neighbour difference set the noise (frame 1.42 /
+0.34 / 0.61 ms): run 1 found nothing real, run 2 confirmed Object distance 10 %, Sun shadows
+Off and Shadow distance 0 %, run 3 confirmed SSGI. Recomputed with the robust noise and the
+factor of 3 (frame noise 0.16 / 0.14 / 0.14 ms, GPU 0.11 / 0.06 / 0.07), the same windows
+give, where a row had two windows (only the rows the old rule sent): run 2 confirms Object
+distance 10 %, Sun shadows Off, Shadow distance 0 %, SSGI On and FSR 3.1, and does not
+confirm Ambient occlusion Performance, Desert haze On or Tree distance 2,500; run 3 confirms
+SSGI On, Water mirror Off, Ambient occlusion Performance, Anti-aliasing TAA and Full-detail
+scenery 9 x 9. Read real in one window and so sent to be confirmed, had the rule run: 14,
+17 and 14 rows, among them Sun shadows Off, Shadow distance 0 %, FSR 3.1 and Distant terrain
+and objects Off in all three runs. The runs with the new rule follow.
+
+[observed: 2026-12-04, VM, three runs at 2ee646de0] Three short runs with the robust noise
+and the confirmation (RTX 4080 SUPER, Ryzen 7 5700X, 1280 x 720, a fresh home and a cold
+cache each) took 462, 447 and 492 s from launch as timed outside the process (the engine's
+log spans 451, 446 and 490 s; the measuring 431, 426 and 472 s), with noise frame 0.16 /
+0.09 / 0.09 ms and GPU 0.06 / 0.04 / 0.06 ms, and measured 16, 15 and 23 rows twice. Real in
+all three runs: Sun shadows Off and Shadow distance 0 % (GPU among their times in all
+three), Full-detail scenery 9 x 9 (all four times in all three), Distant terrain and objects
+Off, Distant objects 12 cells (the main thread in all three, all four times in run 3),
+Upscaler FSR 3.1 (frame and render thread) and Tree distance 125,000 units (the main
+thread). In two of three: Light glow Off and Object distance 10 %. In run 3 only:
+Anti-aliasing TAA, Screen-space bounce light On, Upscaler SGSR 2, Upscaling mode Native AA
+and Ultra Performance, and Volumetric clouds High and Performance, most of them in the
+frame and render-thread times. Whether those are noise is not shown: run 3 was the longest
+and measured the most rows twice, and the VM's host does other work, so they may be real
+changes run 3 caught, or two windows that the host's load moved alike.
+
+[observed: 2026-12-04, VM, three runs at 222d731ae] With the progress fix, Distant objects
+12 cells came to rest and was measured in all three runs (GPU +0.29, +0.37 and +0.30 ms).
+The median change over all rows was +0.048, +0.027 and +0.026 ms of GPU (about +0.07 before
+the median reference); the GPU changes agreed from run to run and none crossed the GPU rule
+(noise 0.35 to 0.37 ms). Runs took 357 to 369 s. The frame column marked a row real in one
+run only, from single 3 s windows of CPU jitter: Cloud shadows On (+2.53 ms real in one run,
++0.69 and +0.02 in the others), Ambient occlusion Performance (+1.53 real in one, +1.53
+within noise in another whose frame noise was 0.98 ms, +0.36 in the third), Upscaler FSR
+3.1 (+0.62 real in one). This is why a real change is now confirmed by a second window.
+
+[observed: 2026-12-04, VM] Three short runs on the test VM (RTX 4080 SUPER, Ryzen 7 5700X,
+1280 x 720, a fresh home and a cold cache each, 415 to 461 s) agreed with each other: most
+rows' GPU changes matched within about 0.1 ms, and Distant objects 8 cells and Grass Off were
+no longer inflated once settling waited for the distant objects. Frames there are the
+processor's (about 8.6 ms a frame, the render thread about 8 ms, the GPU about 3 ms), so no
+row crossed the noise rule. Three things they showed:
+
+- Distant objects 12 cells never came to rest (`did not settle within 60 s`) in any run:
+  from 8 cells at rest the module published three cells more in 60 s, prepared no new model
+  and spent about 1.2 ms a frame. Its budget deadline counts from the system's start, and
+  starting lists, planning and spawning each checked it before their first item, so with
+  the frame's earlier work over the budget nothing began [hypothesis until a run confirms
+  it]. They now take at least one item a frame (distant_objects.rs module notes), and a
+  settle that waits on the distant objects logs, every 10 s and in its timeout, which part
+  of their work is under way (`DistantState::busy_reason`).
+- Rows that remove work read +0.15 to +0.4 ms of GPU where the baselines beside them dipped:
+  four of the sixteen baselines read about 0.3 ms under the rest, each the first after a row
+  with much to release or rebuild was put back (Volumetric clouds High, Full-detail scenery
+  9 x 9, Terrain height blending, Object distance 10 %), while rows between steady baselines
+  showed no such shift [hypothesis: the GPU's clocks after that work; not measured]. Over all
+  variants the median change was +0.07 ms against the two nearest baselines' mean and +0.05
+  to +0.06 ms against the median of the four nearest, the rule now.
+- Volumetric clouds High read +0.38 ms of GPU on the VM against +7 to +9 ms on the dev PC,
+  logged at the same quality (the same far buffer, 512 x 288, one ray in nine, quality 28).
+  It is not the sum: on the VM the passes' own times rose by about 0.3 ms (the trace +1.1 ms,
+  the opaque pass and the prepass −0.65 ms) and the frame did not lengthen, while on the dev
+  PC the frame grew with the GPU time (4.7 to 11.7 ms). Both read the same timestamps, so the
+  sweep reports what each GPU measured; why the trace costs five times more on the dev PC is
+  not known [hypothesis: the two GPUs' generations, and on the lightly loaded VM GPU, clocks
+  rising with the added work so the other passes run faster].
+
+[design] The engine process writes what it measured (the steps, the plan's variants and
+everything left out) to a hidden file in the output folder; the driver reads it, works out
+the noise and the ranking (`benchmark/sweep_report.rs`, plain data under unit tests), writes
+`sweep.json` and `sweep.md`, prints the table and logs `benchmark sweep complete: N rows
+measured, M not measured, S s: <folder>`. Neither file holds a path, a user name or a plugin
+name: the machine is its processor, GPU, backend and driver strings, the window's size, the
+scene and the look.
+
+[design] What the short run of this slice does not do, also listed in both files as not in
+this run: the long run; rows that take effect at the next start (each needs a process of its
+own, which comes with the long run, and is listed `needs a restart; measured in the long
+run`); uploading the report (#5090); a launcher entry. A run never writes the player's
+`NVForever.ini` (the rows are registered with no file to write, `setup_rows_only`) and never
+sends a player report (the job's process runs with `NVF_REPORTS=0`, and the driver sends
+nothing).
+
+### Sweep report schema 1
+
+`sweep.json`:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | 1 |
+| `engine_version`, `engine_revision`, `revision_unavailable` | The build, as a benchmark report records it |
+| `mode`, `baseline_source` | `short`; `defaults` or `stored` |
+| `scene`, `preset` | `goodsprings-day`; the look (`vanilla` unless `--graphics`) |
+| `machine` | `cpu`, `adapter`, `backend`, `driver`, `width_px`, `height_px` |
+| `window_s`, `duration_s` | Each window's length; the measuring's length (after warm-up) |
+| `overlay` | Whether the performance overlay was drawn in every window (`--benchmark-overlay`) |
+| `noise_factor`, `floor_ms` | 3 and 0.2: the rule above |
+| `baseline_rows` | Every row a benchmark reads, at the baseline, as the INI would keep it |
+| `baselines` | Each baseline measurement, in order |
+| `noise` | A baseline's standard deviation from the median neighbour difference, per time: `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` |
+| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurements` (one window, or two where the first read real), `window_deltas` (each window's change, with two), `delta` (per time, the windows' mean), `real` (per time, confirmed by both windows), `unconfirmed` (per time, real in one window only; written only when some time is), `confirmation` (what the second window said), `passes` (the three that moved most, ms), `remeasured`, `compiled`, `loading` |
+| `not_measured` | `key`, `choice`, `reason`: the plan's left-out rows and choices, and the run's |
+| `headings_left_out` | Display headings and why |
+| `out_of_scope` | What this run does not measure, and why |
+
+A measurement is `frames`, `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` (means
+over the window, ms) and `passes_ms` (each GPU pass's mean).
 
 ## Optional suites
 

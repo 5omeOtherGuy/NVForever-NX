@@ -495,6 +495,13 @@ pub struct RefExtra {
     /// from before this field with an actor set reads as set (`Game::talker`).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub talking_actor_set: bool,
+    /// A talking activator whose script-given talking actor is dead, and that a script's
+    /// force greet has already made speak for that actor (`Game::open_dialogue`): the
+    /// player's own talk to it does too from then on (a plain talk, not a script's force
+    /// greet: it opens the dead actor's greeting, as it would for a living one). Cleared
+    /// when a script sets another actor or none; kept if the same actor is set again.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub dead_voice: bool,
     /// SetCriticalStage (0 none, 1 goo start, 2 goo end, 3 disintegrate start, 4 end).
     #[serde(skip_serializing_if = "is_zero", default)]
     pub critical_stage: u16,
@@ -1236,6 +1243,8 @@ pub struct MenuPicks {
 pub struct BarterRequest {
     pub merchant: FormId,
     pub discount: i32,
+    /// The caller synchronously opened the script menu before the engine draws it.
+    pub opened_in_game: bool,
 }
 
 /// A script's request to raise the Pip-Boy on a page (`open`: its menu code, 1002
@@ -2194,6 +2203,9 @@ pub struct Game<'a> {
     /// On a co-op host: what its scripts gave the player around each completed quest, for
     /// the guests (`crate::coop_rewards`). Not saved.
     pub coop_rewards: crate::coop_rewards::RewardLedger,
+    /// The dead talking actor whose lines the conversation now running says through a
+    /// talking activator ([`Game::open_dialogue`]), so its death is not what ends it.
+    pub(crate) dead_through: Option<FormId>,
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
@@ -3394,6 +3406,7 @@ impl<'a> Game<'a> {
             coop_host_story: crate::coop::HostStory::default(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
+            dead_through: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
@@ -6108,6 +6121,17 @@ impl<'a> Game<'a> {
     /// hypothesis: a second menu replaces the first].
     pub fn open_menu(&mut self, code: u16) {
         if self.menu != Some(code) {
+            // ShowBarterMenu can reach this before the engine consumes its request.
+            // Prepare at dispatch so both callers see evaluated tiles in their handlers.
+            if matches!(code, menus::CONTAINER | menus::BARTER) {
+                let report = crate::ui_loading::prepare_opening(self, code);
+                for change in report.changes {
+                    tracing::info!("ui: {change}");
+                }
+                for warning in report.warnings {
+                    tracing::warn!("ui: {warning}");
+                }
+            }
             self.menu = Some(code);
             self.hud_cursor_menu_opened();
             self.emit(EventKind::MenuOpened { menu: code });
@@ -6354,13 +6378,12 @@ impl<'a> Game<'a> {
         let m = self.menu.take()?;
         self.other.jip9.invalidate_cursor_warp();
         if m == menus::TUTORIAL {
-            // The menu under it is the open one again (`Game::show_tutorial`).
+            // The underlying menu was open throughout the tutorial.
+            self.menu = self.menu_under.take();
             self.tutorial.clear();
             self.emit(EventKind::MenuClosed { menu: m });
             self.jip_menu_event("menuclose", m);
-            if let Some(under) = self.menu_under.take() {
-                self.open_menu(under);
-            } else if !self.boxes.is_empty() {
+            if self.menu.is_none() && !self.boxes.is_empty() {
                 self.open_menu(menus::MESSAGE);
             }
             return Some(m);

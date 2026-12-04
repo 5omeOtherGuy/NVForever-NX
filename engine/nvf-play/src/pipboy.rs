@@ -125,6 +125,10 @@ pub struct PointerSet;
 #[derive(SystemSet,Debug,Clone,Copy,PartialEq,Eq,Hash)]
 pub struct TouchPointerSet;
 
+/// The model's slot eligibility changed since the last pointer projection.
+#[derive(Resource, Default, PartialEq, Eq)]
+pub struct PointerPresentationChanged(pub bool);
+
 /// Hidden draws are arranged before the clip advances [design: nvforever/pipboy_arm.rs].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WarmSet;
@@ -1352,7 +1356,9 @@ pub(crate) fn drive_pointer(
     screen: Option<Res<PipBoyScreen>>,
     mut last: Local<Option<Vec2>>,
     mut spawned: Local<bool>,
-    (mut window_events, switching): (MessageReader<WindowEvent>, Option<Res<crate::pad::SwitchingInput>>),
+    (mut window_events, switching, presentation): (
+        MessageReader<WindowEvent>, Option<Res<crate::pad::SwitchingInput>>, Option<Res<PointerPresentationChanged>>,
+    ),
     mut out: MessageWriter<PointerInput>,
     mut aid: ResMut<PipBoyAid>,
     mut moved: ResMut<PointerMoved>,
@@ -1370,6 +1376,20 @@ pub(crate) fn drive_pointer(
     }
     let target = RenderTarget::Image(screen.target());
     let Some(target) = target.normalize(None) else { return };
+    if presentation.as_ref().is_some_and(|changed| changed.0) {
+        window_events.clear();
+        navigation.cancel();
+        aid.click = 0;
+        *last = None;
+        let position = Vec2::splat(-1.0);
+        if let Some(touch) = touch.as_deref_mut() {
+            touch.cancel();
+            touch.take_cancel();
+            out.write(PointerInput::new(touch_items::POINTER, Location { target: target.clone(), position }, PointerAction::Cancel));
+        }
+        out.write(PointerInput::new(PIPBOY_POINTER, Location { target, position }, PointerAction::Cancel));
+        return;
+    }
     if let Some(touch) = touch.as_deref_mut() {
         touch.session(&pip,&screen);
         if !touch_admission.allows_contact(touch.contact_id()) || physical_priority.as_ref().is_some_and(|p|p.active) {touch.cancel();navigation.cancel();}

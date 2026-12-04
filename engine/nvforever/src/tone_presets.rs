@@ -1141,13 +1141,25 @@ impl TonePresets {
         })
     }
 
-    /// Resolve the active `.cube` 3D LUT setting for the main world view (exact default / off
-    /// in studio, when bypassed, or on built-in presets).
-    pub fn effective_lut(&self, in_studio: bool) -> LutPreset {
-        if in_studio || self.bypassed || TonePreset::is_builtin_name(&self.active) {
-            return LutPreset::default();
+    /// The active file preset's `[lut]` when it names a `.cube` at a strength above 0, ignoring
+    /// A/B bypass and the creator studio (`lut.rs` keeps that LUT loaded while the pass is off).
+    /// `None` on built-in presets.
+    pub fn selected_lut(&self) -> Option<&LutPreset> {
+        if TonePreset::is_builtin_name(&self.active) {
+            return None;
         }
-        self.presets.iter().find(|p| p.name.eq_ignore_ascii_case(&self.active)).map_or_else(LutPreset::default, |p| p.lut.clone())
+        let p = self.presets.iter().find(|p| p.name.eq_ignore_ascii_case(&self.active))?;
+        Some(&p.lut).filter(|l| l.file.is_some() && l.strength > 0.0)
+    }
+
+    /// The `[lut]` applied to the main world view: [`Self::selected_lut`], or `None` inside the
+    /// creator studio or while bypassed.
+    pub fn effective_lut(&self, in_studio: bool) -> Option<&LutPreset> {
+        if in_studio || self.bypassed {
+            None
+        } else {
+            self.selected_lut()
+        }
     }
 
     /// Resolve time-of-day / interior lighting multipliers for the active preset (returns exact
@@ -1901,13 +1913,20 @@ mod tests {
         assert!(TonePreset::from_toml("format = 1\nname = \"Bad\"\n[lut]\nfile = \"not.png\"\n", "b").is_err());
         assert!(TonePreset::from_toml("format = 1\nname = \"Bad\"\nlut = 1\n", "b").is_err());
 
-        // Effective LUT returns default when in studio or bypassed.
+        // The effective LUT is off in the studio and while bypassed; the selected one stays (so
+        // lut.rs keeps it loaded), and a strength of 0 or a built-in preset selects none.
         let mut s = TonePresets::default();
         s.presets.push(p);
+        s.presets.push(TonePreset::from_toml("format = 1\nname = \"Zero\"\n[lut]\nfile = \"a.cube\"\nstrength = 0\n", "z").unwrap());
         assert!(s.pick("Film LUT"));
-        assert_eq!(s.effective_lut(false).file.as_deref(), Some("luts/mojave.cube"));
-        assert!(s.effective_lut(true).file.is_none());
+        assert_eq!(s.effective_lut(false).and_then(|l| l.file.as_deref()), Some("luts/mojave.cube"));
+        assert!(s.effective_lut(true).is_none());
         assert!(s.toggle_bypass().is_some());
-        assert!(s.effective_lut(false).file.is_none());
+        assert!(s.effective_lut(false).is_none());
+        assert_eq!(s.selected_lut().and_then(|l| l.file.as_deref()), Some("luts/mojave.cube"));
+        assert!(s.pick("Zero"));
+        assert!(s.selected_lut().is_none() && s.effective_lut(false).is_none());
+        assert!(s.pick(DEFAULT_NAME));
+        assert!(s.selected_lut().is_none());
     }
 }

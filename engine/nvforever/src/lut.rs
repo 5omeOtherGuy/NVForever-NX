@@ -12,7 +12,8 @@
 //!   `ImageSpaceGrade`).
 //! - On `Default`, bypassed presets, creator studio, or any preset with no LUT / strength 0,
 //!   the render pass returns immediately before opening a render pass (zero GPU cost and
-//!   bit-identical output).
+//!   bit-identical output). The loaded LUT and its texture stay across the A/B toggle and the
+//!   studio, so turning the pass back on costs no file read, parse or upload.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::core_pipeline::fullscreen_material::fullscreen_material_system;
@@ -318,7 +319,7 @@ fn read_cube_capped(base_dir: &Path, rel: &str, cap: u64) -> Result<CubeLut, Str
     if !std::fs::metadata(&canon_file).map_err(|e| format!("{clean}: {e}"))?.is_file() {
         return Err(format!("{clean}: not a file"));
     }
-    let file = std::fs::File::open(&canon_file).map_err(|e| format!("{clean}: {e}"))?;
+    let file = std::fs::File::open(canon_file).map_err(|e| format!("{clean}: {e}"))?;
     let mut bytes = Vec::new();
     file.take(cap.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| format!("{clean}: {e}"))?;
     if bytes.len() as u64 > cap {
@@ -339,16 +340,28 @@ pub struct PresetLut {
     pub size: f32,
 }
 
-#[derive(Resource, Default)]
-struct LutCache {
-    /// Currently loaded relative `.cube` path, file stamp, and uploaded GPU image + domain.
-    loaded_key: Option<(String, Option<(SystemTime, u64)>)>,
-    loaded_handle: Option<Handle<Image>>,
+/// A loaded `.cube`'s texture and what the shader needs to address it.
+struct LutTexture {
+    handle: Handle<Image>,
     domain_min: Vec3,
     domain_inv_span: Vec3,
     size: f32,
+}
+
+/// The `.cube` last loaded. Kept while the A/B toggle, the creator studio or a preset without
+/// a LUT turns the pass off, so turning it back on reads, parses and uploads nothing and the
+/// first frame back is graded; replaced only when a different path or a new file stamp is
+/// wanted (a texture of at most 65^3 x 8 bytes, about 2.2 MB, stays on the GPU meanwhile).
+#[derive(Resource, Default)]
+struct LutCache {
+    /// Relative path and file stamp last read, whether or not it loaded.
+    key: Option<(String, Option<(SystemTime, u64)>)>,
+    /// The last good texture and its relative path; a failed reload of the same path keeps it.
+    texture: Option<(String, LutTexture)>,
     /// Last logged failure `(rel, error)` so a broken `.cube` warns once until changed.
     last_error: Option<(String, String)>,
+    /// Whether the active preset names a `.cube`, whose stamp is then checked every 0.5 s.
+    watching: bool,
 }
 
 pub struct PresetLutPlugin;
@@ -380,7 +393,8 @@ fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 /// Sync the active preset's optional `.cube` 3D LUT onto the world camera (`FlyCam`).
-/// Does zero filesystem or GPU work when `Default` is active or no LUT file is referenced.
+/// Does no filesystem work while the active preset names no `.cube`; while the pass is off
+/// (A/B bypass, creator studio) the loaded texture stays and only the strength drops to 0.
 #[allow(clippy::too_many_arguments)]
 fn sync_preset_lut(
     presets: Option<Res<TonePresets>>,
@@ -398,8 +412,7 @@ fn sync_preset_lut(
     *was_studio = in_studio;
 
     let Some(presets) = presets else { return };
-    let has_loaded_lut = cache.loaded_key.is_some() || cache.last_error.is_some();
-    let poll_due = if has_loaded_lut {
+    let poll_due = if cache.watching {
         *poll_elapsed += time.as_deref().map_or(0.0, Time::delta_secs);
         if *poll_elapsed >= 0.5 {
             *poll_elapsed = 0.0;
@@ -416,67 +429,24 @@ fn sync_preset_lut(
         return;
     }
 
-    let lut_cfg = presets.effective_lut(in_studio);
-    let want = match lut_cfg.file.as_deref() {
-        Some(rel) if lut_cfg.strength > 0.0 => {
-            if let Some(home) = fnv_install::EngineHome::default_root() {
-                let base = presets_dir(&home);
-                let stamp = validate_lut_rel_path(rel).ok().and_then(|c| file_stamp(&base.join(&c)));
-                let key = (rel.to_string(), stamp);
-                if cache.loaded_key.as_ref() != Some(&key) {
-                    match read_cube_under(&base, rel) {
-                        Ok(parsed) => {
-                            let size = parsed.size as f32;
-                            let domain_min = Vec3::from_array(parsed.domain_min);
-                            let domain_inv_span = Vec3::from_array(parsed.domain_inv_span());
-                            let handle = images.add(parsed.to_image());
-                            info!(
-                                "visual preset LUT: loaded {} ({}x{}x{}, strength {:.0}%)",
-                                rel,
-                                parsed.size,
-                                parsed.size,
-                                parsed.size,
-                                lut_cfg.strength * 100.0
-                            );
-                            cache.loaded_key = Some(key);
-                            cache.loaded_handle = Some(handle);
-                            cache.domain_min = domain_min;
-                            cache.domain_inv_span = domain_inv_span;
-                            cache.size = size;
-                            cache.last_error = None;
-                        }
-                        Err(err) => {
-                            let err_key = (rel.to_string(), err.clone());
-                            if cache.last_error.as_ref() != Some(&err_key) {
-                                warn!("visual preset LUT: could not load {rel}: {err}");
-                                cache.last_error = Some(err_key);
-                            }
-                            cache.loaded_key = Some(key);
-                            cache.loaded_handle = None;
-                            cache.size = 0.0;
-                        }
-                    }
-                }
-                PresetLut {
-                    image: cache.loaded_handle.clone(),
-                    domain_min: cache.domain_min,
-                    domain_inv_span: cache.domain_inv_span,
-                    strength: if cache.loaded_handle.is_some() { lut_cfg.strength } else { 0.0 },
-                    size: cache.size,
-                }
-            } else {
-                PresetLut::default()
+    let active = presets.effective_lut(in_studio).is_some();
+    let selected = presets.selected_lut().and_then(|l| Some((l.file.as_deref()?, l.strength)));
+    cache.watching = selected.is_some();
+    let want = match selected {
+        Some((rel, strength)) => {
+            refresh_cache(&mut cache, &mut images, rel, strength);
+            match cache.texture.as_ref().filter(|(r, _)| r == rel) {
+                Some((_, t)) => PresetLut {
+                    image: Some(t.handle.clone()),
+                    domain_min: t.domain_min,
+                    domain_inv_span: t.domain_inv_span,
+                    strength: if active { strength } else { 0.0 },
+                    size: t.size,
+                },
+                None => PresetLut::default(),
             }
         }
-        _ => {
-            if cache.loaded_key.is_some() || cache.loaded_handle.is_some() {
-                cache.loaded_key = None;
-                cache.loaded_handle = None;
-                cache.last_error = None;
-                cache.size = 0.0;
-            }
-            PresetLut::default()
-        }
+        None => PresetLut::default(),
     };
 
     for (entity, existing) in &mut cams {
@@ -493,6 +463,50 @@ fn sync_preset_lut(
             }
             None => {
                 commands.entity(entity).insert(want.clone());
+            }
+        }
+    }
+}
+
+/// Read, parse and upload `rel` when its path or file stamp differs from the last read (a new
+/// file, a pick of a preset naming another file, or a save on disk). This runs on the main
+/// thread. A failed read warns once per error and keeps the last good texture of the same
+/// path on screen.
+fn refresh_cache(cache: &mut LutCache, images: &mut Assets<Image>, rel: &str, strength: f32) {
+    let Some(home) = fnv_install::EngineHome::default_root() else { return };
+    let base = presets_dir(&home);
+    let stamp = validate_lut_rel_path(rel).ok().and_then(|c| file_stamp(&base.join(c)));
+    if cache.key.as_ref().is_some_and(|(r, s)| r == rel && *s == stamp) {
+        return;
+    }
+    cache.key = Some((rel.to_string(), stamp));
+    match read_cube_under(&base, rel) {
+        Ok(parsed) => {
+            info!(
+                "visual preset LUT: loaded {} ({}x{}x{}, strength {:.0}%)",
+                rel,
+                parsed.size,
+                parsed.size,
+                parsed.size,
+                strength * 100.0
+            );
+            let texture = LutTexture {
+                domain_min: Vec3::from_array(parsed.domain_min),
+                domain_inv_span: Vec3::from_array(parsed.domain_inv_span()),
+                size: parsed.size as f32,
+                handle: images.add(parsed.to_image()),
+            };
+            cache.texture = Some((rel.to_string(), texture));
+            cache.last_error = None;
+        }
+        Err(err) => {
+            let err_key = (rel.to_string(), err.clone());
+            if cache.last_error.as_ref() != Some(&err_key) {
+                warn!("visual preset LUT: could not load {rel}: {err}");
+                cache.last_error = Some(err_key);
+            }
+            if cache.texture.as_ref().is_some_and(|(r, _)| r != rel) {
+                cache.texture = None;
             }
         }
     }
@@ -571,10 +585,13 @@ fn prepare_lut(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<LutPipelines>,
-    views: Query<(Entity, &ExtractedView, &PresetLut)>,
+    views: Query<(Entity, &ExtractedView, &PresetLut, Option<&LutPipelineId>)>,
 ) {
-    for (entity, view, lut) in &views {
-        if lut.strength <= 0.0 || lut.image.is_none() || lut.size < MIN_LUT_SIZE as f32 {
+    // The strength is not looked at: a loaded LUT keeps its pipeline ready while the pass is
+    // off (A/B bypass), so turning it back on draws on the first frame. `lut_pass` does no GPU
+    // work at strength 0.
+    for (entity, view, lut, have) in &views {
+        if lut.image.is_none() || lut.size < MIN_LUT_SIZE as f32 {
             continue;
         }
         let format = view.target_format;
@@ -590,7 +607,9 @@ fn prepare_lut(
                 id
             }
         };
-        commands.entity(entity).insert(LutPipelineId(id, format));
+        if have.is_none_or(|h| h.0 != id || h.1 != format) {
+            commands.entity(entity).insert(LutPipelineId(id, format));
+        }
     }
 }
 

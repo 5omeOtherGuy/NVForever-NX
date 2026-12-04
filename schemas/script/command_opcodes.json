@@ -3211,6 +3211,26 @@
   "TTW_CRC32": 14341,
   "TTW_GetPlugins": 14342,
   "TTW_GetEquippedWeaponSkill": 14343,
-  "TTW_EnableRadioFix": 14344
+  "TTW_EnableRadioFix": 14344,
+  "DrvGetPlayerVehicle": 17123,
+  "DrvGetVehicleHealth": 17124,
+  "DrvGetFuel": 17125,
+  "DrvHasVehicleFault": 17139,
+  "IsDriving": 17146,
+  "IsRiding": 17147,
+  "DrvGetActorVehicle": 17148,
+  "DrvGetVehicleDriver": 17149,
+  "IsPassenger": 17150,
+  "IsInVehicle": 17151,
+  "DrvGetVehicleType": 17153,
+  "DrvGetPassengerCount": 17154,
+  "DrvGetPassenger": 17155,
+  "DrvGetVehicleSpeed": 17156,
+  "IsEngineRunning": 17157,
+  "IsVehicleLocked": 17158,
+  "IsVehicleOccupied": 17159,
+  "IsVehicleWrecked": 17160,
+  "DrvGetVehicleCondition": 17161,
+  "DrvGetFuelCapacity": 17162
  }
 }

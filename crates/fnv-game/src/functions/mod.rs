@@ -767,6 +767,27 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1227, "FadeSFX", Impl(fo3::fade_sfx)),
             (0x1231, "KillQuestUpdates", Impl(fo3::kill_quest_updates)),
             (0x116F, "GetLastPlayerAction", Impl(fo3::get_last_player_action)),
+            // New Vegas Drivables 1.0.2 status queries.
+            (0x42E3, "DrvGetPlayerVehicle", Impl(crate::drivables_state::query)),
+            (0x42E4, "DrvGetVehicleHealth", Impl(crate::drivables_state::query)),
+            (0x42E5, "DrvGetFuel", Impl(crate::drivables_state::query)),
+            (0x42F3, "DrvHasVehicleFault", Impl(crate::drivables_state::query)),
+            (0x42FA, "IsDriving", Impl(crate::drivables_state::query)),
+            (0x42FB, "IsRiding", Impl(crate::drivables_state::query)),
+            (0x42FC, "DrvGetActorVehicle", Impl(crate::drivables_state::query)),
+            (0x42FD, "DrvGetVehicleDriver", Impl(crate::drivables_state::query)),
+            (0x42FE, "IsPassenger", Impl(crate::drivables_state::query)),
+            (0x42FF, "IsInVehicle", Impl(crate::drivables_state::query)),
+            (0x4301, "DrvGetVehicleType", Impl(crate::drivables_state::query)),
+            (0x4302, "DrvGetPassengerCount", Impl(crate::drivables_state::query)),
+            (0x4303, "DrvGetPassenger", Impl(crate::drivables_state::query)),
+            (0x4304, "DrvGetVehicleSpeed", Impl(crate::drivables_state::query)),
+            (0x4305, "IsEngineRunning", Impl(crate::drivables_state::query)),
+            (0x4306, "IsVehicleLocked", Impl(crate::drivables_state::query)),
+            (0x4307, "IsVehicleOccupied", Impl(crate::drivables_state::query)),
+            (0x4308, "IsVehicleWrecked", Impl(crate::drivables_state::query)),
+            (0x4309, "DrvGetVehicleCondition", Impl(crate::drivables_state::query)),
+            (0x430A, "DrvGetFuelCapacity", Impl(crate::drivables_state::query)),
         ]
     };
     REGISTRY

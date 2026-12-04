@@ -47,6 +47,7 @@ mod dialogue;
 mod coop_encounters;
 mod coop_kills;
 mod difficulty;
+mod drivables_status_queries;
 mod effect_updates;
 mod experience;
 mod explosion_overrides;

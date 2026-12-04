@@ -81,17 +81,28 @@ pub const SKY_MARCH_STEPS: usize = 32;
 /// (about +6.3 degrees) [design: a look choice]. Also in sky.wesl `twilight_glow` and
 /// physical_aerial_lut.wesl (test `shared_literals_match_the_shaders`).
 pub const TWILIGHT_GATE: [f32; 4] = [-0.11, -0.01, 0.015, 0.11];
-/// Gain on the weather's Horizon colour in the twilight glow's horizon band
+/// Gain on [`TwilightColours::horizon`] in the twilight glow's horizon band
 /// ([`twilight_glow`]) [design: a look choice to fit by picture; in a CPU simulation of this
-/// sky with an AgX curve (2026-12-04) about 3.7 keeps the band as bright as the fixed peach
-/// colour it replaces, at 19:57 in NVWastelandClear]. Raise it for a brighter horizon at
-/// dusk; lower it to let more of the physical sky's own orange show. Also in sky.wesl.
-pub const TWILIGHT_HORIZON_GAIN: f32 = 3.5;
-/// Gain on the same colour in the twilight glow's upper arch (view elevation sine about
-/// 0.02 to 0.78) [design: a look choice to fit by picture]. Lower it for a darker upper sky
-/// at dusk (more contrast with the horizon band), raise it for a paler, brighter one. Also
-/// in sky.wesl.
-pub const TWILIGHT_ARCH_GAIN: f32 = 1.0;
+/// sky with an AgX curve (2026-12-04, NVWastelandClear at 19:57, preset sky 1.7 and
+/// saturation 1.32) 1.4 gives a peach band of hue 24-27, saturation 0.19]. Raise it for a
+/// brighter, paler horizon at dusk; lower it to let more of the physical sky's own orange
+/// show. Also in sky.wesl.
+pub const TWILIGHT_HORIZON_GAIN: f32 = 1.4;
+/// Gain on [`TwilightColours::upper`] in the twilight glow's upper arch (view elevation sine
+/// about 0.02 to 0.78) [design: a look choice to fit by picture; in the same simulation 0.5
+/// gives an upper sky of saturation 0.11-0.13]. Lower it for a darker, bluer upper sky at
+/// dusk (more contrast with the horizon band), raise it for a paler, more lilac one. Also in
+/// sky.wesl.
+pub const TWILIGHT_ARCH_GAIN: f32 = 0.5;
+
+/// The weather's colours the twilight glow takes (linear, times the sky's display scale;
+/// sky.rs `SkyState::twilight_colours`): `horizon` for the horizon band, `upper` for the
+/// arch above it. Zero (the default) gives no glow.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TwilightColours {
+    pub horizon: Vec3,
+    pub upper: Vec3,
+}
 
 /// Mie scattering coefficient (km⁻¹) by weather `clearness` in `0..=1`: [`MIE_HAZY`] at 0,
 /// [`MIE_CLEAR`] at 1, linear between. Both ends are look choices fitted by picture, not
@@ -494,20 +505,20 @@ pub fn twilight_gate(sun_y: f32, clearness: f32) -> f32 {
 
 /// The twilight glow toward `dir` (Bevy axes), added to [`eval_physical_sky`] where the dome
 /// is drawn or stood in for (sky.wesl `twilight_glow`, sky.rs `SkyState::physical_dome`,
-/// `physical_horizon_color`, physical_ibl.rs). Its colour is the weather's own: `horizon`,
-/// the weather's Horizon colour now (linear, times the sky's display scale; sky.rs
-/// `SkyState::twilight_horizon`), not a fixed tint. Its shape is a look choice, not computed
-/// by the scattering integral [design]: a horizon band (view elevation sine below 0.24,
-/// brighter on the sun's side) times [`TWILIGHT_HORIZON_GAIN`] and an arch (view elevation
-/// sine about 0.02 to 0.78) times [`TWILIGHT_ARCH_GAIN`], both times [`twilight_gate`]. So it
-/// is zero by day, at night and with a black `horizon`.
+/// `physical_horizon_color`, physical_ibl.rs). Its colours are the weather's own
+/// ([`TwilightColours`], sky.rs `SkyState::twilight_colours`), not fixed tints. Its shape is
+/// a look choice, not computed by the scattering integral [design]: a horizon band (view
+/// elevation sine below 0.24, brighter on the sun's side) in `colours.horizon` times
+/// [`TWILIGHT_HORIZON_GAIN`] and an arch (view elevation sine about 0.02 to 0.78) in
+/// `colours.upper` times [`TWILIGHT_ARCH_GAIN`], both times [`twilight_gate`]. So it is zero
+/// by day, at night and with black colours.
 ///
 /// Why it is there: with the sun within a few degrees of the horizon the scattering integral
 /// alone gives a saturated orange-red horizon and a blue upper sky; the painted glow it
 /// replaces (2026-12-04) used three fixed colours, and its mauve arch outweighed the
 /// scattering four to six times above 8 degrees, so the upper sky came out a flat magenta
 /// [observed: CPU simulation of this sky, NVWastelandClear at 19:57].
-pub fn twilight_glow(dir: Vec3, sun_dir: Vec3, clearness: f32, horizon: Vec3) -> Vec3 {
+pub fn twilight_glow(dir: Vec3, sun_dir: Vec3, clearness: f32, colours: TwilightColours) -> Vec3 {
     let s = sun_dir.normalize_or(Vec3::Y);
     let twilight = twilight_gate(s.y, clearness);
     if twilight <= 0.0 {
@@ -520,7 +531,8 @@ pub fn twilight_glow(dir: Vec3, sun_dir: Vec3, clearness: f32, horizon: Vec3) ->
     let horizon_band = (1.0 - smoothstep(0.0, 0.24, mu_v)).powf(1.35);
     let arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
     let sun_az = 0.65 + 0.35 * (0.5 + 0.5 * cos_t);
-    let glow = horizon.max(Vec3::ZERO) * ((TWILIGHT_HORIZON_GAIN * horizon_band * sun_az + TWILIGHT_ARCH_GAIN * arch) * twilight);
+    let glow = colours.horizon.max(Vec3::ZERO) * (TWILIGHT_HORIZON_GAIN * horizon_band * sun_az * twilight)
+        + colours.upper.max(Vec3::ZERO) * (TWILIGHT_ARCH_GAIN * arch * twilight);
     below_horizon(glow, d.y)
 }
 
@@ -816,28 +828,31 @@ mod tests {
     #[test]
     fn twilight_glow_takes_the_weathers_colour_within_its_gate() {
         let peach = Vec3::new(0.6, 0.45, 0.35);
+        let lilac = Vec3::new(0.35, 0.3, 0.42);
+        let colours = TwilightColours { horizon: peach, upper: lilac };
         let level = |y: f32| Vec3::new(0.0, y, -(1.0 - y * y).max(0.0).sqrt());
         assert_eq!(twilight_gate(0.5, 1.0), 0.0, "by day");
         assert_eq!(twilight_gate(-0.3, 1.0), 0.0, "at night");
         assert_eq!(twilight_gate(0.0, 1.0), 1.0, "at sunset");
         assert_eq!(twilight_gate(0.0, 0.25), 0.25, "times clearness");
         let horizon_away = Vec3::new(0.0, 0.02, 1.0).normalize();
-        assert_eq!(twilight_glow(horizon_away, level(0.5), 1.0, peach), Vec3::ZERO);
-        assert_eq!(twilight_glow(horizon_away, level(-0.3), 1.0, peach), Vec3::ZERO);
-        assert_eq!(twilight_glow(horizon_away, level(0.0), 1.0, Vec3::ZERO), Vec3::ZERO);
-        let away = twilight_glow(horizon_away, level(0.0), 1.0, peach);
-        let toward = twilight_glow(Vec3::new(0.0, 0.02, -1.0).normalize(), level(0.0), 1.0, peach);
-        let zenith = twilight_glow(Vec3::Y, level(0.0), 1.0, peach);
-        let arch = twilight_glow(Vec3::new(0.0, 0.5, 1.0).normalize(), level(0.0), 1.0, peach);
-        // The weather's hue: every glow is the colour times one factor.
-        for g in [away, toward, arch] {
-            let k = g.x / peach.x;
-            assert!(k > 0.0 && (g - peach * k).abs().max_element() < 1e-5, "{g} is not the weather's colour");
+        assert_eq!(twilight_glow(horizon_away, level(0.5), 1.0, colours), Vec3::ZERO);
+        assert_eq!(twilight_glow(horizon_away, level(-0.3), 1.0, colours), Vec3::ZERO);
+        assert_eq!(twilight_glow(horizon_away, level(0.0), 1.0, TwilightColours::default()), Vec3::ZERO);
+        let away = twilight_glow(horizon_away, level(0.0), 1.0, colours);
+        let toward = twilight_glow(Vec3::new(0.0, 0.02, -1.0).normalize(), level(0.0), 1.0, colours);
+        let zenith = twilight_glow(Vec3::Y, level(0.0), 1.0, colours);
+        let arch = twilight_glow(Vec3::new(0.0, 0.5, 1.0).normalize(), level(0.0), 1.0, colours);
+        // The weather's hues: the band is the horizon colour times one factor, the arch the
+        // upper colour.
+        for (g, c) in [(away, peach), (toward, peach), (arch, lilac)] {
+            let k = g.x / c.x;
+            assert!(k > 0.0 && (g - c * k).abs().max_element() < 1e-5, "{g} is not the weather's colour {c}");
         }
-        assert!(toward.x > away.x && away.x > arch.x && arch.x > zenith.x, "toward {toward} away {away} arch {arch} zenith {zenith}");
+        assert!(toward.x > away.x, "brighter on the sun's side: toward {toward} away {away}");
         assert_eq!(zenith, Vec3::ZERO, "nothing straight up");
         // Below the horizon it takes the ground's tint, as the physical sky does.
-        let below = twilight_glow(Vec3::new(0.0, -0.3, 1.0).normalize(), level(0.0), 1.0, peach);
+        let below = twilight_glow(Vec3::new(0.0, -0.3, 1.0).normalize(), level(0.0), 1.0, colours);
         assert!(below.x < away.x && below.z / below.x < away.z / away.x, "{below}");
     }
 }

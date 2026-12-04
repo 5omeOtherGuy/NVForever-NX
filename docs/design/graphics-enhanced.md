@@ -4898,8 +4898,10 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   Atmospheric Scattering"; Hillaire 2020, "A Scalable and Production Ready Sky and
   Atmosphere Rendering Technique", for the model and the Earth and atmosphere radii].
   Within about 6 degrees of sunset and sunrise a twilight glow is added to it (a horizon
-  band, brighter on the sun's side, and a broad arch above), whose colour is the weather's
-  own Horizon colour times the sky's display scale and whose shape and gains
+  band, brighter on the sun's side, and a broad arch above), whose colours are the weather's
+  own at its sunset (or sunrise) key times the sky's display scale, the Horizon colour in
+  the band and the Fog colour in the arch (`SkyState::twilight_colours`; NVWastelandClear's
+  SkyUpper and SkyLower there are blue and gave a blue upper sky), and whose shape and gains
   (`atmo_luts.rs` `TWILIGHT_GATE`, `TWILIGHT_HORIZON_GAIN`, `TWILIGHT_ARCH_GAIN`) are look
   choices [design]. It replaced three fixed colours (peach, mauve, violet) on 2026-12-04:
   their mauve arch outweighed the scattering four to six times above 8 degrees, so the

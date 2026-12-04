@@ -38,10 +38,11 @@ struct SkyLight {
     // texture's middle, 0 for none; y the radius of that middle in the texture (uv); z the
     // factor on the sun texture outside the disc.
     disc: vec4<f32>,
-    // Physical lighting only (zero otherwise): rgb the colour of the twilight glow, the
-    // weather's Horizon colour now times the sky's display scale (sky.rs
-    // `SkyState::twilight_horizon`); w unused.
+    // Physical lighting only (zero otherwise): rgb the colour of the twilight glow's horizon
+    // band and (`twilight_upper`) of its arch, the weather's own (sky.rs
+    // `SkyState::twilight_colours`); w unused.
     twilight: vec4<f32>,
+    twilight_upper: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -213,17 +214,17 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
 // Gains of the twilight glow's horizon band and upper arch on the weather's colour: look
 // choices to fit by picture, the same as atmo_luts.rs `TWILIGHT_HORIZON_GAIN` and
 // `TWILIGHT_ARCH_GAIN` (test `shared_literals_match_the_shaders`) [design].
-const TWILIGHT_HORIZON_GAIN: f32 = 3.5;
-const TWILIGHT_ARCH_GAIN: f32 = 1.0;
+const TWILIGHT_HORIZON_GAIN: f32 = 1.4;
+const TWILIGHT_ARCH_GAIN: f32 = 0.5;
 
-// The twilight glow (atmo_luts.rs `twilight_glow`, number for number): `horizon`, the
-// weather's own Horizon colour times the sky's display scale (`sky.twilight`), in a horizon
-// band (view elevation sine below 0.24, brighter on the sun's side) and an arch (about 0.02
+// The twilight glow (atmo_luts.rs `twilight_glow`, number for number): the weather's own
+// colours (`sky.twilight`, `sky.twilight_upper`), `horizon` in a horizon band (view
+// elevation sine below 0.24, brighter on the sun's side) and `upper` in an arch (about 0.02
 // to 0.78), times a gate on the sun's elevation sine: zero below -0.11 (about -6.3 degrees)
 // and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015, times clearness. The shape
 // and gate are look choices, not computed by the scattering integral; the colour follows
 // the weather [design].
-fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>) -> vec3<f32> {
+fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>, upper: vec3<f32>) -> vec3<f32> {
     let s = normalize(sun_dir);
     let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clamp(clearness, 0.0, 1.0);
     if twilight <= 0.0 {
@@ -241,7 +242,8 @@ fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: ve
     let horizon_band = pow(1.0 - smoothstep(0.0, 0.24, mu_v), 1.35);
     let arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
     let sun_az = 0.65 + 0.35 * (0.5 + 0.5 * cos_t);
-    var glow = max(horizon, vec3<f32>(0.0)) * ((TWILIGHT_HORIZON_GAIN * horizon_band * sun_az + TWILIGHT_ARCH_GAIN * arch) * twilight);
+    var glow = max(horizon, vec3<f32>(0.0)) * (TWILIGHT_HORIZON_GAIN * horizon_band * sun_az * twilight)
+        + max(upper, vec3<f32>(0.0)) * (TWILIGHT_ARCH_GAIN * arch * twilight);
     if d.y < 0.0 {
         let ground_tint = smoothstep(0.0, 0.15, -d.y);
         glow = mix(glow, glow * vec3<f32>(0.30, 0.24, 0.17), ground_tint);
@@ -366,7 +368,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let moon_alpha = select(0.0, pow(a, 2.6), a > 1e-5);
             out.color = vec4(c.rgb * 4.5, moon_alpha);
         } else if sky.params.w > 1.5 {
-            let phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb);
+            let phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb);
             let scaled_base = select(base_rgb, base_rgb * sky.params.x, sky.params.z > 0.5);
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;

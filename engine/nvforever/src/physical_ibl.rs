@@ -84,10 +84,10 @@ enum IblParams {
         sun_dir: Vec3,
         flash: Vec3,
         clearness: f32,
-        /// The physical sky's twilight glow colour (sky.rs `SkyState::twilight_horizon`, the
-        /// weather's Horizon colour times the sky's display scale), added to the physical sky
-        /// table as the dome adds it (`atmo_luts::twilight_glow`).
-        twilight: Vec3,
+        /// The physical sky's twilight glow colours (sky.rs `SkyState::twilight_colours`, the
+        /// weather's own), added to the physical sky table as the dome adds them
+        /// (`atmo_luts::twilight_glow`).
+        twilight: crate::atmo_luts::TwilightColours,
     },
     Indoors {
         ambient: Vec3,
@@ -119,7 +119,7 @@ impl IblParams {
             let sun_color = Vec3::from_array(sky.physical_sun_color()) * sky.sun_scale();
             let sun_dir = sky.sun_dir().normalize_or(Vec3::Y);
             let flash = Vec3::from_array(sky.flash);
-            let twilight = sky.twilight_horizon();
+            let twilight = sky.twilight_colours();
             Self::Outdoors { zenith, mid, horizon, ambient, sun_color, sun_dir, flash, clearness, twilight }
         }
     }
@@ -132,7 +132,7 @@ impl IblParams {
                 Self::Outdoors { zenith: z2, mid: m2, horizon: h2, ambient: a2, sun_color: sc2, sun_dir: sd2, flash: f2, clearness: c2, twilight: t2 },
             ) => {
                 let d = |x: Vec3, y: Vec3| (x - y).abs().max_element() > 0.008;
-                d(z1, z2) || d(m1, m2) || d(h1, h2) || d(a1, a2) || d(sc1, sc2) || d(f1, f2) || d(t1, t2) || (c1 - c2).abs() > 0.02 || sd1.dot(sd2) < 0.9985
+                d(z1, z2) || d(m1, m2) || d(h1, h2) || d(a1, a2) || d(sc1, sc2) || d(f1, f2) || d(t1.horizon, t2.horizon) || d(t1.upper, t2.upper) || (c1 - c2).abs() > 0.02 || sd1.dot(sd2) < 0.9985
             }
             (
                 Self::Indoors { ambient: a1, dir_color: d1, dir_to_light: l1 },
@@ -696,7 +696,7 @@ fn clear_day_sun_sky_ratio(elevation_deg: f32) -> SunSkyRatio {
         sun_dir,
         flash: Vec3::ZERO,
         clearness,
-        twilight: Vec3::ZERO,
+        twilight: crate::atmo_luts::TwilightColours::default(),
     });
     let sky = convolve_diffuse(&env, Vec3::Y);
     let ratio = luma(sun) / luma(sky).max(1e-9);
@@ -955,7 +955,7 @@ mod tests {
             sun_dir: Vec3::Y,
             flash: Vec3::ZERO,
             clearness: 0.0,
-            twilight: Vec3::ZERO,
+            twilight: crate::atmo_luts::TwilightColours::default(),
         };
         let (diff_u, _) = build_cubemaps(pure_uniform);
         let env = CompiledEnvironment::new(pure_uniform);
@@ -972,7 +972,7 @@ mod tests {
             sun_dir: Vec3::new(0.0, 0.8, -0.6).normalize(),
             flash: Vec3::ZERO,
             clearness: 0.0,
-            twilight: Vec3::ZERO,
+            twilight: crate::atmo_luts::TwilightColours::default(),
         });
         let blue_irr = convolve_diffuse(&blue_sky, Vec3::Y);
         assert!(blue_irr.z > blue_irr.x, "chromatic sky zenith keeps cool sky fill above: {blue_irr}");
@@ -991,7 +991,7 @@ mod tests {
             sun_dir,
             flash: Vec3::ZERO,
             clearness: 0.0,
-            twilight: Vec3::ZERO,
+            twilight: crate::atmo_luts::TwilightColours::default(),
         };
         let (_, spec) = build_cubemaps(params);
         let data = spec.data.as_ref().unwrap();
@@ -1155,7 +1155,7 @@ mod tests {
             sun_dir: Vec3::new(0.0, 0.55, -0.835).normalize(),
             flash: Vec3::ZERO,
             clearness: 1.0,
-            twilight: Vec3::ZERO,
+            twilight: crate::atmo_luts::TwilightColours::default(),
         });
         assert!(env.sky_lut.is_some());
         let up_irr = convolve_diffuse(&env, Vec3::Y);
@@ -1195,7 +1195,7 @@ mod tests {
             sun_dir: Vec3::new(0.0, sun_y, -(1.0 - sun_y * sun_y).max(0.0).sqrt()),
             flash: Vec3::ZERO,
             clearness: 1.0,
-            twilight: Vec3::ZERO,
+            twilight: crate::atmo_luts::TwilightColours::default(),
         }
     }
 

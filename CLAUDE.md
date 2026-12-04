@@ -36,11 +36,14 @@ extender source read): `docs/design/extender-compat.md`, core tasks in
   2026-10-30; its policy admits leaked Xbox symbols and translated decompiled code). Its
   one past use, a cross-check of the animation schema, was redone from nif.xml and the
   data alone (LEGAL.md). nif.xml is documentation only (no codegen) to keep the licence open.
-- Strings the original shows that are not in the data files are not transcribed: the
-  load order's GMST wins, otherwise NVForever writes its own words (LEGAL.md). A name or
-  term the data files' own shown text already uses may be the label, spelled as the data
-  spells it, citing the record (owner decision 2026-11-06, #1740: "S.P.E.C.I.A.L.");
-  abbreviations or phrases seen only on the original's screen still get our own words.
+- Strings the original shows that are not in the data files: the load order's GMST wins.
+  Otherwise the label may be a term the data files' own shown text uses, spelled as the
+  data spells it, citing the record (owner decision 2026-11-06, #1740: "S.P.E.C.I.A.L."),
+  or a word seen on the original's screen in the running game, tagged `[observed: …]`
+  with where it was seen and checked in game (owner decision 2026-12-03, #5560);
+  otherwise our own words (LEGAL.md). Never text read out of `FalloutNV.exe` or another
+  game binary (strings tools, hex editors, disassemblers, memory dumps) or a bulk dump of
+  the built-in game-setting values.
 - NVForever never writes into the game folder or `Documents\My Games\FalloutNV`
   (`crates/fnv-install`, docs/design/install-layout.md).
 - Use the Rust ecosystem fully (owner decision); plan in docs/design/dependencies.md.

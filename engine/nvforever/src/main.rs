@@ -102,6 +102,7 @@ mod distant_lights;
 mod knockouts;
 mod coop;
 mod emote_play;
+mod puppet_pipboy;
 mod mate_heads;
 mod split;
 mod player_knockdown;
@@ -861,7 +862,7 @@ struct Args {
     pilot_given: bool,
     /// The pilot's player can be hurt and runs out of ammunition (god mode is on for
     /// the pilot otherwise).
-    #[arg(long, requires = "pilot")]
+    #[arg(long)]
     pilot_no_god: bool,
     /// Differences from the headless runs known not to be bugs (a JSON list of
     /// `{chain, label, reason}`): reported apart, not as divergences.
@@ -872,15 +873,21 @@ struct Args {
     pilot_save_load: bool,
     /// The run ends after this many minutes of real time, with the report written (a
     /// game's own `--run-seconds` does not count time in menus and dialogue).
-    #[arg(long, requires = "pilot")]
+    #[arg(long)]
     pilot_minutes: Option<f64>,
     /// The first chain begins at this step (0-based), from the game's state as loaded: a
     /// stall replayed from a save near it (with --load).
     #[arg(long, requires = "pilot")]
     pilot_from: Option<usize>,
     /// Where the pilot writes its report (`fnv.pilot.report/1`).
-    #[arg(long, requires = "pilot")]
+    #[arg(long)]
     pilot_out: Option<PathBuf>,
+    /// With --play and --join: the quest pilot follows the co-op host's player instead of
+    /// playing a chain (pilot.rs, co-op follower): through doors, fighting what attacks it,
+    /// and records where it falls behind. It ends when the host leaves. Both games log
+    /// their quests' states (`coop-story:`) for `tools/smoke/pilot/coop_pair.py` to compare.
+    #[arg(long, requires = "join", conflicts_with = "pilot")]
+    pilot_follow: bool,
     /// Walking speed of --npc-travel NPCs, game units per second.
     #[arg(long, default_value_t = nav::WALK_SPEED)]
     npc_speed: f32,
@@ -2674,6 +2681,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: p2_join.or_else(|| args.join.clone()), name: coop_name }));
             // Emotes on the player's body and the other players' puppets (emote_play.rs).
             app.add_plugins(emote_play::EmotePlayPlugin);
+            // The other players' raised Pip-Boy arm on their puppets (puppet_pipboy.rs).
+            app.add_plugins(puppet_pipboy::PuppetPipboyPlugin);
             // The other players' name tags over their drawn heads, seated or not (mate_heads.rs).
             app.add_plugins(mate_heads::MateHeadsPlugin);
             app.add_plugins(split::SplitPlugin(split::SplitArgs { start: args.split, p2: args.split_p2.clone() }));
@@ -2795,8 +2804,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_systems(Update, (furniture::seat_orders, furniture::drive_actors).chain().after(nav::drive).before(locomotion::walk_test))
             .add_systems(Last, furniture::report);
     }
-    if !args.pilot.is_empty() {
-        app.add_plugins(pilot::PilotPlugin { chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
+    if !args.pilot.is_empty() || args.pilot_follow {
+        app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
     }
     if let Some(n) = nav_state {
         let follow = n.follow;
@@ -3079,7 +3088,7 @@ fn start_days(day: Option<f32>, sky_day: Option<f32>, plugins: Option<f32>) -> (
 }
 
 /// The arguments handed to the next run (handoff.rs). Drop flags chosen by the save or
-/// the window, and one-time lobby requests. An active host carries its lobby separately.
+/// the window, and one-time lobby requests (with the co-op follower). An active host carries its lobby separately.
 fn restart_args(args: &[String]) -> Vec<String> {
     const VALUED: &[&str] = &[
         "--load", "--load-refused", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather",
@@ -3092,7 +3101,8 @@ fn restart_args(args: &[String]) -> Vec<String> {
     while i < args.len() {
         let a = &args[i];
         let name = a.split('=').next().unwrap_or(a);
-        if a == "--new-game" || a == "--menu" || a == "--window-maximized" {
+        // `--pilot-follow` follows a lobby's host, so it goes with `--join` (which it needs).
+        if a == "--new-game" || a == "--menu" || a == "--window-maximized" || a == "--pilot-follow" {
             i += 1;
             continue;
         }
@@ -3661,6 +3671,12 @@ mod tests {
     fn a_restart_for_a_load_drops_what_the_save_decides() {
         let a: Vec<String> = ["--data", "D", "--cell", "Goodsprings", "--play", "--menu", "--pos=-1,2,3", "--new-game", "--hour", "9", "--preview-weather=Rain", "--no-music", "--load", "old", "--load-refused=old: why", "--size", "1600x900", "--window-at=-8,0", "--window-maximized", "--handoff", "f"].map(String::from).to_vec();
         assert_eq!(restart_args(&a), ["--data", "D", "--play", "--no-music"]);
+    }
+
+    #[test]
+    fn a_restart_drops_the_co_op_follower_with_its_lobby() {
+        let a: Vec<String> = ["--play", "--join", "127.0.0.1:47990", "--pilot-follow", "--pilot-minutes", "22"].map(String::from).to_vec();
+        assert_eq!(restart_args(&a), ["--play", "--pilot-minutes", "22"]);
     }
 
     #[test]

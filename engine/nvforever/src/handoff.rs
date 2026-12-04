@@ -373,6 +373,15 @@ pub fn leave(
             *h = Leaving::Covered(r, 0);
         }
         Leaving::Covered(r, n) if n < COVER_FRAMES => *h = Leaving::Covered(r, n + 1),
+        // A co-op follower (`--pilot-follow`, a test run) has nothing to play once its
+        // lobby ends: the run ends instead of starting a new one at the main menu, which
+        // stood there until its time ran out (the co-op pilot sweep, 2026-12-01 [observed]).
+        #[cfg(not(target_os = "android"))]
+        Leaving::Covered(None, _) if crate::command_line().iter().any(|a| a == "--pilot-follow") => {
+            info!("load: a co-op follower going to the main menu: the run ends");
+            *h = Leaving::HandedOver;
+            exit.write(AppExit::Success);
+        }
         Leaving::Covered(r, _) => {
             let file = ready_file();
             let _ = std::fs::remove_file(&file);

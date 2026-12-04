@@ -30,10 +30,22 @@ A preset acts on five existing main-view stages:
    component switches live **only when a linear-light curve is active** (Physical lighting
    or `NVF_TONEMAP=tony`). In display-value mode, the camera keeps the mode's own slot so
    display-encoded scenes are never double-curved and HDR output's unclipped `GAME_HDR`
-   headroom is preserved; all grading, bloom, and post values still apply. (Display-value
-   shader inputs that pre-invert the tonemapper via `tone_input.wesl` keep Tony
-   McMapface's inverse under linear-light curve overrides, so switching curves visibly
-   reshapes sky and highlight roll-off as intended.)
+   headroom is preserved; all grading, bloom, and post values still apply.
+
+   **The sky under a curve override.** What writes display values into the HDR picture
+   first runs them through the inverse of the main view's curve (`nvf_assets`
+   `tone_input.wesl` `to_tonemap_input`, coded by `lights.rs` `ToneCurve`), so that the
+   curve gives the colour back: the weather's colours on the sky meshes' cloud layers and
+   stars (`sky.rs`, `sky.wesl`), and, with `NVF_TONEMAP=tony` only, the sky dome, the
+   volumetric clouds (`volumetric_clouds.rs`) and the reflection sky's clouds
+   (`reflection/clouds.rs`); under Physical lighting those three are linear light already
+   and skip it [documented: `sky.wesl` header, `volumetric_clouds.rs` `compose_uniform`].
+   `ToneCurve` knows only the display clip and Tony McMapface, and a preset does not change
+   it: under an AgX or Blender Filmic override these inputs keep Tony McMapface's inverse
+   and then go through the other curve, so they do not come back as the weather gives
+   them; their colours shift with the curve [documented: `lights.rs` `tone_curve`; the
+   size of the shift is not measured]. Inverse tables for the other curves are not part of
+   stage 1.
 2. **Bloom and halation** (`post.rs`): scales the HDR light glow's strength and adds
    optional low-frequency halation (`Bloom::low_frequency_boost`), and scales the enhanced
    bloom's strength and threshold offset on `PostEffects`. Respects the player's own
@@ -52,16 +64,22 @@ A preset acts on five existing main-view stages:
 5. **Eye adaptation and atmosphere** (`eye_adapt.rs`, `sky.rs`, `aerial.rs`, `haze.rs`,
    `shafts.rs`, `medium_air_light.rs`): adds an optional EV bias and speed multiplier to
    eye adaptation, scales fog density, desert haze density, sky dome saturation (with
-   horizon fog and aerial perspective aligned; water and reflection sky consumers stay
-   unscaled), and light shafts / volumetric light strength while respecting off switches
-   in Graphics settings.
+   horizon fog, aerial perspective and the clouds aligned; what does not follow: "What the
+   stage 2 values reach" below), and light shafts / volumetric light strength while
+   respecting off switches in Graphics settings.
 
 **Default** carries Bevy's default grading, the mode's own curve, neutral (`1.0` / `0.0`)
 bloom, sharpening, lighting, adaptation, and atmosphere multipliers, and zero post
 effects, so vanilla, Enhanced, Physical lighting, and HDR output are unchanged to the bit.
 
-Other views (the Pip-Boy, 3D scopes' lenses, the character creator studio, minigames) take
-no visual preset.
+Other views (the Pip-Boy's menus as drawn into their own image, 3D scopes' lenses, the
+character creator studio, minigames) take no visual preset's grading, bloom or post effects
+(the lighting and atmosphere values do reach some of them: "What the stage 2 values reach"
+below). The Pip-Boy on the arm is not
+one of them: the arms rig, the Pip-Boy model and the menus' image on its screen are drawn
+in the main view, so they get the active preset's grading, curve, vignette and grain like
+the rest of the view [documented: `engine/nvforever/src/main.rs`, the world camera's
+`RenderLayers` include `sky::ARMS_LAYER`; `pipboy_arm.rs`].
 
 ## Built-in opt-in presets
 
@@ -70,16 +88,30 @@ active by default; selecting one is strictly opt-in) [design]:
 
 - **Default**: unchanged mode curve, neutral `ColorGrading::default()`, neutral bloom and
   post effects.
-- **AgX Neutral**: `curve = "agx"` with neutral grading — smoother bright-sky and solar
-  highlight roll-off under Physical lighting without altering base-game `WTHR` hues.
+- **AgX Neutral**: `curve = "agx"` with neutral grading: AgX's highlight roll-off for the
+  sun and bright light under Physical lighting. The weather's (`WTHR`) sky colours shift
+  with it, as with any curve override (the sky under a curve override, above).
 - **Mojave Filmic**: `curve = "agx"` with subtle warm golden highlight roll-off, dusty
   desert shadow warmth, and gentle solar halation.
 
 ## The values (`format = 1`)
 
-All fields beyond `format` are optional; omitted keys take Default's values. Existing
-stage-1 files with flat top-level `exposure`, `contrast`, and `highlights` (or `[grade.*]`
-tables) continue to load identically alongside the sectioned layout below.
+All fields beyond `format` are optional; omitted keys take Default's values.
+
+**Files of 0.9.0 and files for 0.9.0.** The released stage 1 (0.9.0) wrote and read only
+`format`, `name` and three flat top-level keys, `exposure`, `contrast` and `highlights`
+[documented: `tone_presets.rs` at tag v0.9.0, `from_toml` / `to_toml`]. Such a file loads
+here unchanged, with one exception: a file named `AgX Neutral` or `Mojave Filmic` (any
+case), which 0.9.0 accepted, is now left out because those names became built-ins; its log
+line says so, and a saved pick of that name in `NVForever.ini` now gets the built-in. This
+build writes those three keys at the top level too, and the newer keys in their tables, so
+a file made here still gives its exposure, contrast and highlights on 0.9.0; 0.9.0 ignores
+the other sections (curve, white balance, `[grade.*]`, `[bloom]`, `[post]`). This build
+reads the three keys in either place (`[tonemapping]` wins when both have one).
+
+Keys and tables this build does not read (a typo such as `[grade.shadow]`, `[Bloom]` or
+`intesity`, or a newer build's section) are ignored, and the file still loads; each load of
+the file logs one warning naming them, an unknown table once by its name, not its contents.
 
 ### Metadata (top level)
 
@@ -90,13 +122,13 @@ tables) continue to load identically alongside the sectioned layout below.
 | `author` | string | none | Optional creator credit for shared presets |
 | `description` | string | none | Optional short summary of the preset's look |
 
-### `[tonemapping]` (also accepted at top level for stage-1 compatibility)
+### `[tonemapping]` (also read at the top level; `exposure`, `contrast` and `highlights` are written there)
 
 | Value | Range | Default | What it does |
 |---|---|---|---|
 | `curve` | `default` / `tony_mc_mapface` / `agx` / `blender_filmic` | `default` | Optional tonemapper curve on the world camera (active under Physical lighting / linear tonemapping) |
 | `exposure` | -3 … +3 EV | 0 | Exposure compensation, before the curve: `ColorGrading.global.exposure` |
-| `contrast` | 0.5 … 1.5 | 1 | Contrast of shadows, midtones and highlights alike (`ColorGradingSection::contrast`, `0.5 + (c - 0.5) * contrast` in linear light — under Physical lighting, keep near `1.0` or pair with `[grade.shadows] lift` so dark linear shadows do not crush) |
+| `contrast` | 0.5 … 1.5 | 1 | Contrast of shadows, midtones and highlights alike (`ColorGradingSection::contrast`, `0.5 + (c - 0.5) * contrast` in linear light [documented: `engine/vendor/bevy_core_pipeline/src/tonemapping.wesl` `sectional_color_grading`] — under Physical lighting, keep near `1.0` or pair with `[grade.shadows] lift` so dark linear shadows do not crush) |
 | `highlights` | 0 … 1 | 0 | Highlight roll-off: the highlights' gain lowered by up to half (`highlights.gain *= 1 - 0.5 x`), so bright light reaches the curve's shoulder later |
 | `temperature` | -0.5 … +0.5 | 0 | CIE x white balance offset (`ColorGrading.global.temperature`; positive = warmer) |
 | `tint` | -0.5 … +0.5 | 0 | CIE y white balance offset (`ColorGrading.global.tint`; positive = magenta, negative = green) |
@@ -139,7 +171,7 @@ period in `[lighting.exterior.day]`, `[lighting.exterior.sunset]`,
 | Value | Range | Default | What it does |
 |---|---|---|---|
 | `sun` | 0 … 3 | 1 | Direct sun/moon (or interior directional) illuminance multiplier |
-| `sky` | 0 … 3 | 1 | Sky dome brightness (including physical sky), aligned horizon fog & aerial perspective, and exterior physical IBL multiplier *(unused in `[lighting.interior]`, where the dome is hidden and IBL reads `ambient` only; water and reflection sky consumers stay unscaled; when an authored PBR pack mounts `ReflectionCube`, `sky` still scales the dome while reflection-cube IBL intensity stays fixed)* |
+| `sky` | 0 … 3 | 1 | Sky dome brightness (including physical sky), aligned horizon fog & aerial perspective, the plain cloud layers and the volumetric clouds' light from above, and exterior physical IBL multiplier *(unused in `[lighting.interior]`, where the dome is hidden and IBL reads `ambient` only; water and reflection sky consumers stay unscaled; when an authored PBR pack mounts `ReflectionCube`, `sky` still scales the dome while reflection-cube IBL intensity stays fixed; the rest that does not follow: "What the stage 2 values reach")* |
 | `ambient` | 0 … 3 | 1 | Ambient light brightness and physical IBL multiplier *(combined `sky × ambient` IBL multiplier is capped at `4.0`; when an authored PBR pack mounts `ReflectionCube`, reflection-cube IBL intensity stays fixed)* |
 | `ao` | 0 … 2 | 1 | Ambient occlusion strength multiplier (respects AO off switch) |
 
@@ -154,10 +186,38 @@ period in `[lighting.exterior.day]`, `[lighting.exterior.sunset]`,
 
 | Value | Range | Default | What it does |
 |---|---|---|---|
-| `fog_density` | 0 … 3 | 1 | Fog distance/density multiplier (`0` clears fog while leaving desert haze intact; non-zero values scale fog near/far by `1 / fog_density`, which also scales desert haze reach proportionally) |
-| `haze` | 0 … 3 | 1 | Desert haze density multiplier (respects Desert haze off switch) |
-| `sky_saturation` | 0 … 2 | 1 | Sky dome saturation multiplier outdoors (`1` unchanged; horizon fog and aerial perspective follow) |
+| `fog_density` | 0 … 3 | 1 | Fog distance/density multiplier (values up to `0.0001` clear the fog; above that fog near/far are scaled by `1 / fog_density`, so `> 1` is nearer and denser, `< 1` farther and thinner). The desert haze is the same at every value: its reach and density stay the weather's own, and only `haze` changes it. Indoors a value below `1` can push the fog past the cell's fog clip distance (see below) |
+| `haze` | 0 … 3 | 1 | Desert haze density multiplier, the one value that changes the haze (respects Desert haze off switch) |
+| `sky_saturation` | 0 … 2 | 1 | Sky dome saturation multiplier outdoors (`1` unchanged; horizon fog, aerial perspective, the plain cloud layers and the volumetric clouds' light from above follow) |
 | `shafts` | 0 … 3 | 1 | Light shafts and volumetric light strength multiplier (respects off switches; volumetric air strength is capped at `2.0`) |
+
+### What the stage 2 values reach
+
+- **Follow `sky` and `sky_saturation`** (outdoors): the dome (weather colours and the
+  physical sky), the horizon fog colour and the clear colour, the aerial perspective's
+  colours, the plain cloud layers (`sky.wesl`, the layers' own colour before the lightning
+  flash is added), and the volumetric clouds' light from above (SkyUpper and Horizon, or
+  the physical sky's, `volumetric_clouds.rs` `inputs`).
+- **Do not follow them**: the sun disc and its glare on the dome and clouds, the night sky
+  detail (stars, the moon and its glow, moonlight on the clouds), the volumetric clouds'
+  light from below (the weather's Ambient), their own colour and the sun on them (`sun`
+  does not reach them either), the volume's own air over the dome, the water's sky colours
+  and the reflection cube.
+- **The desert haze** follows `haze` only. A `fog_density` other than `1` moves the fog
+  uniform's far distance; the haze then takes its reach from the weather's own far, which
+  `haze.rs` hands the shader in the fog's directional light alpha (`reach_far_alpha`).
+- **Indoors, `fog_density` below `1`** can move the fog's far distance past the cell's Fog
+  Clip Distance, where the camera's far plane stays (`sky.rs` `interior_clip`): the room
+  can end at a visible hard edge in the fog colour. The No Interior Fog tweak makes the
+  same trade and is not capped either, so neither is the preset.
+- **Other views**: the note above that the Pip-Boy's menus image, 3D scopes' lenses, the character
+  creator studio and minigames take no visual preset holds for the grading, bloom and post
+  effects. What stage 2 changes in shared state reaches every view that draws the world with
+  it: the sun light and the ambient light are global, the physical IBL intensity is written
+  to the 3D scope's lens camera and the water reflection camera as to the main camera
+  (`physical_ibl.rs`), and the lens and the reflection camera copy the main camera's fog
+  (`scope_view.rs` `sync_lens_fog`, `reflection.rs`). Inside the character creator studio
+  every stage 2 value is neutral.
 
 ### `[lut]` (optional `.cube` 3D LUT)
 
@@ -185,12 +245,12 @@ format = 1
 name = "Warm dusk"
 author = "Example"
 description = "Golden sunset highlights with soft halation and subtle vignette."
-
-[tonemapping]
-curve = "agx"
 exposure = 0.3
 contrast = 1.1
 highlights = 0.2
+
+[tonemapping]
+curve = "agx"
 temperature = 0.04
 post_saturation = 1.04
 
@@ -212,7 +272,11 @@ film_grain = 0.03
 - A value out of its range is held to it; a missing value takes Default's.
 - A file that does not parse is left out of the list, with a log line naming it and why.
 - Built-in names (`Default`, `AgX Neutral`, `Mojave Filmic`) are reserved; a file using a
-  built-in name is left out.
+  built-in name is left out with a log line. For `AgX Neutral` and `Mojave Filmic`, which
+  became built-ins after 0.9.0, the line says the name is now a built-in's and that the
+  built-in is used for it.
+- Keys and tables this build does not read are ignored with one warning per load naming
+  them (the values, above).
 
 The active preset is the settings row `tonemap-preset` (Graphics › Lighting and Effects),
 kept in `NVForever.ini` by its name, so the look comes back after a restart. A name no
@@ -224,12 +288,22 @@ longer on disk falls back to Default.
   file metadata every 0.5 s (zero filesystem work on Default or built-in presets). Saving
   an edit applies the new values immediately without a restart and posts a short corner
   notice. If a mid-edit save fails to parse or collides with a reserved name, the previous
-  working look stays active on screen and a warning is logged once until the next save.
+  working look stays active on screen and a warning is logged once until the next save. If
+  the save cannot be read (the file held by the editor or a virus scanner), the previous
+  look stays, one warning is logged, and the file is read again at each check until it
+  can be, so the save is not lost.
   (Renaming a preset's `name` inside the file updates the active session immediately; pick
   it again in Settings if the new name should also be saved to `NVForever.ini`.)
 - **Instant A/B toggle**: **Toggle Visual Preset** (Controls › Additional Features, unbound
   by default [design]) switches live between the active preset and **Default** for quick
-  side-by-side comparison. Picking a preset on the settings page clears bypass.
+  side-by-side comparison. Picking a preset on the settings page clears bypass. Toggling
+  a preset with a curve override switches the camera's `Tonemapping`; with no HDR camera
+  the curve is part of the mesh pipelines' key [documented:
+  `engine/vendor/bevy_pbr/src/render/mesh.rs`, `TONEMAP_IN_SHADER`], so that
+  re-specialises the mesh pipelines and the first toggle each way may hitch [hypothesis].
+  (Physical lighting always keeps the view HDR; `NVF_TONEMAP=tony` without light glow, an
+  upscaler, volumetric clouds, HDR output and the other rows that need it does not
+  [documented: `graphics.rs`, the main view's `Hdr`].)
 - **`.cube` reload and cost** [design]: while the active preset names a `.cube`, `lut.rs`
   checks the file's metadata every 0.5 s and loads it again when it changes; a save that
   fails to load keeps the last good LUT on screen and logs once. The loaded LUT and its

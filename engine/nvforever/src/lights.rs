@@ -84,7 +84,12 @@ pub fn display_clip() -> bool {
 
 /// The main view's tonemapper curve, which everything that writes display values into the
 /// HDR picture (the sky, the volumetric clouds) maps them for (nvf_assets tone_input.wesl
-/// `to_tonemap_input`). One place to ask, so a choice of curves (#4690) changes it here.
+/// `to_tonemap_input`). One place to ask. A visual preset's curve override (tone_presets.rs:
+/// AgX or Blender Filmic on the camera's `Tonemapping`, under linear-light tonemapping only)
+/// does not change it: there is no code for those curves, so those inputs keep Tony
+/// McMapface's inverse and the sky's colours shift with the override's curve
+/// (docs/design/tonemapping-presets.md). An inverse for another curve would add a code here
+/// and in tone_input.wesl.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToneCurve {
     /// Display values clipped ([`GAME_CLIP`], [`GAME_HDR`]): the value is the input.

@@ -9,8 +9,8 @@
 //!   vanilla, Enhanced, Physical lighting, and HDR output are unchanged to the bit.
 //! - Additional built-in opt-in presets (`AgX Neutral`, `Mojave Filmic`) sit beside Default
 //!   as opt-in choices on the `tonemap-preset` row and are never active by default.
-//! - User presets are shareable TOML files (`format = 1`, backward-compatible with stage-1
-//!   flat tonemapping files) in `<NVForever home>\Tonemapping\` (read at the start;
+//! - User presets are shareable TOML files (`format = 1`; 0.9.0's flat tonemapping files
+//!   still load, except one named like a newer built-in) in `<NVForever home>\Tonemapping\` (read at the start;
 //!   [`TonePreset::from_toml`]). Editing the active file on disk reloads it live without a
 //!   restart (`watch_active_preset`), and **Toggle Visual Preset** (Controls > Additional
 //!   Features, unbound by default) compares the active preset against Default live.
@@ -87,9 +87,11 @@ pub enum PresetCurve {
     Default,
     /// Bevy's Tony McMapface 3D LUT (active under Physical lighting or `NVF_TONEMAP=tony`).
     TonyMcMapface,
-    /// Bevy's vendored AgX 3D LUT (`AgX-default_contrast.ktx2`).
+    /// Bevy's vendored AgX 3D LUT (`AgX-default_contrast.ktx2`) [documented:
+    /// engine/vendor/bevy_core_pipeline/src/tonemapping/mod.rs, `TonemappingLuts`].
     AgX,
-    /// Bevy's vendored Blender Filmic 3D LUT (`Blender_-11_12.ktx2`).
+    /// Bevy's vendored Blender Filmic 3D LUT (`Blender_-11_12.ktx2`) [documented:
+    /// engine/vendor/bevy_core_pipeline/src/tonemapping/mod.rs, `TonemappingLuts`].
     BlenderFilmic,
 }
 
@@ -630,8 +632,7 @@ fn parse_optional_text(value: Option<&toml::Value>, label: &str, max_chars: usiz
     }
 }
 
-/// Built-in Mojave Filmic bloom defaults, shared between [`TonePreset::mojave_filmic_preset`]
-/// and [`TonePresets::effective_values`] so per-frame lookups allocate nothing.
+/// Built-in Mojave Filmic bloom defaults.
 const MOJAVE_FILMIC_BLOOM: BloomPreset = BloomPreset { intensity: 1.08, threshold: 0.0, halation: 0.15 };
 
 /// Copyable per-frame subset of a [`TonePreset`] read by rendering systems without heap
@@ -643,6 +644,71 @@ pub struct SceneVisualValues {
     pub lighting: LightingPreset,
     pub adaptation: AdaptationPreset,
     pub atmosphere: AtmospherePreset,
+}
+
+/// The tonemapping values: in `[tonemapping]`, or at the top level (0.9.0's place).
+const TONEMAPPING_KEYS: &[&str] = &["curve", "exposure", "contrast", "highlights", "temperature", "tint", "post_saturation"];
+/// The metadata keys, top level only.
+const METADATA_KEYS: &[&str] = &["format", "name", "author", "description"];
+const SECTION_KEYS: &[&str] = &["saturation", "gamma", "gain", "lift"];
+/// The multipliers of every `[lighting…]` table.
+const LIGHTING_KEYS: &[&str] = &["sun", "sky", "ambient", "ao"];
+/// The tables a preset file may hold, by dotted path, and the keys each takes. A table this
+/// build reads is one line here; a path that is the start of another (`grade`) is a plain
+/// holder of tables.
+const KNOWN_TABLES: &[(&str, &[&str])] = &[
+    ("tonemapping", TONEMAPPING_KEYS),
+    ("grade.shadows", SECTION_KEYS),
+    ("grade.midtones", SECTION_KEYS),
+    ("grade.highlights", SECTION_KEYS),
+    ("bloom", &["intensity", "threshold", "halation"]),
+    ("post", &["sharpening", "warmth", "vignette", "film_grain"]),
+    ("lighting", LIGHTING_KEYS),
+    ("lighting.exterior", LIGHTING_KEYS),
+    ("lighting.exterior.day", LIGHTING_KEYS),
+    ("lighting.exterior.sunset", LIGHTING_KEYS),
+    ("lighting.exterior.night", LIGHTING_KEYS),
+    ("lighting.interior", LIGHTING_KEYS),
+    ("adaptation", &["ev_bias", "speed"]),
+    ("atmosphere", &["fog_density", "haze", "sky_saturation", "shafts"]),
+    ("lut", &["file", "strength"]),
+];
+
+/// The keys and tables of a preset file this build does not read, as dotted paths
+/// (`grade.shadow`, `Bloom`, `bloom.intesity`), in the parsed table's order. An unknown
+/// table is named once, not its contents, so a newer build's whole section costs one name.
+pub fn unknown_keys(table: &toml::Table) -> Vec<String> {
+    fn walk(table: &toml::Table, path: &str, out: &mut Vec<String>) {
+        let own: &[&str] = KNOWN_TABLES.iter().find(|(p, _)| *p == path).map_or(&[] as &[&str], |(_, keys)| *keys);
+        for (key, value) in table {
+            let full = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+            let known_key = own.contains(&key.as_str()) || (path.is_empty() && (METADATA_KEYS.contains(&key.as_str()) || TONEMAPPING_KEYS.contains(&key.as_str())));
+            if known_key {
+                continue;
+            }
+            let holds_known = KNOWN_TABLES.iter().any(|(p, _)| *p == full || p.strip_prefix(full.as_str()).is_some_and(|rest| rest.starts_with('.')));
+            match value {
+                toml::Value::Table(t) if holds_known => walk(t, &full, out),
+                // A known table's path holding a non-table is refused by the parser.
+                _ if holds_known => {}
+                _ => out.push(full),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(table, "", &mut out);
+    out
+}
+
+/// Log a preset file's unknown keys and tables, one line per file load (the file loads).
+fn warn_unknown_keys(path: &Path, unknown: &[String]) {
+    if !unknown.is_empty() {
+        warn!(
+            "tonemapping presets: {} has keys this build does not read, ignored (a typo, or made for a newer build): {}",
+            path.display(),
+            unknown.join(", ")
+        );
+    }
 }
 
 /// One shareable visual preset: metadata, tonemapping/grading, bloom/halation, and post
@@ -713,12 +779,14 @@ impl TonePreset {
         }
     }
 
-    /// Built-in opt-in preset: Bevy's AgX curve with neutral grading for smooth bright-sky
-    /// and solar highlight roll-off under Physical lighting [design].
+    /// Built-in opt-in preset: Bevy's AgX curve with neutral grading, for AgX's highlight
+    /// roll-off on the sun and bright light under Physical lighting [design]. The sky's
+    /// display-value colours keep Tony McMapface's inverse under it (lights.rs `ToneCurve`),
+    /// so they shift with the curve (docs/design/tonemapping-presets.md).
     pub fn agx_neutral_preset() -> Self {
         Self {
             name: AGX_NEUTRAL_NAME.into(),
-            description: Some("AgX curve with neutral grading for smooth sky and highlight roll-off.".into()),
+            description: Some("AgX curve with neutral grading: softer highlight roll-off. Sky colours shift with the curve.".into()),
             curve: PresetCurve::AgX,
             ..Self::default_preset()
         }
@@ -726,8 +794,10 @@ impl TonePreset {
 
     /// Built-in opt-in preset: AgX curve with subtle warm golden highlight roll-off, open
     /// desert shadow warmth, and gentle solar halation [design]. Keeps linear contrast at 1.0
-    /// because Bevy's `ColorGradingSection::contrast` pivots around linear 0.5, which crushes
-    /// dark linear shadows above 1.0.
+    /// because Bevy's `ColorGradingSection::contrast` pivots around linear 0.5
+    /// (`0.5 + (c - 0.5) * contrast`) [documented:
+    /// engine/vendor/bevy_core_pipeline/src/tonemapping.wesl, `sectional_color_grading`],
+    /// which crushes dark linear shadows above 1.0 [design].
     pub fn mojave_filmic_preset() -> Self {
         Self {
             name: MOJAVE_FILMIC_NAME.into(),
@@ -750,6 +820,18 @@ impl TonePreset {
     /// All built-in presets in settings-list order: `Default` first, then opt-in looks.
     pub fn builtins() -> [Self; 3] {
         [Self::default_preset(), Self::agx_neutral_preset(), Self::mojave_filmic_preset()]
+    }
+
+    /// The built-in presets, built once, for lookups that run every frame
+    /// ([`TonePresets::effective_for_scene_ref`]) [design].
+    fn builtins_static() -> &'static [Self; 3] {
+        static BUILTINS: std::sync::LazyLock<[TonePreset; 3]> = std::sync::LazyLock::new(TonePreset::builtins);
+        &BUILTINS
+    }
+
+    /// The built-in Default preset, built once.
+    fn default_static() -> &'static Self {
+        &Self::builtins_static()[0]
     }
 
     /// Whether `name` belongs to a built-in preset (case-insensitive).
@@ -777,11 +859,25 @@ impl TonePreset {
         self.curve.effective_bevy(linear_tonemap)
     }
 
-    /// A preset file's text: `format`, `name`, optional metadata, `[tonemapping]` (or stage-1
-    /// flat keys and `[grade.*]` tables), `[bloom]`, and `[post]`. A value out of its range
-    /// is held to it, a missing one takes Default's; the file's stem is the fallback name.
+    /// A preset file's text: `format`, `name`, optional metadata, the tonemapping values
+    /// (top level, as 0.9.0 wrote and reads them, or in `[tonemapping]`), `[grade.*]`,
+    /// `[bloom]`, and `[post]`. A value out of its range is held to it, a missing one takes
+    /// Default's; the file's stem is the fallback name. Unknown keys and tables are ignored
+    /// ([`Self::from_toml_checked`] names them).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_toml(text: &str, file_stem: &str) -> Result<Self, String> {
+        Self::from_toml_checked(text, file_stem).map(|(p, _)| p)
+    }
+
+    /// [`Self::from_toml`], with the keys and tables the file has that this build does not
+    /// know (dotted paths, [`unknown_keys`]): typos, or a newer build's sections.
+    pub fn from_toml_checked(text: &str, file_stem: &str) -> Result<(Self, Vec<String>), String> {
         let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.message().to_string())?;
+        let preset = Self::from_table(&table, file_stem)?;
+        Ok((preset, unknown_keys(&table)))
+    }
+
+    fn from_table(table: &toml::Table, file_stem: &str) -> Result<Self, String> {
         match table.get("format") {
             Some(toml::Value::Integer(FORMAT)) => {}
             Some(toml::Value::Integer(n)) => return Err(format!("format {n}, this build reads format {FORMAT}")),
@@ -796,8 +892,13 @@ impl TonePreset {
         if name.is_empty() {
             return Err("name is empty".into());
         }
-        if Self::is_builtin_name(&name) {
-            return Err(format!("the name {name} is a built-in preset's"));
+        if name.eq_ignore_ascii_case(DEFAULT_NAME) {
+            return Err(format!("the name {DEFAULT_NAME} is the built-in preset's"));
+        }
+        if let Some(builtin) = [AGX_NEUTRAL_NAME, MOJAVE_FILMIC_NAME].into_iter().find(|b| b.eq_ignore_ascii_case(&name)) {
+            // These two became built-ins after 0.9.0, which took files of these names: a file
+            // that was the saved pick now resolves to the built-in, so the line says so.
+            return Err(format!("the name {name} is now a built-in preset's; the built-in {builtin} is used for that name, not this file"));
         }
         let author = parse_optional_text(table.get("author"), "author", AUTHOR_MAX_CHARS)?;
         let description = parse_optional_text(table.get("description"), "description", DESCRIPTION_MAX_CHARS)?;
@@ -900,22 +1001,29 @@ impl TonePreset {
             let v = toml::Value::String(description.clone());
             out.push_str(&format!("description = {v}\n"));
         }
-        out.push_str("\n[tonemapping]\n");
-        if self.curve != PresetCurve::Default {
-            out.push_str(&format!("curve = {:?}\n", self.curve.as_str()));
-        }
+        // Exposure, contrast and highlights stay at the top level, where 0.9.0's reader takes
+        // them (it reads nothing else and skips the tables), so a file shared from this build
+        // still gives those three on 0.9.0 [design].
         out.push_str(&format!(
             "exposure = {:?}\ncontrast = {:?}\nhighlights = {:?}\n",
             self.exposure, self.contrast, self.highlights
         ));
+        let mut tone = String::new();
+        if self.curve != PresetCurve::Default {
+            tone.push_str(&format!("curve = {:?}\n", self.curve.as_str()));
+        }
         if self.temperature != d.temperature {
-            out.push_str(&format!("temperature = {:?}\n", self.temperature));
+            tone.push_str(&format!("temperature = {:?}\n", self.temperature));
         }
         if self.tint != d.tint {
-            out.push_str(&format!("tint = {:?}\n", self.tint));
+            tone.push_str(&format!("tint = {:?}\n", self.tint));
         }
         if self.post_saturation != d.post_saturation {
-            out.push_str(&format!("post_saturation = {:?}\n", self.post_saturation));
+            tone.push_str(&format!("post_saturation = {:?}\n", self.post_saturation));
+        }
+        if !tone.is_empty() {
+            out.push_str("\n[tonemapping]\n");
+            out.push_str(&tone);
         }
         self.shadows.append_toml(&mut out, "grade.shadows");
         self.midtones.append_toml(&mut out, "grade.midtones");
@@ -975,7 +1083,10 @@ impl TonePreset {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetSource {
     pub path: PathBuf,
+    /// The stamp of the text last read (loaded, or refused as unparseable).
     pub stamp: Option<(SystemTime, u64)>,
+    /// A newer stamp whose read failed and was already reported (retried each poll).
+    pub unread_stamp: Option<(SystemTime, u64)>,
 }
 
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -1013,13 +1124,14 @@ pub fn read_dir_with_sources(dir: &Path) -> LoadedPresets {
     for path in paths {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
         let stamp = file_stamp(&path);
-        let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| TonePreset::from_toml(&t, &stem));
+        let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| TonePreset::from_toml_checked(&t, &stem));
         match parsed {
-            Ok(p) if found.iter().any(|q: &TonePreset| q.name.eq_ignore_ascii_case(&p.name)) => {
+            Ok((p, _)) if found.iter().any(|q: &TonePreset| q.name.eq_ignore_ascii_case(&p.name)) => {
                 bad.push((path, format!("the name {} is taken by an earlier file", p.name)));
             }
-            Ok(p) => {
-                sources.insert(p.name.to_ascii_lowercase(), PresetSource { path, stamp });
+            Ok((p, unknown)) => {
+                warn_unknown_keys(&path, &unknown);
+                sources.insert(p.name.to_ascii_lowercase(), PresetSource { path, stamp, unread_stamp: None });
                 found.push(p);
             }
             Err(e) => bad.push((path, e)),
@@ -1078,67 +1190,75 @@ impl TonePresets {
             .collect()
     }
 
-    /// The preset of this name (any case), built-in presets among them.
+    /// The preset of this name (any case), built-in presets among them, borrowed: no
+    /// allocation (the built-ins are built once).
+    pub fn find_ref(&self, name: &str) -> Option<&TonePreset> {
+        TonePreset::builtins_static()
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .or_else(|| self.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)))
+    }
+
+    /// The preset of this name (any case), built-in presets among them. The per-frame and
+    /// pick paths use [`Self::find_ref`]; this owned form stays for callers that keep a copy.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn find(&self, name: &str) -> Option<TonePreset> {
-        if name.eq_ignore_ascii_case(DEFAULT_NAME) {
-            return Some(TonePreset::default_preset());
+        self.find_ref(name).cloned()
+    }
+
+    /// [`Self::active_preset`], borrowed.
+    pub fn active_preset_ref(&self) -> &TonePreset {
+        match self.find_ref(&self.active) {
+            Some(p) => p,
+            None => TonePreset::default_static(),
         }
-        if name.eq_ignore_ascii_case(AGX_NEUTRAL_NAME) {
-            return Some(TonePreset::agx_neutral_preset());
-        }
-        if name.eq_ignore_ascii_case(MOJAVE_FILMIC_NAME) {
-            return Some(TonePreset::mojave_filmic_preset());
-        }
-        self.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)).cloned()
     }
 
     /// The selected preset (Default when its name is gone). Ignores [`Self::bypassed`].
     pub fn active_preset(&self) -> TonePreset {
-        self.find(&self.active).unwrap_or_else(TonePreset::default_preset)
+        self.active_preset_ref().clone()
+    }
+
+    /// [`Self::effective_preset`], borrowed.
+    pub fn effective_preset_ref(&self) -> &TonePreset {
+        if self.bypassed {
+            TonePreset::default_static()
+        } else {
+            self.active_preset_ref()
+        }
     }
 
     /// The preset applied to rendering this frame: `Default` while [`Self::bypassed`] is true,
     /// otherwise [`Self::active_preset`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn effective_preset(&self) -> TonePreset {
-        if self.bypassed {
-            TonePreset::default_preset()
+        self.effective_preset_ref().clone()
+    }
+
+    /// [`Self::effective_for_scene`], borrowed: the per-frame systems (`post.rs`,
+    /// `imagespace.rs`) use this one, which allocates nothing.
+    pub fn effective_for_scene_ref(&self, in_studio: bool) -> &TonePreset {
+        if in_studio {
+            TonePreset::default_static()
         } else {
-            self.active_preset()
+            self.effective_preset_ref()
         }
     }
 
     /// The preset applied to the main world camera: `Default` while inside the character
-    /// creator studio (`in_studio`) or bypassed, otherwise [`Self::active_preset`].
+    /// creator studio (`in_studio`) or bypassed, otherwise [`Self::active_preset`]. An owned
+    /// copy; the per-frame systems use [`Self::effective_for_scene_ref`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn effective_for_scene(&self, in_studio: bool) -> TonePreset {
-        if in_studio {
-            TonePreset::default_preset()
-        } else {
-            self.effective_preset()
-        }
+        self.effective_for_scene_ref(in_studio).clone()
     }
 
-    /// Zero-allocation per-frame rendering multipliers for the main world view: exact defaults
-    /// when `in_studio`, bypassed, `Default`, or `AgX Neutral`.
+    /// Zero-allocation per-frame rendering multipliers for the main world view, copied from
+    /// [`Self::effective_for_scene_ref`]: exact defaults when `in_studio`, bypassed, or on a
+    /// preset that leaves them alone (`Default`, `AgX Neutral`).
     pub fn effective_values(&self, in_studio: bool) -> SceneVisualValues {
-        if in_studio
-            || self.bypassed
-            || self.active.eq_ignore_ascii_case(DEFAULT_NAME)
-            || self.active.eq_ignore_ascii_case(AGX_NEUTRAL_NAME)
-        {
-            return SceneVisualValues::default();
-        }
-        if self.active.eq_ignore_ascii_case(MOJAVE_FILMIC_NAME) {
-            return SceneVisualValues { bloom: MOJAVE_FILMIC_BLOOM, ..SceneVisualValues::default() };
-        }
-        self.presets.iter().find(|p| p.name.eq_ignore_ascii_case(&self.active)).map_or_else(SceneVisualValues::default, |p| {
-            SceneVisualValues {
-                bloom: p.bloom,
-                post: p.post,
-                lighting: p.lighting,
-                adaptation: p.adaptation,
-                atmosphere: p.atmosphere,
-            }
-        })
+        let p = self.effective_for_scene_ref(in_studio);
+        SceneVisualValues { bloom: p.bloom, post: p.post, lighting: p.lighting, adaptation: p.adaptation, atmosphere: p.atmosphere }
     }
 
     /// The active file preset's `[lut]` when it names a `.cube` at a strength above 0, ignoring
@@ -1170,14 +1290,14 @@ impl TonePresets {
 
     /// Whether a non-Default preset is active and can be toggled for A/B comparison.
     pub fn can_toggle_bypass(&self) -> bool {
-        !self.active_preset().name.eq_ignore_ascii_case(DEFAULT_NAME)
+        !self.active_preset_ref().name.eq_ignore_ascii_case(DEFAULT_NAME)
     }
 
     /// Make the preset of this name active and clear any A/B bypass; false: no such preset.
     pub fn pick(&mut self, name: &str) -> bool {
-        match self.find(name) {
+        match self.find_ref(name) {
             Some(p) => {
-                self.active = p.name;
+                self.active = p.name.clone();
                 self.bypassed = false;
                 true
             }
@@ -1197,8 +1317,16 @@ impl TonePresets {
 
     /// Check the active file preset's metadata and reload it live if it changed on disk.
     /// Keeps the previous working preset active if a save fails to parse or collides with
-    /// another preset's name.
+    /// another preset's name (reported once, until the next save). A save that cannot be
+    /// read (the file held by an editor or a virus scanner) is tried again at every poll
+    /// and reported once.
     pub fn reload_active_from_disk(&mut self) -> ReloadOutcome {
+        self.reload_active_with(|path| std::fs::read_to_string(path))
+    }
+
+    /// [`Self::reload_active_from_disk`] with the file read by `read` (tests stand in a
+    /// failing read).
+    fn reload_active_with(&mut self, read: impl FnOnce(&Path) -> std::io::Result<String>) -> ReloadOutcome {
         if self.bypassed {
             return ReloadOutcome::Unchanged;
         }
@@ -1211,13 +1339,28 @@ impl TonePresets {
         if new_stamp.is_none() || new_stamp == source.stamp {
             return ReloadOutcome::Unchanged;
         }
+        let text = match read(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                // The stamp stays the old one, so the next poll reads the file again.
+                let Some(s) = self.sources.get_mut(&key) else { return ReloadOutcome::Unchanged };
+                if s.unread_stamp == new_stamp {
+                    return ReloadOutcome::Unchanged;
+                }
+                s.unread_stamp = new_stamp;
+                return ReloadOutcome::Failed { path, error: format!("could not read it ({e}); trying again") };
+            }
+        };
         if let Some(s) = self.sources.get_mut(&key) {
             s.stamp = new_stamp;
+            s.unread_stamp = None;
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-        let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| TonePreset::from_toml(&t, &stem));
-        let updated = match parsed {
-            Ok(p) => p,
+        let updated = match TonePreset::from_toml_checked(&text, &stem) {
+            Ok((p, unknown)) => {
+                warn_unknown_keys(&path, &unknown);
+                p
+            }
             Err(error) => return ReloadOutcome::Failed { path, error },
         };
         let new_key = updated.name.to_ascii_lowercase();
@@ -1490,22 +1633,28 @@ pub(crate) fn apply_preset(
             continue;
         }
         let linear = *linear_tonemap.get_or_insert_with(crate::lights::linear_tonemap_active);
-        let preset = state.effective_for_scene(in_studio);
-        let want_grading = preset.grading();
+        let (want_grading, want_tm) = camera_look(&state, in_studio, linear);
         if *grading != want_grading {
             *grading = want_grading;
         }
         if let Some(mut tm) = tonemapping {
-            let want_tm = preset.effective_tonemapping(linear);
             if *tm != want_tm {
                 *tm = want_tm;
             }
         }
         if !shown {
-            info!("tonemapping presets: {}", preset.log_summary(linear));
+            info!("tonemapping presets: {}", state.effective_for_scene_ref(in_studio).log_summary(linear));
             shown = true;
         }
     }
+}
+
+/// What [`apply_preset`] lays on the world camera: the effective preset's grading and its
+/// tonemapper (`linear`: [`crate::lights::linear_tonemap_active`], passed in so both sides
+/// can be tested without a GPU or global state).
+fn camera_look(state: &TonePresets, in_studio: bool, linear: bool) -> (ColorGrading, Tonemapping) {
+    let preset = state.effective_for_scene_ref(in_studio);
+    (preset.grading(), preset.effective_tonemapping(linear))
 }
 
 #[cfg(test)]
@@ -1562,15 +1711,16 @@ mod tests {
 
     #[test]
     fn extended_grading_bloom_and_post_round_trip_and_clamp() {
-        let stage1_flat = TonePreset::from_toml(
-            "format = 1\nname = \"Legacy Dusk\"\nexposure = 0.5\ncontrast = 1.1\nhighlights = 0.3\n[grade.shadows]\nsaturation = 0.9\n",
+        // A file as 0.9.0 wrote it: three flat keys, nothing else.
+        let released = TonePreset::from_toml(
+            "# NVForever tonemapping preset (docs/design/tonemapping-presets.md)\nformat = 1\nname = \"Legacy Dusk\"\nexposure = 0.5\ncontrast = 1.1\nhighlights = 0.3\n",
             "legacy",
         )
         .unwrap();
-        assert_eq!(stage1_flat.name, "Legacy Dusk");
-        assert_eq!((stage1_flat.exposure, stage1_flat.contrast, stage1_flat.highlights), (0.5, 1.1, 0.3));
-        assert_eq!(stage1_flat.shadows.saturation, 0.9);
-        assert!(stage1_flat.bloom.is_default() && stage1_flat.post.is_default());
+        assert_eq!(
+            released,
+            TonePreset { name: "Legacy Dusk".into(), exposure: 0.5, contrast: 1.1, highlights: 0.3, ..TonePreset::default_preset() }
+        );
 
         let rich = TonePreset {
             name: "Custom \"Desert\"".into(),
@@ -1599,6 +1749,20 @@ mod tests {
             lut: LutPreset::default(),
         };
         assert_eq!(TonePreset::from_toml(&rich.to_toml(), "x").unwrap(), rich);
+        // 0.9.0's reader takes exposure, contrast and highlights from the top level only: the
+        // written file keeps them there and the newer keys in their tables.
+        let written: toml::Table = rich.to_toml().parse().unwrap();
+        let top = |key: &str| written.get(key).and_then(toml::Value::as_float).map(|f| f as f32);
+        assert_eq!((top("exposure"), top("contrast"), top("highlights")), (Some(-0.2), Some(1.08), Some(0.15)));
+        let tone = written.get("tonemapping").and_then(toml::Value::as_table).unwrap();
+        assert!(tone.contains_key("curve") && tone.contains_key("temperature"));
+        assert!(!tone.contains_key("exposure") && !tone.contains_key("contrast") && !tone.contains_key("highlights"));
+        assert!(unknown_keys(&written).is_empty());
+        // The [tonemapping] place is read too, and a file with nothing for it writes no table.
+        let sectioned = TonePreset::from_toml("format = 1\n[tonemapping]\nexposure = 0.4\ncontrast = 0.9\nhighlights = 0.2\n", "S").unwrap();
+        assert_eq!((sectioned.exposure, sectioned.contrast, sectioned.highlights), (0.4, 0.9, 0.2));
+        assert!(!sectioned.to_toml().contains("[tonemapping]"));
+        assert_eq!(TonePreset::from_toml(&sectioned.to_toml(), "S").unwrap(), sectioned);
 
         let wild = TonePreset::from_toml(
             "format = 1\n[tonemapping]\ncurve = \"AGX\"\nexposure = 9\ncontrast = 0\nhighlights = -1\ntemperature = 3\ntint = -3\npost_saturation = 9\n[grade.shadows]\nsaturation = -1\ngamma = 9\ngain = 0\nlift = 5\n[bloom]\nintensity = 9\nthreshold = -9\nhalation = 5\n[post]\nsharpening = 9\nwarmth = -5\nvignette = 5\nfilm_grain = -1\n",
@@ -1622,6 +1786,9 @@ mod tests {
         assert!(TonePreset::from_toml("format = 1\nname = \"default\"\n", "a").unwrap_err().contains("built-in"));
         assert!(TonePreset::from_toml("format = 1\nname = \"AgX Neutral\"\n", "a").unwrap_err().contains("built-in"));
         assert!(TonePreset::from_toml("format = 1\nname = \"mojave filmic\"\n", "a").unwrap_err().contains("built-in"));
+        // A file named like a built-in added after 0.9.0: the line says the built-in is used.
+        let why = TonePreset::from_toml("format = 1\n", "agx neutral").unwrap_err();
+        assert!(why.contains("now a built-in") && why.contains("the built-in AgX Neutral is used"), "{why}");
         assert!(TonePreset::from_toml("format = 1\n", "   ").unwrap_err().contains("empty"));
         assert!(TonePreset::from_toml("format = 1\nauthor = 42\n", "a").unwrap_err().contains("author"));
         assert!(TonePreset::from_toml("format = 1\ndescription = 42\n", "a").unwrap_err().contains("description"));
@@ -1725,6 +1892,93 @@ mod tests {
         assert_eq!(state.reload_active_from_disk(), ReloadOutcome::Unchanged, "same broken stamp does not spam");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save that cannot be read (the file held by an editor or a virus scanner) is not
+    /// lost: the stamp stays, the next poll reads it again, and the failure is told once.
+    #[test]
+    fn live_reload_retries_a_save_it_could_not_read() {
+        let dir = std::env::temp_dir().join(format!("nvf-tone-reload-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("held.toml");
+        std::fs::write(&file, "format = 1\nname = \"Held\"\nexposure = 0.2\n").unwrap();
+        let loaded = read_dir_with_sources(&dir);
+        let mut state = TonePresets { presets: loaded.presets, sources: loaded.sources, ..Default::default() };
+        assert!(state.pick("Held"));
+
+        std::fs::write(&file, "format = 1\nname = \"Held\"\nexposure = 0.75\n# longer\n").unwrap();
+        let held = |_: &Path| -> std::io::Result<String> { Err(std::io::Error::other("sharing violation")) };
+        match state.reload_active_with(held) {
+            ReloadOutcome::Failed { error, .. } => assert!(error.contains("trying again"), "{error}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(state.reload_active_with(held), ReloadOutcome::Unchanged, "told once, not every poll");
+        assert_eq!(state.effective_preset().exposure, 0.2, "previous look stays while the file is held");
+
+        // The file is free again, unchanged since: the save is applied now.
+        assert!(matches!(state.reload_active_from_disk(), ReloadOutcome::Reloaded { .. }));
+        assert_eq!(state.effective_preset().exposure, 0.75);
+        assert_eq!(state.reload_active_from_disk(), ReloadOutcome::Unchanged);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_keys_and_tables_are_named_once_per_file() {
+        let known = "format = 1\nname = \"A\"\nauthor = \"x\"\ndescription = \"y\"\nexposure = 0.1\ncurve = \"agx\"\n[tonemapping]\ntint = 0.1\n[grade.shadows]\nlift = 0.01\n[grade.midtones]\ngain = 1.1\n[grade.highlights]\ngamma = 1.1\n[bloom]\nhalation = 0.1\n[post]\nvignette = 0.1\n";
+        assert_eq!(TonePreset::from_toml_checked(known, "a").unwrap().1, Vec::<String>::new());
+
+        let typos = "format = 1\nexpsoure = 0.3\n[grade.shadow]\nlift = 0.01\n[Bloom]\nintensity = 2\n[bloom]\nintesity = 2\n[tonemapping]\nwarmth = 0.1\n";
+        let (preset, mut unknown) = TonePreset::from_toml_checked(typos, "typos").unwrap();
+        unknown.sort();
+        assert_eq!(unknown, ["Bloom", "bloom.intesity", "expsoure", "grade.shadow", "tonemapping.warmth"]);
+        assert_eq!(preset.bloom, BloomPreset::default(), "the file still loads; the typos do nothing");
+
+        // A newer build's sections cost one name each, not their contents.
+        let newer = "format = 1\n[lighting.exterior.day]\nsun = 1.2\n[lighting.interior]\nambient = 0.9\n[lut]\nfile = \"a.cube\"\n";
+        assert_eq!(TonePreset::from_toml_checked(newer, "n").unwrap().1, Vec::<String>::new());
+        let typo = "format = 1\n[lighting.exterior.dusk]\nsun = 1.2\n[atmosphere]\nfog = 2.0\n[adaptation]\nspeed = 2.0\n[lut]\nstrenght = 0.5\n";
+        assert_eq!(TonePreset::from_toml_checked(typo, "t").unwrap().1, ["lighting.exterior.dusk", "atmosphere.fog", "lut.strenght"]);
+    }
+
+    /// The world camera's grading and tonemapper, both sides of linear-light tonemapping:
+    /// the curve override swaps `Tonemapping` only under it.
+    #[test]
+    fn camera_look_swaps_the_curve_only_under_linear_tonemapping() {
+        let mut s = TonePresets::default();
+        assert_eq!(camera_look(&s, false, true), (ColorGrading::default(), Tonemapping::TonyMcMapface));
+        assert_eq!(camera_look(&s, false, false), (ColorGrading::default(), Tonemapping::TonyMcMapface));
+
+        assert!(s.pick(MOJAVE_FILMIC_NAME));
+        let mojave = TonePreset::mojave_filmic_preset().grading();
+        assert_eq!(camera_look(&s, false, true), (mojave.clone(), Tonemapping::AgX));
+        assert_eq!(camera_look(&s, false, false), (mojave, Tonemapping::TonyMcMapface), "display-value mode keeps its slot");
+        assert_eq!(camera_look(&s, true, true), (ColorGrading::default(), Tonemapping::TonyMcMapface), "creator studio");
+
+        s.presets.push(TonePreset { name: "Film".into(), curve: PresetCurve::BlenderFilmic, ..TonePreset::default_preset() });
+        assert!(s.pick("film"));
+        assert_eq!(camera_look(&s, false, true).1, Tonemapping::BlenderFilmic);
+        assert!(s.toggle_bypass().is_some());
+        assert_eq!(camera_look(&s, false, true), (ColorGrading::default(), Tonemapping::TonyMcMapface), "bypassed");
+    }
+
+    /// The per-frame lookup borrows: the built-ins are built once, a file preset is not cloned.
+    #[test]
+    fn the_per_frame_lookup_borrows() {
+        let mut s = TonePresets {
+            presets: vec![TonePreset { name: "Dusk".into(), exposure: 1.0, ..TonePreset::default_preset() }],
+            ..Default::default()
+        };
+        assert!(std::ptr::eq(s.effective_for_scene_ref(false), TonePresets::default().effective_for_scene_ref(true)));
+        assert!(s.pick("dusk"));
+        assert!(std::ptr::eq(s.effective_for_scene_ref(false), &s.presets[0]));
+        assert_eq!(s.effective_for_scene(false), s.presets[0]);
+        assert!(s.pick(AGX_NEUTRAL_NAME));
+        assert_eq!(*s.effective_for_scene_ref(false), TonePreset::agx_neutral_preset());
+        assert_eq!(s.find_ref("AGX NEUTRAL").map(|p| p.name.as_str()), Some(AGX_NEUTRAL_NAME));
+        assert_eq!(s.find("dusk").as_ref(), Some(&s.presets[0]));
+        assert_eq!(s.find("nothing"), None);
     }
 
     #[test]

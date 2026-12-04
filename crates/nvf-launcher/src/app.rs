@@ -348,6 +348,12 @@ pub struct App {
     /// The look picked on the page: "My settings", else the fixed preset.
     bench_mine: bool,
     bench_preset: crate::bench::Preset,
+    /// The fixed look's quality preset picked on the page (`None`: not picked, the page's
+    /// default, `bench::chosen_tier`).
+    bench_quality: Option<crate::bench::Tier>,
+    /// The quality presets whose file the game folder has, read when the page is drawn first,
+    /// when it opens and when the INI is read again (its game folder may have changed).
+    bench_tiers: Option<Vec<crate::bench::Tier>>,
     /// The newest press's results, read when the page opens and after a press (`None`: not
     /// read yet).
     bench_results: Option<Vec<(crate::bench::Found, String)>>,
@@ -632,6 +638,8 @@ impl App {
             bench: None,
             bench_mine: false,
             bench_preset: crate::bench::Preset::Vanilla,
+            bench_quality: None,
+            bench_tiers: None,
             bench_results: None,
             bench_said: None,
             bench_upload: false,
@@ -768,6 +776,8 @@ impl App {
         }
         let configured = ini_get(&self.ini_text, LAUNCHER, "Exe").filter(|s| !s.is_empty()).map(PathBuf::from);
         self.exe = launch::find_game(configured.as_deref());
+        // The game folder may have changed: the Benchmark page looks for its quality presets again.
+        self.bench_tiers = None;
         // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
         self.dlss = crate::dlss::Status::read(self.exe.as_deref());
     }
@@ -1022,12 +1032,28 @@ impl App {
 
     // ---- The Benchmark page (#5085, src/bench.rs) ----
 
-    fn bench_look(&self) -> crate::bench::Look {
+    fn bench_look(&mut self) -> crate::bench::Look {
         if self.bench_mine {
             crate::bench::Look::Mine
         } else {
-            crate::bench::Look::Fixed(self.bench_preset)
+            crate::bench::Look::Fixed(self.bench_preset, self.bench_tier())
         }
+    }
+
+    /// The preset files' tiers, read again when the list was cleared (`reload_ini`, which a
+    /// save of the Settings page's edits just before a run also calls).
+    fn bench_tiers(&mut self) -> Vec<crate::bench::Tier> {
+        if self.bench_tiers.is_none() {
+            self.bench_tiers = Some(self.game().map(|g| crate::bench::tiers_in(&crate::bench::quality_folder(&g.root))).unwrap_or_default());
+        }
+        self.bench_tiers.clone().unwrap_or_default()
+    }
+
+    /// The fixed look's quality preset: the one picked, else the page's default; none when the
+    /// game folder has no preset file.
+    fn bench_tier(&mut self) -> Option<crate::bench::Tier> {
+        let found = self.bench_tiers();
+        crate::bench::chosen_tier(self.bench_quality, &found)
     }
 
     /// Run: the New Vegas scenes, then the TTW scenes when TTW is on in the load order, with
@@ -1168,7 +1194,24 @@ impl App {
                         }
                     });
                 });
+                let tiers = self.bench_tiers();
+                if !tiers.is_empty() {
+                    let at = self.bench_tier();
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!self.bench_mine, |ui| {
+                            ui.label("Quality");
+                            for t in tiers {
+                                if ui.selectable_label(at == Some(t), t.label()).clicked() {
+                                    self.bench_quality = Some(t);
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.label(RichText::new(BENCH_FIXED).small().color(WEAK));
+                if !self.bench_mine {
+                    ui.label(RichText::new(if self.bench_tier().is_some() { BENCH_QUALITY } else { BENCH_NO_QUALITY }).small().color(WEAK));
+                }
                 ui.radio_value(&mut self.bench_mine, true, "My settings");
                 ui.label(RichText::new(BENCH_MINE).small().color(WEAK));
             });
@@ -1501,6 +1544,7 @@ impl App {
                     if page == Page::Benchmark {
                         // Read the results again: a run from the command line adds one too.
                         self.bench_results = None;
+                        self.bench_tiers = None;
                     }
                 }
             }
@@ -1625,6 +1669,11 @@ const COOP_ABOUT: &str = "Play the Mojave with friends: one player hosts a lobby
 const BENCH_ABOUT: &str = "Measures how smoothly NVForever runs on this PC: a camera flies the same route through each scene while every frame's time is recorded. Close other programs first.";
 /// The fixed look: the benchmark's own window (engine `--size`'s default, checked by a test).
 const BENCH_FIXED: &str = "The same on every PC, in the benchmark's 1280×800 window: compare results between PCs and builds.";
+/// The fixed look's Quality choice (engine `--benchmark-quality`): the game folder's quality
+/// presets, the rows of the game's Quality preset row (quality.rs, Settings › Graphics ›
+/// Quality); and the line instead of the choice when the folder has none of the files.
+const BENCH_QUALITY: &str = "Quality applies one of the game folder's quality presets (low.ini to VeryHigh.ini) over the look: the rows the Quality preset row sets in Settings › Graphics. Results compare only at the same quality.";
+const BENCH_NO_QUALITY: &str = "The game folder has no quality presets (low.ini to VeryHigh.ini), so the fixed look runs at its own settings.";
 const BENCH_MINE: &str = "Your Graphics and Display settings from NVForever.ini, in a window of your window size, or, with Full screen on, filling the main display at its own resolution. Compares only with runs of the same settings.";
 /// The stock scenes clear the mod folders and load the base game (engine `Job::builtin`).
 const BENCH_BASE_ONLY: &str = "The New Vegas scenes load the base game only: your mods are not used.";
@@ -6472,9 +6521,16 @@ mod tests {
         let size = main.split_once("\n    size: String,").and_then(|(before, _)| before.lines().last()).and_then(|l| l.split('"').nth(1)).unwrap();
         assert!(size.contains('x') && BENCH_FIXED.contains(&size.replace('x', "×")), "{size}");
         assert!(BENCH_TIME.contains("{n}"));
+        // The Quality choice names the game's own row, where it is, and the files the engine reads.
+        let quality = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/quality.rs")).unwrap();
+        assert!(quality.contains("label: \"Quality preset\",") && BENCH_QUALITY.contains("Quality preset row") && BENCH_QUALITY.contains("Settings › Graphics"));
+        for t in [crate::bench::Tier::Low, crate::bench::Tier::VeryHigh] {
+            assert!(BENCH_QUALITY.contains(t.file()) && BENCH_NO_QUALITY.contains(t.file()), "{}", t.file());
+        }
         // Where reports are turned on: the Settings page's Gameplay tab, its Bug Reports rows.
         let layout = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../nvf-settings-layout/src/lib.rs")).unwrap();
         assert!(layout.contains("section(\"Gameplay\", Some(\"Bug Reports\"), &[\"send-reports\""));
+        assert!(layout.contains("section(\"Graphics\", Some(\"Quality\"), &[\"quality\"])"));
         assert!(BENCH_UPLOAD_OFF.contains("Settings › Gameplay › Bug Reports"));
         // The box shows with `[Reports] Send=1` only.
         assert!(reports_on("[Reports]\nSend=1\n") && !reports_on("[Reports]\nSend=0\n") && !reports_on("") && !reports_on("[Settings]\nSend=1\n"));

@@ -117,7 +117,9 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   driver's; in our words when the window was closed) and where its finished scenes are kept.
   Scenes the driver skipped are named in the end message. The look: **Fixed look** Vanilla or Enhanced
   (`--benchmark-presets`, the benchmark's own 1280×800 window: comparable between PCs and
-  builds), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
+  builds) at a **Quality** the game folder has a preset file for (`--benchmark-quality`; Low to
+  Very High, High by default, else the nearest below; no choice and a line saying so without
+  the files; Steam Deck is not offered), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
   borderless`, the main display at its own resolution, when `[Settings] borderless` is on (a
   benchmark does not read the Monitor row), else the window part of `[Settings]
   resolution` as `--size`). The stock New Vegas scenes load the base game only, so the

@@ -78,7 +78,7 @@ impl Plugin for ExtraGamesPlugin {
                 key: KEY,
                 group: crate::pause::GROUP_MENUS,
                 label: "Extra co-op games",
-                note: "On: games NVForever adds, not in the original (today, Caravan against a player), appear. Off: none do. The host's choice counts for all.",
+                note: "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all.",
                 switches: "",
                 get: |w| w.resource::<ExtraGames>().own(),
                 set: |w, on| {

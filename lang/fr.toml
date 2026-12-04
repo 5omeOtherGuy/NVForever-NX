@@ -1191,6 +1191,6 @@ name = "Français"
 "this slot" = "cet emplacement"
 # [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
 "Extra co-op games" = "Jeux coop supplémentaires"
-"On: games NVForever adds, not in the original (today, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "Activé : les jeux ajoutés par NVForever, absents de l'original (pour l'instant, Caravan contre un joueur), apparaissent. Désactivé : aucun. Le choix de l'hôte vaut pour tous."
+"On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all." = "Activé : les jeux ajoutés par NVForever, absents de l'original (pour l'instant, Caravan contre un joueur), apparaissent. Désactivé : aucun. Le choix de l'hôte vaut pour tous."
 "Extra co-op games: {state}" = "Jeux coop supplémentaires : {state}"
 "Extra co-op games: games NVForever adds that the original does not have (today, Caravan against a player). Off until you choose." = "Jeux coop supplémentaires : jeux ajoutés par NVForever et absents de l'original (pour l'instant, Caravan contre un joueur). Désactivés tant que vous ne les choisissez pas."

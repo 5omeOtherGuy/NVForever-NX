@@ -2756,6 +2756,116 @@ fn level_up(g: &mut Game) -> String {
     format!("level {level}, {spent} skill points spent, {taken} perk(s) taken")
 }
 
+/// Whether a nearby chain step is responsible for this menu.
+fn menu_coming(upcoming: &[Action], menu: u16) -> bool {
+    upcoming.iter().take(24).any(|a| matches!(a, Action::WaitMenu { menu: wanted, .. } if *wanted == menu) || matches!(a, Action::GetMenus { menus, .. } if menus.contains(&menu)))
+        // The chain may close other menus, but cannot walk up to close a level-up menu.
+        || (menu != fnv_game::game::menus::LEVEL_UP && upcoming.iter().take(6).any(|a| matches!(a, Action::CloseMenus { .. })))
+}
+
+/// Complete the one-point page opened by the perk on the same frame as level-up.
+fn finish_intense_training(script: &mut ScriptState, sim: &mut SimState, upcoming: &[Action]) -> bool {
+    use fnv_game::{chargen::SpecialSheet, functions::ui::SpecialMenu, game::menus};
+    // The menu view consumes this request when it builds its sheet. Handle the
+    // follow-up before that happens, while we still know which page was opened.
+    if menu_coming(upcoming, menus::TAG_SKILLS) || !script.rt.as_ref().is_some_and(|rt| {
+        rt.game.menu == Some(menus::TAG_SKILLS) && rt.game.ui.special == Some(SpecialMenu::Add(1))
+    }) {
+        return false;
+    }
+    nvf_play::chargen::finish(script, sim, menus::TAG_SKILLS, "the pilot's Done", |g| {
+        let mut special = SpecialSheet::for_menu(g);
+        if (0..special.values.len()).any(|i| special.raise(i)) {
+            special.apply(g);
+        }
+    })
+}
+
+#[cfg(test)]
+mod intense_training_tests {
+    use super::*;
+    use fnv_game::{chargen::SpecialSheet, functions::ui::SpecialMenu, game::menus};
+
+    fn open_sheet(values: [i32; 7], request: Option<SpecialMenu>) -> (ScriptState, SimState) {
+        let mut script = nvf_play::script::fixtures::over_plugins(&[]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.extra.entry(FormId::PLAYER_REF).or_default().actor_values.extend(
+            values.into_iter().enumerate().map(|(i, value)| (fnv_game::chargen::special_code(i), f64::from(value))),
+        );
+        assert_eq!(SpecialSheet::of_player(game).values, values);
+        game.ui.special = request;
+        game.open_menu(menus::TAG_SKILLS);
+        let (forms, refs) = (game.world.forms, game.world.placed);
+        let world = std::mem::replace(&mut game.world, fnv_sim::World::new(forms, refs, Default::default()));
+        let sim = SimState { forms, refs, world };
+        (script, sim)
+    }
+
+    fn check_bonus(before: [i32; 7], after: [i32; 7]) {
+        let (mut script, mut sim) = open_sheet(before, None);
+        script.rt.as_mut().unwrap().game.open_menu(menus::LEVEL_UP);
+        assert!(nvf_play::chargen::finish(&mut script, &mut sim, menus::LEVEL_UP, "test level-up", |g| {
+            g.ui.special = Some(SpecialMenu::Add(1));
+            g.open_menu(menus::TAG_SKILLS);
+        }));
+        assert!(finish_intense_training(&mut script, &mut sim, &[]));
+        nvf_play::script::with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| {
+            assert_eq!(SpecialSheet::of_player(&mut rt.game).values, after);
+            assert_eq!(rt.game.ui.special, None);
+        });
+        // The real Done path queues closure for the current script tick.
+        assert!(!script.answer(None, "test duplicate confirmation"));
+    }
+
+    #[test]
+    fn adds_one_point_and_confirms() {
+        check_bonus([5; 7], [6, 5, 5, 5, 5, 5, 5]);
+    }
+
+    #[test]
+    fn skips_attributes_already_at_ten() {
+        check_bonus([10, 10, 9, 5, 5, 5, 5], [10, 10, 10, 5, 5, 5, 5]);
+    }
+
+    #[test]
+    fn confirms_when_there_is_no_legal_increase() {
+        check_bonus([10; 7], [10; 7]);
+    }
+
+    #[test]
+    fn upcoming_wait_menu_keeps_the_replacement_special_page_open() {
+        assert_eq!(menus::TAG_SKILLS, 1048);
+        let upcoming = [Action::WaitMenu { menu: 1048, max_frames: 60, label: "bonus SPECIAL".into(), stopwatch: false }];
+        let (mut script, mut sim) = open_sheet([5; 7], None);
+        script.rt.as_mut().unwrap().game.open_menu(menus::LEVEL_UP);
+        assert!(!menu_coming(&upcoming, menus::LEVEL_UP));
+        assert!(nvf_play::chargen::finish(&mut script, &mut sim, menus::LEVEL_UP, "test level-up", |g| {
+            g.ui.special = Some(SpecialMenu::Add(1));
+            g.open_menu(menus::TAG_SKILLS);
+        }));
+
+        assert!(!finish_intense_training(&mut script, &mut sim, &upcoming));
+        nvf_play::script::with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| {
+            assert_eq!(rt.game.menu, Some(menus::TAG_SKILLS));
+            assert_eq!(rt.game.ui.special, Some(SpecialMenu::Add(1)));
+            assert_eq!(SpecialSheet::of_player(&mut rt.game).values, [5; 7]);
+        });
+        assert!(script.answer(None, "test chain confirmation"));
+    }
+
+    #[test]
+    fn ordinary_creation_pages_are_left_for_their_own_workflow() {
+        for request in [None, Some(SpecialMenu::Set(40))] {
+            let (mut script, mut sim) = open_sheet([5; 7], request);
+            assert!(!finish_intense_training(&mut script, &mut sim, &[]));
+            let game = &script.rt.as_ref().unwrap().game;
+            assert_eq!(game.ui.special, request);
+            assert_eq!(game.menu, Some(menus::TAG_SKILLS));
+            assert!(script.answer(None, "test first confirmation"));
+        }
+    }
+}
+
 /// Give the player the pilot's weapon and ammo, once a run.
 fn arm(p: &mut Pilot, h: &mut Hands) {
     if p.armed {
@@ -5445,15 +5555,9 @@ fn drive(
     // opening's name menu was up 20 s before its wait_menu step, was closed here, and
     // the step then waited a minute for it).
     // Nor one the chain itself is about to close.
-    let coming = |m: u16| {
-        p.actions.iter().skip(p.i).take(24).any(|a| matches!(a, Action::WaitMenu { menu, .. } if *menu == m) || matches!(a, Action::GetMenus { menus, .. } if menus.contains(&m)))
-            // A coming close_menus holds off any menu but the level-up menu: the walk before it
-            // cannot go on with that one up (Wasteland Survival Guide levelled up in the
-            // Super-Duper Mart two steps before a close_menus, and stalled there for good).
-            || (m != fnv_game::game::menus::LEVEL_UP && p.actions.iter().skip(p.i).take(6).any(|a| matches!(a, Action::CloseMenus { .. })))
-    };
+    let upcoming = &p.actions[p.i.min(p.actions.len())..];
     // (A terminal's pages are the `terminal` steps' and the rule above's.)
-    let menu = h.game(|g| g.menu).flatten().filter(|m| *m != fnv_game::game::menus::MESSAGE && *m != nvf_play::script::MENU_SLEEP_WAIT && *m != nvf_play::terminal::MENU_HACKING && *m != nvf_play::terminal::MENU_TERMINAL && !waited_for && !coming(*m));
+    let menu = h.game(|g| g.menu).flatten().filter(|m| *m != fnv_game::game::menus::MESSAGE && *m != nvf_play::script::MENU_SLEEP_WAIT && *m != nvf_play::terminal::MENU_HACKING && *m != nvf_play::terminal::MENU_TERMINAL && !waited_for && !menu_coming(upcoming, *m));
     match (menu, p.menu_since) {
         (Some(m), Some((was, t))) if m == was => {
             let up = p.now - t;
@@ -5461,6 +5565,9 @@ fn drive(
                 let mut told = String::new();
                 let done = nvf_play::chargen::finish(h.script, h.sim, m, "the pilot's Done", |g| told = level_up(g));
                 info!("pilot: step {}: level-up menu answered ({}): {told}", p.i, if done { "done" } else { "not open" });
+                if done && finish_intense_training(h.script, h.sim, upcoming) {
+                    info!("pilot: step {}: confirms the bonus SPECIAL page", p.i);
+                }
                 p.menu_since = None;
             } else if up > MENU_SECS {
                 h.game(|g| g.close_all_menus());

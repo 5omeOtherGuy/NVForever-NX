@@ -785,10 +785,12 @@ impl<'a> Game<'a> {
         // [design; whether the original opens it is not known: observer check 5689-dead-talking-actor].
         let mut actor = actor;
         self.dead_through = None;
-        // Only a force greet (a script's StartConversation, a Dialogue package) and only an
-        // actor a script gave the activator: the player's own use of an intercom whose owner
-        // died still gets nothing, as before.
-        if info.is_none() && forced {
+        // Only a script's force greet (StartConversation), and then the player's own talk to
+        // that activator (`RefExtra::dead_voice`: leaving the conversation early must not
+        // close the quest step for good), and only an actor a script gave the activator: the
+        // player's own use of an intercom whose owner died, that no script has made speak,
+        // still gets nothing, as before.
+        if info.is_none() && (forced || through.is_some_and(|t| self.extra.get(&t).is_some_and(|e| e.dead_voice))) {
             if let Some((dead, t)) = through.and_then(|t| self.dead_talking_actor(t).map(|d| (d, t))) {
                 self.talking_through = Some((dead, t));
                 info = self.select_line(dead, listener, topic);
@@ -797,6 +799,7 @@ impl<'a> Game<'a> {
                     tracing::info!("dialogue: {} is dead: its lines are said through {}", data.name(dead), data.name(t));
                     actor = dead;
                     self.dead_through = Some(dead);
+                    self.extra.entry(t).or_default().dead_voice = true;
                 }
             }
         }

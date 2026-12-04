@@ -53,7 +53,7 @@ package aimed at one: `a_dialogue_package_aimed_at_a_talking_activator_talks_to_
 - **Who speaks**: the activator's talking actor while it lives, else the activator itself
   [documented: SetTalkingActivatorActor "makes a talking activator use the dialogue of a
   given actor; with no actor it reverts to normal behaviour"; hypothesis: a dead actor
-  counts as none — most scripts test GetDead before setting it, the dam panel's does not]. Its lines are chosen with
+  counts as none — some scripts test GetDead before setting it; the dam panel's does not]. Its lines are chosen with
   the actor as the speaker and said in its voice; the activator must be there, the actor
   need not be (Ramos is in the bunker, Benny in his suite).
   **Exception [design, #5689]:** a script's `StartConversation player` (a force greet) on an

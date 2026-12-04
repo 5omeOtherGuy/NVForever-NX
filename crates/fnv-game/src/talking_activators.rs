@@ -18,7 +18,7 @@
 //!   observer check 5689-dead-talking-actor] [documented:
 //!   catalogue SetTalkingActivatorActor, "makes a talking activator use the dialogue of
 //!   a given actor; with no actor it reverts to normal behaviour"; hypothesis: the dead
-//!   actor's case, which the scripts avoid by testing GetDead first, observed]. The
+//!   actor's case, which some scripts avoid by testing GetDead first, observed]. The
 //!   activator must be there; the actor need not be (Benny talks from his suite).
 //! - **No talking actor set yet.** A talking activator that no SetTalkingActivatorActor
 //!   has reached speaks for the one actor the load order's scripts give it, when they

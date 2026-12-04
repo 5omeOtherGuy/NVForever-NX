@@ -1018,7 +1018,7 @@ impl App {
 
     // ---- The Benchmark page (#5085, src/bench.rs) ----
 
-    fn bench_look(&self) -> crate::bench::Look {
+    fn bench_look(&mut self) -> crate::bench::Look {
         if self.bench_mine {
             crate::bench::Look::Mine
         } else {
@@ -1026,10 +1026,20 @@ impl App {
         }
     }
 
+    /// The preset files' tiers, read again when the list was cleared (`reload_ini`, which a
+    /// save of the Settings page's edits just before a run also calls).
+    fn bench_tiers(&mut self) -> Vec<crate::bench::Tier> {
+        if self.bench_tiers.is_none() {
+            self.bench_tiers = Some(self.game().map(|g| crate::bench::tiers_in(&crate::bench::quality_folder(&g.root))).unwrap_or_default());
+        }
+        self.bench_tiers.clone().unwrap_or_default()
+    }
+
     /// The fixed look's quality preset: the one picked, else the page's default; none when the
     /// game folder has no preset file.
-    fn bench_tier(&self) -> Option<crate::bench::Tier> {
-        crate::bench::chosen_tier(self.bench_quality, self.bench_tiers.as_deref().unwrap_or_default())
+    fn bench_tier(&mut self) -> Option<crate::bench::Tier> {
+        let found = self.bench_tiers();
+        crate::bench::chosen_tier(self.bench_quality, &found)
     }
 
     /// Run: the New Vegas scenes, then the TTW scenes when TTW is on in the load order, with
@@ -1149,9 +1159,6 @@ impl App {
             let found = self.home.as_ref().map(|h| crate::bench::last_press(&h.root.join(crate::bench::RESULTS_DIR))).unwrap_or_default();
             self.bench_results = Some(found.into_iter().filter_map(|f| crate::bench::read_result(&f.dir).map(|text| (f, text))).collect());
         }
-        if self.bench_tiers.is_none() {
-            self.bench_tiers = Some(self.game().map(|g| crate::bench::tiers_in(&crate::bench::quality_folder(&g.root))).unwrap_or_default());
-        }
         let ttw = self.ttw_benchmark();
         let suites = crate::bench::suites(ttw);
         let busy = self.child.is_some() || self.bench.is_some();
@@ -1173,7 +1180,7 @@ impl App {
                         }
                     });
                 });
-                let tiers = self.bench_tiers.clone().unwrap_or_default();
+                let tiers = self.bench_tiers();
                 if !tiers.is_empty() {
                     let at = self.bench_tier();
                     ui.horizontal(|ui| {
@@ -1188,7 +1195,9 @@ impl App {
                     });
                 }
                 ui.label(RichText::new(BENCH_FIXED).small().color(WEAK));
-                ui.label(RichText::new(if self.bench_tier().is_some() { BENCH_QUALITY } else { BENCH_NO_QUALITY }).small().color(WEAK));
+                if !self.bench_mine {
+                    ui.label(RichText::new(if self.bench_tier().is_some() { BENCH_QUALITY } else { BENCH_NO_QUALITY }).small().color(WEAK));
+                }
                 ui.radio_value(&mut self.bench_mine, true, "My settings");
                 ui.label(RichText::new(BENCH_MINE).small().color(WEAK));
             });

@@ -345,7 +345,10 @@ pub fn progress(line: &str) -> Option<&str> {
 fn notice(rest: &str) -> bool {
     ["graphics and display settings from ", "no engine home", "torture scenes "].iter().any(|n| rest.starts_with(n))
         || rest.contains(" skipped. ")
-        || (rest.starts_with("quality preset ") && rest.contains(" from "))
+        || rest.strip_prefix("quality preset ").is_some_and(|r| {
+            // Only a preset's name before " from ": not a reason whose folder holds the word.
+            Tier::ALL.iter().map(|t| t.label()).chain(["Steam Deck"]).any(|l| r.strip_prefix(l).is_some_and(|f| f.starts_with(" from ")))
+        })
 }
 
 /// Why the run stopped, from the lines after the last progress line: a scene process's own
@@ -692,6 +695,10 @@ mod tests {
         assert_eq!(failure(&refused), Some("--benchmark-quality medium: medium.ini not found in C:\\Games\\FNV"));
         // Not the driver's line: a reason like any other.
         assert_eq!(failure(&strings(&["benchmark: quality preset Low not found in C:\\x"])), Some("quality preset Low not found in C:\\x"));
+        // A reason whose folder has " from " in it is still a reason.
+        let odd = "quality preset Low not found in D:\\Copied from old PC";
+        assert_eq!(failure(&strings(&[format!("benchmark: {odd}").as_str()])), Some(odd));
+        assert_eq!(failure(&strings(&["benchmark: quality preset Steam Deck from C:\\Games\\FNV"])), None);
     }
 
     /// #5085: the window of a "My settings" run, from the INI as the game keeps it.

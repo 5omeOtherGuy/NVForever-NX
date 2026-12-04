@@ -95,6 +95,28 @@ pub fn mixed_arms_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> boo
     arm && body
 }
 
+/// Whether a shape of a model that has `Arms…` shapes is a sleeve by its partitions alone:
+/// its name is no `Arms…` or forearm-sleeve name, and every partition it draws (`parts`,
+/// caps left out) is of an arm ([`is_arm_body_part`]). Such a shape is drawn whole in
+/// first person. Leather Armor, Reinforced (`mark2leather.nif`) names its left sleeve
+/// `body:0` (partitions 3000 and 3, skinned from the left upper arm to the hand) beside
+/// `Arms01:0`, where Leather Armor's `outfitm.nif` names the same sleeve `Arms02`
+/// [observed: both models' partitions and bones, #5442]; drawn by name only, the
+/// reinforced armour had no left forearm in first person.
+pub fn arm_only_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> bool {
+    if is_first_person_shape(name) {
+        return false;
+    }
+    let mut any = false;
+    for bp in parts {
+        if !is_arm_body_part(bp) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Whether an upper-body model whose shapes are named `names` is drawn in first person
 /// by its arm partitions rather than by its shapes' names: it has no `Arms…` shape.
 pub fn arms_by_partition<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
@@ -309,5 +331,18 @@ mod tests {
         ];
         let shows: Vec<_> = parts.iter().map(|p| show(&actors, p)).collect();
         assert_eq!(shows, [Some(Show::Arms), Some(Show::Whole), None, None, Some(Show::Arms), Some(Show::Whole), None, Some(Show::Whole)]);
+    }
+
+    #[test]
+    fn a_sleeve_named_for_something_else_counts_by_its_arm_partitions() {
+        // Leather Armor, Reinforced's left sleeve (#5442).
+        assert!(arm_only_shape("body:0", [3000, 3]));
+        // Its torso and the mixed armour shape do not.
+        assert!(!arm_only_shape("upperbody:0", [0, 7, 10, 10000, 7000]));
+        assert!(!arm_only_shape("Armor:0", [0, 5, 5000, 3000]));
+        // Named sleeves go by their names; a shape with no partitions is no sleeve.
+        assert!(!arm_only_shape("Arms02", [3, 3000]));
+        assert!(!arm_only_shape("PipBoyOff:0", [3]));
+        assert!(!arm_only_shape("body:0", []));
     }
 }

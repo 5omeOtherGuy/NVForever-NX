@@ -491,12 +491,15 @@ pub struct Panned<T: Decodable + TypePath + Clone> {
     pub reverb: Option<RoomSend>,
     /// Played through the voice filter ([`crate::voice_filter`]).
     pub voice_filter: bool,
+    /// Played through a talking activator's mild EQ ([`VoiceFilter::intercom`]); the voice
+    /// filter wins when both are asked.
+    pub intercom_eq: bool,
 }
 
 impl<T: Decodable + TypePath + Clone> Panned<T> {
     /// Panned, without reverb.
     pub fn new(inner: T, pan: Pan) -> Panned<T> {
-        Panned { inner, pan, reverb: None, voice_filter: false }
+        Panned { inner, pan, reverb: None, voice_filter: false, intercom_eq: false }
     }
 }
 
@@ -558,7 +561,12 @@ impl<T: Decodable + TypePath + Clone> Decodable for Panned<T> {
     fn decoder(&self) -> Self::Decoder {
         let input = self.inner.decoder();
         let reverb = self.reverb.map(|p| p.reverb(input.sample_rate().get()));
-        let filter = self.voice_filter.then(|| VoiceFilter::new(input.sample_rate().get()));
+        let rate = input.sample_rate().get();
+        let filter = if self.voice_filter {
+            Some(VoiceFilter::new(rate))
+        } else {
+            self.intercom_eq.then(|| VoiceFilter::intercom(rate))
+        };
         let ease = PanEase::new(input.sample_rate().get());
         PanDecoder { input, pan: self.pan.clone(), ease, right: None, reverb, filter }
     }

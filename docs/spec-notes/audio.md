@@ -331,6 +331,13 @@ were not read.
   s) from its start; no actor steps or rustles twice within 0.2 s (crossfading clips).
 - `Sound:` keys play the SOUN of that editor ID; the node after the name is not used.
   The player's sounds play at the listener, an actor's at its feet.
+  [design, #5656] All resolved actor and player `Sound:` keys, including stock clips,
+  publish their SOUN and source reference to `IsSoundPlaying` for the same half-second
+  window used by footsteps, with the usual two-frame query delay. `StopSound` clears
+  that visibility on the next frame. The engine one-shot continues playing on its audio
+  route, which has no script playback ID. `GetSoundPlayers` and `StopSoundLooping` ignore
+  these animation-key entries, preserving stock script behavior and avoiding a false
+  report that an engine one-shot was stopped.
 - `Enum: Left`/`Right`: a ray down from the feet; on the landscape, the texture showing
   most there (the default texture where none shows on more than half) gives the
   material, on a placed object the triangle's code; the family by
@@ -1320,10 +1327,15 @@ From the ESM audit (docs/handoff/esm-full-audit-2026-10-24.md, gaps 7, 15, 17). 
     same tilt came back through the REPCONN intercom. So it comes with the talking
     activator [observed], a mild EQ rather than a band; the dry file 0x000CECF7 is still to
     record (observer check 4486-talking-activator-voice-eq).
-  - *Built*: a talking activator's lines play as their files; the voice filter is only for
-    armour that modulates the voice. The TACT "No Voice Filter" flag is read but changes
-    nothing heard [hypothesis: it may name the pre-processing done to the files, or
-    another use; nothing shows it]. Whether the original filters a helmet wearer's voice
+  - *Built* (#4486): a talking activator's lines play through a mild EQ fitted to that
+    measured curve (intercom minus face to face: −0.5 dB at 250–500 Hz, −2.5 at 0.5–1 kHz,
+    −6 at 1–2 kHz, −8 at 2–4.5 kHz, −3 at 4.5–6 kHz): a peaking cut of 8.5 dB at 2,300 Hz
+    (Q 0.6) and a 6 kHz low-pass, within 1 dB from 375 Hz to 2.5 kHz and 2.4 dB at 5.2 kHz
+    [design: the fit; `voice_filter::VoiceFilter::intercom`], logged `… through the
+    intercom EQ`. It is for every line said through a talking activator, whatever the
+    TACT's "No Voice Filter" flag (all 87 of FalloutNV.esm's lack it; what it changes in
+    the original is not known); the voice filter is only for armour that modulates the
+    voice. Whether the original filters a helmet wearer's voice
     is not captured (observer-checks).
 
 ### 15.6 2D sounds have no radii (#3444, 2026-11-23)

@@ -381,7 +381,7 @@ impl<'a> Gen<'a> {
         self.loops = saved.4;
         self.line = saved.5;
         self.text = saved.6;
-        let body = crate::decode::decode(&bytes, self.table).program.top;
+        let body = crate::decode::decode_source(&bytes, self.table).program.top;
         let index = self.next_lambda();
         Some(crate::ir::XExpr::Lambda { params, body, value: None, index })
     }
@@ -1162,8 +1162,10 @@ impl<'a> Gen<'a> {
     /// ship compiled bytes with an inline expression there, in units with no other
     /// extender statement (#2275)].
     fn x_call_line(&mut self, toks: &[Tok]) -> bool {
-        let vanilla = self.function(&toks[0]).is_some();
-        (self.extended || self.unknown_calls) && (!vanilla || toks.iter().any(|t| t.kind == lex::Kind::Open))
+        let function = self.function(&toks[0]);
+        function.as_ref().and_then(|(_, info)| self.table.get(info.opcode)).is_some_and(|f| {
+            f.native_decode_deferred && f.params.iter().any(|p| p.kind == "string")
+        }) || ((self.extended || self.unknown_calls) && (function.is_none() || toks.iter().any(|t| t.kind == lex::Kind::Open)))
     }
 
     /// In a mod's source compiled by the engine ([`super::Seed::unknown_calls`]): whether

@@ -39,6 +39,7 @@ extern crate self as fnv_game;
 pub mod abilities;
 pub mod activate_choices;
 pub mod actor_values;
+pub mod drivables_horses;
 pub mod aggro;
 pub mod armor_overrides;
 pub mod ash_piles;

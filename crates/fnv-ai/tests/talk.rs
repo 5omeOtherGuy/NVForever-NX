@@ -4,6 +4,9 @@
 //! (Dialogue Package, "Behavior"). The greeting opens a conversation, also with the
 //! Goodbye flag (`fixture_with`): the package's force greet holds the player.
 
+#[path = "talk/find_force_greet.rs"]
+mod find_force_greet;
+
 use fnv_ai::errand::Act;
 use fnv_ai::{Activity, Ai, AiConfig, AiEvent, Talking};
 use fnv_esm::raw::{write_subrecords, Subrecord};

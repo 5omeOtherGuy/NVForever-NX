@@ -22,8 +22,8 @@
 //! - Sprint (no key until the player binds one; Run keeps Left Shift), NVForever's own, only with its NVF Features switch
 //!   on: read here into [`PlayerControl::sprint_held`] for the feature (`crate::stance`, the
 //!   contract).
-//! - Toggle POV (F, middle mouse): a tap switches first and third person; held while the
-//!   mouse moves, it circles the camera around the player without turning them
+//! - Toggle POV (F, middle mouse): a tap switches first and third person even while looking.
+//!   After a short hold, mouse movement circles the camera around the player without turning them
 //!   ([`Orbit`]; from first person the view goes to third person meanwhile), and when it
 //!   is let go the camera swings back behind and the view stays third person [hypothesis:
 //!   the game's hold-POV camera; design: the owner 2026-10-19, replacing playtest list 5
@@ -62,6 +62,11 @@ use crate::{space, PlayState, PlayerCamera};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use fnv_phys::Filter;
+use std::time::Duration;
+
+/// [design: #5368] Separate taps from holds on the shared keyboard/mouse binding.
+/// The original hold-POV threshold is uncaptured [hypothesis: docs/spec-notes/controls.md].
+const ORBIT_HOLD: Duration = Duration::from_millis(250);
 
 /// First- or third-person view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,8 +84,10 @@ pub struct Orbit {
     pub pitch: f32,
     /// Toggle POV is down.
     pub held: bool,
-    /// The mouse moved while it was down (so letting go does not switch the view).
+    /// Look input circled the camera (so letting go does not switch the view).
     pub moved: bool,
+    /// The shared keyboard/mouse press is still waiting to accept orbit input.
+    pub(crate) look_after: Option<Duration>,
     /// The camera is detached ([`detach_camera`]): `yaw` is where it looks off the
     /// player's heading, and it does not swing back.
     pub free: bool,
@@ -97,7 +104,11 @@ impl Orbit {
     /// playtest list 5 item 23's return to first person) [design: the original's hold-POV
     /// camera is not captured].
     pub fn released(self) -> Orbit {
-        Orbit { held: false, ..self }
+        Orbit { held: false, look_after: None, ..self }
+    }
+
+    pub(crate) fn looks_around_player(&self) -> bool {
+        self.held && self.look_after.is_none()
     }
 }
 
@@ -220,7 +231,7 @@ impl PlayerControl {
     /// Cancel holds owned by the previous input device without performing their tap
     /// actions. Keep intentional toggles and the camera's angles [design, #2200].
     pub(crate) fn cancel_input_holds(&mut self) {
-        self.orbit.held = false;
+        self.orbit = self.orbit.released();
         self.orbit.moved = false;
         self.ready_held = None;
         self.reload_wait = None;
@@ -636,7 +647,7 @@ type ControlContext<'w, 's> = (
     Option<Res<'w, crate::controller_aim::Gestures>>, Local<'s, bool>,
 );
 
-/// The real clock and the tweaks, for the holster hold (`crate::tweaks`).
+/// The real clock for input holds and the tweaks (`crate::tweaks`).
 type HoldClock<'w> = (Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::tweaks::TweakSettings>>);
 
 /// Sprint's input (`crate::stance`, the contract): [`PlayerControl::sprint_held`] while the
@@ -658,6 +669,7 @@ pub fn read_controls(
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     stance: Option<Res<crate::inertia::MovementInertia>>,
     campfire: Option<Res<crate::campfire::SecondAction>>,
+    weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
 ) {
     if let Some(held) = held_sneak.as_deref_mut() {
         control.sneak = held.base(control.sneak);
@@ -674,7 +686,7 @@ pub fn read_controls(
         control.trigger = false;
         control.ready_held = None;
         control.reload_wait = None;
-        control.orbit.held = false;
+        control.orbit = control.orbit.released();
         control.sprint_held = false;
         return;
     }
@@ -775,8 +787,10 @@ pub fn read_controls(
         info!("Lower Weapon pressed: the weapon {}", if c.lowered { "lowered" } else { "raised" });
     }
     // Use draws the weapon when it is away; held with it out, it is the trigger. The
-    // press that draws does not fire.
-    if c.wheel {
+    // press that draws does not fire. A pending hotkey swap owns the holster until
+    // the next weapon is equipped. Ready Item can still explicitly draw and cancel it.
+    let swapping = weapon_wheel.as_deref().is_some_and(crate::weapon_wheel::WeaponWheel::swap_pending);
+    if c.wheel || swapping {
         c.trigger = false;
     } else if input.just_pressed(Control::Use) && !c.weapon_out {
         c.weapon_out = true;
@@ -795,44 +809,45 @@ pub fn read_controls(
             || (crate::bindings::keys_with_pad() && input.physical_pressed(Control::Block))
     } else {input.pressed(Control::Block)} && !c.wheel;
     // The player's tweak: aiming draws the weapon [design: docs/design/tweaks.md].
-    if c.aiming && !c.weapon_out && tweaks.as_ref().is_some_and(|t| t.aiming_draws_weapon) {
+    if c.aiming && !c.weapon_out && !swapping && tweaks.as_ref().is_some_and(|t| t.aiming_draws_weapon) {
         c.weapon_out = true;
         info!("Block/aim held: the weapon drawn (tweak)");
     }
     if c.lowered && (c.aiming || c.trigger || !c.weapon_out) {
         c.lowered = false;
     }
-    // Toggle POV: a tap switches the view; held with the mouse moving, the camera circles
-    // (player::mouse_look turns `orbit` instead of the view). With Orbit Camera on a
+    // Toggle POV: a tap switches the view. Once the shared keyboard/mouse hold is ready,
+    // look input circles the camera (player::mouse_look). With Orbit Camera on a
     // controller binding of its own (`crate::bindings::SPLITS`), Toggle POV switches the
     // view as it is pressed and Orbit Camera's binding circles the camera while held
     // [design: the split holds].
     let orbit_split = input.bindings.split_moved(Control::OrbitCamera);
-    let (orbit_key, pov_key) = if orbit_split { (Control::OrbitCamera, None) } else { (Control::TogglePov, Some(Control::TogglePov)) };
+    let orbit_key = if orbit_split { Control::OrbitCamera } else { Control::TogglePov };
     if orbit_split && input.just_pressed(Control::TogglePov) {
         c.pov = match c.pov {
             Pov::First => Pov::Third,
             Pov::Third => Pov::First,
         };
     }
+    let now = real.as_ref().map_or_else(|| time.elapsed(), |clock| clock.elapsed());
     if input.just_pressed(orbit_key) {
         c.orbit.held = true;
         c.orbit.moved = false;
+        c.orbit.look_after = (!orbit_split && input.physical_just_pressed(orbit_key)).then(|| now + ORBIT_HOLD);
+    }
+    if c.orbit.look_after.is_some_and(|deadline| now >= deadline) {
+        c.orbit.look_after = None;
     }
     if c.orbit.held && input.just_released(orbit_key) {
-        c.orbit.held = false;
-        if !c.orbit.moved {
-            // A held Orbit Camera let go unmoved changes nothing.
-            if pov_key.is_some() {
-                c.pov = match c.pov {
-                    Pov::First => Pov::Third,
-                    Pov::Third => Pov::First,
-                };
-            }
-        } else {
-            c.orbit = c.orbit.released();
+        c.orbit = c.orbit.released();
+        if c.orbit.moved {
             // The player's tweak puts a first-person view back [design: docs/design/tweaks.md].
             c.pov = crate::vanity::end_view(c.pov == Pov::First, tweaks.as_ref().is_some_and(|t| t.vanity_returns_first));
+        } else if !orbit_split {
+            c.pov = match c.pov {
+                Pov::First => Pov::Third,
+                Pov::Third => Pov::First,
+            };
         }
     }
     // Not while a script turned the vanity wheel off (ToggleVanityWheel,
@@ -1073,6 +1088,7 @@ pub fn place_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+    include!("control/toggle_pov_tests.rs");
     use std::f32::consts::FRAC_PI_2;
 
     #[test]
@@ -1435,7 +1451,7 @@ mod tests {
 
     #[test]
     fn orbit_released_swings_back() {
-        let o = Orbit { yaw: 1.0, pitch: 0.2, held: true, moved: true, free: false };
+        let o = Orbit { yaw: 1.0, pitch: 0.2, held: true, moved: true, ..default() };
         assert_eq!(o.released(), Orbit { held: false, ..o });
         assert!(o.released().active());
     }
@@ -1459,7 +1475,7 @@ mod tests {
             aiming: true,
             auto_move: true,
             pov: Pov::Third,
-            orbit: Orbit { yaw: 1.0, pitch: 0.2, held: true, moved: true, free: false },
+            orbit: Orbit { yaw: 1.0, pitch: 0.2, held: true, moved: true, ..default() },
             ready_held: Some(0.1),
             trigger: true,
             reload: true,

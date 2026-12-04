@@ -125,13 +125,7 @@ fn message_vars(a: &Args) -> Vec<f64> {
 /// Mitchell's chemistry set) take every box's button while the button was global].
 pub fn get_button_pressed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let me = MessageBox::owner_of(ctx.inst, &ctx.unit);
-    if let Some(m) = g.message_box.as_ref() {
-        if let (Some(b), true) = (m.pressed, m.owner.as_ref().is_none_or(|o| *o == me)) {
-            g.message_box = None;
-            return Ok(Value::Num(b as f64));
-        }
-    }
-    Ok(Value::Num(-1.0))
+    Ok(Value::Num(g.take_box_button(&me).map_or(-1.0, f64::from)))
 }
 
 /// Writes to the warnings log only.

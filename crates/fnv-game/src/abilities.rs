@@ -36,18 +36,42 @@ type ActiveWornMap = FormMap<Vec<(FormId, FormId)>>;
 type IndexedEffects<'a> = (&'a ActiveAbilitiesMap, &'a ActiveWornMap);
 
 /// Incremental cache for [`Game::effects_actors`]: authored placements in loaded cells,
-/// placed actors whose `RefState.cell` differs from their placement, live created actors,
-/// and actors with dispelled abilities. Kept in sync with `World::take_touched_refs` and
-/// [`Game::note_dispelled_ability`] so each frame stays proportional to loaded/relocated
-/// actors instead of scanning every `RefExtra` and created reference in a long save [design].
+/// created and relocated actors bucketed by their current cell, and actors with dispelled
+/// abilities. Kept in sync with `World::take_touched_refs` and
+/// [`Game::note_dispelled_ability`] [design].
 pub(crate) struct PlacedEffectActors<'a> {
     placed: &'a fnv_sim::RefTable,
     world_id: u64,
     cells: BTreeSet<FormId>,
     actors: BTreeSet<FormId>,
-    relocated_actors: BTreeSet<FormId>,
-    created_actors: BTreeSet<FormId>,
+    actor_cells: ActorCellBuckets,
     dispelled_actors: BTreeSet<FormId>,
+}
+
+#[derive(Default)]
+struct ActorCellBuckets {
+    cell_of: FormMap<FormId>,
+    by_cell: FormMap<BTreeSet<FormId>>,
+}
+
+impl ActorCellBuckets {
+    fn set(&mut self, actor: FormId, cell: Option<FormId>) {
+        if self.cell_of.get(&actor).copied() == cell {
+            return;
+        }
+        if let Some(previous) = self.cell_of.remove(&actor) {
+            if let Some(actors) = self.by_cell.get_mut(&previous) {
+                actors.remove(&actor);
+                if actors.is_empty() {
+                    self.by_cell.remove(&previous);
+                }
+            }
+        }
+        if let Some(cell) = cell {
+            self.cell_of.insert(actor, cell);
+            self.by_cell.entry(cell).or_default().insert(actor);
+        }
+    }
 }
 
 /// SPEL SPIT type "Ability" [documented: schema `combat.json` SPIT].
@@ -523,6 +547,15 @@ impl Game<'_> {
         let forms = self.world.forms;
         let world_id = self.world.instance_id();
         let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+        let actor_cell = |r: FormId, s: &fnv_sim::world::RefState| {
+            let cell = s.cell.filter(|_| !s.deleted())?;
+            let indexed = if r >= FormId::FIRST_DYNAMIC {
+                crate::ai::is_actor_base(forms, s.base)
+            } else {
+                placed.get(r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE") && p.cell != Some(cell))
+            };
+            indexed.then_some(cell)
+        };
         let mut cache = match self.placed_effect_actors.take() {
             Some(mut saved) if std::ptr::eq(saved.placed, placed) && saved.world_id == world_id => {
                 if saved.cells != self.loaded_cells {
@@ -530,50 +563,27 @@ impl Game<'_> {
                     saved.actors = self.loaded_cells.iter().filter_map(|c| placed.by_cell.get(c)).flatten().copied().filter(is_actor).collect();
                 }
                 for r in self.world.take_touched_refs() {
-                    if r >= FormId::FIRST_DYNAMIC {
-                        if self.world.peek(r).is_some_and(|s| !s.deleted() && crate::ai::is_actor_base(forms, s.base)) {
-                            saved.created_actors.insert(r);
-                        } else {
-                            saved.created_actors.remove(&r);
-                        }
-                    } else if let Some(p) = placed.get(r).filter(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) {
-                        if self.world.peek(r).is_some_and(|s| s.cell != p.cell) {
-                            saved.relocated_actors.insert(r);
-                        } else {
-                            saved.relocated_actors.remove(&r);
-                        }
-                    }
+                    saved.actor_cells.set(r, self.world.peek(r).and_then(|s| actor_cell(r, s)));
                 }
                 saved
             }
             _ => {
                 let _ = self.world.take_touched_refs();
                 let actors = self.loaded_cells.iter().filter_map(|c| placed.by_cell.get(c)).flatten().copied().filter(is_actor).collect();
-                let mut relocated_actors = BTreeSet::new();
-                let mut created_actors = BTreeSet::new();
+                let mut actor_cells = ActorCellBuckets::default();
                 for (r, s) in self.world.changed() {
-                    if r >= FormId::FIRST_DYNAMIC {
-                        if !s.deleted() && crate::ai::is_actor_base(forms, s.base) {
-                            created_actors.insert(r);
-                        }
-                    } else if let Some(p) = placed.get(r).filter(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) {
-                        if s.cell != p.cell {
-                            relocated_actors.insert(r);
-                        }
-                    }
+                    actor_cells.set(r, actor_cell(r, s));
                 }
                 let dispelled_actors = self.extra.iter().filter(|(_, x)| !x.dispelled.is_empty()).map(|(&r, _)| r).collect();
-                PlacedEffectActors { placed, world_id, cells: self.loaded_cells.clone(), actors, relocated_actors, created_actors, dispelled_actors }
+                PlacedEffectActors { placed, world_id, cells: self.loaded_cells.clone(), actors, actor_cells, dispelled_actors }
             }
         };
         let mut actors = cache.actors.clone();
         actors.extend(self.moved.iter().filter(|r| is_actor(r)));
-        actors.extend(cache.created_actors.iter().copied());
-        for &r in &cache.relocated_actors {
-            if self.extra.get(&r).is_some_and(|e| e.current_package.is_some()) && self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) {
-                actors.insert(r);
-            }
-        }
+        let loaded_bucket_actors = self.loaded_cells.iter().filter_map(|cell| cache.actor_cells.by_cell.get(cell)).flatten();
+        actors.extend(loaded_bucket_actors.copied().filter(|&r| {
+            r >= FormId::FIRST_DYNAMIC || self.extra.get(&r).is_some_and(|e| e.current_package.is_some())
+        }));
         actors.retain(|r| self.effects_loaded(*r));
         actors.insert(FormId::PLAYER_REF);
         if let Some((active_abilities, active_worn)) = indexed {
@@ -719,3 +729,25 @@ mod fast_path_tests;
 #[cfg(test)]
 #[path = "actor_effects_index_tests.rs"]
 mod actor_effects_index_tests;
+
+#[cfg(test)]
+mod actor_cell_bucket_tests {
+    use super::*;
+
+    #[test]
+    fn moving_or_untracking_an_actor_removes_its_old_membership() {
+        let (actor, neighbor, old_cell, new_cell) = (FormId(1), FormId(2), FormId(3), FormId(4));
+        let mut buckets = ActorCellBuckets::default();
+        buckets.set(actor, Some(old_cell));
+        buckets.set(neighbor, Some(old_cell));
+        buckets.set(actor, Some(old_cell));
+        assert_eq!(buckets.by_cell[&old_cell], BTreeSet::from([actor, neighbor]));
+        buckets.set(actor, Some(new_cell));
+        assert_eq!(buckets.by_cell[&old_cell], BTreeSet::from([neighbor]));
+        assert_eq!(buckets.by_cell[&new_cell], BTreeSet::from([actor]));
+        assert_eq!(buckets.cell_of[&actor], new_cell);
+        buckets.set(actor, None);
+        assert!(!buckets.by_cell.contains_key(&new_cell));
+        assert!(!buckets.cell_of.contains_key(&actor));
+    }
+}

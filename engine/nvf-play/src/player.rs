@@ -914,15 +914,19 @@ pub fn flinch_holds_walk(combat: Option<Res<crate::combat::Combat>>, mut intent:
 /// A Dialogue package walks the player into its trigger location before its actor talks
 /// ("Do Not Control Target Movement" off; `fnv_game::game::PlayerLead`, set by `fnv_ai`):
 /// while the lead holds, the player walks to its point, facing that way, and the
-/// movement keys are set aside [documented: GECK wiki, Dialogue Package, the target
+/// movement keys are set aside; the view is held on both axes, the pitch easing back to
+/// level ([`lead_pitch`]) as the heading turns to the point, so the mouse moves neither
+/// [design, #5604: whether the original takes the view at all is observer check 186] [documented: GECK wiki, Dialogue Package, the target
 /// "will walk towards that location when the dialogue package starts"; at walking pace
 /// is our choice; issue #2453].
 pub fn dialogue_lead_walks(
     script: Option<Res<crate::script::ScriptState>>,
     state: Res<State<PlayState>>,
+    time: Res<Time>,
     mut player: ResMut<Player>,
     mut intent: ResMut<MoveIntent>,
     mut was: Local<bool>,
+    mut held_pitch: Local<Option<f32>>,
 ) {
     let lead = script
         .as_ref()
@@ -935,11 +939,20 @@ pub fn dialogue_lead_walks(
             let far = dx.hypot(dy) > LEAD_ARRIVE;
             if far {
                 player.heading = dx.atan2(dy);
+                // The pitch the lead holds, kept here so this frame's mouse is set aside.
+                let held = held_pitch.unwrap_or(player.pitch);
+                player.pitch = lead_pitch(held, time.delta_secs());
+                *held_pitch = Some(player.pitch);
+            } else {
+                *held_pitch = None;
             }
             *intent = MoveIntent { forward: if far { 1.0 } else { 0.0 }, walk: true, sneak: intent.sneak, ..Default::default() };
             far
         }
-        None => false,
+        None => {
+            *held_pitch = None;
+            false
+        }
     };
     if walking != *was {
         *was = walking;
@@ -952,6 +965,16 @@ pub fn dialogue_lead_walks(
 
 /// How near the lead's point the player stops ([`dialogue_lead_walks`]) [our choice].
 const LEAD_ARRIVE: f32 = 16.0;
+
+/// How fast the pitch eases to level during a dialogue lead: the share left after a
+/// second is e^-LEAD_PITCH_EASE (about 2% at 4) [our choice, #5604].
+const LEAD_PITCH_EASE: f32 = 4.0;
+
+/// The pitch the lead holds `dt` seconds on ([`dialogue_lead_walks`], which sets the
+/// mouse's pitch aside as it does the heading, #5604): eased toward level.
+pub fn lead_pitch(pitch: f32, dt: f32) -> f32 {
+    pitch * (-LEAD_PITCH_EASE * dt.max(0.0)).exp()
+}
 
 /// Seconds between reads of the player's carried weight ([`encumbered_walks`]).
 const ENCUMBRANCE_CHECK: f32 = 0.5;
@@ -1099,7 +1122,7 @@ type LookContext<'w, 's> = (
 const SMOOTH_LOOK_RATE: f32 = 8.0;
 
 /// Mouse look while the cursor is grabbed, or with a controller working the controls the
-/// right stick's (`crate::pad`); while Toggle POV is held it circles the camera instead
+/// right stick's (`crate::pad`); after the Toggle POV hold it circles the camera instead
 /// (control.rs). Not while a script has locked looking: the view stays where it is
 /// [documented: GECK wiki DisablePlayerControls, LookingFlag].
 #[allow(clippy::too_many_arguments)]
@@ -1220,7 +1243,7 @@ pub(crate) fn mouse_look(
     }
     // A conversation's zoom as it eases out: the picture moves as far as it does unzoomed.
     let s = s * talk.as_deref().map_or(1.0, crate::dialogue_zoom::DialogueZoom::look_scale);
-    if control.orbit.held {
+    if control.orbit.looks_around_player() {
         // The player's tweak: a controller turns the circling camera twice as fast [design: docs/design/tweaks.md].
         let fast = bindings.device == crate::bindings::InputDevice::Controller && tweaks.as_ref().is_some_and(|t| t.faster_pad_orbit);
         let delta = if fast { delta * 2.0 } else { delta };
@@ -2682,5 +2705,16 @@ mod tests {
         assert!((phys.player.as_ref().unwrap().params.height - fnv_phys::character::HEIGHT).abs() < 1e-3);
         assert!(!intent.sneak, "clear headroom allows standing up");
         assert!(!control.sneak, "clear headroom clears PlayerControl::sneak");
+    }
+    #[test]
+    fn a_dialogue_lead_holds_the_pitch_as_it_holds_the_heading() {
+        // #5604: the mouse's up-down was still free while its left-right was held.
+        let mut pitch = 0.6;
+        for _ in 0..60 {
+            pitch = lead_pitch(pitch, 1.0 / 60.0);
+        }
+        assert!(pitch.abs() < 0.05, "a second of lead leaves the view near level: {pitch}");
+        assert_eq!(lead_pitch(-0.3, 0.0), -0.3);
+        assert!(lead_pitch(-0.3, 0.1) > -0.3 && lead_pitch(-0.3, 0.1) < 0.0);
     }
 }

@@ -897,7 +897,7 @@ mod tests {
         assert_eq!((fog.measurements.len(), fog.confirmation.as_deref()), (1, None), "nothing to confirm");
         assert_eq!(report.rows.iter().map(|r| r.rank).collect::<Vec<_>>(), [1, 2, 3]);
         let md = report.markdown();
-        assert!(md.contains("| 1 | bloom | On (Off) | the baselines | +1.50 | +1.40 |"), "{md}");
+        assert!(md.contains("| 1 | bloom | On (Off); the mean of two windows | the baselines | +1.50 | +1.40 |"), "{md}");
         assert!(md.contains("(within noise)"), "{md}");
         assert!(md.contains("- quality: it sets other rows"), "{md}");
         assert!(md.contains("- Display > Screen: "), "{md}");

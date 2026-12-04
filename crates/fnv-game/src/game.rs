@@ -7208,11 +7208,25 @@ impl<'a> Game<'a> {
         on: Option<FormId>,
         action_ref: Option<FormId>,
         initial_allowed: bool,
-        mut build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
+        build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
     ) -> bool {
+        self.dispatch_numeric_pre_event(event, on, action_ref, initial_allowed, build_args, |allowed, value| {
+            allowed && value != 0.0
+        })
+    }
+
+    fn dispatch_numeric_pre_event<T: Copy>(
+        &mut self,
+        event: &str,
+        on: Option<FormId>,
+        action_ref: Option<FormId>,
+        initial: T,
+        mut build_args: impl FnMut(T) -> Vec<fnv_script::vm::XVal>,
+        mut apply_return: impl FnMut(T, f64) -> T,
+    ) -> T {
         use fnv_script::vm::XVal;
         let mut handlers: Vec<_> = self.handlers.iter().filter(|h| h.event.eq_ignore_ascii_case(event)).cloned().collect();
-        if handlers.is_empty() { return initial_allowed; }
+        if handlers.is_empty() { return initial; }
         handlers.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
         // A callback may unregister an array-filtered later callback. Keep the
         // dispatch snapshot's filters alive while its current allowed flag changes.
@@ -7221,16 +7235,16 @@ impl<'a> Game<'a> {
         }
         self.event_names.push(event.into());
         let door_run = self.npc_door_run.take();
-        let mut allowed = initial_allowed;
+        let mut state = initial;
         for handler in &handlers {
             // Skip any later handler unregistered mid-dispatch by an earlier handler
             // [observed: `w6d1_13_pre_scripted_lambda_and_unregister`, `lateRan=0`].
             if !self.handlers.iter().any(|live| live.seq == handler.seq) { continue; }
-            let args = build_args(allowed);
+            let args = build_args(state);
             if !self.handler_matches(handler, &args, on) { continue; }
             let ctx = RunCtx { self_ref: on, action_ref, ..RunCtx::default() };
             match self.run_function(&handler.func, on.map(|r| Value::Ref(r.0)), args, None, ctx) {
-                Ok(XVal::Num(value)) if self.udf_value_set && value == 0.0 => allowed = false,
+                Ok(XVal::Num(value)) if self.udf_value_set => state = apply_return(state, value),
                 Ok(_) => {},
                 Err(error) => self.handler_failed(format!("event handler for {event}"), error),
             }
@@ -7240,7 +7254,39 @@ impl<'a> Game<'a> {
         for handler in &handlers {
             for (_, filter) in &handler.filters { self.ext.release(filter); }
         }
-        allowed
+        state
+    }
+
+    /// Adjust combat-hit health damage using explicit numeric callback returns.
+    pub(crate) fn pre_hit_health_damage(
+        &mut self,
+        target: FormId,
+        info: &crate::combat::HitInfo,
+        damage: f64,
+    ) -> f64 {
+        use fnv_script::vm::XVal;
+        const EVENT: &str = "ITR:OnPreHitDamage";
+        // A callback's own hit follows ordinary damage rules without re-entering this event.
+        if self.event_names.iter().any(|name| name.eq_ignore_ascii_case(EVENT)) {
+            return damage;
+        }
+        let reported = f64::from(damage.min(f64::from(f32::MAX)) as f32);
+        self.dispatch_numeric_pre_event(
+            EVENT,
+            None,
+            None,
+            damage,
+            |_| vec![
+                XVal::Ref(target.0),
+                XVal::Ref(info.attacker.map_or(0, |r| r.0)),
+                XVal::Ref(info.weapon.map_or(0, |r| r.0)),
+                XVal::Num(reported),
+                XVal::Num(f64::from(info.location)),
+            ],
+            |current, scale| {
+                if scale.is_finite() { (current * scale.max(0.0)).min(f64::MAX) } else { current }
+            },
+        )
     }
 
     /// Regular activation only: after OnActivate observers and before a block or

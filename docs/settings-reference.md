@@ -882,11 +882,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 ### `fps-counter-ram`: Counter: RAM
 
 - On the page: The game's RAM and the machine's RAM in use. Marked ! while under a tenth is
-  free and the game keeps fewer unused assets. Windows only.
-- In full: The game's memory in RAM (its working set, from Windows once a second while the
-  counter shows) and the share of the machine's RAM in use (read every 2 seconds). Marked !
-  while the game keeps fewer unused models and textures because the machine has under a
-  tenth of its RAM free. Windows only.
+  free and the game keeps fewer unused assets. Windows, Linux and macOS.
+- In full: The game's memory in RAM (once a second while the counter shows: its working set
+  on Windows, resident set on Linux, memory footprint on macOS) and the share of the
+  machine's RAM in use (read every 2 seconds; on macOS the kernel's available-memory level).
+  Marked ! while the game keeps fewer unused models and textures because the machine has
+  under a tenth of its RAM free.
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `fps-counter-loaded`: Counter: loaded

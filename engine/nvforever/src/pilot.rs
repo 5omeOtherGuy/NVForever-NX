@@ -3839,6 +3839,10 @@ mod say_info_completion_tests {
 
     const INFO: FormId = FormId(1);
     const TOPIC: FormId = FormId(2);
+    const DISABLED_SPEAKER: FormId = FormId(8);
+    const INTERCOM: FormId = FormId(9);
+    const INTERCOM_BASE: FormId = FormId(10);
+    const END_MARKER: &str = "pilot line finished";
 
     fn with_line(responses: u8, test: impl FnOnce(&mut Game<'static>)) {
         let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
@@ -3850,20 +3854,28 @@ mod say_info_completion_tests {
         let mut placed = fnv_sim::RefTable::default();
         let other = crate::outfits::tests::placed_ref(4, *b"ACHR");
         placed.refs.insert(other.id, other);
+        let mut speaker = crate::outfits::tests::placed_ref(DISABLED_SPEAKER.0, *b"ACHR");
+        speaker.flags = fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+        placed.refs.insert(speaker.id, speaker);
+        let mut intercom = crate::outfits::tests::placed_ref(INTERCOM.0, *b"REFR");
+        intercom.base = INTERCOM_BASE;
+        placed.refs.insert(intercom.id, intercom);
         let refs: &'static _ = Box::leak(Box::new(placed));
         let mut data = GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, refs);
 
         let world = || fnv_sim::World::new(forms, refs, Default::default());
-        let source = "DisablePlayerControls";
+        data.sigs.insert(INTERCOM_BASE, *b"TACT");
+        data.topics.insert(TOPIC, vec![INFO]);
+        let source = format!("DisablePlayerControls\nPrintC \"{END_MARKER}\"");
         let (unit, program) = {
             let g = Game::new(&data, world(), Default::default());
-            let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g: &g });
+            let compiled = fnv_script::compile::compile_runtime(&source, &data.table, &GameEnv { g: &g });
             assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
             let decoded = fnv_script::decode(&compiled.bytes, &data.table);
             let unit = ScriptUnit {
                 plugin: "fixture".into(), owner: UnitOwner::Other { sig: "INFO".into(), form: INFO.0, ordinal: 0 },
                 kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
-                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source),
             };
             (unit, decoded.program)
         };
@@ -3902,17 +3914,40 @@ mod say_info_completion_tests {
 
     #[test]
     fn leaves_unrelated_dialogue_and_waits_for_world_speech_result() {
+        check_paused_world_speech(false);
+    }
+
+    #[test]
+    fn say_info_begin_resumes_intercom_speech_for_a_disabled_speaker() {
+        check_paused_world_speech(true);
+    }
+
+    fn check_paused_world_speech(through_intercom: bool) {
         with_line(2, |g| {
             let mut dialogue = g.dialogue.take().unwrap();
             dialogue.actor = FormId(4);
             dialogue.line = None;
             dialogue.choices = vec![Choice { topic: FormId(5), info: FormId(6), chars: 0, prompt: false, goodbye: false, darkened: false, challenge: None, dumb: false }];
             g.dialogue = Some(dialogue);
-            let speaker = FormId::PLAYER_REF;
-            let duration = g.line_seconds(speaker, INFO);
-            g.speech.push(serde_json::from_value(json!({
-                "speaker": speaker, "topic": TOPIC, "info": INFO, "remaining": duration
-            })).unwrap());
+            let speaker = if through_intercom {
+                assert!(say_info_speaker_disabled(g, &DISABLED_SPEAKER.to_string()));
+                assert!(g.world.is_enabled(INTERCOM).unwrap());
+                let extra = g.extra.entry(INTERCOM).or_default();
+                extra.talking_actor = Some(DISABLED_SPEAKER);
+                extra.talking_actor_set = true;
+                assert_eq!(g.say(INTERCOM, None, TOPIC, false), Some(INFO));
+                assert_eq!(g.speech[0].speaker, DISABLED_SPEAKER);
+                assert_eq!(g.speech[0].through, Some(INTERCOM));
+                DISABLED_SPEAKER
+            } else {
+                let player = FormId::PLAYER_REF;
+                let duration = g.line_seconds(player, INFO);
+                g.speech.push(serde_json::from_value(json!({
+                    "speaker": player, "topic": TOPIC, "info": INFO, "remaining": duration
+                })).unwrap());
+                player
+            };
+            let duration = g.speech[0].remaining;
             g.cfg.frame_seconds = 0.25;
             g.tick();
             assert_eq!(g.speech[0].remaining, duration);
@@ -3951,10 +3986,15 @@ mod say_info_completion_tests {
                 travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.25,
             };
             let mut pilot = Pilot::new(Vec::new(), None, true);
-            pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some("player".into()), force: false });
-            pilot.phase = Phase::Walk(walk_to(hands.here(), Some(speaker), NEAR_TARGET, 0.0, hands.feet()));
+            pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some(speaker.to_string()), force: false });
+            if !through_intercom {
+                pilot.phase = Phase::Walk(walk_to(hands.here(), Some(speaker), NEAR_TARGET, 0.0, hands.feet()));
+            } else {
+                assert!(matches!(pilot.phase, Phase::Begin));
+            }
             assert_eq!(step(&mut pilot, &mut hands), None);
             assert_eq!(hands.game(|g| g.dialogue.is_none()), Some(true));
+            assert_eq!(hands.game(|g| g.console_out.iter().filter(|line| line.as_str() == END_MARKER).count()), Some(0));
             hands.game(|g| g.tick());
             assert_eq!(hands.game(|g| g.speech[0].remaining), Some(duration - 0.25));
             let mut second_response = false;
@@ -3969,6 +4009,7 @@ mod say_info_completion_tests {
             assert_eq!(hands.game(|g| g.player.controls_disabled[0]), Some(true));
             assert_eq!(step(&mut pilot, &mut hands), Some(None));
             assert!(pilot.headless.is_empty());
+            assert_eq!(hands.game(|g| g.console_out.iter().filter(|line| line.as_str() == END_MARKER).count()), Some(1));
         });
     }
 
@@ -4943,7 +4984,23 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
         Action::SayInfo { info, speaker: Some(speaker), .. } if p.campaign => {
             // Lines said during earlier steps of the chain count, including Sunny's lines
             // at the wells during the fights. Multi-response lines count at completion.
-            if matches!(p.phase, Phase::Begin) {
+            let status = h.game(|g| runner::resolve(g, info).ok().map(|wanted| say_info_status(g, wanted, p.mark, p.completed_mark))).flatten();
+            match status {
+                Some(SayInfoStatus::Complete) => {
+                    info!("pilot: step {}: {speaker} has said {info} ({:.1} s into the step)", p.i, p.now - p.step_from);
+                    p.phase = Phase::Begin;
+                    return Some(None);
+                }
+                Some(SayInfoStatus::DialogueLine) => {
+                    hear(p, h);
+                    return None;
+                }
+                Some(SayInfoStatus::WorldSpeech { paused: false }) => return None,
+                _ => {}
+            }
+            let paused_speech = status == Some(SayInfoStatus::WorldSpeech { paused: true });
+            // A queued line can still be heard through an enabled talking activator.
+            if matches!(p.phase, Phase::Begin) && !paused_speech {
                 if h.game(|g| say_info_speaker_disabled(g, speaker)) == Some(true) {
                     p.finding("line_not_said", format!("{speaker} is disabled. The headless fallback supplies {info}."));
                     p.headless("say_info (speaker disabled)");
@@ -4964,20 +5021,6 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 // 6219 times and the step stalled (legion, round 12 [observed]).
                 let w = walk_to(place, Some(r), NEAR_TARGET, p.now, h.feet());
                 p.phase = Phase::Walk(w);
-            }
-            let status = h.game(|g| runner::resolve(g, info).ok().map(|wanted| say_info_status(g, wanted, p.mark, p.completed_mark))).flatten();
-            match status {
-                Some(SayInfoStatus::Complete) => {
-                    info!("pilot: step {}: {speaker} has said {info} ({:.1} s into the step)", p.i, p.now - p.step_from);
-                    p.phase = Phase::Begin;
-                    return Some(None);
-                }
-                Some(SayInfoStatus::DialogueLine) => {
-                    hear(p, h);
-                    return None;
-                }
-                Some(SayInfoStatus::WorldSpeech { paused: false }) => return None,
-                _ => {}
             }
             // The wait for the line counts from when the player stood beside the speaker,
             // not from the step's start: a long walk, a fight or a stuck stretch on the way
@@ -5003,7 +5046,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
             // A conversation can hold a world line even at its choice list. Leave it
             // as a player does, with the usual say_info fallback still in force.
-            if status == Some(SayInfoStatus::WorldSpeech { paused: true }) {
+            if paused_speech {
                 leave_talk(p, h, false);
                 return None;
             }

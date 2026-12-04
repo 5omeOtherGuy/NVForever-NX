@@ -130,7 +130,7 @@ Input: hold the left mouse button (pad A) to start a throw, release to throw [ob
 - Bet range 50..300 caps in steps of 50 (Decrease / Increase buttons) [observed: MenuFrame.txt,
   MatchStart.txt]. The match does not start if the player has fewer caps than the bet (the bet page
   shows a not-enough-caps notice) [observed: MatchStart.txt].
-- The stake (caps, FalloutNV.esm 0x0000000F Caps001) is taken at match start [observed: MatchStart.txt].
+- The stake (caps, FalloutNV.esm Caps001) is taken at match start [observed: MatchStart.txt].
 - **Win**: 2 x stake paid back (profit = stake); a message reports the caps won.
   **Loss**: the stake is gone; a message reports the caps lost [observed: Settle.txt, MatchDraw.txt].
 - **Forfeit**: TAB (pad B) during a match settles it as a loss and closes [observed: ExitGate.txt].
@@ -151,14 +151,14 @@ Input: hold the left mouse button (pad A) to start a throw, release to throw [ob
 - Challenges, ESP CHAL records; the script checks their type is 13 (scripted) and increments
   them [observed: Challenge.txt, ESP]:
 
-| Local ID | Editor ID                   | Name       | Counted when (script)                            | Count | XP   |
-|----------|-----------------------------|------------|--------------------------------------------------|-------|------|
-| 0x001200 | zzDartsChallenge180         | 180!       | 3rd treble 20 in a row (streak resets on any other hit) | 1 | 100 |
-| 0x001201 | zzDartsChallengeBully       | Bully      | each inner bull (50)                              | 5     | 100  |
-| 0x001202 | zzDartsChallengeChucker     | Chucker    | each match won                                    | 5     | 250  |
-| 0x001203 | zzDartsChallengeArcher      | Archer     | each match won                                    | 10    | 500  |
-| 0x001204 | zzDartsChallengeRobinHood   | Robin Hood | each match won                                    | 20    | 1000 |
-| 0x001205 | zzDartsChallengeCarpenter   | Carpenter  | each dart landing beyond r = 15.785               | 100   | 100  |
+| Editor ID                   | Name       | Counted when (script)                            | Count | XP   |
+|-----------------------------|------------|--------------------------------------------------|-------|------|
+| zzDartsChallenge180         | 180!       | 3rd treble 20 in a row (streak resets on any other hit) | 1 | 100 |
+| zzDartsChallengeBully       | Bully      | each inner bull (50)                              | 5     | 100  |
+| zzDartsChallengeChucker     | Chucker    | each match won                                    | 5     | 250  |
+| zzDartsChallengeArcher      | Archer     | each match won                                    | 10    | 500  |
+| zzDartsChallengeRobinHood   | Robin Hood | each match won                                    | 20    | 1000 |
+| zzDartsChallengeCarpenter   | Carpenter  | each dart landing beyond r = 15.785               | 100   | 100  |
 
   "Count" is the 2nd little-endian u32 of CHAL DATA [hypothesis: it is the threshold; it matches
   each description]. Bull/treble/off-board challenges count in practice too (only the player's
@@ -168,36 +168,36 @@ Input: hold the left mouse button (pad A) to start a throw, release to throw [ob
 
 ## 8. ESP records ("Darts Minigame.esp", one master FalloutNV.esm, so own index byte 0x01 in file)
 
-| FormID (file) | Type | Editor ID              | Notes                                                  |
-|---------------|------|------------------------|--------------------------------------------------------|
-| 0x01000DC0    | ACTI | zzDartsPracticeBoard   | name "Play Darts", model `Minigames\Darts\DartboardCabinet.nif` |
-| 0x01000DC1    | ACTI | zzDartsPracticeDart    | model `Minigames\Darts\PracticeDart.nif`, no name       |
-| 0x01000DD0-DD2| REFR | zzDartsPracticeDartRef0/1/2 | base DC1; persistent + initially disabled; in Prospector Saloon; moved to the active board at open |
-| 0x01001200-1205 | CHAL | (table above)        |                                                        |
+| Type | Editor ID              | Notes                                                  |
+|------|------------------------|--------------------------------------------------------|
+| ACTI | zzDartsPracticeBoard   | name "Play Darts", model `Minigames\Darts\DartboardCabinet.nif` |
+| ACTI | zzDartsPracticeDart    | model `Minigames\Darts\PracticeDart.nif`, no name       |
+| REFR | zzDartsPracticeDartRef0/1/2 | base zzDartsPracticeDart; persistent + initially disabled; in Prospector Saloon; moved to the active board at open |
+| CHAL | (table above)        |                                                        |
 
 [observed: ESP parsed with a local zlib-aware TES4 reader]. There are no SOUN, GLOB or MESG
 records; sounds are played by file path [observed: ESP, Audio.txt].
 
-**The 5 boards** (all base 0x01000DC0, flag persistent) [observed: ESP; Boot.txt registers these five]:
+**The 5 boards** (all base zzDartsPracticeBoard, flag persistent) [observed: ESP; Boot.txt registers these five]:
 
-| REFR       | Editor ID                  | Cell (vanilla CELL)                                  | Pos (x, y, z)              | Yaw (rad) |
-|------------|----------------------------|------------------------------------------------------|----------------------------|-----------|
-| 0x01000DBB | zzDartBoartMinigame        | 0x00106185 GSProspectorSaloonInterior "Prospector Saloon" | 90.35, 106.05, 3563.66 | 0 |
-| 0x010010B1 | zzBigHornerDartBoard       | 0x0010D3F1 BCSaloonInterior "Big Horn Saloon"        | 1340.76, 1002.19, 11513.89 | 0 |
-| 0x010010B2 | zzAtomicWranglerDartBoard  | 0x00110F2B FreesideAtomicWrangler "Atomic Wrangler"  | 2562.71, 2619.02, 13705.15 | 0 |
-| 0x010010B5 | zzNellisDartBoard          | 0x00105238 NellisHangar2 "Mess Hall & Munitions Storage" | -1187.66, -1658.18, 107.48 | -1.6024 |
-| 0x010010BA | zzQJDartBoard              | 0x000E6486 QJOffice "Mining Office"                  | 2169.78, -544.52, 18805.70 | 0 |
+| Editor ID                  | Cell (vanilla CELL)                                  | Pos (x, y, z)              | Yaw (rad) |
+|----------------------------|------------------------------------------------------|----------------------------|-----------|
+| zzDartBoartMinigame        | GSProspectorSaloonInterior "Prospector Saloon" | 90.35, 106.05, 3563.66 | 0 |
+| zzBigHornerDartBoard       | BCSaloonInterior "Big Horn Saloon"        | 1340.76, 1002.19, 11513.89 | 0 |
+| zzAtomicWranglerDartBoard  | FreesideAtomicWrangler "Atomic Wrangler"  | 2562.71, 2619.02, 13705.15 | 0 |
+| zzNellisDartBoard          | NellisHangar2 "Mess Hall & Munitions Storage" | -1187.66, -1658.18, 107.48 | -1.6024 |
+| zzQJDartBoard              | QJOffice "Mining Office"                  | 2169.78, -544.52, 18805.70 | 0 |
 
 Other edits in those cells [observed: ESP; base names looked up in FalloutNV.esm]:
-- New lights: 0x010010B0 (LIGH OurLadyHopeRed, Prospector), 0x010010B4 (ShackLightFillCool,
-  Big Horn), 0x010010B3 (ShackLightAmbWarm, Atomic Wrangler).
-- New clutter at Nellis: 0x010010B9 (WhiskeyBottle01Empty01), 0x010010B7 (SSBottleEmpty).
-- Overrides of vanilla refs, now flagged initially disabled (0x800): 0x00107D34 RestroomMirror02
-  (Prospector), 0x0011989D "target" STAT and 0x00119349 BulletinBoard03 (Big Horn), i.e. the mod
+- New lights: LIGH OurLadyHopeRed (Prospector), ShackLightFillCool
+  (Big Horn), ShackLightAmbWarm (Atomic Wrangler).
+- New clutter at Nellis: WhiskeyBottle01Empty01, SSBottleEmpty.
+- Overrides of vanilla refs, now flagged initially disabled (0x800): RestroomMirror02
+  (Prospector), "target" STAT and BulletinBoard03 (Big Horn), i.e. the mod
   hides vanilla objects where its cabinets stand [hypothesis on the intent].
 - Activation is hooked by script on these five refs (prompt text "Play Darts"), not by an ESP
   script [observed: Boot.txt]. Opening also needs the three dart refs [observed: Open.txt].
-- Vanilla forms used: Caps001 0x0000000F; menu click SOUN 0x0006FE3F UIPipBoySelect [observed:
+- Vanilla forms used: Caps001; menu click SOUN UIPipBoySelect [observed:
   MenuFrame.txt, ExitGate.txt; names looked up in FalloutNV.esm].
 
 ## 9. Assets

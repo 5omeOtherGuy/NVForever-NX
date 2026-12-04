@@ -50,12 +50,12 @@ pub const TABLE_NEW: &str = "zzLPPlayableNew";
 pub const TABLE_RUINED: &str = "zzLPPlayableRuined";
 
 /// The base game's pool table statics and the mod's activator each stands in for, by
-/// model: `PoolTable01` (0x0002B413, `Clutter\Billiards\pooltable.NIF`) as
-/// `zzLPPlayableNew`, `PoolTableRuin01` (0x0002C5F8, `pooltableruin.NIF`) as
+/// model: `PoolTable01` (`Clutter\Billiards\pooltable.NIF`) as
+/// `zzLPPlayableNew`, `PoolTableRuin01` (`pooltableruin.NIF`) as
 /// `zzLPPlayableRuined` [observed: fnvtool esm inventory and decode of FalloutNV.esm;
-/// pool.md §1 for the activators' models]. FalloutNV.esm is always first in the load
-/// order, so these FormIDs are as they are.
-const STAND_INS: [(u32, &str); 2] = [(0x0002_B413, TABLE_NEW), (0x0002_C5F8, TABLE_RUINED)];
+/// pool.md §1 for the activators' models]. The statics are found by their editor ids in the
+/// load order, never by a FormID.
+const STAND_INS: [(&str, &str); 2] = [("PoolTable01", TABLE_NEW), ("PoolTableRuin01", TABLE_RUINED)];
 
 /// The most a stand-in table may lean, radians (about 2 degrees): a table knocked over in
 /// a ruined vault is not a game [design].
@@ -65,7 +65,7 @@ const LEVEL: f32 = 0.035;
 /// and the table stands level.
 pub fn stand_in(sim: &SimState, r: u32) -> Option<FormId> {
     let base = sim.base_of(r)?;
-    let (_, edid) = STAND_INS.iter().find(|(id, _)| FormId(*id) == base)?;
+    let (_, edid) = STAND_INS.iter().find(|(own, _)| sim.world.forms.by_edid(own) == Some(base))?;
     let rot = sim.world.peek(FormId(r)).map(|x| x.rot).or_else(|| sim.refs.get(FormId(r)).map(|x| x.rot))?;
     if !level(rot) {
         return None;
@@ -2156,7 +2156,7 @@ mod tests {
     #[test]
     fn a_stand_in_needs_the_mod() {
         // No mod (no base forms at all): a base-game table placed level is not a game.
-        let placed = fnv_sim::refs::PlacedRef { base: FormId(0x0002_B413), ..crate::sim::placed_ref(0x0011_7867) };
+        let placed = fnv_sim::refs::PlacedRef { base: FormId(0x0000_1234), ..crate::sim::placed_ref(0x0011_7867) };
         let sim = SimState::over_placed([placed]);
         assert_eq!(stand_in(&sim, 0x0011_7867), None);
         assert!(!is_table(&sim, 0x0011_7867));

@@ -83,10 +83,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set). 143 adds the host's extra-games choice to the reliable effects
-/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 144 adds the
-/// co-op matches' actions (game bytes 20 to 23: darts, pool, fillet and the tables' views),
-/// which a 143 build would ignore without saying so.
-pub const VERSION: u8 = 144;
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 144 to 151 are
+/// other changes' (each open pull request takes its own number). 152 adds the co-op
+/// matches' actions (game bytes 20 to 23: darts, pool, fillet and the tables' views),
+/// which an older build would ignore without saying so.
+pub const VERSION: u8 = 152;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

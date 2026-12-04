@@ -88,7 +88,7 @@ once, or a wrong key, is a miss [observed: Tick.txt].
 - Miss (at contact): mistakes + 1, stat "Finger Strikes", the "Fingerless" challenge counter + 1,
   blood screen splatter (vanilla gore textures `Textures\Gore\ScreenBloodAlpha01OPT.dds`,
   `ScreenBloodColor01OPT.dds`, `Textures\Effects\FXBloodFlare.dds`), the player speaks the vanilla
-  topic 0x000000DD (DIAL "Hit"), and **10 Health damage**. If Health was 10 or less before the
+  topic (DIAL "Hit"), and **10 Health damage**. If Health was 10 or less before the
   damage, the game closes first (as a death exit) and then the damage is applied. Health lost is
   added to stat "Health Lost" (capped at the Health the player had).
 - After contact, in order: mistakes >= 3 -> lose ("you lost"); hits >= required -> round 3 ? win
@@ -112,43 +112,43 @@ once, or a wrong key, is a miss [observed: Tick.txt].
 - Challenges (CHAL, type 13 checked by script); XP queued on completion and granted one frame
   after the table closes, not while dead [observed: Challenge.txt, Settle.txt, AwardXP.txt, ESP]:
 
-| Local ID | Editor ID                  | Name                 | Counted when            | Count | XP  |
-|----------|----------------------------|----------------------|-------------------------|-------|-----|
-| 0x001200 | zzLFFChallengePinky        | Pinky                | each staked win         | 5     | 25  |
-| 0x001201 | zzLFFChallengeFingerless   | Fingerless           | each miss (practice too)| 100   | 10  |
-| 0x001202 | zzLFFChallengePinfinger    | Pinfinger            | each staked win         | 10    | 50  |
-| 0x001203 | zzLFFChallengeMaster       | Five Fingered Master | each staked win         | 20    | 100 |
+| Editor ID                  | Name                 | Counted when            | Count | XP  |
+|----------------------------|----------------------|-------------------------|-------|-----|
+| zzLFFChallengePinky        | Pinky                | each staked win         | 5     | 25  |
+| zzLFFChallengeFingerless   | Fingerless           | each miss (practice too)| 100   | 10  |
+| zzLFFChallengePinfinger    | Pinfinger            | each staked win         | 10    | 50  |
+| zzLFFChallengeMaster       | Five Fingered Master | each staked win         | 20    | 100 |
 
-  "Count" = 2nd u32 of CHAL DATA [hypothesis: threshold; matches descriptions]. These local IDs
-  are the same numbers the darts plugin uses for its own CHAL records; they are separate forms
+  "Count" = 2nd u32 of CHAL DATA [hypothesis: threshold; matches descriptions]. The challenge
+  records of the darts plugin and this one carry the same local numbers; they are separate forms
   only because the plugin index differs, so NVForever must key by (plugin, local ID).
 
 ## 7. ESP records ("Knife Minigame.esp", master FalloutNV.esm only, own index byte 0x01 in file)
 
-| FormID (file) | Type | Editor ID          | Notes                                              |
-|---------------|------|--------------------|----------------------------------------------------|
-| 0x01000ADD    | ACTI | zzKnifeGame        | name "Play Five Finger Fillet", model vanilla `Weapons\1HandMelee\CombatKnife.NIF` |
-| 0x01000AE4    | ACTI | zzLFFTableChalk    | model `Minigames\FFF\TableChalk.nif`               |
-| 0x01000AE5    | REFR | zzLFFTableChalkRef | base AE4; persistent + initially disabled; in Prospector Saloon; the single reusable "plane" moved to whichever table is in use |
-| 0x01001200-1203 | CHAL | (table above)    |                                                    |
+| Type | Editor ID          | Notes                                              |
+|------|--------------------|----------------------------------------------------|
+| ACTI | zzKnifeGame        | name "Play Five Finger Fillet", model vanilla `Weapons\1HandMelee\CombatKnife.NIF` |
+| ACTI | zzLFFTableChalk    | model `Minigames\FFF\TableChalk.nif`               |
+| REFR | zzLFFTableChalkRef | base zzLFFTableChalk; persistent + initially disabled; in Prospector Saloon; the single reusable "plane" moved to whichever table is in use |
+| CHAL | (table above)    |                                                    |
 
 No SOUN, GLOB or MESG records [observed: ESP]. Activation is hooked by script on the five knife
 refs [observed: Boot.txt].
 
-**The 5 tables**: knife ref (base 0x01000ADD, persistent, rotation (1.5708, 5.4978, 0.0873) rad on
+**The 5 tables**: knife ref (base zzKnifeGame, persistent, rotation (1.5708, 5.4978, 0.0873) rad on
 all: stuck point-down in the table) and its "anchor", a vanilla blood-decal STAT ref placed on the
 table top whose position is the table origin [observed: ESP, Open.txt]:
 
-| Knife REFR | Editor ID | Cell                                                     | Knife pos               | Anchor REFR (base, scale, yaw)            | Anchor pos              |
-|------------|-----------|----------------------------------------------------------|-------------------------|-------------------------------------------|-------------------------|
-| 0x01000ADE | (none)    | 0x00106185 GSProspectorSaloonInterior "Prospector Saloon"| -379.08, -576.59, 3532.42 | 0x01000ADF (0x00099784 Vault87Blood01, 0.27, 0) | -378.31, -579.26, 3511.33 |
-| 0x01000DC3 | zzAWKnife | 0x00110F2B FreesideAtomicWrangler "Atomic Wrangler"     | 2623.10, 1961.11, 13686.67 | 0x01000DC4 (Vault87Blood01, 0.19, 0)   | 2623.79, 1959.42, 13666.63 |
-| 0x01000DC5 | zzVVKinfe | 0x000D7845 VikkiAndVance "The Vikki and Vance Casino"    | 2816.99, 4646.31, 7394.76 | 0x01000DC6 (0x00099787 Vault87Blood02, 0.66, -0.7854) | 2819.57, 4644.75, 7374.29 |
-| 0x01000DC7 | (none)    | 0x0010D3F1 BCSaloonInterior "Big Horn Saloon"            | 1677.09, 803.83, 11468.09 | 0x01000DC8 (0x00099786 Vault87Blood04, 0.37, 0) | 1676.30, 802.68, 11448.25 |
-| 0x01000DC9 | (none)    | 0x00141AA5 MojaveOutpostBarracks01 "Mojave Outpost Barracks" | 2191.46, 2071.97, 9424.19 | 0x01000DCA (0x00099788 Vault87Blood07, 0.62, -1.5708) | 2190.06, 2069.74, 9404.04 |
+| Editor ID | Cell                                                     | Knife pos               | Anchor REFR (base, scale, yaw)            | Anchor pos              |
+|-----------|----------------------------------------------------------|-------------------------|-------------------------------------------|-------------------------|
+| (none)    | GSProspectorSaloonInterior "Prospector Saloon"| -379.08, -576.59, 3532.42 | (Vault87Blood01, 0.27, 0) | -378.31, -579.26, 3511.33 |
+| zzAWKnife | FreesideAtomicWrangler "Atomic Wrangler"     | 2623.10, 1961.11, 13686.67 | (Vault87Blood01, 0.19, 0)   | 2623.79, 1959.42, 13666.63 |
+| zzVVKinfe | VikkiAndVance "The Vikki and Vance Casino"    | 2816.99, 4646.31, 7394.76 | (Vault87Blood02, 0.66, -0.7854) | 2819.57, 4644.75, 7374.29 |
+| (none)    | BCSaloonInterior "Big Horn Saloon"            | 1677.09, 803.83, 11468.09 | (Vault87Blood04, 0.37, 0) | 1676.30, 802.68, 11448.25 |
+| (none)    | MojaveOutpostBarracks01 "Mojave Outpost Barracks" | 2191.46, 2071.97, 9424.19 | (Vault87Blood07, 0.62, -1.5708) | 2190.06, 2069.74, 9404.04 |
 
-Vanilla forms used: Caps001 0x0000000F, SOUN 0x0006FE3F UIPipBoySelect (menu click), DIAL
-0x000000DD "Hit" [observed: scripts; names looked up in FalloutNV.esm].
+Vanilla forms used: Caps001, SOUN UIPipBoySelect (menu click), DIAL
+"Hit" [observed: scripts; names looked up in FalloutNV.esm].
 
 ## 8. Assets
 

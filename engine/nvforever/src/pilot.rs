@@ -4779,6 +4779,13 @@ fn fight(p: &mut Pilot, h: &mut Hands, name: &str, a: &Action) -> Option<Option<
         p.applier = applier;
         return Some(r.and_then(|r| r.err()));
     }
+    // The dialogue system releases the menu after the conversation ends. Leave
+    // this frame's trigger up and resume the same fight on the next frame.
+    if h.game(|g| g.end_dialogue()) == Some(true) {
+        h.control.trigger = false;
+        p.phase = Phase::Fight(f, w);
+        return None;
+    }
     if let Some(why) = engage(p, h, name, &mut f, &mut w) {
         // Nowhere a player could reach and no line of fire either: the finding says so,
         // and the kill is the headless one, so the quest goes on and the rest is tested.
@@ -4793,6 +4800,99 @@ fn fight(p: &mut Pilot, h: &mut Hands, name: &str, a: &Action) -> Option<Option<
     }
     p.phase = Phase::Fight(f, w);
     None
+}
+
+#[cfg(test)]
+mod fight_dialogue_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use fnv_game::dialogue::Conversation;
+    use nvf_play::{
+        terminal::{TerminalInput, TerminalScreen},
+        wait::{OpenWait, WaitInput, WaitMenu},
+        world_sounds::Activated,
+    };
+
+    #[derive(bevy::ecs::system::SystemParam)]
+    struct FightMessages<'w> {
+        wait_open: MessageWriter<'w, OpenWait>,
+        wait_input: MessageWriter<'w, WaitInput>,
+        terminal_input: MessageWriter<'w, TerminalInput>,
+        travel: MessageWriter<'w, TravelRequest>,
+        activated: MessageWriter<'w, Activated>,
+    }
+
+    fn assert_fight_resumes(speaker: FormId) {
+        let mut app = App::new();
+        app.add_message::<OpenWait>()
+            .add_message::<WaitInput>()
+            .add_message::<TerminalInput>()
+            .add_message::<TravelRequest>()
+            .add_message::<Activated>();
+        app.world_mut().run_system_once(move |mut messages: FightMessages| {
+            let mut script = nvf_play::script::fixtures::over_plugins(&[]);
+            let game = &mut script.rt.as_mut().unwrap().game;
+            let (forms, refs) = (game.world.forms, game.world.placed);
+            game.dialogue = Some(Conversation {
+                actor: speaker, through: None, line: None, choices: Vec::new(),
+                topic_list: true, lines: 0, then: None, ending: false,
+            });
+            let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+            let world = crate::world::WorldData {
+                lo: Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap())),
+                schema: Box::leak(Box::default()),
+                index: Box::leak(Box::default()),
+                world: 1,
+                persistent_by_grid: Default::default(),
+                imposters: Box::leak(Box::default()),
+                weather_regions: &[],
+                dropped_plugins: Vec::new(),
+            };
+            let mut phys = PhysState::default();
+            let mut player = Player {
+                heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3],
+                body_eye: None, body_view: None, placed: None,
+            };
+            let location = Location { world: 1, interior: None };
+            let mut control = PlayerControl { trigger: true, ..Default::default() };
+            let mut h = Hands {
+                script: &mut script, sim: &mut sim, phys: &mut phys, player: &mut player,
+                intent: &mut MoveIntent::default(), control: &mut control, locks: &ControlLocks::default(),
+                location: &location, target: &Target::default(), nav: None, world: &world,
+                doors: &nvf_play::doors::Doors::default(), in_menu: false,
+                wait_menu: &WaitMenu::default(), wait_open: &mut messages.wait_open, wait_input: &mut messages.wait_input,
+                terminal: &TerminalScreen::default(), terminal_input: &mut messages.terminal_input,
+                travel: &mut messages.travel, activated: &mut messages.activated, object_hits: None, dt: 0.125,
+            };
+            let target = FormId(0x100);
+            let w = walk_to(h.here(), Some(target), FIGHT_RANGE, 0.0, h.feet());
+            let f = Fight { target, shooting: None, near: false, blocked: None, began: 0.0, in_the_way: None, health: None, afar: false };
+            let mut p = Pilot::new(Vec::new(), None, false);
+            p.phase = Phase::Fight(f, w);
+            let name = "0x00000100";
+            let action = Action::Kill { target: Some(name.into()), actor: None, killer: None };
+
+            assert_eq!(fight(&mut p, &mut h, name, &action), None);
+            assert_eq!(h.game(|g| g.dialogue.is_none()), Some(true));
+            assert!(!h.control.trigger);
+            assert!(matches!(p.phase, Phase::Fight(Fight { shooting: None, .. }, _)));
+
+            p.now += f64::from(h.dt);
+            assert_eq!(fight(&mut p, &mut h, name, &action), None);
+            assert!(h.control.trigger);
+            assert!(matches!(p.phase, Phase::Fight(Fight { shooting: Some(_), .. }, _)));
+        }).unwrap();
+    }
+
+    #[test]
+    fn fight_resumes_after_a_target_force_greet() {
+        assert_fight_resumes(FormId(0x100));
+    }
+
+    #[test]
+    fn fight_resumes_after_a_bystander_force_greet() {
+        assert_fight_resumes(FormId(0x101));
+    }
 }
 
 /// The longest the player goes along with an actor whose package a step waits to end,

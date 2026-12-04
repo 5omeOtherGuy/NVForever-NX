@@ -384,6 +384,10 @@ pub(crate) fn ser_sig<S: serde::Serializer>(sig: &[u8; 4], s: S) -> Result<S::Ok
 /// Other record types the simulation reads: globals, game settings and encounter zones.
 pub const OTHER_SIGS: &[&[u8; 4]] = &[b"GLOB", b"GMST", b"ECZN"];
 
+/// Statics (STAT): only their editor ids are kept, in [`FormStore::edids`], so code can find
+/// a base-game static by name in the load order instead of by a FormID.
+const NAMED_SIGS: &[&[u8; 4]] = &[b"STAT"];
+
 /// An encounter zone (ECZN DATA) [documented: xEdit wbDefinitionsFNV.pas ECZN; GECK wiki
 /// GetZoneFlag bits]: docs/spec-notes/encounter-zones.md §1.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -436,7 +440,7 @@ impl FormStore {
                 continue;
             }
             store.sigs.insert(FormId(g), r.header.sig);
-            if BASE_SIGS.contains(&&r.header.sig) || OTHER_SIGS.contains(&&r.header.sig) {
+            if BASE_SIGS.contains(&&r.header.sig) || OTHER_SIGS.contains(&&r.header.sig) || NAMED_SIGS.contains(&&r.header.sig) {
                 wanted.push((FormId(g), d.plugin as usize, r));
             }
         }
@@ -477,6 +481,11 @@ impl FormStore {
                         store.edids.insert(e.to_ascii_lowercase(), id);
                     }
                     store.zones.insert(id, z);
+                }
+                Loaded::Named(edid) => {
+                    if let Some(e) = edid {
+                        store.edids.entry(e.to_ascii_lowercase()).or_insert(id);
+                    }
                 }
                 Loaded::Skip => {}
             }
@@ -611,6 +620,8 @@ enum Loaded {
     Global(Option<String>, f32),
     Setting(String, Setting),
     Zone(Option<String>, ZoneDef),
+    /// A record kept for its editor id alone.
+    Named(Option<String>),
     Skip,
 }
 
@@ -663,6 +674,9 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
         }
     };
     let edid = first(&d, b"EDID").and_then(text);
+    if NAMED_SIGS.contains(&&sig) {
+        return Loaded::Named(edid);
+    }
     if &sig == b"GMST" {
         let Some(edid) = edid else {
             issues.note("GMST without EDID", || format!("{id}"));

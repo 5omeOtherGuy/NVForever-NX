@@ -2157,9 +2157,23 @@ mod tests {
     fn a_stand_in_needs_the_mod() {
         // No mod (no base forms at all): a base-game table placed level is not a game.
         let placed = fnv_sim::refs::PlacedRef { base: FormId(0x0000_1234), ..crate::sim::placed_ref(0x0011_7867) };
-        let sim = SimState::over_placed([placed]);
+        let with = |names: &[(&str, u32)]| {
+            let mut refs = fnv_sim::RefTable::default();
+            refs.refs.insert(placed.id, placed.clone());
+            let mut forms = fnv_sim::FormStore::default();
+            for (n, id) in names {
+                forms.edids.insert(n.to_ascii_lowercase(), FormId(*id));
+            }
+            let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+            let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
+            SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) }
+        };
+        // The base game's static is named in the load order, the mod's activator is not.
+        let sim = with(&[("PoolTable01", 0x1234)]);
         assert_eq!(stand_in(&sim, 0x0011_7867), None);
         assert!(!is_table(&sim, 0x0011_7867));
+        let sim = with(&[("PoolTable01", 0x1234), (TABLE_NEW, 0x0100_0001)]);
+        assert_eq!(stand_in(&sim, 0x0011_7867), Some(FormId(0x0100_0001)), "with the mod, the level static stands in");
     }
 
     #[test]

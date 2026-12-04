@@ -279,6 +279,20 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
     static REGISTRY: &[(u16, &str, Kind)] = {
         use Kind::*;
         &[
+            // New Vegas Drivables 1.0.2 lifecycle commands.
+            (0x42E1, "DrvRepairVehicle", Impl(crate::drivables_lifecycle::command)),
+            (0x42E2, "DrvRefuel", Impl(crate::drivables_lifecycle::command)),
+            (0x42E6, "DrvSetFuel", Impl(crate::drivables_lifecycle::command)),
+            (0x42E7, "DrvSpawnVehicle", Impl(crate::drivables_lifecycle::command)),
+            (0x42E8, "DrvMount", Impl(crate::drivables_lifecycle::command)),
+            (0x42E9, "DrvDismount", Impl(crate::drivables_lifecycle::command)),
+            (0x42EA, "DrvRecoverVehicle", Impl(crate::drivables_lifecycle::command)),
+            (0x42EB, "DrvDamageVehicle", Impl(crate::drivables_lifecycle::command)),
+            (0x42EC, "DrvPopTyre", Impl(crate::drivables_lifecycle::command)),
+            (0x42ED, "DrvSetVehicleLocked", Impl(crate::drivables_lifecycle::command)),
+            (0x42F2, "DrvSetVehicleFault", Impl(crate::drivables_lifecycle::command)),
+            (0x42F4, "DrvSetVehicleRestoration", Impl(crate::drivables_lifecycle::command)),
+            (0x42F5, "DrvRestoreVehicle", Impl(crate::drivables_lifecycle::command)),
             // Quests.
             (0x1039, "SetStage", Impl(quest::set_stage)),
             (0x103A, "GetStage", Impl(quest::get_stage)),

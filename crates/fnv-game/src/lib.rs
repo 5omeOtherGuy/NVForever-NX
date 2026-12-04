@@ -101,6 +101,7 @@ pub mod split_premade;
 pub mod plugin_questions;
 pub mod sweep;
 pub mod death_items;
+pub mod drivables_lifecycle;
 pub mod debugger;
 pub mod detection;
 pub mod fast_travel;

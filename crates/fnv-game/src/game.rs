@@ -1963,6 +1963,8 @@ pub struct Game<'a> {
     /// The weather scripts forced or set, and the one the engine shows
     /// (`crate::weather`). Not part of the saved state yet.
     pub weather: crate::weather::WeatherState,
+    /// Session registrations and state for Drivables lifecycle commands.
+    pub drivables_lifecycle: crate::drivables_lifecycle::DrivablesLifecycle,
     /// What scripts asked of the Pip-Boy and the character-creation menus, and to end
     /// the game (`functions::ui`), for the engine to take. Not part of the saved state.
     pub ui: crate::functions::ui::UiRequests,
@@ -2938,6 +2940,7 @@ struct LambdaDef<'a> {
 
 /// What lasts for the session across a load ([`Game::take_session`]).
 pub struct Session {
+    drivables_lifecycle: crate::drivables_lifecycle::DrivablesLifecycle,
     handlers: Vec<Handler>,
     /// SetGameMainLoopCallback's callbacks of function scripts without flag 8
     /// [documented: SetGameMainLoopCallback, 8 "auto-remove on load game"; observed:
@@ -3279,6 +3282,7 @@ impl<'a> Game<'a> {
             senses: Default::default(),
             vats: Default::default(),
             weather: crate::weather::WeatherState::cold_start(data),
+            drivables_lifecycle: Default::default(),
             ui: Default::default(),
             console_requests: Vec::new(),
             mfg: Default::default(),
@@ -4159,7 +4163,7 @@ impl<'a> Game<'a> {
             });
         }
         let warnings = c.diags.iter().map(|d| format!("{}: {}", d.kind.replace('_', " "), d.detail)).collect();
-        let d = fnv_script::decode(&c.bytes, &self.data.table);
+        let d = c.decode(&self.data.table);
         let unit = fnv_script::ScriptUnit {
             plugin: plugin.into(),
             owner: fnv_script::UnitOwner::Other { sig: sig.into(), form: 0, ordinal: 0 },
@@ -4250,7 +4254,7 @@ impl<'a> Game<'a> {
             return Err(format!("{}: {}", e.kind.replace('_', " "), e.detail));
         }
         let warnings = c.diags.iter().map(|d| format!("{}: {}", d.kind.replace('_', " "), d.detail)).collect();
-        let d = fnv_script::decode(&c.bytes, &self.data.table);
+        let d = c.decode(&self.data.table);
         Ok((c, ref_vars, d, warnings))
     }
 
@@ -4411,7 +4415,7 @@ impl<'a> Game<'a> {
                 self.emit(EventKind::Skipped { unit: "query".into(), what });
                 return Err("script did not compile".into());
             }
-            let d = fnv_script::decode(&c.bytes, &self.data.table);
+            let d = c.decode(&self.data.table);
             let unit = fnv_script::ScriptUnit {
                 plugin: "query".into(),
                 owner: fnv_script::UnitOwner::Other { sig: "QURY".into(), form: 0, ordinal: 0 },
@@ -4532,7 +4536,7 @@ impl<'a> Game<'a> {
             self.emit(EventKind::Skipped { unit: "CompileScript".into(), what });
             return None;
         }
-        let d = fnv_script::decode(&c.bytes, &self.data.table);
+        let d = c.decode(&self.data.table);
         let unit = fnv_script::ScriptUnit {
             plugin: "CompileScript".into(),
             owner: fnv_script::UnitOwner::Other { sig: "SCPT".into(), form: 0, ordinal: 0 },
@@ -5016,6 +5020,8 @@ impl<'a> Game<'a> {
             .handlers
             .iter()
             .filter(|h| !h.alt)
+            // The Drivables author guide requires handlers to register again on load.
+            .filter(|h| !matches!(h.event.as_str(), "drv:onmount" | "drv:ondismount" | "drv:onvehiclewrecked"))
             .filter(|h| self.session_function(&h.func))
             .filter(|h| h.filters.iter().all(|(_, v)| !matches!(v, fnv_script::vm::XVal::Array(_))))
             .cloned()
@@ -5063,11 +5069,12 @@ impl<'a> Game<'a> {
                 None
             })
             .collect();
-        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides }
+        Session { drivables_lifecycle: std::mem::take(&mut self.drivables_lifecycle), handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
     pub fn put_session(&mut self, s: Session) {
+        self.drivables_lifecycle = s.drivables_lifecycle.for_world(&self.world);
         self.handlers = s.handlers;
         self.jip.main_loop = s.main_loop;
         self.jip.restore_main_loop_registrars(s.main_loop_registrars, s.jip_seq);

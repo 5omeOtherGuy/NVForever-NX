@@ -97,6 +97,8 @@ pub struct Function {
     pub scripts_using: u64,
     pub condition_uses: u64,
     pub console_only: bool,
+    /// The native bytecode layout has not been verified. Source and CTDA metadata remain available.
+    pub native_decode_deferred: bool,
     pub encodings: Vec<ParamEnc>,
     pub trailer: Vec<TrailerEnc>,
     pub encoding_source: EncodingSource,
@@ -330,6 +332,7 @@ impl FunctionTable {
                     scripts_using: n("scripts_using"),
                     condition_uses: n("condition_uses"),
                     console_only: func.get("console_only").and_then(Value::as_bool).unwrap_or(false),
+                    native_decode_deferred: func.get("native_decode_deferred").and_then(Value::as_bool).unwrap_or(false),
                     encodings,
                     trailer,
                     encoding_source: source,
@@ -396,7 +399,11 @@ impl FunctionTable {
     /// Encoding of parameter `position` (0-based) of `opcode`; unknown opcodes and
     /// positions beyond the list are tagged values.
     pub fn param_enc(&self, opcode: u16, position: usize) -> ParamEnc {
-        self.get(opcode).and_then(|f| f.encodings.get(position).cloned()).unwrap_or(ParamEnc::Value)
+        let Some(function) = self.get(opcode) else { return ParamEnc::Value };
+        if function.native_decode_deferred && function.params.get(position).is_some_and(|param| param.kind == "string") {
+            return ParamEnc::String;
+        }
+        function.encodings.get(position).cloned().unwrap_or(ParamEnc::Value)
     }
 
     pub fn trailer(&self, opcode: u16) -> &[TrailerEnc] {

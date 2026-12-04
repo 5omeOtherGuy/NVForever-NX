@@ -58,6 +58,12 @@ NVFOREVER_HOME=<a folder of its own> nvforever --data <Data> --play --new-game \
 | `wait_menu`, `get_menus`, `press_button`, `dismiss_message_boxes` | the game's own menu; a box nobody waits for gets its last shown button after 1.5 s |
 | anything else | the headless step on the running game, counted in the report's `headless` by kind |
 
+[design, #5358] When the crosshair misses a reference at the usual aim heights,
+the Pilot also tries the centre of its base record's non-degenerate OBND. It
+scales and rotates the model-space centre by the reference's current pose and
+adds the reference position. The centre is a candidate for the actual crosshair
+test [hypothesis: the authored bounds centre can reach offset geometry].
+
 Of its own accord, between steps: it fights what attacks the player or the actor it is with,
 answers the level-up menu (points spread down the list, the first perk on offer), keeps its weapon
 whole, searches bodies, meets a line's carry-weight limit by putting its heaviest things into the

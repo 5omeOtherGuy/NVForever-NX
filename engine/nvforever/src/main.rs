@@ -42,6 +42,7 @@ mod fos_start;
 mod reports;
 mod native_crash;
 mod exit_watch;
+mod log_queue;
 mod run_end;
 #[cfg(target_os = "linux")]
 mod native_crash_unix;
@@ -335,6 +336,8 @@ const MASTERS: [&str; 10] = [
 /// read from `schemas/` beside the program when it is there (the release archive).
 #[derive(Parser, Clone, Resource)]
 #[command(name = "nvforever", version)]
+// What --benchmark-out goes with: a benchmark or a settings sweep.
+#[command(group(clap::ArgGroup::new("benchmark_runs").args(["benchmark", "benchmark_sweep"]).multiple(true)))]
 struct Args {
     /// On Windows, use the parent terminal or open a console for this game run.
     #[cfg(windows)]
@@ -712,7 +715,9 @@ struct Args {
     /// modes' layouts) and `shadow-thin=<ratio>` change them.
     #[arg(long, requires = "log_frame_times", allow_hyphen_values = true)]
     graphics_cycle: Option<String>,
-    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file.
+    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file; `custom`
+    /// runs every scene file in <engine home>/benchmark-scenes, and a scene of that folder
+    /// runs alone by its id.
     #[arg(long, value_name = "SUITE|SCENE|FILE", conflicts_with_all = [
         "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
         "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
@@ -726,8 +731,8 @@ struct Args {
     /// Benchmark with placed actors and their NPC packages active.
     #[arg(long, requires = "benchmark")]
     benchmark_actors: bool,
-    /// Write benchmark reports to this new directory.
-    #[arg(long, requires = "benchmark")]
+    /// Write benchmark reports (or a settings sweep's) to this new directory.
+    #[arg(long, requires = "benchmark_runs")]
     benchmark_out: Option<PathBuf>,
     /// Save one screenshot per scene and preset after the measured path.
     #[arg(long, requires = "benchmark")]
@@ -761,6 +766,32 @@ struct Args {
     /// Deck's first start also takes SMAA, which no switch here sets; --msaa sets multisampling).
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_quality: Option<benchmark::QualityArg>,
+    /// A settings sweep: a baseline, then each Graphics row (and Display's upscaling and
+    /// anti-aliasing rows) changed alone. short (the default): the list and slider ends at
+    /// one scene, measured, writing sweep.json and sweep.md (a stated ceiling of ten minutes);
+    /// long: every choice, restart rows in processes of their own, planned only so far
+    /// (--benchmark-sweep-plan).
+    /// It refuses what --benchmark refuses (its engine process is a benchmark job).
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "short", value_name = "short|long", conflicts_with_all = [
+        "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
+        "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
+        "npc_travel", "npc_sit", "follow_npc", "no_actors", "cell", "world", "pos", "heading",
+        "pitch", "eye_height", "hour", "weather", "weather_seed", "day", "time_scale", "benchmark_compare",
+    ])]
+    benchmark_sweep: Option<benchmark::SweepMode>,
+    /// With --benchmark-sweep: print the sweep's plan (the variants in order, the rows left
+    /// out and why, the number of measurements) and exit without measuring.
+    #[arg(long, requires = "benchmark_sweep")]
+    benchmark_sweep_plan: bool,
+    /// With --benchmark-sweep: the rows' values the variants change from. defaults (the
+    /// default): a fresh install's, comparable across machines; stored: NVForever.ini's
+    /// Graphics and Display rows (only read), as --benchmark-settings stored reads them.
+    #[arg(long, value_enum, requires = "benchmark_sweep")]
+    benchmark_sweep_baseline: Option<benchmark::SweepBaseline>,
+    /// With --benchmark-sweep: only these rows (settings keys, comma-separated), each with the
+    /// rows it needs; the others are listed as left out. For a quick check (the smoke test).
+    #[arg(long, value_delimiter = ',', value_name = "KEY,...", requires = "benchmark_sweep")]
+    benchmark_sweep_rows: Vec<String>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1230,10 +1261,11 @@ fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
 
 /// Arguments that choose a world or a mode. A command line with none of them is the game
 /// on its main menu (`with_default_mode`); with any of them it means what it did before.
-const MODE_ARGS: [&str; 25] = [
+const MODE_ARGS: [&str; 26] = [
     "--play", "--explore", "--menu", "--new-game", "--load", "--handoff", "--cell", "--pos", "--world", "--screenshot", "--frame-json",
     "--timelapse", "--time-scale", "--auto-fly", "--npc-travel", "--npc-sit", "--npc-packages", "--follow-npc", "--head-track-camera",
     "--actor-walk-test", "--actor-turn-test", "--actor-weapon-test", "--show-navmesh", "--benchmark", "--benchmark-compare",
+    "--benchmark-sweep",
 ];
 
 /// The command line (program name first) with `--play --menu` added when none of its
@@ -1370,6 +1402,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if !args.benchmark_compare.is_empty() {
         return benchmark::exit_status(benchmark::compare(&args.benchmark_compare));
     }
+    // The settings sweep's driver; its engine process is a benchmark job (`--benchmark-job`).
+    // Its options without it are refused here too: with no mode on the line the default mode's
+    // `--play` makes clap drop their `requires`.
+    if args.benchmark_sweep.is_none() && (args.benchmark_sweep_plan || args.benchmark_sweep_baseline.is_some() || !args.benchmark_sweep_rows.is_empty()) {
+        return benchmark::exit_status(Err("--benchmark-sweep-plan, --benchmark-sweep-baseline and --benchmark-sweep-rows need --benchmark-sweep".into()));
+    }
+    if args.benchmark_sweep.is_some() && !args.benchmark_job {
+        return benchmark::exit_status(benchmark::sweep::run(&args, &line));
+    }
     let mut benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
         (Some(selection), false) => return benchmark::exit_status(benchmark::run(&args, selection, &line)),
         (Some(_), true) => match benchmark::Job::receive(&mut args) {
@@ -1388,6 +1429,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // `--benchmark-quality`: the same rows with no INI, the quality preset over them
     // (settings.rs `register_for_benchmark_quality`, benchmark `apply_quality`).
     let quality_benchmark = benchmark.as_ref().is_some_and(|job| job.quality().is_some());
+    // Whether those rows take the INI's values: not for a settings sweep from a fresh
+    // install's (`--benchmark-sweep-baseline defaults`), which registers them only.
+    let benchmark_reads_ini = benchmark.as_ref().is_some_and(benchmark::Job::reads_ini);
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1422,7 +1466,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         eprintln!("warning: language file skipped: {problem}");
     }
     // The game's folder: `--data`, NVForever.ini or asked for; its files checked (setup.rs).
-    let install = match setup::game_install(args.data.as_deref()) {
+    let install = match setup::game_install(args.data.as_deref(), benchmarking) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1774,6 +1818,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let seed = args.weather_seed.unwrap_or(sky::DEFAULT_WEATHER_SEED);
     let mut world = match WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed)) {
         Ok(w) => w,
+        // A scene-folder scene whose worldspace the load order lacks is skipped, not a failed
+        // run (benchmark `Job::skip`, #5088).
+        Err(e) if e.starts_with("no worldspace ") && benchmark.as_ref().is_some_and(benchmark::Job::skips_data_errors) => {
+            return benchmark.as_ref().map_or_else(AppExit::error, |job| job.skip(&e));
+        }
         Err(e) => return fail(e),
     };
     pre_window.index = t0.elapsed().as_secs_f64();
@@ -1814,6 +1863,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let interior = world.index.cell_by_name(&args.cell).filter(|c| c.world.is_none()).map(|c| c.form_id);
     if let Some(job) = &benchmark {
         if let Err(e) = job.validate_world(&mut world) {
+            // A scene-folder scene the load order cannot run: skipped (#5088).
+            if job.skips_data_errors() {
+                return job.skip(&e);
+            }
             return fail(e);
         }
     }
@@ -2142,13 +2195,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The switches the renderer's start-time rows weigh against the INI: a --play run's, or a
     // benchmark's with stored settings (which then reads the INI as a --play run does); `None`:
     // no settings rows, the INI is not read.
-    if stored_benchmark {
+    if benchmark_reads_ini {
         settings::read_ini_in_benchmark();
     }
-    let start_given = if play.is_some() {
+    // The play mode's settings: a `--play` run's, never a benchmark's (a battle scene runs the
+    // play mode in a benchmark process, #5421: it registers and reads as the other benchmark
+    // processes do, and never writes the player's NVForever.ini).
+    let play_settings = play.is_some() && !benchmarking;
+    let start_given = if play_settings {
         Some(settings::given_switches(&args, &command_line()))
     } else {
-        stored_benchmark.then(|| settings::benchmark_given(&args, &command_line()))
+        benchmark_reads_ini.then(|| settings::benchmark_given(&args, &command_line()))
     };
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
@@ -2216,7 +2273,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // INI): DLSS Frame Generation stays loaded from the start only for a DLSS choice (dlss/). A
     // benchmark draws none, with stored settings too (`play` only).
     let start_frame_generation = {
-        let given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
+        let given = play_settings.then(|| settings::given_switches(&args, &command_line()));
         let ini = given.as_ref().and_then(|_| settings::settings_text_at_start());
         settings::frame_generation_after_ini(args.frame_generation.unwrap_or_default(), ini.as_deref(), given.as_ref())
     };
@@ -2267,6 +2324,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
         // The console's lines go to the run log too (crash.rs).
         .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
+        // A handoff's wait before the GPU device, logged before the renderer opens it.
+        .add_after::<bevy::log::LogPlugin>(handoff::BeforeGpuLogPlugin)
         .set(WindowPlugin {
             // Desktop screenshots use exact pixels; Android UI follows its display density.
             primary_window: Some(Window {
@@ -2335,7 +2394,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(distant_lights::DistantLightsPlugin)
     // The switches the settings page weighs against the INI (`--play` only), for the
     // frame split's start-time decision (perf_overlay/split.rs).
-    .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
+    .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play_settings.then(|| settings::given_switches(&args, &command_line()))))
     // Vsync as Bevy's default, off while frame times are measured; no frame-rate cap unless
     // --frame-cap asks for one (a measuring run only: the page's row decides otherwise).
     .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() && !benchmarking { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: args.frame_cap.unwrap_or(0) }))
@@ -2345,7 +2404,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(blit_warm::BlitWarmPlugin)
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
-    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() || stored_benchmark })
+    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play_settings || benchmark_reads_ini })
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
     .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
@@ -2575,6 +2634,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // `--mo2` does not replace `SaveConfig`: the profile's `saves` folder is read for
         // `--load` only (`start_from_save`), and every save NVForever makes goes to its own
         // home folder, never into MO2's (maintainer decision 2026-11-18; #1526 phase 2b).
+        // A benchmark's play mode (battle scenes, #5421) reads and writes nothing of the
+        // player's: no INI, no key bindings, no launcher page, no saves (`BenchmarkRun`).
+        if benchmarking {
+            app.insert_resource(nvf_play::BenchmarkRun);
+        }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             .add_plugins(pipeline_gate::PipelineGatePlugin)
@@ -2926,20 +2990,24 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Update, summary);
     }
     // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
-    if play.is_none() && !stored_benchmark && !quality_benchmark {
+    // A battle scene's play mode (#5421) does not fix it through the play mode's settings.
+    if (play.is_none() || benchmarking) && !stored_benchmark && !quality_benchmark {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {
-        settings::register_for_benchmark(&mut app);
+        settings::register_for_benchmark(&mut app, benchmark_reads_ini);
     }
     if quality_benchmark {
         settings::register_for_benchmark_quality(&mut app);
     }
     if play.is_some() {
+        // The console's render toggles (`tll` and the like): the game's own state.
+        console_toggles::register(&mut app);
+    }
+    if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
         quality_probe::register(&mut app);
-        console_toggles::register(&mut app);
         app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
         handoff::add_end_now(&mut app);
         // A load's new run lowers the old window's cover (handoff/cover.rs).
@@ -2955,7 +3023,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 Some(Err(e)) => warn!("handoff: started as the new run, but cannot tell the old run so ({}: {e}); it ends after {} s", handoff::started_marker(&file).display(), handoff::JOIN_WAIT_SECS),
                 _ => info!("handoff: started as the new run (ready file {})", file.display()),
             }
-            app.insert_resource(handoff::Hidden::new(file, args.window_maximized)).add_systems(First, handoff::watch_old_run).add_systems(Startup, handoff::log_before_gpu);
+            app.insert_resource(handoff::Hidden::new(file, args.window_maximized)).add_systems(First, handoff::watch_old_run);
             // The save waits from the first frame, not only once `hold_restore` has run:
             // the first frame's Update takes seconds (7.2 s observed), long enough for the
             // script data to come in during it, and `run_scripts` took it, putting the
@@ -2974,24 +3042,32 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             }
         });
     }
-    // `Update` runs its systems one after another on the main thread (Bevy's
-    // single-threaded executor). The game's Update is some hundreds of small systems,
-    // most of them chained or sharing data, so the multithreaded executor found little to
-    // run side by side and its own work (a task per system, woken on another thread) cost
-    // more than the systems did: at Goodsprings the schedule took about 4.2 ms of the
-    // main thread around 1.5 ms of systems [observed 2026-11-10, Ryzen 7 7700X, release
-    // build, frames held by the CPU: Goodsprings 5.67 -> 5.36 ms, the Strip 5.93 -> 5.68 ms,
-    // a 25-a-side battle 10.72 -> 10.62 ms, the Prospector Saloon unchanged;
-    // docs/design/frame-rate-audit.md section 9]. Systems that split their own work over
-    // the task pools (transform propagation, par_iter) still do. The other schedules
-    // measured no different either way and keep Bevy's default.
-    // `NVF_PLAY_TEST_UPDATE_EXECUTOR=multi` (test aid) puts Bevy's default back, for
-    // measuring one against the other.
-    if std::env::var("NVF_PLAY_TEST_UPDATE_EXECUTOR").as_deref() != Ok("multi") {
-        app.edit_schedule(Update, |s| {
-            s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
-        });
-    }
+    // Every schedule in the main app and the render sub-app runs on Bevy's single-threaded
+    // executor (#2059, #5237). Most schedules hold chains of small systems or run per view
+    // (`Core3d`), so `MultiThreadedExecutor` spends more time waking and parking
+    // `ComputeTaskPool` workers than the systems gain from running side by side [hypothesis].
+    // The frame times [observed 2026-12-01, Windows 11 virtual machine,
+    // Ryzen 7 5700X / RTX 4080 SUPER, enhanced preset at 1080p, frames held by the CPU,
+    // three alternated runs a mode, `update-only` -> `all`: Goodsprings 11.46 -> 9.16 ms,
+    // the Strip at night 11.48 -> 9.29 ms, RocketLabMid 11.87 -> 9.24 ms, the Prospector
+    // Saloon with ALC shadows on Quality 8.98 -> 6.52 ms, running east from Goodsprings
+    // 12.00 -> 9.66 ms]. The `Startup` schedules take about half a second longer in a row;
+    // the loading screen comes down about as soon or sooner.
+    // Systems that parallelize internally over `ComputeTaskPool` (`propagate_parent_transforms`,
+    // `check_visibility_cpu_culling`, `EarlyFinish`, `detection`) keep using the pool, whose
+    // size this does not change.
+    // Installed as a plugin so the switch happens in `finish()`: after every plugin's `build()`
+    // and after the `finish()` of the plugins added before this one, and before
+    // `PipelinedRenderingPlugin::cleanup()` takes `RenderApp` out of `App`. A schedule first
+    // created later would keep Bevy's default: in the `finish()` of a plugin added after this
+    // one (`benchmark::install` below may add some) or of a plugin registered on a sub-app
+    // (`App::finish` runs those last). None of them creates one today.
+    // On macOS and iOS the render sub-app's `Render` schedule keeps Bevy's default: see
+    // `SingleThreadedSchedulesPlugin`.
+    // Test aid `NVF_PLAY_TEST_UPDATE_EXECUTOR`: `multi` puts Bevy's default back everywhere;
+    // `update-only` keeps only `Update` single-threaded (#2059 baseline) for A/B checks.
+    // Measurements: docs/design/frame-rate-audit.md, section 9.
+    app.add_plugins(SingleThreadedSchedulesPlugin(ScheduleExecutorMode::from_env()));
     if let Some(job) = benchmark {
         benchmark::install(&mut app, job, launched);
     }
@@ -3003,7 +3079,103 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
     dlss::shutdown();
+    // The log lines still queued (log_queue.rs): the writer threads end with the process.
+    crash::flush_logs();
     exit
+}
+
+/// Which schedules run on Bevy's `SingleThreadedExecutor` (#2059, #5237).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScheduleExecutorMode {
+    /// Every schedule in both the main app and `RenderApp` (default).
+    All,
+    /// Only `Update` (pre-#5237 baseline, for A/B measurement).
+    UpdateOnly,
+    /// Keep Bevy's default `MultiThreadedExecutor` on every schedule.
+    Multi,
+}
+
+impl ScheduleExecutorMode {
+    /// The mode the test aid `NVF_PLAY_TEST_UPDATE_EXECUTOR` asks for; `All` without it. A set
+    /// variable is logged, and a value that is not a mode is warned about and read as `All`.
+    fn from_env() -> Self {
+        const VAR: &str = "NVF_PLAY_TEST_UPDATE_EXECUTOR";
+        let val = std::env::var(VAR).ok();
+        let mode = Self::from_env_val(val.as_deref());
+        match val.as_deref() {
+            Some(v) if Self::parse(v).is_some() => info!("{VAR}={v}: schedule executors {mode:?}"),
+            Some(v) => warn!("{VAR}={v} is not one of all, update-only, multi: using all"),
+            None => {}
+        }
+        mode
+    }
+
+    fn parse(val: &str) -> Option<Self> {
+        match val {
+            "all" => Some(Self::All),
+            "update-only" => Some(Self::UpdateOnly),
+            "multi" => Some(Self::Multi),
+            _ => None,
+        }
+    }
+
+    fn from_env_val(val: Option<&str>) -> Self {
+        val.and_then(Self::parse).unwrap_or(Self::All)
+    }
+}
+
+/// Puts every schedule of `world` on the single-threaded executor, except `keep_default`.
+fn set_all_schedules_single_threaded(world: &mut World, keep_default: Option<bevy::ecs::schedule::InternedScheduleLabel>) {
+    use bevy::ecs::schedule::ScheduleLabel;
+    let extract_label = bevy::render::ExtractSchedule.intern();
+    if let Some(mut schedules) = world.get_resource_mut::<bevy::ecs::schedule::Schedules>() {
+        for (_, schedule) in schedules.iter_mut() {
+            if Some(schedule.label()) == keep_default {
+                continue;
+            }
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            if schedule.label() == extract_label {
+                // `ExtractPlugin::build` sets `apply_final_deferred(false)` on the executor
+                // so extract commands apply on the render thread (`RenderSystems::ExtractCommands`)
+                // in parallel with the next main frame (`bevy_extract` `extract_plugin.rs`).
+                // Replacing the executor resets that flag to `true`, so restore it.
+                // `ExtractSchedule` is the only schedule that turns the flag off in Bevy 0.20.1
+                // and the vendored crates.
+                schedule.set_apply_final_deferred(false);
+            }
+        }
+    }
+}
+
+struct SingleThreadedSchedulesPlugin(ScheduleExecutorMode);
+
+impl Plugin for SingleThreadedSchedulesPlugin {
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        match self.0 {
+            ScheduleExecutorMode::All => {
+                set_all_schedules_single_threaded(app.world_mut(), None);
+                if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+                    // The single-threaded executor runs every system on the thread that runs
+                    // the schedule: the render thread, for the render sub-app. On macOS and iOS
+                    // `create_surfaces` (in `Render`) has to run on the main thread and says so
+                    // with a `NonSendMarker` (bevy_render `view/window/mod.rs`), which only the
+                    // default executor honours, so `Render` keeps the default there. It is the
+                    // only system pinned to the main thread in the render sub-app's schedules.
+                    use bevy::ecs::schedule::ScheduleLabel;
+                    let keep_default = cfg!(any(target_os = "macos", target_os = "ios")).then(|| bevy::render::Render.intern());
+                    set_all_schedules_single_threaded(render.world_mut(), keep_default);
+                }
+            }
+            ScheduleExecutorMode::UpdateOnly => {
+                app.edit_schedule(Update, |s| {
+                    s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+                });
+            }
+            ScheduleExecutorMode::Multi => {}
+        }
+    }
 }
 
 /// `--load <name>`: read the save in full for the plugins opened and start at its place
@@ -3663,6 +3835,195 @@ mod tests {
         assert!((v.to_degrees() - 59.84).abs() < 0.01);
         // The 16:9 angle the reference frames matched (docs/spec-notes/camera.md).
         assert!((horizontal(16.0 / 9.0) - 91.31).abs() < 0.01);
+    }
+
+    #[test]
+    fn schedule_executor_mode_parses_test_aid() {
+        use super::ScheduleExecutorMode;
+        assert_eq!(ScheduleExecutorMode::from_env_val(None), ScheduleExecutorMode::All);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("all")), ScheduleExecutorMode::All);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("update-only")), ScheduleExecutorMode::UpdateOnly);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("multi")), ScheduleExecutorMode::Multi);
+        // A value that is not a mode is read as the default (and warned about by `from_env`).
+        assert_eq!(ScheduleExecutorMode::parse("bogus"), None);
+        assert_eq!(ScheduleExecutorMode::from_env_val(Some("bogus")), ScheduleExecutorMode::All);
+    }
+
+    /// The compute pool for the executor tests, and whether it has a worker thread.
+    ///
+    /// The executor tests tell the two executors apart by the thread a system ran on, not by
+    /// timing: the single-threaded executor runs every system on the thread that runs the
+    /// schedule, while Bevy's multi-threaded executor hands every `Send` system to the pool's
+    /// workers and never runs one on that thread (bevy_ecs 0.20.1
+    /// `schedule/executor/multi_threaded.rs`, `spawn_system_task` and its
+    /// `scope_with_executor(false, ..)`; bevy_tasks 0.20.1 `task_pool.rs`: the calling thread
+    /// ticks the pool's own queue only when the pool has no threads). The systems return at
+    /// once, so a busy pool only delays them; nothing spins. The pool is one for the whole test
+    /// binary, and another test may have made it first.
+    fn pool_has_workers() -> bool {
+        let pool = bevy::tasks::ComputeTaskPool::get_or_init(|| bevy::tasks::TaskPoolBuilder::new().num_threads(2).build());
+        if pool.thread_num() == 0 {
+            eprintln!("the compute pool has no worker: the checks that a schedule kept the multi-threaded executor are left out");
+        }
+        pool.thread_num() > 0
+    }
+
+    type Threads = std::sync::Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>;
+
+    /// A system that records the thread it ran on in `threads`.
+    fn record_thread(threads: Threads) -> impl FnMut() + Send + Sync + 'static {
+        move || threads.lock().unwrap().push(std::thread::current().id())
+    }
+
+    /// Whether the one system recorded in `threads` ran on `caller` (so its schedule ran on the
+    /// single-threaded executor) rather than on a pool worker (the multi-threaded one).
+    fn ran_on(threads: &Threads, caller: std::thread::ThreadId) -> bool {
+        let tids = threads.lock().unwrap();
+        assert_eq!(tids.len(), 1, "the schedule's system must run exactly once, got {tids:?}");
+        tids[0] == caller
+    }
+
+    #[test]
+    fn schedule_executor_modes_multi_and_update_only_leave_the_default() {
+        use super::{ScheduleExecutorMode, SingleThreadedSchedulesPlugin};
+        use bevy::prelude::*;
+        use bevy::render::{Render, RenderApp};
+
+        if !pool_has_workers() {
+            return;
+        }
+        let caller = std::thread::current().id();
+
+        for mode in [ScheduleExecutorMode::Multi, ScheduleExecutorMode::UpdateOnly] {
+            let update = Threads::default();
+            let post_update = Threads::default();
+            let render_threads = Threads::default();
+
+            let mut app = App::new();
+            app.init_schedule(Update);
+            app.init_schedule(PostUpdate);
+            app.add_systems(Update, record_thread(update.clone()));
+            app.add_systems(PostUpdate, record_thread(post_update.clone()));
+
+            let mut render = bevy::app::SubApp::new();
+            render.init_schedule(Render);
+            render.add_systems(Render, record_thread(render_threads.clone()));
+            app.insert_sub_app(RenderApp, render);
+            app.add_plugins(SingleThreadedSchedulesPlugin(mode));
+            app.finish();
+
+            app.world_mut().run_schedule(Update);
+            app.world_mut().run_schedule(PostUpdate);
+            app.sub_app_mut(RenderApp).world_mut().run_schedule(Render);
+
+            if mode == ScheduleExecutorMode::Multi {
+                // The control: under Bevy's default the system in `Update` runs on a pool worker.
+                // `All` and `UpdateOnly` cannot pass this.
+                assert!(!ran_on(&update, caller), "Multi: Update must keep the multi-threaded executor");
+            } else {
+                assert!(ran_on(&update, caller), "UpdateOnly: Update must run on the calling thread");
+            }
+            assert!(!ran_on(&post_update, caller), "{mode:?}: PostUpdate must keep the multi-threaded executor");
+            assert!(!ran_on(&render_threads, caller), "{mode:?}: Render must keep the multi-threaded executor");
+        }
+    }
+
+    #[test]
+    fn single_threaded_schedules_plugin_covers_main_and_render_apps() {
+        use super::{ScheduleExecutorMode, SingleThreadedSchedulesPlugin};
+        use bevy::ecs::schedule::ScheduleLabel;
+        use bevy::prelude::*;
+        use bevy::render::{ExtractSchedule, Render, RenderApp, renderer::RenderGraph};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Resource)]
+        struct Extracted;
+
+        // With `All`, systems across main and render schedules run on the calling thread even
+        // when `ComputeTaskPool` has worker threads, and `ExtractSchedule` keeps
+        // `apply_final_deferred(false)` so extract commands stay deferred for the render thread.
+        // On macOS and iOS `Render` keeps Bevy's default (its own test below), so it is left
+        // out of this one there.
+        pool_has_workers();
+        let render_labels = if cfg!(any(target_os = "macos", target_os = "ios")) { vec![RenderGraph.intern()] } else { vec![Render.intern(), RenderGraph.intern()] };
+        let caller = std::thread::current().id();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+
+        let mut app = App::new();
+        app.init_schedule(First);
+        app.init_schedule(Update);
+        app.init_schedule(PostUpdate);
+        for label in [First.intern(), Update.intern(), PostUpdate.intern()] {
+            let s = seen.clone();
+            app.add_systems(label, move || s.lock().unwrap().push(std::thread::current().id()));
+        }
+
+        let mut render = bevy::app::SubApp::new();
+        let mut extract = Schedule::new(ExtractSchedule);
+        extract.set_apply_final_deferred(false);
+        render.add_schedule(extract);
+        render.init_schedule(Render);
+        render.init_schedule(RenderGraph);
+        let s = seen.clone();
+        render.add_systems(ExtractSchedule, move |mut commands: Commands| {
+            s.lock().unwrap().push(std::thread::current().id());
+            commands.insert_resource(Extracted);
+        });
+        for &label in &render_labels {
+            let s = seen.clone();
+            render.add_systems(label, move || s.lock().unwrap().push(std::thread::current().id()));
+        }
+        app.insert_sub_app(RenderApp, render);
+        app.add_plugins(SingleThreadedSchedulesPlugin(ScheduleExecutorMode::All));
+        app.finish();
+
+        for label in [First.intern(), Update.intern(), PostUpdate.intern()] {
+            app.world_mut().run_schedule(label);
+        }
+        let render_world = app.sub_app_mut(RenderApp).world_mut();
+        render_world.run_schedule(ExtractSchedule);
+        assert!(
+            !render_world.contains_resource::<Extracted>(),
+            "ExtractSchedule must keep apply_final_deferred(false) after switching executors"
+        );
+        render_world.resource_scope(|w, mut schedules: Mut<Schedules>| {
+            schedules.get_mut(ExtractSchedule).unwrap().apply_deferred(w);
+        });
+        assert!(render_world.contains_resource::<Extracted>());
+        render_world.run_schedule(Render);
+        render_world.run_schedule(RenderGraph);
+
+        let tids = seen.lock().unwrap();
+        assert_eq!(tids.len(), 4 + render_labels.len());
+        assert!(tids.iter().all(|&id| id == caller), "expected every schedule on caller thread {caller:?}, got {tids:?}");
+    }
+
+    #[test]
+    fn a_schedule_named_to_keep_the_default_is_left_alone() {
+        // What macOS and iOS ask for `Render` (`SingleThreadedSchedulesPlugin::finish`), with
+        // the label passed in so that every platform runs it.
+        use super::set_all_schedules_single_threaded;
+        use bevy::ecs::schedule::ScheduleLabel;
+        use bevy::render::{Render, renderer::RenderGraph};
+
+        let has_workers = pool_has_workers();
+        let caller = std::thread::current().id();
+        let kept = Threads::default();
+        let switched = Threads::default();
+
+        let mut render = bevy::app::SubApp::new();
+        render.init_schedule(Render);
+        render.init_schedule(RenderGraph);
+        render.add_systems(Render, record_thread(kept.clone()));
+        render.add_systems(RenderGraph, record_thread(switched.clone()));
+        set_all_schedules_single_threaded(render.world_mut(), Some(Render.intern()));
+
+        render.world_mut().run_schedule(RenderGraph);
+        assert!(ran_on(&switched, caller), "RenderGraph must run on the calling thread");
+        if has_workers {
+            render.world_mut().run_schedule(Render);
+            assert!(!ran_on(&kept, caller), "Render, named to keep the default, must keep the multi-threaded executor");
+        }
     }
 }
 

@@ -101,6 +101,28 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   nothing and the wheel never opens; a session ending closes the wheel and ends the emote
   playing. Smoke: `emote-wheel-hosted` (a hosted lobby) and `emote-wheel-single-player`.
 
+## Explosions (`nvf_coop::repl::Blast`, nvforever `coop/replication.rs`)
+
+- [design] Every player's game shows and sounds a blast the others caused: a projectile's, a
+  throw's or a charge's (item kind 0x13, net `VERSION` 150), so a grenade or a missile
+  that goes off in one game is seen and heard in all. Damage is not part of it: it already
+  reaches the host's world as hits.
+- Authority: the host sends every blast its own player and its NPCs caused. A guest sends
+  only the blasts its own player caused. The host checks a guest's blast (the position
+  finite and within 30000 units of the guest's feet by its last state, an explosion
+  record when the host knows its forms), shows it and forwards it to the other guests,
+  never back to the guest that sent it. A game that receives a blast only shows it
+  (`ExplosionFx.own` false) and does not send it on.
+- Limits: a guest's blasts are rate-limited by the host's guard to a burst of 24 and
+  12 a second (a volley or a thrown handful, each with a water splash beside it).
+- Known limits: mines, scripts', destructibles' and gas clouds' blasts stay in their own game,
+  as they do outside co-op. The missile and Meltdown legs are covered by unit tests only.
+- Single player is unchanged: `ExplosionFx.shared` only gates sending.
+- No smoke scenario: the test guest (`NVF_COOP_TEST_GUEST`) has no window and causes
+  nothing, so a hosted lobby can reach only the host's send (`replication: an explosion ...
+  goes to N guest(s)`), not a guest's send or either game showing a blast. The pieces are
+  unit-tested (the guard's rate, `check_blast`, which blasts are shared).
+
 ## Settings
 
 Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`, `kill-in-conversation`. All

@@ -183,6 +183,15 @@ the bullet and note the ruling in the spec it links to.
   rule otherwise for the old 0.4 drone, or for silence (or ducking) while marking.
   [docs/design/vats-mode.md](design/vats-mode.md) §4.
 
+- **Does a StartCombat order end when the search gives up (#5126)?** [design conflict] Since
+  36771e3f5 (#4990) an actor a script ordered to fight keeps the order after its party's
+  complete searches find nothing, until StopCombat, death, disabling or unloading; its tests
+  require that. The smoke scenario `lost-fighter-two-searches` expects the documented rule,
+  "N complete searches … before dropping out of combat" [documented: GECK wiki Combat
+  Search], for every fight. #4990 itself (Securitrons dropping the order after 1.6 s) needs
+  the order to survive short gaps only. Recommendation: the order ends with the finished
+  searches, and survives everything shorter; then the two tests of 36771e3f5 change.
+
 ## Tier 2: movement and controls feel
 
 - **Harmless authored drops without Allow Falls (#2532).** [design, #2532]

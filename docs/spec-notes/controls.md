@@ -104,6 +104,12 @@ key text [observed: the prefab's `_xbox` switch]. `FalloutPrefs.ini` also holds
   camera circles the player without turning them, and swings back when let go; begun
   in first person, the view stays third person afterwards (the owner, 2026-10-19). The
   mouse wheel zooms the third-person camera.
+  - [design: #5368] With the shared keyboard/mouse binding, look input continues to
+    turn the player's view for the first 250 ms of the press. Releasing during that
+    window toggles POV even with motion. After the window, look input circles the
+    camera, and a release after circling uses the existing swing-back behavior and
+    Vanity Returns First tweak. A hold without orbit motion still toggles on release.
+    The original's hold threshold remains uncaptured [hypothesis: #5368].
 - Rest: the Wait menu, or the Sleep menu while lying on a bed
   (docs/spec-notes/wait-menu.md).
 - Grab (Z) held picks up and carries what is under the crosshair; E held does too

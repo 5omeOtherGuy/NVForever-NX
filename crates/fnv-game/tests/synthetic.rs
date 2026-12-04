@@ -4348,7 +4348,7 @@ fn message_ex_box_ex_and_debug_print() {
         _ => None,
     }).collect();
     assert_eq!(shown, vec![(Some("n 3".into()), vec![]), (Some("Pick".into()), vec!["Ok".into(), "Cancel".into()])]);
-    assert_eq!(g.message_box.as_ref().map(|m| m.buttons), Some(2));
+    assert_eq!(g.front_box_state().map(|m| m.buttons), Some(2));
     let printed: Vec<&str> = g.events.iter().filter_map(|e| match &e.kind {
         EventKind::ScriptPrint { text, .. } => Some(text.as_str()),
         _ => None,

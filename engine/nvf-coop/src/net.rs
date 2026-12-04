@@ -83,7 +83,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set).
-pub const VERSION: u8 = 142;
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// A game joins only a host of exactly its own version, so a build with the item and one
+/// without it never meet.
+pub const VERSION: u8 = 150;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

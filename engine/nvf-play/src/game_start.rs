@@ -78,12 +78,14 @@ impl GameStart {
     /// The start-up's: the INI this run reads ([`SettingsFile::for_run`]), else the
     /// defaults.
     pub fn for_run(unattended: bool) -> GameStart {
-        let file = SettingsFile::for_run(unattended).0;
+        // A benchmark's play mode reads nothing of the player's INI (#5421).
+        let file = if crate::benchmark_run() { None } else { SettingsFile::for_run(unattended).0 };
         let text = file.as_deref().and_then(|p| std::fs::read_to_string(p).ok());
         let mut s = text.as_deref().map(GameStart::parse).unwrap_or_default();
         let mut from = match (&file, &text) {
             (Some(p), Some(_)) => p.display().to_string(),
             (Some(p), None) => format!("defaults, no {}", p.display()),
+            (None, _) if crate::benchmark_run() => "defaults, benchmark run".into(),
             (None, _) => "defaults, unattended run".into(),
         };
         // Test aid: `[General]` lines in place of the INI's, for an unattended run (the

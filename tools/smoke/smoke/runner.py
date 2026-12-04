@@ -642,6 +642,16 @@ def serving(serve: dict):
         thread.join(timeout=5)
 
 
+# The modes that end by themselves and refuse `--run-seconds`: a benchmark and the settings
+# sweep's driver (docs/design/benchmark-mode.md).
+SELF_ENDING_MODES = ("--benchmark", "--benchmark-sweep")
+
+
+def ends_by_itself(args: list[str]) -> bool:
+    """Whether a launch's arguments choose a mode that ends by itself (no `--run-seconds`)."""
+    return any(a == m or a.startswith(m + "=") for a in args for m in SELF_ENDING_MODES)
+
+
 def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | None, str, float]:
     """Run one launch; its log goes to out/<name>.log. (exit code, error, seconds)."""
     log = env.out / f"{launch.name}.log"
@@ -657,7 +667,7 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             # `{repo}` in an argument: the repository (a fixture's path).
             args = [a.replace("{repo}", str(env.repo)) for a in launch.args]
             cmd = [str(env.exe), "--data", str(env.data), *args]
-            if not any(a == "--benchmark" or a.startswith("--benchmark=") for a in args):
+            if not ends_by_itself(args):
                 cmd.extend(["--run-seconds", fmt(launch.run_seconds)])
             # Environment values stay scalar: filenames, XML and script source are not
             # tool arguments, so they must not be split or globbed by expand().

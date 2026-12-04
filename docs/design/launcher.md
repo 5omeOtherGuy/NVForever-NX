@@ -68,8 +68,9 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
 - **Mods**: NVForever's own `plugins.txt` (turn on/off with the box or a click on the name; drag a row anywhere but its box to move it, with a gold line where it lands; FalloutNV.esm stays first). The new game's start is on the Game folder page (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
-  (`[Launcher] Exe`, else `nvforever(.exe)` beside the launcher, else this checkout's
-  `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
+  (`[Launcher] Exe` unless it is inside the game folder, where it can only be the original
+  game's program, which the page then says; else `nvforever(.exe)` beside the launcher, else
+  this checkout's `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
   folders. With no usable game folder (none in the INI that holds the game, no Mod
   Organizer 2 start, no `NVFOREVER_DATA`) the launcher opens on this page and says so
   (#2938). The box then starts on the game's usual place when the game is there (Steam's

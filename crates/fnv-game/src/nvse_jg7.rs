@@ -448,10 +448,15 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `[tab]`: opens the Pip-Boy on 1002 Inventory, 1003 Stats, 1023 Data, else where
         // it closed (the inventory here), or closes it when it is open [documented:
         // TogglePipBoy; hypothesis: the tab it last closed on is not kept, the inventory
-        // stands for it].
+        // stands for it]. The code is open at once, as `MenuMode` and `GetPipBoyMode` read
+        // it in the same frame [observed: w4c_b3_06_toggle_pipboy_tab]; the engine raises or
+        // lowers the real Pip-Boy for it (`Game::pipboy_requests`), and closes a Pip-Boy code
+        // it cannot show (issue #5713: a mod's call left 1002 open with no screen and every
+        // conversation after it waited behind it).
         "togglepipboy" => {
-            if g.menu_open(menus::PIPBOY) {
+            let open = if g.menu_open(menus::PIPBOY) {
                 g.close_menu();
+                None
             } else {
                 let tab = match int(args, 0) {
                     Some(1003) => menus::STATS,
@@ -459,7 +464,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                     _ => menus::INVENTORY,
                 };
                 g.open_menu(tab);
-            }
+                Some(tab)
+            };
+            let (script, plugin) = (g.other.script, g.other.plugin.clone());
+            g.pipboy_requests.push(crate::game::PipBoyRequest { open, script, plugin });
             zero
         }
         "exitgamealt" => {

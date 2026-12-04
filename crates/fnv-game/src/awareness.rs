@@ -168,6 +168,18 @@ pub struct Alarm {
     pub raised: f64,
     pub refreshed: f64,
     pub expires: f64,
+    /// Raised or refreshed by a direct `Band::Noticed` measurement (`Awareness::observe`),
+    /// eligible for the never-detected Alert quick-drop (#5581). Unmeasured `Cause::Noticed`
+    /// alarms (e.g. bystander danger-assist in `provocation.rs`) keep this false so they
+    /// stay on [`Timers::alarm`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick_drop: bool,
+    /// When `owner` first became unnoticed (`Band::Hidden` or unmeasured) while a
+    /// `quick_drop` alarm was active; cleared whenever `owner` is noticed again.
+    /// Drives the never-detected Alert quick-drop ([`Timers::search_hidden_remove`]
+    /// within [`Timers::search_hidden_max`], #5581).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_since: Option<f64>,
 }
 
 /// An entry of an actor's target list.
@@ -202,6 +214,18 @@ pub struct Timers {
     /// fCombatDetectionLostTime: no target detected for this long enters Lost
     /// [design, #2010; documented: GECK wiki Combat Search, a GameSetting delay].
     pub lost: f64,
+    /// fCombatSearchTargetHiddenRemoveTime (built-in default 10.0 s): in Alert, a
+    /// never-detected target that becomes unnoticed (`Band::Hidden`) and stays unnoticed
+    /// for this long within [`Self::search_hidden_max`] of Alert starting
+    /// (`Awareness::since`) drops its measured `Cause::Noticed` alarm early [documented:
+    /// GECK wiki Combat Search; observed: #5581, alert_quick_drop_10 (10.36 s) vs
+    /// alert_quick_drop_3 (4.20 s)].
+    pub search_hidden_remove: f64,
+    /// fCombatSearchTargetHiddenMaxTime (built-in default 20.0 s): the initial window of
+    /// an Alert search (from `Awareness::since`) during which [`Self::search_hidden_remove`]
+    /// may end the search early [documented: GECK wiki Combat Search; observed default:
+    /// npc-behaviour-compare.md §16.1].
+    pub search_hidden_max: f64,
     /// AlertIdle and LostIdle are said every this many seconds, a random time between the
     /// two [documented: Detection Tab, fCombatDetectionDialogueIdleMin/MaxElapsedTime;
     /// the defaults are FalloutNV.esm's values, observed 2026-10-11].
@@ -217,7 +241,15 @@ pub struct Timers {
 
 impl Default for Timers {
     fn default() -> Timers {
-        Timers { alarm: 20.0, forget_target: 30.0, lost: 15.0, idle_bark: (5.0, 15.0), bark_cooldown: 15.0 }
+        Timers {
+            alarm: 20.0,
+            forget_target: 30.0,
+            lost: 15.0,
+            search_hidden_remove: 10.0,
+            search_hidden_max: 20.0,
+            idle_bark: (5.0, 15.0),
+            bark_cooldown: 15.0,
+        }
     }
 }
 
@@ -230,6 +262,8 @@ impl Timers {
         Timers {
             lost: s("fCombatDetectionLostTime", d.lost),
             forget_target: s("fCombatTargetLostRemoveTime", d.forget_target),
+            search_hidden_remove: s("fCombatSearchTargetHiddenRemoveTime", d.search_hidden_remove),
+            search_hidden_max: s("fCombatSearchTargetHiddenMaxTime", d.search_hidden_max),
             idle_bark,
             bark_cooldown: idle_bark.1.max(idle_bark.0),
             ..d
@@ -378,12 +412,20 @@ impl Awareness {
                 // same hostile is moved to where it is now [documented: an Alert actor
                 // re-centres its search on an enemy that stays within the alert band].
                 self.alarm(target, at, det.value, Cause::Noticed, now, t);
+                if let Some(a) = self.alarms.iter_mut().find(|a| a.owner == target && a.cause == Cause::Noticed) {
+                    a.quick_drop = true;
+                }
             }
             Band::Hidden => {
                 if let Some(e) = self.targets.get_mut(&target) {
                     e.band = det.band;
                     e.value = det.value;
                     e.hidden_since.get_or_insert(now);
+                }
+                for a in &mut self.alarms {
+                    if a.owner == target && a.quick_drop {
+                        a.hidden_since.get_or_insert(now);
+                    }
                 }
             }
         }
@@ -405,6 +447,13 @@ impl Awareness {
             }
             x.band = Band::Hidden;
             x.hidden_since.get_or_insert(now);
+        }
+        // A directly noticed target that left detection reach also counts as unnoticed
+        // for the Alert quick-drop (#5581) [design].
+        for a in &mut self.alarms {
+            if a.quick_drop && a.refreshed != now && !measured(a.owner) {
+                a.hidden_since.get_or_insert(now);
+            }
         }
     }
 
@@ -436,12 +485,17 @@ impl Awareness {
                 a.size = size;
                 a.refreshed = now;
                 a.expires = expires;
+                a.hidden_since = None;
             }
-            None => self.alarms.push(Alarm { owner, at, size, cause, raised: now, refreshed: now, expires }),
+            None => self.alarms.push(Alarm { owner, at, size, cause, raised: now, refreshed: now, expires, quick_drop: false, hidden_since: None }),
         }
         if self.state.searching() && matches!(cause, Cause::Event(_)) {
             self.targets.entry(owner).or_insert(Target { band: Band::Hidden, value: size, at, detected: None, hidden_since: Some(now) });
         }
+    }
+
+    fn hunts(&self, who: FormId) -> bool {
+        self.state.in_combat() && (self.targets.contains_key(&who) || self.alarms.iter().any(|x| x.owner == who))
     }
 
     /// Forget an actor (dead, gone, no longer hostile).
@@ -492,7 +546,37 @@ impl Awareness {
     }
 
     fn settle_retaining(&mut self, actor: FormId, now: f64, t: &Timers, may_alert: bool, retain_order: impl Fn(FormId) -> bool) -> Option<Change> {
-        self.alarms.retain(|a| a.expires > now || (a.cause == Cause::LostTarget && retain_order(a.owner)));
+        // Never-detected Alert quick-drop [documented: GECK wiki Combat Search; observed:
+        // #5581, alert_quick_drop_10 / alert_quick_drop_3]: in Alert, if a target has
+        // never been detected and stays unnoticed (`Band::Hidden`) for
+        // `fCombatSearchTargetHiddenRemoveTime` completing within
+        // `fCombatSearchTargetHiddenMaxTime` of the Alert search starting, drop its
+        // `Cause::Noticed` alarm early.
+        let alert_quick_drop = self.state == State::Alert && t.search_hidden_remove >= 0.0 && t.search_hidden_max >= 0.0;
+        let search_since = self.since;
+        let targets = &self.targets;
+        self.alarms.retain(|a| {
+            if a.cause == Cause::LostTarget && retain_order(a.owner) {
+                return true;
+            }
+            if a.expires <= now {
+                return false;
+            }
+            if alert_quick_drop
+                && a.quick_drop
+                && !targets.get(&a.owner).is_some_and(|x| x.detected.is_some())
+                && a.hidden_since.is_some_and(|h| {
+                    // Clamp to `search_since` so an alarm hidden while `may_alert == false`
+                    // does not drop on the very next settle after entering Alert.
+                    let hidden = h.max(search_since);
+                    hidden + t.search_hidden_remove <= search_since + t.search_hidden_max + 1e-9
+                        && now - hidden + 1e-9 >= t.search_hidden_remove
+                })
+            {
+                return false;
+            }
+            true
+        });
         // [design, #2010] Previously detected targets survive the wait to enter Lost
         // and their active search. Group sightings also retain targets (§3 of
         // docs/spec-notes/combat-groups.md), even with inverted timer overrides.
@@ -650,7 +734,7 @@ impl Awarenesses {
 
     /// Whether any actor in a combat state has `who` on its target list or alert list.
     pub fn hunted(&self, who: FormId) -> bool {
-        self.actors.values().any(|a| a.state.in_combat() && (a.targets.contains_key(&who) || a.alarms.iter().any(|x| x.owner == who)))
+        self.actors.values().any(|a| a.hunts(who))
     }
 
     /// Take the changes since the last call.
@@ -841,6 +925,7 @@ impl Game<'_> {
                     Some(crate::provocation::Why::Aggro) => {
                         format!("it holds a grudge against {other_name} (stayed inside its aggro radius)")
                     }
+                    Some(crate::provocation::Why::Ambush) => format!("it ambushed {other_name}"),
                     Some(crate::provocation::Why::Assault) | None => {
                         format!("it holds a grudge against {other_name} (it was attacked)")
                     }
@@ -1066,10 +1151,68 @@ impl Game<'_> {
         (radius as f32 * mult).max(min)
     }
 
+    fn waiting_to_ambush(&self, actor: FormId) -> bool {
+        matches!(self.awareness.state(actor), State::Normal | State::Alert)
+            && self.extra.get(&actor).is_some_and(|e| {
+                !e.package_goal_met
+                    && e.ai_phase == Some(crate::ai::AiPhase::There)
+                    && e.current_package.and_then(|p| self.package_def(&p)).is_some_and(|p| p.ty == crate::package::PackageType::Ambush)
+            })
+    }
+
+    fn ambush_anchor(&self, reference: FormId) -> Option<crate::detection::AmbushAnchor> {
+        let placed = self.world.placed.get(reference);
+        let (cell, pos, rot) = match self.world.peek(reference) {
+            Some(state) => (state.cell, state.pos, state.rot),
+            None => {
+                let placed = placed?;
+                (placed.cell, placed.pos, placed.rot)
+            }
+        };
+        Some(crate::detection::AmbushAnchor {
+            reference,
+            cell: cell?,
+            pos,
+            rot: placed.and_then(|p| p.primitive).map(|_| rot),
+        })
+    }
+
+    fn ambush_sighting(&self, actor: FormId, target: FormId, at: [f32; 3]) -> Option<crate::detection::AmbushSighting> {
+        use crate::package::LocationKind;
+
+        let package = self.extra.get(&actor)?.current_package?;
+        let anchor = match self.package_def(&package)?.location2.map(|l| l.kind) {
+            Some(LocationKind::NearReference(reference)) => Some(self.ambush_anchor(reference?)?),
+            Some(LocationKind::NearLinked) => Some(self.ambush_anchor(self.linked_ref(actor)?)?),
+            Some(LocationKind::NearCurrent) | None => Some(self.ambush_anchor(actor)?),
+            _ => None,
+        };
+        Some(crate::detection::AmbushSighting { package, cell: self.cell_of(target)?, at, anchor })
+    }
+
     /// The engine measured `target` from `detector` at `at` (game space): when the
     /// detector would attack the target, the measurement feeds its detection state.
     /// What others do is no threat; a target it no longer would attack is forgotten.
     pub fn observe_threat(&mut self, detector: FormId, target: FormId, det: &Detection, at: [f32; 3]) {
+        if self.waiting_to_ambush(detector) {
+            // [design] Keep the measured location even for a package target that is neutral.
+            // The trigger must contain this sighting and the target's current position.
+            if det.band == Band::Detected {
+                let sighting = self.ambush_sighting(detector, target, at);
+                if let Some((sample, _)) = self.detection.pairs.get_mut(&(detector, target)).filter(|(sample, time)| {
+                    sample.band == Band::Detected && *time == self.time
+                }) {
+                    sample.ambush_sighting = sighting;
+                }
+            }
+            // A real hit or call for help can interrupt the wait. Only its owner can
+            // advance the resulting Alert with ordinary detection outside the trigger.
+            if !self.awareness.get(detector).is_some_and(|a| a.alarms.iter().any(|alarm| {
+                alarm.owner == target && alarm.expires > self.time && matches!(alarm.cause, Cause::Hurt | Cause::Ally)
+            })) {
+                return;
+            }
+        }
         if !self.would_attack(detector, target) {
             let knocked_out = self.knockout(detector).is_some() || self.knockout(target).is_some();
             self.awareness.unreachable_noticed.remove(&(detector, target));
@@ -1205,7 +1348,12 @@ impl Game<'_> {
     /// "Actors ignore the event if they would not act aggressively toward its owner, or if
     /// they are already in Combat"]. Returns whether it was.
     pub fn hear_event(&mut self, detector: FormId, ev: &DetectionEvent, det: &Detection) -> bool {
-        if det.band == Band::Hidden || self.awareness.state(detector) == State::Combat || !self.would_attack(detector, ev.owner) {
+        // [design] A noise by itself does not interrupt a waiting Ambush.
+        if det.band == Band::Hidden
+            || self.awareness.state(detector) == State::Combat
+            || self.waiting_to_ambush(detector)
+            || !self.would_attack(detector, ev.owner)
+        {
             return false;
         }
         if self.neutral_out_of_reach(detector, ev.owner, ev.at) {
@@ -1259,6 +1407,15 @@ impl Game<'_> {
                 a.give_up_search(now, &t);
             }
         }
+    }
+
+    /// [design] A pursuit counts for the player while its actor is present in the
+    /// player's loaded space or shares its cell-less headless world. Offscreen
+    /// awareness can time out normally.
+    pub(crate) fn player_in_combat(&self) -> bool {
+        let player = FormId::PLAYER_REF;
+        let space = self.space_of(player);
+        self.awareness.actors.iter().any(|(&id, a)| a.hunts(player) && self.present_in_loaded_space(id, space))
     }
 
     /// After a round of measurements: every actor's alarms and targets time out and its
@@ -1345,11 +1502,12 @@ impl Game<'_> {
                     self.awareness.tactics.started.entry(id).or_insert(now);
                 }
                 self.awareness.changes.push(c);
-                if let Some(topic) = c.from.topic_to(c.to) {
+                // [design] An unloaded actor's awareness can settle without audible barks.
+                if let Some(topic) = c.from.topic_to(c.to).filter(|_| self.present_in_loaded_space(id, None)) {
                     self.detection_bark(id, c.about, topic);
                 }
             } else if idle_due {
-                if let Some(topic) = state.idle_topic() {
+                if let Some(topic) = state.idle_topic().filter(|_| self.present_in_loaded_space(id, None)) {
                     self.detection_bark(id, about, topic);
                 }
             }
@@ -1568,6 +1726,38 @@ impl Game<'_> {
     /// other (`Awareness::settle`) [engineering choice]. The target's combat group (the
     /// catalogue's second case) is not built: there are no combat groups yet.
     pub fn start_combat(&mut self, actor: FormId, target: FormId) {
+        self.begin_combat(actor, target, None);
+    }
+
+    /// Spring an ambush on a detected target whose measured location passes the
+    /// package's trigger test. The AI also checks the target's current location.
+    /// [design] If the trigger moved since the sighting, wait for a fresh measurement.
+    /// [design] A package can name a target its actor would normally leave alone. A
+    /// grudge keeps it hostile for this fight and lets ordinary searches end the fight.
+    pub fn spring_ambush(
+        &mut self,
+        actor: FormId,
+        target: FormId,
+        trigger_anchor: Option<FormId>,
+        inside_trigger: impl FnOnce(&Self, FormId, [f32; 3]) -> bool,
+    ) -> bool {
+        if (target == FormId::PLAYER_REF && (self.toggles.detection_off || !self.detection.measures_player))
+            || self.is_ghost(target)
+        {
+            return false;
+        }
+        let Some(detection) = self.detection.get(actor, target).copied().filter(|d| d.band == Band::Detected) else { return false };
+        let Some(sighting) = detection.ambush_sighting else { return false };
+        if self.extra.get(&actor).and_then(|e| e.current_package) != Some(sighting.package)
+            || sighting.anchor.map(|anchor| anchor.reference) != trigger_anchor
+            || sighting.anchor != trigger_anchor.and_then(|reference| self.ambush_anchor(reference))
+        {
+            return false;
+        }
+        inside_trigger(self, sighting.cell, sighting.at) && self.begin_combat(actor, target, Some(detection))
+    }
+
+    fn begin_combat(&mut self, actor: FormId, target: FormId, ambush: Option<Detection>) -> bool {
         // A fixture, combat-disabled, or restrained actor takes no combat target
         // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431; SetRestrained 1
         // blocked StartCombat Player with IsInCombat=0, GetLifeState=5 [observed:
@@ -1580,21 +1770,29 @@ impl Game<'_> {
             || self.combat_disabled(actor)
             || self.extra.get(&actor).is_some_and(|e| e.restrained)
         {
-            return;
+            return false;
         }
-        self.awareness.forced.insert((actor, target));
         let t = self.awareness_timers();
         let now = self.time;
         let at = position(self, target).unwrap_or_default();
+        if ambush.is_some() && !self.would_attack(actor, target) {
+            self.provocations.grudges.entry((actor, target)).or_insert(crate::provocation::Grudge { why: crate::provocation::Why::Ambush, since: now });
+        }
         let a = self.awareness.actors.entry(actor).or_default();
-        a.targets.insert(target, Target { band: Band::Detected, value: STARTED_VALUE, at, detected: Some(now), hidden_since: None });
-        a.scripted.insert(target);
+        if let Some(detection) = ambush {
+            a.observe(target, &detection, at, now, &t);
+        } else {
+            self.awareness.forced.insert((actor, target));
+            a.targets.insert(target, Target { band: Band::Detected, value: STARTED_VALUE, at, detected: Some(now), hidden_since: None });
+            a.scripted.insert(target);
+        }
         if let Some(c) = a.settle(actor, now, &t, true) {
             self.awareness.changes.push(c);
             if let Some(topic) = c.from.topic_to(c.to) {
                 self.detection_bark(actor, Some(target), topic);
             }
         }
+        true
     }
 
     /// Whether `actor` fights `foe` only because a script told it to: a StartCombat on the
@@ -1711,11 +1909,13 @@ pub fn stop_combat_alarm_on_actor(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<
 /// `actor.IsInCombat`: 1 in a combat state (Alert, Combat, Lost) [documented: GECK wiki
 /// Category:Detection, the three are combat states]; the player is in combat while an
 /// actor in a combat state has it on its target or alert list [documented: GECK wiki
-/// IsInCombat, "will return 1 if enemies are actively searching for the player"].
+/// IsInCombat, "will return 1 if enemies are actively searching for the player"]. The
+/// actor must share the player's loaded space or cell-less headless world
+/// ([`Game::player_in_combat`], [design]).
 pub fn is_in_combat(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if r == FormId::PLAYER_REF {
-        return yes(g.awareness.hunted(r));
+        return yes(g.player_in_combat());
     }
     yes(g.awareness.state(r).in_combat())
 }
@@ -2127,6 +2327,102 @@ mod tests {
         assert_eq!(State::Alert.topic_to(State::Lost), None);
         assert_eq!(State::Lost.idle_topic(), Some("LostIdle"));
         assert!(State::Lost.in_combat() && !State::Normal.in_combat() && !State::Combat.searching());
+    }
+
+    #[test]
+    fn alert_quick_drops_when_never_detected_target_hides_early() {
+        // #5581 (alert_quick_drop_10 / alert_quick_drop_3): default 10 s within 20 s.
+        let t10 = Timers::default();
+        let mut a = Awareness::default();
+        a.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 2.86, &t10);
+        assert_eq!(a.settle(ME, 2.86, &t10, true).map(|c| (c.from, c.to)), Some((State::Normal, State::Alert)));
+        a.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 6.64, &t10);
+        assert_eq!(a.settle(ME, 16.5, &t10, true), None);
+        assert_eq!(a.settle(ME, 16.64, &t10, true).map(|c| (c.from, c.to)), Some((State::Alert, State::Normal)));
+
+        // Overridden fCombatSearchTargetHiddenRemoveTime = 3.0 s.
+        let t3 = Timers { search_hidden_remove: 3.0, ..t10 };
+        let mut b = Awareness::default();
+        b.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 2.85, &t3);
+        assert_eq!(b.settle(ME, 2.85, &t3, true).map(|c| (c.from, c.to)), Some((State::Normal, State::Alert)));
+        b.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 6.63, &t3);
+        assert_eq!(b.settle(ME, 9.5, &t3, true), None);
+        assert_eq!(b.settle(ME, 9.63, &t3, true).map(|c| (c.from, c.to)), Some((State::Alert, State::Normal)));
+
+        // Re-noticing before remove time elapses resets the hidden clock.
+        let mut c = Awareness::default();
+        c.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t10);
+        c.settle(ME, 0.0, &t10, true);
+        c.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 2.0, &t10);
+        c.observe(FOE, &det(-10.0), [120.0, 0.0, 0.0], 4.0, &t10);
+        c.observe(FOE, &det(-100.0), [120.0, 0.0, 0.0], 5.0, &t10);
+        assert_eq!(c.settle(ME, 12.0, &t10, true), None, "first hide at 2 s was reset by re-notice at 4 s");
+        assert_eq!(c.settle(ME, 15.0, &t10, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Past search_hidden_max (hide at 11 s + 10 s = 21 s > 20 s): falls back to alarm expiry.
+        let mut d = Awareness::default();
+        d.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t10);
+        d.settle(ME, 0.0, &t10, true);
+        d.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 10.5, &t10);
+        d.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 11.0, &t10);
+        assert_eq!(d.settle(ME, 21.5, &t10, true), None, "outside search_hidden_max window");
+        assert_eq!(d.settle(ME, 30.5, &t10, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Unmeasured target leaving detection reach also quick-drops via lose_unmeasured.
+        let mut e = Awareness::default();
+        e.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t10);
+        e.settle(ME, 0.0, &t10, true);
+        e.lose_unmeasured(1.0, |_| false);
+        assert_eq!(e.settle(ME, 10.9, &t10, true), None);
+        assert_eq!(e.settle(ME, 11.0, &t10, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Non-quick-drop alarms (heard-event, ally, hurt, and unmeasured bystander
+        // danger-assist `Cause::Noticed` from `provocation.rs`) keep `Timers::alarm`.
+        for cause in [Cause::Event(EventType::Bullet), Cause::Ally, Cause::Hurt, Cause::Noticed] {
+            let mut f = Awareness::default();
+            f.alarm(FOE, [100.0, 0.0, 0.0], -5.0, cause, 0.0, &t3);
+            assert_eq!(f.settle(ME, 0.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Normal, State::Alert)));
+            f.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 1.0, &t3);
+            f.lose_unmeasured(1.0, |_| false);
+            assert_eq!(f.settle(ME, 10.0, &t3, true), None, "{cause:?} keeps Timers::alarm");
+            assert_eq!(f.settle(ME, 20.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+        }
+
+        // Hidden while `may_alert == false`, then Alert allowed later: hidden clock counts
+        // from Alert start (`since`), avoiding a one-round Alert blip.
+        let mut g = Awareness::default();
+        g.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t3);
+        assert_eq!(g.settle(ME, 0.0, &t3, false), None);
+        g.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 1.0, &t3);
+        assert_eq!(g.settle(ME, 5.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Normal, State::Alert)));
+        assert_eq!(g.settle(ME, 5.5, &t3, true), None, "does not immediately drop on the next settle");
+        assert_eq!(g.settle(ME, 8.0, &t3, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        // Edge values: remove == 0 drops on first settle after hide; negative disables quick-drop.
+        let t0 = Timers { search_hidden_remove: 0.0, ..t10 };
+        let mut h = Awareness::default();
+        h.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t0);
+        h.settle(ME, 0.0, &t0, true);
+        h.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 2.0, &t0);
+        assert_eq!(h.settle(ME, 2.0, &t0, true).map(|x| (x.from, x.to)), Some((State::Alert, State::Normal)));
+
+        let t_neg = Timers { search_hidden_remove: -1.0, ..t10 };
+        let mut k = Awareness::default();
+        k.observe(FOE, &det(-10.0), [100.0, 0.0, 0.0], 0.0, &t_neg);
+        k.settle(ME, 0.0, &t_neg, true);
+        k.observe(FOE, &det(-100.0), [100.0, 0.0, 0.0], 1.0, &t_neg);
+        assert_eq!(k.settle(ME, 15.0, &t_neg, true), None, "negative remove disables quick-drop");
+
+        // Save compatibility: Alarm JSON without `quick_drop` / `hidden_since` deserializes
+        // with defaults, and round-trips with both set.
+        let legacy = Alarm { owner: FOE, at: [1.0, 2.0, 3.0], size: -10.0, cause: Cause::Noticed, raised: 0.0, refreshed: 0.0, expires: 20.0, quick_drop: false, hidden_since: None };
+        let old_json = serde_json::to_string(&legacy).unwrap();
+        assert!(!old_json.contains("quick_drop") && !old_json.contains("hidden_since"), "{old_json}");
+        let old: Alarm = serde_json::from_str(&old_json).expect("legacy alarm JSON");
+        assert!(!old.quick_drop && old.hidden_since.is_none());
+        let with_fields = Alarm { quick_drop: true, hidden_since: Some(6.5), ..old };
+        let round: Alarm = serde_json::from_str(&serde_json::to_string(&with_fields).unwrap()).unwrap();
+        assert_eq!(round, with_fields);
     }
 }
 

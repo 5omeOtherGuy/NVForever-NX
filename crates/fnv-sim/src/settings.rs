@@ -47,6 +47,16 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "fSeenDataUpdateRadius, 1024.000000"].
     ("fSeenDataUpdateRadius", Setting::Float(1024.0)),
+    // [documented: GECK Complete List of GameSettings / Unused Game Settings]
+    // Sandbox defaults, including those that may be absent from a plugin.
+    ("fSandboxDurationBase", Setting::Float(10.0)),
+    ("fSandboxDurationRangeMult", Setting::Float(0.25)),
+    ("fSandboxDurationMultEating", Setting::Float(0.75)),
+    ("fSandboxDurationMultFurniture", Setting::Float(3.0)),
+    ("fSandboxDurationMultIdleMarker", Setting::Float(1.5)),
+    ("fSandboxDurationMultWandering", Setting::Float(0.5)),
+    ("iMinSandboxRescanSeconds", Setting::Int(3)),
+    ("iMaxSandboxRescanSeconds", Setting::Int(6)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).

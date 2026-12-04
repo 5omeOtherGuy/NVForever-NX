@@ -178,6 +178,19 @@ actor meshes`]:
   the Pip-Boy off the arms had no forearm sleeve and the body shown in first person kept
   `PipBoyOff…` in the air where its hidden arm was (#2173).
   Before 2026-10-10 both sleeves were drawn on everyone, and none in first person.
+- [design, #5474] Both player rigs hide a resolved armor or add-on part if any of its
+  BMDT slots is hidden by `ToggleBipedSlotVisibility`. Race body and hand meshes use their
+  corresponding body slots. Race head shapes and extra head parts use Head, and hair
+  uses Hair. The upper-body part owns the outfit's sleeve shapes, including
+  `PipBoyOn…`. The device model uses slot 6 independently. Hiding a slot preserves equipped
+  coverage, the current pose and the NIF node hierarchy. NIF visibility edits and Pip-Boy
+  glow changes made while a slot is hidden still take effect when its meshes return.
+  Hiding slot 6 releases the device's screen claim to the flat menu and excludes the
+  hidden device geometry from pointer hits. Input, the screen claim, device materials and
+  mesh visibility use one full slot mask sampled before pointer dispatch. A change to device
+  eligibility cancels pending pointer
+  input from the old presentation. The display and hit testing return on the same
+  restoration frame. Later script writes take effect with the next frame's sample.
 - Outfits with no `Arms…` shape (#2457). The NCR Trooper Fatigues (`OutfitTrooperFatigues`
   0x0010D2CD: BMDT biped flags Upper Body only; MODL `armor\troupers\ArmorNVNCRTrooperPlain.NIF`,
   MOD3 `…Plain_F.NIF`) [observed: `fnvtool esm decode`] name no shape `Arms…`. Their

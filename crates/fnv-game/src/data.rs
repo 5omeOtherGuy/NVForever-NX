@@ -57,6 +57,17 @@ impl Compiled {
         self.program.blocks.iter().any(|b| b.event == event)
     }
 
+    /// Whether the script calls `IsAnimPlaying` anywhere (#5795): Fallout 3's
+    /// `VendorMerchantContainerScript` waits for its container's lid to play before it
+    /// fills the container, so such a container is opened through its menu, which plays
+    /// the lid, and not listed by Quick Loot (nvf-play `quick_loot.rs`).
+    pub fn calls_is_anim_playing(&self) -> bool {
+        const IS_ANIM_PLAYING: u16 = 0x1128;
+        let mut calls = std::collections::BTreeMap::new();
+        crate::intro::calls(&self.program, &mut calls);
+        calls.contains_key(&IS_ANIM_PLAYING)
+    }
+
     /// Whether a GameMode block of the script tests that a reference is not in the
     /// player's cell: an If condition with `GetInSameCell … 0 ==` or `GetInSameCell … 1 !=`
     /// (`Game::run_far_frame`'s rule). Such a branch can only do anything while the

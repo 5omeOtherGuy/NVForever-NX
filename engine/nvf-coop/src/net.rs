@@ -82,10 +82,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set). 145: a player's state carries whether it is in a menu
-/// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 144 and 145 refuse
+/// [`flag::LIGHT`] is set). 156: a player's state carries whether it is in a menu
+/// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
 /// each other.
-pub const VERSION: u8 = 145;
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// A game joins only a host of exactly its own version, so a build with the item and one
+/// without it never meet.
+pub const VERSION: u8 = 156;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

@@ -107,7 +107,7 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   nothing co-op on the command line [design; review of #3723].
 - **Benchmark** (#5085, `src/bench.rs`): **Run benchmark** starts the engine's benchmark driver
   ([benchmark mode](benchmark-mode.md#from-the-launcher)) with the same program and mod folders
-  as Play and no `--data`, so the player's INI and load order hold. It runs the five New Vegas
+  as Play and no `--data`, so the player's INI and load order hold. It runs the eight New Vegas
   scenes (`--benchmark default`) and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in the
   load order (the masters the engine's TTW scenes need; read as the Game folder page reads it), then the three TTW scenes (`--benchmark ttw`) as a
   second driver process with the same look: one press, two runs, each with its own result

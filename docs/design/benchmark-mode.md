@@ -32,8 +32,10 @@ nvforever --benchmark default --benchmark-overlay off --benchmark-out no-overlay
 nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 ```
 
-- [design] `default` and `all` select the same five scenes in the order below. Each ID
-  also selects one scene. A `.toml` or `.json` argument loads a camera-path file.
+- [design] `default` and `all` select the same eight scenes in the order below (stock
+  suite version 2, #5421). Each ID also selects one scene. A `.toml` or `.json` argument
+  loads a camera-path file, and `custom` the scenes of the scene folder
+  ([Scene files](#scene-files)).
 - [design] Built-in scenes use `FalloutNV.esm` and the base-game archives, including
   `Update.bsa` when installed. Loose replacements, additional masters, mod layers and
   custom archive lists are ignored. Custom routes use the usual plugin and asset options.
@@ -53,8 +55,9 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
   clock stay inactive. By default, the world draws without actors or NPC packages.
   `--benchmark-actors` adds placed actors and NPC packages at a fixed game hour.
   This measures the explorer's NPC update work. Scripts, player input and a loaded
-  player character are outside its scope. The performance overlay is drawn in every scene,
-  whatever `--fps` says ([Overlay](#overlay)).
+  player character are outside its scope. A battle scene always has actors and runs the
+  play mode, whatever `--benchmark-actors` says ([Battle scenes](#battle-scenes)). The
+  performance overlay is drawn in every scene, whatever `--fps` says ([Overlay](#overlay)).
 - [design] `--benchmark-out` names a new directory. If omitted, the engine chooses a
   directory under `benchmarks` in the engine home. Reports are written only after all
   scenes succeed. Completed individual captures remain as dot-prefixed JSON files
@@ -79,6 +82,33 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 | `mojave-stream` | The Mojave roads around Freeside | Cell crossings, near and distant geometry, streaming hitches |
 | `saloon-interior` | The Prospector Saloon | An aisle sweep across clutter, fixtures and interior lighting |
 | `hoover-vista` | Hoover Dam and Lake Mead | Water, sky and distant canyon terrain |
+| `lake-mead-water` | West Lake Mead at 10:00, from Boulder Beach north-east over open water | Water reflections and waves across most of the picture, the shores and Fortification Hill behind |
+| `tops-casino` | The Tops casino floor at 21:00 | A heavy interior: the aisle between the gaming tables, then along the second hall, among about 1,600 references and 80 lights |
+| `battle-goodsprings` | Goodsprings at noon, 25 NCR troopers against 25 Legion recruits | A battle in the play mode: AI, combat, projectiles, melee and ragdolls ([Battle scenes](#battle-scenes)) |
+
+[design, #5421] The routes' places: Lake Mead's keys fly 400–550 units over the water,
+which covers the landscape of every cell they cross [observed: `fnvtool world cells` and
+`world heights` on `FalloutNV.esm`, water height 2600 in cells (14, 10) to (15, 13), their
+landscape at most 2352]; the Tops' keys are 176–196 units over its gaming floor, between
+the table columns and then the slot-machine rows [observed: `fnvtool world refs --cell
+TOPSCasino`: 1,579 references, 80 lights, tables at z 8063–8065;
+docs/spec-notes/benchmark-route-validation.md]; the battle's sides stand 2,000 units apart
+on the open ground by the town's road where the stress battle stages its fight
+(`tools/stress/stress/battle.py`, `CENTRE`).
+Whether each route's picture is clear of walls, tables and shores is checked in screenshots
+[hypothesis until those are taken].
+
+[design, #5421] The stock suite has a version: version 1 was the first five scenes,
+version 2 (since #5421) the eight above. A run of `default`, `all` or one stock scene
+records it in the report (`suite_version`) and `benchmark.md` names it in its first line
+(`Engine … · actors off · stock suite 2`). A report written before the field, of stock
+scenes that are all version 1's, reads as version 1. `--benchmark-compare` refuses two
+reports of different versions before any other check: `benchmark reports come from
+different versions of the stock suite (1 and 2): their scenes differ, so compare runs of
+the same version`. It does so for a single scene too, though its route may be the same in
+both, so a result is always read against the suite it was measured with. TTW, torture,
+scene files and the scene folder have no version. Changing the stock suite means a new
+version: the scene ids of each version are pinned in a test (`path.rs` `STOCK_SUITES`).
 
 ### From the launcher
 
@@ -107,6 +137,11 @@ runs all of the preset's world routes in order (stock, TTW or a custom file). To
 scenes and `--benchmark-actors` keep one process per scene: torture switches world
 streaming off and installs its own rigs, and actors build the start worldspace's
 residents and navmesh once. The driver says so on its output when it falls back.
+A battle scene never shares a process: it runs alone in a play-mode process of its own
+([Battle scenes](#battle-scenes)), and the world routes on either side of it share as
+asked, so a shared stock run is two processes a preset (the seven world routes, then
+`battle-goodsprings`). The driver says `benchmark: battle scenes run one process each, in
+the play mode, with actors whatever --benchmark-actors says`.
 Before the window opens, the process checks every scene it will run: worldspace, start
 cell, exterior keys and the sky its hour and weather make, so a bad later route fails
 the run before anything is measured. A sky or generated-terrain job that still cannot be
@@ -162,6 +197,61 @@ fresh. The frame here is held by the processor at about 2 ms, so 0.4 ms shows; w
 GPU holds the frame it may not [hypothesis]. What the render thread still carries after a
 travel is not traced.
 
+## Battle scenes
+
+[design, #5421] A scene with a `battle` table ([Scene files](#scene-files)) stages a fight
+and measures it. Combat, detection and the actors' AI run only in the play mode, so a
+battle scene's process is a play-mode one, alone in its process, with actors on whatever
+`--benchmark-actors` says (the report's `actors` stays that option, for the other routes).
+What the job sets in that process:
+
+| What | How |
+| --- | --- |
+| The player | Stands at the battle's `player` spot (else 1,500 units behind the first key), put on the ground there; god mode on, so a stray shot changes nothing |
+| The view | The free camera (the console's `tfc`), held by the benchmark: each frame it takes the route's pose, and keys and mouse move nothing (input is held for the whole run). The player is seen from outside, out of the picture |
+| Detection, HUD, messages | Nobody detects the player (`tdetect`'s state), the HUD is hidden (`tm`'s state), no message boxes. The game's own states, not the test aids, which the driver strips |
+| Clock and sky | The game clock starts at the scene's hour and runs for the AI; the sky stays at that hour and weather |
+| The player's home | No save of any kind (every autosave off, no saves folder) and nothing written into the player's `NVForever.ini` or mods folder; the INI is read only as every benchmark reads it ([Stored settings](#stored-settings)), and the process creates only the home's logs and cache folders |
+
+[design, #5421] The staging, on the first frame of warm-up, once the cells are loaded:
+each side's fighters are put down in a block of rows 140 units apart, across the way to
+the other sides' centre (25 fighters: five rows of five), on the loaded ground, as
+PlaceAtMe places them, and each is set on the nearest fighter of another side
+(StartCombat). Every fighter's spot needs loaded ground,
+and cells load around the player, so the player's spot belongs near the fight. The
+actors' AI is then held (`tai`'s state) until measuring starts, so every run measures
+from the same point of the fight while warm-up builds the fighters' pipelines. A side
+whose base does not resolve, is no NPC or creature, is a leveled list or takes its
+fighters from one fails the scene before anything is placed (`battle side 1: LvlNCRTrooper
+takes its fighters from the leveled list VarNCRTrooper; give a fixed NPC or creature so
+every run stages the same fighters`); a scene-folder scene is skipped instead
+([Scene files](#scene-files)).
+
+[design, #5421] The process logs the staging and both tallies:
+
+```text
+benchmark battle: side 1 VNCRWastelandMaleTrooper (0x00166CCE): 25 of 25 placed around (-69375, 4800): 0xFF000000..0xFF000018
+benchmark battle: 2 sides, 50 fighters, 50 set on the nearest enemy
+benchmark battle: actors' AI held until measuring starts
+benchmark battle: actors' AI released; measuring starts with side 1 25 of 25, side 2 25 of 25 standing
+benchmark battle: measuring ends with side 1 25 of 25, side 2 22 of 25 standing, 0 others in combat
+```
+
+[design, #5421] What repeats and what does not: the same scene file and load order stage
+the same fighters in every run (created references take the next free FormIDs in order,
+and an actor's leveled item picks follow its reference, `fnv_sim::leveled`), which the
+report's `fighters_digest` shows. The fight itself varies with frame pacing, so how many
+stand at the end differs from run to run; it is reported, never compared. There is no
+seed to set: nothing in the staging takes one.
+
+[observed: 2026-12-02, three runs of the battle-goodsprings staging and route from a test
+scene file on the dev PC, before it was a stock scene] All three staged 25 of 25 a side
+with the same digest (`77498032e3b3c097`), measuring started with all 50 standing, and
+fighters died within the measured 20 s. Only the Legion side lost any: 18, 22 and 19 of 25
+stood at the end, the NCR side 25 every time, and no resident joined. So the fight is
+one-sided over the measured window; whether that changes the load it makes is not
+measured [hypothesis].
+
 ## Overlay
 
 [design: #5086] Every scene process (world routes, TTW, torture, custom routes; fresh or
@@ -211,7 +301,7 @@ ms is 5 %).
 
 [observed: 2026-12-02, the Radeon 780M laptop (Ryzen 7 8845HS), this branch's build,
 `--benchmark default --size 1280x720`, overlay on and off alternated, three runs each] No cost
-outside the run-to-run spread: the medians of the five scenes' medians sum to 73.18 ms with
+outside the run-to-run spread: the medians of the five scenes' medians (stock suite 1) sum to 73.18 ms with
 the overlay and 74.61 ms without (-1.9 %), and every scene's difference (-7.1 % to +1.9 %) is
 smaller than the spread of its three runs on one side (Goodsprings without the overlay: 14.67
 to 17.18 ms). That machine is held by its GPU at 12 to 18 ms a frame; a PC held by its
@@ -393,7 +483,8 @@ Physics frames also include `physics_step_ms` when a preceding solver step
 was sampled. Measured time is still wall-clock time. Simulation advances by a
 fixed amount each step, so the amount of simulated time depends on frame rate.
 `--benchmark-actors` applies to the regular and TTW routes. Torture scenes
-have their own rig population.
+have their own rig population, and battle scenes always have actors
+([Battle scenes](#battle-scenes)).
 
 ## Camera path schema 1
 
@@ -430,11 +521,131 @@ terrain and structures. The camera has no collision or automatic waypoint correc
 [design] Scene IDs start with a lowercase ASCII letter and contain up to 48 lowercase
 ASCII letters, digits or hyphens. A file can have 1–32 unique scenes and 2–128 keys per
 scene. Warmup accepts 0–120 seconds, individual travel steps take 0.01–300 seconds,
-and the complete path takes 0.1–300 seconds.
+and the complete path takes 0.1–300 seconds. A scene may also stage a battle (an optional
+`battle` table, #5421); a file without one reads and writes as before. Every field, with
+an example of both kinds: [Scene files](#scene-files).
+
+## Scene files
+
+[design, #5421, #5088] A reference for writing your own benchmark scenes: a route for the
+camera to fly, and if you like a battle for it to watch. A scene file is a camera-path
+schema 1 file, `.toml` or `.json`, the same format as the stock scenes
+(`engine/nvforever/src/benchmark/vanilla.toml`).
+
+### Where they go and how to run them
+
+- **One file, by its path**: `nvforever --benchmark my-scenes.toml` runs every scene in it.
+- **The scene folder**: put files in `benchmark-scenes` in NVForever's home
+  (`Documents\My Games\NVForever\benchmark-scenes\` on Windows, or under `NVFOREVER_HOME`;
+  docs/design/install-layout.md). Make the folder yourself: the engine only reads it and
+  never creates or writes it. `nvforever --benchmark custom` runs every valid scene of
+  every file there, files in name order (whatever their case), scenes in file order; the
+  driver says `benchmark: N scene(s) from the scene folder (a.toml, b.toml); scenes the
+  load order cannot run are skipped`. `nvforever --benchmark my-view` runs the folder's
+  scene `my-view` alone, when no built-in scene has that id.
+- **Your load order**: scene files are custom routes, so they use the regular load order
+  and mods (plugins, Mod Organizer 2, mod layers), unlike the stock scenes. A scene may
+  name a modded worldspace, cell, weather or NPC.
+- **What is skipped, each said in one line**: a file that does not read, parse or pass the
+  checks below (`benchmark: b.toml: skipped: <why>`); a scene whose id is a built-in
+  scene's (stock, TTW, torture) or a selection's word (`default`, `all`, `torture`, `ttw`,
+  `custom`), so a built-in id always means the built-in scene; a scene whose id an earlier
+  file already has; any scene after the 32nd. No valid scene at all: `custom` fails with
+  `no valid scene files in <folder>`.
+- **Scenes the load order cannot run** (a missing worldspace, cell, weather or battle base,
+  a leveled base): a folder scene is skipped with `benchmark: <id> skipped. <why>` and listed
+  in the report's `skipped`; the other scenes still run. Folder scenes always run one
+  process each, so one bad scene stops nothing else. A run with a skipped scene does not
+  compare. A file given by its path fails the run instead.
+- **Reports**: a folder run's `benchmark.json` lists the files' names (`scene_files`, names
+  only) and `benchmark.md` says `Scenes from the scene folder: a.toml, b.toml`. Scene
+  files have no stock suite version.
+
+### Fields
+
+| Field | What | Allowed |
+| --- | --- | --- |
+| `schema_version` | The file's format | `1` |
+| `id` | The scene's name in reports and on the command line | 1–48 characters of `a-z`, `0-9` and `-`, starting with a letter; unique in the file |
+| `world` | The worldspace, by Editor ID (`WastelandNV`, `TheStripWorldNew`) | One the load order has; for an interior, name the worldspace it belongs to |
+| `cell` | Where the scene starts: a cell's Editor ID, interior or exterior, or an exterior grid `x,y` | One the load order has, in `world` when exterior |
+| `hour` | The hour of the day, held for the whole scene | 0 to under 24 |
+| `weather` | The weather, by Editor ID (`NVWastelandClear`) | One the load order has |
+| `day` | Game days passed when the scene starts | 0 or more |
+| `warmup_secs` | Seconds at the first key before measuring, after loading | 0–120 |
+| `waypoints` | The camera's keys, in order | 2–128; the whole path 0.1–300 s |
+| `x`, `y`, `z` | A key's eye position in game units, Z up | Within ±10,000,000; outdoors, inside the worldspace's mapped cells |
+| `yaw` | A key's compass heading in degrees, 0 = north, clockwise | 0 to under 360 |
+| `pitch` | A key's pitch in degrees; negative looks down | −89 to 89 |
+| `duration_secs` | Seconds of travel from the key before | 0 for the first key, 0.01–300 after |
+| `battle` | A battle to stage ([Battle scenes](#battle-scenes)); leave it out for a plain route | Exterior scenes only |
+| `battle.sides` | The sides, each `{ base, count, x, y }` | 2–4 sides, at most 128 fighters in all |
+| `base` | The side's fighters: an NPC or creature by Editor ID, or its load-order FormID `0x…` | A fixed NPC or creature, not a leveled list nor one whose template takes its fighters from a leveled list |
+| `count` | Fighters on the side | 1–64 |
+| `x`, `y` (side) | Where the middle of the side's front row stands, game units; the rows face the other sides | Inside the worldspace's mapped cells, on loaded ground (near the player) |
+| `battle.player` | Where the player stands, `{ x, y }`, out of the picture | Optional (default: 1,500 units behind the first key); keep it near the fight, since cells load around the player |
+
+The camera eases in and out of every key and turns the short way round; it has no
+collision, so keep the path clear of terrain, walls and furniture yourself, and check it
+with `--benchmark-screenshots` (the picture is the last key). Unknown fields are refused
+(a misspelt field fails the file rather than being ignored).
+
+### An example: a route and a battle
+
+```toml
+schema_version = 1
+
+# A plain route: the camera flies down the road into Goodsprings.
+[[scenes]]
+id = "goodsprings-road"
+world = "WastelandNV"
+cell = "Goodsprings"
+hour = 17.5
+weather = "NVWastelandClear"
+day = 1.0
+warmup_secs = 8.0
+waypoints = [
+  { x = -72650, y = 2150, z = 9210, yaw = 92, pitch = -17, duration_secs = 0 },
+  { x = -69750, y = 2220, z = 8890, yaw = 46, pitch = -15, duration_secs = 6 },
+  { x = -68100, y = 2250, z = 9400, yaw = 78, pitch = -9, duration_secs = 6 },
+]
+
+# A battle: ten NCR troopers against ten Legion recruits, watched from the same road.
+[[scenes]]
+id = "goodsprings-skirmish"
+world = "WastelandNV"
+cell = "Goodsprings"
+hour = 12.0
+weather = "NVWastelandClear"
+day = 1.0
+warmup_secs = 12.0
+waypoints = [
+  { x = -72650, y = 2150, z = 9210, yaw = 92, pitch = -17, duration_secs = 0 },
+  { x = -69750, y = 2220, z = 8890, yaw = 46, pitch = -15, duration_secs = 10 },
+]
+
+[scenes.battle]
+player = { x = -68375, y = 2800 }
+sides = [
+  { base = "VNCRWastelandMaleTrooper", count = 10, x = -69375, y = 4800 },
+  { base = "VLegionaryWastelandRecruit", count = 10, x = -67375, y = 4800 },
+]
+```
+
+A battle scene's report adds a `battle` entry to the scene (below) and a `## Battles`
+table to `benchmark.md`: per side the base, how many were asked for and placed, and how
+many stood when measuring started and ended. The same file and load order stage the same
+fighters every run (the `fighters_digest`); how the fight goes varies from run to run, so
+`--benchmark-compare` compares the frame times and prints the outcomes beside them, and
+refuses two runs that staged different fighters.
+
+Left out for now: actions during a scene (opening a menu, firing, a console command); they
+stay open on #5088.
 
 ## Report schema 1
 
-[design] `benchmark.md` is the summary. `benchmark.json` contains `schema_version`,
+[design] `benchmark.md` is the summary (with a `## Battles` table when a battle scene ran).
+`benchmark.json` contains `schema_version`,
 engine version and checkout revision (or the frame-telemetry revision availability
 reason), stock/custom selection, actor mode, weather seed and ordered `presets`. Each
 preset has pooled `overall` frame statistics and ordered `scenes`. Each scene records
@@ -450,6 +661,33 @@ written before the field load as `false`. A run with `--benchmark-quality` adds 
 the preset and its rows ([Quality presets](#quality-presets)); without it no preset was
 applied.
 An Auto present mode describes the engine's request to the driver.
+
+[design, #5421, #5088] Fields added since, all optional so older reports still load:
+`suite_version` at the root, the stock suite's version for a stock run (absent for TTW,
+torture and scene files; an older stock report of version 1's scenes reads as 1, see the
+scene table above); `scene_files` at the root, the scene folder's file names a run's
+scenes came from ([Scene files](#scene-files)); and in a battle scene, `battle`:
+
+```json
+"battle": {
+  "sides": [
+    { "base": "VNCRWastelandMaleTrooper", "form": "0x00166CCE", "asked": 25, "placed": 25,
+      "standing_at_start": 25, "standing_at_end": 25 },
+    { "base": "VLegionaryWastelandRecruit", "form": "0x0016573C", "asked": 25, "placed": 25,
+      "standing_at_start": 25, "standing_at_end": 19 }
+  ],
+  "fighters_digest": "77498032e3b3c097",
+  "others_in_combat": 0
+}
+```
+
+`base` is the side as the scene names it and `form` what it resolved to in the load order;
+`standing_at_start` and `standing_at_end` count the side's fighters alive when measuring
+started and ended; `fighters_digest` is a digest of the placed fighters in order (each
+one's reference and base), equal when two runs staged the same fighters;
+`others_in_combat` counts actors not placed by the battle that were fighting when
+measuring ended. The upload sends `battle` with the scene (counts, Editor IDs and FormIDs,
+no position); it does not send `suite_version` or `scene_files` yet.
 
 [design] Load time starts at child entry (in a shared process, at the travel into the
 scene) and ends when the streamer settles and generated terrain has no pending work. The camera stays at the first key for at least
@@ -480,4 +718,7 @@ to arrive. A missing or delayed sample does not invalidate the cadence.
 [design] The comparison command aligns rows by preset and scene ID and accepts only
 matching paths and recorded run conditions. It prints before/after FPS and deltas in
 FPS, FPS percentage, p99 and both lows. The table is descriptive. Build and
-driver/OS cache state are outside the comparability check.
+driver/OS cache state are outside the comparability check. Two reports of different
+stock suite versions are refused first, with their own line (above); a battle scene must
+have staged the same fighters in both (bases, counts placed and digest), and its outcomes
+are printed below the table, never compared.

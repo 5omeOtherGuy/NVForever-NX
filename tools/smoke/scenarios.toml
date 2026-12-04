@@ -38845,6 +38845,123 @@ forbid = [
 ]
 
 [[scenario]]
+name = "benchmark-battle"
+source = "[design, #5421] docs/design/benchmark-mode.md (Battle scenes): the stock battle scene runs alone in a play-mode process, stages 25 a side, holds the AI until measuring starts, and the fight goes on in the measured window"
+note = "battle-goodsprings, the stock suite's last scene (vanilla.toml). Phase 1's three runs on the dev PC (2026-12-02) staged 25 of 25 a side, released the AI with all 50 standing, and saw 3 to 7 kills before measuring ended. Its report piles up under the machine's own home's benchmarks/, as automated-fps-benchmark's does"
+areas = ["benchmark", "combat", "ai"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvf-play/src/stress.rs", "engine/nvf-play/src/free_cam.rs", "engine/nvf-play/src/save.rs"]
+args = ["--benchmark", "battle-goodsprings", "--size", "960x540"]
+run_seconds = 120
+ends = "benchmark complete:"
+expect = [
+  { text = "benchmark: battle scenes run one process each, in the play mode, with actors whatever --benchmark-actors says", count = 1, label = "the driver says the battle runs alone in the play mode" },
+  { re = '^benchmark: vanilla / battle-goodsprings$', count = 1, label = "one process for the battle scene" },
+  { text = "benchmark battle: the player stands at (-68375, 2800, ", count = 1, label = "the player is put on the ground at the battle's spot" },
+  { text = "benchmark battle: side 1 VNCRWastelandMaleTrooper (0x00166CCE): 25 of 25 placed around (-69375, 4800)", count = 1, label = "the NCR side is staged in full" },
+  { text = "benchmark battle: side 2 VLegionaryWastelandRecruit (0x0016573C): 25 of 25 placed around (-67375, 4800)", count = 1, label = "the Legion side is staged in full" },
+  { text = "benchmark battle: 2 sides, 50 fighters, 50 set on the nearest enemy", count = 1, label = "every fighter is set on an enemy" },
+  { text = "benchmark battle: actors' AI released; measuring starts with side 1 25 of 25, side 2 25 of 25 standing", count = 1, label = "measuring starts from the same point of the fight: all 50 standing" },
+  { re = 'benchmark battle: measuring ends with side 1 \d+ of 25, side 2 \d+ of 25 standing, \d+ others in combat', count = 1, label = "the standing at the end is taken" },
+  { re = 'battle: 0x[0-9A-F]+ killed by 0x', min = 1, label = "fighters die: the play mode's AI and combat run while the benchmark holds the clock and the view" },
+  { re = 'npc combat summary: (?P<n>\d+) actors fought', range = [50, 200], label = "all 50 fighters fought" },
+  { re = '^\| vanilla \| battle-goodsprings \| [1-9][0-9]* \|', label = "the battle scene has measured frames" },
+  { re = '^\| vanilla \| battle-goodsprings \| 1 \| VNCRWastelandMaleTrooper \| 25 of 25 \| 25 \| \d+ \|$', label = "the summary's Battles table has the NCR side" },
+  { re = '^Engine .* · actors off · stock suite 2$', label = "the summary names stock suite 2" },
+]
+order = [["benchmark battle: 2 sides, 50 fighters", "benchmark battle: actors' AI held until measuring starts", "benchmark battle-goodsprings: load", "benchmark battle: actors' AI released", { re = 'npc combat: 0xFF[0-9A-F]+ 0xFF[0-9A-F]+ fights 0xFF' }, "benchmark battle: measuring ends with", "benchmark complete:"]]
+forbid = [
+  { text = "save: wrote ", label = "a save was written (a benchmark's play mode saves nothing)" },
+  { re = 'save: autosave ', label = "an autosave was asked for in a benchmark" },
+  { text = "no ground under the player's spot", label = "the battle's player spot has no ground" },
+  { text = "panicked", label = "the battle process panicked" },
+]
+
+[[scenario]]
+name = "benchmark-battle-leveled-refused"
+source = "[design, #5421] docs/design/benchmark-mode.md (Battle scenes): a side whose base takes its fighters from a leveled list fails the scene before anything is placed, naming the list"
+note = "tools/smoke/fixtures/benchmark-battle-leveled.toml: side 1 is LvlNCRTrooper, whose template is the leveled list VarNCRTrooper (fnvtool esm decode). A file given by its path fails the run (a scene-folder scene would be skipped)"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvf-play/src/stress.rs", "tools/smoke/fixtures/benchmark-battle-leveled.toml"]
+args = ["--benchmark", "{repo}/tools/smoke/fixtures/benchmark-battle-leveled.toml", "--size", "960x540"]
+run_seconds = 60
+exit = 1
+ends = "benchmark: vanilla-smoke-battle-leveled exited with"
+expect = [
+  { text = "benchmark: smoke-battle-leveled: battle side 1: LvlNCRTrooper takes its fighters from the leveled list VarNCRTrooper; give a fixed NPC or creature so every run stages the same fighters", count = 1, label = "refused, naming the side and the leveled list" },
+]
+forbid = [
+  { text = "placed around", label = "a fighter was placed before the refusal" },
+  { text = "benchmark battle: actors' AI released", label = "measuring started" },
+  { text = "benchmark complete:", label = "a report was written for the refused battle" },
+]
+
+[[scenario]]
+name = "benchmark-lake-mead-water"
+source = "[design, #5421] docs/design/benchmark-mode.md: the stock water route over west Lake Mead"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/water*"]
+args = ["--benchmark", "lake-mead-water", "--size", "960x540"]
+run_seconds = 40
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| lake-mead-water \| [1-9][0-9]* \|', label = "report contains measured frames for the water route" },
+]
+
+[[scenario]]
+name = "benchmark-tops-casino"
+source = "[design, #5421] docs/design/benchmark-mode.md: the stock heavy interior, the Tops casino floor"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "tops-casino", "--size", "960x540"]
+run_seconds = 40
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| tops-casino \| [1-9][0-9]* \|', label = "report contains measured frames for the Tops casino route" },
+]
+
+[[scenario]]
+name = "benchmark-suite-version-compare"
+source = "[design, #5421] docs/design/benchmark-mode.md: --benchmark-compare refuses reports of two stock suite versions before any other check"
+note = "Two made-up reports (tools/smoke/fixtures/benchmark-suite-v1.json, -v2.json; made-up numbers, no game data): v1 is written as before the field (no suite_version, one stock scene of version 1), v2 records suite_version 2 for the same scene and route. Nothing is drawn"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/report.rs", "engine/nvforever/src/benchmark/path.rs", "tools/smoke/fixtures/benchmark-suite-v*.json"]
+args = ["--benchmark-compare", "{repo}/tools/smoke/fixtures/benchmark-suite-v1.json", "{repo}/tools/smoke/fixtures/benchmark-suite-v2.json"]
+run_seconds = 10
+exit = 1
+ends = "benchmark: benchmark reports come from different versions of the stock suite (1 and 2): their scenes differ, so compare runs of the same version"
+expect = [
+  { re = '^benchmark: benchmark reports come from different versions of the stock suite \(1 and 2\)', count = 1, label = "the version refusal is said once" },
+]
+forbid = [
+  { text = "different scene sets", label = "the scene sets were judged before the versions" },
+  { text = "| Preset | Scene | Before FPS |", label = "a comparison table was printed" },
+]
+
+[[scenario]]
+name = "benchmark-scene-folder"
+source = "[design, #5088] docs/design/benchmark-mode.md (Scene files): --benchmark custom runs the scene folder's valid scenes and skips a broken file and a built-in id, one warning each"
+note = "The fixture home's benchmark-scenes/ holds a short made-up Goodsprings route (a-folder-view.toml), a file without most fields (b-broken.toml) and one reusing goodsprings-day (c-clash.toml). Its reports pile up under the fixture's benchmarks/ (ignored)"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "tools/smoke/fixtures/benchmark-scene-folder-home/**"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-scene-folder-home" }
+args = ["--benchmark", "custom", "--size", "960x540"]
+run_seconds = 30
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: b-broken\.toml: skipped: ', count = 1, label = "the broken file is skipped, said once" },
+  { text = "benchmark: c-clash.toml: scene goodsprings-day skipped: the id belongs to a built-in scene or selection", count = 1, label = "the scene with a built-in id is skipped, said once" },
+  { re = '^benchmark: .*skipped: ', count = 2, label = "two warnings and no more" },
+  { text = "benchmark: 1 scene(s) from the scene folder (a-folder-view.toml); scenes the load order cannot run are skipped", count = 1, label = "the driver names the file it runs" },
+  { re = '^benchmark: vanilla / smoke-folder-view$', count = 1, label = "the folder's good scene runs in its own process" },
+  { re = '^\| vanilla \| smoke-folder-view \| [1-9][0-9]* \|', label = "the folder's scene has measured frames" },
+  { re = '^Scenes from the scene folder: a-folder-view\.toml$', label = "the summary names the scene file" },
+]
+forbid = [
+  { re = '^benchmark: vanilla / goodsprings-day', label = "the clashing scene ran" },
+  { re = ' · stock suite \d', label = "a scene-folder run was given a stock suite version" },
+]
+
+[[scenario]]
 name = "vault3-captives-out-of-the-fight"
 source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
 note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"

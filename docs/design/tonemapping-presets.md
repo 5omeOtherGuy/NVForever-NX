@@ -163,8 +163,8 @@ period in `[lighting.exterior.day]`, `[lighting.exterior.sunset]`,
 
 | Value | Range | Default | What it does |
 |---|---|---|---|
-| `file` | relative `.cube` path | none | Adobe `.cube` 3D LUT (`LUT_3D_SIZE` 2…65, optional `DOMAIN_MIN`/`DOMAIN_MAX` or `LUT_3D_INPUT_RANGE` defaulting to `0..1`, RGB triples ordered R fastest then G then B `[documented: Adobe Cube LUT Specification 1.0]`) inside `<NVForever home>\Tonemapping\` (absolute paths, `..` traversal, symlinks escaping the folder, and 1D LUTs are rejected) |
-| `strength` | 0 … 1 | 1 | Blend weight between the ungraded picture (`0`) and the 3D LUT (`1`). Applied post-tonemap before `ImageSpaceGrade` so Pip-Boy screen pixels, IMAD fades, VATS, and letterbox bars stay intact; HDR excess above `1.0` is passed through ungraded (consistent with `ImageSpaceGrade`); zero GPU work when absent or `0` |
+| `file` | relative `.cube` path | none | Adobe `.cube` 3D LUT (`LUT_3D_SIZE` 2…65, optional `DOMAIN_MIN`/`DOMAIN_MAX` or `LUT_3D_INPUT_RANGE` defaulting to `0..1`, RGB triples ordered R fastest then G then B `[documented: Adobe Cube LUT Specification 1.0]`) inside `<NVForever home>\Tonemapping\`. The path is checked as text, the same on every platform: relative, `/` or `\` as separators, no `:`, no `< > " \| ? *`, no control characters, no empty, `.` or `..` segment, no segment ending in a dot or a space, no Windows device name as a segment (`CON`, `PRN`, `AUX`, `NUL`, `COM1`…, `LPT1`…), ending in `.cube`. The folder and the file must both resolve and the file must lie inside the folder: a link pointing out of it is refused, and so is anything that does not resolve. At most 32 MiB; 1D LUTs and a `DOMAIN` that is not finite or narrower than 1/1024 are refused |
+| `strength` | 0 … 1 | 1 | Blend weight between the ungraded picture (`0`) and the 3D LUT (`1`). Applied post-tonemap before `ImageSpaceGrade` so Pip-Boy screen pixels, IMAD fades, VATS, and letterbox bars stay intact; with HDR output a channel above `1.0` is held to 1 for the lookup (the LUT is read at 1 on that axis) and the part above 1 is added back unchanged: a LUT that maps white to off-white tints highlights as well. Continuous at `1.0`; like `ImageSpaceGrade` the LUT works on the picture held to 1 (with SDR output nothing is above 1). Zero GPU work when absent or `0` |
 
 All values and ranges are `[design]`.
 
@@ -230,6 +230,14 @@ longer on disk falls back to Default.
 - **Instant A/B toggle**: **Toggle Visual Preset** (Controls › Additional Features, unbound
   by default [design]) switches live between the active preset and **Default** for quick
   side-by-side comparison. Picking a preset on the settings page clears bypass.
+- **`.cube` reload and cost** [design]: while the active preset names a `.cube`, `lut.rs`
+  checks the file's metadata every 0.5 s and loads it again when it changes; a save that
+  fails to load keeps the last good LUT on screen and logs once. The loaded LUT and its
+  texture stay while the A/B toggle, the creator studio or a preset without a LUT turns the
+  pass off, so turning it back on reads nothing and its first frame is graded. Known cost: a
+  new load (a preset naming a different `.cube`, or a save on disk) reads and parses the file
+  on the main thread (a 65^3 file is 274,625 lines), a short hitch; the first LUT loaded for a
+  screen format waits for its pipeline to compile, and frames until then are ungraded.
 
 ## Stages
 

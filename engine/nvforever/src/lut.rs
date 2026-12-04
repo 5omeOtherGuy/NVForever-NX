@@ -6,10 +6,13 @@
 //!   fastest, then G, then B [documented: Adobe Cube LUT Specification 1.0]) with strict
 //!   path sandboxing inside `<NVForever home>\Tonemapping\`.
 //! - Uploads active LUTs as filterable `Rgba16Float` 3D textures and applies them in a
-//!   fullscreen post-tonemap pass (`lut.wesl`) immediately before `ImageSpaceGrade`, keeping
-//!   Pip-Boy screen pixels (`SCREEN_MARK = 0.25`), fades, VATS, letterbox bars, and HDR
-//!   `> 1.0` excess intact (values above 1.0 skip the SDR-domain LUT, consistent with
-//!   `ImageSpaceGrade`).
+//!   fullscreen post-tonemap pass (`lut.wesl`) immediately before `ImageSpaceGrade`, leaving
+//!   Pip-Boy screen pixels (`SCREEN_MARK = 0.25`), fades, VATS and letterbox bars to it. With
+//!   HDR output a channel above 1.0 is held to 1 for the lookup (the LUT is read at 1 on that
+//!   axis) and the part above 1 is added back unchanged: a LUT that maps white to off-white
+//!   tints highlights as well. The result is continuous at 1.0, and like
+//!   `ImageSpaceGrade` the LUT works on the picture held to 1 (with SDR output nothing is
+//!   above 1).
 //! - On `Default`, bypassed presets, creator studio, or any preset with no LUT / strength 0,
 //!   the render pass returns immediately before opening a render pass (zero GPU cost and
 //!   bit-identical output). The loaded LUT and its texture stay across the A/B toggle and the

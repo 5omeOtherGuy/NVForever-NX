@@ -1,6 +1,8 @@
 // Optional post-tonemap 3D LUT pass (lut.rs, docs/design/tonemapping-presets.md stage 3) [design].
 // Runs after tonemapping and before ImageSpaceGrade so Pip-Boy screen pixels (SCREEN_MARK = 0.25),
-// IMAD fades, VATS, and letterbox bars are untouched, and HDR excess > 1.0 is preserved.
+// IMAD fades, VATS, and letterbox bars are untouched. HDR output: a channel above 1.0 is held to
+// 1 for the lookup (read at 1 on that axis) and the excess is added back unchanged, so a LUT mapping
+// white to off-white tints highlights too; continuous at 1.0, like ImageSpaceGrade's held picture.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 

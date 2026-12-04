@@ -14,7 +14,7 @@
 //! behaviour flag set; hypothesis: what bit 12 means]. Only Sandbox, Guard, Eat and
 //! Patrol packages start random conversations [documented: Category:Packages]; a
 //! Sandbox or Wander package with "No Conversation" takes part in none [documented:
-//! xEdit, the flag's name]. Nobody talks while asleep (a Sleep package), on its way,
+//! xEdit, the flag's name]. Nobody talks while asleep (including sandboxers), on its way,
 //! talking already, or carrying out a Dialogue package [hypothesis].
 //!
 //! When:
@@ -100,9 +100,10 @@
 //! ([`Ai::holds_for_chat`]).
 
 use crate::alert::{Search, FLEE_WALK_SECONDS};
-use crate::carry::{Activity, Ai, AiEvent, Talking};
+use crate::carry::{Activity, Agent, Ai, AiEvent, Talking};
 use crate::goal::{self, dist};
 use crate::sandbox::Rng;
+use fnv_game::ai::SandboxPhase;
 use fnv_game::game::Game;
 use fnv_game::anim_state::AnimAction;
 use fnv_game::package::{fallout, flags, type_flags, PackageDef, PackageType};
@@ -285,6 +286,11 @@ fn in_combat(game: &Game, actor: FormId) -> bool {
     game.awareness.state(actor).in_combat()
 }
 
+/// Sleep reported by furniture in the engine, or by the sandbox in headless runs.
+fn asleep(game: &Game, actor: FormId, agent: &Agent) -> bool {
+    game.asleep(actor) || agent.sandbox.as_ref().is_some_and(|sandbox| sandbox.phase() == SandboxPhase::Sleeping)
+}
+
 /// The fighter nearest `at` other than `actor`, in its space: who, where, how far.
 fn nearest_fighter(fighters: &[(FormId, Place)], actor: FormId, at: Place) -> Option<(FormId, [f32; 3], f32)> {
     fighters.iter().filter(|(id, p)| *id != actor && p.space == at.space).map(|(id, p)| (*id, p.pos, dist(p.pos, at.pos))).min_by(|a, b| a.2.total_cmp(&b.2))
@@ -348,7 +354,7 @@ impl Ai {
         let mut free: Vec<Free> = Vec::new();
         for (&actor, a) in &self.agents {
             let Some(def) = a.package.and_then(|p| game.package_def(&p)) else { continue };
-            let busy = a.activity == Activity::Travelling || a.talk.is_some() || a.chat.is_some() || a.search.is_some() || def.ty == PackageType::Sleep;
+            let busy = a.activity == Activity::Travelling || a.talk.is_some() || a.chat.is_some() || a.search.is_some() || def.ty == PackageType::Sleep || asleep(game, actor, a);
             // Only actors in the loaded area talk (`crate::process`).
             if busy || !self.is_high(actor) || !here(game, actor) || game.is_talking(actor) || game.in_actor_conversation(actor) {
                 continue;
@@ -547,7 +553,7 @@ impl Ai {
         self.agents
             .iter()
             .filter(|(id, a)| a.walker.space == player.space && self.is_high(**id) && here(game, **id) && a.chat.is_none() && a.talk.is_none())
-            .filter(|(_, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, behaviour) && d.ty != PackageType::Sleep))
+            .filter(|(id, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, behaviour) && d.ty != PackageType::Sleep && !asleep(game, **id, a)))
             .filter(|(id, _)| !in_combat(game, **id) && !game.is_talking(**id))
             .map(|(id, a)| (*id, Place { space: a.walker.space, pos: a.walker.feet }, dist(a.walker.feet, player.pos)))
             .filter(|(_, _, d)| *d <= REACT_DISTANCE)
@@ -619,7 +625,7 @@ impl Ai {
             .agents
             .iter()
             .filter(|(id, a)| self.is_high(**id) && here(game, **id) && a.chat.is_none() && a.talk.is_none() && a.search.is_none() && !self.social.fleeing.contains_key(id))
-            .filter(|(_, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, fallout::OBSERVE_COMBAT) && d.ty != PackageType::Sleep))
+            .filter(|(id, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, fallout::OBSERVE_COMBAT) && d.ty != PackageType::Sleep && !asleep(game, **id, a)))
             .filter(|(id, _)| !in_combat(game, **id) && !game.is_talking(**id))
             .filter_map(|(id, a)| {
                 let place = Place { space: a.walker.space, pos: a.walker.feet };
@@ -706,6 +712,8 @@ impl Ai {
                     let waits = self.agents.get(&partner).is_some_and(|p| p.chat == Some(Chat::Waiting { starter: actor }));
                     let why = if !here(game, actor) || !here(game, partner) {
                         Some("one of them is gone")
+                    } else if [actor, partner].into_iter().any(|id| self.agents.get(&id).is_some_and(|a| asleep(game, id, a))) {
+                        Some("one of them is asleep")
                     } else if !waits || game.is_talking(partner) || game.in_actor_conversation(partner) {
                         Some("the partner is busy")
                     } else if now - since > CHAT_WALK_SECONDS {
@@ -916,6 +924,9 @@ impl Ai {
         }
     }
 }
+
+#[cfg(test)]
+mod sleeping_sandbox_tests;
 
 #[cfg(test)]
 mod tests {

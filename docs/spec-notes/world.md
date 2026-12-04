@@ -2452,3 +2452,33 @@ traits, worldspace clearing, first-frame water sky sync, classic-mode `WaterRema
 underwater fog, and auxiliary-camera fog handoff with HDR emissive restoration. The
 identical-fixture baseline comparisons, native behavior, original mod initialization and
 installed-profile/persistent-cyan/GPU/FPS outcomes are not established by those controls.
+
+## Edwards's route from Searchlight to Ranger Station Echo
+
+[observed: #5320] Record reads of `FalloutNV.esm` from Fallout: New Vegas
+1.4.0.525 Steam Ultimate Edition used `fnvtool esm decode`,
+`fnvtool world refs` and `fnvtool ai show`.
+
+- House-door REFR `0x0013FE87` is inside CELL `0x0013F41C`
+  (`CampSearchlightEdwards`), which has no exterior grid. Its `XTEL`
+  names exterior door REFR `0x0013FE95` and lands at world position
+  (25462, -100186), in WastelandNV grid (6, -25) with 4096 units per cell.
+  The exterior door is stored in WastelandNV's persistent CELL `0x000846EA`;
+  the destination grid comes from the teleport position.
+- Stage 17 uses REFR `0x00146671`, placed in CELL `0x000DEBF1` at
+  (6, -25). Its base ACTI `0x00146613` uses SCPT `0x0014660E`
+  (`CampSearchlightEdwardsLeavingScript`), which sets QUST `0x00144519`
+  (`VMS43a`) to 17 when Edwards enters on the Echo route.
+- Stage 30 uses REFR `0x001630A8` in CELL `0x000DEABA` at (13, -18).
+  Its base ACTI `0x0016307D` uses SCPT `0x0016307B`
+  (`ActivateEdwardsEchoSandbox`), which sets VMS43a to 30 when Edwards enters.
+  PACK `0x00145A56` (`GoToRSEcho`) runs at stage 17. Its non-looping
+  patrol ends at REFR `0x0016308D` (`EdwardsAtRSEcho`), next to the
+  trigger in the same cell.
+
+The two trigger cells differ by seven along each axis, so the stage-30 trigger is
+outside a 5x5 window centered on the house exit. [design] The walkthrough holds
+the player at Searchlight until stage 17, then uses the campaign pilot's package
+end escort for `GoToRSEcho`. The pilot follows Edwards while the package runs.
+The explicit marker step brings the headless player to Echo before the script
+runner stands in for the arrival trigger. Live routing still needs a pilot run.

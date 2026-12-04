@@ -40,7 +40,7 @@ use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use fnv_font::Font;
-use fnv_ui::{TileId, Ui, Value};
+use fnv_ui::{Origin, TileId, Ui, Value};
 use nvf_assets::GameData;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -198,15 +198,23 @@ pub struct TileFonts {
     /// What each notice text copy's width was last measured from
     /// ([`super::notices::write_widths`]).
     notice_widths: super::notices::WidthsWritten,
-    /// What each mod-added HUD text's width was last measured from: its string and wrap
-    /// ([`FontKit::write_mod_widths`]).
-    mod_widths: HashMap<TileId, (String, f64)>,
+    /// The inputs and engine-owned height from the last HUD text measurement.
+    mod_widths: HashMap<TileId, ModTextMeasurement>,
     /// Cached `(ui_instance_id, ui_shape, ui_value_gen, faces_len)` from the last
     /// `write_widths` pass, plus cached `unmeasured_texts` list keyed by `(ui_instance_id,
     /// ui_shape)` so unchanged frames avoid walking `HUDMainMenu` and save loads never alias
     /// stale `TileId`s [design].
     widths_last_gen: Option<(u64, u64, u64, usize)>,
     unmeasured_cache: Option<(u64, u64, Vec<TileId>)>,
+}
+
+struct ModTextMeasurement {
+    ui_instance: u64,
+    string: String,
+    font: f64,
+    wrap: f64,
+    height_write: Option<fnv_ui::TraitWriteSerial>,
+    height_dirty: bool,
 }
 
 #[derive(SystemParam)]
@@ -370,15 +378,45 @@ impl FontKit<'_> {
             let Some(string) = t.get("string").map(Value::text) else { continue };
             let font = t.get("font").map_or(0.0, Value::num);
             let wrap = t.get("wrapwidth").map_or(0.0, Value::num);
-            if self.fonts.mod_widths.get(&tile).is_some_and(|(s, w)| *s == string && *w == wrap) {
+            // A templated row can size its clip from its text. Static HUD text can use
+            // height to position a heading across a border, so keep its width-only path.
+            let clipped_row_text = t.origin == Origin::Template
+                && t.parent.is_some_and(|parent| fnv_ui::input::clips_children(ui.tile(parent)));
+            let previous = self.fonts.mod_widths.get(&tile)
+                .filter(|m| m.ui_instance == instance_id);
+            let owned_write = previous.and_then(|m| m.height_write)
+                .filter(|serial| ui.trait_write_serial(tile, "height") == Some(*serial));
+            let owns_height = owned_write.is_some();
+            let write_height = clipped_row_text && (owns_height || t.get("height").is_none());
+            if previous.is_some_and(|m| {
+                m.string == string && m.wrap == wrap
+                    && (!(clipped_row_text || owns_height) || m.font == font)
+                    && (!write_height || (owns_height && !m.height_dirty))
+            })
+            {
                 continue;
             }
             self.load(font);
             let Some(face) = self.face(font).filter(|f| f.image.is_some()) else { continue };
-            let (width, _) = measure(&face.font, self.font_number(font), &string, Some(wrap).filter(|w| *w > 0.0));
+            let (width, height) = measure(&face.font, self.font_number(font), &string, Some(wrap).filter(|w| *w > 0.0));
             ui.set_trait(tile, "width", Value::Num(width));
+            // Keep ownership while clipping is off only if nothing else wrote the
+            // trait. An explicit write can leave the same numeric value in place.
+            let height_write = if write_height {
+                ui.set_trait(tile, "height", Value::Num(height));
+                ui.trait_write_serial(tile, "height")
+            } else {
+                owned_write
+            };
             ui.set_trait(tile, fnv_game::ui_hud::MEASURED_MARK, Value::Num(1.0));
-            self.fonts.mod_widths.insert(tile, (string, wrap));
+            self.fonts.mod_widths.insert(tile, ModTextMeasurement {
+                ui_instance: instance_id,
+                string,
+                font,
+                wrap,
+                height_write,
+                height_dirty: !write_height && owns_height,
+            });
         }
     }
 
@@ -875,10 +913,16 @@ pub fn pieces_with_fonts(
 ) -> (Vec<Piece>, usize) {
     let roots = ui.mod_added_tiles(menu);
     let items: Vec<(Option<TileId>, layout::DrawItem)> = match select {
-        Select::Mods { by_locus, .. } => roots
-            .iter()
-            .flat_map(|&r| if by_locus { layout::layout_by_locus_visible(ui, r, measure, t15) } else { layout::layout_visible(ui, r, measure, t15) }.into_iter().map(move |i| (Some(r), i)))
-            .collect(),
+        Select::Mods { by_locus, .. } => {
+            let lay_out = if by_locus {
+                layout::layout_by_locus_visible
+            } else if ui.menu(HUD_MENU) == Some(menu) {
+                layout::layout_hud_overlay
+            } else {
+                layout::layout_visible
+            };
+            roots.iter().flat_map(|&r| lay_out(ui, r, measure, t15).into_iter().map(move |i| (Some(r), i))).collect()
+        }
         Select::Whole { .. } => layout::layout_visible(ui, menu, measure, t15).into_iter().map(|i| (roots.iter().copied().find(|&r| under(ui, i.tile, &[r])), i)).collect(),
     };
     let whole = matches!(select, Select::Whole { .. });
@@ -2327,6 +2371,10 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
 #[path = "hud_cache_tests.rs"]
 mod hud_cache_tests;
 
+#[cfg(test)]
+#[path = "hud_text_measure_tests.rs"]
+mod hud_text_measure_tests;
+
 /// A piece in its slot, in a clip wrapper when it has a clip: the wrapper and the piece's
 /// own outer node.
 fn fill(s: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, picture: Option<SizedPicture>, baked: Option<Baked>, strip: Option<StripWindow>, model: Option<model::Prepared>) -> (Option<Entity>, Option<Entity>) {
@@ -2618,6 +2666,44 @@ mod tests {
         ui.set_trait(hidden, "visible", Value::Num(1.0));
         ui.set_float("HUDMainMenu/Piece/Mod/alpha", 0.0);
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
+    }
+
+    #[test]
+    fn hud_overlay_respects_explicit_false_locus_without_changing_additive_layout() {
+        let src = MemSource::default().with("hud.xml", r#"<menu name="HUDMainMenu"><locus>&true;</locus></menu>"#);
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "hud.xml").unwrap();
+        let overlay = Select::Mods { vanilla: None, by_locus: false };
+        assert!(!ui.has_mod_added_tiles(menu));
+        assert_eq!(pieces(&ui, menu, &plain, overlay, false), (Vec::new(), 0));
+
+        let prompt = r#"<text name="Prompt"><x><copy src="parent()" trait="x"/></x>
+            <y><copy src="parent()" trait="y"/></y><string>Prompt</string></text>"#;
+        for (name, locus) in [("False", "<locus>&false;</locus>"), ("True", "<locus>&true;</locus>"), ("Omitted", "")] {
+            assert!(ui.inject_text(&src, HUD_MENU, &format!(
+                r#"<rect name="{name}"><x>100</x><y>50</y>{locus}{prompt}</rect>"#
+            )));
+        }
+        assert!(ui.inject_text(&src, HUD_MENU, &format!(
+            r#"<rect name="Outer"><x>30</x><y>20</y><locus>&true;</locus>
+                <rect name="Inner"><x>100</x><y>50</y><locus>&false;</locus>{prompt}</rect></rect>"#
+        )));
+        ui.update();
+
+        let positions = |select| {
+            let (drawn, roots) = pieces(&ui, menu, &plain, select, false);
+            assert_eq!(roots, 4);
+            drawn.into_iter().map(|p| (ui.path_of(p.tile), (p.rect.left, p.rect.top))).collect::<std::collections::HashMap<_, _>>()
+        };
+        let drawn = positions(overlay);
+        assert_eq!(drawn["HUDMainMenu/False/Prompt"], (100.0, 50.0));
+        assert_eq!(drawn["HUDMainMenu/True/Prompt"], (200.0, 100.0));
+        assert_eq!(drawn["HUDMainMenu/Omitted/Prompt"], (200.0, 100.0));
+        assert_eq!(drawn["HUDMainMenu/Outer/Inner/Prompt"], (130.0, 70.0));
+
+        let whole = positions(Select::Whole { kept: &[], strip: None });
+        assert_eq!(whole["HUDMainMenu/False/Prompt"], (200.0, 100.0));
+        assert_eq!(whole["HUDMainMenu/Outer/Inner/Prompt"], (230.0, 120.0));
     }
 
     #[test]

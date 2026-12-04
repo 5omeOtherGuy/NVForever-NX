@@ -648,6 +648,23 @@ fn ibl_preset_scale(slot: crate::tone_presets::LightingSlot, interior: bool) -> 
     scale.clamp(0.0, 4.0)
 }
 
+/// Relative change of the environment map's intensity below which it is not written again
+/// (a write marks the camera's `EnvironmentMapLight` changed): a thousandth, far below what
+/// shows. The intensity is about `light_unit()` (~1,000), so the absolute 1e-3 it had was a
+/// write on nearly every frame a visual preset's lighting blend moved [design].
+const IBL_INTENSITY_STEP: f32 = 1e-3;
+
+/// Whether the camera's environment map intensity `current` is to be set to `target`: when
+/// `exact` (no visual preset scale: the target is `light_unit()` itself) whenever the two
+/// differ, so Default always lands on the unscaled value bit for bit; otherwise when they
+/// differ by more than [`IBL_INTENSITY_STEP`] of the larger.
+fn ibl_intensity_needs_write(current: f32, target: f32, exact: bool) -> bool {
+    if exact || !current.is_finite() || !target.is_finite() {
+        return current != target;
+    }
+    (current - target).abs() > IBL_INTENSITY_STEP * current.abs().max(target.abs())
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_physical_ibl(
     mut commands: Commands,
@@ -713,7 +730,7 @@ fn update_physical_ibl(
             if env.specular_map != *specular_map {
                 env.specular_map = specular_map.clone();
             }
-            if (env.intensity - intensity).abs() > 1e-3 {
+            if ibl_intensity_needs_write(env.intensity, intensity, scale == 1.0) {
                 env.intensity = intensity;
             }
         } else {
@@ -1019,5 +1036,31 @@ mod tests {
         let night_irr = convolve_diffuse(&CompiledEnvironment::new(night), Vec3::Y);
         let day_irr = convolve_diffuse(&CompiledEnvironment::new(day), Vec3::Y);
         assert!(day_irr.x > night_irr.x * 1.4, "day={day_irr} night={night_irr}");
+    }
+
+    /// A visual preset's blend moves the intensity a little each step: written only past a
+    /// thousandth of it, while Default (no scale) always lands on the unscaled value exactly.
+    #[test]
+    fn ibl_intensity_writes_on_a_relative_step_and_lands_exactly_on_default() {
+        let unit = crate::sky::light_unit();
+        assert!(unit > 100.0, "{unit}");
+        // Default: any difference is written, none is not.
+        assert!(!ibl_intensity_needs_write(unit, unit, true));
+        assert!(ibl_intensity_needs_write(unit * 1.0001, unit, true));
+        assert!(ibl_intensity_needs_write(unit * 0.5, unit, true));
+        // Scaled: a creep of a ten-thousandth (≈0.1 at ~1,000, over the old absolute 1e-3) is not
+        // written; a step past a thousandth is, up or down.
+        let scaled = unit * 0.8;
+        assert!(!ibl_intensity_needs_write(scaled, scaled * 1.0001, false));
+        assert!(!ibl_intensity_needs_write(scaled, scaled * 0.9999, false));
+        assert!(ibl_intensity_needs_write(scaled, scaled * 1.002, false));
+        assert!(ibl_intensity_needs_write(scaled, scaled * 0.998, false));
+        // To and from zero (a preset's 0) is a change; zero to zero is not.
+        assert!(ibl_intensity_needs_write(scaled, 0.0, false));
+        assert!(ibl_intensity_needs_write(0.0, scaled, false));
+        assert!(!ibl_intensity_needs_write(0.0, 0.0, false));
+        // A value that is not finite is always replaced.
+        assert!(ibl_intensity_needs_write(f32::NAN, scaled, false));
+        assert!(ibl_intensity_needs_write(f32::NAN, unit, true));
     }
 }

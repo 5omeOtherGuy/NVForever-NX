@@ -287,7 +287,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var c = pbr_input.material.base_color;
     let base_rgb = c.rgb;
     if sky.params.z > 0.5 {
-        c = vec4(c.rgb * sky.params.x + sky.glow.rgb, c.a);
+        if sky.params.w > 0.5 && sky.params.w < 1.5 && (sky.preset.x != 1.0 || sky.preset.y != 1.0) {
+            // The cloud layers (daylight on, glare only) follow a visual preset's sky brightness
+            // and saturation as the dome does (sky.rs apply_sky_color_preset), before the
+            // lightning flash is added, as on the dome; neutral values take the line below.
+            let lit = c.rgb * sky.params.x;
+            let luma = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let graded = max(vec3<f32>(luma) + (lit - vec3<f32>(luma)) * sky.preset.y, vec3<f32>(0.0)) * sky.preset.x;
+            c = vec4(graded + sky.glow.rgb, c.a);
+        } else {
+            c = vec4(c.rgb * sky.params.x + sky.glow.rgb, c.a);
+        }
     }
     let dir = normalize(in.world_position.xyz - view.world_position.xyz);
     let clearness = sky.sun_dir.w;

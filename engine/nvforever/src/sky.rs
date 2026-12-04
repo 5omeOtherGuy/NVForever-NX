@@ -2922,9 +2922,13 @@ pub(crate) fn apply_cell_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod
     apply_cell_fog_scaled(sky, fog, emissive_mod, no_interior_fog, 1.0, 1.0, 1.0);
 }
 
-/// [`apply_cell_fog`] with a visual preset's `fog_density` multiplier (`<= 1e-4` clears fog
-/// without changing `be.y` reach so desert haze is not distorted; `1.0` is bit-identical;
-/// `> 1.0` brings fog closer and denser) and physical horizon sky scaling.
+/// [`apply_cell_fog`] with a visual preset's `fog_density` multiplier (`<= 1e-4` clears fog,
+/// keeping the weather's near and far; `1.0` is bit-identical; otherwise near and far times
+/// `1 / fog_density`, so `> 1.0` brings fog closer and denser) and physical horizon sky
+/// scaling. The desert haze's reach does not follow the scaled far: haze.rs
+/// `reach_far_alpha` hands the shader the weather's own far while `fog_density` is not 1.
+/// Indoors a far scaled past the cell's fog clip distance (`interior_clip`) leaves the
+/// clipped geometry's edge in view, as the No Interior Fog tweak does (not capped).
 pub(crate) fn apply_cell_fog_scaled(
     sky: &SkyState,
     fog: &mut DistanceFog,
@@ -2968,8 +2972,9 @@ pub(crate) fn apply_cell_fog_scaled(
             apply_sky_color_preset(sky.color(ColorType::Fog), sky_scale, sky_saturation)
         };
         fog.color = to_color(fog_rgb).with_alpha(if cleared { 0.0 } else { strength });
-        // Keep the weather's unscaled near/far when `cleared` so `fog_params.be.y` does not
-        // jump to NO_FOG_FAR and distort desert haze reach (haze.rs `NVF_HAZE_REACH`).
+        // Keep the weather's unscaled near/far when `cleared` (the fog's alpha 0 turns it off);
+        // the desert haze takes its reach from the weather's far itself (haze.rs
+        // `reach_far_alpha`), whatever `fog_density` does to `be.y` here.
         let near = if scale == 1.0 { near.max(0.0) } else { near.max(0.0) * scale };
         let far = if scale == 1.0 { far } else { (far * scale).max(near + 1.0) };
         fog.falloff = crate::fog::falloff(near, far, sky.fog_power(), true, sky.emissive_scale() * emissive_mod);
@@ -3033,7 +3038,13 @@ pub fn update_sky(
     let preset_vals = volume.2.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
     let preset_light = preset_vals.lighting.resolve(sky.interior.is_some(), sky.sun_elevation());
     let preset_atmo = preset_vals.atmosphere;
-    let preset_key = [preset_light.sun, preset_light.sky, preset_light.ambient, preset_atmo.fog_density, preset_atmo.sky_saturation];
+    // What the refresh below applies from the preset. Outdoors the sun's multiplier is not in
+    // it: the exterior sun light is set every frame before the refresh's early return. Indoors
+    // the directional light is set only in the refresh, so there it is. (The blend follows
+    // `sun_elevation`, from the sky's hour: under --play that moves in the half-minute steps
+    // that set `sky.changed` anyway.)
+    let key_sun = if sky.interior.is_some() { preset_light.sun } else { 1.0 };
+    let preset_key = [key_sun, preset_light.sky, preset_light.ambient, preset_atmo.fog_density, preset_atmo.sky_saturation];
     let preset_changed = last_fair_sun.1.is_none_or(|prev| {
         prev.iter().zip(preset_key.iter()).any(|(a, b)| (a - b).abs() > 1e-4 || (*a == 1.0) != (*b == 1.0))
     });
@@ -4597,8 +4608,30 @@ mod tests {
         assert_fog_falloff(&fog.falloff, &crate::fog::falloff(50.0, 1000.0, 1.0, false, 1.0));
         apply_cell_fog_scaled(&sky, &mut fog, 1.0, false, 0.0, 1.0, 1.0);
         assert_eq!(fog.color.alpha(), 0.0);
-        // Tiny positive fog_density clears safely without INF/NaN overflow.
+        // A tiny positive fog_density (1e-35) is under the clear threshold (1e-4): cleared like 0,
+        // never 1 / 1e-35 (which would overflow to INF).
         apply_cell_fog_scaled(&sky, &mut fog, 1.0, false, 1e-35, 1.0, 1.0);
+        assert_eq!(fog.color.alpha(), 0.0);
+        // Just above the threshold (2e-4) the fog is kept and scaled about 5,000 times farther:
+        // finite near and far, the cell's alpha.
+        apply_cell_fog_scaled(&sky, &mut fog, 1.0, false, 2e-4, 1.0, 1.0);
+        assert_eq!(fog.color.alpha(), 1.0);
+        let s = 1.0 / 2e-4_f32;
+        assert!(s.is_finite() && (s - 5_000.0).abs() < 1.0);
+        assert_fog_falloff(&fog.falloff, &crate::fog::falloff(100.0 * s, (2000.0 * s).max(100.0 * s + 1.0), 1.0, false, 1.0));
+        // Outdoors the same: kept, finite, the weather's strength.
+        let mut out = SkyState::default();
+        out.fog_override = Some((300.0, 90_000.0));
+        let mut fog = DistanceFog::default();
+        apply_cell_fog_scaled(&out, &mut fog, 1.0, false, 2e-4, 1.0, 1.0);
+        assert_eq!(fog.color.alpha(), 1.0);
+        let (near, far) = match fog.falloff {
+            FogFalloff::Atmospheric { extinction, .. } => (extinction.x, extinction.y),
+            FogFalloff::Linear { start, end } => (start, end),
+            other => panic!("{other:?}"),
+        };
+        assert!(near.is_finite() && far.is_finite() && far > near && far > 90_000.0 * 4_000.0, "{near} {far}");
+        apply_cell_fog_scaled(&out, &mut fog, 1.0, false, 1e-35, 1.0, 1.0);
         assert_eq!(fog.color.alpha(), 0.0);
     }
 }

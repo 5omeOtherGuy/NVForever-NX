@@ -553,8 +553,10 @@ four [design, #5229]. A confirmation is a variant like the others for the ceilin
 begins after the deadline. It costs a step (about 4.5 to 6 s) per row that read real and a
 baseline per four of them; in the VM's runs at 222d731ae 0, 2 and 10 rows read real in some
 column (main-thread and render-thread jitter among them), so 0 to about 70 s on top of their
-337 s of measuring, within the deadline [observed: the rows and step lengths of those runs;
-the confirmation itself not yet run].
+337 s of measuring, within the deadline [observed: the rows and step lengths of those runs].
+With the robust noise below, 14 to 17 rows a run read real in one window in
+the VM's runs (recomputed below), so about 100 s, still within the deadline [hypothesis:
+from those step lengths].
 
 The short run's **stated ceiling is ten minutes** from the engine process's launch, its
 loading and warm-up included (`sweep_run.rs` `CEILING`). After 9 min 30 s (`DEADLINE`) no
@@ -569,17 +571,20 @@ the least, 3 s window, 0.5 s drain); the measured length of a whole short run on
 about 5 min 50 s from launch [observed: 2026-12-04, below], before settling waited for the
 distant objects, which adds their loading and unloading to the steps that change them.
 
-[design] The noise rule: the **noise** per time (frame, GPU, main thread, render thread) is
-the largest difference between two neighbouring baselines, measured one after the other a
-few variants apart. Each variant is compared with the median of the baselines around it, the
-two nearest before and the two nearest after (fewer at the ends), so one baseline caught off
-its usual value does not move every variant beside it, and what matters is how far a
-baseline moves from one to the next;
-the spread of all the baselines (largest less smallest, the first rule) also counted how far
-the run drifted over minutes, which no comparison spans. A variant planned against a
+[design] The noise rule: the **noise** per time (frame, GPU, main thread, render thread) is a
+baseline's standard deviation, estimated from the median absolute difference between two
+neighbouring baselines (measured one after the other a few variants apart) divided by
+0.6745 · √2, the median such difference for normal noise (`MEDIAN_DIFF_TO_SD`, 1.048).
+Neighbours, because each variant is compared with the median of the baselines around it,
+the two nearest before and the two nearest after (fewer at the ends), so one baseline caught
+off its usual value does not move every variant beside it, and the run's slow drift over
+minutes is no part of any comparison; the median, because one jumpy baseline window set the
+bar for a whole run under the rules before (the spread of all baselines, then the largest
+neighbour difference: frame noise 1.42 ms in one VM run from a single window, 0.34 ms in the
+next). A variant planned against a
 reference reads its change less the reference's change, both measured that way. A change is
-**real** when, in each of two windows, it is more than twice the noise and more than 0.2 ms,
-and the two windows change it the same way (`confirmed`); the row then reads the mean of the
+**real** when, in each of two windows, it is more than three times the noise and more than
+0.2 ms, and the two windows change it the same way (`confirmed`); the row then reads the mean of the
 two windows, and `sweep.json` keeps both measurements and each window's change. A time that
 one window reads real and the other does not reads `within noise, not confirmed`; one that
 no window reads real reads `within noise`. A row measured once is never real: if its window
@@ -588,6 +593,20 @@ real only by the whole run's noise and was never sent). With fewer than two base
 nothing is real. The table ranks the rows
 with a real change first, each part by cost, the larger of the frame and GPU change, dearest
 first.
+
+[design] The factor and what it lets through. A change from the median of four baselines
+has about 1.14 times a baseline's deviation, so three times the noise is about 2.6 of the
+change's: for normal noise an unchanged row's column reads real in one window about one time
+in 120 and in two agreeing windows about one in 28,000. The baselines are not normal: from
+the three VM runs at af0ac362e, each baseline taken as an unchanged variant against the
+median of its own four nearest neighbours, 16 of 208 windows (per column, the 0.2 ms floor
+applied) read real at three times the noise (8 of 64, 3 of 72, 5 of 72 by run), and about as
+many at 2.5 or 4 times: they are whole windows a millisecond or so off (a frame-time jump to
+9.1 or 9.9 ms, a GPU dip to 2.5 ms after a heavy row was put back), not a tail the factor
+trims [observed: recomputed from those runs' sweep.json]. About 8 % in one window is about
+0.3 % for two agreeing windows if the two are independent, so about 0.7 falsely confirmed
+columns among a run's 228 (57 rows, four columns) [hypothesis: the windows' independence].
+The factor is 3 for the normal case; the confirmation carries the jumpy windows.
 
 [observed: 2026-12-04, two runs on the dev PC] Two short runs one after the other (RTX 5070
 Ti, 1280 x 720, a fresh install's baseline, 57 variants and 16 baselines, about 5 min 50 s
@@ -605,6 +624,21 @@ to the next (frame noise 3.68 ms and 1.76 ms by the first rule, 2.62 ms and 1.45
 neighbouring differences): at about 4 to 5 ms a frame with the GPU at about 2 ms, those
 times are the processor's and jitter from window to window, so the GPU column is the one
 these runs could rank by.
+
+[observed: 2026-12-04, VM, three runs at af0ac362e; recomputed from their sweep.json] The
+measurements agreed (frame change: Sun shadows Off −0.99 / −0.82 / −0.91 ms, Shadow distance
+0 % −1.10 / −0.85 / −0.95, FSR 3.1 +0.58 / +0.62 / +0.58, SSGI On +0.98 / +0.74 / +1.53);
+the verdicts did not, because the largest neighbour difference set the noise (frame 1.42 /
+0.34 / 0.61 ms): run 1 found nothing real, run 2 confirmed Object distance 10 %, Sun shadows
+Off and Shadow distance 0 %, run 3 confirmed SSGI. Recomputed with the robust noise and the
+factor of 3 (frame noise 0.16 / 0.14 / 0.14 ms, GPU 0.11 / 0.06 / 0.07), the same windows
+give, where a row had two windows (only the rows the old rule sent): run 2 confirms Object
+distance 10 %, Sun shadows Off, Shadow distance 0 %, SSGI On and FSR 3.1, and does not
+confirm Ambient occlusion Performance, Desert haze On or Tree distance 2,500; run 3 confirms
+SSGI On, Water mirror Off, Ambient occlusion Performance, Anti-aliasing TAA and Full-detail
+scenery 9 x 9. Read real in one window and so sent to be confirmed, had the rule run: 14,
+17 and 14 rows, among them Sun shadows Off, Shadow distance 0 %, FSR 3.1 and Distant terrain
+and objects Off in all three runs. A run with the new rule is to show the verdicts.
 
 [observed: 2026-12-04, VM, three runs at 222d731ae] With the progress fix, Distant objects
 12 cells came to rest and was measured in all three runs (GPU +0.29, +0.37 and +0.30 ms).
@@ -676,11 +710,11 @@ nothing).
 | `machine` | `cpu`, `adapter`, `backend`, `driver`, `width_px`, `height_px` |
 | `window_s`, `duration_s` | Each window's length; the measuring's length (after warm-up) |
 | `overlay` | Whether the performance overlay was drawn in every window (`--benchmark-overlay`) |
-| `noise_factor`, `floor_ms` | 2 and 0.2: the rule above |
+| `noise_factor`, `floor_ms` | 3 and 0.2: the rule above |
 | `baseline_rows` | Every row a benchmark reads, at the baseline, as the INI would keep it |
 | `baselines` | Each baseline measurement, in order |
-| `noise` | The largest difference between neighbouring baselines, per time: `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` |
-| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurements` (one window, or two where the first read real), `window_deltas` (each window's change, with two), `delta` (per time, the windows' mean), `real` (per time, confirmed by both windows), `unconfirmed` (per time, real in one window only), `confirmation` (what the second window said), `passes` (the three that moved most, ms), `remeasured`, `compiled`, `loading` |
+| `noise` | A baseline's standard deviation from the median neighbour difference, per time: `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` |
+| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurements` (one window, or two where the first read real), `window_deltas` (each window's change, with two), `delta` (per time, the windows' mean), `real` (per time, confirmed by both windows), `unconfirmed` (per time, real in one window only; written only when some time is), `confirmation` (what the second window said), `passes` (the three that moved most, ms), `remeasured`, `compiled`, `loading` |
 | `not_measured` | `key`, `choice`, `reason`: the plan's left-out rows and choices, and the run's |
 | `headings_left_out` | Display headings and why |
 | `out_of_scope` | What this run does not measure, and why |

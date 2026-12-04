@@ -13,7 +13,15 @@ use std::fmt::Write as _;
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /// A difference is real when it is more than this many times the noise ([`noise`]) ...
-pub(crate) const NOISE_FACTOR: f64 = 2.0;
+/// [design, #5229]: with the noise a baseline's standard deviation, a change from the
+/// baselines around it has about 1.14 of it (the baseline's own and the median's of four),
+/// so 3 is about 2.6 of the change's: an unchanged row reads real in one window about one
+/// time in 120 for normal noise, and in two windows that agree about one in 30,000
+/// (docs/design/benchmark-mode.md has what the VM's runs gave).
+pub(crate) const NOISE_FACTOR: f64 = 3.0;
+/// The median of |X - Y| for X and Y of the same normal law is 0.6745 · √2 of its standard
+/// deviation: dividing by it turns the median neighbour difference into one.
+pub(crate) const MEDIAN_DIFF_TO_SD: f64 = 1.0 / (0.674_489_750_196_081_7 * std::f64::consts::SQRT_2);
 /// ... and more than this many milliseconds [design, #5229].
 pub(crate) const FLOOR_MS: f64 = 0.2;
 
@@ -222,8 +230,9 @@ pub(crate) struct RowResult {
     /// Which changes are real: real ([`is_real`]) in two windows that agree in sign
     /// ([`confirmed`]).
     pub real: RealTimes,
-    /// The times real in one window only: "within noise, not confirmed".
-    #[serde(default)]
+    /// The times real in one window only: "within noise, not confirmed"; left out of the
+    /// JSON when there are none.
+    #[serde(default, skip_serializing_if = "RealTimes::none")]
     pub unconfirmed: RealTimes,
     /// What the second window said, where a window read real ([`CONFIRMED`] and the rest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,6 +258,10 @@ impl RealTimes {
     fn any(&self) -> bool {
         self.frame || self.gpu || self.main_thread || self.render_thread
     }
+
+    fn none(&self) -> bool {
+        !self.any()
+    }
 }
 
 /// `sweep.json`.
@@ -271,8 +284,8 @@ pub(crate) struct SweepReport {
     pub floor_ms: f64,
     pub baseline_rows: BTreeMap<String, String>,
     pub baselines: Vec<Measurement>,
-    /// The noise per time: the largest difference between two neighbouring baselines
-    /// ([`noise`]).
+    /// The noise per time: a baseline's standard deviation, from the median difference
+    /// between neighbouring baselines ([`noise`]).
     pub noise: Times,
     pub rows: Vec<RowResult>,
     pub not_measured: Vec<NotMeasured>,
@@ -289,14 +302,16 @@ pub(crate) const OUT_OF_SCOPE: &[(&str, &str)] = &[
     ("a launcher entry", "not offered yet"),
 ];
 
-/// The noise of the baselines' `m`: the largest difference between two neighbouring
-/// baselines (measured one after the other, a few variants apart); `None` with fewer than two
-/// [design, #5229]. A variant is compared with the baselines around it, so what matters is
-/// how far a baseline moves from one to the next, not how far the first and the last of a
-/// run drifted apart: the spread of all of them (the rule before) counted that drift too.
+/// The noise of the baselines' `m`: a baseline's standard deviation, estimated from the
+/// median absolute difference between neighbouring baselines (measured one after the other,
+/// a few variants apart) times [`MEDIAN_DIFF_TO_SD`]; `None` with fewer than two baselines
+/// [design, #5229]. Neighbours, so the run's slow drift does not count (a variant is
+/// compared with the baselines around it); the median, so one jumpy baseline does not set
+/// the bar for the whole run, as the largest difference did (frame noise 1.42 ms in one VM
+/// run from a single window, 0.34 ms in the next).
 pub(crate) fn noise(baselines: &[&Measurement], m: Metric) -> Option<f64> {
     let values: Vec<f64> = baselines.iter().filter_map(|b| b.metric(m)).collect();
-    values.windows(2).map(|w| (w[1] - w[0]).abs()).reduce(f64::max)
+    median(values.windows(2).map(|w| (w[1] - w[0]).abs())).map(|d| d * MEDIAN_DIFF_TO_SD)
 }
 
 /// How many baselines on each side of a variant its reference is taken from.
@@ -385,8 +400,17 @@ fn noise_of(steps: &[Step]) -> Times {
     Times::from_fn(|m| noise(&baselines, m))
 }
 
+/// Each GPU pass's change, in ms.
+type PassChanges = BTreeMap<String, f64>;
+
+/// One window's step and its change from the baselines around it.
+type StepChange = (usize, Times, PassChanges);
+
+/// Each variant's windows ([`windows_of`]).
+type VariantChanges = BTreeMap<usize, Vec<StepChange>>;
+
 /// Each variant's windows in step order, their change from the baselines around each.
-fn windows_of(steps: &[Step]) -> BTreeMap<usize, Vec<(usize, Times, BTreeMap<String, f64>)>> {
+fn windows_of(steps: &[Step]) -> VariantChanges {
     let mut out: BTreeMap<usize, Vec<_>> = BTreeMap::new();
     for (at, s) in steps.iter().enumerate() {
         if let Some(v) = s.variant {
@@ -398,7 +422,7 @@ fn windows_of(steps: &[Step]) -> BTreeMap<usize, Vec<(usize, Times, BTreeMap<Str
 }
 
 /// The mean of a variant's windows' changes: what a reference stands for.
-fn mean_change(ws: &[(usize, Times, BTreeMap<String, f64>)]) -> (Times, BTreeMap<String, f64>) {
+fn mean_change(ws: &[StepChange]) -> (Times, PassChanges) {
     let times = Times::from_fn(|m| mean(ws.iter().filter_map(|w| w.1.get(m))));
     let mut passes: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for w in ws {
@@ -411,10 +435,10 @@ fn mean_change(ws: &[(usize, Times, BTreeMap<String, f64>)]) -> (Times, BTreeMap
 
 /// Variant `v`'s windows, each less its reference's mean change; `Err` with the reason when
 /// its reference was not measured.
-fn variant_windows<'a>(steps: &'a [Step], all: &BTreeMap<usize, Vec<(usize, Times, BTreeMap<String, f64>)>>, info: &VariantInfo, v: usize) -> Result<Vec<Window<'a>>, String> {
+fn variant_windows<'a>(steps: &'a [Step], all: &VariantChanges, info: &VariantInfo, v: usize) -> Result<Vec<Window<'a>>, String> {
     let reference = match info.reference {
         None => None,
-        Some(r) => Some(all.get(&r).map(|ws| mean_change(ws)).ok_or_else(|| format!("measured, but its reference (variant {}) was not", r + 1))?),
+        Some(r) => Some(all.get(&r).map(|ws| mean_change(ws.as_slice())).ok_or_else(|| format!("measured, but its reference (variant {}) was not", r + 1))?),
     };
     Ok(all
         .get(&v)
@@ -635,7 +659,7 @@ impl SweepReport {
         );
         let _ = writeln!(
             out,
-            "- Noise (the largest difference between neighbouring baselines, of {}): frame {} ms, GPU {} ms, main thread {} ms, render thread {} ms. A change is real above {} times that and {} ms, in two windows that agree.\n",
+            "- Noise (a baseline's spread, from the median difference between neighbouring baselines, of {}): frame {} ms, GPU {} ms, main thread {} ms, render thread {} ms. A change is real above {} times that and {} ms, in two windows that agree.\n",
             self.baselines.len(),
             ms(self.noise.frame_ms),
             ms(self.noise.gpu_ms),
@@ -758,21 +782,29 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_wants_twice_the_noise_and_a_fifth_of_a_millisecond() {
-        assert!(is_real(0.5, Some(0.2)));
-        assert!(!is_real(0.4, Some(0.2)), "exactly twice the noise is not more");
+    fn the_noise_rule_wants_three_times_the_noise_and_a_fifth_of_a_millisecond() {
+        assert!(is_real(0.7, Some(0.2)));
+        assert!(!is_real(0.6, Some(0.2)), "exactly three times the noise is not more");
         assert!(!is_real(0.15, Some(0.01)), "under the floor");
         assert!(is_real(-0.5, Some(0.1)), "a saving counts as a cost does");
         assert!(!is_real(5.0, None), "no noise without two baselines");
     }
 
     #[test]
-    fn the_noise_is_the_largest_step_between_neighbouring_baselines_not_the_drift() {
+    fn the_noise_is_a_robust_spread_of_neighbouring_baselines_not_the_drift_or_one_jump() {
         let drifting = [measured(10.0, 2.0, 0.0), measured(10.5, 2.1, 0.0), measured(11.0, 2.0, 0.0), measured(11.5, 2.3, 0.0)];
         let refs: Vec<&Measurement> = drifting.iter().collect();
-        // The spread of all four is 1.5 ms; neighbours move 0.5 ms at most.
-        assert!((noise(&refs, Metric::Frame).unwrap() - 0.5).abs() < 1e-9);
-        assert!((noise(&refs, Metric::Gpu).unwrap() - 0.3).abs() < 1e-9);
+        // The spread of all four is 1.5 ms; neighbours move 0.5 ms each time.
+        assert!((noise(&refs, Metric::Frame).unwrap() - 0.5 * MEDIAN_DIFF_TO_SD).abs() < 1e-9);
+        // GPU neighbours move 0.1, 0.1 and 0.3: the median, not the largest.
+        assert!((noise(&refs, Metric::Gpu).unwrap() - 0.1 * MEDIAN_DIFF_TO_SD).abs() < 1e-9);
+        // One VM run's frame baselines (2026-12-04, sweepaf0-r1): two jumpy windows (9.14,
+        // 9.85) set the largest difference to 1.42 ms; the median gives about 0.16 ms.
+        let r1 = [8.20, 8.37, 8.32, 9.14, 8.38, 8.39, 8.24, 8.32, 8.26, 8.54, 8.36, 8.38, 8.53, 8.67, 9.85, 8.43].map(|f| measured(f, 2.9, 0.0));
+        let refs: Vec<&Measurement> = r1.iter().collect();
+        let n = noise(&refs, Metric::Frame).unwrap();
+        assert!((0.15..0.18).contains(&n), "{n}");
+        assert!((MEDIAN_DIFF_TO_SD - 1.0483).abs() < 1e-4);
         assert_eq!(noise(&refs[..1], Metric::Frame), None, "one baseline has no noise");
         let mut no_gpu = drifting[1].clone();
         no_gpu.gpu_ms = None;

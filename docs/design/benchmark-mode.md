@@ -524,19 +524,26 @@ four variants, a baseline, and so on, ending with a baseline. For each step:
    page sets it (`nvf_play::settings` `flip`, `pick`, `set_slider`, logged `settings: <key>
    <value>`). A row the registry refuses (greyed, a choice out of reach) leaves the variant
    `not measured` with the reason.
-2. It waits until at least 1 s has passed, the pipeline gate has reported two render frames
-   since the change and none pending, streaming has settled and no distant LOD is waiting
-   (`SETTLE_MIN`, the same gate and streamer the warm-up reads); 60 s without that leaves
-   the variant not measured (a baseline that does not settle ends the run). A variant whose
+2. It waits until at least 1 s has passed since the change (`SETTLE_MIN`), the world has
+   been at rest for 0.5 s (`REST_HOLD`) and the pipeline gate has reported two render frames
+   since it came to rest and none pending. At rest (`sweep_run.rs` `still_busy`) means each
+   module's own word for nothing under way: no loaded cell spawning or fading, the
+   full-detail ring's cells all drawn and staying with none read, spawned or despawned
+   (`FullDetailRing::at_rest`), no distant LOD chunk being generated, and the distant
+   objects either every wanted cell drawn at rest or, off, every cell faded out and
+   despawned (`DistantState::at_rest`). The same checks run after a row is put back, since
+   the next step settles before its window. 60 s without that leaves the variant not
+   measured, naming what was still busy (a baseline that does not settle ends the run). A variant whose
    upscaler request does not draw is not measured only when what does not draw differs from
    the baseline's: a stored request this machine cannot draw, left as it is, skips nothing.
 3. A window of 3 s: runtime.rs keeps each frame as it keeps a measured frame (frame time, the
    split clock's main-thread and render-thread time) and the GPU samples recorded inside it
    (the whole frame, `zz:wall`, and each pass), waiting 0.5 s after it for late timestamps.
    A window in which the gate counted a pipeline pending, or a new pipeline was asked for
-   (read until the drain ends, for the main world's reading may be a frame or two old), is
-   measured again, up to twice; a third such window is kept and marked `a pipeline still
-   compiled`.
+   (read until the drain ends, for the main world's reading may be a frame or two old), or
+   in which the world stopped being at rest, is measured again, up to twice; a third such
+   window is kept and marked `a pipeline still compiled` or `the world still loaded
+   something` (`compiled`, `loading` in `sweep.json`).
 4. The rows go back to their baseline values, the last set first.
 
 The short run's **stated ceiling is ten minutes** from the engine process's launch, its
@@ -548,17 +555,39 @@ out of the results if it does not settle). What can run after the deadline is a 
 way and that baseline, 17 s at most (`AFTER_DEADLINE`), so the process writes its results
 before ten minutes, well before the driver stops a job at fifteen (`deadline`), which would
 lose them. A unit test holds these numbers together. A step takes about 4.5 s (1 s settle at
-the least, 3 s window, 0.5 s drain); the measured length of a whole short run on one machine
-is still to be recorded here [hypothesis: under ten minutes for the Graphics rows registered
-today].
+the least, 3 s window, 0.5 s drain); the measured length of a whole short run on the dev PC was
+about 5 min 50 s from launch [observed: 2026-12-04, below], before settling waited for the
+distant objects, which adds their loading and unloading to the steps that change them.
 
-[design] The noise rule: the baselines' **spread** (largest less smallest) is the noise, per
-time (frame, GPU, main thread, render thread). Each variant is compared with the mean of the
-baselines around it, the nearest before and after; a variant planned against a reference
-reads its change less the reference's change, both measured that way. A change is **real**
-when it is more than twice the spread and more than 0.2 ms, and reads `within noise`
-otherwise; with fewer than two baselines nothing is real. The table ranks the rows with a
-real change first, each part by cost, the larger of the frame and GPU change, dearest first.
+[design] The noise rule: the **noise** per time (frame, GPU, main thread, render thread) is
+the largest difference between two neighbouring baselines, measured one after the other a
+few variants apart. Each variant is compared with the mean of the baselines around it, the
+nearest before and after, so what matters is how far a baseline moves from one to the next;
+the spread of all the baselines (largest less smallest, the first rule) also counted how far
+the run drifted over minutes, which no comparison spans. A variant planned against a
+reference reads its change less the reference's change, both measured that way. A change is
+**real** when it is more than twice the noise and more than 0.2 ms, and reads `within
+noise` otherwise; with fewer than two baselines nothing is real. The table ranks the rows
+with a real change first, each part by cost, the larger of the frame and GPU change, dearest
+first.
+
+[observed: 2026-12-04, two runs on the dev PC] Two short runs one after the other (RTX 5070
+Ti, 1280 x 720, a fresh install's baseline, 57 variants and 16 baselines, about 5 min 50 s
+from launch to the report, 341 s and 332 s of measuring) agreed on Volumetric clouds (both
+choices), Full-detail scenery 9 x 9 and Screen-space bounce light as real GPU costs, and
+disagreed on Distant objects (8 and 12 cells) and Grass Off, real only in the first run, on
+a cold disk: the 12-cell variant read 6.1 ms of GPU against 2.2 ms in the second, and Grass
+Off, measured right after it, 4.9 ms against 1.9 ms. Its log shows the distant objects'
+models still arriving during the 12-cell window and `distant objects: off, 0 cells left`
+only a second into the next step's settle, which waited on `Streamer::settled` (set once
+when the start's cells are in) and the pipeline gate, neither of which sees the distant
+objects. Settling now waits for them, the ring and the loaded cells' fades as above. The
+same runs' frame, main-thread and render-thread times moved by about 1 ms from one baseline
+to the next (frame noise 3.68 ms and 1.76 ms by the first rule, 2.62 ms and 1.45 ms by
+neighbouring differences): at about 4 to 5 ms a frame with the GPU at about 2 ms, those
+times are the processor's and jitter from window to window, so the GPU column is the one
+these runs could rank by. Whether the fix makes two runs agree is for the next pair of runs
+to show.
 
 [design] The engine process writes what it measured (the steps, the plan's variants and
 everything left out) to a hidden file in the output folder; the driver reads it, works out
@@ -592,8 +621,8 @@ nothing).
 | `noise_factor`, `floor_ms` | 2 and 0.2: the rule above |
 | `baseline_rows` | Every row a benchmark reads, at the baseline, as the INI would keep it |
 | `baselines` | Each baseline measurement, in order |
-| `noise` | The spread per time: `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` |
-| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurement`, `delta` (per time), `real` (per time), `passes` (the three that moved most, ms), `remeasured`, `compiled` |
+| `noise` | The largest difference between neighbouring baselines, per time: `frame_ms`, `gpu_ms`, `main_thread_ms`, `render_thread_ms` |
+| `rows` | Ranked: `rank`, `key`, `label`, `value`, `baseline`, `with` (rows set with it), `against`, `measurement`, `delta` (per time), `real` (per time), `passes` (the three that moved most, ms), `remeasured`, `compiled`, `loading` |
 | `not_measured` | `key`, `choice`, `reason`: the plan's left-out rows and choices, and the run's |
 | `headings_left_out` | Display headings and why |
 | `out_of_scope` | What this run does not measure, and why |

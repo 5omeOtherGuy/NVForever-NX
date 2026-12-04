@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 /// The report's schema; a change that breaks a reader raises it.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 
-/// A difference is real when it is more than this many times the baselines' spread ...
+/// A difference is real when it is more than this many times the noise ([`noise`]) ...
 pub(crate) const NOISE_FACTOR: f64 = 2.0;
 /// ... and more than this many milliseconds [design, #5229].
 pub(crate) const FLOOR_MS: f64 = 0.2;
@@ -104,11 +104,11 @@ impl Times {
     }
 }
 
-/// Whether a difference is real: more than [`NOISE_FACTOR`] times the baselines' spread and
-/// more than [`FLOOR_MS`] [design, #5229]. Without a spread (fewer than two baselines) nothing
+/// Whether a difference is real: more than [`NOISE_FACTOR`] times the noise ([`noise`]) and
+/// more than [`FLOOR_MS`] [design, #5229]. Without a noise (fewer than two baselines) nothing
 /// is real.
-pub(crate) fn is_real(delta: f64, spread: Option<f64>) -> bool {
-    spread.is_some_and(|spread| delta.abs() > NOISE_FACTOR * spread && delta.abs() > FLOOR_MS)
+pub(crate) fn is_real(delta: f64, noise: Option<f64>) -> bool {
+    noise.is_some_and(|noise| delta.abs() > NOISE_FACTOR * noise && delta.abs() > FLOOR_MS)
 }
 
 /// Whether a window is measured again: a pipeline was still compiling in it (the gate counted
@@ -131,6 +131,10 @@ pub(crate) struct Step {
     pub remeasured: u32,
     /// The window kept still had a pipeline compiling (after [`MAX_REMEASURES`]).
     pub compiled: bool,
+    /// The window kept still had the world loading, fading or unloading something (cells,
+    /// the full-detail ring, distant objects: sweep_run.rs `still_busy`).
+    #[serde(default)]
+    pub loading: bool,
 }
 
 /// A planned variant as the report names it (sweep.rs `Variant`).
@@ -213,6 +217,8 @@ pub(crate) struct RowResult {
     pub passes: Vec<(String, f64)>,
     pub remeasured: u32,
     pub compiled: bool,
+    #[serde(default)]
+    pub loading: bool,
 }
 
 /// [`is_real`] for each time.
@@ -250,7 +256,8 @@ pub(crate) struct SweepReport {
     pub floor_ms: f64,
     pub baseline_rows: BTreeMap<String, String>,
     pub baselines: Vec<Measurement>,
-    /// The spread (largest less smallest) of the baselines, per time.
+    /// The noise per time: the largest difference between two neighbouring baselines
+    /// ([`noise`]).
     pub noise: Times,
     pub rows: Vec<RowResult>,
     pub not_measured: Vec<NotMeasured>,
@@ -267,14 +274,14 @@ pub(crate) const OUT_OF_SCOPE: &[(&str, &str)] = &[
     ("a launcher entry", "not offered yet"),
 ];
 
-/// The spread of the baselines' `m`: largest less smallest; `None` with fewer than two.
-fn spread(baselines: &[&Measurement], m: Metric) -> Option<f64> {
+/// The noise of the baselines' `m`: the largest difference between two neighbouring
+/// baselines (measured one after the other, a few variants apart); `None` with fewer than two
+/// [design, #5229]. A variant is compared with the baselines around it, so what matters is
+/// how far a baseline moves from one to the next, not how far the first and the last of a
+/// run drifted apart: the spread of all of them (the rule before) counted that drift too.
+pub(crate) fn noise(baselines: &[&Measurement], m: Metric) -> Option<f64> {
     let values: Vec<f64> = baselines.iter().filter_map(|b| b.metric(m)).collect();
-    if values.len() < 2 {
-        return None;
-    }
-    let (lo, hi) = values.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-    Some(hi - lo)
+    values.windows(2).map(|w| (w[1] - w[0]).abs()).reduce(f64::max)
 }
 
 /// The baselines around step `at`: the nearest before and the nearest after (one of them at
@@ -316,7 +323,7 @@ impl Raw {
     /// driver's.
     pub(crate) fn analyse(self, revision: Result<String, &str>) -> SweepReport {
         let baselines: Vec<&Measurement> = self.steps.iter().filter(|s| s.variant.is_none()).map(|s| &s.measurement).collect();
-        let noise = Times::from_fn(|m| spread(&baselines, m));
+        let noise = Times::from_fn(|m| noise(&baselines, m));
         let changes: BTreeMap<usize, (usize, Times, BTreeMap<String, f64>)> = self
             .steps
             .iter()
@@ -379,6 +386,7 @@ impl Raw {
                 passes: moved,
                 remeasured: step.remeasured,
                 compiled: step.compiled,
+                loading: step.loading,
             });
         }
         rank(&mut rows);
@@ -477,7 +485,7 @@ impl SweepReport {
         );
         let _ = writeln!(
             out,
-            "- Noise (the spread of {} baselines): frame {} ms, GPU {} ms, main thread {} ms, render thread {} ms. A change is real above {} times that and {} ms.\n",
+            "- Noise (the largest difference between neighbouring baselines, of {}): frame {} ms, GPU {} ms, main thread {} ms, render thread {} ms. A change is real above {} times that and {} ms.\n",
             self.baselines.len(),
             ms(self.noise.frame_ms),
             ms(self.noise.gpu_ms),
@@ -496,6 +504,9 @@ impl SweepReport {
             }
             if r.compiled {
                 value.push_str("; a pipeline still compiled");
+            }
+            if r.loading {
+                value.push_str("; the world still loaded something");
             }
             let passes: Vec<String> = r.passes.iter().map(|(p, d)| format!("{p} {d:+.2}")).collect();
             let _ = writeln!(
@@ -578,7 +589,7 @@ mod tests {
     }
 
     fn step(variant: Option<usize>, m: Measurement) -> Step {
-        Step { variant, measurement: m, remeasured: 0, compiled: false }
+        Step { variant, measurement: m, remeasured: 0, compiled: false, loading: false }
     }
 
     fn variant(key: &str, value: &str, reference: Option<usize>, reference_only: bool) -> VariantInfo {
@@ -594,12 +605,25 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_wants_twice_the_spread_and_a_fifth_of_a_millisecond() {
+    fn the_noise_rule_wants_twice_the_noise_and_a_fifth_of_a_millisecond() {
         assert!(is_real(0.5, Some(0.2)));
-        assert!(!is_real(0.4, Some(0.2)), "exactly twice the spread is not more");
+        assert!(!is_real(0.4, Some(0.2)), "exactly twice the noise is not more");
         assert!(!is_real(0.15, Some(0.01)), "under the floor");
         assert!(is_real(-0.5, Some(0.1)), "a saving counts as a cost does");
-        assert!(!is_real(5.0, None), "no spread without two baselines");
+        assert!(!is_real(5.0, None), "no noise without two baselines");
+    }
+
+    #[test]
+    fn the_noise_is_the_largest_step_between_neighbouring_baselines_not_the_drift() {
+        let drifting = [measured(10.0, 2.0, 0.0), measured(10.5, 2.1, 0.0), measured(11.0, 2.0, 0.0), measured(11.5, 2.3, 0.0)];
+        let refs: Vec<&Measurement> = drifting.iter().collect();
+        // The spread of all four is 1.5 ms; neighbours move 0.5 ms at most.
+        assert!((noise(&refs, Metric::Frame).unwrap() - 0.5).abs() < 1e-9);
+        assert!((noise(&refs, Metric::Gpu).unwrap() - 0.3).abs() < 1e-9);
+        assert_eq!(noise(&refs[..1], Metric::Frame), None, "one baseline has no noise");
+        let mut no_gpu = drifting[1].clone();
+        no_gpu.gpu_ms = None;
+        assert!(noise(&[&drifting[0], &no_gpu, &drifting[2]], Metric::Gpu).unwrap().abs() < 1e-9, "a baseline without GPU time is passed over");
     }
 
     #[test]
@@ -659,7 +683,7 @@ mod tests {
     #[test]
     fn rows_are_compared_with_the_baselines_around_them_and_ranked_by_cost() {
         let report = raw().analyse(Ok("abc".into()));
-        // Three baselines: frame 10.0, 10.1, 10.0 -> spread 0.1.
+        // Three baselines: frame 10.0, 10.1, 10.0 -> neighbours 0.1 apart at most.
         assert_eq!(report.baselines.len(), 3);
         assert!((report.noise.frame_ms.unwrap() - 0.1).abs() < 1e-9);
         let keys: Vec<&str> = report.rows.iter().map(|r| r.key.as_str()).collect();

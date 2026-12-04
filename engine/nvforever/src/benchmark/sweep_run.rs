@@ -25,9 +25,12 @@ pub(crate) const WINDOW: Duration = Duration::from_secs(3);
 /// The least time from a change to its window, whatever the gate says [design: the issue's
 /// note that `--graphics-cycle` skipped only half a second and read high after a switch].
 const SETTLE_MIN: Duration = Duration::from_secs(1);
-/// Render frames the gate must report after a change before its count is trusted (the main
-/// world's reading may be a frame or two old: pipeline_gate.rs).
+/// Render frames the gate must report after the world came to rest before its count is
+/// trusted (the main world's reading may be a frame or two old: pipeline_gate.rs).
 const SETTLE_FRAMES: u32 = 2;
+/// How long the world must have stayed at rest ([`still_busy`] saying nothing) before a
+/// window opens, so the pipelines and uploads of what loaded last are asked for first.
+const REST_HOLD: Duration = Duration::from_millis(500);
 /// A change that has not settled by then is not measured.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// GPU timestamps arrive a few frames late (runtime.rs's drain).
@@ -55,12 +58,14 @@ const CEILING_REASON: &str = "the short run's ten-minute ceiling was reached fir
 enum Stage {
     /// Set the step's rows (nothing for a baseline).
     Apply,
-    /// Wait for the gate and streaming: since when, and the gate's render frames then.
-    Settle { since: Instant, gate_frames: u32 },
-    /// The window is open: when it began, the pipelines asked for then, whether any was busy.
-    Measure { start: Instant, asked: u32, busy: bool },
+    /// Wait for the world to come to rest and the gate: since the change, and since when
+    /// the world has been at rest with the gate's render frames then (`None`: still busy).
+    Settle { since: Instant, rest: Option<(Instant, u32)> },
+    /// The window is open: when it began, the pipelines asked for then, whether any was busy,
+    /// whether the world loaded, faded or unloaded anything ([`still_busy`]) during it.
+    Measure { start: Instant, asked: u32, busy: bool, loading: bool },
     /// The window is shut; GPU samples still come in (and the gate's late readings).
-    Drain { end: Instant, asked: u32, compiled: bool },
+    Drain { end: Instant, asked: u32, compiled: bool, loading: bool },
 }
 
 #[derive(Resource)]
@@ -99,23 +104,31 @@ fn drive(world: &mut World) {
     let gate = world.resource::<crate::pipeline_gate::PipelineGate>().clone();
     match run.stage {
         Stage::Apply => apply(world, &mut run, now),
-        Stage::Settle { since, gate_frames } => {
+        Stage::Settle { since, rest } => {
             let late = now >= run.deadline;
-            let streamed = world.resource::<crate::world::Streamer>().settled && world.resource::<crate::lod::LodState>().gen_pending() == 0;
+            let busy_with = still_busy(world);
+            // At rest since the first frame nothing loaded, faded or unloaded; any work resets it.
+            let rest = match (busy_with, rest) {
+                (Some(_), _) => None,
+                (None, Some(r)) => Some(r),
+                (None, None) => Some((now, gate.frames())),
+            };
+            run.stage = Stage::Settle { since, rest };
+            let held = rest.map(|(t, frames)| (now - t, gate.frames().saturating_sub(frames)));
             if late && !run.at_last() {
                 // Past the deadline only the last baseline is measured.
                 run.stop_at_deadline(world, now);
-            } else if streamed && settled_for_window(now - since, gate.frames().saturating_sub(gate_frames), gate.busy()) {
+            } else if settled_for_window(now - since, held, gate.busy()) {
                 let skip = run.step_variant().and_then(|_| upscaler_skip(upscaler_drawn(world), run.upscaler_at_baseline.as_deref()));
                 if let Some(why) = skip {
                     run.skip_step(world, why);
                 } else {
                     world.resource_mut::<Runtime>().begin_window(now);
-                    run.stage = Stage::Measure { start: now, asked: gate.asked(), busy: false };
+                    run.stage = Stage::Measure { start: now, asked: gate.asked(), busy: false, loading: false };
                 }
             } else if settle_timed_out(now - since, late.then(|| now - since.max(run.deadline))) {
                 let limit = if late { LATE_SETTLE_TIMEOUT } else { SETTLE_TIMEOUT };
-                let why = format!("did not settle within {} s ({} pipelines still compiling)", limit.as_secs(), gate.busy());
+                let why = format!("did not settle within {} s ({}; {} pipelines still compiling)", limit.as_secs(), busy_with.unwrap_or("the world at rest"), gate.busy());
                 if run.step_variant().is_some() {
                     run.skip_step(world, why);
                 } else if late {
@@ -129,32 +142,34 @@ fn drive(world: &mut World) {
                 }
             }
         }
-        Stage::Measure { start, asked, busy } => {
+        Stage::Measure { start, asked, busy, loading } => {
             let busy = busy || gate.busy() > 0;
+            let loading = loading || still_busy(world).is_some();
             if now - start >= WINDOW {
                 world.resource_mut::<Runtime>().end_window(now);
-                run.stage = Stage::Drain { end: now, asked, compiled: busy || gate.asked() != asked };
+                run.stage = Stage::Drain { end: now, asked, compiled: busy || gate.asked() != asked, loading };
             } else {
-                run.stage = Stage::Measure { start, asked, busy };
+                run.stage = Stage::Measure { start, asked, busy, loading };
             }
         }
-        Stage::Drain { end, asked, compiled } => {
+        Stage::Drain { end, asked, compiled, loading } => {
             // The main world's reading may be a frame or two old (pipeline_gate.rs): a compile
             // that began at the window's end shows only now.
             let compiled = compiled || gate.asked() != asked || gate.busy() > 0;
             if now - end < GPU_DRAIN {
-                run.stage = Stage::Drain { end, asked, compiled };
+                run.stage = Stage::Drain { end, asked, compiled, loading };
             } else {
                 let (frames, gpu) = world.resource_mut::<Runtime>().take_window();
                 let measurement = Measurement::from_window(&frames, &gpu);
                 // Past the deadline nothing is measured again: the window is kept, marked.
-                if sweep_report::measure_again(compiled, run.remeasured) && now < run.deadline {
+                if sweep_report::measure_again(compiled || loading, run.remeasured) && now < run.deadline {
                     run.remeasured += 1;
-                    info!("benchmark sweep: a pipeline compiled during the window of {}; measured again", run.step_name());
-                    run.stage = Stage::Settle { since: now, gate_frames: gate.frames() };
+                    let what = if compiled { "a pipeline compiled" } else { "the world loaded, faded or unloaded something" };
+                    info!("benchmark sweep: {what} during the window of {}; measured again", run.step_name());
+                    run.stage = Stage::settle(now);
                 } else {
-                    info!("benchmark sweep: {}: {}", run.step_name(), line(&measurement, compiled));
-                    run.results.push(Step { variant: run.step_variant(), measurement, remeasured: run.remeasured, compiled });
+                    info!("benchmark sweep: {}: {}", run.step_name(), line(&measurement, compiled, loading));
+                    run.results.push(Step { variant: run.step_variant(), measurement, remeasured: run.remeasured, compiled, loading });
                     run.next_step(world);
                 }
             }
@@ -167,10 +182,52 @@ fn drive(world: &mut World) {
     }
 }
 
-/// Whether a change has settled enough for its window: [`SETTLE_MIN`] past, two render frames
-/// reported since and no pipeline pending (streaming is checked beside it).
-pub(crate) fn settled_for_window(since: Duration, gate_frames: u32, busy: u32) -> bool {
-    since >= SETTLE_MIN && gate_frames >= SETTLE_FRAMES && busy == 0
+impl Stage {
+    /// Settling, from `now`, the world's rest not yet seen.
+    fn settle(now: Instant) -> Stage {
+        Stage::Settle { since: now, rest: None }
+    }
+}
+
+/// Whether a change has settled enough for its window: [`SETTLE_MIN`] since the change, the
+/// world at rest ([`still_busy`]) for [`REST_HOLD`] with two render frames reported since it
+/// came to rest (`held`: how long and how many; `None`: still busy), and no pipeline pending.
+pub(crate) fn settled_for_window(since: Duration, held: Option<(Duration, u32)>, busy: u32) -> bool {
+    since >= SETTLE_MIN && held.is_some_and(|(time, frames)| time >= REST_HOLD && frames >= SETTLE_FRAMES) && busy == 0
+}
+
+/// What in the world is still loading, fading or unloading, if anything; `None`: at rest.
+/// The pipeline gate is read beside it. Each part is the module's own word for having
+/// nothing under way:
+/// - the loaded cells: the start's cells in (`Streamer::settled`, set once), no cell being
+///   spawned, none fading (`Streamer::fades`: a cell drops its fade once fully drawn);
+/// - the full-detail ring (`FullDetailRing::at_rest`): every ring cell drawn and staying,
+///   none being read, spawned or despawned (a row put back to Off fades its cells out first);
+/// - the distant LOD's generated chunks (`LodState::gen_pending`);
+/// - the distant objects (`DistantState::at_rest`): every wanted cell drawn at rest, or,
+///   off, every cell faded out and despawned. Their spawning (models prepared on the
+///   workers, a millisecond a frame), fades and despawning in slices run for seconds after
+///   the row changes, which `Streamer::settled` never covered [observed: 2026-12-04, the
+///   12-cell variant and the grass variant after it on a cold disk].
+fn still_busy(world: &World) -> Option<&'static str> {
+    let streamer = world.get_resource::<crate::world::Streamer>()?;
+    if !streamer.settled || !streamer.spawning.is_empty() {
+        return Some("loaded cells loading");
+    }
+    if !streamer.fades.is_empty() {
+        return Some("loaded cells fading");
+    }
+    let centre = streamer.centre.filter(|_| streamer.interior.is_none());
+    if world.get_resource::<crate::full_detail::FullDetailRing>().is_some_and(|ring| !ring.at_rest(centre, streamer.radius)) {
+        return Some("the full-detail ring loading, fading or unloading");
+    }
+    if world.get_resource::<crate::lod::LodState>().is_some_and(|lod| lod.gen_pending() > 0) {
+        return Some("the distant LOD generating");
+    }
+    if world.get_resource::<crate::distant_objects::DistantState>().is_some_and(|d| !d.at_rest()) {
+        return Some("distant objects loading, fading or unloading");
+    }
+    None
 }
 
 /// Whether a settle has waited too long: [`SETTLE_TIMEOUT`] since the change, or once past
@@ -219,9 +276,8 @@ fn start(world: &mut World) {
 /// Set the step's rows, in order (the rows it needs first). A row that cannot be set, or a
 /// row still greyed once the rows it needs are set, leaves the variant not measured.
 fn apply(world: &mut World, run: &mut SweepRun, now: Instant) {
-    let gate_frames = world.resource::<crate::pipeline_gate::PipelineGate>().frames();
     let Some(v) = run.step_variant() else {
-        run.stage = Stage::Settle { since: now, gate_frames };
+        run.stage = Stage::settle(now);
         return;
     };
     if now >= run.deadline {
@@ -248,7 +304,7 @@ fn apply(world: &mut World, run: &mut SweepRun, now: Instant) {
             return;
         }
     }
-    run.stage = Stage::Settle { since: now, gate_frames };
+    run.stage = Stage::settle(now);
 }
 
 impl SweepRun {
@@ -277,8 +333,7 @@ impl SweepRun {
         info!("benchmark sweep: {CEILING_REASON}; {} variants left", left.len());
         self.remeasured = 0;
         self.at = last;
-        let gate_frames = world.resource::<crate::pipeline_gate::PipelineGate>().frames();
-        self.stage = Stage::Settle { since: now, gate_frames };
+        self.stage = Stage::settle(now);
     }
 
     /// The step as the log names it.
@@ -392,7 +447,7 @@ pub(crate) fn upscaler_skip(now: Option<String>, at_baseline: Option<&str>) -> O
 }
 
 /// A measurement's log line.
-fn line(m: &Measurement, compiled: bool) -> String {
+fn line(m: &Measurement, compiled: bool, loading: bool) -> String {
     let opt = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |v| format!("{v:.2}"));
     format!(
         "frame {:.2} ms, GPU {} ms, main thread {} ms, render thread {} ms over {} frames{}",
@@ -401,7 +456,11 @@ fn line(m: &Measurement, compiled: bool) -> String {
         opt(m.main_thread_ms),
         opt(m.render_thread_ms),
         m.frames,
-        if compiled { " (a pipeline still compiled)" } else { "" }
+        match (compiled, loading) {
+            (true, _) => " (a pipeline still compiled)",
+            (false, true) => " (the world still loaded something)",
+            _ => "",
+        }
     )
 }
 
@@ -451,10 +510,12 @@ mod tests {
     #[test]
     fn a_change_is_measured_once_the_gate_and_the_clock_agree() {
         let s = Duration::from_millis;
-        assert!(!settled_for_window(s(500), 10, 0), "too soon after the change");
-        assert!(!settled_for_window(s(1500), 1, 0), "the gate has not reported twice since");
-        assert!(!settled_for_window(s(1500), 5, 3), "pipelines still compiling");
-        assert!(settled_for_window(s(1000), 2, 0));
+        assert!(!settled_for_window(s(500), Some((s(500), 10)), 0), "too soon after the change");
+        assert!(!settled_for_window(s(5000), None, 0), "the world still loading (distant objects spawning, a ring cell fading)");
+        assert!(!settled_for_window(s(5000), Some((s(200), 10)), 0), "at rest too briefly: what loaded last may still ask for pipelines");
+        assert!(!settled_for_window(s(1500), Some((s(600), 1)), 0), "the gate has not reported twice since the rest began");
+        assert!(!settled_for_window(s(1500), Some((s(600), 5)), 3), "pipelines still compiling");
+        assert!(settled_for_window(s(1000), Some((s(500), 2)), 0));
     }
 
     #[test]

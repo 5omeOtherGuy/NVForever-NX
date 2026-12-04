@@ -815,6 +815,16 @@ impl DistantState {
         self.reach == 0 && self.cells.is_empty() && self.spawning.is_empty() && self.dying.is_empty() && self.listing.is_empty() && self.listed.is_empty()
     }
 
+    /// Nothing of the distant objects is loading, fading or unloading: off with every cell
+    /// gone (faded out and despawned, the lists dropped), or on with every wanted cell drawn
+    /// at rest and nothing under way (`quiet`, the state in which [`stream`] returns at
+    /// once). The benchmark's settings sweep waits for it before it measures (#5229). The
+    /// frame a change of the row reaches [`stream`] is the first that can say otherwise, so a
+    /// reader waits a frame or two after a change before trusting it.
+    pub fn at_rest(&self) -> bool {
+        self.idle() || (self.reach > 0 && self.quiet)
+    }
+
     /// Drop every cell, spawn and reading: `at_once` (a travel, another worldspace: behind
     /// the loading screen) despawns them now; otherwise (indoors, the LOD off) they are
     /// hidden now and despawned over the next frames in bounded slices.

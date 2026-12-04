@@ -288,9 +288,11 @@ original's answer and changes nothing.
 | empty array | GetEligiblePerksEx (ITR), GetPipboyRadioVoiceEntryData (ShowOff), CompareNifBlocks (SUP) |
 | no form | SayTo_GetSpeakingActor, SayTo_GetQuest (ShowOff) outside a SayTo |
 
+The earlier **GetActorCoverInfo** (ITR) probe counted five StringMap keys
+without reading them. The [actor cover spec note](ext-itr.md#actor-cover-queries-5724)
+records the later probe and the current implementation.
+
 **Answers NVForever does not match**, with what the original gave:
-- **GetActorCoverInfo** (ITR): a string map of five keys the probe did not read. NVForever
-  gives an empty one.
 - **GetNifChildrenIDsByName** (SUP): an array of 1 for `Bip01` and 2 for `Bip01 Head`;
   NVForever gives an empty array. **GetNifChildrenIDsByID** gave no array, and
   **GetNifTypeByID** and **GetNifStringByID** failed the call; NVForever gives no array, 0

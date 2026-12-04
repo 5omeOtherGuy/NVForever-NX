@@ -965,6 +965,7 @@ pub use crate::package::PackageDef;
 pub struct GameData {
     pub table: FunctionTable,
     pub param_types: ParamTypes,
+    pub(crate) itr_cover_meshes: crate::itr_cover::CoverMeshes,
     pub load_order: Vec<String>,
     /// The plugins (load-order indices) that hold each form more than one plugin
     /// defines or overrides, in load order (LU's GetFormMods, [`GameData::form_plugins`]).
@@ -2037,6 +2038,7 @@ impl GameData {
         let mut d = GameData {
             table,
             param_types: param_types.clone(),
+            itr_cover_meshes: crate::itr_cover::CoverMeshes::build(lo, &winners),
             load_order: lo.plugins.iter().map(|p| p.name.clone()).collect(),
             form_overrides: lo.index.iter().filter(|(_, d)| d.len() > 1).map(|(&id, d)| (FormId(id), d.iter().map(|x| x.plugin).collect())).collect(),
             plugin_versions: lo.plugins.iter().map(|p| p.header.version).collect(),

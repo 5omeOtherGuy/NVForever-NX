@@ -106,6 +106,7 @@ mod man_on_fire;
 mod npc_doors;
 mod null_call_context;
 mod nvse_itr2;
+mod itr_actor_cover;
 mod nvse_stubs_batch1;
 mod nvse_stubs_batch3;
 mod nvsescript;

@@ -147,6 +147,7 @@ pub mod nvse_console;
 pub mod nvse_lists;
 pub mod nvse_anh;
 pub mod nvse_itr1;
+mod itr_cover;
 pub mod nvse_itr2;
 pub mod nav_ask;
 pub mod nvse_jippp;

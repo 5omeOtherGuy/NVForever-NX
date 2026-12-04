@@ -1231,6 +1231,7 @@ version = "0.9.0"
 dependencies = [
  "fnv-esm",
  "fnv-install",
+ "fnv-nav",
  "fnv-save",
  "fnv-script",
  "fnv-sim",

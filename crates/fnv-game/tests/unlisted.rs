@@ -494,7 +494,7 @@ fn batch_four_answers() {
         assert_eq!(n(&mut g, call), want, "{call}");
     }
     assert_eq!(n(&mut g, "ar_Size (PlayerREF.GetEligiblePerksEx PlayerREF)"), 0.0);
-    assert_eq!(n(&mut g, "ar_Size (NpcRef.GetActorCoverInfo)"), 0.0);
+    assert_eq!(n(&mut g, "ar_Size (NpcRef.GetActorCoverInfo)"), 5.0);
 }
 
 // ---- #2326, batch 5: JIP ----

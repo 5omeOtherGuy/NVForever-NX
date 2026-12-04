@@ -433,9 +433,17 @@ impl Game<'_> {
     /// conditions not asked: for flag entry points whose entries have none (Jury Rigging),
     /// where only a shared borrow of the game is at hand.
     pub fn holds_entry_point(&self, actor: FormId, point: u8) -> bool {
-        self.held_perks(actor).into_iter().any(|(perk, rank)| {
+        self.holding_entry_point(actor, point).is_some()
+    }
+
+    pub(crate) fn holding_entry_point(&self, actor: FormId, point: u8) -> Option<FormId> {
+        let matches = |perk, rank: u8| {
             self.perk_def(perk).is_some_and(|d| d.entries.iter().any(|e| matches!(&e.effect, PerkEffect::EntryPoint(ep) if ep.point == point) && e.rank < rank.max(1)))
-        })
+        };
+        if actor == FormId::PLAYER_REF {
+            return self.player.perks.iter().find_map(|(&perk, &rank)| matches(perk, rank).then_some(perk));
+        }
+        self.held_perks(actor).into_iter().find_map(|(perk, rank)| matches(perk, rank).then_some(perk))
     }
 
     /// Whether the player's entries of a flag entry point (Set 1: Silent Running, Long
@@ -594,7 +602,24 @@ impl Game<'_> {
             };
             (e.priority, pos, *p)
         });
+        if !found.is_empty() && self.itr_entry_point_listening() {
+            let filter = tabs.iter().copied().flatten().find(|f| f.0 != 0);
+            for &(perk, _) in &found {
+                self.itr_entry_point(actor, point, perk, filter);
+            }
+        }
         found
+    }
+
+    /// Dispatch an entry already selected by the game (ext-itr.md §10).
+    /// Callers check the listener before walking their results or building arguments.
+    pub(crate) fn itr_entry_point(&mut self, actor: FormId, point: u8, perk: FormId, filter: Option<FormId>) {
+        use fnv_script::vm::XVal;
+        self.dispatch_event(
+            "ITR:OnEntryPoint",
+            vec![XVal::Ref(perk.0), XVal::Num(f64::from(point)), XVal::Ref(actor.0), XVal::Ref(filter.map_or(0, |f| f.0))],
+            Some(actor),
+        );
     }
 
     /// The number entries of `point` that apply to `actor` with the argument tabs `tabs`

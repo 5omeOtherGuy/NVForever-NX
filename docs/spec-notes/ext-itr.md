@@ -142,6 +142,41 @@ another function is indeterminate, without one the game's own condition answers 
 [documented]. Requirements are combined with their OR flags as conditions are
 (`cond::combine`); when they fail, each failed condition is a blocker [hypothesis].
 
+### ITR:OnEntryPoint (#5705)
+
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [documented] The public description lists “ref perk, int entryPointID,
+  ref actor, ref filterForm”. The GECK page says the filter can be
+  “0 when the entry point has no filter” and dates the event to 1.0.0.
+  [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922?tab=description)
+  · [GECK OnEntryPoint](https://geckwiki.com/index.php?title=ITR%3AOnEntryPoint)
+
+- [observed] On 2026-12-04, after a fresh `coc GSProspectorSaloonInterior`
+  in Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9
+  (`0x06040090`), and `itr-nvse` 20300 (2.3.0),
+  `SetEventHandler "ITR:OnEntryPoint"` returned 1.0. PR #5742 contains
+  the `itr230.register.ITR:OnEntryPoint` step in
+  `tools/capture/jip-probes/itr230.steps.json`.
+  Callback timing, arguments and Jury Rigging dispatch remain unprobed.
+
+- [design] Dispatch once per matching, condition-passing entry in evaluation
+  order, after selection and before the caller uses the result. Unowned ranks,
+  failed conditions and ownership-only checks emit no notification. Activate
+  choices report each eligible choice when evaluated.
+- [design] Use the first supplied nonzero argument-tab form as the filter,
+  with the activation target as the filter for activate choices. The actor is
+  the calling reference and the owner-condition target is separate.
+- [design] Leave the current selection intact if a callback edits perks. A
+  nested entry-point evaluation while one of these callbacks is running
+  evaluates normally and suppresses the nested notification. Build event
+  arguments only when a handler is registered.
+
+- [design] The shared Pip-Boy repair-list query reports its first matching
+  owned Has Jury Rigging perk on the next game tick, with the item being
+  repaired as the filter. It uses the same listener and recursion checks
+  as other entry points, and the existing admission rule remains in effect.
+
 ## 11. Recipes, containers, references, menus (batch 2)
 
 | Function | NVForever |

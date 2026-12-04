@@ -211,7 +211,11 @@ impl crate::game::Game<'_> {
     /// Rigging (Has Jury Rigging) every `carried` item [`jury_rigs`] allows.
     pub fn player_repair_list(&self, item: FormId, carried: impl IntoIterator<Item = FormId>) -> Vec<FormId> {
         let mut list = crate::functions::repair_list(self, item);
-        if self.holds_entry_point(FormId::PLAYER_REF, crate::perks::HAS_JURY_RIGGING) {
+        if let Some(perk) = self.holding_entry_point(FormId::PLAYER_REF, crate::perks::HAS_JURY_RIGGING) {
+            // The Pip-Boy reads this list through a shared borrow. Deliver the result on the game tick.
+            if self.itr_entry_point_listening() {
+                self.repair_entry_events.lock().expect("repair entry event lock").push((perk, item));
+            }
             for c in carried {
                 if !list.contains(&c) && jury_rigs(item, c, |i| self.jury_kind(i)) {
                     list.push(c);

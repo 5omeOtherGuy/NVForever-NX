@@ -571,8 +571,8 @@ impl AtmospherePreset {
 /// and before `ImageSpaceGrade` [design]. `file: None` or `strength == 0.0` is an exact no-op.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LutPreset {
-    /// Relative `.cube` path inside `<NVForever home>\Tonemapping\` (validated against
-    /// absolute paths and `..` traversal).
+    /// Relative `.cube` path inside `<NVForever home>\Tonemapping\`, `/`-separated (checked
+    /// by `lut::validate_lut_rel_path`, the same on every platform).
     pub file: Option<String>,
     /// Blend strength in `0..=1` (`0` off, `1` full LUT; defaults to `1.0` when `file` is set).
     pub strength: f32,

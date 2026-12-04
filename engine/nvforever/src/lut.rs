@@ -35,7 +35,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use half::f16;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::time::SystemTime;
 
 use crate::FlyCam;
@@ -222,43 +222,66 @@ fn parse_triple(s: &str, line_no: usize, label: &str) -> Result<[f32; 3], String
     Ok([parse_f(a)?, parse_f(b)?, parse_f(c)?])
 }
 
-/// Validate a relative `.cube` path referenced from `[lut] file` in a preset file.
-/// Rejects empty strings, absolute paths, drive prefixes, parent directory traversal (`..`),
-/// and non-`.cube` extensions so shared presets can only read LUTs inside `<home>\Tonemapping\`.
+/// Validate a relative `.cube` path referenced from `[lut] file` in a preset file and return
+/// it with `/` separators. Only the string is looked at, the same way on every platform
+/// (no `Path` parsing, which differs between Windows and Unix), so a shared preset can only
+/// name a file inside `<home>\Tonemapping\` [design]. Refused: an empty path, a leading
+/// separator (root or UNC), any `:` (drive letters, NTFS alternate data streams), the
+/// characters Windows refuses in names (`< > " | ? *`), control characters, empty, `.` and
+/// `..` segments (with both `/` and `\` as separators), a segment ending in a dot or a space,
+/// a segment whose stem is a Windows device name, and a name not ending in `.cube`.
 pub fn validate_lut_rel_path(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.is_empty() {
         return Err("lut.file is empty".into());
     }
-    let normalized = trimmed.replace('\\', "/");
-    let path = Path::new(&normalized);
-    if path.is_absolute() {
-        return Err("lut.file must be a relative path inside the Tonemapping folder".into());
+    if let Some(c) = raw.chars().find(|c| c.is_control()) {
+        return Err(format!("lut.file holds a control character (U+{:04X})", u32::from(c)));
     }
-    let mut clean_parts = Vec::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(seg) => {
-                let s = seg.to_str().ok_or_else(|| "lut.file is not valid UTF-8".to_string())?;
-                if s.is_empty() {
-                    continue;
-                }
-                clean_parts.push(s);
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err("lut.file must stay inside the Tonemapping folder (no '..' or root paths)".into());
-            }
+    if raw.contains(':') {
+        return Err("lut.file must not contain ':' (no drive letters or alternate data streams)".into());
+    }
+    if let Some(c) = raw.chars().find(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*')) {
+        return Err(format!("lut.file must not contain '{c}'"));
+    }
+    if raw.starts_with(['/', '\\']) {
+        return Err("lut.file must be a relative path inside the Tonemapping folder (no leading separator)".into());
+    }
+    let segments: Vec<&str> = raw.split(['/', '\\']).collect();
+    for seg in &segments {
+        if seg.is_empty() {
+            return Err("lut.file has an empty path segment".into());
+        }
+        if *seg == "." || *seg == ".." {
+            return Err("lut.file must stay inside the Tonemapping folder (no '.' or '..' segments)".into());
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return Err(format!("lut.file segment '{seg}' ends in a dot or a space"));
+        }
+        if is_windows_device_name(seg) {
+            return Err(format!("lut.file segment '{seg}' is a reserved device name"));
         }
     }
-    if clean_parts.is_empty() {
-        return Err("lut.file is empty".into());
-    }
-    let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cube"));
+    let name = segments.last().copied().unwrap_or_default();
+    let ext_ok = name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("cube"));
     if !ext_ok {
-        return Err("lut.file must end in .cube".into());
+        return Err("lut.file must name a .cube file".into());
     }
-    Ok(clean_parts.join("/"))
+    Ok(segments.join("/"))
+}
+
+/// Whether a path segment's stem (the part before its first dot, trailing spaces dropped) is
+/// a Windows device name: CON, PRN, AUX, NUL, COM1-9, LPT1-9 in any case [documented:
+/// Microsoft Learn, "Naming Files, Paths, and Namespaces"]. COM0/LPT0 and the superscript
+/// digit forms are refused as well [design: stricter than needed costs nothing].
+fn is_windows_device_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment).trim_end_matches(' ');
+    if ["CON", "PRN", "AUX", "NUL"].iter().any(|d| stem.eq_ignore_ascii_case(d)) {
+        return true;
+    }
+    let (Some(prefix), Some(digit)) = (stem.get(..3), stem.get(3..)) else { return false };
+    let mut digit = digit.chars();
+    (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+        && matches!((digit.next(), digit.next()), (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None))
 }
 
 /// Read and parse a `.cube` file under `base_dir` (`<home>\Tonemapping\`), verifying that a
@@ -666,20 +689,92 @@ LUT_3D_SIZE 2
     }
 
     #[test]
-    fn rejects_invalid_cube_luts_and_path_traversal() {
+    fn rejects_invalid_cube_luts() {
         assert!(CubeLut::parse("LUT_1D_SIZE 32\n0 0 0\n").unwrap_err().contains("1D"));
         assert!(CubeLut::parse("LUT_3D_SIZE 1\n0 0 0\n").unwrap_err().contains("out of range"));
         assert!(CubeLut::parse("LUT_3D_SIZE 66\n").unwrap_err().contains("out of range"));
         assert!(CubeLut::parse("LUT_3D_SIZE 2\n0 0 0\n").unwrap_err().contains("expected 8"));
         assert!(CubeLut::parse("DOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").is_err());
+    }
 
-        assert_eq!(validate_lut_rel_path("mojave.cube").unwrap(), "mojave.cube");
-        assert_eq!(validate_lut_rel_path("luts\\warm.CUBE").unwrap(), "luts/warm.CUBE");
-        assert!(validate_lut_rel_path("").is_err());
-        assert!(validate_lut_rel_path("../secret.cube").is_err());
-        assert!(validate_lut_rel_path("C:\\Windows\\a.cube").is_err());
-        assert!(validate_lut_rel_path("/etc/a.cube").is_err());
-        assert!(validate_lut_rel_path("not_a_lut.toml").is_err());
+    #[test]
+    fn lut_paths_are_checked_the_same_on_every_platform() {
+        // Accepted, normalised to '/'.
+        for (raw, clean) in [
+            ("mojave.cube", "mojave.cube"),
+            ("luts\\warm.CUBE", "luts/warm.CUBE"),
+            ("a/b\\c.Cube", "a/b/c.Cube"),
+            ("Film Looks/Warm v2.cube", "Film Looks/Warm v2.cube"),
+            ("\u{fc}ber.cube", "\u{fc}ber.cube"),
+            ("console.cube", "console.cube"),
+            ("COM10.cube", "COM10.cube"),
+            ("nul-ish.cube", "nul-ish.cube"),
+            (".hidden/a.cube", ".hidden/a.cube"),
+        ] {
+            assert_eq!(validate_lut_rel_path(raw).as_deref(), Ok(clean), "{raw:?} should be accepted");
+        }
+        // Refused, one group per rule.
+        let refused = [
+            // Empty.
+            "",
+            // Leading separator: root, Windows root, UNC.
+            "/etc/a.cube",
+            "\\a.cube",
+            "\\\\server\\share\\a.cube",
+            // ':' anywhere: drive letters, drive-relative, alternate data streams.
+            "C:\\Windows\\a.cube",
+            "C:/a.cube",
+            "C:a.cube",
+            "ab:c.cube",
+            "a.cube:stream",
+            // Characters Windows refuses in names.
+            "a?.cube",
+            "a*.cube",
+            "a|b.cube",
+            "a<b>.cube",
+            "a\"b.cube",
+            // Control characters.
+            "a\u{0}.cube",
+            "a\tb.cube",
+            "a\u{7f}.cube",
+            "a\u{85}.cube",
+            // Empty, '.' and '..' segments, with either separator.
+            "a//b.cube",
+            "a\\\\b.cube",
+            "luts/",
+            "./a.cube",
+            "a/./b.cube",
+            "../secret.cube",
+            "a\\..\\..\\b.cube",
+            "a/../b.cube",
+            // A segment ending in a dot or a space.
+            "dir./a.cube",
+            "dir /a.cube",
+            "a.cube.",
+            "a.cube ",
+            // Windows device names as a segment stem, any case.
+            "NUL.cube",
+            "con.cube",
+            "Aux.CUBE",
+            "prn.x.cube",
+            "CON .cube",
+            "luts/NUL/a.cube",
+            "COM1.cube",
+            "lpt9.cube",
+            "com0.cube",
+            "COM\u{b9}.cube",
+            "LPT\u{b3}.cube",
+            // Not a .cube file.
+            "not_a_lut.toml",
+            "a.cube.txt",
+            "a.CUB",
+            ".cube",
+            "cube",
+            "luts/a",
+        ];
+        for raw in refused {
+            assert!(validate_lut_rel_path(raw).is_err(), "{raw:?} should be refused");
+        }
     }
 
     #[test]

@@ -334,7 +334,9 @@ expect = [
   { re = 'pipeline cache: read (?P<n>\d+) bytes from', range = [1, 134217728], label = "the driver's pipeline cache of the run before is read, its checksum matching" },
   { re = 'pipeline list: \d+ listed; by the screen.s end \d+ built from it, (?P<n>\d+) of the', range = [1, 100000], label = "the start's screen takes pipelines built from the list" },
 ]
-forbid = ["composed shaders: not saved", "pipeline cache: not saved", "pipeline list: not saved", "Caught rendering error", "Mismatched pop_error_scope"]
+# "pipeline cache: cleared": the run before was this build and ended normally, so its stamp
+# matches and its warm-up mark is gone (#5480); a clear here would cost every start its cache.
+forbid = ["composed shaders: not saved", "pipeline cache: not saved", "pipeline list: not saved", "Caught rendering error", "Mismatched pop_error_scope", "pipeline cache: cleared"]
 
 [[scenario]]
 name = "gpu-sheds-over-budget"

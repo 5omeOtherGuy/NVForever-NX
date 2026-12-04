@@ -625,6 +625,77 @@ fn build_cubemaps(params: IblParams) -> (Image, Image) {
     )
 }
 
+/// One row of [`clear_day_sun_sky_ratio`]: what the sun and the outdoor sky cube each give a
+/// level surface, in the units the surface shader works in divided by [`light_unit`] (the
+/// light level of a 1.0 colour; it cancels in the ratio).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct SunSkyRatio {
+    /// The sun's light on the surface: `L_o / albedo` from the directional light.
+    sun: Vec3,
+    /// The sky cube's diffuse light on the surface: `L_o / albedo` from the environment map.
+    sky: Vec3,
+    /// `luma(sun) / luma(sky)`: the direct-to-diffuse ratio on a horizontal surface, the same
+    /// whether taken as irradiance or as the radiance a white Lambert surface sends back.
+    ratio: f32,
+}
+
+/// Measures the sun-to-sky light ratio on a horizontal surface on a clear day (clearness 1.0)
+/// with the sun at `elevation_deg`, as Physical lighting has it now; a measurement, changing
+/// nothing. Assumed: the weather's sunlight a neutral grey of luminance 0.75, which makes
+/// `SkyState::physical_sun_color` (sky.rs) the bare physical transmittance (its weather
+/// attenuation `luma / 0.75` is 1, its physical weight at clearness 1 is 1); a neutral grey
+/// Ambient of 0.14 (it does not reach the upward irradiance by day: the fill is zero once
+/// `day_vis` is 1 and the ground lobe lies below the horizon); no image space (Sunlight Dimmer
+/// scale 1), no screen modifier, the default lighting preset and no lightning.
+///
+/// The units, per unit albedo of a level surface:
+/// - Sun: sky.rs `update_sky` gives the light `full = π · light_unit() · sun_scale · sun_mod`
+///   (sky.rs:3071) and `sun_illuminance` (sky.rs:3231) makes the illuminance `full · min(y /
+///   sin HORIZON_FADE, 1) · SUN_SHARE · PHYSICAL_SUN_GAIN`; its colour is the physical sun
+///   colour (sky.rs:3166). Bevy premultiplies colour by illuminance (bevy_pbr render/light.rs
+///   :2558) and the surface returns `albedo · Fd · N·L · colour · E`, with `Fd` about Lambert's
+///   1/π (render/pbr_lighting.wesl `Fd_Burley`, :514; `directional_light`, :846). Per albedo
+///   and per `light_unit`: `colour · E · y / (π · light_unit)`.
+/// - Sky: the environment map's intensity is `light_unit()` (`update_physical_ibl`, at the
+///   default preset), the diffuse cube sample is multiplied by it (light_probe/
+///   environment_map.wesl :260-264) and the surface returns `kD · irradiance`
+///   (environment_map.wesl :380-383), with no 1/π: the cube holds irradiance / π, which is
+///   what `convolve_diffuse` computes (a cosine-weighted average, with the 0.85 diffuse
+///   boost of `eval_diffuse_sky`). Per albedo and per `light_unit`: `convolve_diffuse(up)`.
+///
+/// Both are irradiance / π, so their ratio is the direct-horizontal to diffuse-horizontal
+/// irradiance ratio a pyranometer pair would read.
+#[cfg(test)]
+fn clear_day_sun_sky_ratio(elevation_deg: f32) -> SunSkyRatio {
+    use std::f32::consts::PI;
+    let (sin_e, cos_e) = elevation_deg.to_radians().sin_cos();
+    let sun_dir = Vec3::new(0.0, sin_e, -cos_e);
+    let clearness = 1.0;
+    // SkyState::physical_sun_color with a grey 0.75 sunlight: weather_atten 1, phys_weight 1.
+    let sun_color = crate::sky::physical_sun_transmittance(
+        crate::atmo_luts::ATMO_RE + crate::atmo_luts::ATMO_H0,
+        sun_dir.y,
+        crate::sky::physical_mie_coeff(clearness) * 1.11,
+    );
+    let full = PI * light_unit();
+    let illuminance = crate::sky::sun_illuminance(sun_dir.y, full, 1.0, true);
+    let sun = sun_color * (illuminance * sun_dir.y / (PI * light_unit()));
+    let env = CompiledEnvironment::new(IblParams::Outdoors {
+        zenith: Vec3::new(0.10, 0.25, 0.70),
+        mid: Vec3::new(0.25, 0.40, 0.65),
+        horizon: Vec3::new(0.60, 0.58, 0.52),
+        ambient: Vec3::splat(0.14),
+        sun_color,
+        sun_dir,
+        flash: Vec3::ZERO,
+        clearness,
+    });
+    let sky = convolve_diffuse(&env, Vec3::Y);
+    let ratio = luma(sun) / luma(sky).max(1e-9);
+    SunSkyRatio { sun, sky, ratio }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CubemapSubresource {
     face: u32,
@@ -1263,6 +1334,37 @@ mod tests {
                 phys.x, phys.y, phys.z, luma(phys), flat.x, flat.y, flat.z, up.x, up.y, up.z, luma(up), env.ground.x, env.ground.y, env.ground.z
             );
             assert!(up.is_finite() && env.ground.is_finite() && gain.is_finite());
+        }
+    }
+    /// The sun-to-sky light ratio on a level surface on a clear day, as Physical lighting has it
+    /// (`clear_day_sun_sky_ratio`; run with `-- --nocapture` for the table). A measurement: it
+    /// asserts only that the ratio is positive and finite, not a target.
+    ///
+    /// For comparison, a real clear sky's direct-beam irradiance on a horizontal surface over
+    /// its diffuse irradiance [hypothesis: from the usual clear-sky diffuse fraction of global
+    /// horizontal irradiance, about 10-20 % with the sun high and 50 % or more near the horizon,
+    /// as clear-sky radiation models and pyranometer records give it; the numbers below are
+    /// remembered ranges, not taken from a cited table; dry desert air sits at the high end]:
+    /// 5° about 0.3-1, 10° about 1-2, 20° about 2-4, 40° about 4-7, 60° about 5-9, 80° about
+    /// 6-10.
+    #[test]
+    fn clear_day_sun_to_sky_ratio_table() {
+        println!("elevation | sun on level ground (lum) | sky on level ground (lum) | ratio");
+        for elevation in [5.0f32, 10.0, 20.0, 40.0, 60.0, 80.0] {
+            let r = clear_day_sun_sky_ratio(elevation);
+            println!(
+                "{elevation:>4.0} deg | {:.3} {:.3} {:.3} ({:.3}) | {:.4} {:.4} {:.4} ({:.4}) | {:.2}",
+                r.sun.x,
+                r.sun.y,
+                r.sun.z,
+                luma(r.sun),
+                r.sky.x,
+                r.sky.y,
+                r.sky.z,
+                luma(r.sky),
+                r.ratio
+            );
+            assert!(r.ratio.is_finite() && r.ratio > 0.0, "{elevation} deg: {r:?}");
         }
     }
 }

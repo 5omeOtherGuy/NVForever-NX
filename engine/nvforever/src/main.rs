@@ -42,6 +42,7 @@ mod fos_start;
 mod reports;
 mod native_crash;
 mod exit_watch;
+mod log_queue;
 mod run_end;
 #[cfg(target_os = "linux")]
 mod native_crash_unix;
@@ -3013,6 +3014,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
     dlss::shutdown();
+    // The log lines still queued (log_queue.rs): the writer threads end with the process.
+    crash::flush_logs();
     exit
 }
 

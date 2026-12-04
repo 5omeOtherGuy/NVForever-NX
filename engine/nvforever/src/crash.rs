@@ -51,9 +51,11 @@ use bevy::log::tracing_subscriber;
 use bevy::log::BoxedLayer;
 use bevy::prelude::*;
 use std::fs::File;
-use std::io::{LineWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
+
+use crate::log_queue::Lines;
 
 /// Run logs kept in the logs folder, the newest ones [our choice].
 pub const KEEP_LOGS: usize = 10;
@@ -63,10 +65,23 @@ pub const CLEAN_EXIT: &str = "run log: the game exited normally";
 /// Written when the game stops before it starts (a bad argument, data that cannot be read).
 const ERROR_EXIT: &str = "run log: the game stopped at the start:";
 
-/// The run log, once opened: its path and the writer the log layer takes.
+/// The run log, once opened: its path and its lines, written off the logging thread
+/// (log_queue.rs, #5398).
 struct RunLog {
     path: PathBuf,
-    writer: Mutex<Option<LineWriter<File>>>,
+    lines: Lines<File>,
+}
+
+/// The console's lines, written off the logging thread as the run log's are.
+static CONSOLE: LazyLock<Lines<std::io::Stderr>> = LazyLock::new(|| Lines::new(std::io::stderr(), "nvf-console-log"));
+
+/// Everything logged so far written out to the run log and the console, here and now: before
+/// the process ends (`main`'s end, a handoff's `exit`), whose threads end with it.
+pub fn flush_logs() {
+    if let Some(log) = RUN_LOG.get() {
+        log.lines.drain();
+    }
+    CONSOLE.drain();
 }
 
 static RUN_LOG: OnceLock<RunLog> = OnceLock::new();
@@ -292,7 +307,7 @@ pub fn install(data: &Path, previous_running: bool) {
     }
     match File::create(&path) {
         Ok(f) => {
-            let _ = RUN_LOG.set(RunLog { path: path.clone(), writer: Mutex::new(Some(LineWriter::new(f))) });
+            let _ = RUN_LOG.set(RunLog { path: path.clone(), lines: Lines::new(f, "nvf-run-log") });
             // How this process ends, when nothing in it sees that (exit_watch.rs), and
             // when something outside ends it (run_end.rs).
             crate::exit_watch::start(&path);
@@ -383,14 +398,14 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
 
 /// An allocation of `size` bytes failed: a line in the run log, written straight to the
 /// file. Nothing here allocates (there is no memory), and the log's lock is never waited on
-/// (the failing allocation can be the log's own).
+/// (the failing allocation can be the log's own). Lines still queued for the writer thread
+/// (log_queue.rs) are left to it: writing them would allocate, so they may follow this one.
 fn alloc_failed(size: usize) {
     if ALLOC_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= ALLOC_FAIL_LINES {
         return;
     }
     let Some(log) = RUN_LOG.get() else { return };
-    let Ok(mut w) = log.writer.try_lock() else { return };
-    if let Some(f) = w.as_mut() {
+    let _ = log.lines.try_out_only(|f| {
         let t = now_secs();
         let (y, m, d) = civil_from_days((t / 86_400) as i64);
         let s = t % 86_400;
@@ -402,7 +417,7 @@ fn alloc_failed(size: usize) {
             s % 60
         );
         let _ = f.flush();
-    }
+    });
 }
 
 /// A line in the run log at once, written straight to the file and flushed, from any
@@ -413,18 +428,20 @@ pub(crate) fn write_now(level: &str, target: &str, text: &str) {
     let line = format!("{}  {level} {target}: {text}", stamp(now_secs()));
     if let Some(log) = RUN_LOG.get() {
         for _ in 0..40 {
-            if let Ok(mut w) = log.writer.try_lock() {
-                if let Some(f) = w.as_mut() {
-                    let _ = writeln!(f, "{line}");
-                    let _ = f.flush();
-                }
+            let written = log.lines.try_with_out(|f| {
+                let _ = writeln!(f, "{line}");
+                let _ = f.flush();
+            });
+            if written.is_some() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
     // And the console, as the log's other lines (a closed console only fails the write).
-    let _ = writeln!(std::io::stderr(), "{line}");
+    if CONSOLE.try_with_out(|e| writeln!(e, "{line}")).is_none() {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
 }
 
 /// The words Bevy logs when wgpu reports the device lost, before the reason and wgpu's
@@ -538,26 +555,30 @@ pub fn console_layer(_app: &mut App) -> Option<bevy::log::BoxedFmtLayer> {
 
 /// A line to the console, redacted (this crate's `eprintln!`, main.rs).
 pub fn eprint_line(args: std::fmt::Arguments<'_>) {
-    let _ = writeln!(std::io::stderr(), "{}", redact(&args.to_string()));
+    let text = redact(&args.to_string()).into_owned();
+    let _ = CONSOLE.with_out(|e| writeln!(e, "{text}"));
 }
 
-/// One write to the console, redacted (the layer writes each line whole).
+/// One write to the console (the layer writes each line whole): queued, and redacted by the
+/// console's writer thread (log_queue.rs). A lost device is noted here, at once.
 struct ConsoleWriter;
 
 impl Write for ConsoleWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let text = String::from_utf8_lossy(buf);
-        note_device_lost(&text);
-        std::io::stderr().write_all(redact(&text).as_bytes())?;
+        note_device_lost(&String::from_utf8_lossy(buf));
+        CONSOLE.push(buf);
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stderr().flush()
+        // The writer thread flushes each batch; waiting for it here would put the write
+        // back on the logging thread.
+        Ok(())
     }
 }
 
-/// One write to the run log, redacted (the layer makes one per line).
+/// One write to the run log (the layer makes one per line): folded, queued, and redacted by
+/// the run log's writer thread (log_queue.rs).
 struct RunLogWriter(&'static RunLog);
 
 /// The last line written to the run log without its time stamp, and how many times it came
@@ -596,22 +617,19 @@ fn fold<'a>(last: &mut (String, u64), line: &'a str) -> Option<std::borrow::Cow<
 
 impl Write for RunLogWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let raw = String::from_utf8_lossy(buf);
-        let text = redact(&raw);
-        let Some(out) = fold(&mut LAST_LINE.lock().unwrap_or_else(|e| e.into_inner()), &text) else {
-            return Ok(buf.len());
-        };
-        // A panic while the lock was held must not stop the log.
-        let mut w = self.0.writer.lock().unwrap_or_else(|e| e.into_inner());
-        match w.as_mut() {
-            Some(f) => f.write_all(out.as_bytes()).map(|()| buf.len()),
-            None => Ok(buf.len()),
+        let text = String::from_utf8_lossy(buf);
+        // Held while queueing, so lines are queued in the order they were folded. A panic
+        // while the lock was held must not stop the log.
+        let mut last = LAST_LINE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(out) = fold(&mut last, &text) {
+            self.0.lines.push(out.as_bytes());
         }
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        let mut w = self.0.writer.lock().unwrap_or_else(|e| e.into_inner());
-        w.as_mut().map_or(Ok(()), |f| f.flush())
+        // As the console's: the writer thread flushes each batch.
+        Ok(())
     }
 }
 
@@ -661,13 +679,19 @@ fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>) -> Vec<
 pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>>) {
     let dump = dump.map(|p| redact(&p.display().to_string()).into_owned());
     let lines = native_lines(code, dump.as_deref(), at);
-    // The console too (stderr is not locked by the log plugin): the smoke runner reads it.
-    for line in &lines {
-        let _ = writeln!(std::io::stderr(), "{line}");
+    // The console too, after its queued lines when they can be had at once: the smoke runner
+    // reads it.
+    let to_console = |e: &mut dyn Write| {
+        for line in &lines {
+            let _ = writeln!(e, "{line}");
+        }
+    };
+    if CONSOLE.try_with_out(|e| to_console(e)).is_none() {
+        to_console(&mut std::io::stderr());
     }
     let Some(log) = RUN_LOG.get() else { return };
-    let Ok(mut w) = log.writer.try_lock() else { return };
-    if let Some(f) = w.as_mut() {
+    // After the lines still queued for the writer thread (log_queue.rs).
+    let _ = log.lines.try_with_out(|f| {
         // A line still being repeated when the crash came: its count, which `fold` writes
         // only when a different line arrives. (A run killed from outside still loses it.)
         if let Ok(mut last) = LAST_LINE.try_lock() {
@@ -681,16 +705,16 @@ pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>
         }
         crate::events_log::flush();
         let _ = f.flush();
-    }
+    });
 }
 
 /// The game stops before the log plugin is up: the reason goes into the run log.
 pub fn early_exit(why: &str) {
     let Some(log) = RUN_LOG.get() else { return };
-    let mut w = log.writer.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = w.as_mut() {
+    log.lines.with_out(|f| {
         let _ = writeln!(f, "{ERROR_EXIT} {}", redact(why));
-    }
+        let _ = f.flush();
+    });
 }
 
 /// A reason the game stops at the start that the player must see (a damaged archive): a
@@ -794,11 +818,9 @@ fn set_hook() {
             None => error!("panic on thread '{thread}' at {location}: {message} (no logs folder for a crash report)"),
         }
         crate::events_log::flush();
-        if let Some(l) = RUN_LOG.get() {
-            if let Some(f) = l.writer.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                let _ = f.flush();
-            }
-        }
+        // The queued lines, this panic's among them, written before the console's panic
+        // lines below and before a lost device ends the process.
+        flush_logs();
         // What Rust's default hook prints to the console, redacted: the default hook itself
         // would print the message and backtrace with the home folder in them. Kept (rather
         // than only the `error!` line) because it says the panic before the log plugin is

@@ -22,6 +22,9 @@ use std::sync::Arc;
 #[path = "carry/nav_presence.rs"]
 mod nav_presence;
 
+#[path = "carry/use_weapon_heading.rs"]
+mod use_weapon_heading;
+
 // ---- plugin builders ---------------------------------------------------------------
 
 fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
@@ -188,6 +191,11 @@ const R_SB_ALL: u32 = 0x894;
 const R_SB_WANDER: u32 = 0x895;
 const R_SB_OBJECTS: u32 = 0x896;
 const R_SB_OBJECTS_2: u32 = 0x897;
+// Two sandboxers near C whose only choice is an idle marker (IdleC; #5499).
+const P_SB_MARKERS: u32 = 0xF30;
+const N_SB_MARKERS: u32 = 0xF31;
+const R_SB_MARKERS_1: u32 = 0xF32;
+const R_SB_MARKERS_2: u32 = 0xF33;
 const R_SB_NOTHING: u32 = 0x898;
 const R_TO_CHAIR: u32 = 0x899;
 const R_SLEEP_C: u32 = 0x89A;
@@ -309,6 +317,7 @@ fn plugin_bytes() -> Vec<u8> {
         pack_with(P_SB_OBJECTS, "SandboxObjects", 0, SANDBOX, type_flags::NO_WANDERING | type_flags::NO_EATING | type_flags::NO_SLEEPING, (0, MARK_C, 450), None),
         pack_with(P_SB_NOTHING, "SandboxNothing", 0, SANDBOX, NO_OBJECTS | type_flags::NO_WANDERING, (0, MARK_C, 450), None),
         pack(P_TO_CHAIR, "TravelToChair", 0, TRAVEL, (0, CHAIR_C, 0), None),
+        pack_with(P_SB_MARKERS, "SandboxMarkersOnly", 0, SANDBOX, type_flags::NO_WANDERING | type_flags::NO_EATING | type_flags::NO_SLEEPING | type_flags::NO_FURNITURE | type_flags::NO_CONVERSATION, (0, MARK_C, 450), None),
         pack(P_SLEEP_C, "SleepInC", 0, SLEEP, (1, CELL_C, 0), None),
         pack(P_STEADY, "TravelToBInCombat", flags::MUST_REACH_LOCATION | flags::CONTINUE_DURING_COMBAT, TRAVEL, (0, MARK_B, 0), None),
         pack(P_SB_D, "SandboxInD", 0, SANDBOX, (0, MARK_D, 450), None),
@@ -348,6 +357,7 @@ fn plugin_bytes() -> Vec<u8> {
         npc(N_SB_ALL, "Idler", &[P_SB_ALL]),
         npc(N_SB_WANDER, "Wanderer", &[P_SB_WANDER]),
         npc(N_SB_OBJECTS, "Sitter", &[P_SB_OBJECTS]),
+        npc(N_SB_MARKERS, "Idler", &[P_SB_MARKERS]),
         npc(N_SB_NOTHING, "Statue", &[P_SB_NOTHING]),
         npc(N_TO_CHAIR, "ChairUser", &[P_TO_CHAIR]),
         npc(N_SLEEP_C, "Sleeper", &[P_SLEEP_C]),
@@ -452,6 +462,8 @@ fn plugin_bytes() -> Vec<u8> {
         placed(b"ACHR", R_SB_WANDER, "WandererRef", N_SB_WANDER, [10480.0, 10520.0, 0.0], None),
         placed(b"ACHR", R_SB_OBJECTS, "SitterRef", N_SB_OBJECTS, [10520.0, 10480.0, 0.0], None),
         placed(b"ACHR", R_SB_OBJECTS_2, "Sitter2Ref", N_SB_OBJECTS, [10520.0, 10520.0, 0.0], None),
+        placed(b"ACHR", R_SB_MARKERS_1, "Idler1Ref", N_SB_MARKERS, [10480.0, 10480.0, 0.0], None),
+        placed(b"ACHR", R_SB_MARKERS_2, "Idler2Ref", N_SB_MARKERS, [10560.0, 10480.0, 0.0], None),
         placed(b"ACHR", R_SB_NOTHING, "StatueRef", N_SB_NOTHING, [10450.0, 10450.0, 0.0], None),
         placed(b"ACHR", R_TO_CHAIR, "ChairUserRef", N_TO_CHAIR, [10050.0, 10050.0, 0.0], None),
         placed(b"ACHR", R_SLEEP_C, "SleeperRef", N_SLEEP_C, [10050.0, 10950.0, 0.0], None),
@@ -5297,6 +5309,27 @@ fn an_arriving_sandboxer_is_already_at_what_it_chose() {
     assert_eq!(a.walker.travelled, 0.0);
     assert_eq!(a.using, arr.furniture);
     assert_eq!(a.using.is_some(), matches!(did[0], Doing::Sitting(_)));
+}
+
+/// One idle marker is one actor's: of two sandboxers put at their choice on the player's
+/// arrival, only one is on it (#5499: four of Vikki and Vance's residents put on one
+/// DefaultHumanIdleMarker), and it is kept for that one while it stands there.
+#[test]
+fn arriving_sandboxers_do_not_share_an_idle_marker() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_MARKERS_1, R_SB_MARKERS_2]);
+    let marker = [10500.0, 10250.0, 0.0];
+    let first = s.ai.arrive(&mut s.game, &s.nav, FormId(R_SB_MARKERS_1), &|_| true);
+    let second = s.ai.arrive(&mut s.game, &s.nav, FormId(R_SB_MARKERS_2), &|_| true);
+    let on = |s: &Sim, r: u32| dist(s.feet(r), marker) < 5.0;
+    assert!(on(&s, R_SB_MARKERS_1), "{first:?} {:?}", s.feet(R_SB_MARKERS_1));
+    assert!(!on(&s, R_SB_MARKERS_2), "both on the marker: {second:?}");
+    assert!(!doings(&s, R_SB_MARKERS_2).iter().any(|d| matches!(d, Doing::AtIdleMarker(_))), "{:?}", doings(&s, R_SB_MARKERS_2));
+    // Over the next minutes they never stand on it together.
+    for _ in 0..240 {
+        s.run(1.0);
+        assert!(!(on(&s, R_SB_MARKERS_1) && on(&s, R_SB_MARKERS_2)), "both on the marker");
+    }
 }
 
 #[test]

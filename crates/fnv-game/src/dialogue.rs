@@ -734,6 +734,13 @@ impl<'a> Game<'a> {
         self.open_dialogue(actor, topic, true).map(|(info, _)| info)
     }
 
+    /// A successful interaction with the woken actor fulfils its pending wake-and-talk.
+    pub(crate) fn consume_wake_talk(&mut self, actor: FormId) {
+        if self.wake_talk.is_some_and(|(woken, _)| woken == actor) {
+            self.wake_talk = None;
+        }
+    }
+
     fn open_dialogue(&mut self, actor: FormId, topic: Option<FormId>, forced: bool) -> Result<(FormId, Option<u32>), String> {
         let data = self.data;
         let dv = self.dialogue_view();
@@ -776,6 +783,7 @@ impl<'a> Game<'a> {
             self.dialogue_serial = self.dialogue_serial.wrapping_add(1);
             let serial = self.dialogue_serial;
             self.dialogue = Some(Conversation { actor, through, line: None, choices, topic_list: true, lines: 0, then: None, ending: false });
+            self.consume_wake_talk(actor);
             self.emit(EventKind::DialogueStarted { actor, topic });
             return Ok((first, Some(serial)));
         }
@@ -791,6 +799,7 @@ impl<'a> Game<'a> {
         // Through a talking activator a Goodbye greeting opens a conversation too, which
         // the line ends (`crate::talking_activators`).
         if !forced && through.is_none() && Some(topic) == data.greeting && dv.info(&info).is_some_and(|d| d.goodbye) {
+            self.consume_wake_talk(actor);
             self.extra.entry(actor).or_default().talked_to_pc = true;
             self.say_line(actor, listener, topic, info, LineKind::Greeting);
             return Ok((info, None));
@@ -801,6 +810,7 @@ impl<'a> Game<'a> {
         // [design, #2724] Opening by any route fulfils this actor's pending walk-up;
         // consume it before the first line's scripts can run (`Game::speak`).
         self.walk_up_greets.remove(&actor);
+        self.consume_wake_talk(actor);
         self.extra.entry(actor).or_default().talked_to_pc = true;
         self.emit(EventKind::DialogueStarted { actor, topic });
         self.speak(actor, topic, info);
@@ -996,6 +1006,7 @@ impl<'a> Game<'a> {
         if !def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
         }
+        self.softlock_seen.complete_line(info);
         for t in self.player.topics.learn(&def.add_topics) {
             self.emit(EventKind::TopicAdded { topic: t, by: Some(info) });
         }

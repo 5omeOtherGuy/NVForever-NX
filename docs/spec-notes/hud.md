@@ -1414,6 +1414,15 @@ the hand-built HUD (the default) keeps:
   the_default_font_stands_higher_and_font_9_takes_font_7s_line,
   every_font_has_its_own_line_and_pitch, a_texts_height_is_its_tallest_glyph_and_a_pitch_a_line,
   a_text_tiles_font_trait_sets_the_line_it_is_drawn_on}`.
+- [design, #5471] Publish the measured height of auto-sized text inside a
+  clipped runtime template row so its parent can size itself from its label.
+  Keep explicit heights and the width-only path for other HUD text. A static
+  heading can use its own height to move across the clip boundary. Scope the
+  row measurements to the current HUD when its mod tiles are rebuilt. A row
+  keeps ownership of its last measured height while clipping is disabled and
+  refreshes it when clipping resumes if the label changed in the meantime.
+  Ownership follows the engine's last height-trait write serial. An explicit
+  write takes ownership away even when it writes the same numeric height.
 - Tests: `hud::{the_last_action_point_tick_stands_clear_of_the_upright,
   the_compass_keeps_the_heading_at_the_triangle, the_pieces_stand_inside_their_brackets}`,
   `compass_strip::{the_window_fades_out_at_its_right_end,

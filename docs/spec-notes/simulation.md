@@ -35,7 +35,14 @@ not visible in the data and stays **[hypothesis]** until the in-game captures of
   DNAM `projectile` [documented: xEdit]); for 290 placed explosives exactly one weapon
   fires the base projectile — Frag Mine 219, Powder Charge 33, Satchel Charge 25, Plasma
   Mine 10, Bottlecap Mine 3, all with the Land Mine or Mine Drop animation type — and 7
-  use projectiles that several weapons fire [observed]. They are armed mines and charges;
+  use projectiles that several weapons fire [observed]: the Hoover Dam C-4 charges
+  (`VHDLegionOliverRangerC4Projectile`). The weapon a placed one becomes is its PROJ DATA's
+  Default Weapon Source when that is a weapon [documented: GECK wiki Projectile,
+  combat-rules.md §11; the C-4 charges name `WeapNVC4PlasticExplosive` 0x001221C1,
+  `MineFragProjectile` the frag mine 0x0000433C, observed], else the weapon that fires it,
+  of several the one from the projectile's own plugin, else the lowest FormID [our
+  choice, #5625: under Tale of Two Wastelands three "Frag Mine" weapons fire
+  `MineFragProjectile`]. They are armed mines and charges;
   the player's activation disarms one into that weapon, left lying where it was [owner
   2026-10-19; how they trigger, burn and go off: combat-rules.md §11a]. In game [observed 2026-10-08, `bl_placed_mines`, Nipton house 8,
   god mode on]: the four frag mines stayed enabled and did not move for 600 game loops
@@ -851,6 +858,10 @@ average either way, but 60–140 in the original. A container's CNTO count is ta
       game time) when the exit is slower, then with it still on the bed. One still
       getting on or already getting off is talked to at once, as any actor, by the
       ordinary dialogue [design].
+    - [design, #5232] A successful conversation start, greeting or companion wheel
+      for the woken actor fulfils the queued talk. This includes dialogue started by
+      scripts and dialogue packages. The queue is consumed before any opening line
+      scripts run, so closing the conversation cannot open it again.
     - Squire Maxson (a child, TTW's CitadelBRing) was seen lying across the middle of a
       wide bed rather than on one side (#3231's second report) [observed: the report's
       screenshot]. Unresolved: whether the bed's entry marker and the clips' offsets put

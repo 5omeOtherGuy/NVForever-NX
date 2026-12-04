@@ -120,6 +120,8 @@ pub(super) struct Shared {
     /// A guest's: the slide marker it watches a slideshow from ([`slide_spot`]), while it
     /// does.
     slide: Option<FormId>,
+    /// A guest's: since when no scene of the host's has held its movement ([`end_own_held_idle`]).
+    free_since: Option<f32>,
 }
 
 /// The groups held, as [`SceneView::locks`] bits.
@@ -129,6 +131,14 @@ pub(super) fn lock_bits(locks: [bool; 7]) -> u8 {
 
 fn locks_of(bits: u8) -> [bool; 7] {
     std::array::from_fn(|i| bits & 1 << i != 0)
+}
+
+/// The groups the host's scene holds on a guest: only a guest in the host's place is held
+/// (`with_host`) [design]. A host's script lock (a casino guard's weapon check holds the
+/// host while its greeting plays) is the host's own business to those elsewhere; held
+/// everywhere it stopped every player, in places the scene is not in.
+fn held_here(bits: u8, with_host: bool) -> [bool; 7] {
+    if with_host { locks_of(bits) } else { [false; 7] }
 }
 
 /// A host's scene now: its scripts' locks, and its screen's modifiers while one is held.
@@ -255,7 +265,9 @@ pub(super) fn share_scene(
     }
     let view = heard.unwrap_or_default();
     let g = &mut rt.game;
-    let held = locks_of(view.locks);
+    // A guest loading into the host's place (a summon's travel) stays held through the gap
+    // where its own place is not known.
+    let held = held_here(view.locks, with_host || loading.as_deref().is_some_and(|l| l.active()));
     if held != s.held {
         if held.iter().any(|h| *h) {
             info!("co-op: the host's scene holds this player (controls {held:?})");
@@ -265,7 +277,7 @@ pub(super) fn share_scene(
         s.held = held;
     }
     g.coop_host_locks = held;
-    let mods: &[(u32, f32)] = if view.locks != 0 || with_host { &view.mods } else { &[] };
+    let mods: &[(u32, f32)] = if with_host { &view.mods } else { &[] };
     let (on, off) = follow_mods(&mut s.mods, mods);
     for m in on {
         info!("co-op: the host's scene: image space modifier {m:#010X} on this screen");
@@ -508,6 +520,66 @@ fn marker_view(rot: [f32; 3]) -> (f32, f32) {
     (rot[2], -rot[0])
 }
 
+/// How long the host's scene has let a guest go before its own endless idle that holds
+/// it in place is ended ([`end_own_held_idle`]), seconds.
+const FREE_AFTER: f32 = 3.0;
+
+/// A guest's own player idle that holds it in place without end is ended once the host's
+/// scene has given its movement back for [`FREE_AFTER`] (Doc's questions still hold the
+/// Pip-Boy and fighting while the player walks to the couch): the scripts that would replace it are the
+/// host's, which a guest does not run. A guest that joined a new game's host played the
+/// opening's wake-up (LooseVCG01PlayerWakeup, looping until VCG01's next PlayIdle) and
+/// stayed held in Doc Mitchell's bed with its controls back, while the host walked out
+/// into Goodsprings [observed: co-op quest pilot, 2026-12-01].
+#[allow(clippy::type_complexity)]
+pub(super) fn end_own_held_idle(
+    time: Res<Time>,
+    mut coop: ResMut<Coop>,
+    idles: Option<ResMut<crate::idles::PlayerIdles>>,
+    solo: Option<Res<nvf_play::save::SoloBase>>,
+    (mut script, mut sim): (Option<ResMut<nvf_play::script::ScriptState>>, Option<ResMut<nvf_play::sim::SimState>>),
+) {
+    let now = time.elapsed_secs();
+    let free = coop.is_guest() && !coop.host_lost && solo.is_some() && coop.scene.heard.is_some() && !coop.scene.held[0];
+    let s = &mut coop.scene;
+    s.free_since = if free { s.free_since.or(Some(now)) } else { None };
+    if s.free_since.is_none_or(|t| now - t < FREE_AFTER) {
+        return;
+    }
+    // The package the guest's own opening gave its player (VCG01's wake-up, whose idles
+    // are the bed's) is dropped too: its quest stays where the guest's own scripts left
+    // it, so nothing here ever takes it off, and it played the wake-up again and again
+    // [observed: co-op quest pilot, 2026-12-01].
+    if let (Some(script), Some(sim)) = (script.as_deref_mut(), sim.as_deref_mut()) {
+        if let Some(rt) = script.rt.as_mut() {
+            let me = FormId::PLAYER_REF;
+            if let Some(p) = rt.game.extra.get(&me).and_then(|e| e.script_package) {
+                info!("co-op: this guest's own script package {:#010X} on its player dropped: the host's scene gave its movement back, and the scripts that end it run on the host", p.0);
+                nvf_play::script::with_world(rt, sim, |rt| {
+                    let g = &mut rt.game;
+                    if let Some(e) = g.extra.get_mut(&me) {
+                        e.script_package = None;
+                    }
+                    if g.runs_packages() {
+                        g.evaluate_package(me);
+                    } else if let Some(e) = g.extra.get_mut(&me) {
+                        e.current_package = None;
+                    }
+                });
+            }
+        }
+    }
+    let Some(mut idles) = idles else { return };
+    let crate::idles::PlayerIdles { first, third, .. } = &mut *idles;
+    for (rig, slot) in [("first-person", first), ("third-person", third)] {
+        if let Some(c) = slot.cur.as_mut().filter(|c| c.holds && c.play.endless() && !c.play.ended()) {
+            info!("co-op: this guest's own idle {:#010X} on the {rig} rig held it in place without end after the host's scene let it go: ended (the scripts that end it run on the host)", c.idle);
+            c.play.stop();
+        }
+    }
+}
+
+
 /// A guest in a slideshow's room stands on its slide marker and looks along it while the slideshow has the view
 /// (module notes, "On the slide marker"), so its screen shows the slide centred and
 /// head-on as the host's does; let go once it is out of the room.
@@ -637,6 +709,14 @@ mod tests {
         c = Default::default();
         c.translate_override = Some([0.0, -200.0, 50.0]);
         assert!(script_camera(&c));
+    }
+
+    #[test]
+    fn a_scene_holds_only_the_guests_in_the_hosts_place() {
+        let bits = lock_bits([true, true, true, false, false, false, false]);
+        assert_eq!(held_here(bits, true), [true, true, true, false, false, false, false]);
+        assert_eq!(held_here(bits, false), [false; 7], "a guest elsewhere walks free");
+        assert_eq!(held_here(0, true), [false; 7]);
     }
 
     #[test]

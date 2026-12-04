@@ -3,6 +3,9 @@
 
 use crate::common;
 
+#[path = "factions/local_allies.rs"]
+mod local_allies;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::actor_values as av;
@@ -73,6 +76,7 @@ const HOUND_REF: u32 = 0x331;
 const PELT: u32 = 0x880;
 
 const CELL: u32 = 0x200;
+const OTHER_CELL: u32 = 0x201;
 const LEADER_REF: u32 = 0x320;
 const MEMBER_REF: u32 = 0x321;
 const SECOND_REF: u32 = 0x322;
@@ -221,6 +225,7 @@ fn plugin_bytes() -> Vec<u8> {
     ]
     .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
+    let other = record(b"CELL", 0, OTHER_CELL, &[sub(b"EDID", z("OtherCell"))]);
     let mut refs = [
         placed(b"ACHR", LEADER_REF, LEADER),
         placed(b"ACHR", MEMBER_REF, MEMBER),
@@ -266,7 +271,7 @@ fn plugin_bytes() -> Vec<u8> {
         ),
         top(b"CREA", &creatures),
         top(b"LVLC", &lists),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, other].concat()))),
     ]
     .concat()
 }
@@ -1344,6 +1349,29 @@ fn allies_stay_out_of_a_scripted_fight_the_player_did_not_provoke() {
     assert!(!g.unprovoked_scripted_fight(own, player));
     assert_eq!(g.call_allies(), 1);
     assert!(g.would_attack(helper, player));
+}
+
+#[test]
+fn allies_do_not_take_up_a_disabled_actors_scripted_fight() {
+    // #2520's smoke: the Silver Rush customer flees his scripted fight to a trigger that
+    // disables him. Disabling ends his StartCombat order (settle_awareness), so the
+    // "unprovoked" rule no longer holds; his allies must still leave the fight alone.
+    let f = fixture();
+    let mut g = game(&f);
+    let (own, helper, player) = (FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    only_near(&mut g, &[OWN_REF, HELPER_REF]);
+    g.start_combat(own, player);
+    g.detection.pairs.insert((helper, own), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+    assert_eq!(g.call_allies(), 0);
+    // He has the player as his target, as in the game.
+    g.observe_threat(own, player, &Detection { value: 50.0, band: Band::Detected, ..Default::default() }, [500.0, 0.0, 0.0]);
+    // Disabled: settle_awareness drops his order first; the round's call_allies can
+    // come while his state is still Combat (the game's order of systems).
+    g.world.set_enabled(own, false).unwrap();
+    g.awareness.forced.remove(&(own, player));
+    assert!(g.awareness.state(own).in_combat());
+    assert_eq!(g.call_allies(), 0);
+    assert!(!g.would_attack(helper, player));
 }
 
 #[test]

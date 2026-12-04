@@ -339,7 +339,7 @@ pub fn get_last_player_action(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Val
     let code = match g.anim_state(FormId::PLAYER_REF) {
         Some(s) if s.throwing && s.mine => 4,
         Some(s) if s.throwing => 2,
-        Some(s) if s.iron_sights && !g.awareness.hunted(FormId::PLAYER_REF) => 9,
+        Some(s) if s.iron_sights && !g.player_in_combat() => 9,
         _ => 0,
     };
     Ok(Value::Num(f64::from(code)))

@@ -107,6 +107,12 @@ groups FalloutNV.esm's scripts play on which objects.
   there is no Idle) play it from load like transform idles (nif.md §6), whatever their
   record type: jukeboxes, `vmonitorbank.nif`, consoles, slot machines. A shape whose
   emissive is driven loads its glow map even when its stored colour is black.
+- **Glow mask at material preparation** [design]: also bind the authored glow map on a
+  shape with a material or shader property controller for SELF_ILLUM or emittance.
+  For an external actor clip, keep the authored path without fetching the texture
+  during shared material preparation. Acquire and bind the mask on the actor's own
+  material when a sampled emissive track names the shape. When that track stops
+  driving the shape, restore its stored emissive values and original glow binding.
 - **Shared materials** (issue #1080): a sequence's track on a `NiMaterialProperty` member
   (SELF_ILLUM, emittance multiplier, alpha) names one shape, but every shape of the file
   that lists the same property block is driven with it (`model::material_sharers`, log

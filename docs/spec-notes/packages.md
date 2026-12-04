@@ -658,16 +658,20 @@ use?"; Combat Package Flags "travel behavior on the way to the fire location, th
 another" (§3); the Patrol and Ambush packages located near a linked reference need one
 (§3); Combat Package Flags "The actor will perform the travel behavior on the way to the
 ambush location, then will drop out of combat and perform the normal package behavior"]:
-- It goes to location 1 and lies in wait there; the first enemy inside location 2 (the
+- It goes to location 1 and lies in wait there. A detected enemy inside location 2 (the
   trigger location, read as a Dialogue package's: `Trigger`, §3) sets it off: it starts
-  combat with it and its goal is met [hypothesis]. An enemy is the package's target (a
-  reference, always; a base form or faction: its members) or, with no target, an actor it
+  combat with it and its goal is met. NVForever checks that both the measured and current
+  positions are inside the trigger, that the trigger is in the same place and orientation
+  as when the enemy was detected, and that player detection is enabled for a player
+  target. Ordinary detection outside the trigger and noise leave the actor waiting, while a
+  hit can interrupt the package [design]. An enemy is the package's target (a reference,
+  always; a base form or faction: its members) or, with no target, an actor it
   would attack (`Game::would_attack`) [hypothesis]. Without a location 2, within 1,024 of
   where it waits [our choice; every master Ambush has one].
 - In the original an ambusher on QJDeathclawAmbushPackage did not spring on the player
   hidden inside its ambush location, nor on the player detected outside it; it sprang
   when the player was both detected and inside [observed: npc-behaviour-compare.md
-  §16.2]. The rule above has no detection test.
+  §16.2].
 - **Hide While Ambushing** does not make it sneak [observed: §4, IsSneaking 0 in every
   sample of GoodspringsSettler04Ref waiting under GSSettlerAmbushPackage, which sets
   it]; what it does is not known, and here it is only reported.

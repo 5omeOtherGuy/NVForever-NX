@@ -1384,7 +1384,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             group: GROUP_GRAPHICS,
             label: "Shadow filtering",
             note: "How the sun's shadow edges are softened: Fast (harder, cheapest), Smooth (as vanilla) or Temporal (grainy unless Anti-aliasing is TAA).",
-            switches: "",
+            switches: "--graphics-only",
             get: |_| false,
             set: |_, _| {},
             slider: None,
@@ -1516,7 +1516,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // on/off (1/0, true/false, on/off, yes/no) still loads, as Quality and Off.
     add_choice_list(
         app,
-        Setting { key: AO_KEY, group: GROUP_GRAPHICS, label: "Ambient occlusion", note: AO_NOTE, switches: "--graphics, --ambient-occlusion", get: |_| false, set: |_, _| {}, slider: None },
+        Setting { key: AO_KEY, group: GROUP_GRAPHICS, label: "Ambient occlusion", note: AO_NOTE, switches: "--graphics, --ambient-occlusion, --graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| AO_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: ao_chosen, pick: take_ao, save: ao_chosen, load: take_ao, ask_keep: false },
     );
     // Volumetric clouds: a list of Off and its levels [design, 2026-11-23: 7
@@ -1531,7 +1531,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "fine-shadows",
             "Longer sun shadows",
             "On: the sun's shadows reach half as far again as the shadow distance. Costs a little frame rate.",
-            "--shadow-distance, --graphics",
+            "--shadow-distance, --graphics, --graphics-only",
             |w| w.resource::<Graphics>().fine_shadows,
             |w, on| w.resource_mut::<Graphics>().fine_shadows = on,
         ),
@@ -1555,7 +1555,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "bloom",
             "Bloom",
             "On: light brighter than a sunlit white wall (the sun, lamps, windows) glows into its surroundings, on top of the game's own image space.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().bloom,
             |w, on| w.resource_mut::<Graphics>().bloom = on,
         ),
@@ -1589,7 +1589,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "sharpen",
             "Sharpening",
             "On: the final picture is sharpened where it has little contrast (contrast-adaptive sharpening).",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().sharpen,
             |w, on| w.resource_mut::<Graphics>().sharpen = on,
         ),
@@ -1597,7 +1597,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "anisotropic",
             "Anisotropic filtering 16x",
             "On: textures seen at a slant stay sharp further (16x instead of 8x). For textures loaded from now on (the cells loaded next).",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().anisotropic,
             |w, on| {
                 w.resource_mut::<Graphics>().anisotropic = on;
@@ -1656,7 +1656,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "light-shafts",
             "Sun shafts",
             "On: sunlight streams past what stands in front of the sun, stronger the hazier the weather's fog. Not in the original.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().light_shafts,
             |w, on| w.resource_mut::<Graphics>().light_shafts = on,
         ),
@@ -1736,7 +1736,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "water-reflections",
             "Screen-space reflections",
             "On: water the mirrored reflection does not reach (another height, interiors) reflects what is on the screen instead of only the sky.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().water_reflections,
             |w, on| w.resource_mut::<Graphics>().water_reflections = on,
         ),
@@ -3625,28 +3625,28 @@ dlss-model=Preset K
             (MODEL_KEY, &["--dlss-model"]),
             ("fsr-library", &[]),
             ("anti-aliasing", &["--msaa", "--graphics-only"]),
-            ("shadow-filter", &[]),
+            ("shadow-filter", &["--graphics-only"]),
             ("shadow-resolution", &[]),
             ("light-shadows", &["--light-shadows"]),
             (FRAME_GENERATION_KEY, &["--frame-generation"]),
             (FRAMES_KEY, &[]),
             ("latency-reduction", &["--latency-reduction"]),
-            ("ambient-occlusion", &["--graphics", "--ambient-occlusion"]),
-            ("fine-shadows", &["--shadow-distance", "--graphics"]),
+            ("ambient-occlusion", &["--graphics", "--ambient-occlusion", "--graphics-only"]),
+            ("fine-shadows", &["--shadow-distance", "--graphics", "--graphics-only"]),
             ("cloud-shadows", &["--graphics", "--graphics-only"]),
             ("terrain-shadows", &["--graphics", "--graphics-only"]),
-            ("bloom", &["--graphics"]),
+            ("bloom", &["--graphics", "--graphics-only"]),
             ("glow", &["--graphics-only"]),
             ("eye-adaptation", &["--graphics-only"]),
             ("neon-glow", &["--graphics-only"]),
-            ("sharpen", &["--graphics"]),
-            ("anisotropic", &["--graphics"]),
+            ("sharpen", &["--graphics", "--graphics-only"]),
+            ("anisotropic", &["--graphics", "--graphics-only"]),
             (crate::graphics::AUTHORED_MATERIALS_KEY, &["--graphics-only"]),
             (crate::graphics::AUTHORED_REFLECTIONS_KEY, &["--graphics-only"]),
             ("terrain-height-blend", &["--graphics", "--graphics-only"]),
             ("terrain-anti-tiling", &["--graphics", "--graphics-only"]),
             ("terrain-parallax", &["--graphics-only"]),
-            ("light-shafts", &["--graphics"]),
+            ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
             ("volumetric-clouds", &["--graphics-only"]),
@@ -3658,7 +3658,7 @@ dlss-model=Preset K
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
-            ("water-reflections", &["--graphics"]),
+            ("water-reflections", &["--graphics", "--graphics-only"]),
             ("water-effects", &["--graphics", "--graphics-only"]),
             ("water-mirror", &["--graphics-only"]),
             (MESH_BLEND_KEY, &["--graphics-only"]),
@@ -3673,6 +3673,30 @@ dlss-model=Preset K
         assert!(settings.list().iter().all(|s| !s.note.contains("--")), "no Graphics row's note names a switch");
         assert_eq!(nvf_play::settings::note_switches(FPS_COUNTER_SWITCHES), ["--fps"]);
         assert!(nvf_play::settings::note_switches(FPS_SPLIT_SWITCHES).is_empty());
+    }
+
+    /// #5650: every row a `--graphics-only` name sets names `--graphics-only` in its switches,
+    /// so a test run keeps what the command line asked for over the home's INI
+    /// (`GivenSwitches::keeping`). A name sets the row of the same key, or the row whose key
+    /// it extends (`shadow-filter-temporal`, `full-detail-7x7`, `volumetric-clouds-high`);
+    /// FXAA, SMAA and TAA are anti-aliasing's choices.
+    #[test]
+    fn every_row_graphics_only_sets_keeps_it_over_the_ini() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = rows_app();
+        let settings = app.world().resource::<Settings>();
+        let keys: Vec<&str> = settings.list().iter().map(|s| s.key).collect();
+        for name in crate::graphics::KEYS {
+            let row = if matches!(name, "fxaa" | "smaa" | "taa") {
+                "anti-aliasing"
+            } else if keys.contains(&name) {
+                name
+            } else {
+                keys.iter().copied().filter(|k| name.starts_with(&format!("{k}-"))).max_by_key(|k| k.len()).unwrap_or_else(|| panic!("{name}: no row"))
+            };
+            let s = settings.list()[settings.index(row).unwrap()];
+            assert!(nvf_play::settings::note_switches(s.switches).contains(&"--graphics-only"), "{name} sets {row}, whose switches ({:?}) do not name --graphics-only", s.switches);
+        }
     }
 
     /// #3032 stage 3: the Volumetric light switch is off in a vanilla start and switches

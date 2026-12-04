@@ -220,6 +220,18 @@ impl Game<'_> {
         r == FormId::PLAYER_REF || (r != b && matches!(self.data.sig(b).as_ref(), Some(b"NPC_" | b"CREA")))
     }
 
+    /// Whether any ITR handlers are listening for jump starts.
+    pub fn has_itr_jump_start_handlers(&self) -> bool {
+        self.handled("itr:onjumpstart")
+    }
+
+    /// Notify scripts when the character controller starts an actor's jump.
+    pub fn itr_jump_start(&mut self, actor: FormId) {
+        if self.has_itr_jump_start_handlers() {
+            self.dispatch_event("ITR:OnJumpStart", vec![XVal::Ref(actor.0)], Some(actor));
+        }
+    }
+
     /// The fall damage multiplier of an actor: its override, else the global one, 1 when
     /// neither was set [documented: GetFallDamageMult]. The engine's falls apply it.
     pub fn fall_damage_mult(&self, actor: FormId) -> f64 {

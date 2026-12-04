@@ -39,6 +39,24 @@ handlers (`ItrKept` in `Game::take_session`).
 | GetHairColorAlt `[channel] [npc]`, SetHairColorAlt `r g b [npc]` | the NPC base's HCLR: channel 1-3 red, green, blue, else red + green·256 + blue·65536 (GetHairColor's packing) [documented; the packing observed for GetHairColor]; the setter keeps each channel's low 8 bits [documented; observed: red 300 reads 44, Doc Mitchell's packed 12040127]; 0 for no NPC. The NPC given as an argument raised a script error in the game for both a base and a reference [observed]; the calling reference works. NVForever still reads the argument [decision: a superset that harms nothing] |
 | SetCreatureCombatSkill `value [creature]` | the creature base's DATA combat skill, at most 255 (below 0: 0 [hypothesis]); GetCreatureCombatSkill reads it [documented] |
 
+### Jump initiation
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 2.3.0 lists ITR:OnJumpStart. The event dispatches the
+  actor reference when a jump begins. Walking off a ledge does not trigger it.
+  [ITR NVSE event list](https://www.nexusmods.com/newvegas/mods/96922)
+
+  > Ref: the actor that started jumping.
+
+  [GECK Wiki OnJumpStart](https://geckwiki.com/index.php?title=ITR%3AOnJumpStart)
+- [design] Record an upward jump impulse accepted by the character controller,
+  including a jump out of water. Report it after the physics steps, before the
+  frame's scripted updates, with the actor as the calling reference. Player jumps
+  and scripted jumps by simulated NPCs are covered. The event adds no NPC jump
+  behavior. Check for listeners before queuing and building arguments. Reports are
+  consumed in their frame and have no saved state.
+
 ## 3. Camera, keys, eyes (batch 1)
 
 | Function | NVForever |

@@ -82,10 +82,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set). 143 to 149 are other changes' (merged before this one). 150
-/// adds the explosion item ([`crate::repl::Blast`], item kind 0x13, both ways). 151 adds
-/// [`more_flag::MELTDOWN`] (merge after #5528). A game joins only a host of exactly its own version, so a build with
-/// the item and one without it never meet.
+/// [`flag::LIGHT`] is set).
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 151: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown (merge after #5528).
+/// A game joins only a host of exactly its own version, so a build with the item and one
+/// without it never meet.
 pub const VERSION: u8 = 151;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

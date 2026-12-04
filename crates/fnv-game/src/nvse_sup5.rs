@@ -195,7 +195,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
         }
         // `file`: the sheets [documented: ExcelGetWorkSheetCount]; `file sheet`: the rows
-        // and columns in use, -1 for a missing file [documented] or sheet (see docs/spec-notes/ext-sup5.md §1).
+        // and columns in use (at least 1 each for an existing sheet [hypothesis: #3709]),
+        // -1 for a missing file [documented] or sheet (see docs/spec-notes/ext-sup5.md §1).
         "excelgetworksheetcount" => match xls_path(args).ok_or(()).and_then(|p| load_book(g, &p)) {
             Ok(b) => XVal::Num(b.sheets.len() as f64),
             Err(()) => minus,
@@ -203,7 +204,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "excelgetrowcount" | "excelgetcolcount" => {
             let book = xls_path(args).ok_or(()).and_then(|p| load_book(g, &p));
             match book.ok().as_ref().and_then(|b| b.sheets.get(index(args, 1)?)) {
-                Some(s) => XVal::Num(f64::from(if name == "excelgetrowcount" { s.rows() } else { s.cols() })),
+                Some(s) => XVal::Num(f64::from(if name == "excelgetrowcount" { s.rows() } else { s.cols() }.max(1))),
                 None => minus,
             }
         }

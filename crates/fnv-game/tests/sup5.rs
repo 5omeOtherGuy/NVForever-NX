@@ -102,6 +102,9 @@ fn s(g: &mut Game, expr: &str) -> String {
     }
 }
 
+#[path = "sup5/excel_sheet_counts.rs"]
+mod excel_sheet_counts;
+
 #[test]
 fn excel_cells_sheets_and_arrays() {
     let f = fixture();
@@ -139,7 +142,7 @@ fn excel_cells_sheets_and_arrays() {
     assert_eq!(n(&mut g, "ExcelGetCellValueType \"xlBook\" 0 4 1"), 0.0);
     assert_eq!(n(&mut g, "ExcelEraseSheet \"xlBook\" 2"), 1.0);
     assert_eq!(n(&mut g, "ExcelGetCellValueType \"xlBook\" 2 0 0"), 0.0);
-    assert_eq!(n(&mut g, "ExcelGetRowCount \"xlBook\" 2"), 0.0);
+    assert_eq!(n(&mut g, "ExcelGetRowCount \"xlBook\" 2"), 1.0);
     assert_eq!(n(&mut g, "ExcelWriteFloat \"xlBook\" 0 70000 0 1"), -1.0);
     assert_eq!(n(&mut g, "ExcelGetWorkSheetCount \"xlBook\""), 3.0);
     // The file is a workbook in NVForever's layer, not in the game folder.

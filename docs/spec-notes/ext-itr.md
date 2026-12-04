@@ -54,6 +54,29 @@ handlers (`ItrKept` in `Game::take_session`).
 dialogue camera (NVForever's dialogue view has no ITR camera yet), eye meshes, contact
 events.
 
+### Actor landings
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] [Into the Rough - NVSE 2.3.0](https://www.nexusmods.com/newvegas/mods/96922)
+  (introduced in ITR NVSE 1.0.0) provides `ITR:OnActorLanded`. It covers both
+  jumps and falls, including landings without damage, for actors actively
+  simulated. The arguments are:
+
+  > 1. Ref: the actor that landed.
+  > 2. Float: the total time in seconds the actor was airborne before landing.
+
+  [GECK Wiki OnActorLanded](https://geckwiki.com/index.php?title=ITR%3AOnActorLanded)
+- [design] Use physics ground contact for the player and simulated NPCs. Measure
+  completed airborne physics steps up to contact. Entering swimming or being
+  placed on the ground does not count. A placement in the air starts a fresh
+  interval when identified by the fall tracker. Loading clears the airtime,
+  independently of restoring the fall damage height. ResetFallTime can reset
+  damage height while the event still reports the measured interval.
+- [design] Report once before fall damage, with the actor as the calling
+  reference. Reuse existing fall tracking and check for listeners before
+  building event arguments.
+
 ## 4. Records (batch 1)
 
 | Function | NVForever |

@@ -1913,8 +1913,8 @@ fn step(
         if let Some(f) = falls.as_deref_mut() {
             f.note_player(c.id);
         }
-        if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(c.id, p.prev_feet[2], &s)) {
-            fell.write(crate::falls::Fell { actor: FormId::PLAYER_REF, height, feet: s.feet });
+        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step(c.id, p.prev_feet[2], &s, dt)) {
+            fell.write(crate::falls::Fell { actor: FormId::PLAYER_REF, height, air_time, feet: s.feet });
         }
         // Pushed and held by something: the actors walk round the player for a while.
         let want = pushed[0].hypot(pushed[1]);
@@ -1989,8 +1989,8 @@ fn move_npcs(
         world.apply_move(&b.ch, push);
         let (f, from) = (b.ch.feet, b.prev_feet);
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
-        if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s)) {
-            fell.write(crate::falls::Fell { actor: FormId(id), height, feet: s.feet });
+        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s, dt)) {
+            fell.write(crate::falls::Fell { actor: FormId(id), height, air_time, feet: s.feet });
         }
     }
 }

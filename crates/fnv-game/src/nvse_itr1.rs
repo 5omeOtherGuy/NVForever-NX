@@ -227,6 +227,18 @@ impl Game<'_> {
         k.fall_actors.get(&actor).copied().or(k.fall_global).unwrap_or(1.0)
     }
 
+    /// Whether any ITR handlers are listening for a landing.
+    pub fn has_itr_actor_landed_handlers(&self) -> bool {
+        self.handled("itr:onactorlanded")
+    }
+
+    /// Notify scripts when an actor returns to the ground.
+    pub fn itr_actor_landed(&mut self, actor: FormId, air_time: f32) {
+        if self.has_itr_actor_landed_handlers() {
+            self.dispatch_event("ITR:OnActorLanded", vec![XVal::Ref(actor.0), XVal::Num(f64::from(air_time))], Some(actor));
+        }
+    }
+
     /// Crouching as ITR rules it: `Some(true/false)` ForceCrouch's word, `Some(false)`
     /// DisableCrouching, `None` the game's own rule ([`Game::sneaks`]).
     pub(crate) fn itr_crouch(&self, actor: FormId) -> Option<bool> {

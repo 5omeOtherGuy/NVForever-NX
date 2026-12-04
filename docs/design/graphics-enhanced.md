@@ -4770,6 +4770,18 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
 
 **Carried over** from #3828's branch (its split, part 5, #4199): the light loop, lamps, fog, the sky and its image-based light, exposure and tone, bloom and the materials below. The rest of that branch's physical work comes in its own pull requests, each stacked on this one: the ambient occlusion's physical channels and its place inside the physical light loop (part 2, #4287, below), the canopy shading (part 3b, #4266), and skin, eyes and hair (part 6, #4262, §3.26). Not measured or pictured yet.
 
+**The weather's grade outdoors** (imagespace.rs `effective_grade_base`, #5502): the
+grade runs after the tonemapper on display values under either lighting, so the weather's
+tint, saturation and contrast apply under this row as in vanilla; only its brightness is
+set aside, the physical sun, sky and exposure setting how bright the scene is. Without the
+tint and saturation, clear midday came out grey under a deep blue sky where the original is
+warm brown under a pale one [observed: Goodsprings at 12:06, NVWastelandClear, the lab's
+frame `goodsprings_noon`: the ground's saturation 0.24 against the original's 0.53, 0.54
+with them]; with the clear weather's brightness 1.30 too it overshot the original's noon by
+about 60 % [observed, same frame]. Not matched yet: the ground is still about a fifth
+brighter than the original's and the sky darker than its pale haze (the physical exposure
+and sky) [observed, same frame].
+
 **With the volumetric rows** [design: agreed with the volumetric work, 2026-11-26]: Volumetric
 clouds and Volumetric light run under Physical lighting. The clouds are lit as the physical
 dome they lie on is drawn, by the surfaces' sun colour and the physical sky's colours, in

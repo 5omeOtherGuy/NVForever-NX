@@ -1347,6 +1347,29 @@ fn allies_stay_out_of_a_scripted_fight_the_player_did_not_provoke() {
 }
 
 #[test]
+fn allies_do_not_take_up_a_disabled_actors_scripted_fight() {
+    // #2520's smoke: the Silver Rush customer flees his scripted fight to a trigger that
+    // disables him. Disabling ends his StartCombat order (settle_awareness), so the
+    // "unprovoked" rule no longer holds; his allies must still leave the fight alone.
+    let f = fixture();
+    let mut g = game(&f);
+    let (own, helper, player) = (FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    only_near(&mut g, &[OWN_REF, HELPER_REF]);
+    g.start_combat(own, player);
+    g.detection.pairs.insert((helper, own), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+    assert_eq!(g.call_allies(), 0);
+    // He has the player as his target, as in the game.
+    g.observe_threat(own, player, &Detection { value: 50.0, band: Band::Detected, ..Default::default() }, [500.0, 0.0, 0.0]);
+    // Disabled: settle_awareness drops his order first; the round's call_allies can
+    // come while his state is still Combat (the game's order of systems).
+    g.world.set_enabled(own, false).unwrap();
+    g.awareness.forced.remove(&(own, player));
+    assert!(g.awareness.state(own).in_combat());
+    assert_eq!(g.call_allies(), 0);
+    assert!(!g.would_attack(helper, player));
+}
+
+#[test]
 fn an_actor_hostile_by_its_records_is_helped_after_a_start_combat_too() {
     // #2520: the rule leaves alone a fight the actor would have started anyway.
     let f = fixture();

@@ -493,8 +493,9 @@ pub struct RefExtra {
     pub talking_actor_set: bool,
     /// A talking activator whose script-given talking actor is dead, and that a script's
     /// force greet has already made speak for that actor (`Game::open_dialogue`): the
-    /// player's own talk to it does too from then on (the panel's quest step waits for what
-    /// its lines set).
+    /// player's own talk to it does too from then on (a plain talk, not a script's force
+    /// greet: it opens the dead actor's greeting, as it would for a living one). Cleared
+    /// when a script sets another actor or none; kept if the same actor is set again.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub dead_voice: bool,
     /// SetCriticalStage (0 none, 1 goo start, 2 goo end, 3 disintegrate start, 4 end).

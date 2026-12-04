@@ -786,8 +786,9 @@ impl<'a> Game<'a> {
         let mut actor = actor;
         self.dead_through = None;
         // Only a script's force greet (StartConversation), and then the player's own talk to
-        // that activator (`RefExtra::dead_voice`: leaving the conversation early must not
-        // close the quest step for good), and only an actor a script gave the activator: the
+        // that activator (`RefExtra::dead_voice`: its plain talk opens the dead actor's
+        // greeting, which for Yes Man ends at once; his topics come from the box's force
+        // greet), and only an actor a script gave the activator: the
         // player's own use of an intercom whose owner died, that no script has made speak,
         // still gets nothing, as before.
         if info.is_none() && (forced || through.is_some_and(|t| self.extra.get(&t).is_some_and(|e| e.dead_voice))) {

@@ -64,7 +64,9 @@ package aimed at one: `a_dialogue_package_aimed_at_a_talking_activator_talks_to_
   upload step the support quest's script disables the body and stops its own quest, so nothing
   resurrects a body dead at the dam]. After such a force greet
   the player's own talk to the same activator opens the dead actor's lines too, as it would for
-  a living one: leaving the conversation early and talking again picks the greeting a plain
+  a living one (the mark is cleared when a script sets another actor or none, kept when the
+  same actor is set again, and not cleared if the body is resurrected and dies again [design]):
+  leaving the conversation early and talking again picks the greeting a plain
   greet of him picks (for Yes Man a Goodbye line, which ends at once; his topics come only from
   the box's own force greet [observed: chain dam-panel-yes-man-dead]). The player's first
   use of an activator no script has made speak still gets nothing. What the original does: observer check

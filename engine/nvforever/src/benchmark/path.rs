@@ -102,6 +102,36 @@ impl Selection {
     }
 }
 
+/// The stock suite's version (`vanilla.toml`), which a report of a stock selection records
+/// (`Report::suite_version`): runs of different versions measured other scenes and never
+/// compare [design: #5421]. Adding, removing or changing a stock scene takes a new version
+/// and a new entry in [`STOCK_SUITES`].
+pub const STOCK_SUITE_VERSION: u32 = 2;
+
+/// Each version's scene ids, in order (index 0: version 1). Version 1, the five scenes the
+/// suite started with, is what a stock report written before the field ran (report.rs
+/// `Report::suite_version`).
+pub const STOCK_SUITES: [&[&str]; STOCK_SUITE_VERSION as usize] = [
+    &["goodsprings-day", "strip-night", "mojave-stream", "saloon-interior", "hoover-vista"],
+    &[
+        "goodsprings-day",
+        "strip-night",
+        "mojave-stream",
+        "saloon-interior",
+        "hoover-vista",
+        "lake-mead-water",
+        "tops-casino",
+        "battle-goodsprings",
+    ],
+];
+
+/// The stock suite's version a run of `selection` records: the stock suite and each of its
+/// scenes alone (`builtin`, not torture); none for TTW, torture, scene files and the scene
+/// folder.
+pub fn suite_version(selection: &str, builtin: bool) -> Option<u32> {
+    (builtin && !super::torture::selection(selection)).then_some(STOCK_SUITE_VERSION)
+}
+
 /// `--benchmark custom`: every valid scene of the engine home's scene folder.
 pub const CUSTOM: &str = "custom";
 /// Most scenes a run takes.
@@ -401,11 +431,65 @@ pub(crate) mod tests {
     fn stock_suite_contains_only_unique_valid_routes() {
         let (scenes, builtin) = Suite::load("all").unwrap();
         assert!(builtin);
-        assert_eq!(scenes.len(), 5);
+        assert_eq!(scenes.len(), 8);
+        assert_eq!(Suite::load("default").unwrap().0, scenes);
+        // #5421: the battle scene is last (a shared run's world routes stay one stretch) and
+        // stages a fixed count a side.
+        let battle = scenes.last().unwrap();
+        assert_eq!(battle.id, "battle-goodsprings");
+        let staged = battle.battle.as_ref().unwrap();
+        assert_eq!(staged.sides.iter().map(|s| s.count).collect::<Vec<_>>(), [25, 25]);
+        assert_eq!(staged.sides[0].base, "VNCRWastelandMaleTrooper");
+        assert_eq!(staged.sides[1].base, "VLegionaryWastelandRecruit");
+        assert!(staged.player.is_some(), "a spot near the fight: the strict ground check needs it");
+        assert_eq!(scenes.iter().filter(|s| s.battle.is_some()).count(), 1);
         for scene in scenes {
             assert_eq!(Suite::load(&scene.id).unwrap().0, [scene]);
         }
         assert!(Suite::load("typo").is_err());
+    }
+
+    /// #5421: each stock suite version's scene ids are pinned here, so a change to
+    /// vanilla.toml without a new version fails; the version a selection records.
+    #[test]
+    fn the_stock_suite_version_pins_its_scene_ids() {
+        assert_eq!(
+            STOCK_SUITES[0],
+            ["goodsprings-day", "strip-night", "mojave-stream", "saloon-interior", "hoover-vista"],
+            "version 1 never changes: old reports are read by it"
+        );
+        assert_eq!(
+            STOCK_SUITES[1],
+            [
+                "goodsprings-day",
+                "strip-night",
+                "mojave-stream",
+                "saloon-interior",
+                "hoover-vista",
+                "lake-mead-water",
+                "tops-casino",
+                "battle-goodsprings",
+            ]
+        );
+        assert_eq!(STOCK_SUITE_VERSION, 2);
+        let (stock, _) = Suite::load("all").unwrap();
+        let ids: Vec<&str> = stock.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            STOCK_SUITES[STOCK_SUITE_VERSION as usize - 1],
+            "vanilla.toml changed: add a stock suite version"
+        );
+        assert_eq!(suite_version("default", true), Some(2));
+        assert_eq!(suite_version("all", true), Some(2));
+        let (_, builtin) = Suite::load("saloon-interior").unwrap();
+        assert_eq!(suite_version("saloon-interior", builtin), Some(2), "a stock scene alone");
+        let (_, builtin) = Suite::load("torture").unwrap();
+        assert!(builtin);
+        assert_eq!(suite_version("torture", builtin), None);
+        let (_, builtin) = Suite::load("ttw").unwrap();
+        assert_eq!(suite_version("ttw", builtin), None);
+        assert_eq!(suite_version("my-route.toml", false), None);
+        assert_eq!(suite_version("my-view", false), None, "a scene-folder scene");
     }
 
     /// A made-up battle scene (not a built-in one): two sides by Editor ID.

@@ -51,6 +51,10 @@ pub(super) fn payload(report: &Report, install_id: &str, official: bool) -> Valu
             "revision": report.engine_revision,
             "official": official,
         },
+        // No `suite_version` yet (#5421): whether the ingest server takes a field `nvf-benchmark/1`
+        // does not name is not known here (its validator, in NVForever-Data, was not readable),
+        // so it waits for that answer rather than risk a refused result. A stock run's scene
+        // ids say its version meanwhile (path.rs `STOCK_SUITES`).
         "run": {
             "report_schema": report.schema_version,
             "route": if report.builtin { "builtin" } else { "custom" },
@@ -281,6 +285,7 @@ mod tests {
             builtin: true,
             actors: false,
             weather_seed: 42,
+            suite_version: Some(super::super::path::STOCK_SUITE_VERSION),
             skipped: Vec::new(),
             scene_files: Vec::new(),
             presets: vec![PresetReport::new("vanilla".into(), scenes)],

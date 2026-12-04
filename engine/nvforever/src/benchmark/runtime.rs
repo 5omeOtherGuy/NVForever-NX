@@ -810,9 +810,10 @@ mod tests {
     #[test]
     fn a_shared_process_covers_only_the_change_between_scenes() {
         let launched = Instant::now();
-        let mut run = Runtime::new(super::super::test_job("all", Process::Shared), launched);
+        // The stock suite's world routes: all but the battle, which runs alone (#5421).
+        let mut run = Runtime::new(super::super::shared_routes_job(), launched);
         let scenes = run.job.scenes.len();
-        assert_eq!(scenes, 5);
+        assert_eq!(scenes, 7);
         // The first scene loads as a fresh process does: no cover.
         assert!(!cover_up(Phase::Loading, 0));
         for phase in [

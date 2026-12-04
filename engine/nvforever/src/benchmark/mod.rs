@@ -380,6 +380,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         builtin,
         actors: args.benchmark_actors,
         weather_seed: WEATHER_SEED,
+        suite_version: path::suite_version(selection, builtin),
         skipped: Vec::new(),
         scene_files: selected.files,
         presets: Vec::new(),
@@ -1008,6 +1009,15 @@ fn test_job(selection: &str, process: Process) -> Job {
     }
 }
 
+/// A shared job over the stock suite's world routes: every stock scene but the battle, which
+/// never shares a process (#5421), for tests.
+#[cfg(test)]
+fn shared_routes_job() -> Job {
+    let mut job = test_job("all", Process::Shared);
+    job.scenes.retain(|s| s.scene.battle.is_none());
+    job
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1187,8 +1197,13 @@ mod tests {
     #[test]
     fn shared_runs_batch_a_presets_world_routes_and_scale_the_deadline() {
         let (stock, _) = path::Suite::load("all").unwrap();
-        assert_eq!(batches(&stock, Process::Fresh), [0..1, 1..2, 2..3, 3..4, 4..5]);
-        assert_eq!(batches(&stock, Process::Shared), [Range { start: 0, end: 5 }]);
+        assert_eq!(stock.len(), 8);
+        assert_eq!(
+            batches(&stock, Process::Fresh),
+            [0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 6..7, 7..8]
+        );
+        // The seven world routes share one process; the battle, last, runs in its own.
+        assert_eq!(batches(&stock, Process::Shared), [0..7, 7..8]);
         assert_eq!(batches(&stock[..1], Process::Shared), [Range { start: 0, end: 1 }]);
         assert!(batches(&[], Process::Shared).is_empty());
         assert_eq!(process_mode(Process::Shared, false, false, false), Process::Shared);
@@ -1201,14 +1216,18 @@ mod tests {
         assert_eq!(batch_process(Process::Fresh, 1), Process::Fresh);
         assert_eq!(deadline(1), Duration::from_secs(900));
         assert_eq!(deadline(5), Duration::from_secs(4500));
-        // One process takes the whole stock suite through the job's payload.
-        let shared = test_job("all", Process::Shared);
+        // One process takes the stock suite's world routes through the job's payload; the
+        // whole suite, battle and all, never shares one.
+        let shared = shared_routes_job();
         assert!(shared.check(false).is_ok());
         assert!(shared.check(true).is_err());
         let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&shared).unwrap()).unwrap();
-        assert_eq!(decoded.scenes.len(), 5);
+        assert_eq!(decoded.scenes.len(), 7);
         assert_eq!(decoded.process, Process::Shared);
+        assert!(test_job("all", Process::Shared).check(false).is_err());
         assert!(test_job("all", Process::Fresh).check(false).is_err());
+        let battle = test_job("battle-goodsprings", Process::Fresh);
+        assert!(battle.battle() && battle.check(false).is_ok() && battle.check(true).is_ok());
         let mut torture = test_job("all", Process::Shared);
         torture.torture = Some(torture::Workload::Overdraw);
         assert!(torture.check(false).is_err());
@@ -1337,15 +1356,19 @@ mod tests {
     #[test]
     fn battle_scenes_run_alone_and_world_routes_still_share() {
         let (stock, _) = path::Suite::load("all").unwrap();
+        let routes: Vec<path::Scene> = stock.into_iter().filter(|s| s.battle.is_none()).collect();
+        assert_eq!(routes.len(), 7);
         let battle = path::tests::battle_fixture();
-        let mut scenes = stock[..2].to_vec();
+        let mut scenes = routes[..2].to_vec();
         scenes.push(battle.clone());
-        scenes.extend(stock[2..].iter().cloned());
+        scenes.extend(routes[2..5].iter().cloned());
         scenes.push(battle.clone());
         assert_eq!(batches(&scenes, Process::Shared), [0..2, 2..3, 3..6, 6..7]);
         assert_eq!(batches(&scenes, Process::Fresh).len(), 7);
         assert_eq!(batches(&scenes[2..3], Process::Shared), [Range { start: 0, end: 1 }]);
-        let mut job = test_job("all", Process::Shared);
+        // Two battles in a row: each alone.
+        assert_eq!(batches(&[battle.clone(), battle.clone()], Process::Shared), [0..1, 1..2]);
+        let mut job = shared_routes_job();
         job.scenes[1].scene = battle.clone();
         assert!(!job.battle());
         assert!(job.check(false).is_err(), "a battle scene never shares");
@@ -1359,6 +1382,7 @@ mod tests {
         let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
         assert_eq!(decoded.scenes[0].scene.battle, battle.battle);
         assert!(!test_job("all", Process::Shared).battle());
+        assert!(!shared_routes_job().battle());
     }
 
     /// #5421: a battle scene's process is the play mode with god mode, no message boxes and

@@ -17,6 +17,12 @@ pub struct Report {
     pub builtin: bool,
     pub actors: bool,
     pub weather_seed: u64,
+    /// The stock suite's version (path.rs `STOCK_SUITE_VERSION`) for a run of the stock suite
+    /// or one of its scenes; absent for TTW, torture, scene files and the scene folder, and
+    /// in reports written before the field (read through [`Report::suite_version`]) [design:
+    /// #5421].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
     /// The scene folder's files the run's scenes came from, by name only (`--benchmark
@@ -293,9 +299,30 @@ fn escape(s: &str) -> String {
 }
 
 impl Report {
+    /// The stock suite's version the run measured: the field, else, for a report written
+    /// before it, version 1 when it is a stock run (`builtin`) whose every scene is one of
+    /// version 1's (torture reports are `builtin` too, and their ids are not); none for every
+    /// other run.
+    pub fn suite_version(&self) -> Option<u32> {
+        if self.suite_version.is_some() {
+            return self.suite_version;
+        }
+        let v1 = super::path::STOCK_SUITES[0];
+        let stock = self.builtin
+            && self
+                .presets
+                .iter()
+                .flat_map(|p| &p.scenes)
+                .all(|s| v1.contains(&s.path.id.as_str()));
+        stock.then_some(1)
+    }
+
     pub fn markdown(&self) -> String {
+        let suite = self
+            .suite_version()
+            .map_or_else(String::new, |v| format!(" · stock suite {v}"));
         let mut out = format!(
-            "# NVForever benchmark\n\nEngine {} ({}) · actors {}\n\n",
+            "# NVForever benchmark\n\nEngine {} ({}) · actors {}{suite}\n\n",
             escape(&self.engine_version),
             escape(
                 self.engine_revision
@@ -507,6 +534,16 @@ Drawn without the performance overlay (--benchmark-overlay off).
         if self.schema_version != SCHEMA_VERSION || after.schema_version != SCHEMA_VERSION {
             return Err("unsupported benchmark report schema".into());
         }
+        // Before every other check: two stock versions also differ in their scene sets, and
+        // this says why. Strict for a single scene too, though its route may be unchanged
+        // [design: #5421].
+        if let (Some(a), Some(b)) = (self.suite_version(), after.suite_version()) {
+            if a != b {
+                return Err(format!(
+                    "benchmark reports come from different versions of the stock suite ({a} and {b}): their scenes differ, so compare runs of the same version"
+                ));
+            }
+        }
         if !self.skipped.is_empty() || !after.skipped.is_empty() {
             return Err("benchmark reports contain skipped scenes".into());
         }
@@ -654,6 +691,7 @@ mod tests {
             builtin,
             actors: false,
             weather_seed: 42,
+            suite_version: Some(super::super::path::STOCK_SUITE_VERSION),
             skipped: Vec::new(),
             scene_files: Vec::new(),
             presets: presets
@@ -992,6 +1030,54 @@ Drawn without the performance overlay (--benchmark-overlay off).
         assert!(a.compare(&moved).unwrap_err().contains("different paths or conditions"));
     }
 
+    /// #5421: the stock suite's version is recorded and named in the summary; a stock report
+    /// from before the field reads as version 1, a torture or custom one as none; reports of
+    /// two versions never compare, said before the scene sets are.
+    #[test]
+    fn the_stock_suite_version_is_recorded_and_versions_never_compare() {
+        let v2 = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&v2).unwrap();
+        assert!(json.contains("\"suite_version\":2"), "{json}");
+        assert_eq!(v2.suite_version(), Some(2));
+        assert!(v2.markdown().contains(" · actors off · stock suite 2\n"), "{}", v2.markdown());
+        // A report written before the field: a stock run of version 1's scenes.
+        let old: Report = serde_json::from_str(&json.replace(",\"suite_version\":2", "")).unwrap();
+        assert_eq!((old.suite_version, old.suite_version()), (None, Some(1)));
+        assert!(old.markdown().contains(" · stock suite 1\n"));
+        // An old torture report is `builtin` too, but its scenes are no stock suite's.
+        let mut torture = fixture(&["vanilla"], 10_000_000);
+        torture.suite_version = None;
+        torture.presets[0].scenes[0].path.id = "overdraw".into();
+        assert_eq!(torture.suite_version(), None);
+        assert!(!torture.markdown().contains("stock suite"));
+        let mut custom = fixture(&["vanilla"], 10_000_000);
+        custom.builtin = false;
+        custom.suite_version = None;
+        assert_eq!(custom.suite_version(), None);
+        // A v1 single scene against the same scene in v2: refused, though the route is the same.
+        assert_eq!(
+            old.compare(&v2).unwrap_err(),
+            "benchmark reports come from different versions of the stock suite (1 and 2): their scenes differ, so compare runs of the same version"
+        );
+        assert!(v2.compare(&old).unwrap_err().contains("(2 and 1)"));
+        // The version is said before the scene sets: a v1 report of five scenes against a v2
+        // one of eight.
+        let mut five = fixture(&["vanilla"], 10_000_000);
+        five.suite_version = None;
+        let scene = serde_json::to_string(&five.presets[0].scenes[0]).unwrap();
+        five.presets[0].scenes = (0..5).map(|_| serde_json::from_str(&scene).unwrap()).collect();
+        let mut eight = fixture(&["vanilla"], 10_000_000);
+        eight.presets[0].scenes = (0..8).map(|_| serde_json::from_str(&scene).unwrap()).collect();
+        let refused = five.compare(&eight).unwrap_err();
+        assert!(refused.starts_with("benchmark reports come from different versions"), "{refused}");
+        // The same version compares; without the version line the scene sets would refuse.
+        let mut eight_v2 = fixture(&["vanilla"], 20_000_000);
+        eight_v2.presets[0].scenes = (0..8).map(|_| serde_json::from_str(&scene).unwrap()).collect();
+        five.suite_version = Some(2);
+        assert_eq!(five.compare(&eight_v2).unwrap_err(), "vanilla has different scene sets");
+        assert!(v2.compare(&fixture(&["vanilla"], 20_000_000)).is_ok());
+    }
+
     /// #5088: a scene-folder run names its files (names only) in the report and the summary;
     /// other runs write no field.
     #[test]
@@ -1001,6 +1087,7 @@ Drawn without the performance overlay (--benchmark-overlay off).
         assert!(!plain.markdown().contains("scene folder"));
         let mut custom = fixture(&["vanilla"], 10_000_000);
         custom.builtin = false;
+        custom.suite_version = None;
         custom.scene_files = vec!["a-route.toml".into(), "b|odd.json".into()];
         custom.skipped = vec!["vanilla-far-view — no worldspace Elsewhere".into()];
         let json = serde_json::to_string(&custom).unwrap();

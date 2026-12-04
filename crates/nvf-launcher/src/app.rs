@@ -6451,9 +6451,9 @@ mod tests {
     /// window is the engine's benchmark window (`--size`'s default).
     #[test]
     fn benchmark_page_words() {
-        assert_eq!(bench_scenes_line(false), "The 5 New Vegas scenes.");
+        assert_eq!(bench_scenes_line(false), "The 8 New Vegas scenes.");
         assert!(!bench_scenes_line(false).contains("Tale of Two") && !bench_scenes_line(false).contains("TTW"));
-        assert_eq!(bench_scenes_line(true), "The 5 New Vegas scenes, then the 3 Tale of Two Wastelands scenes: two runs, one after the other.");
+        assert_eq!(bench_scenes_line(true), "The 8 New Vegas scenes, then the 3 Tale of Two Wastelands scenes: two runs, one after the other.");
         let main = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/main.rs")).unwrap();
         let size = main.split_once("\n    size: String,").and_then(|(before, _)| before.lines().last()).and_then(|l| l.split('"').nth(1)).unwrap();
         assert!(size.contains('x') && BENCH_FIXED.contains(&size.replace('x', "×")), "{size}");

@@ -20,7 +20,8 @@
 //!   the chosen perk), R resets, A is Continue / Done, E is Back [documented: the menu's
 //!   `_PCButton_R`, `_PCButton_A`, `_PCButton_E`]. The pointer chooses the row it is on;
 //!   a click on "+" or "−" raises or lowers that row, on a perk takes it; Reset,
-//!   Continue / Done, Back and the scroll arrows are clickable.
+//!   Continue / Done, Back and the scroll arrows are clickable. A description longer than
+//!   its box is cut off there and scrolls: the wheel over it, or its arrows.
 //! - Test aid `NVF_PLAY_TEST_LEVELUP=<seconds>:<op>[,...]` (on the aids' clock):
 //!   `advance` (as `advlevel`), `open` (the menu for the level the player has),
 //!   `raise:<skill>[:<times>]`, `lower:<skill>`, `pick:<perk>`, `reset`, `continue` /
@@ -66,6 +67,8 @@ pub struct LevelUpMenu {
     /// Done was pressed; the runtime closes the menu after this frame's scripts.
     answered: bool,
     kit: Option<chargen::draw::Kit>,
+    /// How many lines the description reaches past its box, as last drawn.
+    text_most: usize,
 }
 
 impl LevelUpMenu {
@@ -111,6 +114,8 @@ enum Op {
     Step(i32),
     Select(usize),
     Scroll(i32),
+    /// Scroll the description by lines.
+    ScrollText(i32),
     /// Raise or lower a row (the chosen one when `None`).
     Raise(Option<usize>),
     Lower(Option<usize>),
@@ -337,6 +342,9 @@ fn input(
             hover = Some((*p, *i != PointerState::None));
             if *i == PointerState::Pressed {
                 let op = match *p {
+                    Part::Text => continue,
+                    Part::TextUp => Op::ScrollText(-1),
+                    Part::TextDown => Op::ScrollText(1),
                     Part::Reset => Op::Reset,
                     Part::Continue => Op::Continue,
                     Part::Back => Op::Back,
@@ -378,6 +386,10 @@ fn levelup_wheel_ops(wheel: f32, levelup_wheel: bool, on_skills: bool, hover: Op
     if wheel.abs() < 1.0 {
         return Vec::new();
     }
+    // Over the description (or its bar) the wheel scrolls the text.
+    if matches!(hover, Some(Part::Text | Part::TextUp | Part::TextDown)) {
+        return vec![Op::ScrollText(-wheel.round() as i32)];
+    }
     if levelup_wheel && on_skills {
         let target = match hover {
             Some(Part::Plus(r) | Part::Minus(r)) => Some(r),
@@ -411,6 +423,7 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
         st.dirty = true;
         return Some(press_continue(st, script, sim, how));
     }
+    let text_most = st.text_most;
     let m = st.open.as_mut()?;
     let before = m.clone();
     let mut event = None;
@@ -428,6 +441,7 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
         Op::Step(by) => m.step(by),
         Op::Select(i) => m.select(i),
         Op::Scroll(by) => m.scroll_by(by),
+        Op::ScrollText(by) => m.scroll_text(by, text_most),
         Op::Raise(row) | Op::Lower(row) if m.page == Page::Skills => {
             let up = matches!(op, Op::Raise(_));
             let i = row.unwrap_or(m.selected);
@@ -601,7 +615,12 @@ fn draw_menu(
         root.padding = pad;
     }
     let _units = fit.map(|(s, _)| crate::interface::units_at(s));
-    commands.spawn((root, GlobalZIndex(crate::interface::TOP_MENU_Z), crate::interface::top_menu_backing(), LevelUpRoot)).with_children(|r| draw::spawn(r, &view, &mut c));
+    let mut most = 0;
+    commands.spawn((root, GlobalZIndex(crate::interface::TOP_MENU_Z), crate::interface::top_menu_backing(), LevelUpRoot)).with_children(|r| most = draw::spawn(r, &view, &mut c));
+    if most != st.text_most && most > 0 {
+        info!("levelup: description of row {} runs {most} line(s) past its box; it scrolls (shown from line {})", view.selected, view.text_scroll.min(most));
+    }
+    st.text_most = most;
 }
 
 #[cfg(test)]
@@ -636,5 +655,12 @@ mod tests {
         assert_eq!(levelup_wheel_ops(1.0, true, true, None), vec![Op::Raise(None)]);
         // Perks page always scrolls.
         assert_eq!(levelup_wheel_ops(-1.0, true, false, None), vec![Op::Scroll(1)]);
+    }
+
+    #[test]
+    fn the_wheel_over_the_description_scrolls_the_text() {
+        assert_eq!(levelup_wheel_ops(-1.0, false, false, Some(Part::Text)), vec![Op::ScrollText(1)]);
+        assert_eq!(levelup_wheel_ops(2.0, true, true, Some(Part::TextDown)), vec![Op::ScrollText(-2)]);
+        assert_eq!(levelup_wheel_ops(0.4, false, false, Some(Part::Text)), vec![]);
     }
 }

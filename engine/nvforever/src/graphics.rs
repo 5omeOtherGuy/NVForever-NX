@@ -878,6 +878,11 @@ impl Plugin for GraphicsPlugin {
                     if !fsr.is_empty() {
                         info!("gpu time in FSR: {}", fsr.join(", "));
                     }
+                    // The screen-space bounce light's stages (ssgi.rs sub-spans, #5222).
+                    let ssgi: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_ssgi/").map(|part| format!("{part} {t:.3}"))).collect();
+                    if !ssgi.is_empty() {
+                        info!("gpu time in SSGI: {}", ssgi.join(", "));
+                    }
                     // The player's fixed steps over the whole period (none logged when no
                     // frame was played).
                     if let Some(line) = phys_load.take_line() {

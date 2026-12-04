@@ -267,13 +267,15 @@ pub fn measured_texts(ui: &Ui) -> Vec<fnv_ui::TileId> {
     tiles
 }
 
-/// A text tile whose `width` the engine measured for a mod's HUD text
-/// ([`unmeasured_texts`]); its width is measured again when its string changes.
+/// Keeps a width-measured tile in the candidate list. The renderer uses the
+/// trait's write serial to decide whether it still owns the width.
 pub const MEASURED_MARK: &str = "_NVFMeasured";
 
 /// The HUD's text tiles that mods add and that read their own size: every `text` under
 /// HUDMainMenu not in [`measured_texts`] whose file gives no `width` of its own (or whose
-/// width the engine wrote before, [`MEASURED_MARK`]). The original measures every text
+/// width the engine wrote before, [`MEASURED_MARK`]), plus injected and template
+/// text candidates for height. The renderer checks their current parent clipping
+/// and trait ownership. The original measures every text
 /// tile [hypothesis, menu-xml.md §3.1.2]; the vanilla pieces keep their own path (#4493).
 pub fn unmeasured_texts(ui: &Ui) -> Vec<fnv_ui::TileId> {
     let Some(root) = ui.find_tile("HUDMainMenu") else { return Vec::new() };
@@ -286,7 +288,9 @@ pub fn unmeasured_texts(ui: &Ui) -> Vec<fnv_ui::TileId> {
         if tile.kind != "text" || known.contains(&id) {
             continue;
         }
-        if tile.get("width").is_none() || tile.get(MEASURED_MARK).is_some() {
+        if tile.get("width").is_none() || tile.get(MEASURED_MARK).is_some()
+            || matches!(tile.origin, fnv_ui::Origin::Injected | fnv_ui::Origin::Template)
+        {
             out.push(id);
         }
     }

@@ -125,6 +125,10 @@ pub struct PointerSet;
 #[derive(SystemSet,Debug,Clone,Copy,PartialEq,Eq,Hash)]
 pub struct TouchPointerSet;
 
+/// The model's slot eligibility changed since the last pointer projection.
+#[derive(Resource, Default, PartialEq, Eq)]
+pub struct PointerPresentationChanged(pub bool);
+
 /// Hidden draws are arranged before the clip advances [design: nvforever/pipboy_arm.rs].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WarmSet;
@@ -599,8 +603,11 @@ impl Plugin for PipBoyPlugin {
             .init_resource::<data::travel::Pending>()
             .init_resource::<data::travel::WeatherHold>()
             .init_resource::<data::WaveScope>()
+            .init_resource::<script_toggle::UnshownHold>()
             .add_systems(Startup, setup_screen)
             .add_systems(First, clear_keys_taken)
+            // Before the menus open this frame's requests (`crate::menu::open_menus`).
+            .add_systems(Update, script_toggle::scripts_toggle.before(crate::menu::MenuSystems))
             .add_systems(Update, hotkey_panel::controller.before(crate::tiles::inventory_menu::feed).before(PlaySet::Activation))
             .add_systems(
                 Update,
@@ -614,6 +621,7 @@ impl Plugin for PipBoyPlugin {
                     hotkey_panel::track,
                     items::keys.run_if(takes_keys),
                     (report_menu, advance, sync_pipboy_mode).chain(),
+                    script_toggle::drop_unshown,
                     camera_on,
                     (image_scale, flat_screen),
                     // With `MapMenu` on, the DATA page's preparation too, before the tile pages'
@@ -752,6 +760,8 @@ fn sync_pipboy_mode(pip: Res<PipBoy>, script: Option<ResMut<crate::script::Scrip
 
 #[cfg(test)]
 mod mode_transition_tests;
+
+pub mod script_toggle;
 
 /// ResetPipboyManager (`fnv_game::functions::ui::reset_pipboy_manager`): the Pip-Boy's
 /// pages start again on their defaults (ITEMS, every page on its first tab) and its
@@ -1346,7 +1356,9 @@ pub(crate) fn drive_pointer(
     screen: Option<Res<PipBoyScreen>>,
     mut last: Local<Option<Vec2>>,
     mut spawned: Local<bool>,
-    (mut window_events, switching): (MessageReader<WindowEvent>, Option<Res<crate::pad::SwitchingInput>>),
+    (mut window_events, switching, presentation): (
+        MessageReader<WindowEvent>, Option<Res<crate::pad::SwitchingInput>>, Option<Res<PointerPresentationChanged>>,
+    ),
     mut out: MessageWriter<PointerInput>,
     mut aid: ResMut<PipBoyAid>,
     mut moved: ResMut<PointerMoved>,
@@ -1364,6 +1376,20 @@ pub(crate) fn drive_pointer(
     }
     let target = RenderTarget::Image(screen.target());
     let Some(target) = target.normalize(None) else { return };
+    if presentation.as_ref().is_some_and(|changed| changed.0) {
+        window_events.clear();
+        navigation.cancel();
+        aid.click = 0;
+        *last = None;
+        let position = Vec2::splat(-1.0);
+        if let Some(touch) = touch.as_deref_mut() {
+            touch.cancel();
+            touch.take_cancel();
+            out.write(PointerInput::new(touch_items::POINTER, Location { target: target.clone(), position }, PointerAction::Cancel));
+        }
+        out.write(PointerInput::new(PIPBOY_POINTER, Location { target, position }, PointerAction::Cancel));
+        return;
+    }
     if let Some(touch) = touch.as_deref_mut() {
         touch.session(&pip,&screen);
         if !touch_admission.allows_contact(touch.contact_id()) || physical_priority.as_ref().is_some_and(|p|p.active) {touch.cancel();navigation.cancel();}

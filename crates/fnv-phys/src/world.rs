@@ -958,6 +958,23 @@ impl PhysWorld {
         n
     }
 
+    /// Wake reference `form_id`'s dynamic bodies, added asleep ([`PreparedRef::asleep`]):
+    /// they fall, or settle, from where they are. For a reference a script enables
+    /// (nvf-play `PhysState::sync_ref`, #5331). Returns how many bodies were woken.
+    pub fn wake_ref(&mut self, form_id: u32) -> usize {
+        let bodies = self.refs.get(&form_id).cloned().unwrap_or_default();
+        let mut woken = 0;
+        for b in bodies {
+            if let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic()) {
+                body.wake_up(true);
+                // A query before the next step must not lose the wake-up (`update_queries`).
+                self.struck.push(b);
+                woken += 1;
+            }
+        }
+        woken
+    }
+
     /// Strike a reference's dynamic body at `at` with `impulse` (mass × game units per
     /// second), as a shot that hits loose clutter does (combat) [design]: the body nearest
     /// to `at` gains `impulse ÷ mass` of speed, at most `max_dv`, and is turned as a blow

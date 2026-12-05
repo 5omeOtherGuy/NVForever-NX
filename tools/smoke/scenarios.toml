@@ -39588,6 +39588,19 @@ forbid = [
 ]
 
 [[scenario]]
+name = "greenhouse-flat-land"
+source = "#5681: a LAND without heights (no VHGT) is flat at its worldspace's default land height, so the Sharecropper Farms greenhouses (GreenhouseWorld01, default 1000) have ground under the racks (crates/fnv-world/src/land.rs load_land, index.rs)"
+areas = ["world", "physics"]
+paths = ["crates/fnv-world/src/land.rs", "crates/fnv-world/src/index.rs"]
+# Cell (-1, -2)'s LAND 0x0012AED3 has layers but no VHGT; before the fix the player fell through to the water at z 0.
+args = ["--world", "GreenhouseWorld01", "--pos=-1500,-7700,1300", "--play", "--hour", "13", "--no-voice", "--no-messages"]
+run_seconds = 6
+expect = [
+  { re = 'player placed: feet \(-1500, -7700, 100\d\.\d\), ground z 1000\.0 \(Terrain \{ x: -1, y: -2 \}\), terrain z 1000\.0', label = "the player stands on the flat ground at the default height" },
+  { re = 'player starts above water', count = 0, label = "no fall to the water" },
+]
+
+[[scenario]]
 name = "script-toggle-pipboy"
 source = "#5713 (player report R-9ZZLN647: a mod's script opened menu 1002 with no Pip-Boy shown and every conversation after it held its first line): JohnnyGuitar's TogglePipBoy raises and lowers the real Pip-Boy (engine/nvf-play/src/pipboy/script_toggle.rs); called during a conversation, where no Pip-Boy comes up, its code is closed after 0.5 s and the conversation goes on"
 areas = ["pipboy", "dialogue", "scripts"]
@@ -39620,6 +39633,22 @@ expect = [
 ]
 forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
+
+[[scenario]]
+name = "sandbox-camper-no-room"
+source = "issue #5858 (player report R-XHRU43FE): Barton Thorn (VESGSGeckomanNPC 0x00157C8F, DefaultSandboxEditorLocation4000) sandboxing north of Goodsprings walks up the ramp into the camper Camper01 (0x000EA2A9), whose navmesh runs under its sloping roof, and is stuck where his body has no room (his head on the roof, every place on ahead too low). He was then left to the navmesh walker, which knows no collision, and stood inside the camper with his head through its roof. Now the walk goes round the places with no room, or ends where his body stands (engine/nvforever/src/residents.rs way_around)"
+note = "20:00, his first sandbox choice (wanders, 1477 units away; the sandbox's seeded numbers, the same every run) takes him into the camper about 22 s after the loading screen; the fix's line comes about 4 s later (five refused rounds). Pictures by hand: none"
+areas = ["ai"]
+paths = ["engine/nvforever/src/residents.rs", "crates/fnv-nav/src/follow.rs"]
+args = ["--cell", "Goodsprings", "--pos=-60600,-19100,6500", "--play", "--hour", "20", "--no-voice", "--no-messages", "--npc-packages", "VESGSGeckomanNPC"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "2:enable:VESGSGeckomanNPC" }
+run_seconds = 60
+expect = [
+  { re = 'VESGSGeckomanNPC: sandbox: wanders', min = 1, label = "his sandbox sends him on a wander" },
+  { re = 'actor 00157C8F stuck at \(-610\d\d, -195\d\d, \d+\): nowhere to move it on to \(0 places with no navmesh, 0 not loaded, 0 with nothing to stand on, \d+ with no room\)', min = 1, label = "he is stuck in the camper with no room ahead (the case of the issue)" },
+  { re = 'actor 00157C8F has no room for its body on the way ahead after \d+ tries', min = 1, label = "the walk goes round it or ends where his body stands" },
+  { re = 'actor 00157C8F still has nowhere to be moved on to', count = 0, label = "he is not left to the navmesh walker, which carried him into the camper's roof" },
+]
 
 [[scenario]]
 name = "thatgun-reload-light"

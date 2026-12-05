@@ -3091,14 +3091,15 @@ impl Core {
         held.extend(panicking.iter().copied());
         self.prepare(game, restored);
         // A menu, a conversation or a loading screen holds the game: nobody moves.
-        self.held_now = game.menu.is_some() || game.loading || game.dialogue.is_some();
+        self.held_now = game.time_held() || game.loading;
+        // Hours passed in the Wait menu: the residents go on with their days (also when this
+        // player's menu does not hold the game, a co-op game with another player in play).
+        if waited > 0 && game.menu == Some(nvf_play::script::MENU_SLEEP_WAIT) && !self.ai.agents.is_empty() {
+            self.pass_hours(game, nav, world, waited, phys.as_deref_mut(), &held, now);
+        }
         if self.held_now {
             for b in phys.iter_mut().flat_map(|p| p.npcs.values_mut()) {
                 b.velocity = [0.0, 0.0];
-            }
-            // Hours passed in the Wait menu: the residents go on with their days.
-            if waited > 0 && game.menu == Some(nvf_play::script::MENU_SLEEP_WAIT) && !self.ai.agents.is_empty() {
-                self.pass_hours(game, nav, world, waited, phys.as_deref_mut(), &held, now);
             }
             // Who started the conversation with its Dialogue package goes on turning
             // to the player.

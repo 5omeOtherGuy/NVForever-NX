@@ -598,6 +598,7 @@ impl Plugin for CoopPlugin {
                     .after(nvf_play::PlaySet::Physics),
             )
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
+            .add_systems(Update, hold_from_peers.before(nvf_play::PlaySet::Input))
             .add_systems(Update, (track_place, hand_over_on_load))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)))
             .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)))
@@ -1567,10 +1568,40 @@ struct Doing<'w> {
     /// The furniture holding the player (`nvf_play::furniture`).
     seat: Option<Res<'w, nvf_play::furniture::PlayerSeat>>,
     knockdown: Option<Res<'w, crate::player_knockdown::PlayerKnockdown>>,
+    /// Whether the pause menu is open, and the views that are not menus.
+    paused: Option<Res<'w, nvf_play::pause::Paused>>,
+    free_cam: Option<Res<'w, nvf_play::free_cam::FreeCam>>,
+    photo: Option<Res<'w, nvf_play::photo_mode::PhotoMode>>,
     /// This player's Pip-Boy: up or not goes out in its state (the others raise its puppet's arm).
     pipboy: Option<Res<'w, nvf_play::pipboy::PipBoy>>,
     /// The emote this player plays (`emote_play`).
     emote: Option<Res<'w, crate::emote_play::LocalEmote>>,
+}
+
+/// This player is in a menu, the pause menu or a conversation (not photo mode or the free
+/// camera, which never stop the shared world): [`nvf_play::coop_hold::in_menu`].
+fn local_in_menu(doing: &Doing, state: Option<PlayState>) -> bool {
+    let view_only = doing.free_cam.as_deref().is_some_and(|f| f.holds_world()) || doing.photo.as_deref().is_some_and(|p| p.on);
+    nvf_play::coop_hold::in_menu(doing.paused.as_deref().is_some_and(|p| p.0), state.unwrap_or(PlayState::Playing), view_only)
+}
+
+/// What the other players are doing, for the shared world's pause (`nvf_play::coop_hold`):
+/// each present player's last state says whether it is in a menu. Before the scripts, so the
+/// frame's game time and clocks follow it.
+fn hold_from_peers(coop: Res<Coop>, state: Option<Res<State<PlayState>>>, doing: Doing, mut hold: ResMut<nvf_play::coop_hold::CoopHold>, mut last: Local<nvf_play::coop_hold::CoopHold>) {
+    let others: Vec<bool> = if coop.link.is_some() {
+        coop.peers.values().filter(|p| !p.lost).filter_map(|p| p.samples.back()).map(|(_, s)| s.more & net::more_flag::IN_MENU != 0).collect()
+    } else {
+        Vec::new()
+    };
+    let now = nvf_play::coop_hold::CoopHold::of(&others, local_in_menu(&doing, state.as_deref().map(|s| *s.get())));
+    if now != *hold {
+        *hold = now;
+    }
+    if now != *last {
+        info!("co-op: pause state: {} other player(s) present, {} in play, this player {} a menu: the world {}", others.len(), others.iter().filter(|m| !**m).count(), if now.me_in_menu { "in" } else { "not in" }, if now.all_paused() { "is paused for all" } else { "runs" });
+        *last = now;
+    }
 }
 
 /// This player's state, for the others: where it is, what it holds and wears, what it
@@ -1621,6 +1652,9 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     s.pipboy = if doing.pipboy.as_deref().is_some_and(|p| p.open()) { PIPBOY_UP } else { 0 };
     if doing.phys.as_ref().and_then(|p| p.player.as_ref()).is_some_and(|c| c.swimming) {
         s.more |= net::more_flag::SWIMMING;
+    }
+    if local_in_menu(&doing, state.as_deref().map(|s| *s.get())) {
+        s.more |= net::more_flag::IN_MENU;
     }
     let worn = match (doing.actor_world.as_deref(), doing.sim.as_deref()) {
         (Some(w), Some(sim)) => Equipment::of(w, Some(&sim.world), FormId::PLAYER_REF.0),

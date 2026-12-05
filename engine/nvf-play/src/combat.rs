@@ -2220,7 +2220,13 @@ impl Plugin for CombatPlugin {
             .add_systems(Update, sync_localized_dt_dr.before(PlaySet::Activation).run_if(resource_exists::<Combat>))
             .add_systems(
                 Update,
-                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee, (actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+            )
+            // The fights, shots in flight and their results are the world's: they go on behind
+            // this player's menu while another co-op player is in play (`crate::coop_hold`).
+            .add_systems(
+                Update,
+                ((actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().after(melee).in_set(PlaySet::Activation).run_if(crate::coop_hold::world_steps).run_if(resource_exists::<Combat>),
             )
             // Another player's hits land while this player talks, too: the world stands
             // still behind a conversation, and a guest's hit that came then would be
@@ -4934,8 +4940,8 @@ pub(crate) fn crit_effect(c: &Combat, weapon: Option<FormId>) -> Option<(FormId,
 }
 
 /// When [`remote_hits`] runs: in play, and behind this player's own conversation.
-fn remote_hits_land(state: Res<State<PlayState>>) -> bool {
-    matches!(state.get(), PlayState::Playing | PlayState::Dialogue)
+fn remote_hits_land(state: Res<State<PlayState>>, hold: Option<Res<crate::coop_hold::CoopHold>>) -> bool {
+    matches!(state.get(), PlayState::Playing | PlayState::Dialogue) || crate::coop_hold::world_goes_on(*state.get(), hold.as_deref().copied().unwrap_or_default())
 }
 
 /// Hits from another game ([`RemoteHit`]: a co-op guest's on this host's actors), applied

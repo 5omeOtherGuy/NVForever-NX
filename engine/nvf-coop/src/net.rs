@@ -82,11 +82,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set).
+/// [`flag::LIGHT`] is set). 156: a player's state carries whether it is in a menu
+/// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
+/// each other.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
-pub const VERSION: u8 = 150;
+pub const VERSION: u8 = 156;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -543,6 +545,9 @@ pub mod more_flag {
     /// Somewhere no one may fast travel to this player: in a conversation or a scene that
     /// holds the controls, or with fast travel turned off by a script.
     pub const NO_TRAVEL: u8 = 4;
+    /// In a menu, the pause menu or a conversation: the shared world stops only while every
+    /// player has this set.
+    pub const IN_MENU: u8 = 8;
 }
 
 impl PlayerState {

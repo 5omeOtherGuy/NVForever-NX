@@ -144,3 +144,10 @@ A guest's save never makes the host write a save of its own (`Progress::Save`, h
   dialogue result, a trigger volume's script) holds the guests (`Game::story_locks`).
 - **Story guards.** NVForever's fallbacks for scenes seen to stall with several players
   (`crate::story_guards`); they run only in a co-op game.
+
+## The world's pause (`[design]`)
+- The shared world pauses only when every player in play is in a menu at once; one player in a menu never stops it for the others. Single player is unchanged.
+- Which menus count: the pause menu, the Pip-Boy, other full menus and a conversation. The console's free camera and a photo view are not menus (they do not hold the world).
+- A player who is lost (no packets for a while) does not count as in play, so a dropped connection cannot keep the world running or hold it paused.
+- The symbol: two bars at the top left, shown while the whole world is paused.
+- The in-menu state travels as `more_flag::IN_MENU` in a player's state (protocol version 156); an older build refuses the join.

@@ -1710,6 +1710,20 @@ const BULK_SIGS: [[u8; 4]; 6] = [*b"REFR", *b"ACHR", *b"ACRE", *b"PGRE", *b"LAND
 /// owner's rank.
 const BULK_READ_SUBS: [[u8; 4]; 6] = [*b"EDID", *b"FULL", *b"SCRI", *b"DEST", *b"XPPA", *b"XRNK"];
 
+/// The form type code a record's forms are listed under by [`GameData::forms_of_type`]:
+/// the numbering GetType gives (`fnv_script::vm::form_type_code`) [documented: Form Type
+/// IDs, docs/spec-notes/ext-forms.md appendix]. Placed references (REFR … PFLA) are not
+/// listed from the records: which of them are loaded is the game's to say, so
+/// GetLoadedTypeArray takes them from the placed references (`nvse_gaps`). Armor
+/// addons stay out of the armor list (24), where GetType puts them [hypothesis: the
+/// counts observed in gaps1 are of ARMO alone].
+pub fn loaded_type_code(sig: &[u8; 4]) -> Option<i32> {
+    if matches!(sig, b"ARMA" | b"REFR" | b"ACHR" | b"ACRE" | b"PMIS" | b"PGRE" | b"PBEA" | b"PFLA") {
+        return None;
+    }
+    fnv_script::vm::form_type_code(sig).map(i32::from)
+}
+
 /// Whether [`read_one`] would find nothing in the record, so it need not run: a readable
 /// record of a [`BULK_SIGS`] type with none of the [`BULK_READ_SUBS`]. A new read of such a
 /// type in [`read_one`] must add its subrecord to the list; a test gives [`read_one`] every
@@ -2669,8 +2683,8 @@ impl GameData {
         }
     }
 
-    /// The loaded forms whose type has that form type code
-    /// (`functions::items::form_type_code`), in the game's order: the forms below 0x800
+    /// The loaded forms whose type has that form type code ([`loaded_type_code`]), in
+    /// the game's order: the forms below 0x800
     /// first, highest first, then each plugin's records in file order, in load order;
     /// forms without a place in a file last [observed: glta-order, GasTrapDummy 1F6 then
     /// Fists 1F4, then FalloutNV.esm's WEAP records as the file has them, the last
@@ -2681,12 +2695,12 @@ impl GameData {
                 return hit.clone();
             }
         }
-        let mut out: Vec<FormId> = self.sigs.iter().filter(|(_, s)| crate::functions::items::form_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
+        let mut out: Vec<FormId> = self.sigs.iter().filter(|(_, s)| loaded_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
         out.sort_by_key(|f| {
             if f.0 < 0x800 {
                 (0u8, u8::MAX - (f.0 >> 8) as u8, u64::from(u32::MAX - f.0))
             } else {
-                match self.item_order.get(f) {
+                match self.item_order.get(f).or_else(|| self.actor_order.get(f)) {
                     Some(&(p, o)) => (1, p, u64::from(o)),
                     None => (2, 0, u64::from(f.0)),
                 }

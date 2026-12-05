@@ -416,6 +416,8 @@ pub struct LobbyScreen {
     /// followed.
     scroll: usize,
     followed: Option<Act>,
+    /// The part of a row the wheel has moved so far.
+    wheel_rest: f32,
 }
 
 impl LobbyScreen {
@@ -891,12 +893,14 @@ fn input(
     }
     // The wheel moves a screen taller than the view (drawn by [`window`]).
     if let Some(w) = wheel.as_deref().filter(|w| w.delta.y != 0.0) {
-        let rows = match w.unit {
-            MouseScrollUnit::Line => w.delta.y,
-            MouseScrollUnit::Pixel => w.delta.y / STEP,
-        };
-        let rows = if rows.abs() < 1.0 { rows.signum() } else { rows.round() };
-        screen.scroll = screen.scroll.saturating_add_signed(-(rows as isize));
+        // Whole rows only: a touchpad's small steps add up until they make one.
+        let rows = screen.wheel_rest
+            + match w.unit {
+                MouseScrollUnit::Line => w.delta.y,
+                MouseScrollUnit::Pixel => w.delta.y / STEP,
+            };
+        screen.wheel_rest = rows.fract();
+        screen.scroll = screen.scroll.saturating_add_signed(-(rows.trunc() as isize));
     }
     let list = acts(&screen, &state);
     if list.is_empty() {
@@ -1614,7 +1618,9 @@ fn draw(
     let room = 960.0 / crate::interface::unit_scale() - TOP - BOTTOM - 2.0 * PAD - 2.0 * LINE;
     let (now, first, marker) = window(now, room, &measure, chosen, follow, screen.scroll);
     if screen.scroll != first {
-        info!("lobby: the page is taller than the view: showing from row {first}");
+        if marker.is_some() {
+            info!("lobby: the page is taller than the view: showing from row {first}");
+        }
         screen.scroll = first;
     }
     screen.followed = chosen;
@@ -1779,6 +1785,10 @@ fn window(pieces: Vec<Piece>, room: f32, measure: &dyn Fn(&[Piece]) -> f32, chos
         let mut l = f + 1;
         while l < n && measure(&build(f, l + 1)) <= room {
             l += 1;
+        }
+        // The last piece needs no "more below" line, so it may fit when the one before did not.
+        if l + 1 == n && measure(&build(f, n)) <= room {
+            l = n;
         }
         l
     };
@@ -2253,7 +2263,7 @@ mod tests {
         // Less room: the title, a window that fits, a line for what is below.
         let room = tall / 2.0;
         let list = acts(&screen, &state);
-        let (top, first, marker) = window(all.clone(), room, &measure, list.first().copied(), true, 0);
+        let (top, first, marker) = window(all.clone(), room, &measure, None, true, 0);
         assert_eq!(first, 0);
         assert_eq!(top[0], all[0]);
         assert!(measure(&top) <= room, "fits: {} of {room}", measure(&top));

@@ -23,6 +23,13 @@
 //! and dumped as a stall too; the dump stays on the player's PC unless the run then ends
 //! uncleanly.
 //!
+//! A run that dumped on a stall and later crashes natively has one dump file for both (the
+//! same `crash-<stamp>-<pid>.dmp` path): the crash's wins. native_crash.rs opens the path
+//! with `File::create`, which empties the stall's dump and writes the crash's over it; the
+//! exit watcher writes only to a path that is not there yet (exit_watch.rs `may_dump`,
+//! `File::create_new`) and once a run, so it never writes over a crash's dump. When the
+//! crash's dump cannot be written after the file was opened, the stall's is lost with it.
+//!
 //! Test aid `NVF_PLAY_TEST_STALL=<seconds>:<length>`: the main thread sleeps `length`
 //! seconds once, `seconds` after the first frame, as a frozen main loop would.
 

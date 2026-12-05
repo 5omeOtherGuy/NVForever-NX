@@ -39073,6 +39073,7 @@ source = "#5370 (engine/nvforever/src/stall_watch.rs, exit_watch.rs): a player's
 note = "the main thread sleeps 13 s, 6 s after the first frame (NVF_PLAY_TEST_STALL); the dump itself lands in <home>/logs/crash-<time>-<pid>.dmp (checked by hand: 729 KB)"
 areas = ["crash"]
 paths = ["engine/nvforever/src/stall_watch.rs", "engine/nvforever/src/exit_watch.rs"]
+platforms = ["windows"]
 env = { NVF_PLAY_TEST_STALL = "6:13" }
 args = ["--cell", "Goodsprings"]
 run_seconds = 30

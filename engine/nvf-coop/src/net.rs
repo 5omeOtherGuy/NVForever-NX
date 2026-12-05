@@ -83,7 +83,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set). 150 adds the explosion item (`repl::Blast`, item kind 0x13, both
-/// ways), on main. 159 adds the host's extra-games choice to the reliable effects
+/// ways), on main. 156: a player's state carries whether it is in a menu
+/// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
+/// each other. 159 adds the host's extra-games choice to the reliable effects
 /// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 168 adds the host's lobby settings, every row by
 /// key ([`crate::repl::Effect::Lobby`], tag 11), likewise. A game
 /// joins only a host of exactly its own version, so a build with the item and one without it
@@ -545,6 +547,9 @@ pub mod more_flag {
     /// Somewhere no one may fast travel to this player: in a conversation or a scene that
     /// holds the controls, or with fast travel turned off by a script.
     pub const NO_TRAVEL: u8 = 4;
+    /// In a menu, the pause menu or a conversation: the shared world stops only while every
+    /// player has this set.
+    pub const IN_MENU: u8 = 8;
 }
 
 impl PlayerState {

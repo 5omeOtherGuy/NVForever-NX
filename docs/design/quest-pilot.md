@@ -54,6 +54,7 @@ NVFOREVER_HOME=<a folder of its own> nvforever --data <Data> --play --new-game \
 | `add_item` to the player (campaign) | taken from whoever holds it in the loaded cells, or where it lies; `item_not_found` and the headless gift otherwise |
 | `X.MoveTo marker` (campaign) | the player goes to the marker and waits there on the Wait menu, an hour at a time, up to 24 hours (the actor counts as there only in the marker's own space: two interiors share coordinates, Dad was taken as at MQ05ControlRoomMarker in PPurity01 from PPurity02); `never_came` otherwise |
 | `package`, `patrol_point`, `dialogue_package` | not carried out: the AI has to do it. A `patrol_point`, and an actor's `trigger_enter`, is checked afterwards: the actor within 256 units of the point or the trigger's reference within 180 s, else an `ai_not_done` finding (also when the chain ends first) |
+| `get_ref` | reads the live reference. With no field list, shares the headless summary of `disabled`, `cell`, `pos`, `dead`, and `destroyed` [design, #5301] |
 | `call_until` | the console line read each frame until it is not 0, for up to its own `max_frames` (30 minutes at most; the 240 s step limit does not apply): Lonesome Road's end slides take about three minutes |
 | `wait_menu`, `get_menus`, `press_button`, `dismiss_message_boxes` | the game's own menu; a box nobody waits for gets its last shown button after 1.5 s |
 | anything else | the headless step on the running game, counted in the report's `headless` by kind |

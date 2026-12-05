@@ -4353,6 +4353,13 @@ fn across_point(p: &mut Pilot, h: &mut Hands, target: FormId) -> Option<Place> {
     None
 }
 
+fn read_reference(game: &mut Game<'_>, name: &str, fields: Option<&[String]>) -> Result<Map<String, Json>, String> {
+    match fields {
+        Some(fields) => fields.iter().map(|f| runner::reference_field(game, name, f).map(|value| (f.clone(), value))).collect(),
+        None => runner::reference_summary(game, name),
+    }
+}
+
 fn trigger_npc(g: &Game, actor: Option<&str>) -> Result<Option<FormId>, String> {
     let actor = actor.map(|name| runner::resolve(g, name)).transpose()?;
     Ok(actor.filter(|&id| id != FormId::PLAYER_REF))
@@ -4378,6 +4385,46 @@ fn npc_trigger_reached(leave: bool, seen_inside: &mut bool, inside: Option<bool>
         was_inside && !inside
     } else {
         inside
+    }
+}
+
+#[cfg(test)]
+mod reference_reads_tests {
+    use super::*;
+
+    const NAME: &str = "0x00000401";
+
+    fn fixture() -> Game<'static> {
+        let mut refs = fnv_sim::RefTable::default();
+        let mut actor = crate::outfits::tests::placed_ref(0x401, *b"ACHR");
+        actor.cell = Some(FormId(0x402));
+        actor.pos = [10.0, -20.5, 30.0];
+        actor.flags = fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+        refs.refs.insert(actor.id, actor);
+        let world = fnv_sim::World::new(Box::leak(Box::default()), Box::leak(Box::new(refs)), Default::default());
+        let mut game = crate::outfits::tests::game(world);
+        game.extra.entry(FormId(0x401)).or_default().dead = true;
+        game
+    }
+
+    #[test]
+    fn fieldless_reference_reads_the_headless_summary_shape() {
+        let out = read_reference(&mut fixture(), NAME, None).unwrap();
+        assert_eq!(Json::Object(out), json!({
+            "disabled": true,
+            "cell": "0x00000402",
+            "pos": [10.0, -20.5, 30.0],
+            "dead": true,
+            "destroyed": false
+        }));
+    }
+
+    #[test]
+    fn explicit_fields_keep_their_existing_path() {
+        let mut game = fixture();
+        let fields = ["destroyed".into(), "locked".into()];
+        let out = read_reference(&mut game, NAME, Some(&fields)).unwrap();
+        assert_eq!(Json::Object(out), json!({"destroyed": false, "locked": false}));
     }
 }
 
@@ -4889,9 +4936,11 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
             }
         }
-        Action::GetRef { fields: Some(fields), of, reference, label } => {
-            let Some(name) = reference.as_ref().or(of.as_ref()) else { return Some(Some("get_ref needs 'ref'".into())) };
-            let read = h.game(|g| fields.iter().map(|f| runner::reference_field(g, name, f).map(|v| (f.clone(), v))).collect::<Result<Map<String, Json>, String>>());
+        Action::GetRef { fields, of, reference, label } => {
+            let Some(name) = reference.as_ref().or(of.as_ref()) else {
+                return Some(Some(if fields.is_some() { "get_ref needs 'ref'" } else { "get_ref needs 'of'" }.into()));
+            };
+            let read = h.game(|g| read_reference(g, name, fields.as_deref()));
             match read {
                 None => Some(Some("the scripts are not running".into())),
                 Some(Err(e)) => Some(Some(e)),

@@ -2356,3 +2356,110 @@ fn scoped_invalidation_matches_full_tree_evaluation_across_multi_menu_fuzz() {
         slow.evaluations
     );
 }
+
+#[test]
+fn inserting_a_missing_user_trait_invalidates_cached_misses() {
+    let src = MemSource::default().with(
+        "menu.xml",
+        r#"<menu name="Menu">
+            <image name="Icon"><width><copy src="io" trait="_Size"/></width></image></menu>"#,
+    );
+    let mut ui = Ui::new();
+    let root = ui.load_menu(&src, "menu.xml").unwrap();
+    let count = crate::Count::FromLast;
+    ui.update();
+    assert_eq!(ui.get_float("Menu/Icon/width"), Some(0.0));
+    // The existing-only write populates the negative cache for this exact path.
+    assert!(!ui.set_by_script("Menu/_Size", count, Value::Num(30.0)));
+    let (tile, name) = ui.missing_user_trait_target("Menu/_Size", count).unwrap();
+    assert_eq!(tile, root);
+    ui.set_trait(tile, name, Value::Num(30.0));
+    ui.update_values();
+    assert_eq!(ui.get_float("Menu/Icon/width"), Some(30.0));
+    let first_write = ui.trait_write_serial(root, "_Size").unwrap();
+    assert!(ui.set_by_script("Menu/_Size", count, Value::Num(50.0)));
+    assert_ne!(ui.trait_write_serial(root, "_Size"), Some(first_write));
+}
+
+#[test]
+fn missing_user_trait_target_requires_one_complete_tile_match() {
+    let src = MemSource::default()
+        .with("one.xml", r#"<menu name="One"><rect name="Row"/></menu>"#)
+        .with("two.xml", r#"<menu name="Two"><rect name="Row"><image name="Icon"/></rect><rect name="Row"/></menu>"#)
+        .with("nested.xml", r#"<menu name="Nested"><rect name="Row"><image name="Icon"/></rect><rect name="Row"><image name="Icon"/></rect></menu>"#);
+    let mut ui = Ui::new();
+    for file in ["one.xml", "two.xml", "nested.xml"] {
+        ui.load_menu(&src, file).unwrap();
+    }
+    for (count, name) in [(crate::Count::FromFirst, "_first"), (crate::Count::FromLast, "_last")] {
+        for (path, expected) in [("One/*", "One/Row"), ("Two/*/*", "Two/Row/Icon")] {
+            let target = format!("{path}/{name}");
+            let (tile, trait_name) = ui.missing_user_trait_target(&target, count).unwrap();
+            assert_eq!(ui.path_of(tile), expected);
+            assert_eq!(trait_name, name);
+            ui.set_trait(tile, trait_name, Value::Num(5.0));
+            assert_eq!(ui.get_float(&format!("{expected}/{name}")), Some(5.0));
+        }
+        for path in ["One/*/*", "Two/*", "Two/Row", "Nested/*/*", "Two/Row:3"] {
+            assert_eq!(ui.missing_user_trait_target(&format!("{path}/{name}"), count), None, "{path}");
+        }
+        for path in ["Two/Row:0", "Two/Row:1", "Nested/Row:0/Icon", "Nested/Row:1/Icon"] {
+            assert_eq!(ui.get_float(&format!("{path}/{name}")), None);
+        }
+        assert_eq!(
+            ui.missing_user_trait_target("Two/Row/Icon/_unique", count).map(|(tile, _)| tile),
+            ui.find_tile("Two/Row/Icon"),
+        );
+    }
+    let (first, _) = ui.missing_user_trait_target("Two/*:1/_name", crate::Count::FromFirst).unwrap();
+    let (last, _) = ui.missing_user_trait_target("Two/*:0/_name", crate::Count::FromLast).unwrap();
+    assert_ne!(first, last);
+    assert_eq!(Some(first), ui.find_tile("Two/Row/Icon").map(|tile| ui.tile(tile).parent.unwrap()));
+}
+
+#[test]
+fn missing_user_trait_target_resolves_literal_colons_and_numeric_indices() {
+    let src = MemSource::default().with(
+        "menu.xml",
+        r#"<menu name="Menu"><rect name="Pane"><rect name="Other"/><rect name="Row:Label"/></rect>
+            <rect name="Empty"/><rect name="Duplicate:Label"/><rect name="Duplicate:Label"/></menu>"#,
+    );
+    let mut ui = Ui::new();
+    ui.load_menu(&src, "menu.xml").unwrap();
+    let expected = ui.find_tile("Menu/Pane/Row:Label").unwrap();
+    for (count, trait_name) in [(crate::Count::FromFirst, "_first"), (crate::Count::FromLast, "_last")] {
+        for segment in ["Pane/Row:Label", "Pane/Row:Label:0", "Pane/*:0", "Pane:0/Row:Label", "*/Row:Label"] {
+            let path = format!("Menu/{segment}/{trait_name}");
+            assert_eq!(ui.missing_user_trait_target(&path, count), Some((expected, trait_name)), "{path}");
+        }
+        for segment in ["*/Row:Absent", "Duplicate:Label"] {
+            let path = format!("Menu/{segment}/{trait_name}");
+            assert_eq!(ui.missing_user_trait_target(&path, count), None, "{path}");
+        }
+        let path = format!("Menu/*/Row:Label/{trait_name}");
+        let (tile, name) = ui.missing_user_trait_target(&path, count).unwrap();
+        ui.set_trait(tile, name, Value::Num(5.0));
+        assert_eq!(ui.get_counted(&path, count).map(Value::num), Some(5.0));
+    }
+}
+
+#[test]
+fn missing_user_trait_target_requires_a_menu_root() {
+    let mut ui = Ui::new();
+    let source = MemSource::default().with("custom.xml", r#"<menu name="Custom"/>"#);
+    let menu = ui.load_menu(&source, "custom.xml").unwrap();
+    assert_eq!(ui.tile(menu).kind, "menu");
+
+    for (root, tile) in [("screen()", ui.screen()), ("strings()", ui.strings()), ("globals()", ui.globals())] {
+        let missing = format!("{root}/_name");
+        let existing = format!("{root}/_authored");
+        ui.set_trait(tile, "_authored", Value::Num(1.0));
+        for (count, value) in [(crate::Count::FromFirst, 2.0), (crate::Count::FromLast, 3.0)] {
+            assert_eq!(ui.missing_user_trait_target(&missing, count), None, "{root}");
+            assert!(ui.set_by_script(&existing, count, Value::Num(value)), "{root}");
+            assert_eq!(ui.get_float(&existing), Some(value), "{root}");
+            assert_eq!(ui.get_float(&missing), None, "{root}");
+            assert_eq!(ui.missing_user_trait_target("Custom/_name", count), Some((menu, "_name")));
+        }
+    }
+}

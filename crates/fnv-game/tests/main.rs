@@ -146,6 +146,7 @@ mod sweep;
 mod temporary_scene_bases;
 mod traps;
 mod tutorial_hints;
+mod ui_float_user_traits;
 mod ui_functions;
 mod ui_hud;
 mod ui_loading;

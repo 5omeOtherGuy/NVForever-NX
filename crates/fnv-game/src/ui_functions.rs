@@ -49,6 +49,18 @@ fn num(args: &[XVal], k: usize) -> f64 {
     }
 }
 
+fn set_float(g: &mut Game<'_>, path: &str, count: fnv_ui::Count, value: f64) -> bool {
+    if g.ui_tree.set_by_script(path, count, Value::Num(value)) {
+        return true;
+    }
+    let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count) else { return false };
+    if !crate::ui_loading::accepts_new_user_traits(g, g.ui_tree.root_of(tile)) {
+        return false;
+    }
+    g.ui_tree.set_trait(tile, name, Value::Num(value));
+    true
+}
+
 fn yes(b: bool) -> XVal {
     XVal::Num(if b { 1.0 } else { 0.0 })
 }
@@ -240,8 +252,8 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
         }),
         // A script's write keeps its value over the trait's file expression
         // (`fnv_ui::Ui::set_by_script`) [hypothesis: as the original, menu-xml.md §6 q3].
-        "setuifloat" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromFirst, Value::Num(num(args, 1)))),
-        "setuifloatalt" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromLast, Value::Num(num(args, 1)))),
+        "setuifloat" => yes(set_float(g, &path, fnv_ui::Count::FromFirst, num(args, 1))),
+        "setuifloatalt" => yes(set_float(g, &path, fnv_ui::Count::FromLast, num(args, 1))),
         "setuistring" | "setuistringex" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
         "setuistringalt" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromLast, Value::Str(text_cow(args, 1).into_owned()))),
         "moduifloat" => yes(g.ui_tree.mod_float_by_script(&path, num(args, 1))),

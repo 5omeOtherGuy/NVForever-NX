@@ -2699,6 +2699,11 @@ fn is_disabled(g: &mut Game, r: u32) -> bool {
     runner::reference_field(g, &format!("0x{r:08X}"), "disabled").ok() == Some(json!(true))
 }
 
+/// Test the speaker's live state so quest scripts can enable an authored disabled reference.
+fn say_info_speaker_disabled(g: &mut Game, speaker: &str) -> bool {
+    runner::resolve(g, speaker).is_ok_and(|r| is_disabled(g, r.0))
+}
+
 /// Another door out of the world into the place a refused door leads to, with a switch
 /// whose script enables it: the door and its switch. Lonesome Road's Ashton silo: the direct
 /// door (0x0100CB7D) is disabled; the lift's far door (0x01007877, on a navmesh the ride
@@ -3883,6 +3888,10 @@ mod say_info_completion_tests {
 
     const INFO: FormId = FormId(1);
     const TOPIC: FormId = FormId(2);
+    const DISABLED_SPEAKER: FormId = FormId(8);
+    const INTERCOM: FormId = FormId(9);
+    const INTERCOM_BASE: FormId = FormId(10);
+    const END_MARKER: &str = "pilot line finished";
 
     fn with_line(responses: u8, test: impl FnOnce(&mut Game<'static>)) {
         let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
@@ -3894,20 +3903,28 @@ mod say_info_completion_tests {
         let mut placed = fnv_sim::RefTable::default();
         let other = crate::outfits::tests::placed_ref(4, *b"ACHR");
         placed.refs.insert(other.id, other);
+        let mut speaker = crate::outfits::tests::placed_ref(DISABLED_SPEAKER.0, *b"ACHR");
+        speaker.flags = fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+        placed.refs.insert(speaker.id, speaker);
+        let mut intercom = crate::outfits::tests::placed_ref(INTERCOM.0, *b"REFR");
+        intercom.base = INTERCOM_BASE;
+        placed.refs.insert(intercom.id, intercom);
         let refs: &'static _ = Box::leak(Box::new(placed));
         let mut data = GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, refs);
 
         let world = || fnv_sim::World::new(forms, refs, Default::default());
-        let source = "DisablePlayerControls";
+        data.sigs.insert(INTERCOM_BASE, *b"TACT");
+        data.topics.insert(TOPIC, vec![INFO]);
+        let source = format!("DisablePlayerControls\nPrintC \"{END_MARKER}\"");
         let (unit, program) = {
             let g = Game::new(&data, world(), Default::default());
-            let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g: &g });
+            let compiled = fnv_script::compile::compile_runtime(&source, &data.table, &GameEnv { g: &g });
             assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
             let decoded = fnv_script::decode(&compiled.bytes, &data.table);
             let unit = ScriptUnit {
                 plugin: "fixture".into(), owner: UnitOwner::Other { sig: "INFO".into(), form: INFO.0, ordinal: 0 },
                 kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
-                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source),
             };
             (unit, decoded.program)
         };
@@ -3946,17 +3963,40 @@ mod say_info_completion_tests {
 
     #[test]
     fn leaves_unrelated_dialogue_and_waits_for_world_speech_result() {
+        check_paused_world_speech(false);
+    }
+
+    #[test]
+    fn say_info_begin_resumes_intercom_speech_for_a_disabled_speaker() {
+        check_paused_world_speech(true);
+    }
+
+    fn check_paused_world_speech(through_intercom: bool) {
         with_line(2, |g| {
             let mut dialogue = g.dialogue.take().unwrap();
             dialogue.actor = FormId(4);
             dialogue.line = None;
             dialogue.choices = vec![Choice { topic: FormId(5), info: FormId(6), chars: 0, prompt: false, goodbye: false, darkened: false, challenge: None, dumb: false }];
             g.dialogue = Some(dialogue);
-            let speaker = FormId::PLAYER_REF;
-            let duration = g.line_seconds(speaker, INFO);
-            g.speech.push(serde_json::from_value(json!({
-                "speaker": speaker, "topic": TOPIC, "info": INFO, "remaining": duration
-            })).unwrap());
+            let speaker = if through_intercom {
+                assert!(say_info_speaker_disabled(g, &DISABLED_SPEAKER.to_string()));
+                assert!(g.world.is_enabled(INTERCOM).unwrap());
+                let extra = g.extra.entry(INTERCOM).or_default();
+                extra.talking_actor = Some(DISABLED_SPEAKER);
+                extra.talking_actor_set = true;
+                assert_eq!(g.say(INTERCOM, None, TOPIC, false), Some(INFO));
+                assert_eq!(g.speech[0].speaker, DISABLED_SPEAKER);
+                assert_eq!(g.speech[0].through, Some(INTERCOM));
+                DISABLED_SPEAKER
+            } else {
+                let player = FormId::PLAYER_REF;
+                let duration = g.line_seconds(player, INFO);
+                g.speech.push(serde_json::from_value(json!({
+                    "speaker": player, "topic": TOPIC, "info": INFO, "remaining": duration
+                })).unwrap());
+                player
+            };
+            let duration = g.speech[0].remaining;
             g.cfg.frame_seconds = 0.25;
             g.tick();
             assert_eq!(g.speech[0].remaining, duration);
@@ -3995,10 +4035,15 @@ mod say_info_completion_tests {
                 travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.25,
             };
             let mut pilot = Pilot::new(Vec::new(), None, true);
-            pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some("player".into()), force: false });
-            pilot.phase = Phase::Walk(walk_to(hands.here(), Some(speaker), NEAR_TARGET, 0.0, hands.feet()));
+            pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some(speaker.to_string()), force: false });
+            if !through_intercom {
+                pilot.phase = Phase::Walk(walk_to(hands.here(), Some(speaker), NEAR_TARGET, 0.0, hands.feet()));
+            } else {
+                assert!(matches!(pilot.phase, Phase::Begin));
+            }
             assert_eq!(step(&mut pilot, &mut hands), None);
             assert_eq!(hands.game(|g| g.dialogue.is_none()), Some(true));
+            assert_eq!(hands.game(|g| g.console_out.iter().filter(|line| line.as_str() == END_MARKER).count()), Some(0));
             hands.game(|g| g.tick());
             assert_eq!(hands.game(|g| g.speech[0].remaining), Some(duration - 0.25));
             let mut second_response = false;
@@ -4013,6 +4058,7 @@ mod say_info_completion_tests {
             assert_eq!(hands.game(|g| g.player.controls_disabled[0]), Some(true));
             assert_eq!(step(&mut pilot, &mut hands), Some(None));
             assert!(pilot.headless.is_empty());
+            assert_eq!(hands.game(|g| g.console_out.iter().filter(|line| line.as_str() == END_MARKER).count()), Some(1));
         });
     }
 
@@ -5027,20 +5073,6 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
         Action::SayInfo { info, speaker: Some(speaker), .. } if p.campaign => {
             // Lines said during earlier steps of the chain count, including Sunny's lines
             // at the wells during the fights. Multi-response lines count at completion.
-            if matches!(p.phase, Phase::Begin) {
-                let (r, place) = match h.place_of(speaker) {
-                    Ok(x) => x,
-                    Err(e) => return Some(Some(e)),
-                };
-                p.still = (p.now, place.pos);
-                p.part = 0;
-                // A conversation with the speaker ends the walk (the walk's target is
-                // talking); one with anyone else is left as a player leaves it: the
-                // Fort weather station guard's talk ended the walk to House's monitor
-                // 6219 times and the step stalled (legion, round 12 [observed]).
-                let w = walk_to(place, Some(r), NEAR_TARGET, p.now, h.feet());
-                p.phase = Phase::Walk(w);
-            }
             let status = h.game(|g| runner::resolve(g, info).ok().map(|wanted| say_info_status(g, wanted, p.mark, p.completed_mark))).flatten();
             match status {
                 Some(SayInfoStatus::Complete) => {
@@ -5054,6 +5086,30 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
                 Some(SayInfoStatus::WorldSpeech { paused: false }) => return None,
                 _ => {}
+            }
+            let paused_speech = status == Some(SayInfoStatus::WorldSpeech { paused: true });
+            // A queued line can still be heard through an enabled talking activator.
+            if matches!(p.phase, Phase::Begin) && !paused_speech {
+                if h.game(|g| say_info_speaker_disabled(g, speaker)) == Some(true) {
+                    p.finding("line_not_said", format!("{speaker} is disabled. The headless fallback supplies {info}."));
+                    p.headless("say_info (speaker disabled)");
+                    let mut applier = std::mem::take(&mut p.applier);
+                    let result = h.game(|g| runner::apply_now(g, &mut applier, &a));
+                    p.applier = applier;
+                    return Some(result.and_then(|r| r.err()));
+                }
+                let (r, place) = match h.place_of(speaker) {
+                    Ok(x) => x,
+                    Err(e) => return Some(Some(e)),
+                };
+                p.still = (p.now, place.pos);
+                p.part = 0;
+                // A conversation with the speaker ends the walk (the walk's target is
+                // talking); one with anyone else is left as a player leaves it: the
+                // Fort weather station guard's talk ended the walk to House's monitor
+                // 6219 times and the step stalled (legion, round 12 [observed]).
+                let w = walk_to(place, Some(r), NEAR_TARGET, p.now, h.feet());
+                p.phase = Phase::Walk(w);
             }
             // The wait for the line counts from when the player stood beside the speaker,
             // not from the step's start: a long walk, a fight or a stuck stretch on the way
@@ -5079,7 +5135,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
             // A conversation can hold a world line even at its choice list. Leave it
             // as a player does, with the usual say_info fallback still in force.
-            if status == Some(SayInfoStatus::WorldSpeech { paused: true }) {
+            if paused_speech {
                 leave_talk(p, h, false);
                 return None;
             }
@@ -7731,6 +7787,47 @@ mod tests {
             }
             assert_eq!(aim_candidate(game, AIM_REF, pos, AIM_HEIGHTS.len()), None);
         }
+    }
+
+    #[test]
+    fn say_info_uses_live_enabled_state_of_authored_speakers() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+
+        fn record(sig: &[u8; 4], id: u32, flags: u32, subs: &[Subrecord]) -> Vec<u8> {
+            let body = write_subrecords(subs);
+            [&sig[..], &(body.len() as u32).to_le_bytes(), &flags.to_le_bytes(), &id.to_le_bytes(),
+                &[0; 4], &15u16.to_le_bytes(), &[0; 2], &body].concat()
+        }
+        fn group(label: [u8; 4], kind: i32, body: &[u8]) -> Vec<u8> {
+            [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label, &kind.to_le_bytes(), &[0; 8], body].concat()
+        }
+        let sub = |sig, data| Subrecord { sig, data, extended: false };
+        let cell = 0x810u32;
+        let actor = 0x820u32;
+        let disabled = 0x821;
+        let enabled = 0x822;
+        let placed = |id, flags| record(b"ACHR", id, flags, &[sub(*b"NAME", actor.to_le_bytes().to_vec()), sub(*b"DATA", vec![0; 24])]);
+        let refs = [placed(disabled, FLAG_INITIALLY_DISABLED), placed(enabled, 0)].concat();
+        let cell_records = [
+            record(b"CELL", cell, 0, &[sub(*b"DATA", vec![1])]),
+            group(cell.to_le_bytes(), 6, &group(cell.to_le_bytes(), 8, &refs)),
+        ].concat();
+        let bytes = [
+            record(b"TES4", 0, 0, &[sub(*b"HEDR", [1.34f32.to_le_bytes(), 0u32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]),
+            group(*b"NPC_", 0, &record(b"NPC_", actor, 0, &[])),
+            group(*b"CELL", 0, &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell_records))),
+        ].concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "PilotSpeakers.esm".into()).unwrap();
+        let mut script = nvf_play::script::ScriptState::over_plugins(&[plugin]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+
+        assert!(say_info_speaker_disabled(game, "0x821"));
+        assert!(!say_info_speaker_disabled(game, "0x822"));
+        game.world.set_enabled(FormId(disabled), true).unwrap();
+        game.world.set_enabled(FormId(enabled), false).unwrap();
+        assert!(!say_info_speaker_disabled(game, "0x821"));
+        assert!(say_info_speaker_disabled(game, "0x822"));
     }
 
     #[test]

@@ -689,10 +689,12 @@ pub fn companion_colour(t: Option<&TweakSettings>) -> Option<Color> {
 }
 
 
-/// The walk-angle choices: 30 to 80 degrees by 5; 45 is the physics' own.
+/// The walk-angle choices: 32 to 82 degrees by 5, the fourth the physics' own
+/// (`fnv_phys::character::PLAYER_MAX_SLOPE_DEG`, 47; physics.md §6.9.3).
 const ANGLES: usize = 11;
+const USUAL_ANGLE: usize = 3;
 fn walk_angle(i: usize) -> f32 {
-    30.0 + 5.0 * i as f32
+    fnv_phys::character::PLAYER_MAX_SLOPE_DEG + 5.0 * (i as f32 - USUAL_ANGLE as f32)
 }
 
 /// The Own Skill Points Rule's numbers until the player sets them: the game's rule
@@ -1619,10 +1621,10 @@ impl Plugin for TweaksPlugin {
                 "tweak-walk-angle",
                 GROUP,
                 "Steepest Walkable Slope",
-                "The steepest slope the player can walk up, in degrees; 45 is the usual. (Stewie's Tweaks bBillyGoatMode)",
+                "The steepest slope the player can walk up, in degrees; 47 is the usual. (Stewie's Tweaks bBillyGoatMode)",
                 Slider::choice(
                     ANGLES,
-                    |w| choice_part(((w.get_resource::<TweakSettings>().map_or(45.0, |t| t.walk_angle) - 30.0) / 5.0).round().clamp(0.0, (ANGLES - 1) as f32) as usize, ANGLES),
+                    |w| choice_part(((w.get_resource::<TweakSettings>().map_or(walk_angle(USUAL_ANGLE), |t| t.walk_angle) - walk_angle(0)) / 5.0).round().clamp(0.0, (ANGLES - 1) as f32) as usize, ANGLES),
                     |w, v| {
                         if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
                             t.walk_angle = walk_angle(choice_index(v, ANGLES));

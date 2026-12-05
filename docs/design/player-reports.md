@@ -397,8 +397,13 @@ only under §2.
   `nvf::assets`, `nvf::save`, `nvf::quest`, `nvf::dialogue`, `nvf::render`, `nvf::audio`,
   `nvf::ui`), with levels settable in the INI (`[Log] script=debug`), so a player asked
   to reproduce a bug can turn one subsystem up.
-- Repeated lines are folded (`… repeated 312 times in 4 s`) so a spammed warning cannot
-  push the useful lines out of the caps.
+- Repeated lines are folded so a spammed warning cannot push the useful lines out of the
+  caps: a line that comes again is held back and counted (`… the line above repeated 312
+  more times`), and so is a cycle of up to 8 lines that comes again whole, once it has
+  been written twice running (`… the 3 lines above repeated 598 more times`, with `then
+  the first N of them once more` for a round cut short; `crash::Folding`, #6055: three
+  PlayGroup lines every frame, a guard's two patrol points in turn). The count is written
+  when a different line arrives, or before a crash's lines.
 
 ### 4.2 The flight recorder
 

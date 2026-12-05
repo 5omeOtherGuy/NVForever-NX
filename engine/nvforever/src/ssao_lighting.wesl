@@ -41,6 +41,9 @@ struct NvfAmbientOcclusion {
 // (1 open, 0 closed), g that pixel's view distance (game units), 0 where nothing was
 // written.
 @group(0) @binding(44) var nvf_ao_texture: texture_2d<f32>;
+// Half resolution world-space GTAO bent normal (xyz in [-1, 1], w confidence in [0, 1];
+// populated under Physical lighting, zero fallback otherwise).
+@group(0) @binding(56) var nvf_bent_normal_texture: texture_2d<f32>;
 
 // Below this sum of the weights no texel shares the fragment's surface and the factor is
 // 1 [engineering choice: a surface the depth prepass does not hold is never darkened].
@@ -250,4 +253,72 @@ fn nvf_physical_occlusion(frag: vec2<f32>, dist: f32) -> vec3<f32> {
     let sky_vis = select(1.0, clamp(chosen.y, 0.0, 1.0), chosen.y >= 0.0);
     let sun_contact = select(1.0, clamp(chosen.z, 0.0, 1.0), chosen.z >= 0.0);
     return mix(vec3(1.0), vec3(local_ao, sky_vis, sun_contact), edge_conf);
+}
+
+// Physical lighting: depth-aware 3x3 upsample of the half-resolution GTAO bent normal,
+// blended with `shading_n` so normal-map micro-detail stays sharp while diffuse IBL steers
+// toward the unoccluded hemisphere (walls, overhangs, porches, boulders). Returns `shading_n`
+// untouched outside Physical lighting, beyond the AO fade, or when confidence is low.
+fn nvf_physical_bent_normal(frag: vec2<f32>, dist: f32, shading_n: vec3<f32>) -> vec3<f32> {
+    if !(nvf_ao.extra.w > 0.5) || !(dist > 0.0) || dist >= nvf_ao.params.z {
+        return shading_n;
+    }
+    let size = vec2<i32>(textureDimensions(nvf_bent_normal_texture));
+    let ao_size = vec2<i32>(textureDimensions(nvf_ao_texture));
+    if any(size != ao_size) || size.x <= 1 || size.y <= 1 {
+        return shading_n;
+    }
+    let t = (frag - 0.5) * 0.5;
+    let center_q = vec2<i32>(round(t));
+    let dist_blur = smoothstep(110.0, 420.0, dist);
+    let tol_near = (0.08 + 0.30 * dist_blur) * dist + 10.0;
+    let tol_soft = 0.60 * dist + 110.0;
+    var sum_near = vec4(0.0);
+    var weight_near = 0.0;
+    var sum_soft = vec4(0.0);
+    var weight_soft = 0.0;
+    var tent_sum = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = clamp(center_q + vec2(dx, dy), vec2(0), size - 1);
+            let ao_texel = textureLoad(nvf_ao_texture, q, 0);
+            let off = abs(vec2<f32>(q) - t);
+            let tent = max(1.5 - off.x, 0.0) * max(1.5 - off.y, 0.0);
+            tent_sum += tent;
+            if ao_texel.g <= 0.0 || ao_texel.g >= 59000.0 {
+                continue;
+            }
+            let bent_texel = textureLoad(nvf_bent_normal_texture, q, 0);
+            if bent_texel.w <= 0.01 {
+                continue;
+            }
+            let gap = abs(ao_texel.g - dist);
+            let wn = tent * max(1.0 - gap / tol_near, 0.0);
+            let ws = tent * max(1.0 - gap / tol_soft, 0.0);
+            sum_near += bent_texel * wn;
+            weight_near += wn;
+            sum_soft += bent_texel * ws;
+            weight_soft += ws;
+        }
+    }
+    if !(weight_soft >= NVF_AO_MIN_WEIGHT) {
+        return shading_n;
+    }
+    let avg_soft = sum_soft / weight_soft;
+    let avg_near = select(avg_soft, sum_near / weight_near, weight_near >= NVF_AO_MIN_WEIGHT);
+    let vol_blend = max(dist_blur * 0.85, 1.0 - smoothstep(0.35, 0.90, weight_near / max(tent_sum, 1e-4)));
+    let chosen = mix(avg_near, avg_soft, vol_blend);
+    let len2 = dot(chosen.xyz, chosen.xyz);
+    if !(len2 > 1e-4) {
+        return shading_n;
+    }
+    let bent_dir = chosen.xyz * inverseSqrt(len2);
+    let edge_conf = smoothstep(NVF_AO_MIN_WEIGHT, 0.12, weight_soft);
+    let conf = clamp(chosen.w, 0.0, 1.0) * edge_conf;
+    // Reject inverted normals (e.g. silhouette depth mismatch); steer 65% toward bent normal
+    // so normal-map fine relief remains visible while macro sky/ground IBL bends away from walls.
+    let align = smoothstep(-0.15, 0.35, dot(bent_dir, shading_n));
+    let blended = mix(shading_n, bent_dir, 0.65 * conf * align);
+    let b_len2 = dot(blended, blended);
+    return select(shading_n, blended * inverseSqrt(b_len2), b_len2 > 1e-5);
 }

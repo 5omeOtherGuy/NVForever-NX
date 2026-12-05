@@ -436,11 +436,13 @@ mod tests {
         let bindings = vendored("mesh_view_bindings.rs");
         assert!(wesl.contains("@group(0) @binding(43) var<uniform> nvf_ao: NvfAmbientOcclusion;"));
         assert!(wesl.contains("@group(0) @binding(44) var nvf_ao_texture: texture_2d<f32>;"));
+        assert!(wesl.contains("@group(0) @binding(56) var nvf_bent_normal_texture: texture_2d<f32>;"));
         assert!(bindings.contains("(43, uniform_buffer_sized(false, None)),"), "binding 43 a uniform");
         assert!(bindings.contains("                44,\n                texture_2d(TextureSampleType::Float { filterable: false }),"), "binding 44 an unfilterable float 2D texture");
-        assert!(bindings.contains("(43, ao.uniform.as_entire_binding()), (44, &ao.texture)"), "the bind group's entries");
-        // 43 and 44 are used once each in the layout (no other feature has them).
-        for n in ["(43,", "                44,\n"] {
+        assert!(bindings.contains("                56,\n                texture_2d(TextureSampleType::Float { filterable: false }),"), "binding 56 an unfilterable float 2D texture");
+        assert!(bindings.contains("(43, ao.uniform.as_entire_binding()),\n                    (44, &ao.texture),\n                    (56, &ao.bent_normal),"), "the bind group's entries");
+        // 43, 44 and 56 are used once each in the layout (no other feature has them).
+        for n in ["(43,", "                44,\n", "                56,\n"] {
             assert_eq!(bindings.matches(n).count(), if n.starts_with('(') { 2 } else { 1 }, "{n:?}");
         }
         // The uniform: three vec4s in the Rust order.
@@ -471,7 +473,7 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{e:?}"));
-        for f in ["nvf_ambient_visibility", "nvf_ao_debug", "nvf_ao_multibounce_display", "nvf_ao_multibounce_linear", "nvf_ao_display_to_linear", "nvf_ao_linear_to_display", "nvf_lamp_visibility"] {
+        for f in ["nvf_ambient_visibility", "nvf_ao_debug", "nvf_ao_multibounce_display", "nvf_ao_multibounce_linear", "nvf_ao_display_to_linear", "nvf_ao_linear_to_display", "nvf_lamp_visibility", "nvf_physical_occlusion", "nvf_physical_bent_normal"] {
             assert!(module.functions.iter().any(|(_, func)| func.name.as_deref() == Some(f)), "{f}");
         }
     }

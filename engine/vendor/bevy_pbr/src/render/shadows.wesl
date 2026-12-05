@@ -4,7 +4,7 @@ import package::render::{
     shadow_sampling::{
         SPOT_SHADOW_TEXEL_SIZE, sample_shadow_cubemap, sample_shadow_cubemap_pcss,
         sample_shadow_map, sample_shadow_map_pcss, nvf_spot_shadow_layer,
-        nvf_sample_shadow_cubemap_soft, nvf_point_texel_scale,
+        nvf_sample_shadow_cubemap_soft, nvf_sample_directional_pcss, nvf_point_texel_scale,
     }
 };
 
@@ -281,15 +281,20 @@ fn sample_directional_cascade(
     let array_index = i32((*light).depth_texture_base_index + cascade_index);
     let texel_size = (*cascade).texel_size;
 
-    // If soft shadows are enabled, use the PCSS path.
-    if ((*light).soft_shadow_size > 0.0) {
-        return sample_shadow_map_pcss(
+    // Physical lighting contact-hardening PCSS on Cascades 0 & 1 (world-unit orthographic
+    // blocker search + Vogel-disk PCF); Cascades 2+ keep the standard filter.
+    if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u) {
+        let m = (*cascade).clip_from_world;
+        let z_per_unit = length(vec3<f32>(m[0].z, m[1].z, m[2].z));
+        return nvf_sample_directional_pcss(
             light_local.xy,
             light_local.z,
             array_index,
             frag_coord_xy,
             texel_size,
+            z_per_unit,
             (*light).soft_shadow_size,
+            cascade_index,
         );
     }
 

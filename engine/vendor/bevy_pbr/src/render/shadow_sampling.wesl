@@ -310,6 +310,71 @@ fn sample_shadow_map_pcss(
         light_local, depth, array_index, frag_coord_xy, texel_size, blur_size, false);
 }
 
+// NVForever Physical lighting directional PCSS (sky.rs `physical_sun_pcss_size`, Cascades 0 & 1):
+// orthographic world-unit blocker distance (exact `Δz / z_per_unit`, never dividing by ortho Z)
+// with an early-out on open sunlit pixels and an IGN-rotated Vogel-disk variable-penumbra PCF.
+fn nvf_sample_directional_pcss(
+    light_local: vec2<f32>,
+    depth: f32,
+    array_index: i32,
+    frag_coord_xy: vec2<f32>,
+    texel_size: f32,
+    z_per_unit: f32,
+    light_size: f32,
+    cascade_index: u32,
+) -> f32 {
+    @if(PCSS_SAMPLERS_AVAILABLE) {
+    let shadow_map_size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
+    let inv_map = 1.0 / shadow_map_size;
+    let max_penumbra = select(6.0, 9.5, cascade_index == 0u);
+    let search_texels = clamp(2.5 + 180.0 * light_size / max(texel_size, 0.25), 2.5, max_penumbra);
+    let search_uv = search_texels * inv_map;
+
+    @if(SHADOW_FILTER_METHOD_TEMPORAL)
+    let temporal = true;
+    @else
+    let temporal = false;
+
+    let rot = random_rotation_matrix(frag_coord_xy, temporal);
+    var blockers = vec2<f32>(0.0);
+    for (var i = 0; i < 8; i++) {
+        let off = (rot * D3D_SAMPLE_POINT_POSITIONS[i]) * search_uv;
+        blockers += search_for_blockers_in_shadow_map_hardware(light_local + off, depth, array_index);
+    }
+    if (blockers.y <= 0.0) {
+        return 1.0;
+    }
+
+    let avg_blocker_z = blockers.x / blockers.y;
+    let blocker_dist = max(avg_blocker_z - depth, 0.0) / max(z_per_unit, 1e-7);
+    let penumbra_texels = clamp((blocker_dist * light_size) / max(texel_size, 1e-4), 0.75, max_penumbra);
+    let penumbra_uv = penumbra_texels * inv_map;
+
+    @if(SHADOW_FILTER_METHOD_TEMPORAL)
+    let n_taps = 12;
+    @else
+    let n_taps = 16;
+
+    @if(SHADOW_FILTER_METHOD_TEMPORAL)
+    let frame_seed = view_bindings::globals.frame_count;
+    @else
+    let frame_seed = 1u;
+
+    let base_angle = interleaved_gradient_noise(frag_coord_xy, frame_seed) * 6.2831853;
+    let inv_n = 1.0 / f32(n_taps);
+    var shadow = 0.0;
+    for (var i = 0; i < n_taps; i++) {
+        let r = sqrt((f32(i) + 0.5) * inv_n);
+        let theta = f32(i) * 2.39996323 + base_angle;
+        let off = vec2<f32>(cos(theta), sin(theta)) * (r * penumbra_uv);
+        shadow += sample_shadow_map_hardware(light_local + off, depth, array_index);
+    }
+    return shadow * inv_n;
+    } @else {
+    return sample_shadow_map(light_local, depth, array_index, frag_coord_xy, texel_size);
+    }
+}
+
 // NVForever held light shadow maps (light.rs `HoldLightShadowMaps`): the cube of the
 // point shadow texture a light's map is in. A light the game gives a slot carries slot + 1
 // in bits 16..23 of its flags (bits 24..31 hold its fade); any other light's cube is its

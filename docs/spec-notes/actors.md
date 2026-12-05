@@ -1303,10 +1303,14 @@ All rules here are engine choices unless tagged otherwise. Layer 6 replaces the 
   own phase runs on; its fallback tracks have `UNDER_PRIORITY`, below other tracks.
   [design, #2352] The fallback occupies `BlendPlayer::pose_only`, separate from
   regular layers and consumed only by the pose blender (including its cycle tracking
-  and held-pose cache). Its Clip view copies timing only: no text/sound/event keys,
-  materials, visibility, emitters, lights or free-controller tracks. Filling an omitted
-  bone therefore cannot become an event source or override special-idle materials
-  (`material_anim::actor_material_values`). Its bound transform mask follows all
+  and held-pose cache). Its Clip view copies timing and the idle's material tracks only:
+  no text/sound/event keys, visibility, emitters, lights or free-controller tracks.
+  Filling an omitted bone therefore cannot become an event source.
+  [design] `material_anim::actor_material_values` applies the fallback's material tracks
+  only to (shape, target) pairs no regular layer drives, so a special idle's or upper
+  clip's own material keys still win; a Securitron's screen static and glow keep running
+  under its movement, aim and attack clips, which key no materials. [hypothesis] The
+  original keeps these running from the idle (observer check 169). Its bound transform mask follows all
   active clip identities, ignoring zero or nonfinite weights and the real Idle itself.
   [design, #2352] One root-free `BoundClip` allocation and timing-only Clip view stay
   alive for each real Idle while it plays. Bound and unbound track masks live beside

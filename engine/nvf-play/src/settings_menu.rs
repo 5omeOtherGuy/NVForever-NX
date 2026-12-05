@@ -41,11 +41,11 @@ pub fn menu_of(world: &World, settings: &Settings) -> Menu {
         let categories: Vec<menu::Category> = t
             .sections
             .iter()
-            .filter(|s| !s.rows.is_empty())
+            .filter(|s| s.rows.iter().any(|&i| !settings.kept_elsewhere(settings.list()[i].key)))
             .map(|s| menu::Category {
                 group: s.placement.subgroup.map(on_page),
                 heading: s.placement.heading.map(on_page),
-                rows: s.rows.iter().map(|&i| row(world, settings, i)).collect(),
+                rows: s.rows.iter().filter(|&&i| !settings.kept_elsewhere(settings.list()[i].key)).map(|&i| row(world, settings, i)).collect(),
             })
             .collect();
         if !categories.is_empty() {

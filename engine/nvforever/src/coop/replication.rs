@@ -124,6 +124,10 @@ pub(super) struct Repl {
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
     /// The host's: the friendly-fire rule as last sent to the guests (`None`: send it).
     rules_sent: Option<bool>,
+    /// The extra games choice last sent to the guests (`games`).
+    games_sent: Option<bool>,
+    /// The lobby settings last sent to the guests (`games::sync_lobby_settings`).
+    lobby_sent: Option<Vec<(String, String)>>,
     /// The host's: guests whose stream started again, to be told the animation group
     /// each reference was last asked to play (a rocket bay a script opened before they
     /// joined stays open for them).
@@ -717,6 +721,17 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
             effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
         }
+        if r.games_sent != Some(coop.extra_games) {
+            r.games_sent = Some(coop.extra_games);
+            info!("replication: the extra games go to the guests: {}", if coop.extra_games { "on" } else { "off" });
+            effects.push(Effect::Games { extra: coop.extra_games });
+        }
+        // The lobby settings (every row by key: a new row needs no new message).
+        if !coop.lobby_rows.is_empty() && r.lobby_sent.as_ref() != Some(&coop.lobby_rows) {
+            r.lobby_sent = Some(coop.lobby_rows.clone());
+            info!("replication: the lobby settings go to the guests: {} row(s)", coop.lobby_rows.len());
+            effects.push(Effect::Lobby { rows: coop.lobby_rows.clone() });
+        }
         // The body parts gone on the host.
         effects.append(&mut r.dismembered);
         if !effects.is_empty() {
@@ -770,6 +785,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         match e {
             Event::RelReset { id } => {
                 r.rules_sent = None;
+                r.games_sent = None;
+                r.lobby_sent = None;
                 if !r.anims_for.contains(&id) {
                     r.anims_for.push(id);
                 }
@@ -1100,6 +1117,18 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                         info!("replication: the host's answer {serial}: this game holds the host's world here");
                                         r.sync_done = Some(serial);
                                     }
+                                }
+                                Effect::Games { extra } => {
+                                    if coop.host_extra != Some(extra) {
+                                        info!("replication: the host's extra games: {}", if extra { "on" } else { "off" });
+                                    }
+                                    coop.host_extra = Some(extra);
+                                }
+                                Effect::Lobby { rows } => {
+                                    if coop.host_lobby.as_ref() != Some(&rows) {
+                                        info!("replication: the host's lobby settings: {} row(s)", rows.len());
+                                    }
+                                    coop.host_lobby = Some(rows);
                                 }
                                 Effect::Rules { friendly_fire } => {
                                     if coop.friendly_fire != friendly_fire {

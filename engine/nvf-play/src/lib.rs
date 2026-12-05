@@ -45,6 +45,7 @@ pub mod coop_subtitles;
 pub mod coop_social;
 pub mod coop_tables;
 pub mod coop_talk;
+pub mod extra_games;
 pub mod coop_progress;
 pub mod corner_messages;
 pub mod crafting;
@@ -107,6 +108,7 @@ pub mod knockouts;
 pub mod loading;
 pub mod loading_look;
 pub mod lobby;
+pub mod lobby_settings;
 pub mod split_screen;
 pub mod main_menu;
 pub mod menu_scale;
@@ -567,7 +569,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(lobby::LobbyPlugin)
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name
             // tags and pings, emotes (nothing runs outside a session but the emote wheel).
-            .add_plugins((coop_social::CoopSocialPlugin, coop_talk::CoopTalkPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            .add_plugins((coop_social::CoopSocialPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, lobby_settings::LobbySettingsPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)

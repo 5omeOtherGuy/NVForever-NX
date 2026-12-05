@@ -379,9 +379,14 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
-The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+The name-tag rows are what only a co-op game uses; each is greyed while the
 Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
 table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
+
+The host's choices for a lobby (friendly fire, extra co-op games, players killing NPCs in conversation, asking before
+players join, sharing quest progress) are not rows of this page or of the launcher: they have a page of their own, the
+pause menu's Lobby settings, and are kept in `coop-lobby.ini` beside `NVForever.ini` (module notes of
+`engine/nvf-play/src/lobby_settings.rs`).
 
 ### `name-tags`: Player name tags
 
@@ -406,12 +411,6 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - Greyed while Player name tags is off.
 - Registered in `engine/nvf-play/src/world_marks.rs`
 
-### `kill-in-conversation`: Players can kill NPCs in conversation
-
-- On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
-  The host's choice counts for all.
-- Registered in `engine/nvf-play/src/coop_talk.rs`
-
 ### `coop-connection`: Co-op connection
 
 - On the page: Automatic: online codes, and through another player when needed. Direct only:
@@ -434,12 +433,6 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: On: a player in your lobby who cannot reach the host may play through your
   game (at most 2, about 15 KB/s each). Their traffic stays encrypted.
 - Greyed with LAN only.
-- Registered in `engine/nvforever/src/coop/net_settings.rs`
-
-### `coop-ask`: Ask before players join
-
-- On the page: On: when you host, a player joining by online code waits until you let them in
-  from the Co-op Lobby. Players on your network join at once.
 - Registered in `engine/nvforever/src/coop/net_settings.rs`
 
 ## Display › Screen

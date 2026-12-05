@@ -203,7 +203,39 @@ fn resolve_layout_with(list: &[Setting], tab_order: &[&'static str], overrides: 
     ResolvedLayout { tabs, placements: placements.into_iter().map(|p| p.unwrap_or(Placement::tab(""))).collect(), unnamed: count }
 }
 
+/// The Lobby settings page's layout (`crate::lobby_settings`): one tab, its sections in the
+/// table's order, each with the rows of the table registered; no other row is listed.
+pub fn resolve_lobby_layout(list: &[Setting]) -> ResolvedLayout {
+    let index: std::collections::HashMap<&str, usize> = list.iter().enumerate().map(|(i, s)| (s.key, i)).collect();
+    let mut placements = vec![Placement::tab(""); list.len()];
+    let mut sections = Vec::new();
+    for (heading, keys) in crate::lobby_settings::SECTIONS {
+        let rows: Vec<usize> = keys.iter().filter_map(|k| index.get(k).copied()).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let placement = Placement { tab: crate::lobby_settings::TAB, subgroup: None, heading: Some(*heading) };
+        for &i in &rows {
+            placements[i] = placement;
+        }
+        let items = rows.iter().map(|&i| LayoutItem::Setting(i)).collect();
+        sections.push(ResolvedSection { placement, rows, items });
+    }
+    ResolvedLayout { tabs: vec![ResolvedTab { name: crate::lobby_settings::TAB, sections }], placements, unnamed: 0 }
+}
+
 impl ResolvedLayout {
+    /// The layout without the Lobby settings' tab: the Settings page does not list those rows
+    /// (they have a page of their own, [`resolve_lobby_layout`]).
+    pub fn without_lobby(mut self) -> ResolvedLayout {
+        if let Some(t) = self.tabs.iter().position(|t| t.name == crate::lobby_settings::TAB) {
+            // Its rows were counted as left out of the table: they are not.
+            self.unnamed = self.unnamed.saturating_sub(self.tabs[t].sections.iter().map(|s| s.rows.len()).sum());
+            self.tabs.remove(t);
+        }
+        self
+    }
+
     /// The tabs' names, in order.
     pub fn tab_names(&self) -> Vec<&'static str> {
         self.tabs.iter().map(|t| t.name).collect()
@@ -531,12 +563,10 @@ mod shared_table_tests {
         ("name-tags", "Gameplay"),
         ("name-tag-near", "Gameplay"),
         ("name-tag-far", "Gameplay"),
-        ("kill-in-conversation", "Gameplay"),
         // The co-op connection rows (nvforever `coop/net_settings.rs`).
         ("coop-connection", "Gameplay"),
         ("coop-router-port", "Gameplay"),
         ("coop-relay", "Gameplay"),
-        ("coop-ask", "Gameplay"),
         // #3280's flashlight rows, as on the desktop page.
         ("flashlight-shadows", "Flashlight"),
         ("flashlight-type", "Flashlight"),

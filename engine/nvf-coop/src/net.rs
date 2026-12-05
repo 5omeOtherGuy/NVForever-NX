@@ -82,11 +82,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set).
-/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// A game joins only a host of exactly its own version, so a build with the item and one
-/// without it never meet.
-pub const VERSION: u8 = 150;
+/// [`flag::LIGHT`] is set). 150 adds the explosion item (`repl::Blast`, item kind 0x13, both
+/// ways), on main. 159 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 168 adds the host's lobby settings, every row by
+/// key ([`crate::repl::Effect::Lobby`], tag 10), likewise. A game
+/// joins only a host of exactly its own version, so a build with the item and one without it
+/// never meet.
+pub const VERSION: u8 = 168;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

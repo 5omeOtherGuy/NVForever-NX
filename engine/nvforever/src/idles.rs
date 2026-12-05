@@ -849,26 +849,38 @@ pub fn play_npc_sequences(
 
 /// The clip of an idle and its playback, as its record, active kNVSE overrides, and text
 /// keys say; a creature's standing look loops until replaced (`IdleSource::Standing`).
-fn load(ctx: &mut ActorCtx, game: &Game, actor: FormId, pov: Option<IdlePov>, idle: FormId, rng: &mut Rng, endless: bool) -> Result<(Arc<Clip>, IdlePlay, String), String> {
+fn load(ctx: &mut ActorCtx, game: &Game, actor: FormId, pov: Option<IdlePov>, idle: FormId, rng: &mut Rng, source: IdleSource) -> Result<(Arc<Clip>, IdlePlay, String), String> {
     let def = game.idle_def(idle).ok_or("not an idle animation")?;
     let path = clip_path_for(game, actor, pov, idle).ok_or("it names no file")?;
     let clip = ctx.clip(&path).ok_or_else(|| format!("{path} does not load"))?;
     let keys = IdleKeys::read(clip.start, clip.stop, &clip.text_keys);
     let passes = match def.loops(|n| rng.below(n)) {
-        _ if endless => None,
+        _ if source == IdleSource::Standing => None,
         Loops::Forever => None,
         Loops::Times(n) => Some(n),
     };
-    let play = effect_play(&clip, keys, passes);
+    let play = effect_play(&clip, keys, passes, holds_effects(source));
     Ok((clip, play, path))
 }
 
 /// [design, #2685] CLAMP effect tracks keep their final values until replacement.
 const HOLD_CLAMP_EFFECT_IDLES: bool = true;
 
-fn effect_play(clip: &Clip, keys: IdleKeys, passes: Option<u32>) -> IdlePlay {
+/// Whether an idle from `source` may hold its end as an effect idle (#2685): only one a
+/// script or a package asked for, as the chamber's `MrHouseOpen` (`PlayIdle`). An idle
+/// the actor picks by itself is a passing gesture: a Securitron's fidgets, looks about,
+/// greeting and hit reactions are CLAMP and key its screen, and held they froze its whole
+/// body (hover, antenna, screen) in their last frame until something replaced them
+/// [observed: `specialidle_fidgeta.kf` … `specialidle_hithead.kf`, CLAMP, Screen01:0 or
+/// ScreenStatic:0 material tracks; hypothesis: in the original the actor goes back to its
+/// idle after them].
+fn holds_effects(source: IdleSource) -> bool {
+    matches!(source, IdleSource::Script | IdleSource::PackageBegin | IdleSource::PackageEnd | IdleSource::PackageChange)
+}
+
+fn effect_play(clip: &Clip, keys: IdleKeys, passes: Option<u32>, holds: bool) -> IdlePlay {
     let play = IdlePlay::new(keys, passes);
-    if HOLD_CLAMP_EFFECT_IDLES && clip.cycle_type == 2 && (!clip.materials.is_empty() || !clip.emitters.is_empty()) {
+    if HOLD_CLAMP_EFFECT_IDLES && holds && clip.cycle_type == 2 && (!clip.materials.is_empty() || !clip.emitters.is_empty()) {
         // [design, #2685] CLAMP overrides a record's repeat count for effect idles.
         IdlePlay::new(keys, Some(1)).clamped()
     } else {
@@ -1629,7 +1641,7 @@ pub fn drive(
                 st.stats.clip_read_late += 1;
                 debug!("idle: {name}: the clip of {} was not read in {} ms: read now", game.data.name(idle), CLIP_WAIT.as_millis());
             }
-            let (clip, play, resolved_path) = match load(&mut ctx, game, actor, pov, idle, &mut st.rng, source == IdleSource::Standing) {
+            let (clip, play, resolved_path) = match load(&mut ctx, game, actor, pov, idle, &mut st.rng, source) {
                 Ok(l) => l,
                 Err(why) => {
                     st.stats.no_clip += 1;
@@ -2407,7 +2419,7 @@ mod tests {
         clip.materials.push(MaterialTrack { shape: "OwnedGlow".into(), target: MaterialTarget::SelfIllum,
             values: Arc::new(ValueTrack::Point3(Channel::Static(Some([0.2; 3])))), cycle: None, priority: 1 });
         let keys = IdleKeys::read(0.0, 2.0, &[]);
-        let mut play = effect_play(&clip, keys, Some(3));
+        let mut play = effect_play(&clip, keys, Some(3), holds_effects(IdleSource::Script));
         play.advance(100.0);
         assert_eq!((play.time(), play.weight(), play.gone()), (2.0, 1.0, false));
         let mut slot = ActorIdle::default();
@@ -2415,14 +2427,26 @@ mod tests {
         let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
         slot.layers(&mut player);
         assert_eq!(player.layers[IDLE_LAYER].as_ref().unwrap().phase, 1.0);
+        // A package's idle holds as a script's does.
+        let mut asked = effect_play(&clip, keys, Some(1), holds_effects(IdleSource::PackageBegin));
+        asked.advance(100.0);
+        assert!(!asked.ended());
+        // The same clip as an idle the actor picks itself (a Securitron's fidget or look
+        // about, its screen keyed): it plays out and fades, so its idle comes back.
+        for picked in [IdleSource::CalmIdle, IdleSource::CombatIdle, IdleSource::Fidget, IdleSource::Standing, IdleSource::Gesture] {
+            let mut gesture = effect_play(&clip, keys, Some(1), holds_effects(picked));
+            gesture.advance(3.0);
+            gesture.advance(1.0);
+            assert!(gesture.gone(), "{picked:?}");
+        }
         clip.cycle_type = 0;
-        let mut ordinary = effect_play(&clip, keys, Some(1));
+        let mut ordinary = effect_play(&clip, keys, Some(1), true);
         ordinary.advance(3.0);
         ordinary.advance(1.0);
         assert!(ordinary.gone());
         clip.cycle_type = 2;
         clip.materials.clear();
-        let mut ordinary = effect_play(&clip, keys, Some(1));
+        let mut ordinary = effect_play(&clip, keys, Some(1), true);
         ordinary.advance(3.0);
         ordinary.advance(1.0);
         assert!(ordinary.gone());

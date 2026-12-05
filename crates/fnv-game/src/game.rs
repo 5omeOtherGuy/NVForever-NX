@@ -1813,6 +1813,7 @@ pub struct Game<'a> {
     /// (`crate::ui_hud::defer`); the first UI function call makes them
     /// (`crate::ui_hud::flush`).
     pub ui_hud_pending: Option<Box<crate::ui_hud::Pending>>,
+    pub(crate) ui_hud_item_preview: crate::ui_hud::ItemPreview,
     /// A script called a UI function that reads or changes the tree: the engine writes
     /// the HUD every frame from then on.
     pub ui_used: bool,
@@ -3284,6 +3285,7 @@ impl<'a> Game<'a> {
             page_menu: None,
             page_time: 0.0,
             ui_hud_pending: None,
+            ui_hud_item_preview: Default::default(),
             ui_used: false,
             ui_taps: Vec::new(),
             ui_gradients: Default::default(),

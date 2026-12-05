@@ -155,14 +155,22 @@ impl Driven {
 /// while an unlit shape here otherwise draws its texture as it is, so its emissive light
 /// would not show]. An additive or multiply-blended shape forms its light in display
 /// values, so the value is raised to the display gamma (nif_material
-/// `display_emissive`).
+/// `display_emissive`). A multiplier of 0 gives the unlit shape no glow to draw by: it
+/// keeps its texture as it is [hypothesis: the Securitron lip-sync screen meshes
+/// (`nvsecuritron*screen01.nif` as Nuclear Sunset packs them) store multiplier 0 on both
+/// face shapes, `Screen01:0` and the talking shape, and are made to show their faces in
+/// the original under the same `mtidle.kf` glow keys; drawn by the product they were
+/// black at rest].
 pub fn pose_material(m: &mut NifMaterial, look: &Look, driven: Driven, unlit_glow: bool) {
     let Look { colour, mult, alpha, .. } = *look;
     if driven.emissive {
         let value = |c: f32| if emissive_in_display(m.base.alpha_mode) { display_emissive(c * mult) } else { c * mult };
         if unlit_glow && m.base.unlit && !matches!(m.base.alpha_mode, AlphaMode::Multiply) {
-            let a = m.base.base_color.alpha();
-            m.base.base_color = Color::LinearRgba(LinearRgba::new(value(colour[0]), value(colour[1]), value(colour[2]), a));
+            // No glow multiplier: the texture as it is (the base colour stays).
+            if mult > 0.0 {
+                let a = m.base.base_color.alpha();
+                m.base.base_color = Color::LinearRgba(LinearRgba::new(value(colour[0]), value(colour[1]), value(colour[2]), a));
+            }
         } else {
             m.base.emissive = LinearRgba::rgb(value(colour[0]), value(colour[1]), value(colour[2]));
         }
@@ -597,6 +605,22 @@ mod tests {
         let before = lit.base.uv_transform;
         pose_material(&mut lit, &l, Driven { alpha: true, ..default() }, true);
         assert_eq!(lit.base.uv_transform, before);
+    }
+
+    #[test]
+    fn an_unlit_shape_without_a_glow_multiplier_shows_its_texture() {
+        // A lip-sync Securitron screen: unlit, multiplier 0, the idle's glow keys on it.
+        // Drawn by the product it was black; it keeps its texture as it is.
+        let mut m = NifMaterial::default();
+        m.base.unlit = true;
+        let before = m.base.base_color.to_linear();
+        pose_material(&mut m, &Look::stored([0.032; 3], 0.0, 1.0), Driven { emissive: true, ..default() }, true);
+        assert_eq!(m.base.base_color.to_linear(), before);
+        assert_eq!(m.base.emissive, LinearRgba::BLACK);
+        // Alpha still follows its track.
+        pose_material(&mut m, &Look::stored([0.032; 3], 0.0, 0.25), Driven { emissive: true, alpha: true, ..default() }, true);
+        assert_eq!(m.base.base_color.alpha(), 0.25);
+        assert_eq!(m.base.base_color.to_linear().red, before.red);
     }
 
     #[test]

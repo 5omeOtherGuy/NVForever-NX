@@ -118,6 +118,14 @@ look): their driven glows' stored values spread from 0 to over 3 with no value t
 cluster at [observed: the survey's "Driven glows" table], so the rule is not settled.
 Owner review: docs/owner-review.md "Securitron screen".
 
+A multiplier of 0 is left out of the rule: the shape keeps its texture as it is
+[hypothesis]. The lip-sync Securitron screen meshes that mods ship (the ones Nuclear
+Sunset packs in its creature archive) store multiplier 0 on both face shapes,
+`Screen01:0` and the talking shape, while `mtidle.kf` still keys the glow
+[observed: `nvsecuritronvictorscreen01.nif`, emissive 0.051, multiplier 0]; they are
+made to show their faces in the original, and drawn by the product the face was black
+whenever the idle played and showed only when no clip drove it (in combat).
+
 ## 3. Controllers that run by themselves
 
 One reader in `model.rs` takes every controller no sequence drives:

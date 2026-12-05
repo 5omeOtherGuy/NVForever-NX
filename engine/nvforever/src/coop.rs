@@ -609,7 +609,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
-            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
+            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
             .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
     }
 }
@@ -3885,6 +3885,26 @@ fn peer_pipboys(coop: Res<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<
     }
 }
 
+/// The emote each other player plays, for their puppet here (`emote_play::puppets`): the
+/// state their last sample carries, for the players in this place that are neither lost nor
+/// down. A player with no emote (`id` 0) is left out, which ends theirs.
+fn peer_emotes(coop: Res<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<crate::emote_play::PeerEmotes>>) {
+    let Some(mut out) = out else { return };
+    let here = loc.as_deref().map(place_of);
+    let mut want: Vec<(u32, net::EmoteState)> = coop
+        .peers
+        .iter()
+        .filter_map(|(&id, p)| {
+            let s = p.samples.back().map(|&(_, s)| s)?;
+            (Some(s.place) == here && !p.lost && !s.has(flag::DOWN) && s.emote.id != 0).then(|| (p.reference(id), s.emote))
+        })
+        .collect();
+    want.sort_unstable_by_key(|(r, _)| *r);
+    if out.0 != want {
+        out.0 = want;
+    }
+}
+
 /// Each other player's flashlight, on their puppet where its eyes are (`flashlight.rs`),
 /// while it is on and the player is in this place, with their own look
 /// (`PlayerState::light`; made again when it changes).
@@ -4558,6 +4578,41 @@ mod tests {
             assert!(wants(&app).is_empty(), "{not:?}");
         }
         set_peer(&mut app, Some(up));
+        app.update();
+        app.world_mut().resource_mut::<Coop>().peers.get_mut(&1).unwrap().lost = true;
+        app.update();
+        assert!(wants(&app).is_empty(), "lost");
+    }
+
+    /// A player's emote reaches their puppet's side (`PeerEmotes`) while they are here and
+    /// up, with the state they sent (clip time included), and is gone when they stop.
+    #[test]
+    fn a_players_emote_goes_to_their_puppet_here_only() {
+        let mut app = App::new();
+        app.init_resource::<crate::emote_play::PeerEmotes>();
+        app.insert_resource(Location { world: 0xA001, interior: None });
+        app.insert_resource(Coop::new("A".into()));
+        app.add_systems(Update, peer_emotes);
+        let sit = net::EmoteState { id: 3, variant: 0, phase: net::emote::STAY, step: 1, t: 2.5 };
+        let doing = PlayerState { emote: sit, ..PlayerState::at(Place::Exterior(0xA001), [0.0; 3], 0.0) };
+        let wants = |app: &App| app.world().resource::<crate::emote_play::PeerEmotes>().0.clone();
+        set_peer(&mut app, Some(doing));
+        app.update();
+        assert_eq!(wants(&app), vec![(PUPPET_REF + 1, sit)], "here and emoting: sent as it is");
+        let later = PlayerState { emote: net::EmoteState { t: 4.0, ..sit }, ..doing };
+        set_peer(&mut app, Some(later));
+        app.update();
+        assert_eq!(wants(&app)[0].1.t, 4.0, "the clip time follows");
+        for not in [
+            PlayerState { emote: net::EmoteState::default(), ..doing },
+            PlayerState { place: Place::Exterior(0xB002), ..doing },
+            PlayerState { flags: flag::DOWN, ..doing },
+        ] {
+            set_peer(&mut app, Some(not));
+            app.update();
+            assert!(wants(&app).is_empty(), "{not:?}");
+        }
+        set_peer(&mut app, Some(doing));
         app.update();
         app.world_mut().resource_mut::<Coop>().peers.get_mut(&1).unwrap().lost = true;
         app.update();

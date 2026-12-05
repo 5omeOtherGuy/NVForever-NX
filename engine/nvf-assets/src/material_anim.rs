@@ -401,6 +401,29 @@ pub fn actor_material_values<'a>(player: &'a BlendPlayer, out: &mut Vec<(&'a str
             }
         }
     }
+    // A creature's idle under its other clips (`BlendPlayer::pose_only`, nvforever's
+    // `locomotion.rs`): its material tracks fill only what no playing layer drives, at
+    // any weight (its weight says whether bones need it) [hypothesis, observer check
+    // 169].
+    if let Some(under) = &player.pose_only {
+        let bc = &under.clip;
+        let time = cycle_time(bc.time_at(under.phase), bc.clip.start, bc.clip.stop, bc.clip.cycle_type);
+        let driven = out.len();
+        for tr in &bc.clip.materials {
+            if out[..driven].iter().any(|(s, t, ..)| *t == tr.target && s.eq_ignore_ascii_case(&tr.shape)) {
+                continue;
+            }
+            let Some(v) = tr.values.at(tr.cycle.map_or(time, |c| c.time(time - bc.clip.start))) else { continue };
+            out.push((tr.shape.as_str(), tr.target, v, 0.0));
+        }
+    }
+}
+
+/// Whether [`actor_material_values`] has anything to give: a playing layer or the idle
+/// under them with material tracks.
+pub fn drives_materials(player: &BlendPlayer) -> bool {
+    player.layers.iter().flatten().any(|l| l.weight > 0.0 && !l.clip.clip.materials.is_empty())
+        || player.pose_only.as_ref().is_some_and(|l| !l.clip.clip.materials.is_empty())
 }
 
 /// [`actor_material_values`] for the layers of an [`Animator`] (the player's rigs): a

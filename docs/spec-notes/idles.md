@@ -436,6 +436,16 @@ words, with where ours stands:
   sample at full weight until replaced or stopped. Ordinary finite idles still fade
   away. This keeps glow tracks and attached effects alive; keyed emitter-off values
   suppress new births. This provisional generalization is listed in owner-review.
+- [design; idles.rs::holds_effects] The hold applies only to an idle a script
+  (`PlayIdle`) or a package (begin, end, change) asked for. An idle the actor picks by
+  itself (fidgets, calm and combat idles, gestures, its standing look, marker and
+  package collections, dialogue idles) plays out and fades as any finite idle.
+  [observed: data, Nuclear Sunset's Securitron KFs: `specialidle_fidgeta/b/c`,
+  `fingertwitch`, `greet`, `excited`, `lookaroundleft/right`, `hithead` and the
+  `hitarm*`/`hitlegleft` reactions are CLAMP and key `Screen01:0` or `ScreenStatic:0`;
+  held, a Securitron froze in the gesture's last frame (no hover, antenna or screen
+  motion) until another idle replaced it; hypothesis: the original returns it to its
+  idle.]
 - [hypothesis, #2685] The visible steam/glow envelope and lingering haze follow these
   authored tracks, with no invented fog density or emitter rates. Original-game
   timing, final appearance and reload behavior still need observer check **212**.

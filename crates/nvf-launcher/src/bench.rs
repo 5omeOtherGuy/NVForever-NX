@@ -46,7 +46,7 @@ impl Suite {
     /// How many scenes the selection has (engine `benchmark/vanilla.toml`, `ttw.toml`).
     pub fn scenes(self) -> usize {
         match self {
-            Suite::NewVegas => 5,
+            Suite::NewVegas => 8,
             Suite::Ttw => 3,
         }
     }
@@ -59,14 +59,16 @@ impl Suite {
         }
     }
 
-    /// About how long a run takes, in whole minutes. New Vegas [observed: the launcher's
-    /// command line, `--benchmark default --benchmark-presets vanilla`, took 113 s from start
-    /// to exit on an RTX 5070 Ti with a Ryzen 9 7945HX3D, 2026-12-02; a slower PC loads and
-    /// draws longer]. TTW [hypothesis: three scenes of the same shape, each an 8 s warm-up,
-    /// 10 to 16 s of route and its process's start and load; not measured, no TTW install].
+    /// About how long a run takes, in whole minutes, rounded up. New Vegas [observed: stock
+    /// suite 2's eight scenes (#5421) took 198 s from start to exit on an RTX 5070 Ti with a
+    /// Ryzen 9 7945HX3D, 2026-12-04, with the launcher's command line, `--benchmark default
+    /// --benchmark-presets vanilla`; the five of version 1 took 113 s there on 2026-12-02; a
+    /// slower PC loads and draws longer]. TTW
+    /// [hypothesis: three scenes of the same shape, each an 8 s warm-up, 10 to 16 s of route
+    /// and its process's start and load; not measured, no TTW install].
     pub fn minutes(self) -> u64 {
         match self {
-            Suite::NewVegas => 2,
+            Suite::NewVegas => 4,
             Suite::Ttw => 2,
         }
     }
@@ -343,7 +345,7 @@ pub fn progress(line: &str) -> Option<&str> {
 /// The driver's lines that say how it runs, not why it stopped: among them the quality preset
 /// it found (`quality preset <name> from <folder>`).
 fn notice(rest: &str) -> bool {
-    ["graphics and display settings from ", "no engine home", "torture scenes "].iter().any(|n| rest.starts_with(n))
+    ["graphics and display settings from ", "no engine home", "torture scenes ", "battle scenes ", "scene-folder scenes "].iter().any(|n| rest.starts_with(n))
         || rest.contains(" skipped. ")
         || rest.strip_prefix("quality preset ").is_some_and(|r| {
             // Only a preset's name before " from ": not a reason whose folder holds the word.
@@ -790,6 +792,16 @@ mod tests {
             "benchmark: vanilla-strip exited with exit code: 1",
         ]);
         assert_eq!(failure(&scene), Some("benchmark start cell loading timed out"));
+        // The driver's battle line (engine `benchmark::run`, the stock suite's battle scene,
+        // #5421) says how it runs, before any progress line: never the reason.
+        let battle = strings(&[
+            "benchmark: battle scenes run one process each, in the play mode, with actors whatever --benchmark-actors says",
+            "benchmark: no new output directory",
+        ]);
+        assert_eq!(failure(&battle), Some("no new output directory"));
+        assert_eq!(failure(&battle[..1]), None);
+        // So is the scene folder's (`--benchmark custom`, #5088).
+        assert_eq!(failure(&strings(&["benchmark: scene-folder scenes run one process per scene"])), None);
 
         // The window closed: the scene wrote no capture, the driver could not read it.
         let out = Path::new("home").join("benchmarks").join("abc");

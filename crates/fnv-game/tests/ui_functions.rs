@@ -15,13 +15,13 @@ use fnv_sim::{FormStore, RefTable, SimConfig, World};
 use fnv_ui::MemSource;
 use serde_json::Value as Json;
 
-struct Fixture {
+pub(super) struct Fixture {
     data: GameData,
     forms: FormStore,
     refs: RefTable,
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let plugins = vec![Plugin::parse(&tes4(), "Empty.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
@@ -46,7 +46,7 @@ fn files() -> MemSource {
         .with("menus\\prefabs\\mod\\gauge.xml", "<text name=\"ModText\"> <string> hello </string> </text>")
 }
 
-fn game(f: &Fixture) -> Game<'_> {
+pub(super) fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
     let mut g = Game::new(&f.data, world, GameConfig::default());
     let src = files();

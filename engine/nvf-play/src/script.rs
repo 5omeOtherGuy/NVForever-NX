@@ -117,6 +117,9 @@ const NEW_GAME_FILES_WAIT: u32 = 300;
 /// SCPT 0x00105236, the Goodsprings chemistry set] as well as in GameMode (SCPT
 /// 0x0011F291).
 pub const MENU_MESSAGE: u16 = menus::MESSAGE;
+
+#[cfg(test)]
+mod pipboy_message_tests;
 /// The SayTo function's opcode [observed: schemas/script/functions.json].
 const SAY_TO: u16 = 0x1034;
 /// `MoveTo` [observed: schemas/script/functions.json, 0x109E].
@@ -405,12 +408,16 @@ impl ScriptState {
                 None
             }
         });
-        source_compile_mode(unattended);
+        // A benchmark's play mode (#5421) reads nothing of the player's INI.
+        if !crate::benchmark_run() {
+            source_compile_mode(unattended);
+        }
         // Mods' files are written under NVForever's own mods layer, never the game folder;
         // an unattended run in the player's home keeps them in memory, as the settings
-        // (fnv_game::mod_files).
+        // (fnv_game::mod_files), and so does a benchmark's play mode, which writes nothing
+        // into the home (#5421).
         let own_home = std::env::var_os(fnv_install::HOME_ENV).is_some_and(|h| !h.is_empty());
-        let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
+        let write = (!crate::benchmark_run() && (!unattended || own_home)).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
         ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
@@ -504,6 +511,11 @@ pub fn engine_menu_closed(script: Option<&mut ScriptState>, mode: Mode) {
 /// JIP's Script Runner files of a moment (`fnv_game::script_runner`), in the played world;
 /// each file's outcome in the log.
 fn script_runner(rt: &mut Runtime, sim: &mut SimState, m: Moment) {
+    // A benchmark's play mode runs no Script Runner files (#5421): the installed mods'
+    // loose scripts would change the measured scene and may write files.
+    if crate::benchmark_run() {
+        return;
+    }
     let runs = with_world(rt, sim, |rt| rt.game.run_script_runner(m));
     log_script_runner(runs, m);
 }
@@ -2278,6 +2290,7 @@ type ScreenAndMenus<'w, 's> = (
     Res<'w, crate::pause::Page>,
     ResMut<'w, crate::tiles::mods::ModsPage>,
     Option<Res<'w, crate::main_menu::MainMenuStart>>,
+    Option<ResMut<'w, ActiveMenu>>,
 );
 
 /// Whether the runtime waits, its data ready or not: held, or with the main menu still to
@@ -2325,7 +2338,7 @@ pub(crate) fn run_scripts(
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
     paused: Res<crate::pause::Paused>,
-    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open): ScreenAndMenus,
+    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
     // kept until the runtime runs.
@@ -2652,10 +2665,11 @@ pub(crate) fn run_scripts(
                     info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
                 }
                 rt.new_game_files_waited = 0;
-                if std::mem::take(&mut rt.load_files) {
+                let files = !crate::benchmark_run();
+                if std::mem::take(&mut rt.load_files) && files {
                     log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
                 }
-                if std::mem::take(&mut rt.new_game_files) {
+                if std::mem::take(&mut rt.new_game_files) && files {
                     log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
                 }
             }
@@ -2755,6 +2769,9 @@ pub(crate) fn run_scripts(
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
     let events = std::mem::take(&mut rt.game.events);
+    if let Some(active) = active.as_deref_mut() {
+        sync_closed_pipboy(&rt.game, &events, active);
+    }
     let skip = std::mem::take(&mut rt.skip);
     let corner_clear_at = rt.game.hud.take_corner_clear_event_index();
     let corner_cleared = rt.game.hud.take_corner_clear();
@@ -2989,6 +3006,17 @@ type EngineMenus<'w> = (
     Option<Res<'w, crate::repair::RepairServices>>,
 );
 
+/// An explicit script close also lowers the rendered Pip-Boy. The script's
+/// remaining menu, if any, still holds play in `hold_player`.
+fn sync_closed_pipboy(game: &fnv_game::Game<'_>, events: &[Event], active: &mut ActiveMenu) {
+    if active.0.as_ref().is_some_and(|menu| menu.mode == Mode::Inventory)
+        && !game.menu_open(menus::PIPBOY)
+        && events.iter().any(|event| matches!(event.kind, EventKind::MenuClosed { menu } if menus::is_pipboy(menu)))
+    {
+        active.0 = None;
+    }
+}
+
 /// While a script's menu or message box is open the player is in `PlayState::Menu`: no
 /// moving, looking or activating, and the game clock stops (sim.rs) [observed: the pack
 /// boxes held the world clock, layer5-captures.md §10.1]. The engine's own menus manage
@@ -3066,7 +3094,8 @@ fn log_event(data: &GameData, e: &Event) {
 /// INI and JSON writes flush synchronously to disk [design]. No-op when no `gx_` files
 /// exist or exit scripts have already run.
 fn run_exit_scripts(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>, mut sim: ResMut<SimState>) {
-    if exit.read().next().is_none() {
+    // A benchmark's play mode runs no Script Runner files (#5421).
+    if exit.read().next().is_none() || crate::benchmark_run() {
         return;
     }
     let st = &mut *script;

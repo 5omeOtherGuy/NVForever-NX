@@ -553,23 +553,34 @@ pub struct ScreenShade;
 
 pub struct PipBoyPlugin;
 
-/// [design, #2553] A repair/mod key stays consumed even if it closes its list before ITEMS.
+/// [design] Input claimed by the Pip-Boy's lists or a covering message lasts through the frame.
 #[derive(Resource, Default)]
-pub struct KeysTaken(bool);
+pub struct KeysTaken {
+    key: bool,
+    message: bool,
+}
 
 impl KeysTaken {
     pub fn take(&mut self) {
-        self.0 = true;
+        self.key = true;
     }
 
     pub fn taken(&self) -> bool {
-        self.0
+        self.key || self.message
+    }
+
+    pub(crate) fn hold_for_message(&mut self) {
+        self.message = true;
+    }
+
+    pub(crate) fn held_for_message(&self) -> bool {
+        self.message
     }
 }
 
 /// [design, #2553] First runs once per frame, before any Update key handler.
 pub(crate) fn clear_keys_taken(mut taken: ResMut<KeysTaken>) {
-    taken.0 = false;
+    *taken = KeysTaken::default();
 }
 
 impl Plugin for PipBoyPlugin {
@@ -678,14 +689,18 @@ pub fn pipboy_open(pip: Res<PipBoy>) -> bool {
 /// Place Marker's) holds none of them, whichever drawing shows it: Tab and Esc close the Pip-Boy
 /// and the box with it, as they always did; the box over the page drawn from its tiles holds only
 /// the tile input (`crate::tiles::map_menu::MapTiles::popup_owns`).
-fn takes_keys(script: Option<Res<crate::script::ScriptState>>, tiles: Option<Res<crate::tiles::stats_menu::StatsTiles>>, repair_tiles: Option<Res<crate::tiles::repair_menu::RepairTiles>>, inventory: Option<Res<crate::tiles::inventory_menu::InventoryTiles>>, map: Option<Res<crate::tiles::map_menu::MapTiles>>, item_mod: Option<Res<crate::tiles::item_mod_menu::ItemModTiles>>) -> bool {
-    !box_holds_keys(script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.menu), tiles.as_deref()) && !repair_tiles.is_some_and(|t| t.modal) && !inventory.is_some_and(|t| t.modal) && !map.is_some_and(|t| t.modal) && !item_mod.is_some_and(|t| t.modal)
+pub(crate) fn takes_keys(script: Option<Res<crate::script::ScriptState>>, tiles: Option<Res<crate::tiles::stats_menu::StatsTiles>>, repair_tiles: Option<Res<crate::tiles::repair_menu::RepairTiles>>, inventory: Option<Res<crate::tiles::inventory_menu::InventoryTiles>>, map: Option<Res<crate::tiles::map_menu::MapTiles>>, item_mod: Option<Res<crate::tiles::item_mod_menu::ItemModTiles>>, taken: Option<Res<KeysTaken>>) -> bool {
+    !taken.is_some_and(|t| t.held_for_message())
+        && !box_holds_keys(script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), tiles.as_deref())
+        && !repair_tiles.is_some_and(|t| t.modal) && !inventory.is_some_and(|t| t.modal)
+        && !map.is_some_and(|t| t.modal) && !item_mod.is_some_and(|t| t.modal)
 }
 
 /// The rule of [`takes_keys`], by the scripts' open menu and the tiles' state: a box over the
 /// Pip-Boy holds its keys. Also read by the STATS page's own keys (`stats::prepare`).
-pub(crate) fn box_holds_keys(menu: Option<u16>, tiles: Option<&crate::tiles::stats_menu::StatsTiles>) -> bool {
-    menu == Some(menus::TUTORIAL) || tiles.is_some_and(|t| t.modal)
+pub(crate) fn box_holds_keys(game: Option<&fnv_game::Game<'_>>, tiles: Option<&crate::tiles::stats_menu::StatsTiles>) -> bool {
+    game.is_some_and(|g| g.menu == Some(menus::TUTORIAL) || g.pipboy_under_message().is_some())
+        || tiles.is_some_and(|t| t.modal)
 }
 
 /// The menu code the Pip-Boy shows (`MenuMode`): its page's, or the repair list's or the
@@ -1364,6 +1379,7 @@ pub(crate) fn drive_pointer(
     mut moved: ResMut<PointerMoved>,
     (mut touch, touch_admission, mut touch_wheel, touch_routing, physical_priority): TouchPointerContext<'_>,
     mut navigation: tab_swipe::Navigation,
+    script: Option<Res<crate::script::ScriptState>>,
 ) {
     moved.set_if_neq(PointerMoved(false));
     if let Some(wheel)=touch_wheel.as_deref_mut() {wheel.clear();}
@@ -1388,6 +1404,19 @@ pub(crate) fn drive_pointer(
             out.write(PointerInput::new(touch_items::POINTER, Location { target: target.clone(), position }, PointerAction::Cancel));
         }
         out.write(PointerInput::new(PIPBOY_POINTER, Location { target, position }, PointerAction::Cancel));
+        return;
+    }
+    if script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.pipboy_under_message().is_some()) {
+        navigation.cancel();
+        if let Some(touch) = touch.as_deref_mut() {
+            touch.cancel();
+            if touch.take_cancel() {
+                out.write(PointerInput::new(touch_items::POINTER, Location { target: target.clone(), position: Vec2::splat(-1.0) }, PointerAction::Cancel));
+            }
+        }
+        if last.take().is_some() {
+            out.write(PointerInput::new(PIPBOY_POINTER, Location { target, position: Vec2::splat(-1.0) }, PointerAction::Cancel));
+        }
         return;
     }
     if let Some(touch) = touch.as_deref_mut() {

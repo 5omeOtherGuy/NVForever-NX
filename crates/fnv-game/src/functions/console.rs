@@ -931,13 +931,7 @@ pub fn call_words(g: &mut Game, on: Option<FormId>, func: &str, args: &[String],
         values.push(v);
     }
     let ctx = crate::functions::Ctx { unit: unit.into(), opcode, on, self_ref: on, action_ref: None, quest: None, inst: None, in_condition: false };
-    let from = g.events.len();
-    let value = g.call_function(&ctx, &values);
-    if let Some(crate::trace::EventKind::CallFailed { error, .. }) =
-        g.events[from..].iter().map(|e| &e.kind).find(|k| matches!(k, crate::trace::EventKind::CallFailed { .. }))
-    {
-        return Err(format!("{fname}: {error}"));
-    }
+    let value = g.dispatch_function(&ctx, &values, None).map_err(|error| format!("{fname}: {error}"))?;
     let stub = match crate::functions::lookup(opcode).or_else(|| crate::functions::lookup_console(&fname)) {
         Some(crate::functions::Kind::Stub(why)) => Some(*why),
         _ => None,

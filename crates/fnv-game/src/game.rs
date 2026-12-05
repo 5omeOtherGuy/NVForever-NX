@@ -1813,6 +1813,7 @@ pub struct Game<'a> {
     /// (`crate::ui_hud::defer`); the first UI function call makes them
     /// (`crate::ui_hud::flush`).
     pub ui_hud_pending: Option<Box<crate::ui_hud::Pending>>,
+    pub(crate) ui_hud_item_preview: crate::ui_hud::ItemPreview,
     /// A script called a UI function that reads or changes the tree: the engine writes
     /// the HUD every frame from then on.
     pub ui_used: bool,
@@ -3284,6 +3285,7 @@ impl<'a> Game<'a> {
             page_menu: None,
             page_time: 0.0,
             ui_hud_pending: None,
+            ui_hud_item_preview: Default::default(),
             ui_used: false,
             ui_taps: Vec::new(),
             ui_gradients: Default::default(),
@@ -5278,7 +5280,9 @@ impl<'a> Game<'a> {
             // Group 4 belongs to startup, not every pause page sharing code 1013
             // (script-language.md, Title-start MenuMode group 4).
             return (self.start_frames && want.num() == f64::from(menus::TITLE) && subject.num() == f64::from(menus::START))
-                || menus::answers(want.num() as u16, subject.num() as u16);
+                || menus::answers(want.num() as u16, subject.num() as u16)
+                || (subject.num() == f64::from(menus::MESSAGE)
+                    && self.pipboy_under_message().is_some_and(|code| menus::answers(want.num() as u16, code)));
         }
         match (want.as_form(), subject.as_form()) {
             // A form list as the parameter accepts any of its members [hypothesis, fit
@@ -6070,18 +6074,25 @@ impl<'a> Game<'a> {
     /// menu `code` (the pause menu's Mods page for the start menu, 1013): the `Begin
     /// MenuMode <code>` blocks of the running quests and of the references in loaded
     /// cells run, as under a side menu ([`Game::side_blocks`]), and `MenuMode <code>` is
-    /// true while they do. Physical key edges reach JIP handlers first (see
-    /// mcm-page-key-events.md); no game time, queued events, OnLoad blocks or AI run.
-    /// The open menu is left as it is, so a menu a
-    /// block opens (ShowMessage, ShowTutorialMenu) stays open [design: issue #976 T11].
+    /// true while they do. Before them, as at the start of [`Game::tick`]: JIP's main-loop
+    /// callbacks that run in menu mode (SetGameMainLoopCallback flag 2), physical key edges
+    /// to JIP handlers (see mcm-page-key-events.md) and the extender's delayed calls that
+    /// run in menus (CallAfterFrames and the like) [documented: SetGameMainLoopCallback,
+    /// 2 "menu mode"; observed: MCM Extender drives its JSON menus from such a callback,
+    /// its OnPauseMenuOpen.gek, so with none run its pages stayed empty, issue #5900].
+    /// No game time, queued events, OnLoad blocks or AI run. The open menu is left as it
+    /// is, so a menu a block opens (ShowMessage, ShowTutorialMenu) stays open [design:
+    /// issue #976 T11].
     pub fn page_tick(&mut self, code: u16) {
         self.frame += 1;
         self.temp_refs.clear();
         self.page_time += self.cfg.frame_seconds;
         let before = self.page_menu.replace(code);
+        self.run_main_loop();
         // The page holds the world, but its wheel/search handlers still need physical
         // edges, in the same menu context as its script blocks.
         self.jip_keys();
+        self.run_delayed();
         self.side_blocks(code);
         self.page_menu = before;
     }
@@ -6146,9 +6157,9 @@ impl<'a> Game<'a> {
         self.jip_event(event, None, vec![fnv_script::vm::XVal::Num(f64::from(code))]);
     }
 
-    /// `ShowMessage` of a message box: it opens at once when no menu is open, otherwise
-    /// it waits until the open menu and the boxes shown before it are closed
-    /// [hypothesis]. While it is open, game time stops and MenuMode 1001 runs [observed:
+    /// `ShowMessage` of a message box: it opens at once in play or over the Pip-Boy
+    /// [design: message-menu.md §4]. In other menus it waits its turn [hypothesis].
+    /// While it is open, game time stops and MenuMode 1001 runs [observed:
     /// the pack plugins' boxes held GameMode, VCG00's countdown and the world clock,
     /// layer5-captures.md §10.1].
     pub fn show_box(&mut self, message: FormId) {
@@ -6175,9 +6186,21 @@ impl<'a> Game<'a> {
         }
         self.queued.push(entry);
         self.boxes.push(message);
+        self.open_waiting_box();
+    }
+
+    fn open_waiting_box(&mut self) {
+        if self.menu_under.is_none() && self.menu.is_some_and(menus::is_pipboy) {
+            self.menu_under = self.menu.take();
+        }
         if self.menu.is_none() {
             self.open_menu(menus::MESSAGE);
         }
+    }
+
+    /// The Pip-Boy page which remains open beneath the current message.
+    pub fn pipboy_under_message(&self) -> Option<u16> {
+        self.menu_under.filter(|&code| self.menu == Some(menus::MESSAGE) && menus::is_pipboy(code))
     }
 
     /// With [`GameConfig::answer_ok_boxes`], a box a script shows that asks nothing
@@ -6300,7 +6323,10 @@ impl<'a> Game<'a> {
         if !self.tutorial.contains(&message) {
             self.tutorial.push(message);
         }
-        if self.menu != Some(menus::TUTORIAL) {
+        // The message-close callback can run between two boxes, with the Pip-Boy
+        // still covered and no top menu until the next box opens.
+        let covered_by_boxes = self.menu_under.is_some_and(menus::is_pipboy) && !self.boxes.is_empty();
+        if self.menu != Some(menus::TUTORIAL) && !covered_by_boxes {
             self.menu_under = self.menu.take();
             self.open_menu(menus::TUTORIAL);
         }
@@ -6316,6 +6342,9 @@ impl<'a> Game<'a> {
             true
         } else if let Some(m) = self.menu_under.filter(|&m| menus::same_menu(m, code)) {
             self.menu_under = None;
+            if menus::is_pipboy(m) {
+                self.emit(EventKind::MenuClosed { menu: m });
+            }
             self.jip_menu_event("menuclose", m);
             true
         } else {
@@ -6399,10 +6428,16 @@ impl<'a> Game<'a> {
             // ShowBarberMenuEx's filter is that menu's alone (#2018).
             self.other.jg10.barber_filter = None;
         }
+        if m == menus::MESSAGE && self.boxes.is_empty() {
+            self.menu = self.menu_under.take();
+        }
         self.emit(EventKind::MenuClosed { menu: m });
         self.jip_menu_event("menuclose", m);
         if !self.boxes.is_empty() {
-            self.open_menu(menus::MESSAGE);
+            self.open_waiting_box();
+        } else if let Some(&tutorial) = self.tutorial.first().filter(|_| m == menus::MESSAGE) {
+            // A synchronous menu-close handler may already have opened it.
+            self.show_tutorial(tutorial);
         }
         Some(m)
     }
@@ -6412,9 +6447,15 @@ impl<'a> Game<'a> {
     /// MenuMode 0 after ShowTutorialMenu over a menu already open, capture mh1_tutorial,
     /// docs/spec-notes/tutorial-menu.md §4]. Returns the menus closed.
     pub fn close_all_menus(&mut self) -> Vec<u16> {
+        let covered = self.pipboy_under_message();
+        if covered.is_some() {
+            self.tutorial.clear();
+        }
         let mut closed: Vec<u16> = self.close_menu().into_iter().collect();
         if closed == [menus::TUTORIAL] && self.menu.is_some() {
             closed.extend(self.close_menu());
+        } else if let Some(code) = covered.filter(|&code| self.engine_menu_closed(code)) {
+            closed.push(code);
         }
         closed
     }
@@ -8322,10 +8363,11 @@ impl<'a> Game<'a> {
 
     /// Dispatch a function by opcode (scripts and conditions share it).
     pub fn call_function(&mut self, ctx: &Ctx, args: &[ArgValue]) -> Value {
-        self.call_function_with_seconds(ctx, args, None)
+        self.dispatch_function(ctx, args, None).unwrap_or(Value::ZERO)
     }
 
-    fn call_function_with_seconds(&mut self, ctx: &Ctx, args: &[ArgValue], seconds: Option<f64>) -> Value {
+    /// Trace each call and return this invocation's own result to its caller.
+    pub(crate) fn dispatch_function(&mut self, ctx: &Ctx, args: &[ArgValue], seconds: Option<f64>) -> Result<Value, String> {
         let data = self.data;
         let name = || data.table.get(ctx.opcode).map(|f| f.name.clone()).unwrap_or_else(|| format!("0x{:04X}", ctx.opcode));
         // A console function (a number of ours, no opcode of the game's) by the function's catalogue name.
@@ -8339,11 +8381,11 @@ impl<'a> Game<'a> {
                 let r = elapsed.map_or_else(|| f(self, ctx, &Args(args)), |dt| Ok(Value::Num(dt)));
                 self.call_result(ctx, r, functions::end_unread(outer))
             }
-            Some(Kind::NoOp(_)) => Value::ZERO,
+            Some(Kind::NoOp(_)) => Ok(Value::ZERO),
             Some(Kind::Stub(_)) => {
                 *self.stubbed.entry(ctx.opcode).or_default() += 1;
                 self.stub_note(ctx, args);
-                Value::ZERO
+                Ok(Value::ZERO)
             }
             None => {
                 *self.unhandled.entry(ctx.opcode).or_default() += 1;
@@ -8352,14 +8394,14 @@ impl<'a> Game<'a> {
                     tracing::debug!(opcode = ctx.opcode, name = %n, unit = %ctx.unit, "unhandled script function");
                     self.emit(EventKind::Unhandled { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string() });
                 }
-                Value::ZERO
+                Ok(Value::ZERO)
             }
         }
     }
 
     /// A function's result: an error traced as `CallFailed`, the arguments it could not
     /// read in a call that succeeded as `ArgUnread` (`functions::Unread`).
-    fn call_result(&mut self, ctx: &Ctx, r: Result<Value, String>, unread: Vec<functions::Unread>) -> Value {
+    fn call_result(&mut self, ctx: &Ctx, r: Result<Value, String>, unread: Vec<functions::Unread>) -> Result<Value, String> {
         let data = self.data;
         let name = || data.table.get(ctx.opcode).map(|f| f.name.clone()).unwrap_or_else(|| format!("0x{:04X}", ctx.opcode));
         match r {
@@ -8378,12 +8420,12 @@ impl<'a> Game<'a> {
                         });
                     }
                 }
-                v
+                Ok(v)
             }
             Err(e) => {
                 let n = name();
-                self.emit(EventKind::CallFailed { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string(), error: e });
-                Value::ZERO
+                self.emit(EventKind::CallFailed { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string(), error: e.clone() });
+                Err(e)
             }
         }
     }
@@ -9137,7 +9179,7 @@ impl Host for Exec<'_, '_> {
             inst: self.inst_key(),
             in_condition: false,
         };
-        Ok(self.game.call_function_with_seconds(&ctx, args, self.seconds))
+        Ok(self.game.dispatch_function(&ctx, args, self.seconds).unwrap_or(Value::ZERO))
     }
 
     fn no_reference_call(&mut self, name: &str, on: Option<Value>, call: &fnv_script::ir::XCall) {

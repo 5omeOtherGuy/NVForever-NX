@@ -2152,10 +2152,20 @@ fn time_multiplier(
     // Sounds follow VATS's own sound scale: while targets are chosen, no slower than firing
     // (`VatsMode::sound_scale`, #3784).
     let vats_sound = kill_scale.unwrap_or_else(|| vats.as_deref().map_or(1.0, |v| v.sound_scale()));
-    let others = scale.map_or(1.0, |s| s.0.max(0.0)) * wheel.map_or(1.0, |w| w.time_scale()) * turbo;
+    let others = scale.as_deref().map_or(1.0, |s| s.0.max(0.0)) * wheel.as_deref().map_or(1.0, |w| w.time_scale()) * turbo;
     let engine = others * vats_scale;
     let want = asked * engine;
     if (clock.relative_speed() - want).abs() > 1e-6 {
+        // A jump back towards full speed in one frame is no ease: say who asked for it (#6015).
+        if want - clock.relative_speed() > 0.3 {
+            info!(
+                "time multiplier: the clock jumps {:.2} -> {want:.2} (script {asked:.2}, clock scale {:.2}, weapon wheel {:.2}, turbo {turbo:.2}, VATS {vats_scale:.2}, kill camera {:?})",
+                clock.relative_speed(),
+                scale.as_deref().map_or(1.0, |s| s.0),
+                wheel.as_deref().map_or(1.0, |w| w.time_scale()),
+                kill_scale,
+            );
+        }
         clock.set_relative_speed(want);
     }
     if let Some(mut sound) = sound {

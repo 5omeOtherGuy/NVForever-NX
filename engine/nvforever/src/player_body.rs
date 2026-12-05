@@ -3417,7 +3417,9 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             }
             // At the player's reload rate, as the cycle times it (Agility, Rapid Reload).
             rig.animator.layers[layer].rate = f.reload_rate;
-            info!("player {:?} rig: {} moves the weapon's {:?} (reload at x{:.2})", rig.view, c.path, rig.animator.extra_driven(&c.clip), f.reload_rate);
+            // The weapon shapes whose material it drives (That Gun's `##Lights:0` glow, #5822).
+            let colours: Vec<&str> = c.clip.materials.iter().map(|m| m.shape.as_str()).collect();
+            info!("player {:?} rig: {} moves the weapon's {:?} and drives the material of {colours:?} (reload at x{:.2})", rig.view, c.path, rig.animator.extra_driven(&c.clip), f.reload_rate);
         }
     }
     // A jam: the weapon's jam clip (`1hpjama.kf`), played once on the reload layer as a

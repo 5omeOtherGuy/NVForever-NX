@@ -571,6 +571,10 @@ controller type, with the models, bases and references whose sequences have one:
   `ActivateIdles` root, whose `ActWaterSource` branch (IsWaterObject) plays
   `1stPersonActWater` in first person and `3rdPersonActWater` in third, holding nothing;
   the effect still applies at the activation [design, #2349] (idles.md §16).
+- The pace (#5896): a press drinks once, and no sooner than 1 s after the last sip, so
+  tapping faster drinks no faster; Activate held on the same water source drinks again
+  every 1 s (`nvf_play::activate::SipPace`). A drink shows no "nothing happens" line
+  [hypothesis: the pace and the hold; observer check 5896-drinking-pace].
 - Not built: a drinking sound (no record names one), NPCs drinking.
 
 

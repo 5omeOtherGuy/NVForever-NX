@@ -571,6 +571,11 @@ controller type, with the models, bases and references whose sequences have one:
   `ActivateIdles` root, whose `ActWaterSource` branch (IsWaterObject) plays
   `1stPersonActWater` in first person and `3rdPersonActWater` in third, holding nothing;
   the effect still applies at the activation [design, #2349] (idles.md §16).
+- Owned water (#5911): a drink from a water activator whose own owner is someone other
+  than the player is a crime and its prompt is red; the player's own faction owning it
+  (the Kings' valve after paying Tapper) makes it free. The rule, the observations and
+  what is hypothesis are in crime-karma.md §3.8; observer check
+  5911-owned-water-valve asks the original the open parts.
 - Not built: a drinking sound (no record names one), NPCs drinking.
 
 

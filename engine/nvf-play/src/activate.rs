@@ -704,6 +704,13 @@ fn terminal_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, 
 /// Whether acting on the target is a crime: an item to take, a container to open or a
 /// lock to pick (a terminal to hack among them) that someone other than the player owns
 /// (`fnv_game::crime`). A dead actor's inventory is not [hypothesis].
+///
+/// An activator (Activate, Drink) shows as owned when its own owner, not its cell's, is
+/// someone other than the player (#5911; `Game::own_owner_in`). The original's red prompt
+/// on an owned water valve was seen; for every other owned activator it is [hypothesis].
+/// Not marked: talk, doors that travel or open, beds, chairs and workbenches (furniture),
+/// terminals, bodies, and what a cell's owner owns, none of which the engine treats as
+/// theft or trespass [hypothesis].
 pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form_id: u32, action: &Action) -> bool {
     // Picking a pocket is theft: the prompt shows as a crime's does [design: the
     // original's steal prompt is red].
@@ -711,6 +718,10 @@ pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form
         return true;
     }
     let Some(g) = game else { return false };
+    if matches!(action, Action::Activate | Action::Drink) {
+        let furniture = sim.base_of(form_id).is_some_and(|b| g.data.furniture.contains_key(&b));
+        return !furniture && g.own_owner_in(&sim.world, FormId(form_id)).is_some();
+    }
     let container = sim.base_of(form_id).and_then(|b| sim.forms.get(b)).is_some_and(|b| matches!(b.data, BaseData::Container(_)));
     let judged = match action {
         Action::Take { .. } | Action::Locked { .. } => true,

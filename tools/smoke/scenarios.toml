@@ -10066,6 +10066,32 @@ expect = [
 ]
 
 [[scenario]]
+name = "owned-water-valve"
+source = "issue #5911 (docs/handoff/observer-checks/5911-owned-water-valve.md, docs/spec-notes/crime-karma.md section 3.8): the Kings' water valve in Freeside (VFSWaterPumpREF 0x00123C83) is owned by KingsFaction; its prompt shows owned, an unpaid drink is a theft without karma, paying Tapper (INFO 0x00123C80: 10 caps, SetOwnership PlayerFaction) makes a drink free and the valve's script gives it back"
+note = "the player is put at the valve with player.moveto at 10 s, stands 100 units south of it looking at it at 28 s (and again at 58 s, after the conversation turned the view), pays Tapper through his greeting at 34 s (How much for a drink, then the pay choice, then leaves), drinks once paid at 62 s and once unpaid at 74 s, with 50 caps given. Infamy and karma are read before and after. The unpaid drink is a crime only if Tapper has the player detected at that moment (detection in the engine, unmeasured against the original). Set up from the observer's runs, not a capture"
+areas = ["crime", "activation", "dialogue"]
+paths = ["crates/fnv-game/src/crime.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/script.rs", "crates/fnv-game/src/functions/objects.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PICK_LOG = "1", NVF_PLAY_TEST_GIVE = "0000000F:50", NVF_PLAY_TEST_GOTO = "28:1690:5050:1074,58:1690:5050:1074", NVF_PLAY_TEST_LOOK = "30:0:-15,58.5:0:-15,70:0:-15", NVF_PLAY_TEST_TALK = "34:VFSWaterPumpGuard1REF=VFreeformFreesideVFSKingWaterPumpGreeterTopic001|VFreeformFreesideVFSKingWaterPumpGreeterTopic003|leave", NVF_PLAY_TEST_ACTIVATE = "62,74", NVF_PLAY_TEST_CONSOLE = "10:player.moveto 00123C83;10.5:close;24:getreputation RepNVFreeside 0;24.4:player.getav karma;24.8:close;90:getreputation RepNVFreeside 0;90.4:player.getav karma;90.8:close" }
+args = ["--world", "WastelandNV", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 100
+order = [[
+  { re = 'target 0x00123C83 Water Valve \(Drink, owned\)', label = "before paying, the valve's prompt is owned" },
+  { re = 'choice \d+ made: .* \[VFreeformFreesideVFSKingWaterPumpGreeterTopic003\], VFSWaterPumpGuard1REF answers with 0x00123C80', label = "Tapper's pay line is chosen" },
+  { re = 'target 0x00123C83 Water Valve \(Drink\) by', label = "after paying, the prompt is not owned" },
+  { re = 'script: VFSWaterPumpREF activated by 0x00000014', label = "the paid drink runs the valve's script" },
+  { re = 'target 0x00123C83 Water Valve \(Drink, owned\)', label = "the script gave the valve back: owned again" },
+  { re = 'crime: the player drank from .* \(0x00123C83\), owned by', label = "the unpaid drink is a crime" },
+]]
+expect = [
+  { re = 'console: GetReputation >> 0\.00', label = "no infamy before" },
+  { re = 'crime: the player drank from', count = 1, label = "exactly one crime: the paid drink was none" },
+  { re = 'console: GetReputation >> 2\.00', label = "the seen unpaid drink adds the theft's infamy with Freeside" },
+]
+forbid = [
+  { re = 'crime: karma', label = "a drink costs no karma" },
+]
+
+[[scenario]]
 name = "crime-karl-flag-clears"
 source = "issue #2467 (owner's playtest 2026-11-14): Karl, the Legion's envoy at Red Rock, attacked on sight. He is in ArmorVCaesarsLegionFaction (Track Crime) and not in VCaesarsLegionFaction [observed: fnvtool esm decode VRRCKarl 0x00140E60]. In the original a seen murder at Cottonwood Cove flags both VCaesarsLegionFaction and the armour faction, and both flags clear by themselves about 0.18 game hours later; Karl, entering his longhouse after that, stays seated [observed: docs/handoff/observer-checks.md check 203]. Owner's ruling on #2498 (docs/owner-review.md item 65): a short-lived flag (crime::FACTION_FLAG_DAYS, docs/spec-notes/crime-karma.md §3.4, §3.7)"
 note = "at Cottonwood Cove (--day 30, hour 12) the face aid puts the player at NVCCLegionary5REF's post (0x001364BC, which its OnLoad script SCPT 0x00174CE8 disables) at 14 s, in sight of NVCCAurelius (0x0012D6E2), who detects the player; the script aid kills NVCCLegionary4REF (0x001364C0, in no Evil faction, karma 0) as the player at 18 s (Game::kill): a murder the witness saw. At 20 s `set GameDaysPassed to 30.53` moves the clock on about half a game hour (the run itself lasts 0.37 game hours, at TimeScale 30): the flags are older than 0.18 game hours and clear at the next detection round, the witness keeps its grudge (3 days). coc to Karl's longhouse at 22 s; the face aid puts the player in front of Karl (0x00140E71) at 30 s, where he detects the player. Before #2498 this scenario was crime-expiry-karl-hostile and expected Karl to fight by the armour faction's flag (kept 3 days); crime-expiry-legion-calm moves the clock on four days instead"

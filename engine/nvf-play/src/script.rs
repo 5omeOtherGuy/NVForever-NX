@@ -1107,6 +1107,12 @@ impl Runtime {
             info!("activate: {} offers the perks' choices {labels:?} and its default action", self.game.data.name(target));
             return Ok(ByHand::Choices);
         }
+        // A drink from water someone else owns is a crime, judged before the script runs:
+        // the Kings' valve's own script gives the valve back to them after a paid drink
+        // (`Game::player_drinks_owned_water`, docs/spec-notes/crime-karma.md §3.8, #5911).
+        if let Some(o) = self.game.player_drinks_owned_water(target) {
+            info!("crime: the player drank from {} ({target}), owned by {}", self.game.data.name(target), self.game.data.name(o.owner));
+        }
         self.observe_inventory();
         let player = FormId::PLAYER_REF;
         let from = self.game.events.len();

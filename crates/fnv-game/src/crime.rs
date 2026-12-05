@@ -698,6 +698,32 @@ impl Game<'_> {
         Some(o)
     }
 
+    /// The owner of `r` by its own record or by a script (XOWN, `SetOwnership`), never its
+    /// cell's, when that is someone other than the player: whom an activator, a switch or
+    /// a water valve answers to [design: the owned prompt of activators, #5911; a cell's
+    /// owner is left out, as every door, switch and talker in the cell would turn red
+    /// without a source saying they do: hypothesis].
+    pub fn own_owner_in(&self, world: &World<'_>, r: FormId) -> Option<Ownership> {
+        self.ownership_in(world, r).filter(|o| !o.from_cell && !self.counts_as_owner(FormId::PLAYER_REF, o))
+    }
+
+    /// The player drinks from `reference`, a water activator (ACTI WNAM), before its script
+    /// runs. When someone other than the player owns it (its own owner,
+    /// [`Game::own_owner_in`]) the drink is a theft from that owner: the owner's people who
+    /// see it turn on the player and add infamy, and an unseen one is counted against the
+    /// owner as any minor crime is, with **no karma** [observed: the original's seen and
+    /// unpaid drinks at the Kings' pump cost no karma, though a theft from the same faction
+    /// would, docs/handoff/observer-checks/5911-owned-water-valve.md]. It is judged before
+    /// the script because the valve's own script gives the valve back to the Kings after a
+    /// paid drink. That it is a theft and not another kind, and that an unseen drink is
+    /// counted against the owner, are [hypothesis]. Returns the owner when it was a crime.
+    pub fn player_drinks_owned_water(&mut self, reference: FormId) -> Option<Ownership> {
+        self.drink_water(reference)?;
+        let o = self.own_owner_in(&self.world, reference)?;
+        self.witnessed(Kind::Theft, &o);
+        Some(o)
+    }
+
     /// A minor crime against `o`: every witness that speaks for the owner turns on the
     /// player; the crime counts against each of them (or the owner when none saw it).
     fn witnessed(&mut self, kind: Kind, o: &Ownership) {

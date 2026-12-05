@@ -458,8 +458,8 @@ warnings in its alternative red. The words are not in `FalloutNV.esm`'s settings
 (they would be the program's defaults). NVForever shows the words the original shows
 [observed: docs/spec-notes/screen-strings-observed.md, capture o39 of 2026-12-03, under the rule of #5560; #5566]:
 `[HIDDEN]` and `[DETECTED]` in the HUD's colour, `[CAUTION]` and `[DANGER]` in red.
-(From #2984 until #5566 NVForever wrote its own: `[HIDDEN]`, `[DETECTED]`, `[CAUTION]`,
-`[DANGER]`.)
+(From #2984 until #5566 NVForever wrote its own: `[UNSEEN]`, `[SPOTTED]`, `[ALERT]`,
+`[COMBAT]`.)
 
 Shown while the player sneaks (`PlayerControl::sneak`), with the rest of the HUD. Which
 word [hypothesis: the meaning players give the words; not documented]: `[DANGER]` when

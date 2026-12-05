@@ -1875,6 +1875,9 @@ fn place(pieces: &[Piece], inner: f32, height: impl Fn(&Piece) -> f32, width: im
     (out, y)
 }
 
+/// What was drawn last: the pieces, the button chosen and the window's first row.
+type Drawn = (Vec<Piece>, Option<Act>, usize);
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -1885,7 +1888,7 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<LobbyRoot>>,
-    mut last: Local<Option<(Vec<Piece>, Option<Act>, usize)>>,
+    mut last: Local<Option<Drawn>>,
 ) {
     let now = pieces(&screen, &state);
     let list = acts(&screen, &state);
@@ -2091,7 +2094,9 @@ fn window(pieces: Vec<Piece>, room: f32, measure: &dyn Fn(&[Piece]) -> f32, chos
     };
     let mut f = first.min(n - 1);
     if follow {
-        if let Some(w) = chosen.and_then(|a| body.iter().position(|p| is_for(p, a))) {
+        // Back has no piece of its own on a page: chosen, it shows the bottom.
+        let at = chosen.and_then(|a| body.iter().position(|p| is_for(p, a)).or((a == Act::Back).then_some(n - 1)));
+        if let Some(w) = at {
             if w < f {
                 f = w;
             }
@@ -2568,11 +2573,12 @@ mod tests {
         assert!(!top.iter().any(|p| matches!(p, Piece::Line(t, _) if t.contains("more above"))));
         let (at, len) = marker.expect("a marker");
         assert!(at == 0.0 && len > 0.0 && len < 1.0);
-        // The last button chosen (Back, the last of the page): the window scrolls to it, with a
-        // line for what is above, and every button still has its piece.
+        // The last button chosen (Back, which has no piece: the window shows the bottom), with a
+        // line for what is above.
         let last = *list.last().unwrap();
+        assert_eq!(last, Act::Back);
         let (end, first, _) = window(all.clone(), room, &measure, Some(last), true, 0);
-        assert!(first > 0 && end.iter().any(|p| is_for(p, last)), "{end:?}");
+        assert!(first > 0 && end.last() == all.last(), "{end:?}");
         assert!(measure(&end) <= room);
         assert!(matches!(end.get(1), Some(Piece::Line(t, Shade::Dim)) if t.contains("more above")), "{end:?}");
         assert!(!end.iter().any(|p| matches!(p, Piece::Line(t, _) if t.contains("more below"))), "the end is reached: {end:?}");
@@ -2584,7 +2590,7 @@ mod tests {
         assert_eq!(at, first, "scrolled past the end: the last window");
         assert_eq!(far, end);
         // Every button is reachable by choosing it in turn.
-        for a in &list {
+        for a in list.iter().filter(|a| all.iter().any(|p| is_for(p, **a))) {
             let (w, ..) = window(all.clone(), room, &measure, Some(*a), true, 0);
             assert!(w.iter().any(|p| is_for(p, *a)), "{a:?} out of sight");
         }

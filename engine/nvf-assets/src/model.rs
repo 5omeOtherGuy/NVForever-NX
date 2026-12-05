@@ -1225,6 +1225,127 @@ type Fetched = (Result<PreparedModel, String>, DeferredAssets);
 /// meshes, for the first-person copy and for a list of alternate textures (by the list's
 /// hash). The CPU mark keeps a copy without CPU meshes from answering
 /// [`ModelCtx::model_with_cpu`].
+/// A triangle's plane in the model's space: its unit normal in thousandths, turned to
+/// point to the positive side of its first non-zero axis, and its distance from the
+/// origin in sixteenths of a unit.
+type PlaneKey = [i32; 4];
+
+/// A triangle by its plane and its extent (smallest and largest corner).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlaneTriangle {
+    plane: PlaneKey,
+    min: Vec3,
+    max: Vec3,
+}
+
+/// The triangles of `mesh` placed by `t` (the shape's transform below the model's root),
+/// by plane; degenerate ones are left out.
+fn plane_triangles(mesh: &Mesh, t: Affine3A) -> Vec<PlaneTriangle> {
+    let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return Vec::new() };
+    let Some(indices) = mesh.indices() else { return Vec::new() };
+    let indices: Vec<usize> = indices.iter().collect();
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|c| c.iter().all(|&i| i < p.len()))
+        .filter_map(|c| {
+            let [a, b, d] = [0, 1, 2].map(|k| t.transform_point3(Vec3::from_array(p[c[k]])));
+            let n = (b - a).cross(d - a).try_normalize()?;
+            let first = [n.x, n.y, n.z].into_iter().find(|v| v.abs() > 1e-3).unwrap_or(1.0);
+            let n = if first < 0.0 { -n } else { n };
+            let plane = [(n.x * 1000.0).round() as i32, (n.y * 1000.0).round() as i32, (n.z * 1000.0).round() as i32, (n.dot(a) * 16.0).round() as i32];
+            Some(PlaneTriangle { plane, min: a.min(b).min(d), max: a.max(b).max(d) })
+        })
+        .collect()
+}
+
+/// Side of the cells [`CoplanarTriangles`] files triangles under (units).
+const COPLANAR_CELL: f32 = 128.0;
+
+/// The triangles of a model's shapes taken so far, by plane and by the cells of
+/// [`COPLANAR_CELL`] units their extents touch, so a triangle is compared only with those
+/// near it (a floor of thousands of triangles in one plane stays cheap). A triangle
+/// touching more than [`MAX_CELLS`] cells is kept once, by plane alone.
+#[derive(Default)]
+struct CoplanarTriangles {
+    cells: HashMap<(PlaneKey, [i32; 3]), Vec<Extent>>,
+    large: HashMap<PlaneKey, Vec<Extent>>,
+}
+
+/// A triangle's smallest and largest corner.
+type Extent = (Vec3, Vec3);
+
+/// The most cells a triangle is filed under (see [`CoplanarTriangles`]).
+const MAX_CELLS: i32 = 16;
+
+/// The cells a triangle's extent touches, or none when it touches more than
+/// [`MAX_CELLS`].
+fn coplanar_cells(min: Vec3, max: Vec3) -> Option<impl Iterator<Item = [i32; 3]>> {
+    let lo = (min / COPLANAR_CELL).floor().as_ivec3();
+    let hi = (max / COPLANAR_CELL).floor().as_ivec3();
+    let n = (hi - lo + IVec3::ONE).as_i64vec3();
+    (n.x * n.y * n.z <= MAX_CELLS as i64).then(|| (lo.x..=hi.x).flat_map(move |x| (lo.y..=hi.y).flat_map(move |y| (lo.z..=hi.z).map(move |z| [x, y, z]))))
+}
+
+/// Whether two coplanar extents overlap by more than half a unit along two axes (not
+/// only along an edge).
+fn extents_overlap(a: Extent, b: Extent) -> bool {
+    let o = a.1.min(b.1) - a.0.max(b.0);
+    o.min_element() > -0.01 && [o.x, o.y, o.z].iter().filter(|&&v| v > 0.5).count() >= 2
+}
+
+impl CoplanarTriangles {
+    /// Whether `tri` lies on a triangle taken before: the same plane and extents that
+    /// overlap ([`extents_overlap`]).
+    fn overlaps(&self, tri: &PlaneTriangle) -> bool {
+        let e = (tri.min, tri.max);
+        let hit = |list: Option<&Vec<Extent>>| list.is_some_and(|l| l.iter().any(|&x| extents_overlap(e, x)));
+        if hit(self.large.get(&tri.plane)) {
+            return true;
+        }
+        match coplanar_cells(tri.min, tri.max) {
+            Some(mut cells) => cells.any(|cell| hit(self.cells.get(&(tri.plane, cell)))),
+            // A large triangle: against every filed one of its plane.
+            None => self.cells.iter().any(|((plane, _), l)| *plane == tri.plane && l.iter().any(|&x| extents_overlap(e, x))),
+        }
+    }
+
+    fn extend(&mut self, tris: Vec<PlaneTriangle>) {
+        for t in tris {
+            match coplanar_cells(t.min, t.max) {
+                Some(cells) => {
+                    for cell in cells {
+                        self.cells.entry((t.plane, cell)).or_default().push((t.min, t.max));
+                    }
+                }
+                None => self.large.entry(t.plane).or_default().push((t.min, t.max)),
+            }
+        }
+    }
+}
+
+/// Depth bias, towards the camera, of a shape that lies on an earlier shape of its model
+/// (#5798): the decal's constant ([`crate::nif_material::DECAL_BIAS`]), a
+/// few steps of the depth buffer.
+pub const COINCIDENT_BIAS: f32 = crate::nif_material::DECAL_BIAS as f32;
+
+/// A shape that lies on an earlier shape of its model, in the same plane (The Pitt's
+/// `dlcpittmarketmidstr2way01.nif`: the torn wallpaper `:1` over the bare wall `:0`, both
+/// alpha-tested; Lonesome Road's copy cuts the two into different triangles) is drawn
+/// over it: with the same depths both pass the
+/// depth test and the one drawn last would win, a different one from frame to frame. The
+/// original draws a model's shapes in their file order, so the later one lies on top
+/// [hypothesis, #5798]. Opaque and alpha-tested shapes only: on a blended shape the
+/// material's depth bias would also move it in the draw order. Returns whether it was set.
+fn draw_over_earlier(material: &mut NifMaterial) -> bool {
+    if !matches!(material.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
+        return false;
+    }
+    material.base.depth_bias += COINCIDENT_BIAS;
+    true
+}
+
 fn model_key(path: &str, keep_cpu: bool, first_person: bool, swaps: &[AltTexture]) -> String {
     let mut key = if first_person { format!("{path}|1stperson") } else { path.to_string() };
     if keep_cpu {
@@ -1842,6 +1963,10 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
     // Shapes without the window flag drawn with an environment map, each with how
     // (nif.md §6 "Environment maps on other shapes").
     let mut other_env: Vec<String> = Vec::new();
+    // The triangles of the shapes taken so far, by plane (`plane_triangles`), and the
+    // shapes drawn over an earlier one they lie on (#5798).
+    let mut earlier_triangles = CoplanarTriangles::default();
+    let mut drawn_over: Vec<String> = Vec::new();
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
         // for hidden ancestors.
@@ -1916,9 +2041,19 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
             })
         });
         // The normal map's tangents: those the file stores (crate::tangents).
-        let (material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored));
+        let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored));
         if !rejected.accept_mesh(o.block, &mesh) {
             continue;
+        }
+        // Not on object LOD, which nvforever's lod.rs pushes back with a bias of its own
+        // (and whose large blocks would only cost time here).
+        if !props.no_authored {
+            let planar = plane_triangles(&mesh, t);
+            let repeated = planar.iter().filter(|tri| earlier_triangles.overlaps(tri)).count();
+            if repeated > 0 && draw_over_earlier(&mut material) {
+                drawn_over.push(format!("{shape_name} ({repeated} triangles)"));
+            }
+            earlier_triangles.extend(planar);
         }
         if material.extension.env.x > 0.0 && material.extension.env_how.z > 0.5 {
             let over = if matches!(material.base.alpha_mode, AlphaMode::Premultiplied) { "over the blend" } else { "added" };
@@ -2020,6 +2155,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
     if !env_shapes.is_empty() {
         info!("{path}: {} shape(s) with a window environment map ({env_how}): {}", env_shapes.len(), env_shapes.join(", "));
     }
+    if !drawn_over.is_empty() {
+        info!("{path}: {} shape(s) drawn over an earlier shape they lie on: {}", drawn_over.len(), drawn_over.join("; "));
+    }
     if !other_env.is_empty() {
         info!("{path}: {} shape(s) with an environment map, no window flag: {}", other_env.len(), other_env.join("; "));
     }
@@ -2036,6 +2174,57 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
 mod tests {
     use super::*;
     use fnv_nif::scene::Transform as NifTransform;
+
+    fn quad(z: f32, flip: bool) -> Mesh {
+        let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        let p = vec![[0.0, 0.0, z], [40.0, 0.0, z], [40.0, 190.0, z], [0.0, 190.0, z]];
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, p);
+        // Flipped: each triangle wound the other way (its corners in another order).
+        let indices = if flip { vec![2, 1, 0, 3, 2, 0] } else { vec![0, 1, 2, 0, 2, 3] };
+        m.insert_indices(bevy::mesh::Indices::U16(indices));
+        m
+    }
+
+    /// #5798: a shape lying on an earlier one is found whether its triangles are the same,
+    /// wound the other way or cut differently; a parallel plane 0.4 units off, or a panel
+    /// that only meets the earlier one along an edge, is not; the shape's transform
+    /// places it.
+    #[test]
+    fn a_shape_lying_on_an_earlier_one_is_found() {
+        let mut earlier = CoplanarTriangles::default();
+        earlier.extend(plane_triangles(&quad(21.6, false), Affine3A::IDENTITY));
+        let on = |m: &Mesh, t: Affine3A| plane_triangles(m, t).iter().filter(|tri| earlier.overlaps(tri)).count();
+        assert_eq!(on(&quad(21.6, false), Affine3A::IDENTITY), 2, "the same panel");
+        assert_eq!(on(&quad(21.6, true), Affine3A::IDENTITY), 2, "wound the other way");
+        let mut strip = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        strip.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[10.0, 20.0, 21.6], [30.0, 20.0, 21.6], [30.0, 60.0, 21.6]]);
+        strip.insert_indices(bevy::mesh::Indices::U16(vec![0, 1, 2]));
+        assert_eq!(on(&strip, Affine3A::IDENTITY), 1, "a strip cut differently, inside the panel");
+        assert_eq!(on(&quad(22.0, false), Affine3A::IDENTITY), 0, "a parallel plane 0.4 units off");
+        assert_eq!(on(&quad(21.6, false), Affine3A::from_translation(Vec3::new(40.0, 0.0, 0.0))), 0, "beside it, meeting along an edge");
+        assert_eq!(on(&quad(0.0, false), Affine3A::from_translation(Vec3::new(0.0, 0.0, 21.6))), 2, "placed by its transform");
+        // A triangle over many cells is kept by plane alone, and still found both ways.
+        let big = Affine3A::from_scale(Vec3::new(50.0, 50.0, 1.0));
+        assert_eq!(on(&quad(21.6, false), big), 2, "a large panel over the small one (both its halves cover it)");
+        let mut large_first = CoplanarTriangles::default();
+        large_first.extend(plane_triangles(&quad(21.6, false), big));
+        assert!(!large_first.large.is_empty());
+        assert_eq!(plane_triangles(&quad(21.6, false), Affine3A::IDENTITY).iter().filter(|tri| large_first.overlaps(tri)).count(), 2, "a small panel on a large one");
+    }
+
+    /// Only opaque and alpha-tested shapes take the bias (a blended one would move in the
+    /// draw order too).
+    #[test]
+    fn a_repeating_shape_is_drawn_over_unless_it_blends() {
+        let mut tested = NifMaterial::default();
+        tested.base.alpha_mode = AlphaMode::Mask(120.0 / 255.0);
+        assert!(draw_over_earlier(&mut tested));
+        assert_eq!(tested.base.depth_bias, COINCIDENT_BIAS);
+        let mut blended = NifMaterial::default();
+        blended.base.alpha_mode = AlphaMode::Blend;
+        assert!(!draw_over_earlier(&mut blended));
+        assert_eq!(blended.base.depth_bias, 0.0);
+    }
 
     #[test]
     fn shapes_sharing_a_driven_material_get_its_tracks() {

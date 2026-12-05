@@ -457,6 +457,8 @@ pub struct Settings(
     /// Rows read once when the game starts, whose change takes effect at the next start
     /// ([`set_applies_at_start`]).
     Vec<&'static str>,
+    /// Rows kept in a file of their own, not in `[Settings]` ([`set_kept_elsewhere`]).
+    Vec<&'static str>,
 );
 
 /// Whether a row is shown now ([`set_shown_when`]).
@@ -494,6 +496,12 @@ impl Settings {
 
     pub fn list(&self) -> &[Setting] {
         &self.0
+    }
+
+    /// Whether row `key` is kept in a file of its own ([`set_kept_elsewhere`]).
+    #[allow(clippy::manual_contains)] // `key` is not `'static`
+    pub fn kept_elsewhere(&self, key: &str) -> bool {
+        self.12.iter().any(|k| *k == key)
     }
 
     pub fn index(&self, key: &str) -> Option<usize> {
@@ -684,6 +692,17 @@ pub fn set_applies_at_start(app: &mut App, key: &'static str) {
     let mut settings = app.world_mut().resource_mut::<Settings>();
     if !settings.11.contains(&key) {
         settings.11.push(key);
+    }
+}
+
+/// Mark a row whose state is kept in a file of its own (the co-op lobby's,
+/// `crate::lobby_settings`): the settings INI neither reads nor writes it, and the
+/// launcher's menu does not list it.
+pub fn set_kept_elsewhere(app: &mut App, key: &'static str) {
+    app.init_resource::<Settings>();
+    let mut settings = app.world_mut().resource_mut::<Settings>();
+    if !settings.12.contains(&key) {
+        settings.12.push(key);
     }
 }
 
@@ -1164,7 +1183,7 @@ pub fn setup_rows_only(app: &mut App, file: SettingsFile) {
     app.add_systems(PostStartup, apply_stored);
     app.add_systems(PostStartup, fix_smooth_terrain.after(apply_stored));
     app.add_systems(PostStartup, check_notes.after(apply_stored));
-    app.add_systems(PostStartup, let_go_of_file.after(apply_stored).after(fix_smooth_terrain).after(check_notes));
+    app.add_systems(PostStartup, let_go_of_file.after(apply_stored).after(fix_smooth_terrain).after(check_notes).after(crate::lobby_settings::load));
 }
 
 /// After [`setup_rows_only`]'s read: no INI for the rest of the run.
@@ -1180,6 +1199,7 @@ pub fn texts_now(world: &World) -> Vec<(&'static str, String)> {
         .list()
         .iter()
         .enumerate()
+        .filter(|(_, s)| !settings.kept_elsewhere(s.key))
         .map(|(i, s)| match settings.choices(i) {
             Some(c) => (s.key, (c.save)(world)),
             None => (s.key, s.stored_text(s.value(world))),
@@ -1287,7 +1307,11 @@ pub fn apply_stored(world: &mut World) {
     let text = world.resource::<Settings>().split_older(&text);
     let list = world.resource::<Settings>().list().to_vec();
     let lists: Vec<(usize, ChoiceList)> = (0..list.len()).filter_map(|i| Some((i, world.resource::<Settings>().choices(i)?))).collect();
-    let keys: Vec<&str> = lists.iter().map(|(i, _)| list[*i].key).collect();
+    let mut keys: Vec<&str> = lists.iter().map(|(i, _)| list[*i].key).collect();
+    // A row kept in a file of its own is read from there, not from this INI.
+    let elsewhere: Vec<&'static str> = list.iter().map(|s| s.key).filter(|k| world.resource::<Settings>().kept_elsewhere(k)).collect();
+    keys.extend(elsewhere.iter().copied());
+    let lists: Vec<(usize, ChoiceList)> = lists.into_iter().filter(|(i, _)| !elsewhere.contains(&list[*i].key)).collect();
     let mut bad = Vec::new();
     let found = stored(&text, &list, &keys, &mut bad);
     let given = world.get_resource::<GivenSwitches>().cloned().unwrap_or_default();
@@ -1403,6 +1427,7 @@ fn store_now(world: &World) {
         .list()
         .iter()
         .enumerate()
+        .filter(|(_, s)| !settings.kept_elsewhere(s.key))
         .map(|(i, s)| match (settings.choices(i), pending, kept.iter().find(|(r, _)| *r == i)) {
             (_, _, Some((_, t))) => (s.key, t.clone()),
             (Some(_), Some(p), _) if p.row == i => (s.key, p.before.clone()),

@@ -5019,6 +5019,9 @@ fn choose(
                 }
                 Some(Entry::Settings) => {
                     info!("pause menu: settings");
+                    commands.queue(|world: &mut World| {
+                        crate::lobby_settings::close_page(world);
+                    });
                     open_settings(&mut page, &mut view, kept_tab);
                     log_open = true;
                 }
@@ -5349,6 +5352,14 @@ fn choose(
             }
             if leave {
                 info!("pause menu: settings left, back to the column");
+                // The Lobby settings page goes back to the Lobby page it came from.
+                commands.queue(|world: &mut World| {
+                    if crate::lobby_settings::close_page(world) {
+                        if let Some(mut l) = world.get_resource_mut::<crate::lobby::LobbyScreen>() {
+                            l.open(crate::lobby::Mode::Options);
+                        }
+                    }
+                });
             }
             *page = if leave { Page::Main } else { Page::Settings { selected: sel } };
         }

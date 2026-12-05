@@ -9,6 +9,7 @@
 use super::Coop;
 use bevy::prelude::*;
 use nvf_play::extra_games::ExtraGames;
+use nvf_play::lobby_settings::LobbySettings;
 
 pub(super) fn sync_extra_games(mut coop: ResMut<Coop>, games: Option<ResMut<ExtraGames>>) {
     let Some(mut games) = games else { return };
@@ -22,6 +23,46 @@ pub(super) fn sync_extra_games(mut coop: ResMut<Coop>, games: Option<ResMut<Extr
     if games.host() != heard {
         games.set_host(heard);
     }
+}
+
+/// The lobby settings (`nvf_play::lobby_settings`) between the store and the session: a host
+/// sends its own values to the guests (`Coop::lobby_rows`) and its friendly-fire row is the
+/// session's rule; a guest's store shows what the host sent, read-only, until the session
+/// ends; join approval follows the host's own row (`nvf_coop::prefs`).
+pub(super) fn sync_lobby_settings(mut coop: ResMut<Coop>, lobby: Option<ResMut<LobbySettings>>) {
+    let Some(mut lobby) = lobby else { return };
+    let (host, guest) = (coop.is_host(), coop.is_guest());
+    if host {
+        let rows = lobby.host_rows();
+        if coop.lobby_rows != rows {
+            coop.lobby_rows = rows;
+        }
+    } else if !coop.lobby_rows.is_empty() {
+        coop.lobby_rows.clear();
+    }
+    // The rule of the lobby this game opens (a guest hears the host's, `Effect::Rules`).
+    if !guest {
+        let fire = lobby.own_on("friendly-fire");
+        if coop.friendly_fire != fire {
+            coop.friendly_fire = fire;
+        }
+    }
+    if guest {
+        // Before the host's word: its defaults, read-only.
+        let heard = coop.host_lobby.clone().unwrap_or_default();
+        if lobby.host().is_none_or(|h| h.len() != heard.len() || heard.iter().any(|(k, v)| h.get(k) != Some(v))) {
+            lobby.set_host(Some(heard));
+        }
+    } else {
+        if coop.host_lobby.is_some() {
+            coop.host_lobby = None;
+        }
+        if lobby.host().is_some() {
+            lobby.set_host(None);
+        }
+    }
+    // The environment's `NVF_COOP_ASK=0` still wins inside `prefs::ask_before_join`.
+    nvf_coop::prefs::set_ask_before_join(lobby.own_on("coop-ask"));
 }
 
 /// What the host sends, and what the game follows: a host sends its own row and follows it; a

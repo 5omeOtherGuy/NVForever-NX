@@ -1,0 +1,776 @@
+//! The host's co-op lobby settings: their own store, kept in a file of their own, and their
+//! own page laid out like the Settings page (the pause menu's Lobby page has the button;
+//! `crate::lobby`).
+//!
+//! **Kept past a lobby.** The options a host chooses for a session (friendly fire, extra
+//! co-op games, who may kill NPCs in conversation, asking before players join, the
+//! answer to the quest sharing question) are not part of a lobby that closes: they stay as
+//! they are, so the next run with the same friends starts from them. [`LobbySettings`] is
+//! the one store. It is read once at the start ([`load`], `PostStartup`) from
+//! `coop-lobby.ini` beside `NVForever.ini` (the same INI form, `[Lobby]`, one `key=1` or
+//! `key=0` line each, a choice by its name) and written at once at every change
+//! ([`set_text`]). A run with no settings file (a unattended test run) reads and writes none.
+//! A line that is not valid for its row is skipped with a warning and the row keeps its
+//! default; a missing or unreadable file means every row's default.
+//!
+//! **Moved rows.** `kill-in-conversation`, `extra-coop-games` and `coop-ask` used to be rows
+//! of the Settings page and `[Settings]` lines of `NVForever.ini`. When the lobby file has no
+//! line for a row, the row's old `[Settings]` line is read as its starting value, once (the
+//! first write of the lobby file then holds it); after that the lobby file owns it and
+//! `NVForever.ini` is neither read nor written for these rows
+//! ([`crate::settings::set_kept_elsewhere`]).
+//!
+//! **A session.** The host's own values count: a guest's game shows the host's values,
+//! read-only ([`LobbySettings::set_host`], set by nvforever's replication from the host's
+//! `Effect::Lobby`, which carries every row by key so a new row needs no wire change), and
+//! reads them through [`LobbySettings::on`]. Single player never reads the host's values, and
+//! is unchanged: the consumers of a row ([`apply_to_consumers`]) have their own default.
+//!
+//! **The page.** Each row is registered as an ordinary settings row (group [`TAB`], so the
+//! page draws it with the Settings page's own row widgets, headings, notes and keys), kept
+//! out of `[Settings]`, and the page lists only these rows
+//! (`crate::settings_layout::resolve_lobby_layout`, [`SECTIONS`]; the Settings page lists
+//! none of them). It opens from the Lobby page and the Co-op screen's button, so it works
+//! before a lobby is open ([`open_page`]). A guest's rows are greyed with the host's values.
+//!
+//! # Adding a row
+//!
+//! One entry in the [`lobby_rows!`] table below, in the section it belongs to (a new
+//! section is a new `"Name" { ... }` block; it is the heading, shown through `tr`):
+//!
+//! ```text
+//! switch "shared-loot" {
+//!     label: "Shared loot",
+//!     note: "On: ...",
+//!     default: false,
+//!     requires: [("quest-sync", "Needs Share quest progress.")]
+//! },
+//! ```
+//!
+//! - `key` is the file's key and the settings row's (also the test aid's).
+//! - `requires` lists `(row key, reason)` pairs: while one of those rows is off the row is
+//!   greyed with the reason and counts as off ([`LobbySettings::on`]), its own saved value kept
+//!   for when it is on again. `requires: []` for none. Reasons and labels are English text
+//!   given to `tr`, so add them to every file of `lang/`.
+//! - A **choice** (a list of names, like a difficulty lock whose first name is "Off") is `choice "key" { label, note,
+//!   names: ["A", "B"], default: "A", requires: [] }`; read it with
+//!   [`LobbySettings::choice`]. A new row then needs only its consumer: read
+//!   `LobbySettings::on("key")` (a system: `Res<LobbySettings>`; the world: [`is_on`]).
+//! - Nothing else: the file, the page, the guests' copy and the migration follow the table.
+//!
+//! Notes keep to the settings notes' budget ([`crate::settings::NOTE_BUDGET`]); a test checks
+//! it and that the table's keys are unique and its requirements name rows of the table.
+
+// The choice arm of the table needs `add_choice_list` and `ChoiceList` once a row uses it.
+#[allow(unused_imports)]
+use crate::settings::{add_choice_list, add_setting, set_disabled_status, set_kept_elsewhere, ChoiceList, Setting, SettingsFile};
+use bevy::prelude::*;
+use fnv_install::{guard_write, ini_get, ini_set};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// The page's tab and the registered rows' group.
+pub const TAB: &str = "Lobby";
+/// The file beside `NVForever.ini`, and its INI section.
+pub const FILE_NAME: &str = "coop-lobby.ini";
+pub const SECTION: &str = "Lobby";
+/// A row's old place, for the migration.
+const LEGACY_SECTION: &str = crate::settings::SECTION;
+/// What a guest's rows say while the host's values are shown.
+pub const HOST_SETS: &str = "The host sets this.";
+
+/// What a row holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Switch { default: bool },
+    Choice { names: &'static [&'static str], default: &'static str },
+}
+
+/// A row of the table ([`lobby_rows!`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowSpec {
+    pub key: &'static str,
+    pub section: &'static str,
+    pub label: &'static str,
+    pub note: &'static str,
+    /// Rows that must be on for this one, each with the words said while it is not.
+    pub requires: &'static [(&'static str, &'static str)],
+    pub kind: Kind,
+    /// Each player's own, not the host's: a guest edits it and the host does not send it
+    /// (the quest sharing answer).
+    pub personal: bool,
+}
+
+impl RowSpec {
+    /// The row's default, as kept.
+    pub fn default_text(&self) -> String {
+        match self.kind {
+            Kind::Switch { default } => switch_text(default).to_string(),
+            Kind::Choice { default, .. } => default.to_string(),
+        }
+    }
+
+    /// `text` as the row keeps it: a switch's 1 or 0 (also true/false, on/off, yes/no), a
+    /// choice's name (any case); `None`: not one of its.
+    pub fn normalize(&self, text: &str) -> Option<String> {
+        match self.kind {
+            Kind::Switch { .. } => crate::settings::parse_switch(text).map(|on| switch_text(on).to_string()),
+            Kind::Choice { names, .. } => names.iter().find(|n| n.eq_ignore_ascii_case(text.trim())).map(|n| n.to_string()),
+        }
+    }
+}
+
+fn switch_text(on: bool) -> &'static str {
+    if on {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+/// The table: sections in page order, each with its rows. Builds [`ROWS`], [`SECTIONS`] and
+/// [`register`] (module notes: adding a row).
+macro_rules! lobby_rows {
+    (@spec switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
+        RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Switch { default: $d }, personal: false }
+    };
+    (@spec own_switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
+        RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Switch { default: $d }, personal: true }
+    };
+    (@spec choice $sec:literal $key:literal $label:literal $note:literal names: $n:tt default: $d:tt requires: $r:tt) => {
+        RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Choice { names: &$n, default: $d }, personal: false }
+    };
+    (@register $app:ident own_switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
+        lobby_rows!(@register $app switch $sec $key $label $note default: $d requires: $r);
+    };
+    (@register $app:ident switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
+        add_setting(
+            $app,
+            Setting { key: $key, group: TAB, label: $label, note: $note, switches: "", get: |w| is_on(w, $key), set: |w, on| { set_text(w, $key, switch_text(on)); }, slider: None },
+        );
+        set_kept_elsewhere($app, $key);
+        set_disabled_status($app, $key, |w| status(w, $key));
+    };
+    (@register $app:ident choice $sec:literal $key:literal $label:literal $note:literal names: $n:tt default: $d:tt requires: $r:tt) => {
+        add_choice_list(
+            $app,
+            Setting { key: $key, group: TAB, label: $label, note: $note, switches: "", get: |_| false, set: |_, _| {}, slider: None },
+            ChoiceList {
+                names: |_| $n.iter().map(|s: &&str| s.to_string()).collect(),
+                chosen: |w| text_of(w, $key),
+                pick: |w, name| set_text(w, $key, name),
+                save: |w| text_of(w, $key),
+                load: |w, name| set_text(w, $key, name),
+                ask_keep: false,
+            },
+        );
+        set_kept_elsewhere($app, $key);
+        set_disabled_status($app, $key, |w| status(w, $key));
+    };
+    ($( $sec:literal { $( $kind:ident $key:literal { label: $label:literal, note: $note:literal, $($f:ident : $v:tt),* $(,)? } ),* $(,)? } )*) => {
+        /// Every row, in page order.
+        pub const ROWS: &[RowSpec] = &[ $( $( lobby_rows!(@spec $kind $sec $key $label $note $($f: $v)*) ),* ),* ];
+        /// The page's sections: heading and the keys under it.
+        pub const SECTIONS: &[(&str, &[&str])] = &[ $( ($sec, &[ $( $key ),* ] as &[&str]) ),* ];
+        /// Register every row as a settings row of the Lobby page.
+        pub fn register(app: &mut App) {
+            $( $( lobby_rows!(@register app $kind $sec $key $label $note $($f: $v)*); )* )*
+        }
+    };
+}
+
+lobby_rows! {
+    "Rules" {
+        switch "friendly-fire" {
+            label: "Friendly fire",
+            note: "On: players' hits hurt other players and their companions. Off: they do not. The host's choice counts for all.",
+            default: false,
+            requires: []
+        },
+        switch "kill-in-conversation" {
+            label: "Players can kill NPCs in conversation",
+            note: "On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends. The host's choice counts for all.",
+            default: true,
+            requires: []
+        },
+        switch "extra-coop-games" {
+            label: "Extra co-op games",
+            note: "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all.",
+            default: false,
+            requires: []
+        }
+    }
+    "Joining" {
+        switch "coop-ask" {
+            label: "Ask before players join",
+            note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
+            default: true,
+            requires: []
+        }
+    }
+    "Quest progress" {
+        own_switch "quest-sync" {
+            label: "Share quest progress with the host",
+            note: "On: joining a lobby shares the host's quest progress with your character without asking. Off: it does not. Asked until you answer once.",
+            default: false,
+            requires: []
+        }
+    }
+}
+
+/// The settings of the lobby: this game's own values, and the host's while this game is a
+/// guest in its session.
+#[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
+pub struct LobbySettings {
+    /// Row key -> kept text, for the rows that were set (or read from a file); the others
+    /// are at their default.
+    own: BTreeMap<String, String>,
+    /// The host's values (every row, requirements applied) while a guest.
+    host: Option<BTreeMap<String, String>>,
+}
+
+/// Requirements are followed this deep (a table that loops stops being on).
+const DEPTH: u8 = 8;
+
+impl LobbySettings {
+    fn spec<'a>(rows: &'a [RowSpec], key: &str) -> Option<&'a RowSpec> {
+        rows.iter().find(|r| r.key == key)
+    }
+
+    /// Row `key`'s kept text: the host's while a guest, else this game's own, else the
+    /// default; empty for a key not in `rows`.
+    fn raw_in(&self, rows: &[RowSpec], key: &str, host: bool) -> String {
+        let Some(spec) = Self::spec(rows, key) else { return String::new() };
+        let stored = if host && self.host.is_some() && !spec.personal { self.host.as_ref().and_then(|h| h.get(key)) } else { self.own.get(key) };
+        stored.cloned().unwrap_or_else(|| spec.default_text())
+    }
+
+    /// The requirement of `key` that is not met, as its reason; `None`: all are.
+    pub fn unmet_in(&self, rows: &[RowSpec], key: &str, host: bool) -> Option<&'static str> {
+        self.unmet_deep(rows, key, host, DEPTH)
+    }
+
+    fn unmet_deep(&self, rows: &[RowSpec], key: &str, host: bool, depth: u8) -> Option<&'static str> {
+        let spec = Self::spec(rows, key)?;
+        spec.requires.iter().find(|(parent, _)| !self.on_deep(rows, parent, host, depth.saturating_sub(1))).map(|(_, why)| *why)
+    }
+
+    fn on_deep(&self, rows: &[RowSpec], key: &str, host: bool, depth: u8) -> bool {
+        depth > 0 && self.raw_in(rows, key, host) == "1" && self.unmet_deep(rows, key, host, depth).is_none()
+    }
+
+    /// Whether switch `key` is on in `rows`, `host`: the host's values while a guest
+    /// (otherwise this game's own); a requirement that is off makes it off.
+    pub fn on_in(&self, rows: &[RowSpec], key: &str, host: bool) -> bool {
+        self.on_deep(rows, key, host, DEPTH)
+    }
+
+    /// Whether switch `key` is on for this game: the host's word while a guest, else its own
+    /// row; off when a row it requires is off. A key that is not a row is off.
+    pub fn on(&self, key: &str) -> bool {
+        self.on_in(ROWS, key, true)
+    }
+
+    /// This game's own value of `key`, as a host's game sends it and uses it; the host's
+    /// word is not looked at.
+    pub fn own_on(&self, key: &str) -> bool {
+        self.on_in(ROWS, key, false)
+    }
+
+    /// The name chosen on choice row `key` (the host's while a guest).
+    pub fn choice(&self, key: &str) -> String {
+        self.raw_in(ROWS, key, true)
+    }
+
+    /// Why row `key` cannot be changed now, in `rows`: a guest's rows are the host's, then
+    /// the first requirement that is off.
+    pub fn status_in(&self, rows: &[RowSpec], key: &str) -> Option<&'static str> {
+        if self.host.is_some() && !Self::spec(rows, key).is_some_and(|r| r.personal) {
+            return Some(HOST_SETS);
+        }
+        self.unmet_in(rows, key, false)
+    }
+
+    /// Whether row `key` was set (by the player, or read from a file): the quest sharing
+    /// question stays asked until it has been.
+    pub fn is_set(&self, key: &str) -> bool {
+        self.own.contains_key(key)
+    }
+
+    /// The host's values reached this guest, or the session ended (`None`).
+    pub fn set_host(&mut self, host: Option<Vec<(String, String)>>) {
+        self.host = host.map(|v| v.into_iter().filter(|(k, _)| Self::spec(ROWS, k).is_some()).collect());
+    }
+
+    pub fn host(&self) -> Option<&BTreeMap<String, String>> {
+        self.host.as_ref()
+    }
+
+    /// Every row's value as this game, hosting, counts it (requirements applied), to send the
+    /// guests: (key, text).
+    pub fn host_rows(&self) -> Vec<(String, String)> {
+        ROWS.iter()
+            .filter(|r| !r.personal)
+            .map(|r| {
+                let text = match r.kind {
+                    Kind::Switch { .. } => switch_text(self.on_in(ROWS, r.key, false)).to_string(),
+                    Kind::Choice { .. } => self.raw_in(ROWS, r.key, false),
+                };
+                (r.key.to_string(), text)
+            })
+            .collect()
+    }
+
+    /// Set row `key` to `text` (as [`RowSpec::normalize`] reads it); false: not a row, or not a
+    /// value of it.
+    pub fn set_own(&mut self, key: &str, text: &str) -> bool {
+        let Some(v) = Self::spec(ROWS, key).and_then(|s| s.normalize(text)) else { return false };
+        self.own.insert(key.to_string(), v);
+        true
+    }
+
+    /// The values read from `text` (the lobby file, or empty) in `rows`; a row without a line
+    /// there takes its old `[Settings]` line of `legacy` (the settings INI's text, or empty),
+    /// else its default. The second value says what was wrong: lines that are not valid.
+    pub fn parse_in(rows: &[RowSpec], text: &str, legacy: &str) -> (LobbySettings, Vec<String>) {
+        let mut out = LobbySettings::default();
+        let mut bad = Vec::new();
+        for r in rows {
+            match ini_get(text, SECTION, r.key) {
+                Some(v) => match r.normalize(&v) {
+                    Some(v) => {
+                        out.own.insert(r.key.to_string(), v);
+                    }
+                    None => bad.push(format!("{}={}", r.key, v.trim())),
+                },
+                None => {
+                    if let Some(v) = ini_get(legacy, LEGACY_SECTION, r.key).and_then(|v| r.normalize(&v)) {
+                        out.own.insert(r.key.to_string(), v);
+                    }
+                }
+            }
+        }
+        (out, bad)
+    }
+
+    /// `base` (the file's text, or empty) with the value of every row that was set in
+    /// `[Lobby]`, its other lines kept. A row never set has no line, so it follows its default
+    /// (and, for the rows that moved, the old settings line) until it is.
+    pub fn render_in(&self, rows: &[RowSpec], base: &str) -> String {
+        rows.iter().filter(|r| self.own.contains_key(r.key)).fold(base.to_string(), |t, r| ini_set(&t, SECTION, r.key, &self.raw_in(rows, r.key, false)))
+    }
+}
+
+/// The file the lobby settings are kept in; `None`: none (a run without a settings file).
+#[derive(Resource, Clone, Debug, Default)]
+pub struct LobbySettingsFile(pub Option<PathBuf>);
+
+/// The file beside the settings INI at `settings_ini`.
+pub fn file_for(settings_ini: &std::path::Path) -> PathBuf {
+    settings_ini.with_file_name(FILE_NAME)
+}
+
+fn read(path: &std::path::Path) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            warn!("lobby settings: {} not read: {e}", path.display());
+            String::new()
+        }
+    }
+}
+
+/// Read the lobby settings once at the start (module notes), after the settings INI's rows.
+pub fn load(world: &mut World) {
+    let ini = world.get_resource::<SettingsFile>().and_then(|f| f.0.clone());
+    let path = ini.as_deref().map(file_for);
+    world.insert_resource(LobbySettingsFile(path.clone()));
+    let mut settings = LobbySettings::default();
+    if let (Some(ini), Some(path)) = (&ini, &path) {
+        let (s, bad) = LobbySettings::parse_in(ROWS, &read(path), &read(ini));
+        for b in &bad {
+            warn!("lobby settings: [{SECTION}] {b} in {} is not a value of its row; left at its default", path.display());
+        }
+        info!("lobby settings: {} row(s) of {} read from {}", s.own.len(), ROWS.len(), path.display());
+        settings = s;
+    }
+    // The test aids of the two-window checks (not kept until something is changed).
+    if std::env::var("NVF_COOP_KILL_IN_TALK").is_ok_and(|v| v == "0") {
+        settings.own.insert("kill-in-conversation".into(), "0".into());
+    }
+    if std::env::var("NVF_COOP_FRIENDLY_FIRE").is_ok_and(|v| v == "1") {
+        settings.own.insert("friendly-fire".into(), "1".into());
+    }
+    world.insert_resource(settings);
+}
+
+/// Write the lobby settings, keeping the file's other lines.
+fn save(world: &World) {
+    let Some(path) = world.get_resource::<LobbySettingsFile>().and_then(|f| f.0.clone()) else { return };
+    let Some(settings) = world.get_resource::<LobbySettings>() else { return };
+    let written = guard_write(&path, None).map_err(|e| e.to_string()).and_then(|()| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(&path, settings.render_in(ROWS, &read(&path))).map_err(|e| format!("{}: {e}", path.display()))
+    });
+    if let Err(e) = written {
+        warn!("lobby settings: not saved: {e}");
+    }
+}
+
+/// Row `key`'s own text, or the default: what a choice row's list shows.
+pub fn text_of(world: &World, key: &str) -> String {
+    world.get_resource::<LobbySettings>().map_or_else(|| LobbySettings::spec(ROWS, key).map(RowSpec::default_text).unwrap_or_default(), |s| s.choice(key))
+}
+
+/// Whether switch `key` is on now (the host's word while a guest). Off without the plugin.
+pub fn is_on(world: &World, key: &str) -> bool {
+    world.get_resource::<LobbySettings>().map_or_else(|| matches!(LobbySettings::spec(ROWS, key).map(|r| r.kind), Some(Kind::Switch { default: true })), |s| s.on(key))
+}
+
+/// Why row `key` is greyed now (its settings row's disabled status).
+fn status(world: &World, key: &str) -> Option<&'static str> {
+    world.get_resource::<LobbySettings>().and_then(|s| s.status_in(ROWS, key))
+}
+
+/// Set row `key` to `text` and keep it at once; false: refused (not a value of the row, or
+/// this game is a guest, whose rows are the host's).
+pub fn set_text(world: &mut World, key: &str, text: &str) -> bool {
+    let Some(mut settings) = world.get_resource_mut::<LobbySettings>() else { return false };
+    if settings.host.is_some() && !LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal) {
+        info!("lobby settings: {key} is the host's to set");
+        return false;
+    }
+    let before = settings.own.get(key).cloned();
+    if !settings.set_own(key, text) {
+        warn!("lobby settings: {text:?} is not a value of {key}");
+        return false;
+    }
+    if before.as_ref() != settings.own.get(key) {
+        info!("lobby settings: {key} {}", settings.own[key]);
+    }
+    save(world);
+    true
+}
+
+/// Open the Lobby settings page over the pause menu: from the Lobby page's button, with no
+/// lobby open or in one.
+pub fn open_page(world: &mut World) {
+    if let Some(mut l) = world.get_resource_mut::<crate::settings_view::SettingsLayout>() {
+        l.lobby = true;
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::pause::PageRequest>() {
+        r.0 = Some(crate::pause::Page::Settings { selected: None });
+    }
+}
+
+/// The Settings page is the Settings page again; true: it was the Lobby settings.
+pub fn close_page(world: &mut World) -> bool {
+    world.get_resource_mut::<crate::settings_view::SettingsLayout>().is_some_and(|mut l| std::mem::take(&mut l.lobby))
+}
+
+/// Hand this game's own values to what reads them in play: the extra games' row and the
+/// kill rule's (nvforever's co-op reads friendly fire and join approval the same way).
+pub fn apply_to_consumers(settings: Option<Res<LobbySettings>>, extra: Option<ResMut<crate::extra_games::ExtraGames>>, talk: Option<ResMut<crate::coop_talk::TalkGuard>>) {
+    let Some(settings) = settings.filter(|s| s.is_changed()) else { return };
+    if let Some(mut extra) = extra {
+        let on = settings.own_on("extra-coop-games");
+        if extra.own() != on {
+            extra.set_own(on);
+        }
+    }
+    if let Some(mut talk) = talk {
+        let on = settings.own_on("kill-in-conversation");
+        if talk.players_may_kill != on {
+            talk.players_may_kill = on;
+        }
+    }
+}
+
+pub struct LobbySettingsPlugin;
+
+impl Plugin for LobbySettingsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<LobbySettings>().init_resource::<LobbySettingsFile>();
+        app.add_systems(PostStartup, load.after(crate::settings::apply_stored));
+        app.add_systems(Update, apply_to_consumers);
+        register(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    const A: RowSpec = RowSpec { key: "a", section: "S", label: "A", note: "n", requires: &[], kind: Kind::Switch { default: false }, personal: false };
+    const B: RowSpec = RowSpec { key: "b", section: "S", label: "B", note: "n", requires: &[("a", "Needs A.")], kind: Kind::Switch { default: true }, personal: false };
+    const C: RowSpec = RowSpec { key: "c", section: "S", label: "C", note: "n", requires: &[("b", "Needs B.")], kind: Kind::Switch { default: true }, personal: false };
+
+    fn set(rows: &[RowSpec], s: &mut LobbySettings, key: &str, text: &str) {
+        let v = LobbySettings::spec(rows, key).and_then(|r| r.normalize(text)).unwrap();
+        s.own.insert(key.into(), v);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nvf-lobby-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn app_with_file(ini: Option<PathBuf>) -> App {
+        let mut app = App::new();
+        app.insert_resource(SettingsFile(ini));
+        app.add_plugins(LobbySettingsPlugin);
+        app.world_mut().run_system_once(load).unwrap();
+        app
+    }
+
+    #[test]
+    fn the_table_is_sound() {
+        let mut keys: Vec<&str> = ROWS.iter().map(|r| r.key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), ROWS.len(), "keys are unique");
+        for r in ROWS {
+            assert!(crate::settings::note_over_budget(r.note).is_none(), "{}: note within budget", r.key);
+            for (p, why) in r.requires {
+                assert!(ROWS.iter().any(|o| o.key == *p), "{}: requires {p}, which is not a row", r.key);
+                assert!(!why.is_empty());
+            }
+            if let Kind::Choice { names, default } = r.kind {
+                assert!(names.contains(&default), "{}: the default is one of its names", r.key);
+            }
+        }
+        let listed: usize = SECTIONS.iter().map(|(_, k)| k.len()).sum();
+        assert_eq!(listed, ROWS.len(), "every row is in a section");
+    }
+
+    #[test]
+    fn defaults_are_the_games_own_choices() {
+        let s = LobbySettings::default();
+        assert!(!s.on("friendly-fire"));
+        assert!(s.on("kill-in-conversation"));
+        assert!(!s.on("extra-coop-games"));
+        assert!(s.on("coop-ask"));
+        assert!(!s.on("not-a-row"));
+        assert!(!s.is_set("friendly-fire"));
+    }
+
+    #[test]
+    fn a_row_needing_another_is_off_and_greyed_while_it_is_off() {
+        let rows = [A, B, C];
+        let mut s = LobbySettings::default();
+        // A off: B (default on) is forced off, so is C that needs B; both say why.
+        assert!(!s.on_in(&rows, "b", false));
+        assert_eq!(s.status_in(&rows, "b"), Some("Needs A."));
+        assert!(!s.on_in(&rows, "c", false));
+        assert_eq!(s.status_in(&rows, "c"), Some("Needs B."));
+        assert_eq!(s.status_in(&rows, "a"), None);
+        // A on: the saved values show again.
+        set(&rows, &mut s, "a", "1");
+        assert!(s.on_in(&rows, "b", false) && s.on_in(&rows, "c", false));
+        assert_eq!(s.status_in(&rows, "c"), None);
+        // B saved off while A is off stays saved off when A comes back.
+        set(&rows, &mut s, "b", "0");
+        set(&rows, &mut s, "a", "0");
+        set(&rows, &mut s, "a", "1");
+        assert!(!s.on_in(&rows, "b", false));
+        assert!(!s.on_in(&rows, "c", false));
+        // A table that loops is off, not endless.
+        let loops = [RowSpec { requires: &[("y", "Needs Y.")], key: "x", ..A }, RowSpec { requires: &[("x", "Needs X.")], key: "y", ..A }];
+        let mut l = LobbySettings::default();
+        set(&loops, &mut l, "x", "1");
+        set(&loops, &mut l, "y", "1");
+        assert!(!l.on_in(&loops, "x", false));
+    }
+
+    #[test]
+    fn a_guest_sees_the_hosts_values_read_only() {
+        let mut s = LobbySettings::default();
+        assert!(s.set_own("friendly-fire", "0"));
+        s.set_host(Some(vec![("friendly-fire".into(), "1".into()), ("kill-in-conversation".into(), "0".into()), ("unknown".into(), "1".into())]));
+        assert!(s.on("friendly-fire"), "the host's word");
+        assert!(!s.on("kill-in-conversation"));
+        assert!(!s.own_on("friendly-fire"), "its own row is still its own");
+        assert!(s.on("coop-ask"), "a row the host did not name: the default");
+        assert_eq!(s.status_in(ROWS, "friendly-fire"), Some(HOST_SETS));
+        assert!(s.host().is_some_and(|h| !h.contains_key("unknown")));
+        s.set_host(None);
+        assert!(!s.on("friendly-fire"), "the session ended: its own again");
+        assert_eq!(s.status_in(ROWS, "friendly-fire"), None);
+    }
+
+    #[test]
+    fn the_hosts_rows_go_with_the_requirements_applied() {
+        let mut s = LobbySettings::default();
+        s.set_own("friendly-fire", "1");
+        let rows = s.host_rows();
+        assert_eq!(rows.len(), ROWS.iter().filter(|r| !r.personal).count());
+        assert!(rows.contains(&("friendly-fire".to_string(), "1".to_string())));
+        assert!(rows.contains(&("coop-ask".to_string(), "1".to_string())));
+    }
+
+    #[test]
+    fn values_survive_a_save_and_a_load() {
+        let mut s = LobbySettings::default();
+        s.set_own("friendly-fire", "1");
+        s.set_own("kill-in-conversation", "off");
+        s.set_own("extra-coop-games", "true");
+        let text = s.render_in(ROWS, "[Other]\nkeep=me\n");
+        assert!(text.contains("[Other]\nkeep=me"), "the file's other lines are kept");
+        assert!(text.contains("[Lobby]") && text.contains("friendly-fire=1") && text.contains("kill-in-conversation=0"));
+        assert!(!text.contains("quest-sync"), "a row never set has no line: it stays asked");
+        let (back, bad) = LobbySettings::parse_in(ROWS, &text, "");
+        assert!(bad.is_empty());
+        for r in ROWS {
+            assert_eq!(back.raw_in(ROWS, r.key, false), s.raw_in(ROWS, r.key, false), "{}", r.key);
+        }
+        assert!(back.on("friendly-fire") && !back.on("kill-in-conversation") && back.on("extra-coop-games"));
+    }
+
+    #[test]
+    fn the_old_settings_lines_are_the_starting_values_once() {
+        let legacy = "[Settings]\nkill-in-conversation=0\nextra-coop-games=1\ncoop-ask=0\nunrelated=1\n";
+        let (s, bad) = LobbySettings::parse_in(ROWS, "", legacy);
+        assert!(bad.is_empty());
+        assert!(!s.on("kill-in-conversation") && s.on("extra-coop-games") && !s.on("coop-ask"));
+        assert!(!s.on("friendly-fire"), "a row with no old line: its default");
+        // The lobby file has the say once it holds a line: the old one no longer counts.
+        let file = "[Lobby]\nkill-in-conversation=1\n";
+        let (s, _) = LobbySettings::parse_in(ROWS, file, legacy);
+        assert!(s.on("kill-in-conversation"), "the lobby file wins");
+        assert!(s.on("extra-coop-games"), "the others still start from the old lines");
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_file_means_the_defaults() {
+        let (s, bad) = LobbySettings::parse_in(ROWS, "", "");
+        assert!(bad.is_empty());
+        assert_eq!(s, LobbySettings::default());
+        let (s, bad) = LobbySettings::parse_in(ROWS, "[Lobby]\nfriendly-fire=maybe\nkill-in-conversation=\ngarbage line\n=\n[Lobby\ncoop-ask=0\n", "");
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(!s.on("friendly-fire"), "an invalid value leaves the default");
+        assert!(s.on("kill-in-conversation"));
+        let (s, _) = LobbySettings::parse_in(ROWS, "\u{0}\u{1}binary \u{fffd}", "");
+        assert_eq!(s, LobbySettings::default());
+    }
+
+    #[test]
+    fn a_choice_is_kept_by_its_name() {
+        const D: RowSpec = RowSpec { key: "level", section: "S", label: "Level", note: "n", requires: &[], kind: Kind::Choice { names: &["Off", "Easy", "Normal", "Hard"], default: "Off" }, personal: false };
+        assert_eq!(D.normalize(" hard "), Some("Hard".to_string()));
+        assert_eq!(D.normalize("Insane"), None);
+        let rows = [D];
+        let (s, bad) = LobbySettings::parse_in(&rows, "[Lobby]\nlevel=Easy\n", "");
+        assert!(bad.is_empty());
+        assert_eq!(s.raw_in(&rows, "level", false), "Easy");
+        assert_eq!(LobbySettings::default().raw_in(&rows, "level", false), "Off", "a choice row can start at Off (a lock the host may leave open)");
+    }
+
+    #[test]
+    fn a_change_is_written_at_once_and_read_at_the_next_start() {
+        let dir = temp_dir("roundtrip");
+        let ini = dir.join("NVForever.ini");
+        std::fs::write(&ini, "[Settings]\nextra-coop-games=1\n").unwrap();
+        let mut app = app_with_file(Some(ini.clone()));
+        assert!(is_on(app.world(), "extra-coop-games"), "the old line is the start");
+        assert!(set_text(app.world_mut(), "friendly-fire", "1"));
+        assert!(set_text(app.world_mut(), "extra-coop-games", "0"));
+        let file = dir.join(FILE_NAME);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("friendly-fire=1") && text.contains("extra-coop-games=0"), "{text}");
+        // The settings INI is not written by a lobby row.
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "[Settings]\nextra-coop-games=1\n");
+        // "A lobby closes": nothing changes in the file; the next start has the same values.
+        let app = app_with_file(Some(ini));
+        assert!(is_on(app.world(), "friendly-fire") && !is_on(app.world(), "extra-coop-games"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_run_without_a_settings_file_keeps_nothing() {
+        let mut app = app_with_file(None);
+        assert!(set_text(app.world_mut(), "friendly-fire", "1"));
+        assert!(is_on(app.world(), "friendly-fire"));
+        assert!(!set_text(app.world_mut(), "friendly-fire", "perhaps"));
+        assert!(!set_text(app.world_mut(), "no-such-row", "1"));
+    }
+
+    #[test]
+    fn a_personal_row_is_a_guests_own() {
+        let mut app = app_with_file(None);
+        app.world_mut().resource_mut::<LobbySettings>().set_host(Some(vec![("quest-sync".into(), "0".into())]));
+        assert!(set_text(app.world_mut(), "quest-sync", "1"), "a guest answers for itself");
+        assert!(is_on(app.world(), "quest-sync"), "the host's word does not count for it");
+        let s = app.world().resource::<LobbySettings>();
+        assert_eq!(s.status_in(ROWS, "quest-sync"), None, "not greyed");
+        assert!(!s.host_rows().iter().any(|(k, _)| k == "quest-sync"), "the host does not send it");
+        assert!(s.is_set("quest-sync"));
+    }
+
+    #[test]
+    fn the_settings_layout_follows_the_page() {
+        let app = app_with_file(None);
+        let settings = app.world().resource::<crate::settings::Settings>();
+        let mut l = crate::settings_view::SettingsLayout::default();
+        assert!(!l.refresh(settings.list()).tab_names().contains(&TAB), "the Settings page has none of them");
+        l.lobby = true;
+        assert_eq!(l.refresh(settings.list()).tab_names(), [TAB]);
+        l.lobby = false;
+        assert!(!l.refresh(settings.list()).tab_names().contains(&TAB));
+    }
+
+    #[test]
+    fn a_guests_game_refuses_a_change() {
+        let mut app = app_with_file(None);
+        app.world_mut().resource_mut::<LobbySettings>().set_host(Some(vec![("friendly-fire".into(), "1".into())]));
+        assert!(!set_text(app.world_mut(), "friendly-fire", "0"));
+        assert!(is_on(app.world(), "friendly-fire"));
+    }
+
+    #[test]
+    fn the_rows_are_settings_rows_the_settings_ini_leaves_alone() {
+        let app = app_with_file(None);
+        let settings = app.world().resource::<crate::settings::Settings>();
+        for r in ROWS {
+            let i = settings.index(r.key).unwrap_or_else(|| panic!("{} registered", r.key));
+            assert!(settings.kept_elsewhere(r.key));
+            assert_eq!(settings.list()[i].group, TAB);
+            assert_eq!(settings.list()[i].value(app.world()) > 0.5, LobbySettings::default().on(r.key), "{}", r.key);
+        }
+        // The Lobby page lists them under their sections; the Settings page lists none.
+        let layout = crate::settings_layout::resolve_lobby_layout(settings.list());
+        assert_eq!(layout.tab_names(), [TAB]);
+        let rows: Vec<usize> = layout.ordered_settings().collect();
+        assert_eq!(rows.len(), ROWS.len());
+        assert_eq!(layout.tab(TAB).unwrap().sections.iter().map(|s| s.placement.heading.unwrap()).collect::<Vec<_>>(), SECTIONS.iter().map(|(h, _)| *h).collect::<Vec<_>>());
+        let main = crate::settings_layout::resolve_layout(settings.list()).without_lobby();
+        assert!(main.tab(TAB).is_none());
+        assert_eq!(main.unnamed(), 0);
+    }
+
+    #[test]
+    fn a_flip_of_the_row_changes_the_store_and_what_reads_it() {
+        let mut app = app_with_file(None);
+        app.add_plugins(crate::extra_games::ExtraGamesPlugin);
+        app.insert_resource(crate::coop_talk::TalkGuard::default());
+        app.update();
+        let i = app.world().resource::<crate::settings::Settings>().index("extra-coop-games").unwrap();
+        crate::settings::flip(app.world_mut(), i);
+        app.update();
+        assert!(app.world().resource::<LobbySettings>().on("extra-coop-games"));
+        assert!(crate::extra_games::on(app.world()), "the games' own accessor follows");
+        let k = app.world().resource::<crate::settings::Settings>().index("kill-in-conversation").unwrap();
+        crate::settings::flip(app.world_mut(), k);
+        app.update();
+        assert!(!app.world().resource::<crate::coop_talk::TalkGuard>().players_may_kill);
+        // A guest's rows are greyed (the settings page's disabled status) and refuse a flip.
+        app.world_mut().resource_mut::<LobbySettings>().set_host(Some(Vec::new()));
+        let settings = app.world().resource::<crate::settings::Settings>();
+        assert_eq!(settings.disabled_status(app.world(), k), Some(HOST_SETS));
+    }
+}

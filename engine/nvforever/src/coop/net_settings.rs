@@ -9,7 +9,6 @@ use nvf_play::settings::{add_choice_list, add_setting, ChoiceList, Setting};
 pub const CONNECTION_KEY: &str = "coop-connection";
 pub const PORT_KEY: &str = "coop-router-port";
 pub const RELAY_KEY: &str = "coop-relay";
-pub const ASK_KEY: &str = "coop-ask";
 
 fn connection_pick(_: &mut World, name: &str) -> bool {
     match Connection::by_name(name) {
@@ -118,19 +117,6 @@ pub fn register(app: &mut App) {
             slider: None,
         },
     );
-    add_setting(
-        app,
-        Setting {
-            key: ASK_KEY,
-            group,
-            label: "Ask before players join",
-            note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
-            switches: "",
-            get: |_| prefs::ask_before_join(),
-            set: |_, on| prefs::set_ask_before_join(on),
-            slider: None,
-        },
-    );
 }
 
 #[cfg(test)]
@@ -142,7 +128,7 @@ mod tests {
         let mut app = App::new();
         register(&mut app);
         let settings = app.world().resource::<nvf_play::settings::Settings>();
-        for key in [CONNECTION_KEY, PORT_KEY, RELAY_KEY, ASK_KEY] {
+        for key in [CONNECTION_KEY, PORT_KEY, RELAY_KEY] {
             let i = settings.index(key).unwrap_or_else(|| panic!("{key} registered"));
             assert!(nvf_play::settings::note_over_budget(settings.list()[i].note).is_none(), "{key}: note within budget");
         }

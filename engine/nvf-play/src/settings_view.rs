@@ -772,7 +772,7 @@ pub fn clamp_into_window(entries: &[ViewEntry], first: usize, selected: Option<R
 pub fn normalize(layout: &ResolvedLayout, list: &[Setting], scope: SettingsScope, selected: Option<RowId>, vis: &Visibility, found: &Found, folding: &Folding) -> (SettingsScope, Option<RowId>, Vec<ViewEntry>) {
     let scope = match (scope, selected) {
         (SettingsScope::Tab(_), Some(id)) => SettingsScope::Tab(home_tab(layout, id)),
-        (SettingsScope::Tab(t), None) if layout.tab(t).is_none() => SettingsScope::default(),
+        (SettingsScope::Tab(t), None) if layout.tab(t).is_none() => layout.tabs.first().map_or_else(SettingsScope::default, |t| SettingsScope::Tab(t.name)),
         (s, _) => s,
     };
     let entries = project(layout, list, scope, vis, found, folding);
@@ -1007,15 +1007,21 @@ pub fn update_hidden_rows(world: &mut World) {
 #[derive(Resource, Default)]
 pub struct SettingsLayout {
     rows: Option<usize>,
+    /// Whether `layout` was worked out as the Lobby settings page's.
+    built_lobby: bool,
+    /// The page is the co-op Lobby settings (`crate::lobby_settings`): only its rows, under
+    /// its own sections. Off: the Settings page, which has none of them.
+    pub lobby: bool,
     pub layout: ResolvedLayout,
 }
 
 impl SettingsLayout {
-    /// The layout of `list`, worked out again when the registry grew.
+    /// The layout of `list`, worked out again when the registry grew or the page changed.
     pub fn refresh(&mut self, list: &[Setting]) -> &ResolvedLayout {
-        if self.rows != Some(list.len()) {
-            self.layout = resolve_layout(list);
+        if self.rows != Some(list.len()) || self.built_lobby != self.lobby {
+            self.layout = if self.lobby { crate::settings_layout::resolve_lobby_layout(list) } else { resolve_layout(list).without_lobby() };
             self.rows = Some(list.len());
+            self.built_lobby = self.lobby;
         }
         &self.layout
     }

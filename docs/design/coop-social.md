@@ -143,9 +143,13 @@ that are not the connection's or the screen's:
 - **Progression**: a guest's Quest Sync and Questlines (each player's own: whether the host's
   quest progress also counts in their own save). The host has none to set: its game is the
   shared one.
-- **Players can kill NPCs in conversation** (`kill-in-conversation`, moved here from Settings >
-  Gameplay > Co-op): the host's rule, which counts for every player; a guest's page does not show it (the rule is not sent to guests).
-  The row is still the same setting, kept in the INI, and not shown on the Settings page.
+- **Lobby settings** (button on this page and on the Co-op screen): the host's choices for the
+  session have a page of their own, laid out like the Settings page, kept in `coop-lobby.ini` beside
+  `NVForever.ini` so they stay as they are after a lobby closes (`nvf_play::lobby_settings`; a guest's
+  page shows the host's values, sent in `Effect::Lobby`, read-only). They are: friendly fire (off by
+  default), players can kill NPCs in conversation (`kill-in-conversation`, the host's rule), extra
+  co-op games, asking before players join, and the guest's own answer to the quest sharing question.
+  The three that used to be Settings rows start from their old `[Settings]` line, once.
 - **Extra co-op games** (`extra-coop-games`, off by default): the host's switch for every game NVForever
   adds that the original does not have (today, player against player
   Caravan; later table and wheel games). The host's choice counts for the party: the host sends it

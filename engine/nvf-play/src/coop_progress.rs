@@ -834,6 +834,10 @@ fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState
         p.joint_restored = false;
         return;
     }
+    // Nothing is settled before the host has let this guest in: the host's key is known by then.
+    if p.my_id.is_none() {
+        return;
+    }
     // Joining a host this character chose for before, with the host's proven key: its choice
     // stands without asking, and the lobby's toggle can still change it [design].
     if p.joint_on.is_none() && p.joint_answer.is_none() {
@@ -857,6 +861,7 @@ fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState
     if let Some(yes) = p.joint_answer.take() {
         info!("co-op: share quest progress: {}", if yes { "yes" } else { "no" });
         p.joint_on = Some(yes);
+        p.joint_restored = false;
         p.joint_ask = false;
         match rt {
             Some(rt) => rt.game.player.quest_sync.on = Some(yes),
@@ -890,6 +895,9 @@ fn joint_notice(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>
         return;
     }
     let Some(on) = p.joint_on else { return };
+    if p.my_id.is_none() {
+        return;
+    }
     if !p.joint_told {
         p.joint_told = true;
         let line = match (on, p.joint_restored) {

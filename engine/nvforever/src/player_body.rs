@@ -5445,8 +5445,9 @@ mod tests {
         ];
 
         assert!(mixed_arm_shape("Arms06", &partitions));
-        let first_person = arm_partition_mesh(&mesh, &partitions, true);
-        let body = arm_partition_mesh(&mesh, &partitions, false);
+        let is_arm: Vec<bool> = partitions.iter().map(|p| !p.cap && first_person::is_arm_body_part(p.body_part)).collect();
+        let first_person = arm_partition_mesh(&mesh, &partitions, &is_arm, true);
+        let body = arm_partition_mesh(&mesh, &partitions, &is_arm, false);
         assert_eq!(first_person.indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
         assert_eq!(body.indices().unwrap().iter().collect::<Vec<_>>(), [6, 7, 8, 9, 10, 11]);
     }

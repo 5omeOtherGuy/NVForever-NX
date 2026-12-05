@@ -24,14 +24,6 @@ struct PhysicalAerialUniform {
     weather_range: vec4<f32>,
     // x: overcast [0, 1], y: rain [0, 1], z: mist extinction (km^-1), w: mist scale height (km).
     mist: vec4<f32>,
-<<<<<<< HEAD
-=======
-    // x: the preset's lighting `sky` multiplier for the time of day (1 unchanged), y: its
-    // `sky_saturation` (1 unchanged); applied to the air's in-scatter only. z: its
-    // `aerial_strength` (1 unchanged), the same factor already in params.y, here for the far
-    // air floor's distance. w unused (physical_aerial.rs `preset_terms`).
-    preset: vec4<f32>,
->>>>>>> 617406ccd (aerial: hide far land at least as the weather's fog distance says)
 }
 
 @group(0) @binding(0) var<uniform> aerial: PhysicalAerialUniform;

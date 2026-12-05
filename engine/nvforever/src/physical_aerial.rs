@@ -180,15 +180,6 @@ pub fn effective_km_per_unit(fog_far: f32) -> f32 {
     AERIAL_KM_PER_UNIT * scale
 }
 
-/// The visual preset's part of the uniform: `params.y` (km per game unit: the weather's
-/// `base_km_per_unit` times `aerial_strength`) and `preset` (`sky`, `sky_saturation`,
-/// `aerial_strength`, 0; z scales the distance at which the LUT's far air floor reads the
-/// weather's fog curve, so the strength scales that air too). A neutral preset (all 1) gives
-/// `base_km_per_unit` exactly and `(1, 1, 1, 0)`.
-pub fn preset_terms(base_km_per_unit: f32, sky: f32, sky_saturation: f32, aerial_strength: f32) -> (f32, Vec4) {
-    (base_km_per_unit * aerial_strength, Vec4::new(sky, sky_saturation, aerial_strength, 0.0))
-}
-
 /// Derive generic WTHR overcast/rain horizon mist parameters `(overcast, rain, density, scale_h)`.
 /// Clear desert skies evaluate to `density = 0.0` so sunlit vistas stay crisp; overcast cloud
 /// decks (detected via `mean_cover > 0.55` or cloudy WTHR classification) and rainy weathers add

@@ -30,6 +30,7 @@ enum Page {
     Home,
     Settings,
     Mods,
+    CodeMods,
     Game,
     /// Co-op: what it is and Play Co-Op (the game's main menu, where co-op is turned on).
     Coop,
@@ -186,6 +187,7 @@ struct NewestSave {
 
 pub struct App {
     page: Page,
+    code_mods: crate::codemods::view::Browser,
     home: Option<EngineHome>,
     ini_text: String,
     message: Option<(String, bool)>,
@@ -548,6 +550,7 @@ impl App {
         let backup_max = read_backup_max(home.as_ref());
         let mut app = App {
             page: Page::Home,
+            code_mods: crate::codemods::view::Browser::default(),
             home,
             ini_text: String::new(),
             message: None,
@@ -668,6 +671,7 @@ impl App {
             Ok("mods") => Page::Mods,
             // The Mods page's work-in-progress notice, open over the page.
             Ok("mods-notice") => Page::Mods,
+            Ok("codemods") => Page::CodeMods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -732,8 +736,8 @@ impl App {
             }
         }
         // Started by the updater (update::restart): say what changed.
-        for a in std::env::args().skip(1) {
-            match a.as_str() {
+        for a in std::env::args_os().skip(1) {
+            match a.to_str().unwrap_or_default() {
                 "--updated" | "--rolled-back" => {
                     // The version the swap wrote (an archive without a launcher leaves this one).
                     let installed = install_dir(app.game().as_ref()).ok().and_then(|d| update::read_manifest(&d)).map_or_else(|| version().to_string(), |m| m.version);
@@ -767,6 +771,10 @@ impl App {
             Ok("mods") => app.mods_notice = Some(false),
             Ok("mods-notice") => app.mods_notice = Some(true),
             _ => {}
+        }
+        if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
+            app.code_mods = crate::codemods::view::Browser::from_cli(source);
+            app.page = Page::CodeMods;
         }
         app
     }
@@ -820,20 +828,9 @@ impl App {
         launch::folder_known(self.game().is_some(), fnv_install::mo2::usvfs_loaded(), std::env::var_os("NVFOREVER_DATA").as_deref())
     }
 
-    /// Read the latest file first, keeping every other line.
     fn write_ini(&self, edit: impl FnOnce(String) -> String) -> Result<(), String> {
-        let path = self.ini_path().ok_or("no home folder (Documents) found")?;
-        let now = std::fs::read_to_string(&path).unwrap_or_default();
-        let text = edit(now.clone());
-        if text == now {
-            return Ok(());
-        }
-        if path.is_file() {
-            let bak = path.with_file_name("NVForever.ini.bak");
-            guard_write(&bak, self.game().as_ref()).map_err(|e| e.to_string())?;
-            std::fs::copy(&path, &bak).map_err(|e| format!("{}: {e}", bak.display()))?;
-        }
-        launch::write_ini(&path, |_| text)
+        let home = self.home.as_ref().ok_or("no home folder (Documents) found")?;
+        launch::write_ini(home, true, edit)
     }
 
     fn set_launcher_key(&mut self, key: &str, value: &str) {
@@ -1389,6 +1386,7 @@ impl eframe::App for App {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods => self.mods_page(ui),
+            Page::CodeMods => self.code_mods.page(ui, self.home.as_ref(), &self.ini_text),
             Page::Game => {
                 let w = ui.available_width();
                 egui::ScrollArea::vertical().id_salt("game-page").auto_shrink([false, false]).show(ui, |ui| {
@@ -1560,12 +1558,15 @@ impl App {
         egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(12))).show(root, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP"), (Page::Benchmark, "BENCHMARK")] {
+            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::CodeMods, "CODE MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP"), (Page::Benchmark, "BENCHMARK")] {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
                     self.message = None;
                     if page == Page::Mods {
                         self.enter_mods();
+                    }
+                    if page == Page::CodeMods {
+                        self.code_mods.open();
                     }
                     if page == Page::Benchmark {
                         // Read the results again: a run from the command line adds one too.

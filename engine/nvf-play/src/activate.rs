@@ -893,6 +893,7 @@ pub(crate) fn activate(
     let tapped = grab.as_mut().and_then(|g| g.released_tap(input.pressed(crate::bindings::Control::Activate)));
     let queued = queued.or(tapped);
     let hold_dt = time.as_ref().map_or(0.0, |t| t.delta_secs());
+    let elapsed = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
     let fired = match (auto, time) {
         // The aids' clock goes on while a menu holds the picture (`crate::pause`); a world
         // aid, it waits for the scripts with NVF_PLAY_AIDS_FROM_SCRIPTS (`WorldAidClock`).
@@ -931,7 +932,7 @@ pub(crate) fn activate(
     match target.0.as_ref().filter(|t| t.action == Action::Drink && queued.is_none() && touched.is_none() && !fired) {
         Some(t) => {
             let down = input.pressed(crate::bindings::Control::Activate);
-            let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
+            let now = elapsed;
             let pressed = pressed_now;
             pressed_now = sips.sip(t.form_id, pressed, down && needs_hold.is_none(), now);
             if pressed && !pressed_now {

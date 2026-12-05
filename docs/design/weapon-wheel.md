@@ -100,6 +100,13 @@ The same as Enter on that item in the Pip-Boy's ITEMS page (`pipboy/items.rs`) [
 Equipping plays the normal equip clips (`fnv_actor::player_clips::equip_clips`), so the
 weapon swap is visible, not instant.
 
+[design, #5419] If a different weapon is picked during a draw or holster, it
+equips after the previous weapon is put away. Attack and Aim Draws Weapon yield
+while that swap is pending. Ready Item can still draw the previous weapon and
+cancel the swap. A pending swap eases out NVForever's Sprint and a held Sprint
+can resume when the swap finishes. An already holstered weapon swaps without
+pausing Sprint.
+
 ## 5. The wheel open
 
 - **Time** (owner): the game clock eases to [`WHEEL_SCALE`] = 0.2 over 0.15 s real time

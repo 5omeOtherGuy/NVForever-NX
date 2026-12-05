@@ -17,8 +17,8 @@
 //!   world keeps running, slowly.
 //! - Slot 2 is Ammo Swap: tapping it, or letting go on it, asks `crate::combat` for the
 //!   next ammo (`PlayerControl::ammo_swap`).
-//! - A weapon equipped from a slot is drawn [design: as RDR2's wheel and the original's
-//!   hotkeys, which ready the weapon (hypothesis)].
+//! - A weapon equipped from a slot comes in holstered after the previous weapon is
+//!   put away [design: docs/design/weapon-wheel.md §4].
 //! - A slot used, by a tap or from the wheel, plays what the Pip-Boy's ITEMS page plays
 //!   for the same thing (`crate::ui_sounds`): the item's put-on or take-off sound, an aid
 //!   item's consume sound, the refusal sound for an item not carried or refused.
@@ -147,6 +147,8 @@ pub struct WeaponWheel {
     /// A key held, and for how long (real seconds), before the wheel opens.
     press: Option<(usize, f32)>,
     pub open: Option<Open>,
+    /// An accepted swap waiting for the previous weapon to be put away.
+    swap: SwapWait,
     /// 0 closed … 1 open: the clock's and the blur's easing.
     ease: f32,
     /// Closed this frame: the click or key that closed it is not the game's.
@@ -232,6 +234,10 @@ impl WeaponWheel {
 
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    pub(crate) fn swap_pending(&self) -> bool {
+        self.swap.slot.is_some()
     }
 
     /// The wheel has the mouse and the attack keys: open, or closed this frame.
@@ -408,12 +414,36 @@ type Extras<'w> = (Option<Res<'w, bevy::input::mouse::AccumulatedMouseScroll>>, 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WheelRead;
 
+/// Hotkeys held down while play was not running (a menu open): no press, and no hold,
+/// until let go, so a D-pad held in the container menu does not fire its hotkey or open
+/// the wheel the frame the menu closes (#5904).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct StaleHolds([bool; SLOTS]);
+
+impl StaleHolds {
+    /// Whether slot `i`'s control, `down` now, counts this frame: not while play is not
+    /// running (it is marked held from then), nor until a hold carried out of it is let go.
+    pub fn keep(&mut self, i: usize, down: bool, playing: bool) -> bool {
+        if !playing {
+            self.0[i] = down;
+            return false;
+        }
+        if self.0[i] {
+            if down {
+                return false;
+            }
+            self.0[i] = false;
+        }
+        true
+    }
+}
+
 /// The frame's keys, mouse and stick into the wheel; its outcomes carried out.
 #[allow(clippy::too_many_arguments)]
 fn read(
     input: ControlInput,
-    (motion, mut touch_requests, touch_switch): (
-        Res<AccumulatedMouseMotion>, MessageReader<TouchHotkey>, Option<Res<crate::pad::TouchDeviceSwitch>>,
+    (motion, mut touch_requests, touch_switch, mut stale): (
+        Res<AccumulatedMouseMotion>, MessageReader<TouchHotkey>, Option<Res<crate::pad::TouchDeviceSwitch>>, Local<StaleHolds>,
     ),
     (real, clock, state): Clocks,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -421,7 +451,7 @@ fn read(
     mut wheel: ResMut<WeaponWheel>,
     mut control: ResMut<PlayerControl>,
     (hotkeys, mut sim, mut used, mut stats): (Res<Hotkeys>, ResMut<SimState>, MessageWriter<ItemUsed>, ResMut<WheelStats>),
-    (mut sounds, anim, mut wait): (MessageWriter<UiSound>, Option<Res<crate::combat::WeaponAnim>>, Local<SwapWait>),
+    (mut sounds, anim): (MessageWriter<UiSound>, Option<Res<crate::combat::WeaponAnim>>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     mut script: Option<ResMut<crate::script::ScriptState>>,
     (scroll, scope, combat): Extras<'_>,
@@ -447,11 +477,11 @@ fn read(
     // A swap waiting for the weapon in hand to go away: the clips of the last frame say
     // whether it has (`crate::combat::WeaponAnim`; no body to time it: at once).
     let away = anim.as_deref().is_none_or(|a| !a.ready && !a.drawing && !a.holstering);
-    match wait.step(clock.delta_secs(), control.weapon_out, away) {
+    match wheel.swap.step(clock.delta_secs(), control.weapon_out, away) {
         Some(SwapStep::Equip(n)) => match slot_unmet(&hotkeys, n, &mut sim, script.as_deref_mut()) {
             Some(why) => info!("hotkeys: slot {}: refused, {why} (tweak)", n + 1),
             None => {
-                act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wait, script.as_deref_mut(), true, toggle_in_hand, quiet);
+                act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wheel.swap, script.as_deref_mut(), true, away, toggle_in_hand, quiet);
             }
         },
         Some(SwapStep::CalledOff(n)) => info!("hotkeys: slot {}: the swap called off, the weapon in hand drawn again", n + 1),
@@ -477,13 +507,20 @@ fn read(
     } else {
         None
     };
+    let playing = *state.get() == PlayState::Playing;
+    let controller = input.bindings.device == InputDevice::Controller;
     for (i, &c) in CONTROLS.iter().enumerate() {
-        // The D-pad's own presses are the stepping's, not these controls'.
-        let taken = (c == crate::bindings::Control::AmmoSwap && dpad(GamepadButton::DPadRight, false)) || (c == crate::bindings::Control::Hotkey4 && dpad(GamepadButton::DPadLeft, false));
-        if taken {
+        // The D-pad's own presses are the stepping's, not these controls'; with the
+        // Quick Loot list showing, its up and down are the list's (#5904).
+        let taken = (c == crate::bindings::Control::AmmoSwap && dpad(GamepadButton::DPadRight, false))
+            || (c == crate::bindings::Control::Hotkey4 && dpad(GamepadButton::DPadLeft, false))
+            || crate::quick_loot::holds_hotkey(c, controller);
+        let down = input.pressed(c);
+        // A hotkey held through a menu is no press when play comes back (#5904).
+        if !stale.keep(i, down, playing) || taken {
             continue;
         }
-        f.down[i] = input.pressed(c);
+        f.down[i] = down;
         if f.pressed.is_none() && input.just_pressed(c) {
             f.pressed = Some(i);
         }
@@ -558,7 +595,7 @@ fn read(
                         info!("hotkeys: slot {}: refused, {why} (tweak)", n + 1);
                         why
                     }
-                    None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wait, script.as_deref_mut(), false, toggle_in_hand, quiet),
+                    None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wheel.swap, script.as_deref_mut(), false, away, toggle_in_hand, quiet),
                 };
                 if matches!(o, Outcome::Chose(_)) {
                     info!("weapon wheel: closed: slot {}: {line}", n + 1);
@@ -582,7 +619,7 @@ fn read(
         if let Some(n) = next {
             let line = match slot_unmet(&hotkeys, n, &mut sim, script.as_deref_mut()) {
                 Some(why) => why,
-                None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wait, script.as_deref_mut(), false, toggle_in_hand, quiet),
+                None => act(n, &hotkeys, &mut sim, &mut control, &mut used, &mut sounds, &mut wheel.swap, script.as_deref_mut(), false, away, toggle_in_hand, quiet),
             };
             info!("hotkeys: the mouse wheel or the D-pad steps to slot {}: {line} (tweak)", n + 1);
         }
@@ -619,7 +656,7 @@ fn sound_of(slot: Option<Slot>, outcome: &Used) -> Option<UiEvent> {
 /// Use slot `n` (a tap, or the wheel let go on it); returns what happened. `put_away`:
 /// a waiting swap whose weapon in hand has just gone away (`SwapWait`).
 #[allow(clippy::too_many_arguments)]
-fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, script: Option<&mut crate::script::ScriptState>, put_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
+fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, script: Option<&mut crate::script::ScriptState>, put_away: bool, animation_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
     // `quiet`: the player's No Hotkey Sounds tweak [design: docs/design/tweaks.md].
     if n == AMMO_SWAP {
         control.ammo_swap = true;
@@ -644,11 +681,11 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
             }
         }
     }
-    // A new weapon with one drawn: holster first, equip once it is away. Equipping now
-    // would swap the model at once and play the holster clip and the Unequip sound on
-    // the new weapon (the #1258 review). Another weapon picked while one waits takes
-    // its place.
-    if (control.weapon_out || wait.slot.is_some()) && hotkeys::takes_hand(&mut sim.world, slot) {
+    // A new weapon waits for the previous one's holster, including a holster already
+    // under way. This keeps its model and Unequip sound on the right weapon (#1258).
+    // Another weapon picked while one waits takes its place. A resumed swap also
+    // proceeds after the timeout even if the old clip is still busy.
+    if !put_away && (control.weapon_out || !animation_away || wait.slot.is_some()) && hotkeys::takes_hand(&mut sim.world, slot) {
         holster_for_new_weapon(control);
         *wait = SwapWait { slot: Some(n), waited: 0.0 };
         info!("hotkeys: slot {}: putting the weapon in hand away for {name}", n + 1);
@@ -736,8 +773,27 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<WheelStats>) {
 }
 
 #[cfg(test)]
+mod swap_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hotkey_held_through_a_menu_waits_for_its_release() {
+        let mut s = StaleHolds::default();
+        // Held in the menu: nothing, then still nothing once play is back.
+        assert!(!s.keep(0, true, false));
+        assert!(!s.keep(0, true, true), "the hold carried out of the menu");
+        // Let go: it counts again, and a fresh press is a press.
+        assert!(s.keep(0, false, true));
+        assert!(s.keep(0, true, true));
+        // Another slot, never held in a menu, is not held back.
+        assert!(s.keep(1, true, true));
+        // Not held while the menu was open: counts the frame play is back.
+        assert!(!s.keep(2, false, false));
+        assert!(s.keep(2, true, true));
+    }
 
     #[test]
     fn switching_cancels_pending_and_open_hotkeys_without_using_a_slot() {

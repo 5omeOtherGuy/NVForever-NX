@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn a_body_parts_blast_shakes_the_view_only_with_gore_shake_on() {
-        let boom = |gore| ExplosionFx { explosion: fnv_sim::FormId(0x0001540D), point: [0.0; 3], cause: None, normal: None, look: crate::combat::ExplosionLook::Own, gore };
+        let boom = |gore| ExplosionFx { explosion: fnv_sim::FormId(0x0001540D), point: [0.0; 3], cause: None, normal: None, look: crate::combat::ExplosionLook::Own, gore, shared: false, own: false, remote: false };
         assert_eq!(GoreShake::default(), GoreShake(false), "off by default");
         assert!(!shakes_view(&boom(true), GoreShake(false)));
         assert!(shakes_view(&boom(true), GoreShake(true)));

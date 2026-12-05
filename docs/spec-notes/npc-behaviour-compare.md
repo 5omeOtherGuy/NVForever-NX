@@ -1220,9 +1220,11 @@ radius 5000). It was created only after the player read out of combat (player_in
   (inside) at 65.9 s: combat in the same sample.
 - **So.** This ambusher sprang on an enemy that was both detected and inside its ambush
   location, as the GECK wiki's Ambush Package page says [documented: Ambush Package].
-  NVForever's ambush springs on an enemy inside the location without a detection test
-  [design: packages.md §3.1], and a detected hostile outside it starts combat as any
-  detected hostile does [design: alert.md §2].
+  In NVForever, a waiting ambusher checks for a detected enemy whose measured and
+  current positions are both inside the trigger. A moving trigger needs a fresh
+  sighting. Player detection must be enabled.
+  Ordinary detection and noise outside the trigger leave it waiting, while an attack
+  can interrupt the package [design: packages.md §3.1].
 
 ### 16.3 Dying (`dying_timer`)
 

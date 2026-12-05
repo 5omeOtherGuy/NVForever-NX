@@ -1265,13 +1265,20 @@ const STICK_ARROWS: [(StickDir, KeyCode); 4] =
 /// - The trait menu (1084): up / down the rows, left / right the description's scroll,
 ///   as the D-pad [design: `trait_menu.xml` names no stick; it stands for the
 ///   questionnaire the opening does not open, chargen.md §1].
+/// - A terminal (1057: up / down the rows) and its hacking game (1055: the cursor over the
+///   dump, all four ways, as the arrow keys): the issue's player on a controller reached
+///   the words only up and down [design, #5768: `computers_menu.xml`'s stick is not
+///   checked; the D-pad does the same].
 ///
 /// A push counts past [`STICK_PRESS`] (the dead zone [`STICK_DEAD`] first), one step a
 /// push, no repeat while held, as the D-pad [design: the files' `repeathorizontal` is not
 /// followed for either].
 pub fn menu_stick(at: MenuAt) -> bool {
     use fnv_game::game::menus;
-    at.tab != HELP_PAGE && matches!(at.code, Some(menus::LOVE_TESTER | menus::TAG_SKILLS | menus::TRAITS))
+    at.tab != HELP_PAGE && matches!(
+        at.code,
+        Some(menus::LOVE_TESTER | menus::TAG_SKILLS | menus::TRAITS | crate::terminal::MENU_HACKING | crate::terminal::MENU_TERMINAL)
+    )
 }
 
 /// Add to `want` the arrow keys the left stick `s` holds down ([`menu_keys`]): a key goes
@@ -1576,7 +1583,8 @@ mod tests {
     #[test]
     fn the_left_stick_is_the_d_pad_in_the_special_menus() {
         use fnv_game::game::menus;
-        for code in [menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS] {
+        // #5768: the terminal and its hacking game too.
+        for code in [menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS, crate::terminal::MENU_HACKING, crate::terminal::MENU_TERMINAL] {
             assert!(menu_stick(at_menu(code)), "menu {code}");
         }
         // Menus that read the stick themselves, or have no file naming it, and a help

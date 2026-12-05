@@ -1723,6 +1723,11 @@ impl Combat {
         self.weapon
     }
 
+    /// Whether the equipped weapon's firing cycle will accept a fresh trigger pull.
+    pub fn player_attack_ready(&self) -> bool {
+        self.cycle.as_ref().is_none_or(|cycle| matches!(cycle.phase, Phase::Ready))
+    }
+
     /// The current weapon uses the gameplay melee/Fists blocking route.
     /// Presentation reads this capability rather than guessing weapon IDs or names.
     pub fn player_weapon_blocks(&self) -> bool {
@@ -2215,7 +2220,13 @@ impl Plugin for CombatPlugin {
             .add_systems(Update, sync_localized_dt_dr.before(PlaySet::Activation).run_if(resource_exists::<Combat>))
             .add_systems(
                 Update,
-                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee, (actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+            )
+            // The fights, shots in flight and their results are the world's: they go on behind
+            // this player's menu while another co-op player is in play (`crate::coop_hold`).
+            .add_systems(
+                Update,
+                ((actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().after(melee).in_set(PlaySet::Activation).run_if(crate::coop_hold::world_steps).run_if(resource_exists::<Combat>),
             )
             // Another player's hits land while this player talks, too: the world stands
             // still behind a conversation, and a guest's hit that came then would be
@@ -4929,8 +4940,8 @@ pub(crate) fn crit_effect(c: &Combat, weapon: Option<FormId>) -> Option<(FormId,
 }
 
 /// When [`remote_hits`] runs: in play, and behind this player's own conversation.
-fn remote_hits_land(state: Res<State<PlayState>>) -> bool {
-    matches!(state.get(), PlayState::Playing | PlayState::Dialogue)
+fn remote_hits_land(state: Res<State<PlayState>>, hold: Option<Res<crate::coop_hold::CoopHold>>) -> bool {
+    matches!(state.get(), PlayState::Playing | PlayState::Dialogue) || crate::coop_hold::world_goes_on(*state.get(), hold.as_deref().copied().unwrap_or_default())
 }
 
 /// Hits from another game ([`RemoteHit`]: a co-op guest's on this host's actors), applied
@@ -5520,6 +5531,39 @@ fn melee(
         let only_dead = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_wear_on_dead && hits.iter().all(|h| rt.game.is_dead(FormId(h.0 as u32))));
         if !hits.is_empty() && !only_dead {
             wear_weapon(&c.forms, &mut sim, &mut stats, hud.as_deref_mut(), None, script.as_deref_mut(), FormId::PLAYER_REF, id, condition::weapon_wear(&c.rules, &w, &[]), None);
+        }
+        // A blow that meets no actor but strikes a placed object within reach (a locked
+        // safe, a door, a bottle) runs the object's OnHit and OnHitWith blocks and the
+        // `OnHit` event handlers, its OnMagicEffectHit blocks for the weapon's object
+        // effect, and a destructible object takes the blow's damage (no armour), as a
+        // shot's object hit does [documented: GECK wiki OnHit, on an object that is not a
+        // weapon the block runs when an actor hits it; design: as the shot's object branch
+        // below, no push and no weapon wear]. Before this a blow on an
+        // object only showed its impact, so Forced Entry's melee lock damage (from
+        // `SetEventHandler "OnHit"`) never ran (docs/spec-notes/combat-rules.md §14).
+        if let Some((obj, point)) = struck_world.as_ref().and_then(|h| h.object.map(|o| (o, h.point))).filter(|_| hits.is_empty()) {
+            let r = FormId(obj as u32);
+            if !sim.is_actor(r.0) && sim.present(r.0) {
+                let info = HitInfo { attacker: Some(FormId::PLAYER_REF), weapon: Some(id), location: -1, ..HitInfo::default() };
+                let ran = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.hit_object(r, info)));
+                let items: Vec<FormId> = c.forms.weapons.get(&id).and_then(|w| w.enchantment).into_iter().collect();
+                let ran = ran | script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.magic_effect_hits(r, &items, Some(FormId::PLAYER_REF))));
+                let a = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, false);
+                let h = HitInput { weapon: &w, projectiles: 1, condition: weapon_condition, ammo_effects: &[], part: HitPart::default(), power: power_mult };
+                let roll = c.rng.next_f32();
+                let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, FormId::PLAYER_REF, id, None);
+                let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, d.dealt, Some(Cause { actor: FormId::PLAYER_REF, weapon: id }));
+                stats.object_scripts += ran as u32;
+                info!(
+                    "combat: blow hits {} {r} at ({:.0}, {:.0}, {:.0}){}",
+                    sim.base_of(obj as u32).and_then(|b| sim.name(b).map(str::to_string)).unwrap_or_else(|| "object".into()),
+                    point[0],
+                    point[1],
+                    point[2],
+                    if ran { ", its hit blocks ran" } else { "" }
+                );
+            }
         }
         for (actor, hit) in hits {
             let target = FormId(actor as u32);

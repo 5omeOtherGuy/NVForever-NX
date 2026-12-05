@@ -886,6 +886,18 @@ pages]
 - With `*`, the first child that leads to a full match is taken [hypothesis].
 - GetUIFloat returns -999 when the trait is not found [documented: GetUIFloat];
   SetUIFloatAlt, ModUIFloat return 1 on a change and 0 otherwise [documented].
+- [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
+  `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
+  and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.
+  In `menus/prefabs/BarterCategories/category_icon.xml`, both dimensions use
+  `<copy src="io" trait="_BC_CategoryIconSize" />`. No DLL or C++ source was consulted.
+- [design: #5951] NVForever's SetUIFloat and SetUIFloatAlt initialize a missing
+  underscore-prefixed user trait when exactly one tile matches the full path, including
+  wildcard paths. A recognized menu must be open or persistent. A closed menu may still
+  have tiles during its close callback. Those tiles accept existing-trait writes only.
+  Explicit child indices retain each setter's counting rules. The new trait uses the
+  ordinary tree write path so expressions that read it can reevaluate. The
+  original-game single-setter creation rule remains open (item 4 below).
 
 ## 6. Updates
 

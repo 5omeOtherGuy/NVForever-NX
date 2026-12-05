@@ -401,12 +401,41 @@ pub fn actor_material_values<'a>(player: &'a BlendPlayer, out: &mut Vec<(&'a str
             }
         }
     }
+    // A creature's idle under its other clips (`BlendPlayer::pose_only`, nvforever's
+    // `locomotion.rs`): its material tracks fill only what no playing layer drives, at
+    // any weight (its weight says whether bones need it) [hypothesis, observer check
+    // 169].
+    if let Some(under) = &player.pose_only {
+        let bc = &under.clip;
+        let time = cycle_time(bc.time_at(under.phase), bc.clip.start, bc.clip.stop, bc.clip.cycle_type);
+        let driven = out.len();
+        for tr in &bc.clip.materials {
+            if out[..driven].iter().any(|(s, t, ..)| *t == tr.target && s.eq_ignore_ascii_case(&tr.shape)) {
+                continue;
+            }
+            let Some(v) = tr.values.at(tr.cycle.map_or(time, |c| c.time(time - bc.clip.start))) else { continue };
+            out.push((tr.shape.as_str(), tr.target, v, 0.0));
+        }
+    }
+}
+
+/// Whether [`actor_material_values`] has anything to give: a playing layer or the idle
+/// under them with material tracks.
+pub fn drives_materials(player: &BlendPlayer) -> bool {
+    player.layers.iter().flatten().any(|l| l.weight > 0.0 && !l.clip.clip.materials.is_empty())
+        || player.pose_only.as_ref().is_some_and(|l| !l.clip.clip.materials.is_empty())
 }
 
 /// [`actor_material_values`] for the layers of an [`Animator`] (the player's rigs): a
-/// layer's strength is its weight times its fade.
+/// layer's strength is its weight times its fade; of two as strong, the higher block
+/// priority shows, and of two equal in both the later layer (#5822: in first person the
+/// aim and idle clips drive That Gun's `##Lights:0` green at full weight, and the reload
+/// `1hpreloadq.kf`, priority 65, turns it red; the first one found used to be kept, so
+/// the light stayed green).
 pub fn animator_material_values<'a>(animator: &'a Animator, out: &mut Vec<(&'a str, MaterialTarget, [f32; 3], f32)>) {
     out.clear();
+    // The priority of each entry of `out`, in its order.
+    let mut priorities: Vec<i32> = Vec::new();
     for layer in &animator.layers {
         let w = layer.weight * layer.ease;
         if w <= 0.0 || layer.clip.materials.is_empty() {
@@ -415,10 +444,16 @@ pub fn animator_material_values<'a>(animator: &'a Animator, out: &mut Vec<(&'a s
         let time = layer.sample_time(animator.phase);
         for tr in &layer.clip.materials {
             let Some(v) = tr.values.at(tr.cycle.map_or(time, |c| c.time(time - layer.clip.start))) else { continue };
-            match out.iter_mut().find(|(s, t, ..)| *t == tr.target && s.eq_ignore_ascii_case(&tr.shape)) {
-                Some(e) if e.3 >= w => {}
-                Some(e) => *e = (tr.shape.as_str(), tr.target, v, w),
-                None => out.push((tr.shape.as_str(), tr.target, v, w)),
+            match out.iter().position(|(s, t, ..)| *t == tr.target && s.eq_ignore_ascii_case(&tr.shape)) {
+                Some(k) if (out[k].3, priorities[k]) > (w, tr.priority) => {}
+                Some(k) => {
+                    out[k] = (tr.shape.as_str(), tr.target, v, w);
+                    priorities[k] = tr.priority;
+                }
+                None => {
+                    out.push((tr.shape.as_str(), tr.target, v, w));
+                    priorities.push(tr.priority);
+                }
             }
         }
     }
@@ -439,6 +474,38 @@ mod tests {
 
     fn slot(name: &str) -> MaterialSlot {
         MaterialSlot::new(name.into(), Entity::PLACEHOLDER, Handle::default(), [0.86; 3], 1.0, 0.0)
+    }
+
+    /// #5822: of two layers at full weight driving one shape's glow, the one with the
+    /// higher block priority shows (That Gun's reload over the first-person aim), and of
+    /// two alike the later one.
+    #[test]
+    fn a_reload_track_of_higher_priority_beats_the_aim_at_full_weight() {
+        use crate::anim_blend::{Animator, Mode};
+        use crate::anim_play::{Clip, MaterialTrack};
+        let clip = |rgb: [f32; 3], priority: i32| {
+            let track = MaterialTrack { shape: "##Lights:0".into(), target: MaterialTarget::SelfIllum, values: Arc::new(ValueTrack::Point3(Channel::Static(Some(rgb)))), cycle: None, priority };
+            Arc::new(Clip::from_controllers(vec![track], Vec::new(), Vec::new()))
+        };
+        let (green, red) = ([0.07, 0.61, 0.0], [0.61, 0.07, 0.0]);
+        let glow = |layers: &[(Arc<Clip>, u32)]| {
+            let mut a = Animator::new(Arc::new(crate::actor::PreparedSkeleton::default()), Vec::new(), None);
+            a.begin();
+            for (c, tag) in layers {
+                a.want(c, *tag, 1.0, Mode::Loop, 0.0);
+            }
+            a.end();
+            let mut out = Vec::new();
+            animator_material_values(&a, &mut out);
+            assert_eq!(out.len(), 1);
+            out[0].2
+        };
+        // The aim first (priority 0), the reload after it and above it.
+        assert_eq!(glow(&[(clip(green, 0), 1), (clip(red, 65), 2)]), red);
+        // The reload first: its priority still wins over the aim's.
+        assert_eq!(glow(&[(clip(red, 65), 1), (clip(green, 0), 2)]), red);
+        // Alike: the later layer.
+        assert_eq!(glow(&[(clip(green, 0), 1), (clip(red, 0), 2)]), red);
     }
 
     #[test]

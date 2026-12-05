@@ -1165,6 +1165,83 @@ struct Resident {
     first_steps: Option<FirstSteps>,
 }
 
+#[derive(Default)]
+struct BodyTurn {
+    lock: Option<(u32, [f32; 3])>,
+    aim_at: Option<[f32; 3]>,
+    on: bool,
+    carried_off: bool,
+    instant: bool,
+}
+
+impl Resident {
+    fn drawn_heading(&mut self, agent: &fnv_ai::Agent, feet: [f32; 3], turn: BodyTurn, dt: f32) -> f32 {
+        let BodyTurn { lock, aim_at, on, carried_off, instant } = turn;
+        let w = &agent.walker;
+        // The frozen dialogue turn owns the body's heading. Retained combat aim
+        // cannot blend towards it when virtual time is paused.
+        if instant && !carried_off {
+            self.lock_held = None;
+            self.aim_heading = None;
+            self.posed_heading = None;
+            return w.heading;
+        }
+        let lock_target = lock.map(|(t, _)| t);
+        let held = lock_target.is_some() && self.lock_held == lock_target;
+        let lock = lock.map(|(_, at)| at);
+        self.lock_held = None;
+        // One that never turns (`fnv_ai::Ai::fix_heading`: Mr. House's screen) is drawn
+        // at its walker's heading, which nothing changes, with a target or without (#2150).
+        let aim = lock.or(aim_at).filter(|_| !agent.fixed);
+        let heading = match (aim, self.aim_heading.filter(|_| !agent.fixed)) {
+            (Some(t), from) => {
+                let want = heading_of([t[0] - feet[0], t[1] - feet[1]]);
+                let from = from.unwrap_or(w.heading);
+                // Standing, at the rate the AI turns a fighter (`fnv_ai::alert::combat_turn_rate`),
+                // so one that never moves is drawn as its walker turns; on the move, at the
+                // walking turn rate: the original's trooper turned slower from the moment it
+                // stepped off (275 down to about 90°/s) [observed 2026-11-06, capture
+                // o25_turn, docs/spec-notes/actors.md §8.9].
+                let rate = if agent.activity == Activity::Travelling { fnv_nav::follow::WALK_TURN_RATE } else { fnv_ai::alert::combat_turn_rate(heading_delta(from, want)) };
+                let hold = lock.is_some() && (held || heading_delta(from, want).abs() <= LOCK_HOLD);
+                let h = if hold { want } else { turn_towards(from, want, rate * dt) };
+                if hold {
+                    self.lock_held = lock_target;
+                }
+                self.aim_heading = Some(h);
+                h
+            }
+            (None, Some(from)) if heading_delta(from, w.heading).abs() > 0.05 && !on => {
+                let h = turn_towards(from, w.heading, fnv_nav::follow::WALK_TURN_RATE * 2.0 * dt);
+                self.aim_heading = Some(h);
+                h
+            }
+            _ => {
+                self.aim_heading = None;
+                w.heading
+            }
+        };
+        // An idle that holds its actor in place and carries the body away from the
+        // reference keeps the body facing as it did when the idle began: the AI turning
+        // the reference to whom it speaks swung the body sideways about it (Dad in Fallout
+        // 3's birth scene, `Bip01 NonAccum` about 144 units forward of his marker)
+        // [observed: owner's TTW run 2026-11-02, Dad turned 27° at his first line;
+        // hypothesis: the original does not turn such an actor]. An idle that leaves the
+        // body over its reference (a dialogue response's) still lets it turn. Let go, it
+        // turns back to the walker's heading as a fighter does.
+        match (carried_off, self.posed_heading) {
+            (true, Some(h)) => h,
+            (true, None) => *self.posed_heading.insert(heading),
+            (false, Some(h)) => {
+                self.posed_heading = None;
+                self.aim_heading = Some(h);
+                h
+            }
+            (false, None) => heading,
+        }
+    }
+}
+
 /// How long [`FirstSteps`] watches an actor's clips, seconds of it being drawn.
 const FIRST_STEPS_SECONDS: f32 = 1.0;
 
@@ -1360,6 +1437,8 @@ struct Core {
     standing_by: [usize; 6],
     /// The game was held this frame (menu, conversation, loading screen): nobody walks.
     held_now: bool,
+    /// Speaker whose walker turned instantly in this frame's frozen dialogue update.
+    instant_speaker: Option<FormId>,
     /// Actors playing a hit reaction (the stagger of a crippled limb, `deaths.rs`) this
     /// frame: they stand until it ends (owner's playtest list 4 item 21) [design].
     staggering: HashSet<u32>,
@@ -1800,6 +1879,7 @@ impl Residents {
             walk_frames: [0; 3],
             standing_by: [0; 6],
             held_now: false,
+            instant_speaker: None,
             staggering: HashSet::new(),
             posed: HashSet::new(),
             drawing: HashSet::new(),
@@ -2969,7 +3049,7 @@ impl Core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
+    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32, picture: (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings)) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
         // Who a walker pushed since the last frame, and (below) who may be pushed in
         // the next: nobody while the game is held.
@@ -3011,18 +3091,19 @@ impl Core {
         held.extend(panicking.iter().copied());
         self.prepare(game, restored);
         // A menu, a conversation or a loading screen holds the game: nobody moves.
-        self.held_now = game.menu.is_some() || game.loading || game.dialogue.is_some();
+        self.held_now = game.time_held() || game.loading;
+        // Hours passed in the Wait menu: the residents go on with their days (also when this
+        // player's menu does not hold the game, a co-op game with another player in play).
+        if waited > 0 && game.menu == Some(nvf_play::script::MENU_SLEEP_WAIT) && !self.ai.agents.is_empty() {
+            self.pass_hours(game, nav, world, waited, phys.as_deref_mut(), &held, now);
+        }
         if self.held_now {
             for b in phys.iter_mut().flat_map(|p| p.npcs.values_mut()) {
                 b.velocity = [0.0, 0.0];
             }
-            // Hours passed in the Wait menu: the residents go on with their days.
-            if waited > 0 && game.menu == Some(nvf_play::script::MENU_SLEEP_WAIT) && !self.ai.agents.is_empty() {
-                self.pass_hours(game, nav, world, waited, phys.as_deref_mut(), &held, now);
-            }
             // Who started the conversation with its Dialogue package goes on turning
             // to the player.
-            self.ai.update_held(game, dt);
+            self.instant_speaker = update_held_dialogue(&mut self.ai, game, dt, picture);
             // Enabled or disabled by a script the held game ran (a terminal's result, a
             // dialogue result): drawn or taken away now, not when the game goes on.
             self.note_presence(game);
@@ -3909,11 +3990,31 @@ type Held<'w, 's> = (
     Query<'w, 's, (&'static RefVisual, &'static crate::creature_stance::CreatureStance), Without<crate::locomotion::Dying>>,
 );
 
+fn update_held_dialogue(
+    ai: &mut Ai,
+    game: &mut Game,
+    dt: f32,
+    (clock, mode, look): (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings),
+) -> Option<FormId> {
+    if mode == nvf_play::pause::MenuPause::Original && clock.is_paused() {
+        return if look.enabled { ai.update_held_instant(game) } else { None };
+    }
+    ai.update_held(game, dt);
+    None
+}
+
+type DriveTime<'w> = (
+    Res<'w, Time>,
+    Res<'w, Time<Virtual>>,
+    Option<Res<'w, nvf_play::pause::MenuPause>>,
+    Option<Res<'w, nvf_play::dialogue_look::LookSettings>>,
+);
+
 /// Run the package choice and the walks, log what happens, keep the visuals in step.
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, virtual_time, menu_pause, dialogue_look): DriveTime,
     mut res: ResMut<Residents>,
     mut nav: ResMut<NavState>,
     world: Res<WorldData>,
@@ -3939,6 +4040,11 @@ pub fn drive(
     // frames a second: the settler of detection.md §5 came into view after the shot).
     let dt = time.delta_secs().min(nvf_play::phys::MAX_FRAME_SECONDS);
     let now = time.elapsed_secs();
+    let picture = (
+        &*virtual_time,
+        menu_pause.as_deref().copied().unwrap_or_default(),
+        dialogue_look.as_deref().copied().unwrap_or_default(),
+    );
     let res = &mut *res;
     // Start once the world around the camera has loaded (the actors can be seen).
     if !res.started {
@@ -4010,6 +4116,7 @@ pub fn drive(
     }
     // The game state: this module's, or the game being played (once its data is in).
     // Under the start's screen, the residents not handed to the AI yet, to draw.
+    res.core.instant_speaker = None;
     let start_bodies = match (res.own.as_deref_mut(), script, sim.as_deref_mut()) {
         (Some(game), _, _) => {
             if all {
@@ -4028,7 +4135,7 @@ pub fn drive(
             res.core.place_bound(game, &nav, &world, &streamer, None);
             res.core.switch_navmeshes(game, &mut nav);
             let _span = info_span!("ai::think").entered();
-            res.core.think(game, true, false, &nav, &world, &mut doors, None, None, dt, now, 0);
+            res.core.think(game, true, false, &nav, &world, &mut doors, None, None, dt, now, 0, picture);
             // Without `--play` there is no start's screen.
             None
         }
@@ -4079,7 +4186,7 @@ pub fn drive(
                 // outside co-op).
                 match remote {
                     Some(remote) => core.follow(&mut rt.game, remote, phys, blocks, now),
-                    None => core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys, blocks, dt, now, waited),
+                    None => core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys, blocks, dt, now, waited, picture),
                 }
                 drop(span);
                 starting.then(|| core.start_bodies(&rt.game))
@@ -4281,59 +4388,13 @@ pub fn drive(
         // A weapon use's aim is not turned by a lock on another target (one left from
         // before the use took the actor over, [`keeps_lock`]).
         let lock = fighters.as_deref().and_then(|f| f.lock_on(r.actor.0)).filter(|(t, _)| keeps_lock(*t, core.use_aims.get(&r.actor).copied()));
-        let lock_target = lock.map(|(t, _)| t);
-        let held = lock_target.is_some() && r.lock_held == lock_target;
-        let lock = lock.map(|(_, at)| at);
-        r.lock_held = None;
-        // One that never turns (`fnv_ai::Ai::fix_heading`: Mr. House's screen) is drawn
-        // at its walker's heading, which nothing changes, with a target or without (#2150).
-        let aim = lock.or_else(|| core.aims.get(&r.actor).copied()).filter(|_| !agent.fixed);
-        let heading = match (aim, r.aim_heading.filter(|_| !agent.fixed)) {
-            (Some(t), from) => {
-                let want = heading_of([t[0] - feet[0], t[1] - feet[1]]);
-                let from = from.unwrap_or(w.heading);
-                // Standing, at the rate the AI turns a fighter (`fnv_ai::alert::combat_turn_rate`),
-                // so one that never moves is drawn as its walker turns; on the move, at the
-                // walking turn rate: the original's trooper turned slower from the moment it
-                // stepped off (275 down to about 90°/s) [observed 2026-11-06, capture
-                // o25_turn, docs/spec-notes/actors.md §8.9].
-                let rate = if agent.activity == Activity::Travelling { fnv_nav::follow::WALK_TURN_RATE } else { fnv_ai::alert::combat_turn_rate(heading_delta(from, want)) };
-                let hold = lock.is_some() && (held || heading_delta(from, want).abs() <= LOCK_HOLD);
-                let h = if hold { want } else { turn_towards(from, want, rate * dt) };
-                if hold {
-                    r.lock_held = lock_target;
-                }
-                r.aim_heading = Some(h);
-                h
-            }
-            (None, Some(from)) if heading_delta(from, w.heading).abs() > 0.05 && !on => {
-                let h = turn_towards(from, w.heading, fnv_nav::follow::WALK_TURN_RATE * 2.0 * dt);
-                r.aim_heading = Some(h);
-                h
-            }
-            _ => {
-                r.aim_heading = None;
-                w.heading
-            }
-        };
-        // An idle that holds its actor in place and carries the body away from the
-        // reference keeps the body facing as it did when the idle began: the AI turning
-        // the reference to whom it speaks swung the body sideways about it (Dad in Fallout
-        // 3's birth scene, `Bip01 NonAccum` about 144 units forward of his marker)
-        // [observed: owner's TTW run 2026-11-02, Dad turned 27° at his first line;
-        // hypothesis: the original does not turn such an actor]. An idle that leaves the
-        // body over its reference (a dialogue response's) still lets it turn. Let go, it
-        // turns back to the walker's heading as a fighter does.
-        let heading = match (core.carried_off.contains(&r.actor.0), r.posed_heading) {
-            (true, Some(h)) => h,
-            (true, None) => *r.posed_heading.insert(heading),
-            (false, Some(h)) => {
-                r.posed_heading = None;
-                r.aim_heading = Some(h);
-                h
-            }
-            (false, None) => heading,
-        };
+        let heading = r.drawn_heading(agent, feet, BodyTurn {
+            lock,
+            aim_at: core.aims.get(&r.actor).copied(),
+            on,
+            carried_off: core.carried_off.contains(&r.actor.0),
+            instant: core.instant_speaker == Some(r.actor),
+        }, dt);
         let strafe = r.aim_heading.is_some();
         // How a fighter facing its target moves (the fight summary): forward, sideways or
         // back, by the angle between its step and its heading.
@@ -4929,6 +4990,99 @@ mod tests {
     }
 
     #[test]
+    fn frozen_dialogue_turns_the_body_without_a_virtual_time_delta() {
+        use super::update_held_dialogue;
+        use crate::outfits::tests::{actor_forms, game, OTHER};
+        use bevy::prelude::{Time, Virtual};
+        use fnv_nav::follow::{heading_delta, heading_of};
+        use nvf_play::pause::MenuPause;
+
+        let forms = Box::leak(Box::new(actor_forms(vec![])));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut game = game(fnv_sim::World::new(forms, refs, Default::default()));
+        let cell = FormId(0x200);
+        let actor = game.world.place(OTHER, Some(cell), [0.0; 3], [0.0; 3], 1).unwrap();
+        game.set_actor_place(FormId::PLAYER_REF, Some(cell), [0.0, -100.0, 0.0], 0.0).unwrap();
+        let mut ai = fnv_ai::Ai::new(Default::default());
+        ai.add(&game, actor).unwrap();
+        game.dialogue = Some(fnv_game::dialogue::Conversation {
+            actor, through: None, line: None, choices: vec![], topic_list: false,
+            lines: 0, then: None, ending: false,
+        });
+        let mut clock = Time::<Virtual>::default();
+        let before = ai.agents[&actor].walker.heading;
+        let look = nvf_play::dialogue_look::LookSettings::default();
+        assert_eq!(update_held_dialogue(&mut ai, &mut game, 0.0, (&clock, MenuPause::Original, look)), None);
+        assert_eq!(ai.agents[&actor].walker.heading, before);
+        clock.pause();
+        assert_eq!(update_held_dialogue(&mut ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Living, look)), None);
+        assert_eq!(ai.agents[&actor].walker.heading, before);
+        assert_eq!(update_held_dialogue(&mut ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Original, look)), Some(actor));
+        let want = heading_of([0.0, -100.0]);
+        assert!(heading_delta(before, want).abs() > 1.0);
+        assert_eq!(ai.agents[&actor].walker.heading, want);
+        assert_eq!(game.world.peek(actor).unwrap().rot[2], want);
+    }
+
+    fn drawn_frozen_dialogue(no_look: bool) {
+        use super::{update_held_dialogue, BodyTurn, Clock, Residents};
+        use crate::outfits::tests::{actor_forms, empty_world_data, game, OTHER};
+        use bevy::prelude::{Time, Transform, Virtual};
+        use clap::Parser;
+        use fnv_nav::follow::{heading_delta, heading_of};
+        use nvf_play::pause::MenuPause;
+
+        let mut argv = vec!["nvforever", "--play"];
+        if no_look {
+            argv.push("--no-dialogue-look");
+        }
+        let look = crate::Args::try_parse_from(argv).unwrap().dialogue_look_settings();
+        let forms = Box::leak(Box::new(actor_forms(vec![])));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut game = game(fnv_sim::World::new(forms, refs, Default::default()));
+        let cell = FormId(0x200);
+        let feet = [0.0; 3];
+        let actor = game.world.place(OTHER, Some(cell), feet, [0.0; 3], 1).unwrap();
+        game.set_actor_place(FormId::PLAYER_REF, Some(cell), [0.0, -100.0, 0.0], 0.0).unwrap();
+        game.dialogue = Some(fnv_game::dialogue::Conversation {
+            actor, through: None, line: None, choices: vec![], topic_list: false,
+            lines: 0, then: None, ending: false,
+        });
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 0.0, rate: 0.0 }, 100.0, true).unwrap();
+        residents.core.add_resident(actor, OTHER.0, false, 1.0, feet, actor.to_string(), false);
+        residents.core.ai.add(&game, actor).unwrap();
+        let before = residents.core.ai.agents[&actor].walker.heading;
+        let resident = &mut residents.core.list[0];
+        resident.aim_heading = Some(before);
+        let (mut app, root, _files) = bodies::app();
+        let state = bodies::frame_at(&mut app, root, (false, None), false, actor.0, (feet, before), 1.0 / 60.0);
+        let (true, Some(entity)) = state else { panic!("the resident was not drawn") };
+
+        let mut clock = Time::<Virtual>::default();
+        clock.pause();
+        assert_eq!(clock.delta_secs(), 0.0);
+        let speaker = update_held_dialogue(&mut residents.core.ai, &mut game, clock.delta_secs(), (&clock, MenuPause::Original, look));
+        let agent = &residents.core.ai.agents[&actor];
+        let heading = resident.drawn_heading(agent, feet, BodyTurn { instant: speaker == Some(actor), ..Default::default() }, clock.delta_secs());
+        assert_eq!(bodies::frame_at(&mut app, root, state, false, actor.0, (feet, heading), clock.delta_secs()), state);
+        let drawn = crate::nav::tr_heading(app.world().get::<Transform>(entity).unwrap());
+        let want = if no_look { before } else { heading_of([0.0, -100.0]) };
+        assert!(heading_delta(drawn, want).abs() < 1e-5);
+        assert_eq!(agent.walker.heading, want);
+        assert_eq!(game.world.peek(actor).unwrap().rot[2], want);
+    }
+
+    #[test]
+    fn frozen_dialogue_snaps_the_drawn_body_with_retained_aim() {
+        drawn_frozen_dialogue(false);
+    }
+
+    #[test]
+    fn no_dialogue_look_suppresses_the_frozen_body_snap() {
+        drawn_frozen_dialogue(true);
+    }
+
+    #[test]
     fn private_world_prefetch_matches_resident_spawn_even_with_a_shared_world() {
         use super::{Clock, Residents};
         use crate::outfits::tests::{actor_forms, appearance_world, empty_world_data, equipped, game, OTHER};
@@ -5169,6 +5323,10 @@ mod tests {
         pub(super) const BOYD: u32 = 0x000F_0678;
 
         pub(super) fn frame(app: &mut App, world_root: Entity, state: (bool, Option<Entity>), door: bool, feet: [f32; 3]) -> (bool, Option<Entity>) {
+            frame_at(app, world_root, state, door, BOYD, (feet, 0.0), 1.0 / 60.0)
+        }
+
+        pub(super) fn frame_at(app: &mut App, world_root: Entity, state: (bool, Option<Entity>), door: bool, reference: u32, pose: ([f32; 3], f32), dt: f32) -> (bool, Option<Entity>) {
             app.world_mut()
                 .run_system_once(
                     move |mut commands: Commands,
@@ -5183,8 +5341,8 @@ mod tests {
                             super::super::hand_off_body(&mut commands, (&mut spawned, &mut root), 1.0);
                         }
                         let mut stats = crate::actors::ActorStats::default();
-                        let who = crate::nav::Who { reference: BOYD, base: crate::outfits::tests::OTHER.0, creature: false, scale: 1.0, strafe: false, air: false, jumped: false, at_once: true };
-                        crate::nav::show_actor(&mut commands, world_root, true, Some(&aw), None, &mut ahead, &mut stats, &mut parts, &mut models, &roots, &mut actors, who, (&mut spawned, &mut root), (feet, 0.0), false, 1.0 / 60.0).unwrap();
+                        let who = crate::nav::Who { reference, base: crate::outfits::tests::OTHER.0, creature: false, scale: 1.0, strafe: false, air: false, jumped: false, at_once: true };
+                        crate::nav::show_actor(&mut commands, world_root, true, Some(&aw), None, &mut ahead, &mut stats, &mut parts, &mut models, &roots, &mut actors, who, (&mut spawned, &mut root), pose, false, dt).unwrap();
                         (spawned, root)
                     },
                 )

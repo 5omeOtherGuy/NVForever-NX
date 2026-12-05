@@ -1189,7 +1189,7 @@ mod tests {
     fn the_dpad_up_and_down_move_the_selection() {
         assert_eq!(scroll_of(Control::Hotkey1), Some(-1));
         assert_eq!(scroll_of(Control::Hotkey3), Some(1));
-        assert_eq!(scroll_of(Control::Hotkey2), None);
+        assert_eq!(scroll_of(Control::AmmoSwap), None);
         assert_eq!(scroll_of(Control::Activate), None);
         // With no list showing, the hotkeys keep them.
         assert!(!holds_hotkey(Control::Hotkey1, false));

@@ -60,7 +60,8 @@
 //!   with the view level, as a player looking ahead at a short creature), `aimcorpse` (to the trunk of the
 //!   nearest ragdoll), `aimnpc` (the same, NPCs only),
 //!   `aimnpc=<share>` (at that share of the NPC's height, 0 feet to 1 top: the head or
-//!   legs for limb hits; `aimnpc=<share>@<n>` at that height over body part `n`'s centre,
+//!   legs for limb hits; `aimnpc=<share>:<ref>` the same at the placed NPC `<ref>` (FormID hex)
+//!   only, whatever stands nearer; `aimnpc=<share>@<n>` at that height over body part `n`'s centre,
 //!   e.g. the forehead of a leaning NPC whose head is off the body's middle), `aimpart=<n>` (at the nearest NPC's body part `n`, its index in
 //!   the NPC's BPTD, step C8), `aimref=<FormID hex>` (at the collision body of a placed
 //!   object, e.g. a bottle to shoot), `equip=<FormID hex>` (give one unless carried and
@@ -244,6 +245,8 @@ enum Press {
     AimCorpse,
     AimNpc,
     AimNpcAt(f32),
+    /// A share of one named NPC's height (`aimnpc=<share>:<ref>`).
+    AimNpcRef(f32, u32),
     /// A share of the NPC's height, over a body part's centre.
     AimNpcOver(f32, u8),
     AimPart(u8),
@@ -282,6 +285,8 @@ fn press(rest: &str) -> Result<Press, String> {
                 Press::Condition(p)
             } else if let Some((Ok(h), Ok(n))) = rest.strip_prefix("aimnpc=").and_then(|v| v.split_once('@')).map(|(h, n)| (h.trim().parse::<f32>(), n.trim().parse::<u8>())) {
                 Press::AimNpcOver(h, n)
+            } else if let Some((Ok(h), Ok(id))) = rest.strip_prefix("aimnpc=").and_then(|v| v.split_once(':')).map(|(h, r)| (h.trim().parse::<f32>(), u32::from_str_radix(r.trim().trim_start_matches("0x"), 16))) {
+                Press::AimNpcRef(h, id)
             } else if let Some(Ok(h)) = rest.strip_prefix("aimnpc=").map(|h| h.trim().parse::<f32>()) {
                 Press::AimNpcAt(h)
             } else if let Some(Ok(n)) = rest.strip_prefix("aimcreaturepart=").map(|n| n.trim().parse::<u8>()) {
@@ -674,9 +679,9 @@ fn keys_and_controls(
             Press::Jump => intent.jump = true,
             Press::Zoom(d) => control.distance = d.clamp(crate::control::MIN_DISTANCE, crate::control::MAX_DISTANCE),
             Press::Orbit(yaw, pitch) => {
-                control.orbit = crate::control::Orbit { yaw, pitch, held: true, moved: true, free: false };
+                control.orbit = crate::control::Orbit { yaw, pitch, held: true, moved: true, ..default() };
             }
-            Press::Release => control.orbit.held = false,
+            Press::Release => control.orbit = control.orbit.released(),
             Press::Fire => aids.fire_held = !aids.fire_held,
             Press::Reload => control.reload = true,
             Press::Lower => control.lowered = !control.lowered,
@@ -690,6 +695,7 @@ fn keys_and_controls(
             Press::AimCorpse => aim_at_nearest_corpse(&phys, &mut player, cross.as_ref()),
             Press::AimNpc => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), None),
             Press::AimNpcAt(h) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::Share(h))),
+            Press::AimNpcRef(h, r) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| id == r, Some(Aim::Share(h))),
             Press::AimNpcOver(h, n) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::ShareOver(h, n))),
             Press::AimPart(n) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::Part(n))),
             Press::AimCreaturePart(n) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACRE"), Some(Aim::Part(n))),
@@ -1145,6 +1151,7 @@ mod tests {
         assert_eq!(press("aimflat").unwrap(), Press::AimFlat);
         assert_eq!(press("aimnpc=0.9").unwrap(), Press::AimNpcAt(0.9));
         assert_eq!(press("aimnpc=0.95@0").unwrap(), Press::AimNpcOver(0.95, 0));
+        assert_eq!(press("aimnpc=0.92:000F5704").unwrap(), Press::AimNpcRef(0.92, 0x000F_5704));
         assert_eq!(press("aimref=0010A202").unwrap(), Press::AimRef(0x10A202));
         assert_eq!(press("aimpart=4").unwrap(), Press::AimPart(4));
         assert_eq!(press("aimcreaturepart=1").unwrap(), Press::AimCreaturePart(1));

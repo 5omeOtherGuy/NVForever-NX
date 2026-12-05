@@ -135,6 +135,12 @@ impl Default for SaveConfig {
 }
 
 impl SaveConfig {
+    /// No saves at all: no folder (a save by name fails, said so) and every autosave off
+    /// (a benchmark's play mode, `crate::BenchmarkRun`).
+    pub fn none() -> SaveConfig {
+        SaveConfig { dir: None, autosave_travel: false, autosave_fast_travel: false, autosave_wait: false, autosave_sleep: false, autosave_scripts: false }
+    }
+
     /// Saves in `dir`, every autosave switch on.
     pub fn with_dir(dir: Option<PathBuf>) -> SaveConfig {
         SaveConfig { dir, autosave_travel: true, autosave_fast_travel: true, autosave_wait: true, autosave_sleep: true, autosave_scripts: true }

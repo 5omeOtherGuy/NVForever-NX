@@ -112,7 +112,8 @@ const TICKS: f32 = 1000.0 / TICK.as_millis() as f32;
 /// (sent 20 times a second) 30 a second, drops and takes 10, a digest's items (one
 /// every few seconds, a crowded area's in several) 4, and the syncing screen's ask, the
 /// only effect a guest sends, one per 5 seconds: each ask makes the host send the
-/// guest's whole area again.]
+/// guest's whole area again; its blasts, a launcher's volley or a thrown handful, each
+/// with a water splash beside it (two items), a burst of 24 and 12 a second.]
 pub fn default_rate(kind: Kind) -> Option<Rate> {
     let r = |burst: f32, per_sec: f32| Some(Rate { burst, per_sec });
     let copies = |burst: f32, per_sec: f32| r(burst * COPIES as f32, per_sec * COPIES as f32);
@@ -131,6 +132,7 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Item(repl_kind::LOOSE) => r(20.0, 10.0),
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
         Kind::Item(repl_kind::EFFECTS) => r(1.0, 0.2),
+        Kind::Item(repl_kind::BLAST) => r(24.0, 12.0),
         Kind::Item(_) => None,
     }
 }
@@ -191,6 +193,11 @@ pub trait FormCheck: Send + Sync {
     /// WEAP, NOTE, CHIP, CMNY, IMOD; not one the data marks unplayable). By default every
     /// form passes.
     fn item(&self, form: u32) -> bool {
+        let _ = form;
+        true
+    }
+    /// An explosion record (EXPL). By default every form passes.
+    fn explosion(&self, form: u32) -> bool {
         let _ = form;
         true
     }
@@ -564,7 +571,7 @@ fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
         return Err(Reason::Bounds);
     }
     // The small enumerations and bit sets stay within what the protocol defines.
-    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL;
+    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU;
     if s.pipboy > 2 || s.attack_kind > attack::POWER_RIGHT || s.emote.phase > emote::ONCE || !(0.0..=EMOTE_T_MAX).contains(&s.emote.t) || s.more & !known_more != 0 {
         return Err(Reason::Bounds);
     }
@@ -803,7 +810,7 @@ mod tests {
             PlayerState { emote: EmoteState { phase: emote::ONCE + 1, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: -1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: EMOTE_T_MAX + 1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
-            PlayerState { more: 8, ..at(0.0, 0.0) },
+            PlayerState { more: 16, ..at(0.0, 0.0) },
             PlayerState { more: 0x80, ..at(0.0, 0.0) },
         ];
         for s in bad {

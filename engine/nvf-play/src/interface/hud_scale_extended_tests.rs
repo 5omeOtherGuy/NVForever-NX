@@ -141,3 +141,24 @@ fn actual_registered_hud_retains_main_legacy_list_and_migrates_its_named_values(
     }
     assert!(crate::menu_scale::legacy_menu("75%").is_empty(), "an unregistered legacy name is not guessed");
 }
+
+/// The HUD and menu scale rows take effect at the next start: each is marked so
+/// (`settings::set_applies_at_start`) exactly when its note says so.
+#[test]
+fn scale_rows_are_marked_as_applying_at_the_next_start_as_their_notes_say() {
+    let mut app = App::new();
+    register_hud_scale(&mut app, "Display");
+    register_android_hud_scale(&mut app, "Display");
+    crate::menu_scale::register(&mut app, "Display");
+    let settings = app.world().resource::<settings::Settings>();
+    let mut marked = Vec::new();
+    for row in settings.list() {
+        let says = settings::note_says_next_start(row.note);
+        assert_eq!(settings.applies_at_start(row.key), says, "{}: {:?}", row.key, row.note);
+        if says {
+            marked.push(row.key);
+        }
+    }
+    marked.sort_unstable();
+    assert_eq!(marked, [HUD_SCALE_KEY, crate::menu_scale::KEY, "ui-scale"]);
+}

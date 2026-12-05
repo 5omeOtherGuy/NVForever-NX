@@ -37727,11 +37727,11 @@ manual = "Open terrain-alpha-height-shots/terrain_parallax_ab_9s_a.png and _b.pn
 
 [[scenario]]
 name = "terrain-alpha-height-anti-tiling"
-source = "[design, #5135] engine/nvforever/src/terrain.rs \"Heights from a diffuse's alpha\" (`alpha_heights_wanted`), docs/spec-notes/pbr-materials.md \"Heights from a ground pack's diffuse alpha\": over the generated DXT5 diffuses with a height map in the alpha (NVF_PLAY_TEST_PBR_GROUND_PACK=alpha-height), started with Terrain parallax and Terrain anti-tiling both on: the aid's flip of the parallax row is asked for and refused (the row is greyed under anti-tiling); anti-tiling switched off, the loaded folded materials take alpha heights then, which they could not if they had been made with them, so none was read while anti-tiling was on"
-note = "parallax is flipped at 11 s (refused: greyed) and anti-tiling at 12 s, on the settings page"
+source = "engine/nvforever/src/terrain.rs (`alpha_heights_wanted`, tap-frozen Hex3 POM), docs/spec-notes/pbr-materials.md \"Heights from a ground pack's diffuse alpha\": over the generated DXT5 diffuses with a height map in the alpha (NVF_PLAY_TEST_PBR_GROUND_PACK=alpha-height), started with Terrain parallax and Terrain anti-tiling both on: alpha heights load immediately under anti-tiling; flipping parallax off on the settings page succeeds (no longer greyed) and releases the alpha heights; flipping anti-tiling off succeeds cleanly"
+note = "parallax is flipped off at 11 s (allowed alongside anti-tiling) and anti-tiling at 12 s, on the settings page"
 areas = ["renderer", "graphics", "terrain", "textures", "settings"]
 paths = [
-  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/settings.rs", "engine/nvf-assets/src/texture.rs",
+  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/terrain.wesl", "engine/nvforever/src/settings.rs", "engine/nvf-assets/src/texture.rs",
   "engine/nvf-assets/src/pbr_field/ground.rs", "engine/nvf-assets/src/pbr_field/ground/", "crates/nvf-settings-layout/src/lib.rs",
 ]
 env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", NVFOREVER_HOME = "terrain-alpha-height-anti-tiling-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "11:terrain-parallax,12:terrain-anti-tiling" }
@@ -37741,17 +37741,18 @@ timeout = 180
 expect = [
   { re = 'pbr ground pack: no sets; a diffuse for each landscape texture with the height map in its alpha', count = 1, label = "the generated alpha-height diffuses are in" },
   { re = 'terrain: the first 6 texture layers of a quadrant are folded into its base', label = "the GPU folds the layers, so folded materials are made" },
+  { re = 'terrain: first folded material with heights from diffuse alphas: [0-6] of [0-6] layers( and the base)? \(depth 0\.03\)', count = 1, label = "alpha heights load while anti-tiling is on" },
 ]
 order = [[
-  { text = "test aid NVF_PLAY_TEST_SETTINGS: terrain-parallax", label = "the aid asked for the parallax row's flip (refused: the forbid below)" },
+  { text = "test aid NVF_PLAY_TEST_SETTINGS: terrain-parallax", label = "the aid asked for the parallax row's flip" },
+  "settings: terrain-parallax off",
+  { re = 'terrain: heights from diffuse alphas off: [1-9]\d* folded quadrant materials changed', label = "switching parallax off under anti-tiling releases the alpha heights" },
   "settings: terrain-anti-tiling off",
   { re = 'terrain: anti-tiling off \(\d+ folded quadrant materials, [1-9]\d* changed\)', label = "the loaded folded materials flipped back" },
-  { re = 'terrain: heights from diffuse alphas on: [1-9]\d* folded quadrant materials changed, [1-9]\d* textures', label = "anti-tiling off: the materials take the alpha heights, which none held while it was on" },
 ]]
 forbid = [
-  { re = 'settings: terrain-parallax (on|off)', label = "the parallax row is greyed while anti-tiling is on: its flip is refused" },
   { text = "pbr ground pack: FAIL", label = "the ground pack was not written (terrain-alpha-height-anti-tiling)" },
-  { text = "Caught rendering error", label = "a rendering (validation) error with the alpha heights" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with simultaneous anti-tiling and alpha heights" },
   { text = "failed and will not be tried again", label = "a pipeline that failed for good (terrain-alpha-height-anti-tiling)" },
 ]
 

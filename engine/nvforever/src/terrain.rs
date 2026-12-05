@@ -617,15 +617,15 @@ pub struct TerrainLayersKey {
     /// near draw has them, so the colour cache holds what the near draw composes.
     pub surface_bake: bool,
     /// Parallax asked for and a height map to march (module notes, "Parallax"); never on a
-    /// bake copy, whose colour stays the unshifted surface's, and never with anti-tiling,
-    /// whose offset and turned reads the march does not share [design, #3322 review].
+    /// bake copy, whose colour stays the unshifted surface's. Works alongside anti-tiling via
+    /// tap-frozen Hex3 POM in `terrain.wesl`.
     pub parallax: bool,
 }
 
 impl From<&TerrainLayers> for TerrainLayersKey {
     fn from(l: &TerrainLayers) -> Self {
         let anti_tiling = l.anti_tiling && nvf_assets::terrain_sampling::repeat_valid(l.texture_repeat);
-        TerrainLayersKey { height_blend: l.height_blend, anti_tiling, surface_bake: l.surface_bake, parallax: l.parallax && !anti_tiling && !l.surface_bake && l.holds_heights() }
+        TerrainLayersKey { height_blend: l.height_blend, anti_tiling, surface_bake: l.surface_bake, parallax: l.parallax && !l.surface_bake && l.holds_heights() }
     }
 }
 
@@ -645,7 +645,7 @@ fn height_blend_def(descriptor: &mut RenderPipelineDescriptor, key: TerrainLayer
 /// draw the unshifted surface (module notes, "Parallax").
 fn parallax_def(descriptor: &mut RenderPipelineDescriptor, key: TerrainLayersKey) {
     use bevy::shader::ShaderDefVal;
-    if !key.parallax || key.surface_bake || key.anti_tiling || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+    if !key.parallax || key.surface_bake || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
         return;
     }
     if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -786,7 +786,7 @@ pub fn sync_parallax(graphics: Option<Res<crate::graphics::Graphics>>, mut mater
     if last.is_some() || want {
         let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
         info!(
-            "terrain: parallax {} ({} folded quadrant materials, {heights} with height maps, {} changed; anti-tiled and separately drawn layers stay unshifted)",
+            "terrain: parallax {} ({} folded quadrant materials, {heights} with height maps, {} changed; separately drawn layers stay unshifted)",
             if want { "on" } else { "off" },
             materials.len(),
             stale.len()
@@ -813,11 +813,9 @@ pub struct AlphaHeightSync {
 const ALPHA_HEIGHTS_FRAME: std::time::Duration = std::time::Duration::from_millis(3);
 
 /// Whether the heights in diffuse alphas are wanted (module notes, "Heights from a diffuse's
-/// alpha"): parallax asked for, and anti-tiling not applied, which it is where it is asked for
-/// and the texture repeat `repeat` can place its reads, as [`TerrainLayersKey`] has it (the
-/// march never runs under it, so they would be read and held for nothing) [design, #5135].
-fn alpha_heights_wanted(parallax: bool, anti_tiling: bool, repeat: f32) -> bool {
-    parallax && !(anti_tiling && nvf_assets::terrain_sampling::repeat_valid(repeat))
+/// alpha"): whenever parallax is asked for, including alongside anti-tiling (tap-frozen Hex3 POM).
+fn alpha_heights_wanted(parallax: bool, _anti_tiling: bool, _repeat: f32) -> bool {
+    parallax
 }
 
 /// [`alpha_heights_wanted`] by the settings and the texture repeat (0 without
@@ -2848,11 +2846,10 @@ mod tests {
         assert!(!TerrainLayersKey::from(&flat).parallax);
         // The mesh terrain blend's bake copy keeps the unshifted surface.
         assert!(!TerrainLayersKey::from(&TerrainLayers { surface_bake: true, ..mapped.clone() }).parallax);
-        // #3322 review: never with anti-tiling, whose taps the march does not share; a repeat
-        // that cannot place anti-tiling leaves parallax on.
+        // Anti-tiling and parallax run together via tap-frozen Hex3 POM.
         let anti = TerrainLayers { anti_tiling: true, texture_repeat: 256.0, ..mapped.clone() };
-        assert_eq!(TerrainLayersKey::from(&anti), TerrainLayersKey { height_blend: false, anti_tiling: true, surface_bake: false, parallax: false });
-        assert_eq!(TerrainLayersUniform::from(&anti).counts.w, FEATURE_ANTI_TILING);
+        assert_eq!(TerrainLayersKey::from(&anti), TerrainLayersKey { height_blend: false, anti_tiling: true, surface_bake: false, parallax: true });
+        assert_eq!(TerrainLayersUniform::from(&anti).counts.w, FEATURE_ANTI_TILING | FEATURE_PARALLAX);
         assert!(TerrainLayersKey::from(&TerrainLayers { anti_tiling: true, texture_repeat: 0.0, ..mapped.clone() }).parallax);
         // The pipeline: the main pass only, and only with the key.
         let key = |parallax: bool, surface_bake: bool| TerrainLayersKey { height_blend: false, anti_tiling: false, surface_bake, parallax };
@@ -2869,7 +2866,7 @@ mod tests {
         assert!(!has(&d), "never on a bake copy");
         let mut d = main();
         parallax_def(&mut d, TerrainLayersKey { anti_tiling: true, ..key(true, false) });
-        assert!(!has(&d), "never with anti-tiling");
+        assert!(has(&d), "simultaneous anti-tiling + parallax enables TERRAIN_PARALLAX");
         let mut prepass = main();
         prepass.vertex.shader_defs.push("PREPASS_PIPELINE".into());
         parallax_def(&mut prepass, key(true, false));
@@ -3349,10 +3346,8 @@ mod tests {
             assert_eq!(found, [true, true, false, false, false], "switch {on}");
         }
         assert_eq!(app.world().resource::<TerrainCache>().base_marches.len(), 5);
-        // #5135: anti-tiling, where it applies, never marches, so no height is read from an
-        // alpha: the loaded materials let go of theirs (the authored one stays) and keep the
-        // parallax switch's own state, and a new material is made without; turned off again,
-        // they come back and the materials march.
+        // Anti-tiling and parallax run simultaneously (tap-frozen Hex3 POM), so alpha heights
+        // stay loaded and marched when anti-tiling is toggled on or off.
         let anti_tiling = |app: &mut App, on: bool| {
             app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = on;
             for _ in 0..8 {
@@ -3369,24 +3364,13 @@ mod tests {
         set(&mut app, true);
         assert_eq!((state(&app, &both), state(&app, &alone)), ((0b011, 0b010, true), (0b010, 0b010, true)));
         anti_tiling(&mut app, true);
-        assert_eq!((state(&app, &both), state(&app, &alone), state(&app, &base)), ((0b001, 0, false), (0, 0, false), (0, 0, false)), "anti-tiled: the alpha heights let go");
+        assert_eq!((state(&app, &both), state(&app, &alone), state(&app, &base)), ((0b011, 0b010, true), (0b010, 0b010, true), (1 << BASE_HEIGHT, 1 << BASE_HEIGHT, true)), "anti-tiled: alpha heights stay active for Hex3 POM");
         assert!(switch_kept(&app, &both) && switch_kept(&app, &alone) && switch_kept(&app, &base), "the parallax switch's own state kept");
-        assert!(!alpha_of(&mut app, "deep"), "a new material reads none");
+        assert!(alpha_of(&mut app, "deep"), "a new anti-tiled material still reads alpha heights");
         anti_tiling(&mut app, false);
-        assert_eq!((state(&app, &both), state(&app, &alone)), ((0b011, 0b010, true), (0b010, 0b010, true)), "anti-tiling off: back, and marched");
+        assert_eq!((state(&app, &both), state(&app, &alone)), ((0b011, 0b010, true), (0b010, 0b010, true)), "anti-tiling off: still marched");
         assert_eq!(state(&app, &base), (1 << BASE_HEIGHT, 1 << BASE_HEIGHT, true));
         assert!(alpha_of(&mut app, "deep"));
-        // A texture repeat that cannot place the anti-tiled reads keeps the ordinary ones,
-        // and the march: the heights stay.
-        app.world_mut().resource_mut::<TerrainSettings>().tile = 0.0;
-        anti_tiling(&mut app, true);
-        assert_eq!(state(&app, &alone).1, 0b010, "no anti-tiling at repeat 0: the alpha height kept");
-        assert!(alpha_of(&mut app, "deep"));
-        app.world_mut().resource_mut::<TerrainSettings>().tile = 256.0;
-        for _ in 0..8 {
-            app.update();
-        }
-        assert_eq!(state(&app, &alone), (0, 0, false), "the repeat valid again: anti-tiling applies, the height goes");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3426,12 +3410,12 @@ mod tests {
         assert_eq!(census(&cache), (0, 0, 0));
     }
 
-    /// #5135: the alpha heights are wanted with parallax on, unless anti-tiling applies (asked
-    /// for, and a texture repeat that places its reads: [`TerrainLayersKey`]'s own rule).
+    /// The alpha heights are wanted whenever parallax is on, including under anti-tiling
+    /// (tap-frozen Hex3 POM marches them alongside anti-tiling).
     #[test]
     fn alpha_heights_are_wanted_only_where_the_march_can_run() {
         assert!(alpha_heights_wanted(true, false, 256.0));
-        assert!(!alpha_heights_wanted(true, true, 256.0), "anti-tiling applies: no march");
+        assert!(alpha_heights_wanted(true, true, 256.0), "anti-tiling + parallax both march");
         assert!(alpha_heights_wanted(true, true, 0.0) && alpha_heights_wanted(true, true, f32::NAN), "no repeat to place the reads: no anti-tiling, the march runs");
         assert!(!alpha_heights_wanted(false, false, 256.0) && !alpha_heights_wanted(false, true, 0.0), "parallax off: never");
         for (parallax, anti_tiling, repeat) in [(true, false, 256.0), (true, true, 256.0), (true, true, 0.0), (false, true, 256.0)] {

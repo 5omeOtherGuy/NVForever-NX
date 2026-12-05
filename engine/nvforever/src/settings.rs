@@ -1646,12 +1646,12 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         ),
         // #3322: needs Authored materials (nvf_settings_layout NEEDS, for the next start) and
         // the run's state of it (`parallax_status`), whose height maps it draws; switched
-        // while the game runs (terrain.rs `sync_parallax`). Greyed while anti-tiling is on,
-        // under which the march never runs (#5135; NEEDS_CHOICE, `parallax_status`).
+        // while the game runs (terrain.rs `sync_parallax`). Runs alongside anti-tiling via
+        // tap-frozen Hex3 POM.
         (
             "terrain-parallax",
             "Terrain parallax",
-            "On: ground with height maps (textures\\pbr\\ sets or a ground pack's diffuse alpha) shows depth near you, for some GPU time. Not with anti-tiling.",
+            "On: ground with height maps (textures\\pbr\\ sets or a ground pack's diffuse alpha) shows depth near you, for some GPU time. Works with anti-tiling.",
             "--graphics-only",
             |w| w.resource::<Graphics>().terrain_parallax,
             |w, on| w.resource_mut::<Graphics>().terrain_parallax = on,
@@ -1792,8 +1792,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     nvf_play::settings::set_needs_in_game(app, "eye-adaptation", |w| eye_status(w.get_resource::<Graphics>().is_some_and(|g| g.glow), nvf_assets::authored::physical_pbr()));
     nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| {
         let g = w.get_resource::<Graphics>();
-        // By the anti-tiling switch alone: it differs from where anti-tiling applies only with the test argument `--terrain-tile 0`.
-        parallax_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_anti_tiling))
+        parallax_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials))
     });
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
@@ -1855,13 +1854,10 @@ fn air_strength_slider() -> Slider {
 /// saved value (`row`, which the launcher's NEEDS rule follows for the next start): free
 /// while the run has authored materials, even with the row turned off for the next start
 /// (the height maps stay loaded); greyed with a restart note while the row is on but the run
-/// started without them; the NEEDS words while both are off [design, #3322 review]. Then,
-/// in the shared rules' order (NEEDS before NEEDS_CHOICE), greyed while Terrain anti-tiling
-/// is on (`anti_tiling`), under which the march never runs: this rule is read instead of the
-/// shared ones, so it says that itself [design, #5135].
-pub(crate) fn parallax_status(session: bool, row: bool, anti_tiling: bool) -> Option<&'static str> {
+/// started without them; the NEEDS words while both are off [design, #3322 review].
+pub(crate) fn parallax_status(session: bool, row: bool) -> Option<&'static str> {
     match (session, row) {
-        (true, _) => anti_tiling.then_some(PARALLAX_ANTI_TILING),
+        (true, _) => None,
         (false, true) => Some(PARALLAX_RESTART),
         (false, false) => Some(PARALLAX_NEEDS),
     }
@@ -1880,9 +1876,6 @@ pub(crate) const EYE_NEEDS: &str = "Needs Light Glow (HDR).";
 
 /// The NEEDS words of the Terrain parallax row (nvf_settings_layout `NEEDS`).
 pub(crate) const PARALLAX_NEEDS: &str = "Needs Authored Materials.";
-
-/// The NEEDS_CHOICE words of the Terrain parallax row while anti-tiling is on (#5135).
-pub(crate) const PARALLAX_ANTI_TILING: &str = "Not with Terrain anti-tiling.";
 
 /// What the Terrain parallax row says while Authored materials waits for the next start.
 pub(crate) const PARALLAX_RESTART: &str = "After a restart (Authored Materials)";
@@ -3776,20 +3769,16 @@ dlss-model=Preset K
     /// #3322 review: in the game the Terrain parallax row follows the run's Authored
     /// materials state, not the row's saved value (the launcher's NEEDS rule, for the next
     /// start): free while the run has them, even with the row turned off; greyed with a
-    /// restart note while the row is on but the run started without them. #5135: greyed
-    /// while Terrain anti-tiling is on, after the Authored materials words, as the shared
-    /// rules have it.
+    /// restart note while the row is on but the run started without them. Works alongside
+    /// Terrain anti-tiling without greying.
     #[test]
     fn the_terrain_parallax_row_follows_this_runs_authored_materials() {
-        assert_eq!(parallax_status(true, true, false), None);
-        assert_eq!(parallax_status(true, false, false), None, "turned off for the next start: still drawn this run");
-        assert_eq!(parallax_status(false, true, false), Some(PARALLAX_RESTART));
-        assert_eq!(parallax_status(false, false, false), Some(PARALLAX_NEEDS));
-        assert_eq!(parallax_status(true, true, true), Some(PARALLAX_ANTI_TILING), "no march under anti-tiling");
-        assert_eq!(parallax_status(false, false, true), Some(PARALLAX_NEEDS), "the Authored materials words first");
-        assert_eq!(parallax_status(false, true, true), Some(PARALLAX_RESTART));
+        assert_eq!(parallax_status(true, true), None);
+        assert_eq!(parallax_status(true, false), None, "turned off for the next start: still drawn this run");
+        assert_eq!(parallax_status(false, true), Some(PARALLAX_RESTART));
+        assert_eq!(parallax_status(false, false), Some(PARALLAX_NEEDS));
         let shared: Vec<_> = nvf_play::settings_layout::needs("terrain-parallax").iter().map(|r| (r.parent, r.choices, r.why)).collect();
-        assert_eq!(shared, [("authored-materials", &[][..], PARALLAX_NEEDS), ("terrain-anti-tiling", &["Off"][..], PARALLAX_ANTI_TILING)], "the same words and order as the shared rules");
+        assert_eq!(shared, [("authored-materials", &[][..], PARALLAX_NEEDS)], "the same words and order as the shared rules");
         assert!(PARALLAX_RESTART.len() <= 40);
         let mut app = rows_app();
         let i = row(&app, "terrain-parallax");
@@ -3798,7 +3787,7 @@ dlss-model=Preset K
         app.world_mut().resource_mut::<Graphics>().authored_materials = false;
         assert_eq!(status(&app), None, "the saved row off does not grey it while this run has them");
         app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = true;
-        assert_eq!(status(&app), Some(PARALLAX_ANTI_TILING), "greyed with anti-tiling on");
+        assert_eq!(status(&app), None, "stays available alongside anti-tiling");
         app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = false;
         assert_eq!(status(&app), None);
         let note = app.world().resource::<nvf_play::settings::Settings>().list()[i].note;

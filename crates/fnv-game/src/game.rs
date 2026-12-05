@@ -8329,10 +8329,11 @@ impl<'a> Game<'a> {
 
     /// Dispatch a function by opcode (scripts and conditions share it).
     pub fn call_function(&mut self, ctx: &Ctx, args: &[ArgValue]) -> Value {
-        self.call_function_with_seconds(ctx, args, None)
+        self.dispatch_function(ctx, args, None).unwrap_or(Value::ZERO)
     }
 
-    fn call_function_with_seconds(&mut self, ctx: &Ctx, args: &[ArgValue], seconds: Option<f64>) -> Value {
+    /// Trace each call and return this invocation's own result to its caller.
+    pub(crate) fn dispatch_function(&mut self, ctx: &Ctx, args: &[ArgValue], seconds: Option<f64>) -> Result<Value, String> {
         let data = self.data;
         let name = || data.table.get(ctx.opcode).map(|f| f.name.clone()).unwrap_or_else(|| format!("0x{:04X}", ctx.opcode));
         // A console function (a number of ours, no opcode of the game's) by the function's catalogue name.
@@ -8346,11 +8347,11 @@ impl<'a> Game<'a> {
                 let r = elapsed.map_or_else(|| f(self, ctx, &Args(args)), |dt| Ok(Value::Num(dt)));
                 self.call_result(ctx, r, functions::end_unread(outer))
             }
-            Some(Kind::NoOp(_)) => Value::ZERO,
+            Some(Kind::NoOp(_)) => Ok(Value::ZERO),
             Some(Kind::Stub(_)) => {
                 *self.stubbed.entry(ctx.opcode).or_default() += 1;
                 self.stub_note(ctx, args);
-                Value::ZERO
+                Ok(Value::ZERO)
             }
             None => {
                 *self.unhandled.entry(ctx.opcode).or_default() += 1;
@@ -8359,14 +8360,14 @@ impl<'a> Game<'a> {
                     tracing::debug!(opcode = ctx.opcode, name = %n, unit = %ctx.unit, "unhandled script function");
                     self.emit(EventKind::Unhandled { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string() });
                 }
-                Value::ZERO
+                Ok(Value::ZERO)
             }
         }
     }
 
     /// A function's result: an error traced as `CallFailed`, the arguments it could not
     /// read in a call that succeeded as `ArgUnread` (`functions::Unread`).
-    fn call_result(&mut self, ctx: &Ctx, r: Result<Value, String>, unread: Vec<functions::Unread>) -> Value {
+    fn call_result(&mut self, ctx: &Ctx, r: Result<Value, String>, unread: Vec<functions::Unread>) -> Result<Value, String> {
         let data = self.data;
         let name = || data.table.get(ctx.opcode).map(|f| f.name.clone()).unwrap_or_else(|| format!("0x{:04X}", ctx.opcode));
         match r {
@@ -8385,12 +8386,12 @@ impl<'a> Game<'a> {
                         });
                     }
                 }
-                v
+                Ok(v)
             }
             Err(e) => {
                 let n = name();
-                self.emit(EventKind::CallFailed { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string(), error: e });
-                Value::ZERO
+                self.emit(EventKind::CallFailed { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string(), error: e.clone() });
+                Err(e)
             }
         }
     }
@@ -9144,7 +9145,7 @@ impl Host for Exec<'_, '_> {
             inst: self.inst_key(),
             in_condition: false,
         };
-        Ok(self.game.call_function_with_seconds(&ctx, args, self.seconds))
+        Ok(self.game.dispatch_function(&ctx, args, self.seconds).unwrap_or(Value::ZERO))
     }
 
     fn no_reference_call(&mut self, name: &str, on: Option<Value>, call: &fnv_script::ir::XCall) {

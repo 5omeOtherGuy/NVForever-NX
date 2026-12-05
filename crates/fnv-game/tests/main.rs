@@ -33,6 +33,7 @@ mod combat_blocks;
 mod combat_lines_data;
 mod combat_transitions;
 mod companion_wheel;
+mod console_call_words_nested_error;
 mod container_anim_playing;
 mod container_sound_getters;
 mod crime;

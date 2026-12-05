@@ -566,7 +566,7 @@ enum Act {
     /// The Co-op screen's Lobby button, the Lobby menu's tabs and its rows (the n-th of
     /// `crate::lobby_settings::ROWS`).
     Lobby,
-    LobbyTabAct(LobbyTab),
+    Pane(LobbyTab),
     Setting(usize),
 }
 
@@ -616,7 +616,7 @@ fn tab_rows<'a>(screen: &'a LobbyScreen, state: &LobbyState, tab: LobbyTab) -> V
 /// (greyed ones are not buttons), a guest's Quest Sync and Questlines on Progression, Emotes
 /// on Social, then Back.
 fn option_acts(screen: &LobbyScreen, state: &LobbyState) -> Vec<Act> {
-    let mut v: Vec<Act> = LobbyTab::ALL.map(Act::LobbyTabAct).to_vec();
+    let mut v: Vec<Act> = LobbyTab::ALL.map(Act::Pane).to_vec();
     let tab = screen.lobby_tab;
     if tab == LobbyTab::Progression && state.guest && screen.sync.guest {
         v.extend([Act::QuestSync, Act::Questlines]);
@@ -952,7 +952,7 @@ fn input(
                     if screen.mode != Some(Mode::Options) {
                         screen.open(Mode::Options);
                     }
-                    take(&mut screen, &state, Act::LobbyTabAct(tab), &mut asks);
+                    take(&mut screen, &state, Act::Pane(tab), &mut asks);
                 }
                 None => warn!("NVF_PLAY_TEST_LOBBY: tab={t:?}: expected gameplay, progression or social"),
             }
@@ -1186,7 +1186,7 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
             screen.open(Mode::Options);
             screen.lobby_tab = tab;
         }
-        Act::LobbyTabAct(t) => {
+        Act::Pane(t) => {
             screen.lobby_tab = t;
             screen.selected = LobbyTab::ALL.iter().position(|x| *x == t).unwrap_or(0);
         }
@@ -1559,7 +1559,7 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
     use Piece::*;
     let tab = screen.lobby_tab;
     v.push(Title(tr("Lobby").into()));
-    v.push(Bar(LobbyTab::ALL.iter().map(|&t| (Act::LobbyTabAct(t), tr(t.section()).to_string(), t == tab)).collect()));
+    v.push(Bar(LobbyTab::ALL.iter().map(|&t| (Act::Pane(t), tr(t.section()).to_string(), t == tab)).collect()));
     let rows = tab_rows(screen, state, tab);
     let mut why: Vec<&'static str> = Vec::new();
     for r in rows.iter().filter_map(|r| r.locked) {
@@ -1568,7 +1568,7 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
         }
     }
     for w in &why {
-        v.push(Line(tr(*w).into(), Shade::Dim));
+        v.push(Line(tr(w).into(), Shade::Dim));
     }
     if tab == LobbyTab::Progression && state.guest {
         if screen.sync.guest {
@@ -2482,7 +2482,7 @@ mod tests {
         // No character yet (the view says nothing): no rows.
         assert_eq!(acts(&opened(Mode::Host), &state), vec![Act::Leave, Act::Lobby, Act::Back]);
         let mut screen = guest_screen(Some(true), &[]);
-        assert_eq!(acts(&screen, &state), [LobbyTab::ALL.map(Act::LobbyTabAct).to_vec(), vec![Act::QuestSync, Act::Questlines, Act::Back]].concat());
+        assert_eq!(acts(&screen, &state), [LobbyTab::ALL.map(Act::Pane).to_vec(), vec![Act::QuestSync, Act::Questlines, Act::Back]].concat());
         assert!(pieces(&screen, &state).contains(&Piece::Button(Act::QuestSync, "Quest Sync: On".into())));
         assert_eq!(sync_press(&mut screen, &state, Act::QuestSync), Some(Some(LobbyRequest::QuestSync(false))));
         let mut off = guest_screen(Some(false), &[]);
@@ -2623,7 +2623,7 @@ mod tests {
         let state = LobbyState::default();
         let mut host = opened(Mode::Options);
         host.rows = view_of(&LobbySettings::default(), false);
-        let tabs = LobbyTab::ALL.map(Act::LobbyTabAct).to_vec();
+        let tabs = LobbyTab::ALL.map(Act::Pane).to_vec();
         // Gameplay.
         let rows: Vec<&str> = acts(&host, &state).into_iter().map(key).filter(|k| !k.is_empty()).collect();
         assert_eq!(rows, ["friendly-fire", "kill-in-conversation", "coop-ask"]);

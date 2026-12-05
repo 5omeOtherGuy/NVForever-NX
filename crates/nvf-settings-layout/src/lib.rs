@@ -174,7 +174,7 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
     // a co-op game uses: the name tags (their switch first, its two distances right after),
-    // (the host's lobby choices are the Lobby settings page's rows, not here).
+    // (the host's lobby choices are rows of the Lobby menu, not here).
     section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far"]),
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),

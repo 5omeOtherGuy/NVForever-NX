@@ -128,28 +128,34 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`. All three are greyed while the
 Co-op switch is off. Their entries are in [settings-reference](../settings-reference.md).
 
-## The Lobby page (pause menu)
+## The Lobby menu (Co-op screen)
 
-With Co-op on, the pause menu has a **Lobby** entry between Co-op and Photo Mode
-(`crate::lobby::Mode::Options`; smoke `coop-lobby-page`). It holds the options of the session
-that are not the connection's or the screen's:
+With Co-op on, the Co-op screen has a **Lobby** button directly under its Co-op switch (above Add
+Player 2 and the lobby's own choices), also for a guest in a lobby. It opens the Lobby menu
+(`crate::lobby::Mode::Options`; smoke `coop-lobby-page`, `coop-lobby-settings-page`), one menu with
+three tabs; Back returns to the Co-op screen. What is on each tab is a row of the table in
+`nvf_play::lobby_settings` (one place to add a setting):
 
-- **Emotes**: the wheel's eight slots, a slot then its emote (each player's own, kept in their
-  home: `crate::emotes::EmoteSlots`).
-  The list of emotes for a slot scrolls with the cursor (Up/Down, Page Up/Down, Home/End, the mouse
-  wheel; the window always holds the cursor), marks the emote now in the slot "(this slot)" and
-  any other slot that has an emote (choosing it swaps the two); one press assigns and returns to
-  the slots, Back/Esc steps out one level.
-- **Progression**: a guest's Quest Sync and Questlines (each player's own: whether the host's
-  quest progress also counts in their own save). The host has none to set: its game is the
-  shared one.
-- **Lobby settings** (button on this page and on the Co-op screen): the host's choices for the
-  session have a page of their own, laid out like the Settings page, kept in `coop-lobby.ini` beside
-  `NVForever.ini` so they stay as they are after a lobby closes (`nvf_play::lobby_settings`; a guest's
-  page shows the host's values, sent in `Effect::Lobby`, read-only). They are: friendly fire (off by
-  default), players can kill NPCs in conversation (`kill-in-conversation`, the host's rule), extra
-  co-op games, asking before players join, and the guest's own answer to the quest sharing question.
-  The three that used to be Settings rows start from their old `[Settings]` line, once.
+- **Gameplay** (the host's): friendly fire (off by default), players can kill NPCs in conversation
+  (`kill-in-conversation`), asking before players join.
+- **Progression**: a guest's own switch, Quest Sync (and its Questlines): whether the host's quest progress
+  also counts in the guest's own save (`quest-sync`; a guest in a lobby with a character has it as the Quest
+  Sync button, the same answer). It does nothing for the host of an open lobby and is greyed there. The rest
+  of Progression is the host's (party mode lands here as a host row of its own, which does not need the
+  guest's switch).
+- **Social**: **Emotes** (the wheel's eight slots, a slot then its emote, each player's own, kept in their
+  home: `crate::emotes::EmoteSlots`; the list scrolls with the cursor (Up/Down, Page Up/Down, Home/End,
+  the mouse wheel), marks the emote now in the slot "(this slot)" and any other slot that has an emote
+  (choosing it swaps the two); one press assigns and returns to the slots, Back/Esc steps out one level),
+  and the host's games options (extra co-op games). Future settings go here.
+
+Who changes what: the host edits Gameplay, Progression and Social's games options; they are kept in
+`coop-lobby.ini` beside `NVForever.ini` so they stay as they are after a lobby closes, and new lobbies start
+from them (`nvf_play::lobby_settings`). A guest sees the host's values there, read-only and greyed with "Set by
+the host." (sent in `Effect::Lobby`). A guest changes exactly two things, both saved in its own home the same
+way: its progression switch (`coop-lobby.ini`) and its emotes (`emote-slots.txt`). Voice chat and the name
+tags stay where they are (the Settings page). The rows that used to be Settings rows (killing in
+conversation, extra games, asking before joining) start from their old `[Settings]` line, once.
 - **Extra co-op games** (`extra-coop-games`, off by default): the host's switch for every game NVForever
   adds that the original does not have (today, player against player
   Caravan; later table and wheel games). The host's choice counts for the party: the host sends it

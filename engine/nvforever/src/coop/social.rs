@@ -244,6 +244,7 @@ impl GameRule for Companions {
         if table != 0 {
             return Verdict::Drop(Reason::Rule("companions: not for the host"));
         }
+        let item_ok = |item: u32| item != 0 && ctx.forms.is_none_or(|f| f.item(item));
         let actor = match m {
             C::Line { actor, info } if info != 0 => actor,
             C::Wheel { actor, command }
@@ -251,12 +252,24 @@ impl GameRule for Companions {
             {
                 actor
             }
-            C::Stimpak { actor, item } if item != 0 => actor,
+            C::Stimpak { actor, item } | C::Spent { actor, item, .. } if item_ok(item) => actor,
+            C::InvOpen { actor } => actor,
+            // The moves are of at least one and of items the game has: what the companion
+            // holds and what it may be given is the host's game's to judge.
+            C::InvMoves { actor, moves }
+                if !moves.is_empty()
+                    && moves.len() <= fnv_game::coop_companions::MOVES_MAX
+                    && moves.iter().all(|&(item, count, _)| count >= 1 && item_ok(item)) =>
+            {
+                actor
+            }
             // What the guest is: no actor, within bounds when it parses.
             C::Stats { .. } => return Verdict::Accept,
-            C::Line { .. } | C::Wheel { .. } | C::Stimpak { .. } => {
-                return Verdict::Drop(Reason::Bounds)
-            }
+            C::Line { .. }
+            | C::Wheel { .. }
+            | C::Stimpak { .. }
+            | C::Spent { .. }
+            | C::InvMoves { .. } => return Verdict::Drop(Reason::Bounds),
             _ => return Verdict::Drop(Reason::Rule("companions: only the host tells the party")),
         };
         if actor == 0 {
@@ -298,7 +311,7 @@ pub(super) fn host_rules(open: Open) -> Actions {
         game::COMPANION,
         Rate {
             burst: 6.0,
-            per_sec: 2.0,
+            per_sec: 3.0,
         },
         Box::new(Companions),
     );
@@ -563,12 +576,79 @@ mod tests {
                 0,
                 C::Stimpak {
                     actor: boone,
-                    item: 0x0015_0000
+                    item: 0x150
                 }
             ),
             Verdict::Accept,
             "a stimpak on a placed companion"
         );
+        assert_eq!(
+            ask(0, C::InvOpen { actor: boone }),
+            Verdict::Accept,
+            "open the companion's inventory"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::InvMoves {
+                    actor: boone,
+                    moves: vec![(0x150, 2, true), (0x151, 1, false)]
+                }
+            ),
+            Verdict::Accept,
+            "a take and a give"
+        );
+        for moves in [
+            vec![],
+            vec![(0x150, 0, true)],
+            vec![(0, 1, false)],
+            vec![(0x150, 1, true); fnv_game::coop_companions::MOVES_MAX + 1],
+        ] {
+            assert_eq!(
+                ask(
+                    0,
+                    C::InvMoves {
+                        actor: boone,
+                        moves
+                    }
+                ),
+                Verdict::Drop(Reason::Bounds),
+                "no moves, none of an item, no item, too many"
+            );
+        }
+        assert_eq!(
+            ask(
+                0,
+                C::Spent {
+                    actor: boone,
+                    item: 0x150,
+                    ok: true
+                }
+            ),
+            Verdict::Accept,
+            "the guest's game says it spent the item"
+        );
+        for m in [
+            C::Spend {
+                actor: boone,
+                item: 0x150,
+            },
+            C::InvList {
+                actor: boone,
+                open: true,
+                items: vec![],
+            },
+            C::InvRefused {
+                actor: boone,
+                moves: vec![],
+            },
+        ] {
+            assert_eq!(
+                ask(0, m),
+                Verdict::Drop(Reason::Rule("companions: only the host tells the party")),
+                "the host's to tell"
+            );
+        }
         assert_eq!(
             ask(
                 0,

@@ -134,6 +134,10 @@ pub fn trait_codes() -> Vec<u16> {
 
 /// Perks a guest tells the host at most.
 pub const PERKS_MAX: usize = 64;
+/// The most kinds of item one inventory list carries, and the most moves one message does
+/// [design: a companion's pack is dozens of kinds; a list is 6 bytes an item].
+pub const INVENTORY_MAX: usize = 120;
+pub const MOVES_MAX: usize = 16;
 
 impl Traits {
     /// What a guest said, kept within the game's ranges (S.P.E.C.I.A.L. 1-10, skills 0-100,
@@ -179,6 +183,26 @@ pub fn carry_perk_changes(host: &mut BTreeMap<FormId, u8>, before: &BTreeMap<For
     }
 }
 
+/// Which of a guest's `moves` in its companion's inventory menu the host may do, in order,
+/// the companion holding `held` of each item to begin with: a move is of at least one, at
+/// most [`MOVES_MAX`] are taken, and a take is of what the companion holds then (the
+/// moves before it counted).
+pub fn judge_moves(mut held: BTreeMap<FormId, i32>, moves: &[(FormId, u16, bool)]) -> Vec<bool> {
+    moves
+        .iter()
+        .enumerate()
+        .map(|(i, &(item, count, take))| {
+            let n = i32::from(count);
+            let have = held.entry(item).or_insert(0);
+            if i >= MOVES_MAX || n < 1 || (take && *have < n) {
+                return false;
+            }
+            *have += if take { -n } else { n };
+            true
+        })
+        .collect()
+}
+
 /// What a companion's leader's coming or going asks the game to do ([`Roster::step`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -213,6 +237,8 @@ pub enum Refusal {
     NoSuchCommand,
     /// The leader's character is not known to the host yet.
     UnknownLeader,
+    /// The guest's game says it holds no such item.
+    NoItem,
 }
 
 impl std::fmt::Display for Refusal {
@@ -227,6 +253,7 @@ impl std::fmt::Display for Refusal {
             Refusal::NotHired => "the companion did not join (the party is full, or it will not)",
             Refusal::NoSuchCommand => "no such command for a guest",
             Refusal::UnknownLeader => "the leader is not known yet",
+            Refusal::NoItem => "the player has no such item",
         })
     }
 }
@@ -415,8 +442,11 @@ impl Roster {
 /// What a guest asks the host for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// The guest used a stimpak (`item`, taken from its own items) on this companion.
+    /// The guest would use this stimpak (or scrap) of its own on this companion: the host
+    /// checks, has the guest's game spend it, and heals.
     Stimpak { actor: FormId, item: FormId },
+    /// The guest opens this companion's inventory.
+    Inventory { actor: FormId },
     /// The guest picked this companion's line.
     Line { actor: FormId, info: FormId },
     /// The guest gave this companion a wheel command (`Command::id`).
@@ -751,24 +781,66 @@ impl Game<'_> {
         Ok(())
     }
 
-    /// `leader` used `item` on its companion `actor` from its own items: a stimpak (or, for a
-    /// robot under the Scrap Metal tweak, the scrap), which the guest's game took from the
-    /// guest. The host checks the leader, the reach and that the item is one the wheel's
-    /// button takes, then heals as the wheel does.
-    pub fn coop_stimpak(&mut self, leader: CharacterId, actor: FormId, item: FormId) -> Result<(), Refusal> {
+    /// The companion `actor` of `leader` is its own and within reach.
+    fn coop_leads_within_reach(&self, leader: CharacterId, actor: FormId) -> Result<(), Refusal> {
         if self.coop_party.leader_of(actor) != Some(leader) {
             return Err(Refusal::NotYours);
         }
         if !self.present(actor) || !self.coop_in_reach(leader, actor) {
             return Err(Refusal::OutOfReach);
         }
+        Ok(())
+    }
+
+    /// `leader` would use `item` of its own on its companion `actor`: a stimpak (or, for a
+    /// robot under the Scrap Metal tweak, the scrap). The host checks everything it sees
+    /// (the leader, the reach, that the item is one the wheel's button takes, that the
+    /// companion is hurt); that the guest holds the item is its game's to say, for the
+    /// items of a guest are in its own save: the host has the guest's game spend it
+    /// ([`Game::coop_spend_item`]) before it heals ([`Game::coop_stimpak`]).
+    pub fn coop_stimpak_check(&mut self, leader: CharacterId, actor: FormId, item: FormId) -> Result<(), Refusal> {
+        self.coop_leads_within_reach(leader, actor)?;
+        if !self.coop_stimpak_item(actor, item) {
+            return Err(Refusal::NoSuchCommand);
+        }
+        let (now, full) = self.health_now_and_full(actor);
+        if now >= full {
+            return Err(Refusal::NoSuchCommand);
+        }
+        Ok(())
+    }
+
+    fn coop_stimpak_item(&self, actor: FormId, item: FormId) -> bool {
         let scrap = self.tweaks.robots_heal_with_scrap
             && self.data.by_edid(crate::companion_wheel::SCRAP_METAL) == Some(item)
             && self.creature_type(actor) == Some(crate::companion_wheel::ROBOT);
-        let stimpak = self.ingestible_def(item).is_some_and(|d| d.equip_type == 11);
-        if !scrap && !stimpak {
+        scrap || self.ingestible_def(item).is_some_and(|d| d.equip_type == 11)
+    }
+
+    /// A guest's: the host asks this game to spend `item` on the companion. It does when the
+    /// player carries one, and says whether it did.
+    pub fn coop_spend_item(&mut self, item: FormId) -> bool {
+        let held = self.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.count(item) > 0);
+        if !held {
+            return false;
+        }
+        match self.world.remove_item(FormId::PLAYER_REF, item, 1) {
+            Ok(n) if n > 0 => {
+                self.emit(crate::trace::EventKind::ItemRemoved { from: FormId::PLAYER_REF, item, count: n, silent: false });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `leader`'s game spent `item` for its companion `actor` (after [`Game::coop_stimpak_check`]):
+    /// heal as the wheel does.
+    pub fn coop_stimpak(&mut self, leader: CharacterId, actor: FormId, item: FormId) -> Result<(), Refusal> {
+        self.coop_leads_within_reach(leader, actor)?;
+        if !self.coop_stimpak_item(actor, item) {
             return Err(Refusal::NoSuchCommand);
         }
+        let scrap = self.data.by_edid(crate::companion_wheel::SCRAP_METAL) == Some(item);
         let to = self.coop_party.stand_ins.get(&leader).copied();
         if scrap {
             // The guest's Repair and perks set the heal, not the host's.
@@ -783,6 +855,70 @@ impl Game<'_> {
             }
         }
         Ok(())
+    }
+
+    // -- the companion's inventory, a guest's menu on the host's items --
+
+    /// The items of the companion `actor` that `leader` may see and move now (item, count),
+    /// at most [`INVENTORY_MAX`], sorted. The host's world holds them; the guest's menu
+    /// shows this list.
+    pub fn coop_inventory_list(&mut self, leader: CharacterId, actor: FormId) -> Result<Vec<(FormId, i32)>, Refusal> {
+        self.coop_leads_within_reach(leader, actor)?;
+        let mut items: Vec<(FormId, i32)> = self
+            .world
+            .peek(actor)
+            .and_then(|s| s.inventory.as_ref())
+            .map(|i| i.iter().filter(|(_, n)| *n > 0).collect())
+            .unwrap_or_default();
+        items.sort();
+        items.truncate(INVENTORY_MAX);
+        Ok(items)
+    }
+
+    /// `leader` moved items in the companion `actor`'s inventory menu: `take` from the
+    /// companion to the guest, else from the guest to the companion. Each move is checked
+    /// alone: the leader and the reach, a count of at least one and what the companion
+    /// holds (a take), an item the game knows (a give: the guest's game took it from its own
+    /// items). Returns the moves the host did not do, for the guest to put back.
+    pub fn coop_inventory_moves(&mut self, leader: CharacterId, actor: FormId, moves: &[(FormId, u16, bool)]) -> Result<Vec<(FormId, u16, bool)>, Refusal> {
+        self.coop_leads_within_reach(leader, actor)?;
+        let held: BTreeMap<FormId, i32> = moves
+            .iter()
+            .map(|m| m.0)
+            .map(|item| (item, self.world.peek(actor).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.count(item))))
+            .collect();
+        let mut refused = Vec::new();
+        for (&(item, count, take), ok) in moves.iter().zip(judge_moves(held, moves)) {
+            let n = i32::from(count);
+            let done = ok
+                && if take {
+                    self.world.remove_item(actor, item, n).is_ok_and(|r| r == n)
+                } else {
+                    // The game says what is an item: anything else is not added.
+                    self.world.add_item(actor, item, n).is_ok()
+                };
+            if !done {
+                refused.push((item, count, take));
+            }
+        }
+        Ok(refused)
+    }
+
+    /// A guest's: show the host's list as the companion `actor`'s inventory and open its
+    /// container menu there ([`Game::teammate_containers`]), or, with `open` false, bring
+    /// the inventory the menu shows to the list. The guest's own game never holds the real
+    /// items of a companion it does not run, so this is a picture of the host's.
+    pub fn coop_inventory_show(&mut self, actor: FormId, items: &[(FormId, i32)], open: bool) {
+        let have: Vec<(FormId, i32)> = self.world.peek(actor).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
+        for (item, n) in have {
+            let _ = self.world.remove_item(actor, item, n);
+        }
+        for &(item, n) in items {
+            let _ = self.world.add_item(actor, item, n);
+        }
+        if open && !self.teammate_containers.contains(&actor) {
+            self.teammate_containers.push(actor);
+        }
     }
 
     /// The companion's own fire line that sends it home: the line of `actor` with a
@@ -831,6 +967,15 @@ impl Game<'_> {
     /// reads the switches from the companion's own script variables, so they are put there.
     pub fn coop_view_set_led(&mut self, led: BTreeMap<FormId, u8>) {
         use crate::companion_wheel::var;
+        // The guest's game does not run the companion, but its menus treat it as a
+        // teammate (the inventory menu is a teammate's, not a pickpocket's) while it leads it.
+        let gone: Vec<FormId> = self.coop_view.led.keys().filter(|a| !led.contains_key(a)).copied().collect();
+        for a in gone {
+            self.extra.entry(a).or_default().teammate = false;
+        }
+        for &a in led.keys() {
+            self.extra.entry(a).or_default().teammate = true;
+        }
         for (&actor, &f) in &led {
             for (n, bit) in [
                 (var::WAITING, flags::WAITING),
@@ -1135,5 +1280,19 @@ mod tests {
         let want = party_perks(after.iter().enumerate().filter(|(j, _)| *j != 0).map(|(_, l)| l.as_slice()));
         assert!(!want.contains(&rex), "the perk of a companion who left is not wanted");
         assert!(want.contains(&veronica) && want.contains(&boone));
+    }
+
+    #[test]
+    fn a_guest_takes_only_what_the_companion_holds_and_gives_anything() {
+        let (a, b) = (FormId(1), FormId(2));
+        let held: BTreeMap<FormId, i32> = [(a, 3), (b, 0)].into();
+        // Take 2 of 3, then 2 more (only 1 is left), give 5 of b, then take 5 of b back,
+        // a move of none, and one past the most a message does.
+        let mut moves = vec![(a, 2, true), (a, 2, true), (b, 5, false), (b, 5, true), (a, 0, false)];
+        assert_eq!(judge_moves(held.clone(), &moves), vec![true, false, true, true, false]);
+        moves = vec![(a, 1, false); MOVES_MAX + 2];
+        let v = judge_moves(held, &moves);
+        assert_eq!(v.iter().filter(|ok| **ok).count(), MOVES_MAX, "at most one message's worth");
+        assert!(!v[MOVES_MAX], "the rest is refused");
     }
 }

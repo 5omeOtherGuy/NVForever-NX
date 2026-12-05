@@ -365,7 +365,7 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
             };
             let enabled = if guest_led {
                 // The guest's stimpak is taken from its own items and given on the host.
-                c == Command::Talk || c == Command::UseStimpak && enabled || crate::coop_companions::GUEST_COMMANDS.contains(&c)
+                c == Command::Talk || c == Command::OpenInventory || c == Command::UseStimpak && enabled || crate::coop_companions::GUEST_COMMANDS.contains(&c)
             } else {
                 enabled
             };
@@ -437,13 +437,16 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
         }
         // A guest's command on its companion is the host's to run (`crate::coop_companions`).
         if self.coop_guest_leads(c) && command == Command::UseStimpak {
-            // The guest's own stimpak (or scrap) goes into the host's heal.
+            // The guest's own stimpak (or scrap): the host checks and has this game spend it
+            // (`Game::coop_spend_item`) before it heals.
             let (item, _) = self.wheel_scrap(c).filter(|(_, n)| *n > 0).or_else(|| self.wheel_stimpak()).ok_or("the player carries no stimpak")?;
-            let n = self.world.remove_item(FormId::PLAYER_REF, item, 1).map_err(|e| e.to_string())?;
-            if n > 0 {
-                self.emit(crate::trace::EventKind::ItemRemoved { from: FormId::PLAYER_REF, item, count: n, silent: false });
-            }
             self.coop_view.out.push(crate::coop_companions::Request::Stimpak { actor: c, item });
+            return Ok(Outcome::Asked);
+        }
+        if self.coop_guest_leads(c) && command == Command::OpenInventory {
+            // The companion's items are the host's: its list comes back and opens the menu.
+            self.close_companion_wheel();
+            self.coop_view.out.push(crate::coop_companions::Request::Inventory { actor: c });
             return Ok(Outcome::Asked);
         }
         if self.coop_guest_leads(c) && command != Command::Talk {

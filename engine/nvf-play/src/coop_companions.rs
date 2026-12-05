@@ -16,6 +16,17 @@
 //!   joining, taken back as it goes). The offers ([`Msg::Offers`], each guest its own, every
 //!   [`OFFERS_EVERY`] seconds when they change): the companion lines this guest may pick,
 //!   those the host's world has available where the guest stands.
+//! - **A guest's companion's inventory is the host's.** The wheel's Open Inventory sends
+//!   [`Msg::InvOpen`]; the host (leader and reach checked) answers with the companion's
+//!   items ([`Msg::InvList`]) and the guest's container menu opens on a picture of them.
+//!   What the menu moves is sent in sets ([`Msg::InvMoves`], every [`MOVES_EVERY`] seconds
+//!   and when the menu closes); the host checks each move (the companion holds what is
+//!   taken, the game knows what is given), does the ones that stand, answers with the moves
+//!   it did not do ([`Msg::InvRefused`], which the guest puts back) and the list as it is.
+//!   A guest's own items are in its own game: the host never sees them, so a move is as
+//!   far as the host can check it (as in a trade, the owner's game answers for its items).
+//!   The wheel's Use Stimpak is the same: the host checks, asks the guest's game to spend
+//!   the item ([`Msg::Spend`], [`Msg::Spent`]) and heals only when it did.
 //! - **The host's tick.** Each frame the host gives its game who leads in the session now
 //!   (the roster's grace, a companion following its leader's stand-in, the dismissal after
 //!   the grace: all `fnv_game::coop_companions`). When the session ends the roster is
@@ -49,6 +60,14 @@ pub const MAX_PERKS: usize = 24;
 pub const MAX_OFFERS: usize = 16;
 /// The most values one [`Msg::Stats`] carries (S.P.E.C.I.A.L., karma and the skills: 23).
 pub const MAX_STATS: usize = 40;
+/// Seconds the host waits for a guest's game to say it spent the stimpak [design].
+pub const SPEND_WAIT: f32 = 5.0;
+/// Seconds between two sets of moves a guest sends from the companion's inventory menu:
+/// what it did in between goes together [design: the host's guard takes a few messages a
+/// second].
+pub const MOVES_EVERY: f32 = 0.6;
+/// Seconds a guest waits for the menu to open after the list came before it gives up.
+pub const MENU_WAIT: f32 = 5.0;
 
 /// What the host answers a request with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,10 +94,11 @@ pub enum Why {
     NotHired,
     NoSuchCommand,
     UnknownLeader,
+    NoItem,
 }
 
 impl Why {
-    pub const ALL: [Why; 9] = [
+    pub const ALL: [Why; 10] = [
         Why::LedByAnother,
         Why::HostsCompanion,
         Why::NotYours,
@@ -88,6 +108,7 @@ impl Why {
         Why::NotHired,
         Why::NoSuchCommand,
         Why::UnknownLeader,
+        Why::NoItem,
     ];
 
     pub fn of(r: &Refusal) -> Why {
@@ -101,6 +122,7 @@ impl Why {
             Refusal::NotHired => Why::NotHired,
             Refusal::NoSuchCommand => Why::NoSuchCommand,
             Refusal::UnknownLeader => Why::UnknownLeader,
+            Refusal::NoItem => Why::NoItem,
         }
     }
 }
@@ -140,6 +162,30 @@ pub enum Msg {
     },
     /// Guest to host: the guest used this item (a stimpak it carried) on its companion.
     Stimpak { actor: u32, item: u32 },
+    /// Guest to host: open this companion's inventory.
+    InvOpen { actor: u32 },
+    /// Guest to host: the guest moved these items (item, count, taken from the companion)
+    /// in the companion's inventory menu.
+    InvMoves {
+        actor: u32,
+        moves: Vec<(u32, u16, bool)>,
+    },
+    /// Host to a guest: what the companion holds now (item, count); `open`: the menu opens
+    /// on it.
+    InvList {
+        actor: u32,
+        open: bool,
+        items: Vec<(u32, u16)>,
+    },
+    /// Host to a guest: these moves were not done; put them back.
+    InvRefused {
+        actor: u32,
+        moves: Vec<(u32, u16, bool)>,
+    },
+    /// Host to a guest: spend this item (a stimpak) on the companion if you hold it.
+    Spend { actor: u32, item: u32 },
+    /// Guest to host: the item was spent (or the guest holds none).
+    Spent { actor: u32, item: u32, ok: bool },
     /// Host to everyone: each companion a guest leads with its leader's player id and its
     /// wheel switches (`fnv_game::coop_companions::flags`), and the party's follow perks.
     Party {
@@ -179,6 +225,30 @@ impl Msg {
             }
             Msg::Stimpak { actor, item } => {
                 w.u8(7).u32(*actor).u32(*item);
+            }
+            Msg::InvOpen { actor } => {
+                w.u8(8).u32(*actor);
+            }
+            Msg::InvMoves { actor, moves } => {
+                w.u8(9).u32(*actor);
+                put_moves(&mut w, moves);
+            }
+            Msg::InvRefused { actor, moves } => {
+                w.u8(11).u32(*actor);
+                put_moves(&mut w, moves);
+            }
+            Msg::InvList { actor, open, items } => {
+                let n = items.len().min(fnv_game::coop_companions::INVENTORY_MAX);
+                w.u8(10).u32(*actor).u8(u8::from(*open)).u8(n as u8);
+                for (i, c) in items.iter().take(n) {
+                    w.u32(*i).u16(*c);
+                }
+            }
+            Msg::Spend { actor, item } => {
+                w.u8(12).u32(*actor).u32(*item);
+            }
+            Msg::Spent { actor, item, ok } => {
+                w.u8(13).u32(*actor).u32(*item).u8(u8::from(*ok));
             }
             Msg::Party { led, perks } => {
                 w.u8(3).u8(led.len().min(MAX_LED) as u8);
@@ -240,6 +310,36 @@ impl Msg {
                 actor: r.u32()?,
                 item: r.u32()?,
             },
+            8 => Msg::InvOpen { actor: r.u32()? },
+            9 => Msg::InvMoves {
+                actor: r.u32()?,
+                moves: get_moves(&mut r)?,
+            },
+            11 => Msg::InvRefused {
+                actor: r.u32()?,
+                moves: get_moves(&mut r)?,
+            },
+            10 => {
+                let actor = r.u32()?;
+                let open = r.u8()? != 0;
+                let n = usize::from(r.u8()?);
+                if n > fnv_game::coop_companions::INVENTORY_MAX {
+                    return None;
+                }
+                let items = (0..n)
+                    .map(|_| Some((r.u32()?, r.u16()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                Msg::InvList { actor, open, items }
+            }
+            12 => Msg::Spend {
+                actor: r.u32()?,
+                item: r.u32()?,
+            },
+            13 => Msg::Spent {
+                actor: r.u32()?,
+                item: r.u32()?,
+                ok: r.u8()? != 0,
+            },
             3 => {
                 let n = usize::from(r.u8()?);
                 if n > MAX_LED {
@@ -280,14 +380,40 @@ impl Msg {
     pub fn from_guest(&self) -> bool {
         matches!(
             self,
-            Msg::Line { .. } | Msg::Wheel { .. } | Msg::Stats { .. } | Msg::Stimpak { .. }
+            Msg::Line { .. }
+                | Msg::Wheel { .. }
+                | Msg::Stats { .. }
+                | Msg::Stimpak { .. }
+                | Msg::InvOpen { .. }
+                | Msg::InvMoves { .. }
+                | Msg::Spent { .. }
         )
     }
+}
+
+fn put_moves(w: &mut W, moves: &[(u32, u16, bool)]) {
+    let n = moves.len().min(fnv_game::coop_companions::MOVES_MAX);
+    w.u8(n as u8);
+    for (i, c, take) in moves.iter().take(n) {
+        w.u32(*i).u16(*c).u8(u8::from(*take));
+    }
+}
+
+fn get_moves(r: &mut R<'_>) -> Option<Vec<(u32, u16, bool)>> {
+    let n = usize::from(r.u8()?);
+    if n > fnv_game::coop_companions::MOVES_MAX {
+        return None;
+    }
+    (0..n)
+        .map(|_| Some((r.u32()?, r.u16()?, r.u8()? != 0)))
+        .collect()
 }
 
 /// What the host keeps between frames.
 #[derive(Resource, Default)]
 struct HostSide {
+    /// Each guest's stimpak the host asked its game to spend: (companion, item, when).
+    pending: BTreeMap<u8, (u32, u32, f32)>,
     on: bool,
     party: Option<Vec<u8>>,
     party_at: f32,
@@ -299,8 +425,22 @@ struct HostSide {
 /// What a guest keeps between frames: the perks it holds from the party.
 #[derive(Resource, Default)]
 struct GuestSide {
+    /// The companion inventory menu this guest has open.
+    inv: Option<InvSession>,
     on: bool,
     mirrored: Vec<FormId>,
+}
+
+/// A guest's open view of a companion's inventory: what the menu showed (and the host
+/// held) when the list or the last moves came, to find what the menu moved since.
+struct InvSession {
+    actor: FormId,
+    last: BTreeMap<FormId, i32>,
+    /// The container menu was seen open.
+    seen_open: bool,
+    /// When the list came, and when moves were last sent.
+    at: f32,
+    sent: f32,
 }
 
 pub struct CoopCompanionsPlugin;
@@ -346,9 +486,24 @@ pub fn answer_words(answer: Answer, name: &str) -> String {
         Answer::Refused(Why::UnknownLeader) => {
             tr("The host does not know your character yet. Try again in a moment.").to_string()
         }
+        Answer::Refused(Why::NoItem) => {
+            trf("You have no stimpak for {name}", &[("name", &name)])
+        }
         Answer::Refused(Why::NotACompanionLine | Why::NoSuchCommand) => {
             tr("The host did not accept that command").to_string()
         }
+    }
+}
+
+/// The companion's inventory as a message to a guest.
+fn inv_list(actor: u32, open: bool, items: &[(FormId, i32)]) -> Msg {
+    Msg::InvList {
+        actor,
+        open,
+        items: items
+            .iter()
+            .map(|(i, n)| (i.0, (*n).clamp(1, i32::from(u16::MAX)) as u16))
+            .collect(),
     }
 }
 
@@ -412,15 +567,110 @@ fn host(
             continue;
         }
         let (actor, info, result) = match (msg, leader) {
-            (Msg::Stimpak { actor, item }, Some(ch)) => (
-                actor,
-                item,
-                with_world(rt, sim, |rt| {
-                    rt.game.coop_stimpak(ch, FormId(actor), FormId(item))
-                })
-                .map(|()| Answer::Done),
-            ),
+            // The host checks what it sees, then asks the guest's game to spend the item (a
+            // guest's items are in its own game); it heals when that says it did.
+            (Msg::Stimpak { actor, item }, Some(ch)) => {
+                match with_world(rt, sim, |rt| {
+                    rt.game
+                        .coop_stimpak_check(ch, FormId(actor), FormId(item))
+                }) {
+                    Ok(()) => {
+                        st.pending.insert(from, (actor, item, now));
+                        tables.send(
+                            u32::from(from),
+                            game::COMPANION,
+                            Msg::Spend { actor, item }.encode(),
+                        );
+                        continue;
+                    }
+                    Err(r) => (actor, item, Err(r)),
+                }
+            }
+            (Msg::Spent { actor, item, ok }, Some(ch)) => {
+                let asked = st
+                    .pending
+                    .remove(&from)
+                    .is_some_and(|(a, i, at)| a == actor && i == item && now - at <= SPEND_WAIT);
+                if !asked {
+                    continue;
+                }
+                if ok {
+                    (
+                        actor,
+                        item,
+                        with_world(rt, sim, |rt| {
+                            rt.game.coop_stimpak(ch, FormId(actor), FormId(item))
+                        })
+                        .map(|()| Answer::Done),
+                    )
+                } else {
+                    (actor, item, Err(Refusal::NoItem))
+                }
+            }
+            (Msg::InvOpen { actor }, Some(ch)) => {
+                match with_world(rt, sim, |rt| {
+                    rt.game.coop_inventory_list(ch, FormId(actor))
+                }) {
+                    Ok(items) => {
+                        tables.send(
+                            u32::from(from),
+                            game::COMPANION,
+                            inv_list(actor, true, &items).encode(),
+                        );
+                        continue;
+                    }
+                    Err(r) => (actor, 0, Err(r)),
+                }
+            }
+            (Msg::InvMoves { actor, moves }, Some(ch)) => {
+                let mv: Vec<(FormId, u16, bool)> = moves
+                    .iter()
+                    .map(|(i, c, t)| (FormId(*i), *c, *t))
+                    .collect();
+                let done = with_world(rt, sim, |rt| {
+                    rt.game.coop_inventory_moves(ch, FormId(actor), &mv)
+                });
+                let refused: Vec<(u32, u16, bool)> = match &done {
+                    Ok(r) => r.iter().map(|(i, c, t)| (i.0, *c, *t)).collect(),
+                    // Nothing was done: the guest puts every move back.
+                    Err(_) => moves.clone(),
+                };
+                if !refused.is_empty() {
+                    info!(
+                        "co-op companions: player {}: {} move(s) in {}'s inventory refused",
+                        from + 1,
+                        refused.len(),
+                        rt.game.data.name(FormId(actor))
+                    );
+                    tables.send(
+                        u32::from(from),
+                        game::COMPANION,
+                        Msg::InvRefused {
+                            actor,
+                            moves: refused,
+                        }
+                        .encode(),
+                    );
+                }
+                // The host's list, as the guest's menu shows from now on.
+                match with_world(rt, sim, |rt| {
+                    rt.game.coop_inventory_list(ch, FormId(actor))
+                }) {
+                    Ok(items) => {
+                        tables.send(
+                            u32::from(from),
+                            game::COMPANION,
+                            inv_list(actor, false, &items).encode(),
+                        );
+                        continue;
+                    }
+                    Err(r) => (actor, 0, Err(r)),
+                }
+            }
             (Msg::Stimpak { actor, item }, None) => (actor, item, Err(Refusal::UnknownLeader)),
+            (Msg::InvOpen { actor } | Msg::InvMoves { actor, .. }, None) => {
+                (actor, 0, Err(Refusal::UnknownLeader))
+            }
             (Msg::Line { actor, info }, Some(ch)) => (
                 actor,
                 info,
@@ -475,6 +725,7 @@ fn host(
             .encode(),
         );
     }
+    st.pending.retain(|_, (_, _, at)| now - *at <= SPEND_WAIT);
     // The party, for everyone.
     let by_character: BTreeMap<CharacterId, u8> =
         connected.iter().map(|(id, c)| (*c, *id)).collect();
@@ -553,6 +804,7 @@ fn host(
 
 /// A guest's side (module notes).
 fn guest(
+    time: Res<Time<Real>>,
     mut script: Option<ResMut<ScriptState>>,
     mut sim: Option<ResMut<SimState>>,
     mut tables: Option<ResMut<Tables>>,
@@ -578,12 +830,15 @@ fn guest(
             with_world(rt, sim, |rt| {
                 fnv_game::coop_perks::sync_party_perks(&mut rt.game, &mut mirrored, &[])
             });
+            rt.game.coop_view_set_led(BTreeMap::new());
             rt.game.coop_view = Default::default();
         }
+        st.inv = None;
         return;
     }
     st.on = true;
     let me = tables.me;
+    let now = time.elapsed_secs();
     for (from, _, blob) in tables.take_actions(game::COMPANION) {
         // Only the host speaks to a guest here.
         let Some(msg) = Msg::decode(&blob)
@@ -634,7 +889,117 @@ fn guest(
                     say(&mut corner, words);
                 }
             }
-            Msg::Line { .. } | Msg::Wheel { .. } | Msg::Stats { .. } | Msg::Stimpak { .. } => {}
+            // The host asks this game to spend the stimpak it checked: it does when it has one.
+            Msg::Spend { actor, item } => {
+                let ok = with_world(rt, sim, |rt| rt.game.coop_spend_item(FormId(item)));
+                if !ok {
+                    say(
+                        &mut corner,
+                        answer_words(
+                            Answer::Refused(Why::NoItem),
+                            &rt.game.data.name(FormId(actor)),
+                        ),
+                    );
+                }
+                tables.send(0, game::COMPANION, Msg::Spent { actor, item, ok }.encode());
+            }
+            // The host's list of the companion's items: the menu shows it.
+            Msg::InvList { actor, open, items } => {
+                let items: Vec<(FormId, i32)> = items
+                    .into_iter()
+                    .map(|(i, n)| (FormId(i), i32::from(n)))
+                    .collect();
+                let actor = FormId(actor);
+                // A list that is not asked for (no menu of this companion open, not the
+                // one just asked) shows nothing.
+                if open || st.inv.as_ref().is_some_and(|s| s.actor == actor) {
+                    with_world(rt, sim, |rt| rt.game.coop_inventory_show(actor, &items, open));
+                    let last: BTreeMap<FormId, i32> = items.into_iter().collect();
+                    if open {
+                        st.inv = Some(InvSession {
+                            actor,
+                            last,
+                            seen_open: false,
+                            at: now,
+                            sent: now,
+                        });
+                    } else if let Some(s) = st.inv.as_mut() {
+                        s.last = last;
+                    }
+                }
+            }
+            // Moves the host did not do: the player's side goes back.
+            Msg::InvRefused { actor, moves } => {
+                let took = moves.iter().any(|m| m.2);
+                with_world(rt, sim, |rt| {
+                    for (item, count, take) in moves {
+                        let (item, n) = (FormId(item), i32::from(count));
+                        if take {
+                            let _ = rt.game.world.remove_item(FormId::PLAYER_REF, item, n);
+                        } else {
+                            let _ = rt.game.world.add_item(FormId::PLAYER_REF, item, n);
+                        }
+                    }
+                });
+                let name = rt.game.data.name(FormId(actor));
+                say(
+                    &mut corner,
+                    if took {
+                        trf("{name} no longer has that", &[("name", &name)])
+                    } else {
+                        trf("{name} did not take that", &[("name", &name)])
+                    },
+                );
+            }
+            Msg::Line { .. }
+            | Msg::Wheel { .. }
+            | Msg::Stats { .. }
+            | Msg::Stimpak { .. }
+            | Msg::InvOpen { .. }
+            | Msg::InvMoves { .. }
+            | Msg::Spent { .. } => {}
+        }
+    }
+    // The companion inventory menu: what it moved goes to the host in sets.
+    if let Some(s) = st.inv.as_mut() {
+        let open = rt.game.menu == Some(fnv_game::runner::CONTAINER_MENU);
+        s.seen_open |= open;
+        let closed = (s.seen_open && !open) || (!s.seen_open && now - s.at > MENU_WAIT);
+        if closed || now - s.sent >= MOVES_EVERY {
+            let cur: BTreeMap<FormId, i32> = rt
+                .game
+                .world
+                .peek(s.actor)
+                .and_then(|x| x.inventory.as_ref())
+                .map(|i| i.iter().collect())
+                .unwrap_or_default();
+            let moves: Vec<(u32, u16, bool)> = s
+                .last
+                .keys()
+                .chain(cur.keys())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|i| {
+                    let d = cur.get(i).copied().unwrap_or(0) - s.last.get(i).copied().unwrap_or(0);
+                    (d != 0).then(|| (i.0, d.unsigned_abs().min(u32::from(u16::MAX)) as u16, d < 0))
+                })
+                .collect();
+            for chunk in moves.chunks(fnv_game::coop_companions::MOVES_MAX) {
+                tables.send(
+                    0,
+                    game::COMPANION,
+                    Msg::InvMoves {
+                        actor: s.actor.0,
+                        moves: chunk.to_vec(),
+                    }
+                    .encode(),
+                );
+            }
+            s.last = cur;
+            s.sent = now;
+        }
+        if closed {
+            st.inv = None;
         }
     }
     // What this guest asks, after what it is (the conditions of the host's run read it).
@@ -650,6 +1015,7 @@ fn guest(
                 actor: actor.0,
                 item: item.0,
             },
+            Request::Inventory { actor } => Msg::InvOpen { actor: actor.0 },
             Request::Line { actor, info } => Msg::Line {
                 actor: actor.0,
                 info: info.0,
@@ -689,6 +1055,34 @@ mod tests {
             Msg::Stimpak {
                 actor: 0x0010_4E85,
                 item: 0x0015_0000,
+            },
+            Msg::InvOpen { actor: 0x0010_4E85 },
+            Msg::InvMoves {
+                actor: 0x0010_4E85,
+                moves: vec![(0x0015_0000, 3, true), (0x0015_0001, 1, false)],
+            },
+            Msg::InvRefused {
+                actor: 0x0010_4E85,
+                moves: vec![(0x0015_0000, 3, true)],
+            },
+            Msg::InvList {
+                actor: 0x0010_4E85,
+                open: true,
+                items: vec![(0x0015_0000, 5), (0xF, 400)],
+            },
+            Msg::InvList {
+                actor: 0x0010_4E85,
+                open: false,
+                items: vec![],
+            },
+            Msg::Spend {
+                actor: 0x0010_4E85,
+                item: 0x0015_0000,
+            },
+            Msg::Spent {
+                actor: 0x0010_4E85,
+                item: 0x0015_0000,
+                ok: false,
             },
             Msg::Party {
                 led: vec![(0x0010_4E85, 1, 5), (0x0010_4C79, 2, 0)],
@@ -731,6 +1125,33 @@ mod tests {
     }
 
     #[test]
+    fn an_inventory_list_and_a_set_of_moves_keep_to_their_bounds() {
+        use fnv_game::coop_companions::{INVENTORY_MAX, MOVES_MAX};
+        // A list over the bound is cut to it on the way out and refused on the way in.
+        let big = Msg::InvList {
+            actor: 1,
+            open: false,
+            items: (0..INVENTORY_MAX as u32 + 30).map(|i| (i, 1)).collect(),
+        };
+        assert!(
+            matches!(Msg::decode(&big.encode()), Some(Msg::InvList { items, .. }) if items.len() == INVENTORY_MAX)
+        );
+        let mut raw = vec![10, 1, 0, 0, 0, 0, (INVENTORY_MAX + 1) as u8];
+        raw.extend(vec![0u8; (INVENTORY_MAX + 1) * 6]);
+        assert_eq!(Msg::decode(&raw), None, "more than the list may hold");
+        let moves = Msg::InvMoves {
+            actor: 1,
+            moves: vec![(2, 1, true); MOVES_MAX + 5],
+        };
+        assert!(
+            matches!(Msg::decode(&moves.encode()), Some(Msg::InvMoves { moves, .. }) if moves.len() == MOVES_MAX)
+        );
+        let mut raw = vec![9, 1, 0, 0, 0, (MOVES_MAX + 1) as u8];
+        raw.extend(vec![0u8; (MOVES_MAX + 1) * 7]);
+        assert_eq!(Msg::decode(&raw), None, "more moves than a message does");
+    }
+
+    #[test]
     fn what_is_cut_short_too_long_or_unknown_is_not_a_message() {
         let line = Msg::Line { actor: 1, info: 2 }.encode();
         assert_eq!(Msg::decode(&line[..line.len() - 1]), None, "cut short");
@@ -770,6 +1191,35 @@ mod tests {
                     command: 0
                 }
                 .from_guest()
+        );
+        assert!(
+            Msg::InvOpen { actor: 1 }.from_guest()
+                && Msg::InvMoves {
+                    actor: 1,
+                    moves: vec![]
+                }
+                .from_guest()
+                && Msg::Spent {
+                    actor: 1,
+                    item: 2,
+                    ok: true
+                }
+                .from_guest()
+        );
+        assert!(
+            !Msg::Spend { actor: 1, item: 2 }.from_guest()
+                && !Msg::InvList {
+                    actor: 1,
+                    open: false,
+                    items: vec![]
+                }
+                .from_guest()
+                && !Msg::InvRefused {
+                    actor: 1,
+                    moves: vec![]
+                }
+                .from_guest(),
+            "the host tells the lists, the refusals and the spending"
         );
         assert!(!Msg::Party {
             led: vec![],

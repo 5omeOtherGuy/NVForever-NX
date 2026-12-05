@@ -409,6 +409,13 @@ fn get_moves(r: &mut R<'_>) -> Option<Vec<(u32, u16, bool)>> {
         .collect()
 }
 
+/// Whether the host asked guest `from` to spend `item` for `actor` and the answer is in
+/// time. The ask is used up either way: a guest's word that it spent an item counts once,
+/// and only for what the host asked.
+fn take_asked(pending: &mut BTreeMap<u8, (u32, u32, f32)>, from: u8, actor: u32, item: u32, now: f32) -> bool {
+    pending.remove(&from).is_some_and(|(a, i, at)| a == actor && i == item && now - at <= SPEND_WAIT)
+}
+
 /// What the host keeps between frames.
 #[derive(Resource, Default)]
 struct HostSide {
@@ -587,11 +594,7 @@ fn host(
                 }
             }
             (Msg::Spent { actor, item, ok }, Some(ch)) => {
-                let asked = st
-                    .pending
-                    .remove(&from)
-                    .is_some_and(|(a, i, at)| a == actor && i == item && now - at <= SPEND_WAIT);
-                if !asked {
+                if !take_asked(&mut st.pending, from, actor, item, now) {
                     continue;
                 }
                 if ok {
@@ -1032,6 +1035,20 @@ fn guest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guests_spent_word_counts_only_for_what_the_host_asked_once_and_in_time() {
+        let ask = |at: f32| BTreeMap::from([(1u8, (7u32, 9u32, at))]);
+        assert!(take_asked(&mut ask(10.0), 1, 7, 9, 12.0), "asked, in time");
+        assert!(!take_asked(&mut BTreeMap::new(), 1, 7, 9, 12.0), "never asked");
+        assert!(!take_asked(&mut ask(10.0), 2, 7, 9, 12.0), "another guest's ask");
+        assert!(!take_asked(&mut ask(10.0), 1, 8, 9, 12.0), "another companion");
+        assert!(!take_asked(&mut ask(10.0), 1, 7, 10, 12.0), "another item");
+        assert!(!take_asked(&mut ask(10.0), 1, 7, 9, 10.0 + SPEND_WAIT + 0.5), "too late");
+        let mut once = ask(10.0);
+        assert!(take_asked(&mut once, 1, 7, 9, 11.0));
+        assert!(!take_asked(&mut once, 1, 7, 9, 11.5), "the ask is used up");
+    }
 
     #[test]
     fn every_message_comes_back_whole() {

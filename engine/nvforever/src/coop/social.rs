@@ -602,7 +602,6 @@ mod tests {
             vec![],
             vec![(0x150, 0, true)],
             vec![(0, 1, false)],
-            vec![(0x150, 1, true); fnv_game::coop_companions::MOVES_MAX + 1],
         ] {
             assert_eq!(
                 ask(
@@ -613,9 +612,20 @@ mod tests {
                     }
                 ),
                 Verdict::Drop(Reason::Bounds),
-                "no moves, none of an item, no item, too many"
+                "no moves, none of an item, no item"
             );
         }
+        // Too many moves never reaches the rule: the encoder cuts a list short, so the
+        // oversized request is raw bytes, and it does not parse.
+        let mut raw = vec![9];
+        raw.extend(boone.to_le_bytes());
+        raw.push((fnv_game::coop_companions::MOVES_MAX + 1) as u8);
+        raw.extend(vec![0u8; (fnv_game::coop_companions::MOVES_MAX + 1) * 7]);
+        assert_eq!(
+            check_forms(&acts, 1, game::COMPANION, 0, raw, now + Duration::from_secs(900)),
+            Verdict::Drop(Reason::Rule("companions: unreadable")),
+            "too many moves"
+        );
         assert_eq!(
             ask(
                 0,

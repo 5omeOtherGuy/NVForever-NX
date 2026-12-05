@@ -657,7 +657,7 @@ struct Walk {
     /// Seconds stood watching scenes on this walk, and when a scene's line was last seen.
     scene_held: f64,
     scene_last: Option<f64>,
-    /// Said that the actor walked to is talking (once a conversation).
+    /// Said that the walk target is talking (once a conversation).
     told_talking: bool,
     /// Stepping aside (to this side, until then) round what the player walked into.
     dodge: Option<(f64, f32)>,
@@ -1639,6 +1639,39 @@ enum Walked {
     No(String),
 }
 
+/// The reference the player is talking to in the world.
+fn dialogue_at(c: &fnv_game::dialogue::Conversation) -> FormId {
+    c.through.unwrap_or(c.actor)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WalkDialogue {
+    Continue,
+    Arrived,
+    Keep,
+    Leave,
+    LeaveExisting,
+}
+
+/// Decide whether the current conversation ends the walk or pauses it.
+fn dialogue_on_walk(w: &mut Walk, conversation: Option<&fnv_game::dialogue::Conversation>) -> WalkDialogue {
+    let already_talking = *w.talking_at_start.get_or_insert(conversation.is_some());
+    let Some(c) = conversation else { return WalkDialogue::Continue };
+    if w.target == Some(dialogue_at(c)) {
+        WalkDialogue::Arrived
+    } else if c.through.is_some() && w.target == Some(c.actor) {
+        // The voice can belong to the destination while the player is at an
+        // intercom along the route. Hear it out and keep the destination.
+        WalkDialogue::Leave
+    } else if already_talking {
+        WalkDialogue::LeaveExisting
+    } else if w.keep_talk {
+        WalkDialogue::Keep
+    } else {
+        WalkDialogue::Leave
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum DoorAction {
     Pass,
@@ -1818,26 +1851,22 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
         }
     }
-    // The actor walked to has come and is talking to the player: the player is with it.
-    let talker = h.game(|g| g.dialogue.as_ref().map(|c| c.actor)).flatten();
-    if talker.is_some() && talker == w.target {
+    let dialogue = h.game(|g| dialogue_on_walk(w, g.dialogue.as_ref())).unwrap_or(WalkDialogue::Continue);
+    if dialogue == WalkDialogue::Arrived {
         if !w.told_talking {
-            info!("pilot: step {}: the actor walked to is talking to the player: the walk is over", p.i);
+            info!("pilot: step {}: the walk target is talking to the player: the walk is over", p.i);
         }
         w.told_talking = true;
         return Walked::There;
     }
     w.told_talking = false;
-    // A conversation that begins on the way: the steps after the walk hear it, or
-    // nothing in the chain answers it and it is left as a player leaves it.
-    let began_talking = *w.talking_at_start.get_or_insert(talker.is_some());
-    if talker.is_some() && !began_talking {
-        if w.keep_talk {
-            info!("pilot: step {}: a conversation began on the way: the walk ends here", p.i);
-            return Walked::There;
-        }
+    if dialogue == WalkDialogue::Keep {
+        info!("pilot: step {}: a conversation began on the way: the walk ends here", p.i);
+        return Walked::There;
+    }
+    if dialogue == WalkDialogue::Leave {
         if !w.dodge.is_some_and(|(t, _)| t < 0.0) {
-            info!("pilot: step {}: a conversation began on the way that no step answers: the player goes along with it once, then leaves", p.i);
+            info!("pilot: step {}: a conversation began on the way: the player goes along with it once, then leaves", p.i);
             // (Said once: the marker is a dodge that is over.)
             w.dodge = Some((-1.0, 0.0));
         }
@@ -1890,7 +1919,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     // One already open when the walk began holds the player: it is left first, as a
     // player leaves one to go on (`leave_talk`). (Not gone along with: it is the chain's
     // own, left open by an earlier step.)
-    if talker.is_some() {
+    if dialogue == WalkDialogue::LeaveExisting {
         w.seen = (p.now, feet);
         if leave_talk(p, h, false) {
             w.talking_at_start = Some(false);
@@ -3769,7 +3798,7 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands) -> Option<bool> {
     }
     // Already talking to it: there is no crosshair in a conversation, and nothing to ask.
     let target = a.target;
-    if h.game(|g| g.dialogue.as_ref().is_some_and(|c| c.actor == target)) == Some(true) {
+    if h.game(|g| g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == target)) == Some(true) {
         return Some(true);
     }
     if let Some(t) = h.target.0.as_ref() {
@@ -4362,7 +4391,7 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
             let world = h.world;
             let (talking, near) = h
                 .game(|g| {
-                    let talking = g.dialogue.as_ref().is_some_and(|c| c.actor == target);
+                    let talking = g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == target);
                     let near = where_is(g, target).zip(where_is(g, FormId::PLAYER_REF)).is_some_and(|((ca, a), (cp, _))| same_space(world, ca, cp) && hdist(a, feet) < 1500.0);
                     (talking, near)
                 })
@@ -4611,7 +4640,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // it (Sunny comes to Ringo's with her own package and line; leaving that
             // conversation to walk to her lost her Say Once greeting and the fight).
             if matches!(p.phase, Phase::Begin) {
-                let with_it = h.game(|g| runner::resolve(g, to).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r)));
+                let with_it = h.game(|g| runner::resolve(g, to).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == r)));
                 if with_it == Some(true) {
                     info!("pilot: step {}: {to} is talking to the player: no walk", p.i);
                     return Some(None);
@@ -4808,7 +4837,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // Talking already (it came and greeted while waited for): the conversation.
             // The actor came and spoke first (a force greet): that is the conversation.
             if p.part == 0 && matches!(p.phase, Phase::Begin) {
-                let with_it = h.game(|g| runner::resolve(g, actor).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r)));
+                let with_it = h.game(|g| runner::resolve(g, actor).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == r)));
                 if with_it == Some(true) {
                     info!("pilot: step {}: {actor} is already talking to the player", p.i);
                     p.part = 2;
@@ -7855,6 +7884,36 @@ mod tests {
         assert_eq!(remap_ids("0x00124121 and placed:VFSSimon", &map), "0x00124121 and placed:VFSSimon", "the base game's stay");
         assert_eq!(remap_ids("x0100F898 0100F8981 12.5", &map), "x0100F898 0100F8981 12.5", "only whole words");
         assert_eq!(remap_ids("0x0300F898", &map), "0x0300F898", "an index the chain does not name stays");
+    }
+
+    fn walk_dialogue_fixture(target: FormId) -> (Walk, fnv_game::dialogue::Conversation) {
+        let place = Place { space: Space::Interior(1), pos: [1000.0, 0.0, 0.0] };
+        let walk = walk_to(place, Some(target), NEAR_TARGET, 0.0, [0.0; 3]);
+        let conversation = fnv_game::dialogue::Conversation {
+            actor: FormId(2), through: Some(FormId(3)), line: None, choices: vec![],
+            topic_list: false, lines: 1, then: None, ending: false,
+        };
+        (walk, conversation)
+    }
+
+    #[test]
+    fn walk_dialogue_through_an_intercom_does_not_reach_the_speaker() {
+        let (mut walk, mut conversation) = walk_dialogue_fixture(FormId(2));
+        walk.keep_talk = true;
+        assert_eq!(dialogue_on_walk(&mut walk, None), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation)), WalkDialogue::Leave);
+        assert_eq!(dialogue_on_walk(&mut walk, None), WalkDialogue::Continue);
+        assert_eq!(walk.target, Some(conversation.actor));
+
+        conversation.through = None;
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation)), WalkDialogue::Arrived);
+    }
+
+    #[test]
+    fn walk_dialogue_through_the_target_intercom_counts_as_arrival() {
+        let (mut walk, conversation) = walk_dialogue_fixture(FormId(3));
+        assert_eq!(dialogue_on_walk(&mut walk, None), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation)), WalkDialogue::Arrived);
     }
 
     #[test]

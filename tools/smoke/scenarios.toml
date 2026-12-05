@@ -39622,6 +39622,22 @@ forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
 
 [[scenario]]
+name = "sandbox-camper-no-room"
+source = "issue #5858 (player report R-XHRU43FE): Barton Thorn (VESGSGeckomanNPC 0x00157C8F, DefaultSandboxEditorLocation4000) sandboxing north of Goodsprings walks up the ramp into the camper Camper01 (0x000EA2A9), whose navmesh runs under its sloping roof, and is stuck where his body has no room (his head on the roof, every place on ahead too low). He was then left to the navmesh walker, which knows no collision, and stood inside the camper with his head through its roof. Now the walk goes round the places with no room, or ends where his body stands (engine/nvforever/src/residents.rs way_around)"
+note = "20:00, his first sandbox choice (wanders, 1477 units away; the sandbox's seeded numbers, the same every run) takes him into the camper about 22 s after the loading screen; the fix's line comes about 4 s later (five refused rounds). Pictures by hand: none"
+areas = ["ai"]
+paths = ["engine/nvforever/src/residents.rs", "crates/fnv-nav/src/follow.rs"]
+args = ["--cell", "Goodsprings", "--pos=-60600,-19100,6500", "--play", "--hour", "20", "--no-voice", "--no-messages", "--npc-packages", "VESGSGeckomanNPC"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "2:enable:VESGSGeckomanNPC" }
+run_seconds = 60
+expect = [
+  { re = 'VESGSGeckomanNPC: sandbox: wanders', min = 1, label = "his sandbox sends him on a wander" },
+  { re = 'actor 00157C8F stuck at \(-610\d\d, -195\d\d, \d+\): nowhere to move it on to \(0 places with no navmesh, 0 not loaded, 0 with nothing to stand on, \d+ with no room\)', min = 1, label = "he is stuck in the camper with no room ahead (the case of the issue)" },
+  { re = 'actor 00157C8F has no room for its body on the way ahead after \d+ tries', min = 1, label = "the walk goes round it or ends where his body stands" },
+  { re = 'actor 00157C8F still has nowhere to be moved on to', count = 0, label = "he is not left to the navmesh walker, which carried him into the camper's roof" },
+]
+
+[[scenario]]
 name = "thatgun-reload-light"
 source = "issue #5822 (player report, 0.9.0: That Gun's light does not turn red while reloading): the first-person reload `1hpreloadq.kf` drives `##Lights:0`'s glow (NiMaterialColorController SELF_ILLUM, priority 65), but the aim and idle clips drive it green at full weight too and the first value found was kept (nvf_assets::material_anim::animator_material_values; the unit test a_reload_track_of_higher_priority_beats_the_aim_at_full_weight checks the blend)"
 note = "That Gun (WeapNVThatGun 00133058) equipped with 50 rounds of 5.56mm (Ammo556mm 00004240), no god mode (it keeps the magazine full); drawn at 2 s, two shots at 4 and 5 s, reloaded at 6.5 s. Frames thatgun_reload_00..04.png (6.2-8.6 s) show the light before and through the reload: green, then dark, then red [observed in NVForever on this fix]"

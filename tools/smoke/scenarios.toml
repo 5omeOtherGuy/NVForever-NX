@@ -30635,6 +30635,33 @@ order = [[
 ]]
 
 [[scenario]]
+name = "lucky38-door-repair-write"
+source = "#6059: a save made before v0.7.0 by a player who went into the Lucky 38 past Victor, so the outer door was never opened, with House since neutralized: nothing in the data opens the door again. The first half writes such a save (the globals set by console); lucky38-door-repair-load loads it, so run them together"
+areas = ["save", "doors"]
+paths = ["crates/fnv-game/src/save_repairs.rs"]
+env = { NVFOREVER_HOME = "lucky38-repair-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "6:set VStoryEventVisitsLucky38 to 1;set VStoryEventMrHouseNeutralized to 1;8:Lucky38EntranceDoorActor.getopenstate;10:save smoke-lucky38-6059;11:close" }
+args = ["--play", "--world", "TheStripWorldNew", "--pos=3453,5400,1100", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 14
+expect = [
+  { re = 'console: GetOpenState on \S+ >> 1\.00', count = 0, label = "the outer door is still shut when the save is made" },
+  { re = 'save: wrote .*smoke-lucky38-6059\.nvfsave \(manual', label = "the stuck save is written" },
+]
+
+[[scenario]]
+name = "lucky38-door-repair-load"
+source = "#6059: the second half of lucky38-door-repair-write: loading the save opens the Lucky 38's outer door and sets VDialogueLucky38Entrance.L38EntranceOpen, as Victor's lines would have, and says so in the log"
+areas = ["save", "doors"]
+paths = ["crates/fnv-game/src/save_repairs.rs"]
+env = { NVFOREVER_HOME = "lucky38-repair-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "12:Lucky38EntranceDoorActor.getopenstate;12.5:PrintC \"nvf l38 open %g\", VDialogueLucky38Entrance.L38EntranceOpen;13:close" }
+args = ["--play", "--load", "smoke-lucky38-6059", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = "save repair: the Lucky 38's outer door 0x00118E76 opened", count = 1, label = "the load repairs the door once" },
+  { re = 'console: GetOpenState on \S+ >> 1\.00', label = "the outer door is open after the load" },
+  { text = "nvf l38 open 1", label = "the entrance quest's variable is set" },
+]
+
+[[scenario]]
 name = "house-screen-house-then-yes-man"
 source = "#1542: Mr. House's penthouse screen shows House's face until Yes Man is uploaded (VMQYesMan01 stage 70), then Yes Man's: the idle tree's Idle-section looks played as a creature's standing look, the actor's screens shown only at material alpha 1/2 or more, and an idle's material tracks over the base idle's at the same priority"
 note = "Lucky38MrHouseREF 0x001264C5 (base MrHouse, screens NVDefaultScreen.NIF); the tree's roots NVPHMCYesMan (GetStage VMQYesMan01 >= 70), LooseNVPHMCconnectionLost, NVPHMCHouse [observed: FalloutNV.esm]. Before the fix the screen showed Yes Man's face from the start"
@@ -35332,6 +35359,18 @@ commands = [
 expect = [{ json = "summary.outcome", schema = "fnv.nav.walk/1", equals = "arrived", count = 7, label = "all seven walks arrived with the actor slope limit" }]
 
 [[scenario]]
+name = "lr-false-stair-player-walk"
+kind = "tool"
+source = "#6041 (player report): the player walks and runs up Lonesome Road's false stair 0x0400CA76, whose treads are 45.5 degrees, with its own slope limit (47, physics.md section 6.9.3); with 45 both walks stayed put (9 and 21 units)"
+areas = ["physics"]
+paths = ["crates/fnv-phys/", "crates/fnv-collide/", "crates/fnvtool/src/phys_cmd.rs"]
+commands = [
+  ["phys", "walk", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "--schema", "schemas/fnv", "--world", "NVDLC04Road02World", "--every", "1000", "--script", "crates/fnv-phys/scripts/lr_false_stair_walk.json"],
+  ["phys", "walk", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "--schema", "schemas/fnv", "--world", "NVDLC04Road02World", "--every", "1000", "--script", "crates/fnv-phys/scripts/lr_false_stair_run.json"],
+]
+expect = [{ json = "summary.horizontal_path", schema = "fnv.phys.walk/1", range = [300, 2000], count = 2, label = "the walk and the run go on up the stair (about 500 units each)" }]
+
+[[scenario]]
 name = "mq-fort-gear-returned"
 kind = "tool"
 source = "[documented: #2534 owner brief, fnvtool decode/decompile and headless run, main session 2026-11-14] Entrance confiscation followed by Caesar's bunker task and the weather-station guard's GREETING 0015BCA2 / Topic000 INFO 0015BCA1. [design] Regression chain in crates/fnv-game/walkthrough/fort-gear-returned.actions.json."
@@ -36225,6 +36264,21 @@ args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "
 run_seconds = 9
 expect = [
   { re = '(?i)player First rig part \S+ \S*mark1combat\.nif: no Arms shape, the arm partitions of \[".+"\] are drawn', label = "the arms rig draws the armour's arm partitions" },
+]
+
+[[scenario]]
+name = "first-person-riot-gear-arms"
+source = "#6044 (player report R-4AVZG86F): with Lonesome Road's Riot Gear worn the first-person arms had no forearms or upper arms: its `Arms2:0` labels the arms as the torso (body part 0, beside the shoulders 5000 and 3000), and a mixed `Arms` shape gave the arms rig only its arm-labelled partitions (#4977); a body partition more than half weighted to arm bones now counts as an arm (fnv_actor::first_person::arm_weighted)"
+note = "the player wears the Riot Gear (NVDLC04ArmorRiotGear, 0x04008855 in the ten masters' load order) with the Pip-Boy 3000 in Goodsprings; the Pip-Boy comes up at 4 s, a frame at 7 s: the dark sleeves whole from the shoulder to the gloves, no gap between glove and sleeve. Needs LonesomeRoad.esm (the ten masters)"
+areas = ["actors", "player-body", "lonesome-road"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_EQUIP = "04008855", NVF_PLAY_TEST_PIPBOY = "4:open", NVF_PLAY_TEST_SHOTS = "7:first_person_riot_gear_arms.png" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 9
+expect = [
+  { re = 'player body: armour drawn \[[^\]]*"NVDLC04ArmorRiotGear"', label = "the Riot Gear is worn" },
+  { re = '(?i)player First rig part \S+ \S*nvdlc04riotgeararmoroutfit\.nif: Arms2:0.s body part\(s\) \[0\] weighted to the arms: drawn as arms', label = "its torso-labelled arm partition is drawn on the arms rig" },
+  { re = '(?i)player First rig part armor \S+ \S*nvdlc04riotgeararmoroutfit\.nif: shapes \[[^\]]*"Arms2:0"', label = "among the arms rig's shapes" },
 ]
 
 [[scenario]]
@@ -38708,6 +38762,26 @@ forbid = [
   { text = "co-op: the lobby browser:", label = "the Browse request does not fail" },
 ]
 [[scenario]]
+name = "coop-pause-only-when-all-in-menus"
+source = "#5225 co-op: one player's pause menu must not stop the shared world; it stops only when every player is in a menu, with a pause symbol top left, and runs again as soon as one leaves"
+note = "Hosts a lobby on UDP port 27996 with a test guest (NVF_COOP_TEST_GUEST) that says it is in a menu from 30 s to 60 s after it is let in (NVF_COOP_TEST_GUEST_MENU). The host opens the pause menu at 18 s (the guest is in play: the world runs, no symbol) and again at 46 s (the guest is in a menu: the world is paused for all, the symbol is up); leaving that menu at 52 s lets the world run again"
+areas = ["coop", "menus"]
+paths = ["engine/nvf-play/src/coop_hold.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/sim.rs", "engine/nvf-play/src/script.rs", "engine/nvforever/src/coop.rs", "engine/nvforever/src/coop/test_service.rs", "engine/nvf-coop/src/net.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27996", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_GUEST = "SmokeGuest", NVF_COOP_TEST_GUEST_MENU = "30:60", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Smoke lobby", NVF_COOP_PASSWORD = "smoke", NVF_PLAY_TEST_LOBBY = "10:admit,13:admit,16:admit", NVF_PLAY_TEST_PAUSE = "18:24,46:52" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice"]
+run_seconds = 58
+expect = [
+  { re = 'co-op test guest: SmokeGuest welcomed as player 2', label = "the guest joins" },
+  { re = 'co-op: pause state: 1 other player\(s\) present, 1 in play, this player in a menu: the world runs', label = "one player's pause menu leaves the world running" },
+  { re = 'co-op test guest: SmokeGuest is in a menu', label = "the guest says it is in a menu" },
+  { re = 'co-op: pause state: 1 other player\(s\) present, 0 in play, this player in a menu: the world is paused for all', label = "every player in a menu pauses the world" },
+  { text = "co-op: every player is in a menu: the world is paused, the symbol is up", label = "the pause symbol comes up" },
+  { text = "co-op: the world runs again (the symbol is down)", label = "it runs again when one leaves their menu" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+]
+[[scenario]]
 name = "coop-browse-location-outdoors"
 source = "[design] docs/design/coop-lobby-browser.md (the Browse table's Location column): a host outdoors lists the place as the Pip-Boy names it, Goodsprings's map region (#5002 test 5: a host in Goodsprings listed none)"
 note = "Hosts a public lobby outdoors in Goodsprings with the matchmaking service in the game (NVF_COOP_SIGNAL=local); the listing's place is logged when it changes, and the Browse tab lists the lobby"
@@ -39546,3 +39620,18 @@ expect = [
 ]
 forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
+
+[[scenario]]
+name = "thatgun-reload-light"
+source = "issue #5822 (player report, 0.9.0: That Gun's light does not turn red while reloading): the first-person reload `1hpreloadq.kf` drives `##Lights:0`'s glow (NiMaterialColorController SELF_ILLUM, priority 65), but the aim and idle clips drive it green at full weight too and the first value found was kept (nvf_assets::material_anim::animator_material_values; the unit test a_reload_track_of_higher_priority_beats_the_aim_at_full_weight checks the blend)"
+note = "That Gun (WeapNVThatGun 00133058) equipped with 50 rounds of 5.56mm (Ammo556mm 00004240), no god mode (it keeps the magazine full); drawn at 2 s, two shots at 4 and 5 s, reloaded at 6.5 s. Frames thatgun_reload_00..04.png (6.2-8.6 s) show the light before and through the reload: green, then dark, then red [observed in NVForever on this fix]"
+areas = ["combat", "animation"]
+paths = ["engine/nvf-assets/src/material_anim.rs", "engine/nvforever/src/actor_materials.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_EQUIP = "00133058", NVF_PLAY_TEST_GIVE = "00004240:50", NVF_PLAY_TEST_CONTROL = "2:weapon,4:fire,5:fire,6.5:reload", NVF_PLAY_TEST_SHOTS = "6.2:thatgun_reload_00.png,7.1:thatgun_reload_01.png,7.6:thatgun_reload_02.png,8.1:thatgun_reload_03.png,8.6:thatgun_reload_04.png" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 12
+expect = [
+  "actor materials: reference 00000000 shape ##lights:0 driven by its clips",
+  { re = 'player First rig: \S+_1stperson\\1hpreloadq\.kf moves the weapon.s .* and drives the material of \[.*"##Lights:0"', label = "the first-person reload drives the light's material" },
+  "Screenshot saved to thatgun_reload_04.png",
+]

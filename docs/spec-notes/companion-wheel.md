@@ -27,7 +27,9 @@ tests. Smoke scenario `companion-wheel-boone`. Follows `docs/design/followers.md
   scripts [observed: `fnvtool dialogue lines --quest VNPCFollowers --text` with
   `fnvtool script decompile`]; the combat styles FollowersCombatStyleRanged (0x000C80B6)
   and FollowersCombatStyleMelee (0x00033DE3) [observed: `fnvtool esm decode`]; the setting
-  sCWheelUseStimPack, "Use StimPak" [observed].
+  sCWheelUseStimPack, "Use StimPak" [observed]. The wheel does not read this setting, on
+  purpose and against #5560's rule that a load order's setting wins: the original's screen
+  shows "Use Stimpak" [observed: docs/spec-notes/screen-strings-observed.md, #5566].
 - GECK wiki (the owner's export `C:\fnv-private\geckwiki`): SetPlayerTeammate, "Enables
   the Companion Wheel (New Vegas)" and "The teammate will imitate the player's sneak
   state"; the Combat dialogue page, "Regenerating: Said by actor given a stimpak at the

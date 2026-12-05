@@ -7,7 +7,7 @@ mod plan;
 mod runtime;
 
 pub use cache::{CacheTrust, MAX_CACHE_BYTES};
-pub use files::{read_bounded_file, MAX_COMPONENT_BYTES};
+pub use files::{read_bounded_file, read_bounded_handle, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES};
 pub use manifest::*;
 pub use plan::*;
 pub use runtime::*;

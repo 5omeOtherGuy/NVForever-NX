@@ -409,14 +409,22 @@ pub fn set_pos(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let i = a.axis(0)?;
     let v = a.num(1)? as f32;
-    let s = g.world.get(r).map_err(|e| e.to_string())?;
-    s.pos[i] = v;
-    let (cell, pos) = (s.cell, s.pos);
-    let cell = cell.map(|c| g.world.placed.exterior_cell_at(c, pos).unwrap_or(c));
-    g.world.get(r).map_err(|e| e.to_string())?.cell = cell;
-    placed_by_script(g, r, true);
-    g.projectile_placed_by_script(r, pos);
+    let mut pos = g.world.get(r).map_err(|e| e.to_string())?.pos;
+    pos[i] = v;
+    g.set_ref_position_by_script(r, pos)?;
     none()
+}
+
+impl Game<'_> {
+    pub fn set_ref_position_by_script(&mut self, r: FormId, pos: [f32; 3]) -> Result<(), String> {
+        let s = self.world.get(r).map_err(|e| e.to_string())?;
+        s.pos = pos;
+        let cell = s.cell.map(|c| self.world.placed.exterior_cell_at(c, pos).unwrap_or(c));
+        self.world.get(r).map_err(|e| e.to_string())?.cell = cell;
+        placed_by_script(self, r, true);
+        self.projectile_placed_by_script(r, pos);
+        Ok(())
+    }
 }
 
 /// A script put `r` somewhere new (SetPos, SetAngle): an actor other than the player

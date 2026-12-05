@@ -1,6 +1,15 @@
 use crate::cache::Cache;
 use crate::{CacheTrust, Discovery, Manifest, Package, Plan, API_VERSION, MAX_COMPONENT_BYTES};
 use anyhow::{bail, ensure, Context, Result};
+use fnv_game::{
+    functions::{
+        codemod::{capability, Capability, Registry, SignatureId},
+        Ctx,
+    },
+    game::Game,
+};
+use fnv_save::CodeModSaveState;
+use fnv_script::vm::XVal;
 use fnv_vfs::Vfs;
 use rand_chacha::ChaCha8Rng;
 use rand_core::{RngCore, SeedableRng};
@@ -10,10 +19,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
-use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::component::{Component, HasSelf, Linker, TypedFunc};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, Strategy};
 
+mod bridge;
 mod epoch;
+mod gameplay;
+mod persistence;
+use bridge::{Bridge, GuestCall};
+pub use bridge::{ErrorCode, GuestError};
+pub use persistence::MAX_STORAGE_BYTES;
 mod visual_log;
 mod wasi;
 
@@ -23,6 +38,17 @@ use visual_log::{SharedLog, VisualLog};
 wasmtime::component::bindgen!({
     path: "../../schemas/codemod/wit",
     world: "code-mod",
+    imports: {
+        "nvforever:api/forms": async | trappable,
+        "nvforever:api/refs": async | trappable,
+        "nvforever:api/actors": async | trappable,
+        "nvforever:api/inventory": async | trappable,
+        "nvforever:api/quests": async | trappable,
+        "nvforever:api/globals": async | trappable,
+        "nvforever:api/script": async | trappable,
+        "nvforever:api/storage": trappable,
+    },
+    exports: { default: async },
 });
 
 use nvforever::api::{codemod, game_time, log, random, types};
@@ -33,6 +59,8 @@ pub const FRAME_FUEL: u64 = 20_000_000;
 /// Canonical-lift fuel per visual host call. Wasmtime 51 charges the encoded
 /// byte length before validating or copying a guest string.
 pub const VISUAL_HOSTCALL_FUEL: usize = 16 * 1024;
+/// Per canonical transfer, with room for the full code-mod storage budget.
+const GAMEPLAY_HOSTCALL_FUEL: usize = 2 * 1024 * 1024;
 pub const EPOCH_PERIOD: Duration = Duration::from_micros(500);
 const VISUAL_EPOCHS: u64 = 2;
 
@@ -153,6 +181,12 @@ struct Data {
     limits: Limits,
     wasi: wasi::State,
     visual_log: Option<SharedLog>,
+    bridge: Bridge,
+    permissions: std::collections::BTreeSet<String>,
+    prefix: String,
+    mod_index: usize,
+    init: bool,
+    storage: BTreeMap<String, Vec<u8>>,
 }
 
 impl types::Host for Data {}
@@ -281,11 +315,101 @@ pub struct Host {
     start_time: Duration,
     time: GameTime,
     mods: Vec<RunningMod>,
+    registry: Registry,
+    call_stack: Vec<usize>,
+    saved: BTreeMap<String, CodeModSaveState>,
     visual_start: usize,
     ticker: Option<TickerLease<'static>>,
 }
 
+/// Owns the host borrow while a store runs. The active frame always ends
+/// before the caller handles a guest error or disposes of the store.
+struct CallFrame<'a> {
+    host: &'a mut Host,
+}
+
+impl<'a> CallFrame<'a> {
+    fn new(host: &'a mut Host, index: usize) -> Self {
+        host.call_stack.push(index);
+        Self { host }
+    }
+}
+
+impl Drop for CallFrame<'_> {
+    fn drop(&mut self) {
+        self.host.call_stack.pop();
+    }
+}
+
+/// Owns the detached tier while its guest is running. A failed or unwound call
+/// preserves persistent data and retires this store before its frame ends.
+struct GameplayStore<'a> {
+    frame: CallFrame<'a>,
+    index: usize,
+    tier: Option<Tier>,
+}
+
+impl Drop for GameplayStore<'_> {
+    fn drop(&mut self) {
+        if let Some(tier) = self.tier.take() {
+            let host = &mut self.frame.host;
+            let module = &host.mods[self.index];
+            host.saved.insert(
+                module.id.clone(),
+                persistence::snapshot_tier(&module.version, &tier),
+            );
+            *module.visual.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            host.loaded
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&module.id);
+            host.registry.remove_mod(self.index);
+        }
+    }
+}
+
+fn contain_host_panic<T>(call: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .map_err(|_| anyhow::anyhow!("code-mod host operation panicked"))?
+}
+
+struct VmDispatch(Arc<Mutex<Host>>);
+
+impl fnv_game::functions::codemod::Runtime for VmDispatch {
+    fn call(
+        &self,
+        game: &mut Game<'_>,
+        name: &str,
+        ctx: &Ctx,
+        args: Vec<XVal>,
+    ) -> std::result::Result<XVal, String> {
+        let mut host = match self.0.try_lock() {
+            Ok(host) => host,
+            Err(std::sync::TryLockError::Poisoned(error)) => {
+                self.0.clear_poison();
+                error.into_inner()
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err("code-mod VM re-entry denied".into());
+            }
+        };
+        if !matches!(
+            host.registry.by_name(&game.data.table, name),
+            Some(fnv_game::functions::Kind::CodeMod { .. })
+        ) {
+            return Err(format!("unknown code-mod function {name}"));
+        }
+        host.call_function(game, name, ctx, args)
+            .map_err(|e| e.to_string())
+    }
+}
+
 impl Host {
+    /// Connect name-only script VM calls to this host for the life of the game.
+    pub fn attach_to_game(host: Arc<Mutex<Self>>, game: &mut Game<'_>) {
+        game.set_code_mod_runtime(Some(Arc::new(VmDispatch(host))));
+    }
+
     pub fn new(
         cache_trust: Option<CacheTrust<'_>>,
         save_seed: u64,
@@ -311,6 +435,9 @@ impl Host {
             loaded: Loaded::default(),
             time: GameTime::default(),
             mods: Vec::new(),
+            registry: Registry::default(),
+            call_stack: Vec::new(),
+            saved: BTreeMap::new(),
             visual_start: 0,
             ticker: None,
         })
@@ -353,7 +480,12 @@ impl Host {
             let functions: Vec<_> = match item.ty {
                 wasmtime::component::types::ComponentItem::ComponentInstance(instance) => instance
                     .exports(self.engine)
-                    .map(|(name, _)| Some(name.to_owned()))
+                    .filter_map(|(name, item)| match item.ty {
+                        wasmtime::component::types::ComponentItem::ComponentFunc(_) => {
+                            Some(Some(name.to_owned()))
+                        }
+                        _ => None,
+                    })
                     .collect(),
                 _ => Vec::new(),
             };
@@ -369,7 +501,20 @@ impl Host {
                     );
                 }
             }
-            bail!("interface {interface} is unavailable in code-mod API M1");
+            ensure!(
+                matches!(
+                    interface,
+                    "forms"
+                        | "refs"
+                        | "actors"
+                        | "inventory"
+                        | "quests"
+                        | "globals"
+                        | "script"
+                        | "storage"
+                ),
+                "interface {interface} is unavailable in code-mod API {API_VERSION}"
+            );
         }
         let exports = ty
             .exports(self.engine)
@@ -404,6 +549,26 @@ impl Host {
         plan: &Plan,
         vfs: Option<&Vfs>,
     ) -> BTreeMap<String, String> {
+        self.load_plan_with_game(discovery, plan, vfs, None)
+    }
+
+    pub fn load_plan_in_game(
+        &mut self,
+        discovery: &Discovery,
+        plan: &Plan,
+        vfs: Option<&Vfs>,
+        game: &mut Game<'_>,
+    ) -> BTreeMap<String, String> {
+        self.load_plan_with_game(discovery, plan, vfs, Some(game))
+    }
+
+    fn load_plan_with_game(
+        &mut self,
+        discovery: &Discovery,
+        plan: &Plan,
+        vfs: Option<&Vfs>,
+        mut game: Option<&mut Game<'_>>,
+    ) -> BTreeMap<String, String> {
         let mut failed = BTreeMap::new();
         for (id, reason) in &plan.disabled {
             tracing::info!("codemod[{id}]: {reason}");
@@ -425,7 +590,12 @@ impl Host {
                         .is_some_and(|v| r.version.matches(&v));
                     ensure!(valid, "requirement {} {} did not load", r.id, r.version);
                 }
-                self.load(&package.manifest, &package.read_bytes(vfs)?)
+                self.load_impl(
+                    &package.manifest,
+                    &package.read_bytes(vfs)?,
+                    game.as_deref_mut(),
+                    |engine| TICKERS.acquire(engine),
+                )
             })();
             if let Err(e) = result {
                 tracing::warn!("codemod[{id}]: {e:?}");
@@ -439,16 +609,52 @@ impl Host {
         self.load_with_ticker(manifest, bytes, |engine| TICKERS.acquire(engine))
     }
 
+    pub fn load_in_game(
+        &mut self,
+        manifest: &Manifest,
+        bytes: &[u8],
+        game: &mut Game<'_>,
+    ) -> Result<()> {
+        self.load_impl(manifest, bytes, Some(game), |engine| {
+            TICKERS.acquire(engine)
+        })
+    }
+
     fn load_with_ticker(
         &mut self,
         manifest: &Manifest,
         bytes: &[u8],
         acquire: impl FnOnce(&Engine) -> Result<TickerLease<'static>>,
     ) -> Result<()> {
+        self.load_impl(manifest, bytes, None, acquire)
+    }
+
+    fn load_impl(
+        &mut self,
+        manifest: &Manifest,
+        bytes: &[u8],
+        game: Option<&mut Game<'_>>,
+        acquire: impl FnOnce(&Engine) -> Result<TickerLease<'static>>,
+    ) -> Result<()> {
         let id = &manifest.id;
         ensure!(
             !self.mods.iter().any(|m| m.id == *id),
             "code mod {id} already loaded this session"
+        );
+        ensure!(
+            self.saved.len()
+                + self
+                    .mods
+                    .iter()
+                    .filter(|m| m.gameplay.is_some() && !self.saved.contains_key(&m.id))
+                    .count()
+                < fnv_save::MAX_CODE_MODS
+                || self.saved.contains_key(id),
+            "too many code-mod save records"
+        );
+        ensure!(
+            manifest.version.to_string().len() <= fnv_save::MAX_CODE_MOD_VERSION_BYTES,
+            "code-mod version exceeds the save length limit"
         );
         let (pre, _) = self.prepare(manifest, bytes)?;
         let total = Arc::new(MemoryBudget {
@@ -460,16 +666,20 @@ impl Host {
             .write()
             .unwrap()
             .insert(id.clone(), manifest.version.to_string());
-        let gameplay = self.instantiate(
-            &pre,
-            manifest,
-            Arc::clone(&total),
-            Some(Arc::downgrade(&visual)),
-        );
+        let gameplay = contain_host_panic(|| {
+            self.instantiate(
+                &pre,
+                manifest,
+                Arc::clone(&total),
+                Some(Arc::downgrade(&visual)),
+                game,
+            )
+        });
         let gameplay = match gameplay {
             Ok(gameplay) => gameplay,
             Err(e) => {
                 self.loaded.write().unwrap().remove(id);
+                self.registry.remove_mod(self.mods.len());
                 return Err(e).with_context(|| format!("codemod[{id}]: init failed"));
             }
         };
@@ -478,15 +688,16 @@ impl Host {
                 if self.ticker.is_none() {
                     self.ticker = Some(acquire(self.engine)?);
                 }
-                self.instantiate(&pre, manifest, total, None)
+                self.instantiate(&pre, manifest, total, None, None)
             };
-            match start() {
+            match contain_host_panic(start) {
                 Ok(tier) => *visual.lock().unwrap() = Some(tier),
                 Err(e) => tracing::warn!("codemod[{id}]: visual init failed: {e:?}"),
             }
         }
         self.mods.push(RunningMod {
             id: id.clone(),
+            version: manifest.version.to_string(),
             gameplay: Some(gameplay),
             visual,
             frame_fuel: FRAME_FUEL,
@@ -495,11 +706,12 @@ impl Host {
     }
 
     fn instantiate(
-        &self,
+        &mut self,
         pre: &CodeModPre<Data>,
         manifest: &Manifest,
         total: Arc<MemoryBudget>,
         reclaim: Option<Weak<VisualSlot>>,
+        mut game: Option<&mut Game<'_>>,
     ) -> Result<Tier> {
         let id = &manifest.id;
         let visual = reclaim.is_none();
@@ -509,15 +721,33 @@ impl Host {
             id,
             if visual { b"visual" } else { b"gameplay" },
         )));
+        let bridge = Bridge::default();
+        // Derive the instance's fixed WASI seed from the fresh stream before
+        // replacing its live RNG with the save's exact continuation.
+        let wasi = wasi::State::new(id, self.start_time, Arc::clone(&rng), visual_log.clone());
+        let saved = if visual { None } else { self.saved.get(id) };
+        let storage = match saved {
+            Some(saved) => {
+                *rng.lock().unwrap() = persistence::restore_rng(&saved.rng)?;
+                saved.storage.clone()
+            }
+            None => BTreeMap::new(),
+        };
         let mut store = Store::new(
             self.engine,
             Data {
                 id: id.clone(),
                 time: self.time,
-                wasi: wasi::State::new(id, self.start_time, Arc::clone(&rng), visual_log.clone()),
+                wasi,
                 visual_log,
                 rng,
                 loaded: Arc::clone(&self.loaded),
+                bridge: bridge.clone(),
+                permissions: manifest.permissions.clone(),
+                prefix: manifest.function_prefix.clone(),
+                mod_index: self.mods.len(),
+                init: false,
+                storage,
                 limits: Limits {
                     used: 0,
                     total,
@@ -527,15 +757,41 @@ impl Host {
         );
         store.limiter(|data| &mut data.limits);
         store.set_epoch_deadline(u64::MAX / 2);
-        if visual {
-            store.set_hostcall_fuel(VISUAL_HOSTCALL_FUEL);
-        }
+        store.set_hostcall_fuel(if visual {
+            VISUAL_HOSTCALL_FUEL
+        } else {
+            GAMEPLAY_HOSTCALL_FUEL
+        });
         store.set_fuel(INIT_FUEL)?;
-        let bindings = pre.instantiate(&mut store)?;
-        if let Err(message) = bindings.call_init(&mut store)? {
+        let instance = bridge.drive(
+            self,
+            game.as_deref_mut(),
+            pre.instance_pre().instantiate_async(&mut store),
+        )?;
+        let bindings = CodeMod::new(&mut store, &instance)?;
+        let call_function = instance
+            .get_func(&mut store, "call-function")
+            .map(|f| f.typed::<_, _>(&store))
+            .transpose()?;
+        let mod_index = self.mods.len();
+        store.data_mut().init = true;
+        let outcome = {
+            let frame = CallFrame::new(self, mod_index);
+            bridge.drive(frame.host, game, bindings.call_init(&mut store))
+        };
+        store.data_mut().init = false;
+        if let Err(message) = outcome? {
             bail!("guest init: {message}");
         }
-        Ok(Tier { store, bindings })
+        ensure!(
+            call_function.is_some() || !self.registry.has_mod(mod_index),
+            "guest registered functions without a call-function export"
+        );
+        Ok(Tier {
+            store,
+            bindings,
+            call_function,
+        })
     }
 
     pub fn begin_frame(&mut self, time: GameTime) {
@@ -583,50 +839,183 @@ impl Host {
     }
 
     pub fn config_changed(&mut self, id: &str, key: &str) -> Result<Option<u64>> {
-        self.gameplay_call(id, |bindings, store| {
-            bindings.call_on_config_changed(store, key)
-        })
+        self.lifecycle_call(id, None, GuestCall::Config(key))
+    }
+
+    pub fn config_changed_in_game(
+        &mut self,
+        id: &str,
+        key: &str,
+        game: &mut Game<'_>,
+    ) -> Result<Option<u64>> {
+        self.lifecycle_call(id, Some(game), GuestCall::Config(key))
     }
 
     pub fn shutdown(&mut self) {
+        self.shutdown_impl(None);
+    }
+
+    pub fn shutdown_in_game(&mut self, game: &mut Game<'_>) {
+        self.shutdown_impl(Some(game));
+    }
+
+    fn shutdown_impl(&mut self, mut game: Option<&mut Game<'_>>) {
         for i in 0..self.mods.len() {
             let id = self.mods[i].id.clone();
-            let _ = self.gameplay_call(&id, |bindings, store| bindings.call_on_shutdown(store));
+            let _ = self.lifecycle_call(&id, game.as_deref_mut(), GuestCall::Shutdown);
         }
+        self.saved = self.snapshot();
         self.mods.clear();
+        self.registry = Registry::default();
         self.ticker = None;
         self.loaded.write().unwrap().clear();
     }
 
-    fn gameplay_call(
+    fn lifecycle_call(
         &mut self,
         id: &str,
-        f: impl FnOnce(&CodeMod, &mut Store<Data>) -> wasmtime::Result<()>,
+        game: Option<&mut Game<'_>>,
+        call: GuestCall<'_>,
     ) -> Result<Option<u64>> {
-        let Some(module) = self.mods.iter_mut().find(|m| m.id == id) else {
+        let Some(index) = self
+            .mods
+            .iter()
+            .position(|m| m.id == id && m.gameplay.is_some())
+        else {
             return Ok(None);
         };
-        let Some(tier) = module.gameplay.as_mut() else {
-            return Ok(None);
+        let (_, used) = self.run_gameplay(index, game, call)?;
+        Ok(Some(used))
+    }
+
+    /// Invoke the game's named function registry using VM values.
+    pub fn call_function(
+        &mut self,
+        game: &mut Game<'_>,
+        name: &str,
+        ctx: &Ctx,
+        args: Vec<XVal>,
+    ) -> std::result::Result<XVal, GuestError> {
+        let kind = self.registry.by_name(&game.data.table, name);
+        if !matches!(kind, Some(fnv_game::functions::Kind::CodeMod { .. }))
+            && capability(&game.data.table, name) != Capability::Gameplay
+        {
+            return Err(GuestError::new(
+                types::ErrorCode::Denied,
+                format!("{name} is outside the gameplay capability"),
+            ));
+        }
+        let Some(kind) = kind else {
+            return match game.invoke_gameplay_extender(name, ctx, &args) {
+                Some(result) => result.map_err(GuestError::from),
+                None => Err(GuestError::new(
+                    types::ErrorCode::NotFound,
+                    format!("unknown gameplay function {name}"),
+                )),
+            };
         };
-        tier.set_time(self.time);
+        game.invoke_named(name, kind, ctx, args, |game, index, id, sig, ctx, args| {
+            self.call_mod_function(game, index, id, sig, ctx, args)
+        })
+    }
+
+    fn call_mod_function(
+        &mut self,
+        game: &mut Game<'_>,
+        index: usize,
+        id: u32,
+        sig: SignatureId,
+        ctx: &Ctx,
+        args: Vec<XVal>,
+    ) -> std::result::Result<XVal, GuestError> {
+        if self.call_stack.len() >= 8 || self.call_stack.contains(&index) {
+            return Err(GuestError::new(
+                types::ErrorCode::Denied,
+                "code-mod function re-entry denied",
+            ));
+        }
+        let signature = self
+            .registry
+            .signature(sig)
+            .cloned()
+            .ok_or_else(|| GuestError::from("function signature missing".to_string()))?;
+        signature
+            .check_args(&args)
+            .map_err(|message| GuestError::new(types::ErrorCode::InvalidArg, message))?;
+        let args = args
+            .into_iter()
+            .zip(&signature.params)
+            .map(|(value, param)| bridge::to_wit(value, param.kind))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let context = nvforever::api::script::CallCtx {
+            calling_ref: ctx.on.map(|r| r.0),
+            self_ref: ctx.self_ref.map(|r| r.0),
+            unit: ctx.unit.to_string(),
+        };
+        let (returned, _) = self
+            .run_gameplay(
+                index,
+                Some(game),
+                GuestCall::Function {
+                    id,
+                    args: &args,
+                    context: &context,
+                },
+            )
+            .map_err(|err| GuestError::from(err.to_string()))?;
+        let value = bridge::from_wit(
+            returned
+                .expect("function result")
+                .map_err(GuestError::from)?,
+        );
+        if !signature.returns.accepts(&value) {
+            return Err(GuestError::new(
+                types::ErrorCode::WrongType,
+                "code-mod return value does not match its signature",
+            ));
+        }
+        Ok(value)
+    }
+
+    fn run_gameplay(
+        &mut self,
+        index: usize,
+        game: Option<&mut Game<'_>>,
+        call: GuestCall<'_>,
+    ) -> Result<(bridge::GuestOutput, u64)> {
+        let module = &mut self.mods[index];
+        let mut tier = module
+            .gameplay
+            .take()
+            .context("gameplay instance is unavailable")?;
         let budget = CALL_FUEL.min(module.frame_fuel);
-        let result = tier.store.set_fuel(budget).and_then(|()| {
-            if budget == 0 {
-                return Err(wasmtime::Error::msg("gameplay frame fuel exhausted"));
-            }
-            f(&tier.bindings, &mut tier.store)
+        tier.set_time(self.time);
+        let mut running = GameplayStore {
+            frame: CallFrame::new(self, index),
+            index,
+            tier: Some(tier),
+        };
+        let tier = running.tier.as_mut().expect("running tier");
+        let result = contain_host_panic(|| {
+            tier.store.set_fuel(budget)?;
+            ensure!(budget != 0, "gameplay frame fuel exhausted");
+            let bridge = tier.store.data().bridge.clone();
+            Ok(bridge.drive(running.frame.host, game, call.run(tier))?)
         });
         let used = budget - tier.store.get_fuel()?;
+        let module = &mut running.frame.host.mods[index];
         module.frame_fuel -= used;
         match result {
-            Ok(()) => Ok(Some(used)),
+            Ok(value) => {
+                module.gameplay = running.tier.take();
+                Ok((value, used))
+            }
             Err(e) => {
-                tracing::error!("codemod[{id}]: gameplay stopped after {used} fuel: {e:?}");
-                module.gameplay = None;
-                *module.visual.lock().unwrap() = None;
-                self.loaded.write().unwrap().remove(id);
-                Err(e.into())
+                tracing::error!(
+                    "codemod[{}]: gameplay stopped after {used} fuel: {e:?}",
+                    module.id
+                );
+                Err(e)
             }
         }
     }
@@ -675,6 +1064,8 @@ impl Host {
 struct Tier {
     store: Store<Data>,
     bindings: CodeMod,
+    call_function:
+        Option<TypedFunc<bridge::FunctionArgs, (std::result::Result<types::Value, String>,)>>,
 }
 
 impl Tier {
@@ -684,7 +1075,7 @@ impl Tier {
         }
         self.store.set_fuel(u64::MAX)?;
         self.store.set_epoch_deadline(epochs);
-        self.bindings.call_on_visual_tick(&mut self.store, dt)
+        Bridge::without_game(self.bindings.call_on_visual_tick(&mut self.store, dt))
     }
     fn set_time(&mut self, time: GameTime) {
         self.store.data_mut().time = time;
@@ -693,6 +1084,7 @@ impl Tier {
 
 struct RunningMod {
     id: String,
+    version: String,
     gameplay: Option<Tier>,
     visual: Arc<VisualSlot>,
     frame_fuel: u64,
@@ -700,3 +1092,9 @@ struct RunningMod {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod gameplay_tests;
+
+#[cfg(test)]
+mod reentry_tests;

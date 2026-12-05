@@ -370,12 +370,12 @@ impl Game<'_> {
     }
 
     /// Maximum health before any script changed it (see the module notes).
-    pub fn max_health(&mut self, r: FormId) -> f64 {
+    pub fn max_health(&self, r: FormId) -> f64 {
         let level = self.actor_level(r);
         let Some((id, d)) = self.stats_source(r) else { return 100.0 };
         // The permanent value, as before the other actor values were read
         // [hypothesis: whether damage to Endurance lowers the maximum].
-        let end = actor::actor_value_base(self, r, crate::actor_values::ENDURANCE);
+        let end = actor::inspect_permanent_actor_value(self, r, crate::actor_values::ENDURANCE);
         if r == FormId::PLAYER_REF {
             return setting(self, "fAVDHealthEnduranceOffset", 0.0)
                 + end * setting(self, "fAVDHealthEnduranceMult", 20.0)

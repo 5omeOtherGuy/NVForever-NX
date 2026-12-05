@@ -35,6 +35,10 @@ pub const HEADER_FORMAT: &str = "nvf.save.header/1";
 pub const BODY_FORMAT: &str = "nvf.save.body/1";
 pub const ENGINE_FORMAT: &str = "nvf.engine.state/1";
 pub const EXTENSION: &str = "nvfsave";
+// [design] Allow a full set of code-mod byte arrays encoded as JSON, plus game state.
+const MAX_SAVE_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_HEADER_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_THUMBNAIL_BYTES: u64 = 16 * 1024 * 1024;
 /// The rolling slots' names.
 pub const QUICK_NAME: &str = "quicksave";
 pub const AUTO_NAME: &str = "autosave";
@@ -51,6 +55,8 @@ pub enum SaveError {
     Version(PathBuf, u32),
     #[error("{0}: {1}")]
     Json(PathBuf, serde_json::Error),
+    #[error("{0}: {1} exceeds the {2}-byte limit")]
+    TooLarge(PathBuf, &'static str, u64),
     #[error("{0}: truncated")]
     Truncated(PathBuf),
     #[error(transparent)]
@@ -134,6 +140,9 @@ pub struct SaveHeader {
     #[serde(default)]
     pub weather: Option<String>,
     pub plugins: Vec<PluginEntry>,
+    /// Code mods whose state is recorded in the save body, in ID order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "codemod_limits::header_records")]
+    pub codemods: Vec<(String, String)>,
     /// Players 2–4 of a co-op save; empty (and not written) for one player.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coop: Vec<CoopEntry>,
@@ -158,6 +167,7 @@ impl SaveHeader {
             place: Place::default(),
             weather: None,
             plugins: Vec::new(),
+            codemods: Vec::new(),
             coop: Vec::new(),
         }
     }
@@ -226,17 +236,42 @@ impl EngineSnapshot {
     }
 }
 
+mod codemod_limits;
+pub use codemod_limits::{
+    validate_code_mods, MAX_CODE_MODS, MAX_CODE_MOD_KEY_BYTES, MAX_CODE_MOD_STORAGE_BYTES,
+    MAX_CODE_MOD_STORAGE_KEYS, MAX_CODE_MOD_VERSION_BYTES,
+};
+
+/// The portable ChaCha stream position, independent of the generator's internal buffer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeModRngState {
+    pub seed: [u8; 32],
+    pub stream: u64,
+    pub word_pos: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeModSaveState {
+    #[serde(deserialize_with = "codemod_limits::version")]
+    pub version: String,
+    #[serde(deserialize_with = "codemod_limits::storage")]
+    pub storage: BTreeMap<String, Vec<u8>>,
+    pub rng: CodeModRngState,
+}
+
 /// A typed save body (`nvf.save.body/1`): the game snapshot paired with [`EngineSnapshot`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveBody<G> {
     pub format: String,
     pub game: G,
     pub engine: EngineSnapshot,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "codemod_limits::records")]
+    pub codemods: BTreeMap<String, CodeModSaveState>,
 }
 
 impl<G> SaveBody<G> {
     pub fn new(game: G, engine: EngineSnapshot) -> Self {
-        Self { format: BODY_FORMAT.into(), game, engine }
+        Self { format: BODY_FORMAT.into(), game, engine, codemods: BTreeMap::new() }
     }
 }
 
@@ -303,6 +338,10 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// a crash at any step leaves a whole save under the save's name.
 pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_backup: bool) -> Result<(), SaveError> {
     fnv_install::guard_write(path, None)?;
+    let head = serde_json::to_vec(header).map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
+    check_size(path, "save header", head.len() as u64, MAX_HEADER_BYTES)?;
+    check_size(path, "save thumbnail", shot.len() as u64, MAX_THUMBNAIL_BYTES)?;
+    check_size(path, "save file", 24 + head.len() as u64 + shot.len() as u64 + body.len() as u64, MAX_SAVE_BYTES)?;
     let io = |e| SaveError::Io(path.to_path_buf(), e);
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = path.parent() {
@@ -311,7 +350,12 @@ pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_ba
     let tmp = path.with_extension(format!("{EXTENSION}.tmp"));
     {
         let mut f = fs::File::create(&tmp).map_err(io)?;
-        f.write_all(&encode(header, shot, body)).map_err(io)?;
+        f.write_all(MAGIC).map_err(io)?;
+        f.write_all(&CONTAINER_VERSION.to_le_bytes()).map_err(io)?;
+        for block in [head.as_slice(), shot, body] {
+            f.write_all(&(block.len() as u32).to_le_bytes()).map_err(io)?;
+            f.write_all(block).map_err(io)?;
+        }
         f.sync_all().map_err(io)?;
     }
     if keep_backup && path.exists() {
@@ -324,41 +368,71 @@ pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_ba
     fs::rename(&tmp, path).map_err(io)
 }
 
-struct Reader<'a> {
-    b: &'a [u8],
-    at: usize,
+fn check_size(path: &Path, section: &'static str, len: u64, limit: u64) -> Result<(), SaveError> {
+    if len > limit {
+        return Err(SaveError::TooLarge(path.to_path_buf(), section, limit));
+    }
+    Ok(())
 }
 
-impl<'a> Reader<'a> {
-    fn block(&mut self) -> Option<&'a [u8]> {
-        let n = u32::from_le_bytes(self.b.get(self.at..self.at + 4)?.try_into().ok()?) as usize;
-        let out = self.b.get(self.at + 4..self.at + 4 + n)?;
-        self.at += 4 + n;
-        Some(out)
+fn read_container(path: &Path, mut input: impl Read, len: u64, with_body: bool) -> Result<SaveFile, SaveError> {
+    check_size(path, "save file", len, MAX_SAVE_BYTES)?;
+    let io = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => SaveError::Truncated(path.to_path_buf()),
+        _ => SaveError::Io(path.to_path_buf(), e),
+    };
+    let mut prefix = [0; 12];
+    if len < 12 {
+        return Err(SaveError::NotASave(path.to_path_buf()));
     }
+    input.read_exact(&mut prefix).map_err(io)?;
+    if &prefix[..8] != MAGIC {
+        return Err(SaveError::NotASave(path.to_path_buf()));
+    }
+    let version = u32::from_le_bytes(prefix[8..].try_into().expect("4 bytes"));
+    if version != CONTAINER_VERSION {
+        return Err(SaveError::Version(path.to_path_buf(), version));
+    }
+
+    let mut remaining = len - 12;
+    let mut block = |section, limit| {
+        let truncated = || SaveError::Truncated(path.to_path_buf());
+        remaining = remaining.checked_sub(4).ok_or_else(truncated)?;
+        let mut size = [0; 4];
+        input.read_exact(&mut size).map_err(io)?;
+        let size = u64::from(u32::from_le_bytes(size));
+        remaining = remaining.checked_sub(size).ok_or_else(truncated)?;
+        check_size(path, section, size, limit)?;
+        let mut bytes = Vec::new();
+        let read = input.by_ref().take(size).read_to_end(&mut bytes).map_err(io)?;
+        if read as u64 != size {
+            return Err(truncated());
+        }
+        Ok(bytes)
+    };
+    let header = block("save header", MAX_HEADER_BYTES)?;
+    let shot = block("save thumbnail", MAX_THUMBNAIL_BYTES)?;
+    let header = serde_json::from_slice(&header)
+        .map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
+    let body = if with_body { block("save body", MAX_SAVE_BYTES)? } else { Vec::new() };
+    Ok(SaveFile { header, shot, body })
 }
 
 /// Read a save from its bytes; `with_body: false` stops after the thumbnail.
 pub fn decode(path: &Path, b: &[u8], with_body: bool) -> Result<SaveFile, SaveError> {
-    if b.len() < 12 || &b[..8] != MAGIC {
-        return Err(SaveError::NotASave(path.to_path_buf()));
-    }
-    let version = u32::from_le_bytes(b[8..12].try_into().expect("4 bytes"));
-    if version != CONTAINER_VERSION {
-        return Err(SaveError::Version(path.to_path_buf(), version));
-    }
-    let mut r = Reader { b, at: 12 };
-    let trunc = || SaveError::Truncated(path.to_path_buf());
-    let header: SaveHeader = serde_json::from_slice(r.block().ok_or_else(trunc)?).map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
-    let shot = r.block().ok_or_else(trunc)?.to_vec();
-    let body = if with_body { r.block().ok_or_else(trunc)?.to_vec() } else { Vec::new() };
-    Ok(SaveFile { header, shot, body })
+    read_container(path, b, b.len() as u64, with_body)
+}
+
+fn read_file(path: &Path, with_body: bool) -> Result<SaveFile, SaveError> {
+    let io = |e| SaveError::Io(path.to_path_buf(), e);
+    let file = fs::File::open(path).map_err(io)?;
+    let len = file.metadata().map_err(io)?.len();
+    read_container(path, file, len, with_body)
 }
 
 /// Read a whole save.
 pub fn read(path: &Path) -> Result<SaveFile, SaveError> {
-    let b = fs::read(path).map_err(|e| SaveError::Io(path.to_path_buf(), e))?;
-    decode(path, &b, true)
+    read_file(path, true)
 }
 
 /// Read a save and deserialize its JSON body into `T`.
@@ -370,38 +444,7 @@ pub fn read_body<T: serde::de::DeserializeOwned>(path: &Path) -> Result<(SaveHea
 
 /// Read only the header and thumbnail (the body is not read from disk).
 pub fn read_header(path: &Path) -> Result<SaveFile, SaveError> {
-    let io = |e| SaveError::Io(path.to_path_buf(), e);
-    let mut f = fs::File::open(path).map_err(io)?;
-    let len = f.metadata().map_err(io)?.len();
-    let mut head = [0u8; 16];
-    // A file too short, not a save or of another version is refused before any size in
-    // it is trusted; a size past the end of the file is a truncated save (nothing is
-    // allocated from it).
-    if len < 16 || f.read_exact(&mut head).is_err() || &head[..8] != MAGIC {
-        return Err(SaveError::NotASave(path.to_path_buf()));
-    }
-    let version = u32::from_le_bytes(head[8..12].try_into().expect("4 bytes"));
-    if version != CONTAINER_VERSION {
-        return Err(SaveError::Version(path.to_path_buf(), version));
-    }
-    let trunc = || SaveError::Truncated(path.to_path_buf());
-    let hlen = u32::from_le_bytes(head[12..16].try_into().expect("4 bytes")) as u64;
-    if 16 + hlen + 4 > len {
-        return Err(trunc());
-    }
-    let hlen = hlen as usize;
-    let mut rest = vec![0u8; hlen + 4];
-    f.read_exact(&mut rest).map_err(io)?;
-    let slen = u32::from_le_bytes(rest[hlen..hlen + 4].try_into().expect("4 bytes")) as u64;
-    if 16 + hlen as u64 + 4 + slen > len {
-        return Err(trunc());
-    }
-    let mut shot = vec![0u8; slen as usize];
-    f.read_exact(&mut shot).map_err(io)?;
-    let mut b = head.to_vec();
-    b.extend_from_slice(&rest);
-    b.extend_from_slice(&shot);
-    decode(path, &b, false)
+    read_file(path, false)
 }
 
 /// The saves in `dir`, newest first (files that are not saves are left out).
@@ -804,6 +847,67 @@ mod tests {
     }
 
     #[test]
+    fn header_code_mod_entries_are_bounded_on_both_read_paths() {
+        let d = dir("codemod-header-limits");
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("mods.nvfsave");
+        let mut h = header();
+        let id = "x".repeat(1024);
+        let version = "v".repeat(1024);
+        h.codemods = vec![(id.clone(), version.clone()); MAX_CODE_MODS];
+        fs::write(&p, encode(&h, b"thumbnail", b"null")).unwrap();
+        assert_eq!(read_header(&p).unwrap().header.codemods, h.codemods);
+        assert_eq!(read_body::<()>(&p).unwrap().0.codemods, h.codemods);
+
+        let too_many = vec![("example".into(), "1.0.0".into()); MAX_CODE_MODS + 1];
+        for entries in [too_many, vec![(id + "x", "1.0.0".into())], vec![("example".into(), version + "v")]] {
+            h.codemods = entries;
+            let bytes = encode(&h, b"", b"null");
+            fs::write(&p, &bytes).unwrap();
+            assert!(matches!(decode(&p, &bytes, false), Err(SaveError::Json(..))));
+            assert!(matches!(read_header(&p), Err(SaveError::Json(..))));
+            assert!(matches!(read_body::<()>(&p), Err(SaveError::Json(..))));
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn oversized_save_frames_are_rejected_before_reading_their_contents() {
+        let d = dir("save-file-limits");
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("oversized.nvfsave");
+        let bytes = encode(&header(), b"", b"null");
+
+        // Even a valid header at the start of an oversized file cannot bypass the cap.
+        fs::write(&p, &bytes).unwrap();
+        fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(MAX_SAVE_BYTES + 1).unwrap();
+        assert!(matches!(read_header(&p), Err(SaveError::TooLarge(_, "save file", _))));
+        assert!(matches!(read_body::<()>(&p), Err(SaveError::TooLarge(_, "save file", _))));
+        assert!(matches!(
+            read_container(&p, &bytes[..], MAX_SAVE_BYTES + 1, true),
+            Err(SaveError::TooLarge(_, "save file", _))
+        ));
+
+        // A block can also fit the file length and still be too large for its section.
+        let mut too_large_header = bytes[..12].to_vec();
+        put(&mut too_large_header, &vec![b' '; MAX_HEADER_BYTES as usize + 1]);
+        put(&mut too_large_header, b"");
+        put(&mut too_large_header, b"null");
+        fs::write(&p, &too_large_header).unwrap();
+        assert!(matches!(decode(&p, &too_large_header, true), Err(SaveError::TooLarge(_, "save header", _))));
+        assert!(matches!(read_header(&p), Err(SaveError::TooLarge(_, "save header", _))));
+        assert!(matches!(read_body::<()>(&p), Err(SaveError::TooLarge(_, "save header", _))));
+
+        let mut too_large_shot = bytes[..bytes.len() - 12].to_vec();
+        too_large_shot.extend_from_slice(&((MAX_THUMBNAIL_BYTES + 1) as u32).to_le_bytes());
+        fs::write(&p, &too_large_shot).unwrap();
+        fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(too_large_shot.len() as u64 + MAX_THUMBNAIL_BYTES + 1).unwrap();
+        assert!(matches!(read_header(&p), Err(SaveError::TooLarge(_, "save thumbnail", _))));
+        assert!(matches!(read_body::<()>(&p), Err(SaveError::TooLarge(_, "save thumbnail", _))));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_rolling_slot_keeps_the_previous_file_and_no_tmp_is_left() {
         let d = dir("bak");
         let p = path_of(&d, QUICK_NAME).unwrap();
@@ -1043,3 +1147,6 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 }
+
+#[cfg(test)]
+mod codemod_tests;

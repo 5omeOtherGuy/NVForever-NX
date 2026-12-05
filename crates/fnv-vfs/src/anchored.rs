@@ -148,7 +148,7 @@ impl AnchoredDir {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn open_relative_file(&self, path: &Path) -> io::Result<(File, Metadata)> {
+    pub fn open_relative_file(&self, path: &Path) -> io::Result<(File, Metadata)> {
         use std::ffi::CString;
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::ffi::OsStrExt;
@@ -180,7 +180,7 @@ impl AnchoredDir {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(crate) fn open_relative_file(&self, path: &Path) -> io::Result<(File, Metadata)> {
+    pub fn open_relative_file(&self, path: &Path) -> io::Result<(File, Metadata)> {
         let names = relative_names(path)?;
         let (leaf, parents) = names.split_last().unwrap();
         let walk;
@@ -226,6 +226,19 @@ impl AnchoredDir {
             if directory_identity(&actual_parent)? != directory_identity(parent)? {
                 return Err(rejected("opened member moved outside its directory"));
             }
+        }
+        Ok(())
+    }
+
+    /// Visit child names and directory hints from the opened directory. A caller
+    /// must still use anchored opens to read members or descend into a child.
+    pub fn visit_entries(
+        &self,
+        mut visit: impl FnMut(OsString, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for entry in self.dir().entries()? {
+            let entry = entry?;
+            visit(entry.file_name(), entry.file_type()?.is_dir())?;
         }
         Ok(())
     }

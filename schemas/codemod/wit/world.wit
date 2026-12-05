@@ -39,15 +39,131 @@ interface codemod {
     api-version: func() -> string;
 }
 
+interface forms {
+  use types.{form-id, error};
+  resolve: func(plugin: string, local-id: u32) -> result<form-id, error>;
+  by-editor-id: func(edid: string) -> option<form-id>;
+  form-type: func(f: form-id) -> result<string, error>;   // "WEAP", "ARMO", ...
+  editor-id: func(f: form-id) -> option<string>;
+  name: func(f: form-id) -> option<string>;
+  value: func(f: form-id) -> option<s32>;
+  weight: func(f: form-id) -> option<f32>;
+  model-path: func(f: form-id) -> option<string>;
+  keywords-or-flags: func(f: form-id) -> list<string>;     // named flags only, never raw bits
+}
+
+interface refs {
+  use types.{ref-id, form-id, vec3, error};
+  base: func(r: ref-id) -> result<form-id, error>;
+  position: func(r: ref-id) -> result<vec3, error>;
+  angle: func(r: ref-id) -> result<vec3, error>;
+  cell: func(r: ref-id) -> result<form-id, error>;
+  is-disabled: func(r: ref-id) -> bool;
+  is-3d-loaded: func(r: ref-id) -> bool;
+  distance: func(a: ref-id, b: ref-id) -> result<f32, error>;
+  // game.write:
+  move-to: func(r: ref-id, target: ref-id, offset: vec3) -> result<_, error>;
+  set-position: func(r: ref-id, p: vec3) -> result<_, error>;
+  enable: func(r: ref-id, fade: bool) -> result<_, error>;
+  disable: func(r: ref-id, fade: bool) -> result<_, error>;
+  place-at: func(base: form-id, at: ref-id, count: s32) -> result<ref-id, error>;
+  player: func() -> ref-id;                                 // 0x14
+}
+interface actors {
+  use types.{ref-id, form-id, error};
+  get-av: func(a: ref-id, av: string) -> result<f64, error>;      // by name, AV_NAMES
+  get-base-av: func(a: ref-id, av: string) -> result<f64, error>;
+  is-dead: func(a: ref-id) -> bool;
+  level: func(a: ref-id) -> result<u16, error>;
+  race: func(a: ref-id) -> result<form-id, error>;
+  is-female: func(a: ref-id) -> result<bool, error>;
+  faction-rank: func(a: ref-id, f: form-id) -> option<s8>;
+  equipped: func(a: ref-id) -> list<form-id>;
+  in-combat: func(a: ref-id) -> bool;
+  combat-target: func(a: ref-id) -> option<ref-id>;
+  // game.write:
+  set-av: func(a: ref-id, av: string, v: f64) -> result<_, error>;
+  mod-av: func(a: ref-id, av: string, delta: f64) -> result<_, error>;
+  damage-av: func(a: ref-id, av: string, amount: f64) -> result<_, error>;
+  restore-av: func(a: ref-id, av: string, amount: f64) -> result<_, error>;
+  equip: func(a: ref-id, item: form-id, silent: bool) -> result<_, error>;
+  unequip: func(a: ref-id, item: form-id, silent: bool) -> result<_, error>;
+  kill: func(a: ref-id, killer: option<ref-id>) -> result<_, error>;
+  start-combat: func(a: ref-id, target: ref-id) -> result<_, error>;
+}
+interface inventory {
+  use types.{ref-id, form-id, error};
+  record stack { item: form-id, count: s32 }
+  count: func(holder: ref-id, item: form-id) -> s32;
+  items: func(holder: ref-id) -> list<stack>;
+  // game.write:
+  add: func(holder: ref-id, item: form-id, count: s32, silent: bool) -> result<_, error>;
+  remove: func(holder: ref-id, item: form-id, count: s32, silent: bool) -> result<_, error>;
+}
+interface quests {
+  use types.{form-id, value, error};
+  stage: func(q: form-id) -> result<u16, error>;
+  is-stage-done: func(q: form-id, stage: u16) -> bool;
+  is-running: func(q: form-id) -> bool;
+  variable: func(q: form-id, name: string) -> result<value, error>;
+  // game.write:
+  set-stage: func(q: form-id, stage: u16) -> result<_, error>;
+  set-variable: func(q: form-id, name: string, v: value) -> result<_, error>;
+  start: func(q: form-id) -> result<_, error>;
+  stop: func(q: form-id) -> result<_, error>;
+}
+interface globals {
+  use types.{form-id, error};
+  get: func(g: form-id) -> result<f32, error>;
+  set: func(g: form-id, v: f32) -> result<_, error>;        // game.write
+}
+
+interface script {
+  use types.{ref-id, value, error};
+  enum param-type { int, number, form, ref, text, actor-value, any }
+  record param { name: string, kind: param-type, optional: bool }
+  record call-ctx { calling-ref: option<ref-id>, self-ref: option<ref-id>, unit: string }
+
+  // script.functions; only during init:
+  register: func(name: string, params: list<param>, returns: param-type) -> result<u32, error>;
+
+  // game.write:
+  call: func(name: string, on: option<ref-id>, args: list<value>) -> result<value, error>;
+}
+
+interface storage {
+  use types.{error};
+  get: func(key: string) -> option<list<u8>>;
+  set: func(key: string, data: list<u8>) -> result<_, error>;   // §6.2 size limit
+  remove: func(key: string);
+  keys: func() -> list<string>;
+}
+
 world code-mod {
     import types;
     import log;
     import game-time;
     import random;
     import codemod;
+    import forms;
+    import refs;
+    import actors;
+    import inventory;
+    import quests;
+    import globals;
+    import script;
+    import storage;
 
     export init: func() -> result<_, string>;
     export on-visual-tick: func(dt: f32);
     export on-config-changed: func(key: string);
     export on-shutdown: func();
+}
+
+// Existing components can continue to export the base lifecycle alone.
+world code-mod-with-functions {
+    include code-mod;
+    use types.{value};
+    use script.{call-ctx};
+    export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;
 }

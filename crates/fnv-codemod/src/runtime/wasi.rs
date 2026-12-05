@@ -22,6 +22,10 @@ pub(super) struct State {
     table: ResourceTable,
 }
 
+pub(super) fn insecure_seed(rng: &mut super::RandomState) -> u128 {
+    u128::from(rng.next_u64()) << 64 | u128::from(rng.next_u64())
+}
+
 impl State {
     pub(super) fn new(
         id: &str,
@@ -29,10 +33,7 @@ impl State {
         rng: SharedRng,
         visual_log: Option<SharedLog>,
     ) -> Self {
-        let insecure_seed = {
-            let mut rng = rng.lock().unwrap();
-            u128::from(rng.next_u64()) << 64 | u128::from(rng.next_u64())
-        };
+        let insecure_seed = insecure_seed(&mut rng.lock().unwrap());
         let mut builder = WasiCtx::builder();
         let sink = |is_err| LogOutput {
             id: id.to_owned(),

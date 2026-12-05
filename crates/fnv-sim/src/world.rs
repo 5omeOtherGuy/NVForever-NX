@@ -2184,9 +2184,13 @@ impl<'a> World<'a> {
     /// The capacity also holds the game layer's bonus ([`World::set_carry_bonus`]).
     fn inventory_totals(&mut self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         self.inventory(actor)?;
+        self.inspect_inventory_totals(actor)
+    }
+
+    fn inspect_inventory_totals(&self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         let (forms, hardcore) = (self.forms, self.cfg.hardcore);
         let rules = self.weight_rules(actor);
-        let inv = self.refs.get(&actor).and_then(|s| s.inventory.as_ref()).ok_or(SimError::NoInventory(actor))?;
+        let inv = self.inspect_inventory(actor)?;
         Ok(inv.totals_with_overrides(forms, hardcore, &rules, |id| {
             let it = self.resolve_item(id)?;
             Some((it, self.item_override(id).and_then(|o| o.weight), self.effective_power_armor(id)))
@@ -2224,6 +2228,23 @@ impl<'a> World<'a> {
     /// The weight a reference carries, as [`World::encumbrance`] counts it.
     pub fn carried_weight(&mut self, actor: FormId) -> Result<f64, SimError> {
         Ok(self.inventory_totals(actor)?.weight)
+    }
+
+    /// An existing inventory, without materializing its reference or exposing a deleted one.
+    pub fn inspect_inventory(&self, holder: FormId) -> Result<&Inventory, SimError> {
+        if self.deleted_created.contains_key(&holder) {
+            return Err(SimError::Deleted(holder));
+        }
+        let state = self.peek(holder).ok_or(SimError::NoInventory(holder))?;
+        if state.deleted() {
+            return Err(SimError::Deleted(holder));
+        }
+        state.inventory.as_ref().ok_or(SimError::NoInventory(holder))
+    }
+
+    /// The weight already present in memory, without initializing an inventory.
+    pub fn inspect_carried_weight(&self, actor: FormId) -> Result<f64, SimError> {
+        Ok(self.inspect_inventory_totals(actor)?.weight)
     }
 
     /// What a carrier's perks do to the weight it carries (none: every item its own weight).
@@ -3118,6 +3139,11 @@ impl<'a> World<'a> {
     /// is gone (`Snapshot::deleted_created`); `None` for any other FormID.
     pub fn deleted_base(&self, id: FormId) -> Option<FormId> {
         self.deleted_created.get(&id).copied()
+    }
+
+    /// Seed, stream and word position of the simulation RNG, without drawing from it.
+    pub fn simulation_rng_state(&self) -> ([u8; 32], u64, u128) {
+        (self.rng.get_seed(), self.rng.get_stream(), self.rng.get_word_pos())
     }
 
     /// The world's state for a save. A created reference that was deleted (picked up, a

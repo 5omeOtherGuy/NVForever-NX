@@ -1412,7 +1412,7 @@ impl Game<'_> {
     /// [design] A pursuit counts for the player while its actor is present in the
     /// player's loaded space or shares its cell-less headless world. Offscreen
     /// awareness can time out normally.
-    pub(crate) fn player_in_combat(&self) -> bool {
+    pub fn player_in_combat(&self) -> bool {
         let player = FormId::PLAYER_REF;
         let space = self.space_of(player);
         self.awareness.actors.iter().any(|(&id, a)| a.hunts(player) && self.present_in_loaded_space(id, space))

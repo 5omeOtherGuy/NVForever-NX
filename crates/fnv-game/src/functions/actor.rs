@@ -83,13 +83,31 @@ fn world_special(g: &Game, actor: FormId, code: u16) -> Option<f64> {
 
 /// The base value: SetActorValue's number, else the record's or the formula's.
 fn base(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
-    if let Some(v) = world_special(g, actor, code) {
-        return Ok(v - modifier(g, actor, code));
-    }
-    match g.extra.get(&actor).and_then(|e| e.actor_values.get(&code)).copied() {
+    match base_override(g, actor, code) {
         Some(v) => Ok(v),
         None => g.base_actor_value(actor, code),
     }
+}
+
+fn base_override(g: &Game, actor: FormId, code: u16) -> Option<f64> {
+    world_special(g, actor, code)
+        .map(|v| v - modifier(g, actor, code))
+        .or_else(|| g.extra.get(&actor)?.actor_values.get(&code).copied())
+}
+
+pub fn inspect_actor_value_base(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
+    match base_override(g, actor, code) {
+        Some(v) => Ok(v),
+        None => g.inspect_base_actor_value(actor, code),
+    }
+}
+
+pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
+        return Ok(g.player.xp);
+    }
+    Ok(inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
+        + temporary(g, actor, code) - damage(g, actor, code))
 }
 
 /// The permanent value of an actor value (GetPermanentActorValue): base plus permanent
@@ -106,6 +124,10 @@ fn permanent(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
 /// The permanent value of an actor value, 0 when it cannot be read.
 pub(crate) fn actor_value_base(g: &mut Game, actor: FormId, code: u16) -> f64 {
     permanent(g, actor, code).unwrap_or(0.0)
+}
+
+pub(crate) fn inspect_permanent_actor_value(g: &Game, actor: FormId, code: u16) -> f64 {
+    inspect_actor_value_base(g, actor, code).map(|v| v + modifier(g, actor, code)).unwrap_or(0.0)
 }
 
 /// Add `d` to an actor value's damage part (as DamageActorValue).

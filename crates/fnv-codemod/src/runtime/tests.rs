@@ -1,7 +1,7 @@
 use super::*;
 use wasmtime::Trap;
 
-const MANIFEST: &str = r#"
+pub(super) const MANIFEST: &str = r#"
 id = "hello"
 name = "Hello"
 version = "1.0.0"
@@ -56,7 +56,7 @@ fn refuses_ungranted_interface_before_execution() {
     let component = fixture(
         r#"(import "nvforever:api/storage@0.1.0" (instance))"#,
         "",
-        "unreachable",
+        "",
         "",
         "",
     );
@@ -69,11 +69,7 @@ fn refuses_ungranted_interface_before_execution() {
         "{error:#}"
     );
     let manifest = Manifest::parse(&format!("{MANIFEST}\npermissions = [\"save\"]")).unwrap();
-    assert!(host()
-        .load(&manifest, &component)
-        .unwrap_err()
-        .to_string()
-        .contains("unavailable"));
+    host().load(&manifest, &component).unwrap();
 }
 
 #[test]
@@ -538,10 +534,7 @@ fn hello_component_smoke() {
         "../../../../examples/codemods/hello/codemod.toml"
     ))
     .unwrap();
-    let mut host = host();
-    host.load(&manifest, &std::fs::read(file).unwrap()).unwrap();
-    assert!(host.gameplay_active("hello"));
-    host.shutdown();
+    super::gameplay_tests::hello_vm_round_trip(&std::fs::read(file).unwrap(), &manifest);
 }
 
 #[test]
@@ -613,4 +606,63 @@ fn component_log_import_is_fuel_bounded_before_transfer_and_shares_output_quota(
     assert_eq!(log.lock().unwrap().remaining(), (16, 8192));
     drop(slot);
     assert!(host.config_changed("hello", "x").unwrap().is_some());
+}
+
+#[test]
+fn gameplay_storage_transfer_accepts_full_budget_and_traps_oversized_lift() {
+    let wasm = wat::parse_str(format!(r#"
+      (component
+        (import "nvforever:api/types@0.1.0" (instance $types
+          (type $code (enum "not-found" "wrong-type" "not-loaded" "invalid-arg" "denied" "wrong-stage" "failed"))
+          (export "error-code" (type $export-code (eq $code)))
+          (type $err (record (field "code" $export-code) (field "message" string)))
+          (export "error" (type (eq $err)))))
+        (alias export $types "error" (type $error))
+        (import "nvforever:api/storage@0.1.0" (instance $storage
+          (export "set" (func (param "key" string) (param "data" (list u8))
+            (result (result (error $error)))))))
+        (core module $mem
+          (memory (export "mem") 34)
+          (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 128))
+        (core instance $abi (instantiate $mem))
+        (alias core export $abi "mem" (core memory $memory))
+        (alias core export $abi "realloc" (core func $realloc))
+        (core func $lower (canon lower (func $storage "set") (memory $memory) (realloc $realloc)))
+        (core module $guest
+          (import "abi" "mem" (memory 34))
+          (import "abi" "set" (func $set (param i32 i32 i32 i32 i32)))
+          (data (i32.const 64) "k")
+          (func (export "init") (result i32)
+            i32.const 64 i32.const 1 i32.const 4096 i32.const {valid} i32.const 256 call $set
+            i32.const 256 i32.load8_u if unreachable end i32.const 0)
+          (func (export "config") (param i32 i32)
+            i32.const 64 i32.const 1 i32.const 4096 i32.const {oversized} i32.const 256 call $set)
+          (func (export "visual") (param f32))
+          (func (export "shutdown")))
+        (core instance $host (export "mem" (memory $memory)) (export "set" (func $lower)))
+        (core instance $guest-inst (instantiate $guest (with "abi" (instance $host))))
+        (func (export "init") (result (result (error string)))
+          (canon lift (core func $guest-inst "init") (memory $memory)))
+        (func (export "on-config-changed") (param "key" string)
+          (canon lift (core func $guest-inst "config") (memory $memory) (realloc $realloc)))
+        (func (export "on-visual-tick") (param "dt" f32)
+          (canon lift (core func $guest-inst "visual")))
+        (func (export "on-shutdown") (canon lift (core func $guest-inst "shutdown"))))
+    "#, valid = MAX_STORAGE_BYTES - 1, oversized = GAMEPLAY_HOSTCALL_FUEL + 1)).unwrap();
+    let mut host = host();
+    let manifest = Manifest::parse(&format!("{MANIFEST}\npermissions = [\"save\"]")).unwrap();
+    host.load(&manifest, &wasm).unwrap();
+    assert_eq!(
+        host.snapshot()["hello"].storage["k"].len(),
+        MAX_STORAGE_BYTES - 1
+    );
+    let error = host.config_changed("hello", "x").unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<Trap>(),
+        Some(&Trap::HostcallFuelExhausted)
+    );
+    assert_eq!(
+        host.snapshot()["hello"].storage["k"].len(),
+        MAX_STORAGE_BYTES - 1
+    );
 }

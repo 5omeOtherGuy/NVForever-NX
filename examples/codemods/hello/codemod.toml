@@ -6,5 +6,5 @@ component = "mod.wasm"
 authors = ["Code mod author"]
 license = "MIT OR Apache-2.0"
 description = "Logs a greeting with game time and a deterministic random number."
-permissions = []
+permissions = ["script.functions", "save"]
 function-prefix = "Hello_"

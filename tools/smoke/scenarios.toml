@@ -35332,6 +35332,18 @@ commands = [
 expect = [{ json = "summary.outcome", schema = "fnv.nav.walk/1", equals = "arrived", count = 7, label = "all seven walks arrived with the actor slope limit" }]
 
 [[scenario]]
+name = "lr-false-stair-player-walk"
+kind = "tool"
+source = "#6041 (player report): the player walks and runs up Lonesome Road's false stair 0x0400CA76, whose treads are 45.5 degrees, with its own slope limit (47, physics.md section 6.9.3); with 45 both walks stayed put (9 and 21 units)"
+areas = ["physics"]
+paths = ["crates/fnv-phys/", "crates/fnv-collide/", "crates/fnvtool/src/phys_cmd.rs"]
+commands = [
+  ["phys", "walk", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "--schema", "schemas/fnv", "--world", "NVDLC04Road02World", "--every", "1000", "--script", "crates/fnv-phys/scripts/lr_false_stair_walk.json"],
+  ["phys", "walk", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "--schema", "schemas/fnv", "--world", "NVDLC04Road02World", "--every", "1000", "--script", "crates/fnv-phys/scripts/lr_false_stair_run.json"],
+]
+expect = [{ json = "summary.horizontal_path", schema = "fnv.phys.walk/1", range = [300, 2000], count = 2, label = "the walk and the run go on up the stair (about 500 units each)" }]
+
+[[scenario]]
 name = "mq-fort-gear-returned"
 kind = "tool"
 source = "[documented: #2534 owner brief, fnvtool decode/decompile and headless run, main session 2026-11-14] Entrance confiscation followed by Caesar's bunker task and the weather-station guard's GREETING 0015BCA2 / Topic000 INFO 0015BCA1. [design] Regression chain in crates/fnv-game/walkthrough/fort-gear-returned.actions.json."

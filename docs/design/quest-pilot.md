@@ -84,6 +84,13 @@ not take the player: a vault door "activated elsewhere") tries the door's switch
 names the door), a talking activator beside it, any other scripted activator beside it, a terminal entry
 that names the door, then another way round (a load door that is not locked but turns the player away too: Paradise Falls' sewer grate).
 
+[design, #5319] A message box stays open for a button press or dismissal within
+the next 24 actions if only time advances, frame waits, notes, or quest and reference
+reads intervene. Menu reads for the message box use the regular 24-action menu
+window and closing menus uses the regular six-action window. A wait for another
+menu leaves the normal 1.5 s message-box dismissal timer running.
+
+
 ## 4. What it reports
 
 `fnv.pilot.report/1`: steps (with errors), observations, divergences from the headless trace,

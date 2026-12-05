@@ -6472,6 +6472,111 @@ fn wait_for(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
     (p.now - p.step_from >= seconds).then_some(None)
 }
 
+fn waits_for_ui(action: &Action) -> bool {
+    matches!(action, Action::PressButton { .. } | Action::DismissMessageBoxes { .. } | Action::WaitMenu { .. } | Action::GetMenus { .. } | Action::CloseMenus { .. })
+}
+
+const MENU_LOOKAHEAD: usize = 24;
+/// Menu reads and closes use the same windows as other menus. Only reserve a box
+/// for a button or dismissal when the intervening steps leave the UI alone.
+fn awaits_message_box(actions: &[Action]) -> bool {
+    menu_coming(actions, fnv_game::game::menus::MESSAGE)
+        || actions
+            .iter()
+            .take(MENU_LOOKAHEAD)
+            .find(|a| !matches!(a, Action::AdvanceSeconds { .. } | Action::WaitFrames { .. } | Action::Note { .. } | Action::GetQuest { .. } | Action::GetRef { .. }))
+            .is_some_and(|a| matches!(a, Action::PressButton { .. } | Action::DismissMessageBoxes { .. }))
+}
+
+fn unwaited_box_due(actions: &[Action], boxed: bool, now: f64, since: &mut Option<f64>, picked: &mut bool) -> bool {
+    match (boxed && !awaits_message_box(actions), *since) {
+        (true, None) => *since = Some(now),
+        (true, Some(t)) if !*picked && now - t > BOX_SECS => return true,
+        // Still up long after the answer (another box in its place): looked at afresh.
+        (true, Some(t)) if *picked && now - t > BOX_SECS + 2.0 => (*since, *picked) = (None, false),
+        (false, _) => (*since, *picked) = (None, false),
+        _ => {}
+    }
+    false
+}
+
+#[cfg(test)]
+mod unwaited_box_timing_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_a_box_for_the_button_step_after_advancing_time() {
+        let actions = [
+            Action::AdvanceSeconds { seconds: 4.0 },
+            Action::AdvanceSeconds { seconds: 2.0 },
+            Action::Note { text: String::new() },
+            Action::PressButton { button: 1 },
+        ];
+        let (mut since, mut picked) = (Some(0.0), false);
+        assert!(!unwaited_box_due(&actions, true, BOX_SECS + 0.1, &mut since, &mut picked));
+        assert_eq!(since, None);
+        assert!(!unwaited_box_due(&actions[1..], true, 4.0, &mut since, &mut picked));
+        assert!(!unwaited_box_due(&actions[3..], true, 6.0, &mut since, &mut picked));
+    }
+
+    #[test]
+    fn dismisses_an_unwaited_box_after_the_grace_period() {
+        let actions = [
+            Action::AdvanceSeconds { seconds: 4.0 },
+            Action::Enable { target: "test reference".into() },
+            Action::PressButton { button: 1 },
+        ];
+        let (mut since, mut picked) = (None, false);
+        assert!(!unwaited_box_due(&actions, true, 0.0, &mut since, &mut picked));
+        assert!(!unwaited_box_due(&actions, true, BOX_SECS, &mut since, &mut picked));
+        assert!(unwaited_box_due(&actions, true, BOX_SECS + 0.1, &mut since, &mut picked));
+    }
+    #[test]
+    fn menu_steps_use_the_existing_six_and_twenty_four_step_windows() {
+        use fnv_game::game::menus::MESSAGE;
+
+        for (limit, consumer) in [
+            (6, Action::CloseMenus {}),
+            (24, Action::GetMenus { menus: vec![MESSAGE], label: String::new() }),
+            (24, Action::WaitMenu { menu: MESSAGE, max_frames: 120, label: String::new(), stopwatch: false }),
+        ] {
+            // Menu observations and close steps are relevant even across an interaction.
+            let mut actions = vec![Action::Enable { target: "reference".into() }; limit - 1];
+            actions.push(consumer);
+            assert!(awaits_message_box(&actions), "action {limit} is inside the window");
+            actions.insert(0, Action::AdvanceSeconds { seconds: 1.0 });
+            assert!(!awaits_message_box(&actions), "action {} is outside the window", limit + 1);
+        }
+    }
+
+    #[test]
+    fn dismissal_lookahead_stops_at_an_unrelated_action() {
+        let actions = [
+            Action::AdvanceSeconds { seconds: 4.0 },
+            Action::Enable { target: "reference".into() },
+            Action::DismissMessageBoxes { max: 1, wait_frames: 10, label: None },
+        ];
+        assert!(!awaits_message_box(&actions));
+        assert!(awaits_message_box(&actions[2..]));
+    }
+
+    #[test]
+    fn unrelated_wait_menu_keeps_the_message_box_dismissal_timer() {
+        use fnv_game::game::menus::INVENTORY;
+
+        let actions = [
+            Action::AdvanceSeconds { seconds: 0.5 },
+            Action::WaitMenu { menu: INVENTORY, max_frames: 300, label: String::new(), stopwatch: false },
+        ];
+        let (mut since, mut picked) = (None, false);
+        assert!(!unwaited_box_due(&actions, true, 0.0, &mut since, &mut picked));
+        assert!(!unwaited_box_due(&actions[1..], true, 0.5, &mut since, &mut picked));
+        assert_eq!(since, Some(0.0));
+        assert!(!unwaited_box_due(&actions[1..], true, BOX_SECS, &mut since, &mut picked));
+        assert!(unwaited_box_due(&actions[1..], true, BOX_SECS + 0.1, &mut since, &mut picked));
+    }
+}
+
 fn advance_seconds(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
     let seconds = if seconds.is_nan() { 0.0 } else { seconds.min(WAIT_CAP) };
     wait_for(p, seconds)
@@ -6889,31 +6994,24 @@ fn drive(
         return;
     }
     // A message box no step waits for: closed as a player presses OK.
-    let waited_for = matches!(p.actions.get(p.i), Some(Action::PressButton { .. } | Action::DismissMessageBoxes { .. } | Action::WaitMenu { .. } | Action::GetMenus { .. } | Action::CloseMenus { .. }));
+    let waited_for = p.actions.get(p.i).is_some_and(waits_for_ui);
     let boxed = h.game(|g| g.menu == Some(fnv_game::game::menus::MESSAGE)) == Some(true);
-    match (boxed && !waited_for, p.box_since) {
-        (true, None) => p.box_since = Some(p.now),
+    if unwaited_box_due(p.actions.get(p.i..).unwrap_or_default(), boxed, p.now, &mut p.box_since, &mut p.box_picked) {
         // Answered as a player's click answers it (`ScriptState::answer`): the box closes
         // after the frame's scripts and the player is back in the world before the box's
         // script reads the button. Closing the box from here instead had its script ask for
         // the pump station's terminal while the game was still in the menu (#2459).
-        (true, Some(t)) if !p.box_picked && p.now - t > BOX_SECS => {
-            let choice = answer_unwaited_box(h.script, &hud);
-            let answered = choice.is_some();
-            match choice {
-                Some(Some(b)) => info!("pilot: step {}: an unattended message box has several buttons: picks button {b}", p.i),
-                Some(None) => info!("pilot: step {}: closes a message box no step waits for", p.i),
-                None => {}
-            }
-            p.box_picked = answered;
-            if !answered {
-                p.box_since = None;
-            }
+        let choice = answer_unwaited_box(h.script, &hud);
+        let answered = choice.is_some();
+        match choice {
+            Some(Some(b)) => info!("pilot: step {}: an unattended message box has several buttons: picks button {b}", p.i),
+            Some(None) => info!("pilot: step {}: closes a message box no step waits for", p.i),
+            None => {}
         }
-        // Still up long after the answer (another box in its place): looked at afresh.
-        (true, Some(t)) if p.box_picked && p.now - t > BOX_SECS + 2.0 => (p.box_since, p.box_picked) = (None, false),
-        (false, _) => (p.box_since, p.box_picked) = (None, false),
-        _ => {}
+        p.box_picked = answered;
+        if !answered {
+            p.box_since = None;
+        }
     }
     // Another menu the scripts opened that no step waits for: the level-up menu is
     // answered as a player answers it, anything else closed after a while.

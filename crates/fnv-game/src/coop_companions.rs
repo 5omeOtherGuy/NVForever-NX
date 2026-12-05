@@ -113,6 +113,69 @@ pub struct Link {
     pub away: Option<f64>,
 }
 
+/// What a guest tells the host of its character, for the conditions of its companions'
+/// lines and scripts [design]: the values dialogue reads (S.P.E.C.I.A.L., skills, karma) and
+/// its perks. The host checks the ranges and the perks; it cannot see the guest's save, so
+/// the guest's word stands within them.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Traits {
+    pub stats: BTreeMap<u16, f64>,
+    pub perks: BTreeMap<FormId, u8>,
+}
+
+/// The actor values a guest tells the host: S.P.E.C.I.A.L., karma and the skills.
+pub fn trait_codes() -> Vec<u16> {
+    use crate::actor_values::{KARMA, SKILLS, SPECIALS};
+    SPECIALS.chain(std::iter::once(KARMA)).chain(SKILLS).collect()
+}
+
+/// Perks a guest tells the host at most.
+pub const PERKS_MAX: usize = 64;
+
+impl Traits {
+    /// What a guest said, kept within the game's ranges (S.P.E.C.I.A.L. 1-10, skills 0-100,
+    /// karma -1000 to 1000) for the codes of [`trait_codes`], and its perks the game's data
+    /// knows at a rank it allows (`ranks`: a perk's most ranks, none for an unknown one).
+    pub fn told(stats: &[(u16, f32)], perks: &[(FormId, u8)], ranks: impl Fn(FormId) -> Option<u8>) -> Traits {
+        use crate::actor_values::{KARMA, SPECIALS};
+        let codes = trait_codes();
+        let mut t = Traits::default();
+        for &(code, v) in stats {
+            if !codes.contains(&code) || !v.is_finite() {
+                continue;
+            }
+            let v = f64::from(v);
+            let v = if code == KARMA {
+                v.clamp(-1000.0, 1000.0)
+            } else if SPECIALS.contains(&code) {
+                v.clamp(1.0, 10.0)
+            } else {
+                v.clamp(0.0, 100.0)
+            };
+            t.stats.insert(code, v);
+        }
+        for &(perk, rank) in perks.iter().take(PERKS_MAX) {
+            if ranks(perk).is_some_and(|most| (1..=most.max(1)).contains(&rank)) {
+                t.perks.insert(perk, rank);
+            }
+        }
+        t
+    }
+}
+
+/// A script ran with the guest's perks in the player's place: what it added to them or took
+/// from them (`before` to `after`) is done to the host's own, which are put back.
+pub fn carry_perk_changes(host: &mut BTreeMap<FormId, u8>, before: &BTreeMap<FormId, u8>, after: &BTreeMap<FormId, u8>) {
+    for (p, r) in after {
+        if before.get(p) != Some(r) {
+            host.insert(*p, *r);
+        }
+    }
+    for p in before.keys().filter(|p| !after.contains_key(p)) {
+        host.remove(p);
+    }
+}
+
 /// What a companion's leader's coming or going asks the game to do ([`Roster::step`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -187,9 +250,28 @@ pub struct Roster {
     /// A session was on at the last tick. Not saved.
     #[serde(skip)]
     in_session: bool,
+    /// What each guest said of its character ([`Traits`]). Not saved.
+    #[serde(skip)]
+    traits: BTreeMap<CharacterId, Traits>,
+    /// While a guest's line or command runs: its values that stand for the player's.
+    #[serde(skip)]
+    acting: Option<BTreeMap<u16, f64>>,
 }
 
 impl Roster {
+    /// The values standing for the player's while a guest's line or command runs.
+    pub fn acting_stats(&self) -> Option<&BTreeMap<u16, f64>> {
+        self.acting.as_ref()
+    }
+
+    pub fn set_traits(&mut self, leader: CharacterId, t: Traits) {
+        self.traits.insert(leader, t);
+    }
+
+    pub fn traits_of(&self, leader: CharacterId) -> Option<&Traits> {
+        self.traits.get(&leader)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.links.is_empty() && self.context.is_empty()
     }
@@ -330,6 +412,8 @@ impl Roster {
 /// What a guest asks the host for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    /// The guest used a stimpak (`item`, taken from its own items) on this companion.
+    Stimpak { actor: FormId, item: FormId },
     /// The guest picked this companion's line.
     Line { actor: FormId, info: FormId },
     /// The guest gave this companion a wheel command (`Command::id`).
@@ -502,11 +586,38 @@ impl Game<'_> {
         let host = self.read_leader_vars();
         let mine = self.coop_party.context_of(leader);
         self.write_leader_vars(&mine);
+        // The guest's character stands for the player's while it runs: the conditions and
+        // scripts that read the player's values and perks read the guest's.
+        let traits = self.coop_party.traits_of(leader).cloned();
+        let host_perks = traits.as_ref().map(|t| std::mem::replace(&mut self.player.perks, t.perks.clone()));
+        self.coop_party.acting = traits.as_ref().map(|t| t.stats.clone());
         let r = f(self);
+        self.coop_party.acting = None;
+        if let (Some(mut host_perks), Some(t)) = (host_perks, traits) {
+            let after = std::mem::replace(&mut self.player.perks, BTreeMap::new());
+            carry_perk_changes(&mut host_perks, &t.perks, &after);
+            self.player.perks = host_perks;
+        }
         let after = self.read_leader_vars();
         self.coop_party.set_context(leader, after);
         self.write_leader_vars(&host);
         r
+    }
+
+    /// Take what guest `leader` says of its character ([`Traits::told`]).
+    pub fn coop_set_traits(&mut self, leader: CharacterId, stats: &[(u16, f32)], perks: &[(FormId, u8)]) {
+        let t = Traits::told(stats, perks, |p| self.data.perks.get(&p).map(|d| d.ranks));
+        self.coop_party.set_traits(leader, t);
+    }
+
+    /// A guest's: what this game's player is, for [`Game::coop_set_traits`] on the host.
+    pub fn coop_my_traits(&mut self) -> (Vec<(u16, f32)>, Vec<(FormId, u8)>) {
+        let stats = trait_codes()
+            .into_iter()
+            .filter_map(|c| crate::functions::actor::actor_value(self, FormId::PLAYER_REF, c).ok().map(|v| (c, v as f32)))
+            .collect();
+        let perks = self.player.perks.iter().take(PERKS_MAX).map(|(p, r)| (*p, *r)).collect();
+        (stats, perks)
     }
 
     // -- recruiting and commanding --
@@ -581,6 +692,12 @@ impl Game<'_> {
         if let Err(why) = ran {
             return Err(Refusal::Conditions(why));
         }
+        // The companion's reply is heard and read by the guest: said at its stand-in, the
+        // lines the host sends the guests (`nvforever::coop`) carry it.
+        if let Some(topic) = self.dialogue_view().info(&info).and_then(|d| d.topic) {
+            let to = self.coop_party.stand_ins.get(&leader).copied();
+            self.say_line_heard(actor, to, topic, info);
+        }
         let joined = self.is_teammate(actor);
         if line.hires {
             if !joined {
@@ -627,6 +744,40 @@ impl Game<'_> {
             .map_err(Refusal::Conditions)?;
         if command == Command::StayFollow {
             self.coop_party.set_held(actor, false);
+        }
+        Ok(())
+    }
+
+    /// `leader` used `item` on its companion `actor` from its own items: a stimpak (or, for a
+    /// robot under the Scrap Metal tweak, the scrap), which the guest's game took from the
+    /// guest. The host checks the leader, the reach and that the item is one the wheel's
+    /// button takes, then heals as the wheel does.
+    pub fn coop_stimpak(&mut self, leader: CharacterId, actor: FormId, item: FormId) -> Result<(), Refusal> {
+        if self.coop_party.leader_of(actor) != Some(leader) {
+            return Err(Refusal::NotYours);
+        }
+        if !self.present(actor) || !self.coop_in_reach(leader, actor) {
+            return Err(Refusal::OutOfReach);
+        }
+        let scrap = self.tweaks.robots_heal_with_scrap
+            && self.data.by_edid(crate::companion_wheel::SCRAP_METAL) == Some(item)
+            && self.creature_type(actor) == Some(crate::companion_wheel::ROBOT);
+        let stimpak = self.ingestible_def(item).is_some_and(|d| d.equip_type == 11);
+        if !scrap && !stimpak {
+            return Err(Refusal::NoSuchCommand);
+        }
+        let to = self.coop_party.stand_ins.get(&leader).copied();
+        if scrap {
+            // The guest's Repair and perks set the heal, not the host's.
+            let heal = self.coop_with_leader(leader, |g| g.scrap_heal());
+            crate::functions::actor::restore(self, actor, crate::combat::HEALTH, heal);
+        } else {
+            self.ingest(actor, item);
+        }
+        if let Some(topic) = self.data.by_edid("Regenerating") {
+            if !self.is_talking(actor) {
+                self.say(actor, to, topic, true);
+            }
         }
         Ok(())
     }
@@ -926,5 +1077,60 @@ mod tests {
     #[test]
     fn an_empty_roster_saves_as_nothing() {
         assert_eq!(serde_json::to_string(&Roster::default()).unwrap(), "{}");
+    }
+
+    #[test]
+    fn a_guests_word_on_its_character_stays_within_the_games_ranges() {
+        use crate::actor_values::{KARMA, SPECIALS};
+        let (strength, karma) = (*SPECIALS.start(), KARMA);
+        let t = Traits::told(
+            &[(strength, 40.0), (karma, -5000.0), (9999, 3.0), (strength + 1, f32::NAN)],
+            &[(FormId(0x10), 1), (FormId(0x10), 9), (FormId(0x11), 1), (FormId(0x12), 0)],
+            |p| (p.0 == 0x10 || p.0 == 0x12).then_some(2),
+        );
+        assert_eq!(t.stats.get(&strength), Some(&10.0), "S.P.E.C.I.A.L. tops at 10");
+        assert_eq!(t.stats.get(&karma), Some(&-1000.0), "karma is kept to its range");
+        assert_eq!(t.stats.len(), 2, "an unknown code and a number that is none are left out");
+        assert_eq!(t.perks.get(&FormId(0x10)), Some(&1), "a known perk at a rank it has");
+        assert_eq!(t.perks.len(), 1, "a rank it lacks, an unknown perk and rank 0 are left out");
+    }
+
+    #[test]
+    fn what_a_script_does_to_the_guests_perks_is_done_to_the_hosts() {
+        // The hire script gave the guest's stand-in Spotting and took Fire away; the host's
+        // own perks are as they were, plus the change.
+        let (a, b, c) = (FormId(1), FormId(2), FormId(3));
+        let mut host: BTreeMap<FormId, u8> = [(a, 1), (c, 2)].into();
+        let before: BTreeMap<FormId, u8> = [(b, 1), (c, 1)].into();
+        let after: BTreeMap<FormId, u8> = [(b, 1), (a, 1)].into();
+        carry_perk_changes(&mut host, &before, &after);
+        assert_eq!(host, [(a, 1)].into(), "the added perk is the host's and the taken one is gone; the guest's other perks are not given to the host");
+        let mut same = host.clone();
+        carry_perk_changes(&mut same, &after, &after);
+        assert_eq!(same, host, "no change, no change");
+    }
+
+    #[test]
+    fn every_player_has_the_perks_of_every_companion_in_the_party() {
+        use crate::coop_perks::party_perks;
+        // Boone's, ED-E's, Rex's and Veronica's follow perks, the host's two and the
+        // guests' one each; a perk two companions give is held once.
+        let (boone, ede, rex, veronica) = (FormId(1), FormId(2), FormId(3), FormId(4));
+        let gives = [vec![boone, ede], vec![rex], vec![veronica, boone]];
+        for me in 0..3 {
+            let others = gives.iter().enumerate().filter(|(j, _)| *j != me).map(|(_, l)| l.as_slice());
+            let want = party_perks(others);
+            // Each player holds the others' perks and, through its own scripts, its own.
+            let mut held: BTreeSet<FormId> = gives[me].iter().copied().collect();
+            held.extend(want.iter().copied());
+            assert_eq!(held, [boone, ede, rex, veronica].into(), "player {me} holds all four");
+            assert_eq!(want.len(), want.iter().collect::<BTreeSet<_>>().len(), "once each");
+        }
+        // Rex leaves the second guest: the others' lists no longer give his perk, so the
+        // others take it back.
+        let after = [vec![boone, ede], vec![], vec![veronica, boone]];
+        let want = party_perks(after.iter().enumerate().filter(|(j, _)| *j != 0).map(|(_, l)| l.as_slice()));
+        assert!(!want.contains(&rex), "the perk of a companion who left is not wanted");
+        assert!(want.contains(&veronica) && want.contains(&boone));
     }
 }

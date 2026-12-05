@@ -71,6 +71,15 @@ pub fn av_code(g: &Game, name: &str) -> Result<u16, String> {
     AV_NAMES.iter().position(|n| squash(n) == want).map(|i| i as u16).ok_or_else(|| format!("no actor value named {name:?}"))
 }
 
+/// While the host runs a guest's companion line or command, the guest's own value stands for
+/// the player's where the guest told it (`crate::coop_companions::Traits`).
+fn acting_value(g: &Game, actor: FormId, code: u16) -> Option<f64> {
+    if actor != FormId::PLAYER_REF {
+        return None;
+    }
+    g.coop_party.acting_stats()?.get(&code).copied()
+}
+
 /// The permanent modifier of an actor value (ModActorValue, ForceActorValue).
 fn modifier(g: &Game, actor: FormId, code: u16) -> f64 {
     g.extra.get(&actor).and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0)
@@ -100,6 +109,9 @@ pub(crate) fn permanent_value(g: &mut Game, actor: FormId, code: u16) -> Result<
 
 /// The permanent value: the base plus the permanent modifier.
 fn permanent(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
     Ok(base(g, actor, code)? + modifier(g, actor, code))
 }
 
@@ -237,6 +249,9 @@ pub fn restore(g: &mut Game, actor: FormId, code: u16, amount: f64) {
 /// The player's XP is the experience the game keeps [observed: data3, GetActorValue XP
 /// reads RewardXPExact's 5 at once].
 pub fn actor_value(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }

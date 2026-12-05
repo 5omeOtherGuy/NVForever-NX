@@ -251,7 +251,12 @@ impl GameRule for Companions {
             {
                 actor
             }
-            C::Line { .. } | C::Wheel { .. } => return Verdict::Drop(Reason::Bounds),
+            C::Stimpak { actor, item } if item != 0 => actor,
+            // What the guest is: no actor, within bounds when it parses.
+            C::Stats { .. } => return Verdict::Accept,
+            C::Line { .. } | C::Wheel { .. } | C::Stimpak { .. } => {
+                return Verdict::Drop(Reason::Bounds)
+            }
             _ => return Verdict::Drop(Reason::Rule("companions: only the host tells the party")),
         };
         if actor == 0 {
@@ -552,6 +557,39 @@ mod tests {
             ),
             Verdict::Accept,
             "a wheel command"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Stimpak {
+                    actor: boone,
+                    item: 0x0015_0000
+                }
+            ),
+            Verdict::Accept,
+            "a stimpak on a placed companion"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Stats {
+                    stats: vec![(5, 7.0)],
+                    perks: vec![]
+                }
+            ),
+            Verdict::Accept,
+            "what the guest is"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Stimpak {
+                    actor: boone,
+                    item: 0
+                }
+            ),
+            Verdict::Drop(Reason::Bounds),
+            "no item"
         );
         assert_eq!(
             ask(

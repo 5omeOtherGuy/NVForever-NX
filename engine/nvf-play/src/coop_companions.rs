@@ -47,6 +47,8 @@ pub const OFFERS_EVERY: f32 = 1.0;
 pub const MAX_LED: usize = 24;
 pub const MAX_PERKS: usize = 24;
 pub const MAX_OFFERS: usize = 16;
+/// The most values one [`Msg::Stats`] carries (S.P.E.C.I.A.L., karma and the skills: 23).
+pub const MAX_STATS: usize = 40;
 
 /// What the host answers a request with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,12 +126,20 @@ impl Answer {
 }
 
 /// The messages of [`game::COMPANION`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     /// Guest to host: the guest picked this line of this companion.
     Line { actor: u32, info: u32 },
     /// Guest to host: the guest gave this companion a wheel command (`Command::id`).
     Wheel { actor: u32, command: u8 },
+    /// Guest to host: what the guest is, for the conditions of its companions' lines and
+    /// scripts: values (actor value, number) and perks (form, rank), sent before a request.
+    Stats {
+        stats: Vec<(u16, f32)>,
+        perks: Vec<(u32, u8)>,
+    },
+    /// Guest to host: the guest used this item (a stimpak it carried) on its companion.
+    Stimpak { actor: u32, item: u32 },
     /// Host to everyone: each companion a guest leads with its leader's player id and its
     /// wheel switches (`fnv_game::coop_companions::flags`), and the party's follow perks.
     Party {
@@ -155,6 +165,20 @@ impl Msg {
             }
             Msg::Wheel { actor, command } => {
                 w.u8(2).u32(*actor).u8(*command);
+            }
+            Msg::Stats { stats, perks } => {
+                w.u8(6).u8(stats.len().min(MAX_STATS) as u8);
+                for (code, v) in stats.iter().take(MAX_STATS) {
+                    w.u16(*code).f32(*v);
+                }
+                let n = perks.len().min(fnv_game::coop_companions::PERKS_MAX);
+                w.u8(n as u8);
+                for (p, rank) in perks.iter().take(n) {
+                    w.u32(*p).u8(*rank);
+                }
+            }
+            Msg::Stimpak { actor, item } => {
+                w.u8(7).u32(*actor).u32(*item);
             }
             Msg::Party { led, perks } => {
                 w.u8(3).u8(led.len().min(MAX_LED) as u8);
@@ -195,6 +219,27 @@ impl Msg {
                 actor: r.u32()?,
                 command: r.u8()?,
             },
+            6 => {
+                let n = usize::from(r.u8()?);
+                if n > MAX_STATS {
+                    return None;
+                }
+                let stats = (0..n)
+                    .map(|_| Some((r.u16()?, r.f32()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                let n = usize::from(r.u8()?);
+                if n > fnv_game::coop_companions::PERKS_MAX {
+                    return None;
+                }
+                let perks = (0..n)
+                    .map(|_| Some((r.u32()?, r.u8()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                Msg::Stats { stats, perks }
+            }
+            7 => Msg::Stimpak {
+                actor: r.u32()?,
+                item: r.u32()?,
+            },
             3 => {
                 let n = usize::from(r.u8()?);
                 if n > MAX_LED {
@@ -233,7 +278,10 @@ impl Msg {
 
     /// A message only a guest sends the host.
     pub fn from_guest(&self) -> bool {
-        matches!(self, Msg::Line { .. } | Msg::Wheel { .. })
+        matches!(
+            self,
+            Msg::Line { .. } | Msg::Wheel { .. } | Msg::Stats { .. } | Msg::Stimpak { .. }
+        )
     }
 }
 
@@ -357,7 +405,22 @@ fn host(
             continue;
         }
         let leader = progress.joint_peers.get(&from).map(|(c, _)| *c);
+        // What the guest is, for the requests that follow.
+        if let (Msg::Stats { stats, perks }, Some(ch)) = (&msg, leader) {
+            let perks: Vec<(FormId, u8)> = perks.iter().map(|(p, r)| (FormId(*p), *r)).collect();
+            rt.game.coop_set_traits(ch, stats, &perks);
+            continue;
+        }
         let (actor, info, result) = match (msg, leader) {
+            (Msg::Stimpak { actor, item }, Some(ch)) => (
+                actor,
+                item,
+                with_world(rt, sim, |rt| {
+                    rt.game.coop_stimpak(ch, FormId(actor), FormId(item))
+                })
+                .map(|()| Answer::Done),
+            ),
+            (Msg::Stimpak { actor, item }, None) => (actor, item, Err(Refusal::UnknownLeader)),
             (Msg::Line { actor, info }, Some(ch)) => (
                 actor,
                 info,
@@ -571,12 +634,22 @@ fn guest(
                     say(&mut corner, words);
                 }
             }
-            Msg::Line { .. } | Msg::Wheel { .. } => {}
+            Msg::Line { .. } | Msg::Wheel { .. } | Msg::Stats { .. } | Msg::Stimpak { .. } => {}
         }
     }
-    // What this guest asks.
-    for r in std::mem::take(&mut rt.game.coop_view.out) {
+    // What this guest asks, after what it is (the conditions of the host's run read it).
+    let asks = std::mem::take(&mut rt.game.coop_view.out);
+    if !asks.is_empty() {
+        let (stats, perks) = with_world(rt, sim, |rt| rt.game.coop_my_traits());
+        let perks = perks.into_iter().map(|(p, r)| (p.0, r)).collect();
+        tables.send(0, game::COMPANION, Msg::Stats { stats, perks }.encode());
+    }
+    for r in asks {
         let msg = match r {
+            Request::Stimpak { actor, item } => Msg::Stimpak {
+                actor: actor.0,
+                item: item.0,
+            },
             Request::Line { actor, info } => Msg::Line {
                 actor: actor.0,
                 info: info.0,
@@ -604,6 +677,18 @@ mod tests {
             Msg::Wheel {
                 actor: 0x0010_4E85,
                 command: 2,
+            },
+            Msg::Stats {
+                stats: vec![(5, 7.0), (23, -250.0), (40, 85.0)],
+                perks: vec![(0x0015_C60B, 1)],
+            },
+            Msg::Stats {
+                stats: vec![],
+                perks: vec![],
+            },
+            Msg::Stimpak {
+                actor: 0x0010_4E85,
+                item: 0x0015_0000,
             },
             Msg::Party {
                 led: vec![(0x0010_4E85, 1, 5), (0x0010_4C79, 2, 0)],

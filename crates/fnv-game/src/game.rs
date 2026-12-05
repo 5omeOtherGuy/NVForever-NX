@@ -6688,6 +6688,20 @@ impl<'a> Game<'a> {
         self.jip_dialog_topic(speaker, topic, info);
     }
 
+    /// A line `speaker` says to `target` that is only heard and read: its result scripts
+    /// have run already (`Game::run_info`), so none runs again. The co-op host says a
+    /// guest's companion line this way for the guest to hear (`crate::coop_companions`).
+    pub(crate) fn say_line_heard(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId) {
+        if self.dialogue_view().info(&info).is_none() {
+            return;
+        }
+        self.cut_line(speaker);
+        self.mark_said(speaker, info, false);
+        let seconds = self.line_seconds(speaker, info);
+        self.emit(EventKind::LineStarted { speaker, target, topic, info, seconds });
+        self.speech.push(Speech { speaker, target, topic, info, remaining: seconds, say_to: true, greeting: false, farewell: false, conversation: None, earlier_topics: Vec::new(), hello: false, look: LineLook::Both, response: 0, force_subtitles: false, two_d: false, end_ran: true, remote: false, leads_on: false, through: None });
+    }
+
     fn run_speech_result(&mut self, unit: UnitId, speaker: FormId, quest: Option<FormId>, conversation_line: Option<[FormId; 3]>) {
         self.emit(EventKind::ResultScript { unit: self.data.unit(unit).key(), on: Some(speaker) });
         let outer = std::mem::replace(&mut self.conversation_result_line, conversation_line);

@@ -41,9 +41,9 @@ use crate::game::Game;
 use crate::package::{PackageType, TargetKind};
 
 /// The creature type Robot [documented: xEdit wbCreatureTypeEnum, 6].
-const ROBOT: i64 = 6;
+pub(crate) const ROBOT: i64 = 6;
 /// The master's Scrap Metal and Robotics Expert, by Editor ID [observed: FalloutNV.esm].
-const SCRAP_METAL: &str = "SpareParts";
+pub(crate) const SCRAP_METAL: &str = "SpareParts";
 const ROBOTICS_EXPERT: &str = "RoboticsExpert";
 
 /// The wheel's menu code [hypothesis: the GECK wiki's MenuMode list as remembered: 1075
@@ -309,7 +309,7 @@ impl Game<'_> {
     /// The health one Scrap Metal gives a robot companion: the tweak's base, its share of
     /// the player's Repair, and its bonus with Robotics Expert [design: the readme's three
     /// figures, our defaults].
-    fn scrap_heal(&mut self) -> f64 {
+    pub(crate) fn scrap_heal(&mut self) -> f64 {
         let (base, per, bonus) = (self.tweaks.robot_heal_base, self.tweaks.robot_heal_per_repair, self.tweaks.robot_heal_expert);
         let repair = crate::functions::actor_value(self, FormId::PLAYER_REF, crate::actor_values::REPAIR).unwrap_or(0.0);
         let expert = self.data.by_edid(ROBOTICS_EXPERT).is_some_and(|p| self.player.perks.contains_key(&p));
@@ -364,7 +364,8 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
                 _ => c.topic(alt).is_some_and(|t| self.can_say_topic(companion, t)),
             };
             let enabled = if guest_led {
-                c == Command::Talk || crate::coop_companions::GUEST_COMMANDS.contains(&c)
+                // The guest's stimpak is taken from its own items and given on the host.
+                c == Command::Talk || c == Command::UseStimpak && enabled || crate::coop_companions::GUEST_COMMANDS.contains(&c)
             } else {
                 enabled
             };
@@ -435,6 +436,16 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
             return Ok(Outcome::Refused);
         }
         // A guest's command on its companion is the host's to run (`crate::coop_companions`).
+        if self.coop_guest_leads(c) && command == Command::UseStimpak {
+            // The guest's own stimpak (or scrap) goes into the host's heal.
+            let (item, _) = self.wheel_scrap(c).filter(|(_, n)| *n > 0).or_else(|| self.wheel_stimpak()).ok_or("the player carries no stimpak")?;
+            let n = self.world.remove_item(FormId::PLAYER_REF, item, 1).map_err(|e| e.to_string())?;
+            if n > 0 {
+                self.emit(crate::trace::EventKind::ItemRemoved { from: FormId::PLAYER_REF, item, count: n, silent: false });
+            }
+            self.coop_view.out.push(crate::coop_companions::Request::Stimpak { actor: c, item });
+            return Ok(Outcome::Asked);
+        }
         if self.coop_guest_leads(c) && command != Command::Talk {
             self.coop_view
                 .out

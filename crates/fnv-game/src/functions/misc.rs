@@ -371,8 +371,14 @@ pub fn start_conversation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // also for a Goodbye greeting (`Game::force_greet`). Called from the end script of
     // the line that closes the running conversation, it starts once that has closed
     // (`Game::hold_force_greet`).
-    if !g.hold_force_greet(speaker, a.opt_form(1)) && !g.walk_up_greet(speaker, a.opt_form(1)) {
-        let _ = g.force_greet(speaker, a.opt_form(1));
+    if g.hold_force_greet(speaker, a.opt_form(1)) {
+        tracing::info!("dialogue: StartConversation from {} is held until the running conversation closes", g.data.name(speaker));
+    } else if g.walk_up_greet(speaker, a.opt_form(1)) {
+        tracing::info!("dialogue: StartConversation from {} waits for it to walk up to the player", g.data.name(speaker));
+    } else if let Err(why) = g.force_greet(speaker, a.opt_form(1)) {
+        // Not an error of the script, but the reason is told: a refused conversation that
+        // a story step waits for was silent until 2026-12-03 (Hoover Dam's panel).
+        tracing::info!("dialogue: StartConversation from {} refused: {why}", g.data.name(speaker));
     }
     none()
 }
@@ -461,7 +467,7 @@ pub fn show_trait_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 pub fn show_barter_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let merchant = ctx.subject()?;
     let discount = a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32;
-    g.barter_requests.push(crate::game::BarterRequest { merchant, discount });
+    g.barter_requests.push(crate::game::BarterRequest { merchant, discount, opened_in_game: true });
     open(g, menus::BARTER)
 }
 

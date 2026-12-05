@@ -82,11 +82,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set). 143 adds the host's extra-games choice to the reliable effects
-/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 144 to 151 are
-/// other changes' (each open pull request takes its own number). 152 adds the co-op
-/// matches' actions (game bytes 20 to 23: darts, pool, fillet and the tables' views),
-/// which an older build would ignore without saying so.
+/// [`flag::LIGHT`] is set).
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 151 is another open change's. 152 adds the co-op matches' actions (game bytes 20 to 23:
+/// darts, pool, fillet and the tables' views), which an older build would ignore without
+/// saying so.
+/// A game joins only a host of exactly its own version, so a build with the item and one
+/// without it never meet.
 pub const VERSION: u8 = 152;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

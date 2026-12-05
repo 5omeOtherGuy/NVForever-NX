@@ -2037,7 +2037,7 @@ pub struct CloudComposeUniform {
 pub fn compose_uniform(curve: crate::lights::ToneCurve, linear: bool, hold: bool) -> CloudComposeUniform {
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     let code = if linear { crate::lights::ToneCurve::Clipped.code() } else { curve.code() };
-    CloudComposeUniform { flags: Vec4::new(code, flag(hold), 0.0, 0.0) }
+    CloudComposeUniform { flags: Vec4::new(code, flag(hold), flag(linear), 0.0) }
 }
 
 /// The volume's material (volumetric_clouds.wesl): the composition's uniform and the medium's

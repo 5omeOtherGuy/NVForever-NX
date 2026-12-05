@@ -3029,6 +3029,18 @@ pub fn update_sky(
     let mut light = sky.light(fair_sun, fair_disc);
     let flash = Vec3::from_array(sky.flash);
     light.glow += flash.extend(0.0);
+    // Physical lighting night lunar scatter strength (0 by day, on new/absent moon, or outside
+    // Physical lighting), packed into `twilight.w` so SkyLight keeps its 10-vec4 std140 layout.
+    let phys_moon = if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && sky.climate.has_moon() {
+        let moon_y = (-sky.sun_dir().y).max(0.0);
+        let moon_vis = sky.night_visibility().1;
+        let lit = crate::night_sky::lit_share(sky.moon_phase());
+        let elev = smoothstep(0.0, 0.22, moon_y);
+        (moon_vis * (0.15 + 0.85 * lit) * elev * sky.moon_brightness_multiplier()).clamp(0.0, 2.0)
+    } else {
+        0.0
+    };
+    light.twilight.w = phys_moon;
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
     // frame) made and freed GPU memory every frame, part of the night stalls (#897). A
@@ -3040,7 +3052,7 @@ pub fn update_sky(
         // The night sky detail's fields are night_sky.rs's own: kept as they are.
         let new = SkyLight { params: light.params.with_y(old.params.y).with_z(old.params.z).with_w(old.params.w), moon: old.moon, night: old.night, ..light };
         let same = |a: Vec4, b: Vec4| if ended { a == b } else { a.abs_diff_eq(b, 1e-3) };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && same(old.twilight_upper, new.twilight_upper) {
+        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && (old.twilight.w == 0.0) == (new.twilight.w == 0.0) && same(old.twilight_upper, new.twilight_upper) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {

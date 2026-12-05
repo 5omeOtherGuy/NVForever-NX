@@ -1648,14 +1648,9 @@ pub(crate) mod gpu {
             return None;
         }
         // The trace by this frame's uniform (preferring the aerial LUT variant when active).
-        let (trace, used_aerial) = if want_aerial {
-            if let Some(p) = pipelines.trace_aerial(state.key.entry, state.views).and_then(|id| cache.get_render_pipeline(id)) {
-                (p.clone(), true)
-            } else {
-                (cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone(), false)
-            }
-        } else {
-            (cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone(), false)
+        let (trace, used_aerial) = match want_aerial.then(|| pipelines.trace_aerial(state.key.entry, state.views).and_then(|id| cache.get_render_pipeline(id))).flatten() {
+            Some(p) => (p.clone(), true),
+            None => (cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone(), false),
         };
         Some((trace, groups.trace[near.unwrap_or(0) & 1][far.unwrap_or(0) & 1].clone(), used_aerial))
     }

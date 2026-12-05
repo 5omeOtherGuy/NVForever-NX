@@ -413,6 +413,16 @@ fn the_first_person_arms_wear_a_fist_weapons_only_model() {
     assert_eq!(f.actors.weapons[&FormId(BLADED)].model, None);
     assert!(first_person::wears_weapon_addons(&f.actors.weapons[&FormId(BLADED)]));
     assert!(!first_person::wears_weapon_addons(&f.actors.weapons[&FormId(POWER_FIST)]));
+    // A weapon whose model is one of its own addons' (the boxing gloves: MODL the left
+    // glove, BIPL both gloves) is worn as its addons too (#5859); the power fist's rigid
+    // model is not its metal hand's, so it keeps the bare hand.
+    let mut gloves = f.actors.weapons[&FormId(BLADED)].clone();
+    gloves.model = Some("Weapons/Hand2Hand/BladedGuantlet.NIF".into());
+    assert!(!first_person::wears_weapon_addons(&gloves));
+    assert!(first_person::model_is_own_addon(&f.actors, &gloves));
+    assert!(first_person::wears_weapon_addons_of(&f.actors, &gloves));
+    assert!(!first_person::model_is_own_addon(&f.actors, &f.actors.weapons[&FormId(POWER_FIST)]));
+    assert!(!first_person::wears_weapon_addons_of(&f.actors, &f.actors.weapons[&FormId(POWER_FIST)]));
     let r = Resolver { actors: &f.actors, forms: &f.forms };
     // (the first-person rig's parts, the addons it wears)
     let first = |wearing: &[u32]| {

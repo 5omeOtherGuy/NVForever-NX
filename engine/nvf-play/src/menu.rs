@@ -842,21 +842,40 @@ fn menu_mouse(
     }
 }
 
+#[derive(SystemParam)]
+pub(crate) struct QuantityInput<'w> {
+    script: Option<Res<'w, crate::script::ScriptState>>,
+    taken: Option<Res<'w, crate::pipboy::KeysTaken>>,
+    tutorial: Option<Res<'w, crate::tutorial_menu::TutorialView>>,
+}
+
+impl QuantityInput<'_> {
+    fn tutorial_owns_input(&self) -> bool {
+        self.tutorial.as_ref().is_some_and(|view| view.owns_input)
+    }
+
+    fn held_for_message(&self) -> bool {
+        let game = self.script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+        self.taken.as_deref().is_some_and(crate::pipboy::KeysTaken::held_for_message)
+            || crate::pipboy::box_holds_keys(game, None)
+    }
+}
+
 /// The "How many?" prompt's keys, while it is open (see the module's notes).
-fn quantity_keys(
+pub(crate) fn quantity_keys(
     keys: crate::pad::PageKeys,
     active: Res<ActiveMenu>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    input: QuantityInput,
     mut held: ResMut<PromptKeys>,
-    tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
     mut out: MessageWriter<MenuInput>,
 ) {
-    let keys = keys.snapshot();
     use KeyCode::*;
-    held.0 = !tutorial.is_some_and(|view| view.owns_input) && active.0.as_ref().is_some_and(|m| m.quantity.is_some());
-    if !held.0 {
+    held.0 = !input.tutorial_owns_input() && active.0.as_ref().is_some_and(|m| m.quantity.is_some());
+    if !held.0 || input.held_for_message() {
         return;
     }
+    let keys = keys.snapshot();
     let wasd = tweaks.as_ref().is_some_and(|t| t.game.wasd_as_arrow_keys);
     let ok: &[KeyCode] = if wasd { &[Enter, NumpadEnter, Space] } else { &[KeyA, Enter, NumpadEnter, Space] };
     let left: &[KeyCode] = if wasd { &[ArrowLeft, KeyA] } else { &[ArrowLeft] };
@@ -961,6 +980,20 @@ pub(crate) fn retire_physical_quantity_paint(world:&mut World) {
     for mut paint in paints.iter_mut(world) {paint.stamp=None;paint.style=None;paint.requested=None;paint.accepted=None;}
 }
 
+#[cfg(test)]
+pub(crate) fn schedule_quantity_pointer_test(app: &mut App) {
+    app.insert_resource(SimState::over_placed([]))
+        .insert_resource(State::new(PlayState::Menu))
+        .init_resource::<NextState<PlayState>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_message::<RefChanged>()
+        .add_message::<ItemUsed>()
+        .add_message::<crate::ui_sounds::UiSound>()
+        .add_message::<crate::crime::ItemsTaken>()
+        .add_message::<crate::pickpocket::Pickpocketed>()
+        .add_systems(Update, (quantity_mouse, apply_input).chain().in_set(PlaySet::Ui));
+}
+
 /// The prompt's pointer: a press or drag on the meter sets the amount under it, the
 /// arrows and buttons act, the wheel moves the amount (up: more).
 fn quantity_mouse(
@@ -970,17 +1003,18 @@ fn quantity_mouse(
     mut wheel: MessageReader<MouseWheel>,
     mut lines: Local<f32>,
     mut out: MessageWriter<MenuInput>,
-    (environment, script, tutorial): (PhysicalMeterEnvironment, Option<Res<crate::script::ScriptState>>, Option<Res<crate::tutorial_menu::TutorialView>>),
+    (environment, input): (PhysicalMeterEnvironment, QuantityInput),
 ) {
-    if tutorial.is_some_and(|view| view.owns_input) || tutorial_on_top(script.as_deref()) {
+    if input.tutorial_owns_input() || tutorial_on_top(input.script.as_deref()) || input.held_for_message() {
         wheel.clear();
+        *lines = 0.0;
         return;
     }
     let Some(q) = active.0.as_ref().and_then(|m| m.quantity) else {
         *lines = 0.0;
         return;
     };
-    let stamp=active.0.as_ref().and_then(|m|environment.stamp(m,script.as_deref()));
+    let stamp = active.0.as_ref().and_then(|m| environment.stamp(m, input.script.as_deref()));
     for (i,at,geometry,paint) in &mut meter {
         let mut paint=paint;
         if let Some(paint)=paint.as_mut(){paint.requested=None;}
@@ -1660,6 +1694,40 @@ mod wheel_hold_tests {
         assert!(app.world().resource::<WheelHold>().held(), "a jitter keeps the hold");
         step(&mut app, false, WHEEL_HOLD_TRAVEL);
         assert!(!app.world().resource::<WheelHold>().held());
+    }
+
+    #[test]
+    fn container_menu_category_keys_and_wheel_work_without_tile_targets() {
+        let run_key = |key: KeyCode| {
+            let mut app = App::new();
+            let mut model = MenuModel::test_empty(Mode::Container(FormId(0x100)));
+            model.focus = Side::Player;
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(key);
+            app.insert_resource(keys)
+                .insert_resource(ActiveMenu(Some(model)))
+                .insert_resource(FreshMenu(false))
+                .add_message::<MenuInput>()
+                .add_systems(Update, menu_keys);
+            app.update();
+            app.world_mut()
+                .resource_mut::<bevy::ecs::message::Messages<MenuInput>>()
+                .drain()
+                .map(|event| event.0)
+                .collect::<Vec<_>>()
+        };
+        let at = crate::pad::at_menu(crate::script::MENU_CONTAINER);
+        for (key, button, step) in [
+            (KeyCode::BracketLeft, GamepadButton::DPadLeft, -1),
+            (KeyCode::BracketRight, GamepadButton::DPadRight, 1),
+        ] {
+            let category = vec![Command::Category(Side::Player, step)];
+            assert_eq!(run_key(key), category);
+            assert_eq!(run_key(crate::pad::menu_key_at(button, at).unwrap()), category);
+        }
+        assert_eq!(run_key(KeyCode::KeyD), vec![Command::Focus(Side::Container)]);
+        assert_eq!(Command::wheel(Some(Side::Player), -1), Command::Category(Side::Player, 1));
+        assert_eq!(Command::wheel(None, -1), Command::Scroll(1));
     }
 
     #[test]

@@ -117,6 +117,9 @@ const NEW_GAME_FILES_WAIT: u32 = 300;
 /// SCPT 0x00105236, the Goodsprings chemistry set] as well as in GameMode (SCPT
 /// 0x0011F291).
 pub const MENU_MESSAGE: u16 = menus::MESSAGE;
+
+#[cfg(test)]
+mod pipboy_message_tests;
 /// The SayTo function's opcode [observed: schemas/script/functions.json].
 const SAY_TO: u16 = 0x1034;
 /// `MoveTo` [observed: schemas/script/functions.json, 0x109E].
@@ -2287,6 +2290,7 @@ type ScreenAndMenus<'w, 's> = (
     Res<'w, crate::pause::Page>,
     ResMut<'w, crate::tiles::mods::ModsPage>,
     Option<Res<'w, crate::main_menu::MainMenuStart>>,
+    Option<ResMut<'w, ActiveMenu>>,
 );
 
 /// Whether the runtime waits, its data ready or not: held, or with the main menu still to
@@ -2334,7 +2338,7 @@ pub(crate) fn run_scripts(
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
     paused: Res<crate::pause::Paused>,
-    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open): ScreenAndMenus,
+    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
     // kept until the runtime runs.
@@ -2765,6 +2769,9 @@ pub(crate) fn run_scripts(
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
     let events = std::mem::take(&mut rt.game.events);
+    if let Some(active) = active.as_deref_mut() {
+        sync_closed_pipboy(&rt.game, &events, active);
+    }
     let skip = std::mem::take(&mut rt.skip);
     let corner_clear_at = rt.game.hud.take_corner_clear_event_index();
     let corner_cleared = rt.game.hud.take_corner_clear();
@@ -2998,6 +3005,17 @@ type EngineMenus<'w> = (
     Option<Res<'w, crate::roulette::RouletteScreen>>,
     Option<Res<'w, crate::repair::RepairServices>>,
 );
+
+/// An explicit script close also lowers the rendered Pip-Boy. The script's
+/// remaining menu, if any, still holds play in `hold_player`.
+fn sync_closed_pipboy(game: &fnv_game::Game<'_>, events: &[Event], active: &mut ActiveMenu) {
+    if active.0.as_ref().is_some_and(|menu| menu.mode == Mode::Inventory)
+        && !game.menu_open(menus::PIPBOY)
+        && events.iter().any(|event| matches!(event.kind, EventKind::MenuClosed { menu } if menus::is_pipboy(menu)))
+    {
+        active.0 = None;
+    }
+}
 
 /// While a script's menu or message box is open the player is in `PlayState::Menu`: no
 /// moving, looking or activating, and the game clock stops (sim.rs) [observed: the pack

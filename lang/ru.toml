@@ -1212,7 +1212,7 @@ name = "Русский"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "Слоты колеса эмоций. Выберите слот, затем эмоцию для него."
 "slot" = "слот"
 "this slot" = "этот слот"
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
+# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have.
 "Extra co-op games" = "Дополнительные кооп-игры"
 "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all." = "Вкл.: появляются игры, которые добавляет NVForever и которых нет в оригинале (пока это «Караван» против игрока). Выкл.: ни одной. Выбор хозяина действует для всех."
 # [design; engine/nvf-play/src/lobby_settings.rs, lobby.rs] The Lobby settings page: the host's co-op choices, kept past a lobby, in their own file.
@@ -1226,6 +1226,7 @@ name = "Русский"
 "Ask before players join" = "Спрашивать перед входом игроков"
 "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once." = "Вкл.: когда вы хозяин, игрок, входящий по онлайн-коду, ждёт, пока вы впустите его из кооп-лобби. Игроки вашей сети входят сразу."
 "The host sets this." = "Это решает хозяин."
+"Only a guest's game uses this." = "Это используется только в игре гостя."
 "Lobby settings" = "Настройки лобби"
 "Session rules: set by the host; the lobby settings show them." = "Правила сессии: задаёт хозяин; настройки лобби их показывают."
 "Session rules: yours to set as the host; they count for every player and are kept for your next lobby." = "Правила сессии: как хозяин, вы задаёте их сами; они действуют для всех игроков и сохраняются для следующего лобби."

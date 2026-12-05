@@ -5352,11 +5352,12 @@ fn choose(
             }
             if leave {
                 info!("pause menu: settings left, back to the column");
-                // The Lobby settings page goes back to the Lobby page it came from.
+                // The Lobby settings page goes back to the screen it came from (the Lobby page
+                // or the Co-op screen).
                 commands.queue(|world: &mut World| {
-                    if crate::lobby_settings::close_page(world) {
+                    if let Some(from) = crate::lobby_settings::close_page(world) {
                         if let Some(mut l) = world.get_resource_mut::<crate::lobby::LobbyScreen>() {
-                            l.open(crate::lobby::Mode::Options);
+                            l.open(from);
                         }
                     }
                 });

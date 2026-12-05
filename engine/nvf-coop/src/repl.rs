@@ -633,7 +633,7 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(u8::from(*extra));
             }
             Effect::Lobby { rows } => {
-                rec.push(10);
+                rec.push(11);
                 // At most 255 rows of at most 255 bytes a key and a value.
                 let rows: Vec<&(String, String)> = rows.iter().filter(|(k, v)| k.len() <= 255 && v.len() <= 255).take(255).collect();
                 rec.push(rows.len() as u8);
@@ -657,7 +657,8 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
 }
 
 /// The effects of a [`kind::EFFECTS`] item (None: it does not parse, or a float is not
-/// finite). Code 9 is the extra games, 10 the lobby settings.
+/// finite). Codes 9 and 10 are kept for the grass fire's effects, which this build does
+/// not read. Code 11 is the lobby settings.
 pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
     let (&k, rest) = item.split_first()?;
     if k != kind::EFFECTS {
@@ -677,7 +678,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             7 => Effect::Dismember { actor: r.u32()?, data: r.u32()?, part: r.u16()?, location: r.i32()?, exploded: r.u8()? != 0, point: r.finite3()?, dir: r.finite3()? },
             8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
             9 => Effect::Games { extra: r.u8()? != 0 },
-            10 => {
+            11 => {
                 let n = r.u8()?;
                 let mut rows = Vec::with_capacity(n as usize);
                 for _ in 0..n {

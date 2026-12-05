@@ -1189,7 +1189,7 @@ name = "Italiano"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "Gli slot della ruota delle emote. Scegli uno slot, poi l'emote da metterci."
 "slot" = "slot"
 "this slot" = "questo slot"
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
+# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have.
 "Extra co-op games" = "Giochi cooperativi extra"
 "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all." = "Sì: compaiono i giochi che NVForever aggiunge e che l'originale non ha (per ora, Caravan contro un giocatore). No: nessuno. La scelta dell'host vale per tutti."
 # [design; engine/nvf-play/src/lobby_settings.rs, lobby.rs] The Lobby settings page: the host's co-op choices, kept past a lobby, in their own file.
@@ -1203,6 +1203,7 @@ name = "Italiano"
 "Ask before players join" = "Chiedi prima che i giocatori entrino"
 "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once." = "Sì: quando fai da host, un giocatore che entra con un codice online attende che tu lo faccia entrare dalla lobby cooperativa. I giocatori della tua rete entrano subito."
 "The host sets this." = "Lo decide l'host."
+"Only a guest's game uses this." = "Lo usa solo il gioco di un ospite."
 "Lobby settings" = "Impostazioni della lobby"
 "Session rules: set by the host; the lobby settings show them." = "Regole della sessione: le decide l'host; le impostazioni della lobby le mostrano."
 "Session rules: yours to set as the host; they count for every player and are kept for your next lobby." = "Regole della sessione: da host le decidi tu; valgono per tutti i giocatori e restano per la tua prossima lobby."

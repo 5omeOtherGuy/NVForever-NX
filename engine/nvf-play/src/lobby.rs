@@ -45,7 +45,9 @@
 //! join's on the Join screen), `browse` (the Browse tab), `refresh`, `search=<text>`,
 //! `sort=<column>` (Name, Location, Players, Ping or Region; again: the other way),
 //! `row=<n>` (open the n-th row shown, from 0), `join-row`, `favourite`, `report`,
-//! `report-yes`, `report-no`; for the host, `admit` / `turn-away` (the first player asking
+//! `report-yes`, `report-no`; `lobby-settings` (the Lobby settings button) and
+//! `setting=<key>=<value>` (a row of the Lobby settings page set as the page does, kept in
+//! `coop-lobby.ini`); for the host, `admit` / `turn-away` (the first player asking
 //! to join; nothing when none asks) and `kick` / `ban` (its first guest).
 
 use crate::interface::{amber, bc_supported, u};
@@ -810,8 +812,9 @@ fn input(
     // The Lobby settings page asked for last frame: this screen goes, the pause menu's
     // Settings page opens as the lobby's (`crate::lobby_settings::open_page`).
     if std::mem::take(&mut screen.settings_ask) {
+        let from = screen.mode.unwrap_or(Mode::Options);
         screen.close();
-        commands.queue(crate::lobby_settings::open_page);
+        commands.queue(move |world: &mut World| crate::lobby_settings::open_page(world, from));
     }
     let sync = sync.as_deref().cloned().unwrap_or_default();
     if screen.sync != sync {
@@ -871,6 +874,16 @@ fn input(
             switch.on = CoopSwitch::read_line(v);
             screen.coop = switch.on;
             info!("test aid NVF_PLAY_TEST_LOBBY: co-op {} (not kept)", on_off(switch.on).to_ascii_lowercase());
+        } else if let Some(row) = a.strip_prefix("setting=") {
+            match row.split_once('=') {
+                Some((k, v)) => {
+                    let (k, v) = (k.trim().to_string(), v.trim().to_string());
+                    commands.queue(move |world: &mut World| {
+                        crate::lobby_settings::set_text(world, &k, &v);
+                    });
+                }
+                None => warn!("NVF_PLAY_TEST_LOBBY: setting={row:?}: expected <row key>=<value>"),
+            }
         } else if let Some(t) = a.strip_prefix("title=") {
             screen.host.title = t.to_string();
         } else if let Some(t) = a.strip_prefix("password=") {

@@ -1186,7 +1186,7 @@ name = "Français"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "Les emplacements de la roue d'emotes. Choisissez un emplacement, puis l'emote à y mettre."
 "slot" = "emplacement"
 "this slot" = "cet emplacement"
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
+# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have.
 "Extra co-op games" = "Jeux coop supplémentaires"
 "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all." = "Activé : les jeux ajoutés par NVForever, absents de l'original (pour l'instant, Caravan contre un joueur), apparaissent. Désactivé : aucun. Le choix de l'hôte vaut pour tous."
 # [design; engine/nvf-play/src/lobby_settings.rs, lobby.rs] The Lobby settings page: the host's co-op choices, kept past a lobby, in their own file.
@@ -1200,6 +1200,7 @@ name = "Français"
 "Ask before players join" = "Demander avant l'arrivée des joueurs"
 "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once." = "Activé : quand vous hébergez, un joueur qui arrive par code en ligne attend que vous le laissiez entrer depuis le salon coopératif. Les joueurs de votre réseau entrent aussitôt."
 "The host sets this." = "C'est à l'hôte de décider."
+"Only a guest's game uses this." = "Seule la partie d'un invité l'utilise."
 "Lobby settings" = "Réglages du salon"
 "Session rules: set by the host; the lobby settings show them." = "Règles de la session : fixées par l'hôte ; les réglages du salon les montrent."
 "Session rules: yours to set as the host; they count for every player and are kept for your next lobby." = "Règles de la session : à vous de les fixer en tant qu'hôte ; elles valent pour tous les joueurs et sont conservées pour votre prochain salon."

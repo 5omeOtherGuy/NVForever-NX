@@ -78,6 +78,8 @@ pub const SECTION: &str = "Lobby";
 const LEGACY_SECTION: &str = crate::settings::SECTION;
 /// What a guest's rows say while the host's values are shown.
 pub const HOST_SETS: &str = "The host sets this.";
+/// What a game's own (personal) rows say while this game hosts a lobby: only a guest uses them.
+pub const GUEST_ONLY: &str = "Only a guest's game uses this.";
 
 /// What a row holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,6 +355,15 @@ impl LobbySettings {
         (out, bad)
     }
 
+    /// The rows of `rows` that take their value from an old `[Settings]` line of `legacy`
+    /// because `text` (the lobby file) has no line for them, as `key=value`.
+    pub fn moved_in(rows: &[RowSpec], text: &str, legacy: &str) -> Vec<String> {
+        rows.iter()
+            .filter(|r| ini_get(text, SECTION, r.key).is_none())
+            .filter_map(|r| ini_get(legacy, LEGACY_SECTION, r.key).and_then(|v| r.normalize(&v)).map(|v| format!("{}={v}", r.key)))
+            .collect()
+    }
+
     /// `base` (the file's text, or empty) with the value of every row that was set in
     /// `[Lobby]`, its other lines kept. A row never set has no line, so it follows its default
     /// (and, for the rows that moved, the old settings line) until it is.
@@ -388,7 +399,12 @@ pub fn load(world: &mut World) {
     world.insert_resource(LobbySettingsFile(path.clone()));
     let mut settings = LobbySettings::default();
     if let (Some(ini), Some(path)) = (&ini, &path) {
-        let (s, bad) = LobbySettings::parse_in(ROWS, &read(path), &read(ini));
+        let (file, old) = (read(path), read(ini));
+        let (s, bad) = LobbySettings::parse_in(ROWS, &file, &old);
+        let moved = LobbySettings::moved_in(ROWS, &file, &old);
+        if !moved.is_empty() {
+            info!("lobby settings: {} row(s) moved from the old [{LEGACY_SECTION}] lines of {}: {}", moved.len(), ini.display(), moved.join(", "));
+        }
         for b in &bad {
             warn!("lobby settings: [{SECTION}] {b} in {} is not a value of its row; left at its default", path.display());
         }
@@ -415,8 +431,17 @@ fn save(world: &World) {
         }
         std::fs::write(&path, settings.render_in(ROWS, &read(&path))).map_err(|e| format!("{}: {e}", path.display()))
     });
-    if let Err(e) = written {
-        warn!("lobby settings: not saved: {e}");
+    match written {
+        Ok(()) => {
+            // Read the file back as the next start reads it: it must hold what was written.
+            let (back, _) = LobbySettings::parse_in(ROWS, &read(&path), "");
+            if back.own == settings.own {
+                info!("lobby settings: {} row(s) written to {} and read back", settings.own.len(), path.display());
+            } else {
+                warn!("lobby settings: {} read back differs from what was written", path.display());
+            }
+        }
+        Err(e) => warn!("lobby settings: not saved: {e}"),
     }
 }
 
@@ -432,6 +457,11 @@ pub fn is_on(world: &World, key: &str) -> bool {
 
 /// Why row `key` is greyed now (its settings row's disabled status).
 fn status(world: &World, key: &str) -> Option<&'static str> {
+    // The quest sharing answer is a guest's: it does nothing for the host of an open lobby.
+    let hosting = world.get_resource::<crate::lobby::LobbyState>().is_some_and(|l| matches!(l.hosting, crate::lobby::Hosting::Open { .. }));
+    if hosting && LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal) {
+        return Some(GUEST_ONLY);
+    }
     world.get_resource::<LobbySettings>().and_then(|s| s.status_in(ROWS, key))
 }
 
@@ -455,20 +485,26 @@ pub fn set_text(world: &mut World, key: &str, text: &str) -> bool {
     true
 }
 
-/// Open the Lobby settings page over the pause menu: from the Lobby page's button, with no
-/// lobby open or in one.
-pub fn open_page(world: &mut World) {
+/// Open the Lobby settings page over the pause menu: from the button of the screen `from`
+/// (the Lobby page or the Co-op screen), with no lobby open or in one. Leaving the page goes
+/// back to `from` ([`close_page`]).
+pub fn open_page(world: &mut World, from: crate::lobby::Mode) {
     if let Some(mut l) = world.get_resource_mut::<crate::settings_view::SettingsLayout>() {
         l.lobby = true;
+        l.lobby_from = Some(from);
     }
     if let Some(mut r) = world.get_resource_mut::<crate::pause::PageRequest>() {
         r.0 = Some(crate::pause::Page::Settings { selected: None });
     }
 }
 
-/// The Settings page is the Settings page again; true: it was the Lobby settings.
-pub fn close_page(world: &mut World) -> bool {
-    world.get_resource_mut::<crate::settings_view::SettingsLayout>().is_some_and(|mut l| std::mem::take(&mut l.lobby))
+/// The Settings page is the Settings page again; `Some(screen)`: it was the Lobby settings,
+/// opened from that screen.
+pub fn close_page(world: &mut World) -> Option<crate::lobby::Mode> {
+    let mut l = world.get_resource_mut::<crate::settings_view::SettingsLayout>()?;
+    let was = std::mem::take(&mut l.lobby);
+    let from = l.lobby_from.take();
+    was.then_some(from.unwrap_or(crate::lobby::Mode::Options))
 }
 
 /// Hand this game's own values to what reads them in play: the extra games' row and the
@@ -478,12 +514,14 @@ pub fn apply_to_consumers(settings: Option<Res<LobbySettings>>, extra: Option<Re
     if let Some(mut extra) = extra {
         let on = settings.own_on("extra-coop-games");
         if extra.own() != on {
+            info!("co-op: extra games {}", if on { "on" } else { "off" });
             extra.set_own(on);
         }
     }
     if let Some(mut talk) = talk {
         let on = settings.own_on("kill-in-conversation");
         if talk.players_may_kill != on {
+            info!("co-op talk: players can{} kill NPCs in conversation", if on { "" } else { "not" });
             talk.players_may_kill = on;
         }
     }
@@ -772,5 +810,31 @@ mod tests {
         app.world_mut().resource_mut::<LobbySettings>().set_host(Some(Vec::new()));
         let settings = app.world().resource::<crate::settings::Settings>();
         assert_eq!(settings.disabled_status(app.world(), k), Some(HOST_SETS));
+    }
+
+    #[test]
+    fn the_quest_sharing_row_is_greyed_for_the_host_of_a_lobby() {
+        let mut app = app_with_file(None);
+        app.init_resource::<crate::lobby::LobbyState>();
+        let q = app.world().resource::<crate::settings::Settings>().index("quest-sync").unwrap();
+        let settings = app.world().resource::<crate::settings::Settings>();
+        assert_eq!(settings.disabled_status(app.world(), q), None, "editable before a lobby is open");
+        app.world_mut().resource_mut::<crate::lobby::LobbyState>().hosting = crate::lobby::Hosting::Open { code: "K7Q-M2X".into(), note: None };
+        let settings = app.world().resource::<crate::settings::Settings>();
+        assert_eq!(settings.disabled_status(app.world(), q), Some(GUEST_ONLY), "the host does not use it");
+        let f = settings.index("friendly-fire").unwrap();
+        assert_eq!(settings.disabled_status(app.world(), f), None, "the host's own rows stay editable");
+    }
+
+    #[test]
+    fn leaving_the_page_goes_back_to_where_it_was_opened_from() {
+        let mut app = app_with_file(None);
+        app.init_resource::<crate::settings_view::SettingsLayout>();
+        assert_eq!(close_page(app.world_mut()), None, "the Settings page was not the Lobby settings");
+        open_page(app.world_mut(), crate::lobby::Mode::Host);
+        assert_eq!(close_page(app.world_mut()), Some(crate::lobby::Mode::Host));
+        open_page(app.world_mut(), crate::lobby::Mode::Options);
+        assert_eq!(close_page(app.world_mut()), Some(crate::lobby::Mode::Options));
+        assert_eq!(close_page(app.world_mut()), None, "closed once");
     }
 }

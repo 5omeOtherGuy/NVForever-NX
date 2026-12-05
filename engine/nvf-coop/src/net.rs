@@ -85,7 +85,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`flag::LIGHT`] is set). 150 adds the explosion item (`repl::Blast`, item kind 0x13, both
 /// ways), on main. 159 adds the host's extra-games choice to the reliable effects
 /// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 168 adds the host's lobby settings, every row by
-/// key ([`crate::repl::Effect::Lobby`], tag 10), likewise. A game
+/// key ([`crate::repl::Effect::Lobby`], tag 11), likewise. A game
 /// joins only a host of exactly its own version, so a build with the item and one without it
 /// never meet.
 pub const VERSION: u8 = 168;

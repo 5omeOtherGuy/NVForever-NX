@@ -1012,6 +1012,8 @@ pub struct SettingsLayout {
     /// The page is the co-op Lobby settings (`crate::lobby_settings`): only its rows, under
     /// its own sections. Off: the Settings page, which has none of them.
     pub lobby: bool,
+    /// The screen that page was opened from, to go back to it.
+    pub lobby_from: Option<crate::lobby::Mode>,
     pub layout: ResolvedLayout,
 }
 

@@ -213,7 +213,7 @@ saves load, and the frame's sync sets them from the settings again.
 | Strength Resists Blasts | `bExplosionKnockdownAvoidanceUsesStrength` | `combat::fly` knockdown |
 | Drowning Takes AP First | `bDrowningDrainsAP` | `drowning::breathe` |
 | Aiming Draws the Weapon | `bAimingUnholstersWeapons` | `control::read_controls` |
-| Steepest Walkable Slope (30–80°) | `bBillyGoatMode` | `player::step` (`max_slope_deg`) |
+| Steepest Walkable Slope (32–82°, 47 the usual) | `bBillyGoatMode` | `player::step` (`max_slope_deg`) |
 | Jumping on a Crippled Leg (part) | `bCrippledLegsScaleJumpHeight` | `player::step` (`jump_height`) |
 
 ## Thirteenth batch (2026-11-09)
@@ -723,7 +723,7 @@ may override NVForever tweak settings and load-order GMSTs at startup beneath
 | `bAutoWeaponJamWhileFiring` | done |  |  | already so: every shot rolls the jam, mid-burst too |
 | `bBarterAffectsRepairCosts` | done |  | 3 | Barter Lowers Repair Costs (our rule: a percent off at Barter 100, in proportion below; no perk modifiers) |
 | `bBarterCheckActorBuySellFlags` | done |  | 2 | Merchants Keep to Their Lists (Stimpaks follow Stimpaks, ignoring Chems; the ammo and perk options not built) |
-| `bBillyGoatMode` | done |  | 3 | Steepest Walkable Slope (30-80 degrees; one angle for walking, jumping and auto-walk) |
+| `bBillyGoatMode` | done |  | 3 | Steepest Walkable Slope (32-82 degrees, 47 the usual; one angle for walking, jumping and auto-walk) |
 | `bCapSkillsBySPECIAL` | done |  | 5 | Skills Capped by S.P.E.C.I.A.L. (defaults ours: 50 + 5 per attribute point, cap 100) |
 | `bCharacterRadiation` | done |  | 1 | Character Radiation (with Sickness Too, its bAllowRadiationStages): every loaded living actor takes the rads of the markers and explosion zones where it stands, cut by its Rad Resistance; with the option the masters' radiation stages' effects follow its Rads. NVForever gives no actor but the player radiation otherwise, creatures included, so the switch covers creatures too |
 | `bClearNearbyPlayerMarker` | done |  | 1 | Clear Marker When Near (0 to 2000 units; goes once the player has been farther) |

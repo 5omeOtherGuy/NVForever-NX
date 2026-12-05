@@ -1377,7 +1377,7 @@ means someone at the game.
 | bottom shape | cone: flat tip of radius 3.2, then rising 1.58 per unit to the radius | **[observed, §6.4.1]** fitted to 26 fence-edge drops from 50 and 200 units (RMS 2.9); the depth depends on the speed of the fall, which the model does not have |
 | capsule height | 128.9, with a top mirroring the bottom cone | **[observed, capture `pc_head`, 2026-10-09]** see "Capsule height" below; crouched: not captured |
 | step height | 24 | [hypothesis]; `move_porch_steps` exercises steps of Doc Mitchell's porch; the limit needs ledges of graded heights (design open, §6.3); steps with shallow tops are climbed by the controller's own step-up (§6.9) |
-| max slope | 45° | [hypothesis]; an unattended run up steep LAND squares is possible (design open, §6.3) |
+| max slope | 47° (`PLAYER_MAX_SLOPE_DEG`; actors 56°, §6.9.2) | [hypothesis] inside an **[observed]** range: the player walked up banks of 45.1–45.4° and stood below 49.3° (§6.6, leaving the water); 47 is the middle. Was 45 until #6041 (§6.9.3) |
 | jump apex | 61.6 | **[observed]** apex 61.6 above the standing feet, §6.3 (`fJumpHeightMin` reads 64) |
 | air control | gain 0.30 per 1/60 s towards the keys' velocity (full when a key was held at take-off or pressed within 4 steps after it, else 14.7 units/s); release decays with the same gain | **[observed]** `mv_air`, `mv_air2` (§6.4.1); `fJumpMoveMult` reads 0.30 |
 | landing | fixed speed profiles for 29 steps after a touchdown above 100 units/s, forward and backward | **[observed]** `mv_air`, `mv_air2` (§6.4.1); the 100 threshold and sideways landings [hypothesis] |
@@ -3117,6 +3117,33 @@ threshold or sits in its gap until a jump.
   version too: in the landings built for it rapier's controller or the walkable floor
   beyond the lip carried the character over, so it guards the rule without having failed);
   smoke scenario `caravan-door-walk-out`.
+
+### 6.9.3 Lonesome Road's false stair: the player's slope limit (issue #6041, 2026-12-05)
+
+A player report (R-J3GHCM6Q, 0.9.1) had the player stuck on a slope on the way to the
+Advanced Riot Gear in The Divide, at (7997, 7957, 18635), cell 0x04002FD8 of
+`NVDLC04Road02World`; the player used `tcl` to get past.
+
+- **The slope** [observed: `fnvtool phys cell --ray`, `phys walk`]: the collision-only
+  ramp `NVDLC04FallenBuildStairColl` 0x0400CA76 (model
+  `nvdlc04fallenbuildstaircoll.nif`, node `NVDLC04_FalseStair-Collision`) laid over a
+  fallen building's stairs, rising from about (8058, 8173, 18389) to (8351, 7157, 19669).
+  Rays down along its climb find treads of **45.51°** (normal z 0.701), each about 20
+  units long, between risers of 68° and 5–7 units.
+- **Cause**: the player's slope limit was 45°, so every tread was a slope too steep to
+  climb and the risers gave the step-up (§6.9) no walkable top. Walking up from 0.2 and 0.3
+  of the way along it, the player stayed where it was (moved 9–21 units, ending 4–21
+  lower); with a limit of 46, 47, 48 or 49 it walked to the top (517 units in 6 s at walk
+  speed).
+- **Fix** [hypothesis inside an observed range]: the player's limit,
+  `fnv_phys::character::PLAYER_MAX_SLOPE_DEG` (the default of `CharacterParams`), is 47°.
+  The original's player walked up banks of 45.1–45.4° and stood below 49.3° and 58.3°
+  (§6.6, `lm_45`, `lm_49`, `lm_58`), so its limit lies between 45.4 and 49.3; 45 was below
+  that range and 47 is its middle. Actors keep 56° (§6.9.2).
+- **Checked**: test `character_respects_slope_limit` (25° and 45.5° climbed, 49.5° and 60°
+  not); smoke scenario `lr-false-stair-player-walk` walks up the stair with
+  `crates/fnv-phys/scripts/lr_false_stair_walk.json` and `..._run.json` (the player's own
+  parameters).
 
 ### 6.8.1 Dead actors' characters, small actors' characters (playtest list 7 items 14 and 35, 2026-10-23)
 

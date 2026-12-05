@@ -791,7 +791,7 @@ impl Runtime {
         let world = World::restore(sim.forms, sim.refs, &s.sim)?;
         // Moves the save caught during their fade are made as the game restores: those
         // references are redrawn too, changed by the save or not.
-        let changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
         let data = self.game.data;
         let cfg = self.game.cfg;
         // The game restores on the played world, so that what it does there stays (the
@@ -807,6 +807,13 @@ impl Runtime {
         // window bounds immediately before the next frame's refresh [design].
         restored.other.jip9.window = self.game.other.jip9.window;
         self.game = restored;
+        // Saves an earlier build left where the game's scripts would hold the player for
+        // good get their one repair (`fnv_game::save_repairs`, #6059).
+        for r in fnv_game::save_repairs::after_restore(&mut self.game) {
+            if !changed.contains(&r) {
+                changed.push(r);
+            }
+        }
         // The engine's seats are not saved, so a load stands the player and every NPC up
         // (docs/design/save-load.md §3.4): `Game::restore` clears each saved furniture use,
         // or GetSitting and its kin go on reading the seat (#1573, #2797).
@@ -2337,12 +2344,17 @@ pub(crate) fn run_scripts(
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
-    paused: Res<crate::pause::Paused>,
+    (paused, hold): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>),
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
     // kept until the runtime runs.
     let st = &mut *script;
+    // Co-op: another player in play keeps game time and the GameMode blocks going under this
+    // player's menu (`crate::coop_hold`).
+    if let Some(rt) = st.rt.as_mut() {
+        rt.game.world_runs_in_menu = hold.as_deref().is_some_and(|h| h.world_runs());
+    }
     st.used.extend(used.read().map(|u| (FormId(u.item), u.limb)));
     if st.rt.is_none() {
         if runtime_waits(st.held, menu_to_open.is_some()) {
@@ -2521,7 +2533,7 @@ pub(crate) fn run_scripts(
             *mods_ticks = Default::default();
         }
     }
-    if paused.0 || screen.active() {
+    if (paused.0 && !hold.as_deref().is_some_and(|h| h.world_runs())) || screen.active() {
         // Under a loading screen the game is held for everyone, not only for the
         // scripts: the AI (`nvforever` residents: packages, Dialogue packages' force
         // greets, hellos, combat) reads `Game::loading` and does nothing until the

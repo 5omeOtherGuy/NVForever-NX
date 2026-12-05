@@ -77,9 +77,10 @@ struct WindStats {
     driven: HashMap<u32, f32>,
 }
 
-fn blow(time: Res<Time>, sky: Option<Res<crate::sky::SkyState>>, phys: Option<ResMut<PhysState>>, paused: Option<Res<nvf_play::pause::Paused>>, mut stats: ResMut<WindStats>, coop: Option<Res<crate::coop::Coop>>) {
+fn blow(time: Res<Time>, sky: Option<Res<crate::sky::SkyState>>, phys: Option<ResMut<PhysState>>, paused: Option<Res<nvf_play::pause::Paused>>, mut stats: ResMut<WindStats>, coop: Option<Res<crate::coop::Coop>>, hold: Option<Res<nvf_play::coop_hold::CoopHold>>) {
     let (Some(sky), Some(mut phys)) = (sky, phys) else { return };
-    if paused.is_some_and(|p| p.0) {
+    // The pause menu holds the wind, but not while another co-op player is in play.
+    if paused.is_some_and(|p| p.0) && !hold.as_deref().is_some_and(|h| h.world_runs()) {
         return;
     }
     // A co-op guest's world is the host's: the host's wind rolls the bodies and the stream

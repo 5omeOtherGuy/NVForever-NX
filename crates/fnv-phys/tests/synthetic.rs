@@ -670,7 +670,9 @@ fn ramp(w: &mut PhysWorld, deg: f32) {
 
 #[test]
 fn character_respects_slope_limit() {
-    for (deg, climbs) in [(25.0f32, true), (60.0, false)] {
+    // 45.5: the treads of Lonesome Road's false stair (#6041), inside the original's
+    // walkable range; 49.5: past the slope the original's player stood below (physics.md §6.6).
+    for (deg, climbs) in [(25.0f32, true), (45.5, true), (49.5, false), (60.0, false)] {
         let mut w = ground();
         ramp(&mut w, deg);
         let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);

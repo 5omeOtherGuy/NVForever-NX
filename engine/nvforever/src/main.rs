@@ -1173,6 +1173,13 @@ struct Args {
 }
 
 impl Args {
+    fn dialogue_look_settings(&self) -> nvf_play::dialogue_look::LookSettings {
+        nvf_play::dialogue_look::LookSettings {
+            enabled: !self.no_dialogue_look,
+            recentre_on_choices: self.dialogue_recentre && !self.no_dialogue_recentre,
+        }
+    }
+
     /// The game's Data folder, settled at the start of `main` (setup.rs).
     fn data(&self) -> &std::path::Path {
         self.data.as_deref().expect("the game folder is settled before anything reads it")
@@ -2610,7 +2617,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     app.insert_resource(nvf_play::music::MusicSettings { play: !args.no_music, volume: args.music_volume });
     app.insert_resource(if args.menu_pause == "original" { nvf_play::pause::MenuPause::Original } else { nvf_play::pause::MenuPause::Living });
-    app.insert_resource(nvf_play::dialogue_look::LookSettings { enabled: !args.no_dialogue_look, recentre_on_choices: args.dialogue_recentre && !args.no_dialogue_recentre });
+    app.insert_resource(args.dialogue_look_settings());
     app.insert_resource(nvf_play::dialogue_zoom::ZoomSettings { enabled: !args.no_dialogue_zoom });
     if let Some(hz) = args.physics_hz {
         app.insert_resource(nvf_play::phys_rate::ForcedRate(hz));

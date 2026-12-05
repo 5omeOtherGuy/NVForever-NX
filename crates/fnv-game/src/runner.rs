@@ -1900,15 +1900,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
         }
         Action::GetRef { fields: None, of, reference, label: l } => {
             let name = reference.as_ref().or(of.as_ref()).ok_or("get_ref needs 'of'")?;
-            let r = resolve(g, name)?;
-            let enabled = g.world.is_enabled(r).map_err(|e| e.to_string())?;
-            let s = g.world.get(r).map_err(|e| e.to_string())?.clone();
-            obs.insert("disabled".into(), json!(!enabled));
-            obs.insert("cell".into(), json!(s.cell));
-            obs.insert("pos".into(), json!(s.pos));
-            let x = g.extra.get(&r).cloned().unwrap_or_default();
-            obs.insert("dead".into(), json!(x.dead));
-            obs.insert("destroyed".into(), json!(x.destroyed));
+            obs.extend(reference_summary(g, name)?);
             lab = l.clone();
         }
         Action::Hit { target, attacker, weapon, damage, label: l } => {
@@ -2620,6 +2612,21 @@ pub fn quest_field(g: &Game, q: &str, f: &str) -> Result<Json, String> {
 pub fn reference_field(g: &mut Game, r: &str, f: &str) -> Result<Json, String> {
     let r = resolve(g, r)?;
     ref_field(g, r, f)
+}
+
+/// The standard observation for `get_ref` without a field list.
+pub fn reference_summary(g: &mut Game, name: &str) -> Result<Map<String, Json>, String> {
+    let reference = resolve(g, name)?;
+    let enabled = g.world.is_enabled(reference).map_err(|e| e.to_string())?;
+    let state = g.world.get(reference).map_err(|e| e.to_string())?;
+    let extra = g.extra.get(&reference);
+    Ok(Map::from_iter([
+        ("disabled".into(), json!(!enabled)),
+        ("cell".into(), json!(state.cell)),
+        ("pos".into(), json!(state.pos)),
+        ("dead".into(), json!(extra.is_some_and(|e| e.dead))),
+        ("destroyed".into(), json!(extra.is_some_and(|e| e.destroyed))),
+    ]))
 }
 
 /// Where `go_to_cell` puts the player in a cell: the cell and the point.

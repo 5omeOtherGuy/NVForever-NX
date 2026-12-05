@@ -2403,7 +2403,13 @@ fn ensure_body(
         for p in rig.weapon_parts.drain(..).filter(|p| p.on_bone) {
             commands.entity(p.entity).despawn();
         }
-        let model = w.and_then(|w| w.model_for(rig.view == View::First, weapon_mods));
+        // A weapon whose model is one of its own addons, worn by the arms in first person,
+        // is not drawn there a second time (the boxing gloves, #5859).
+        let worn_as_addon = rig.view == View::First && w.is_some_and(|w| fnv_actor::first_person::model_is_own_addon(&world.actors, w));
+        let model = w.and_then(|w| w.model_for(rig.view == View::First, weapon_mods)).filter(|_| !worn_as_addon);
+        if worn_as_addon {
+            info!("player weapon model (First person): not drawn, its model is one of its own addons the arms wear");
+        }
         let (Some(path), Some(node)) = (model.map(fnv_actor::resolve::mesh_path), rig.weapon_node) else { continue };
         // In the arms rig's hands the weapon wears its `1stperson` textures where it has
         // them (`nvf_assets::texture::first_person_texture`).
@@ -2585,7 +2591,8 @@ fn build(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut 
     // arms only when the weapon has no model of its own for that view: the Bladed
     // Gauntlet's or the knuckles' hand model is all there is of them (#3226). The power
     // fist's metal hand stays the third-person body's: its rigid model is drawn over the
-    // arms' bare hand (`first_person::wears_weapon_addons`).
+    // arms' bare hand (`first_person::wears_weapon_addons_of`); the boxing gloves, whose model
+    // is one of their addons, are worn (#5859).
     let first_worn = first_person::first_person_worn(&world.actors, worn);
     let first_a = if first_worn.len() == worn.len() { None } else { Some(world.resolve_as(FormId::PLAYER_BASE.0, FormId::PLAYER_REF.0, Some(&first_worn), look)?) };
     let (fa, shows) = first_person::appearance(&world.actors, first_a.as_ref().unwrap_or(&a), |p| vfs.exists(p));

@@ -7617,6 +7617,23 @@ expect = [
   { re = 'player body: .*first-person rig \d+ nodes from \S+, wearing \[[^\]]*00004347[^\]]*\] with the addons \["LeatherArmorGloveR", "LeatherArmorGloveL"\]', label = "switched to the power fist: the gauntlet is gone, the arms keep the glove under the rigid fist" },
 ]
 
+[[scenario]]
+name = "boxing-gloves-first-person"
+source = "issue #5859 (fnv_actor::first_person::model_is_own_addon, engine/nvforever/src/player_body.rs; docs/spec-notes/actors.md §9.2): the boxing gloves (WeapNVBoxingGloves 0x000E5391: MODL boxingglovelt.NIF, BIPL 0x000E5740 -> ARMABoxingGlovesRT Right Hand, ARMABoxingGloves Left Hand boxingglovelt.NIF) were drawn on the third-person body only; in first person the arms had bare hands and the left glove's model hung from the right forearm. The arms now wear both gloves and the weapon model is not drawn there"
+note = "the player wears PreordArmorLeather (0x001735E0, its gloves LeatherArmorGloveR/L), is given the boxing gloves at 2 s, equips them at 3 s, draws at 4 s and punches at 6 and 7 s"
+areas = ["actors", "weapons"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "001735E0", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVBoxingGloves:1,3:call:player:EquipItem:WeapNVBoxingGloves", NVF_PLAY_TEST_CONTROL = "4:weapon,6:fire,7:fire" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 12
+expect = [
+  { re = 'player body: armour drawn \[[^\]]*"ARMABoxingGlovesRT"[^\]]*"ARMABoxingGloves"', label = "the third-person body wears both gloves" },
+  { re = 'player body: .*first-person rig \d+ nodes from \S+, wearing \[[^\]]*000E5391[^\]]*\] with the addons \[[^\]]*"ARMABoxingGlovesRT"[^\]]*\]', label = "the first-person rig drew the right glove" },
+  { re = 'player body: .*first-person rig \d+ nodes from \S+, wearing \[[^\]]*000E5391[^\]]*\] with the addons \[[^\]]*"ARMABoxingGloves"[,\]]', label = "and the left glove" },
+  { text = "player weapon model (First person): not drawn, its model is one of its own addons the arms wear", label = "the left glove's model is not hung from the forearm a second time" },
+  { re = 'combat: WeapNVBoxingGloves swing ', label = "the gloves punch while worn" },
+]
+
 # ------------------------------------------------------------------ objects' and actors' animation groups
 
 [[scenario]]
@@ -9895,10 +9912,11 @@ expect = [
 [[scenario]]
 name = "aid-hardcore"
 source = "aid leftovers (docs/spec-notes/aid-items.md §11): Hardcore needs, their stage effects, water lowering dehydration and a sleep lowering sleep deprivation"
+note = "15:00, not 22:00 (#5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage, `fnvtool ai day`), and activating a bed someone lies in talks to them; from 14:00 to 22:00 he keeps to his chair, so the three hours' sleep (to 18:00) has the bed free. The script aid sets the needs, so the hour changes none of the figures"
 areas = ["aid", "wait", "hardcore"]
 paths = ["crates/fnv-game/src/needs.rs", "crates/fnv-game/src/aid.rs", "crates/fnv-game/src/data.rs", "engine/nvf-play/src/aid.rs", "engine/nvf-play/src/wait.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_GIVE = "000151A3:1", NVF_PLAY_TEST_SCRIPT = "3:hardcore:1,3.2:set_av:player:Dehydration:205,3.4:set_av:player:SleepDeprivation:250", NVF_PLAY_TEST_DROP = "8:000151A3:use", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=3,24.5:accept" }
-args = ["--cell", "GSHouseInterior03", "--play", "--hour", "22", "--no-voice"]
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15", "--no-voice"]
 run_seconds = 32
 expect = [
   "test aid: Hardcore mode on",
@@ -10699,6 +10717,23 @@ run_seconds = 40
 expect = [
   { re = 'attack anims: 000F5704 plays \S*2hhattackspin2?\.kf', label = "Cook-Cook fires with the 2hh spin clip" },
   { re = 'attack anims summary: .* (?P<n>\d+) shots went on with a looping clip', range = [3, 1000000], label = "shots go on with the looping clip instead of starting it again" },
+]
+
+[[scenario]]
+name = "npc-heavy-trooper-minigun-grip"
+source = "issue #5856 (player report, 0.9.0, Lonesome Road's Long 15: an NCR heavy trooper held its minigun up into its body): the trooper (NVDLC04NukeNCRHeavyTrooper) draws its combat knife when it sees the player and takes up its minigun a tenth of a second later (its combat style is Ranged Only); the aim's up and down forms were loaded once, with the knife drawn, so the knife's (`1hmaimup.kf`, `1hmaimdown.kf`) stayed over the minigun's 2hh clips. With that fixed its hands are still off the gun (right hand 24-29 units from the Weapon node, left hand 13-35 from its grip; the grip checks are marked known failing)"
+note = "the trooper is created at the player in Goodsprings (PlaceAtMe; the first created reference, 0xFF000000) at 3 s, its leveled heavy weapon (a minigun, Gatling laser, heavy incinerator or plasma caster: NVDLC04NukedNCRTier5PlusWeapons) taken and a minigun and its ammunition given, and put 400 units in front at 4 s, god mode; it detects the player and fires its minigun from about 5 s. The 'weapon grip' lines (attack_anims::grip_check) measure its hands on the gun as for Cook-Cook's flamer (cook-cook-flamer-hands): about 7.3 units for the right hand, under 4 for the left, when its aim is the minigun's"
+areas = ["combat", "animation"]
+paths = ["engine/nvforever/src/attack_anims.rs", "engine/nvforever/src/weapons.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:call:player:PlaceAtMe:NVDLC04NukeNCRHeavyTrooper:1,3.05:call:0xFF000000:RemoveItem:WeapHeavyIncinerator:1,3.1:call:0xFF000000:RemoveItem:WeapGatlingLaser:1,3.15:call:0xFF000000:RemoveItem:WeapNVPlasmaCaster:1,3.2:call:0xFF000000:AddItem:WeapMinigun:1,3.25:call:0xFF000000:AddItem:Ammo5mm:400,4:moveto:0xFF000000:player:0:400:0", NVF_PLAY_TEST_FACE = "5:FF000000,9:FF000000,14:FF000000" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 25
+expect = [
+  { re = 'style weapon: 0xFF000000 \S+ takes up WeapMinigun \S+ in place of WeapKnifeCombat', label = "the trooper takes up its minigun in place of its knife" },
+  { re = 'attack anims: FF000000 aims as its 2hh weapon now, not its 1hm one', label = "its aim takes the minigun's clips" },
+  { re = 'attack anims: FF000000 plays \S*2hhattackspin2?\.kf', label = "it fires with the 2hh spin clip" },
+  { re = 'weapon grip: FF000000 .*: right hand (?P<n>[\d.]+) units from the Weapon node', range = [0, 10], all = true, label = "its right hand stays on the minigun while it fires", known_failing = "#5856: still 24-34 units off with the aim forms fixed; the same minigun, clip and skeleton hold within range on Cook-Cook placed the same way (PlaceAtMe 1ECookCook), with or without power armour on the trooper: the cause is in this NPC (MarkedMenGhoul race, Model/Animation from NVDLC04MarkedMenTEMPLATE) and not found yet" },
+  { re = 'weapon grip: FF000000 .* left hand (?P<n>[\d.]+) units from its grip', range = [0, 6], all = true, label = "its left hand stays on the minigun's grip while it fires", known_failing = "#5856: still 24-34 units off with the aim forms fixed; the same minigun, clip and skeleton hold within range on Cook-Cook placed the same way (PlaceAtMe 1ECookCook), with or without power armour on the trooper: the cause is in this NPC (MarkedMenGhoul race, Model/Animation from NVDLC04MarkedMenTEMPLATE) and not found yet" },
 ]
 
 [[scenario]]
@@ -12601,7 +12636,8 @@ name = "d2-combat-write"
 source = "#1578: a nightkin (CrSuperMutant1NightkinGunA, CrNightkinGunScript with an OnStartCombat block) is placed by the player, fights, and the game is saved in the fight; d2-combat-load reads the save"
 areas = ["save", "scripts"]
 paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/game.rs"]
-env = { NVFOREVER_HOME = "d2-combat-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "14:call:player:PlaceAtMe:CrSuperMutant1NightkinGunA:1:400:0", NVF_PLAY_TEST_CONSOLE = "26:player.isincombat;save bh-d2;27:close" }
+env = { NVFOREVER_HOME = "d2-combat-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "14:call:player:PlaceAtMe:CrSuperMutant1NightkinGunA:1:400:0,14.5:combat:0xFF000000:player", NVF_PLAY_TEST_CONSOLE = "26:player.isincombat;save bh-d2;27:close" }
+note = "PlaceAtMe's distance and direction do nothing (functions/objects.rs), so the nightkin lands on the player with the player's heading; whether its first look finds the player in view depended on which way the two were pushed apart, and in 2 of 3 runs it only noticed the player 440 units later, after the save (#5949). The aid's StartCombat at 14.5 s makes the fight certain; OnStartCombat still runs once, when it first reaches Combat."
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 31
 expect = [
@@ -18843,6 +18879,24 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 14
 expect = [
   { re = 'test aid: the player drinks from 0x00103E58: water 0x[0-9A-F]{8}', label = "the player drinks from the sink" },
+]
+
+[[scenario]]
+name = "drink-pace"
+source = "#5896 (player report R-HWHRFS88; docs/spec-notes/activators.md §9): drinking from a water source is paced, one sip a second, and goes on while Activate is held; tapping faster drinks no faster, and no \"nothing happens\" line follows a drink [hypothesis: the pace; observer check 5896-drinking-pace]"
+note = "Doc Mitchell's sink (0x00103E58), the player stood facing it; E held 3.5 s from 8 s (a sip at the press and one each second: 4), then four taps 0.1 s apart from 14 s (one sip). Before the fix the hold drank once and every tap drank"
+areas = ["activation", "aid"]
+paths = ["engine/nvf-play/src/activate.rs", "engine/nvf-play/src/activate/outcome.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NEAR = "00103E58", NVF_PLAY_TEST_KEYS = "8:e:3.5,14:e,14.1:e,14.2:e,14.3:e" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 18
+expect = [
+  { re = 'activate 0x00103E58 .*: the player drinks from it', count = 5, label = "five sips: four held, one of the four taps" },
+  { re = 'activate 0x00103E58 .*: Activate held, the player drinks again', count = 3, label = "the hold drinks on, once a second" },
+]
+forbid = [
+  { re = 'message: .*: nothing happens', label = "no \"nothing happens\" after a drink" },
+  { text = "panicked", label = "no panic" },
 ]
 
 [[scenario]]

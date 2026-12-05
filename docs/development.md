@@ -38,7 +38,7 @@ are unchanged. Keep the store on the same drive as your checkouts, so restores a
 links instead of copies, and keep a `target/` per worktree:
 
 ```powershell
-kache config set cache.local_store 'D:\kache'      # the drive your checkouts are on
+kache config set cache.local_store 'D:\kache'      # same drive as your checkouts: C:\kache, D:\kache, ...
 kache config set cache.cache_executables true      # Windows: executables are opt-in
 kache init --yes                                   # sets Cargo's rustc-wrapper, starts the daemon
 kache doctor                                       # "Link layout" should say hardlink

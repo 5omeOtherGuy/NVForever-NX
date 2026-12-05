@@ -95,10 +95,11 @@ pub enum Why {
     NoSuchCommand,
     UnknownLeader,
     NoItem,
+    NoPlace,
 }
 
 impl Why {
-    pub const ALL: [Why; 10] = [
+    pub const ALL: [Why; 11] = [
         Why::LedByAnother,
         Why::HostsCompanion,
         Why::NotYours,
@@ -109,6 +110,7 @@ impl Why {
         Why::NoSuchCommand,
         Why::UnknownLeader,
         Why::NoItem,
+        Why::NoPlace,
     ];
 
     pub fn of(r: &Refusal) -> Why {
@@ -123,6 +125,7 @@ impl Why {
             Refusal::NoSuchCommand => Why::NoSuchCommand,
             Refusal::UnknownLeader => Why::UnknownLeader,
             Refusal::NoItem => Why::NoItem,
+            Refusal::NoPlace => Why::NoPlace,
         }
     }
 }
@@ -194,6 +197,8 @@ pub enum Msg {
     },
     /// Host to one guest: the lines of this companion it may pick now (none: no more).
     Offers { actor: u32, infos: Vec<u32> },
+    /// Host to one guest: the host knows no place for it (`lost`), or knows one again.
+    NoPlace { lost: bool },
     /// Host to the guest: what became of its request.
     Answer {
         actor: u32,
@@ -265,6 +270,9 @@ impl Msg {
                 for i in infos.iter().take(MAX_OFFERS) {
                     w.u32(*i);
                 }
+            }
+            Msg::NoPlace { lost } => {
+                w.u8(14).u8(u8::from(*lost));
             }
             Msg::Answer {
                 actor,
@@ -366,6 +374,7 @@ impl Msg {
                     infos: (0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?,
                 }
             }
+            14 => Msg::NoPlace { lost: r.u8()? != 0 },
             5 => Msg::Answer {
                 actor: r.u32()?,
                 info: r.u32()?,
@@ -427,6 +436,10 @@ struct HostSide {
     offers_at: f32,
     /// What each (guest, companion) was last offered.
     offered: BTreeMap<(u8, u32), Vec<u32>>,
+    /// Whose place the host could not find when it last looked, and what each guest's place
+    /// came from (for the log).
+    lost: BTreeSet<u8>,
+    place_from: BTreeMap<u8, &'static str>,
 }
 
 /// What a guest keeps between frames: the perks it holds from the party.
@@ -493,6 +506,7 @@ pub fn answer_words(answer: Answer, name: &str) -> String {
         Answer::Refused(Why::UnknownLeader) => {
             tr("The host does not know your character yet. Try again in a moment.").to_string()
         }
+        Answer::Refused(Why::NoPlace) => tr("The host cannot find you yet.").to_string(),
         Answer::Refused(Why::NoItem) => {
             trf("You have no stimpak for {name}", &[("name", &name)])
         }
@@ -553,6 +567,17 @@ fn host(
         .iter()
         .filter_map(|(id, c)| progress.peer_actors.get(id).map(|a| (*c, *a)))
         .collect();
+    // Where each guest is by the pose the host heard of it: its stand-in actor's place is
+    // stale while the guest is away from this world.
+    rt.game.coop_party.set_spots(
+        connected
+            .iter()
+            .filter_map(|(id, c)| {
+                let &(space, feet) = progress.peer_spots.get(id)?;
+                Some((*c, (FormId(space), feet)))
+            })
+            .collect(),
+    );
     for n in with_world(rt, sim, |rt| {
         rt.game.coop_companions_tick(true, present.clone())
     }) {
@@ -770,8 +795,11 @@ fn host(
             .copied()
             .collect();
         let mut sends: Vec<(u8, u32, Vec<u32>)> = Vec::new();
+        let mut places: Vec<(u8, &'static str, bool)> = Vec::new();
         with_world(rt, sim, |rt| {
             for &(id, ch) in &connected {
+                let from = rt.game.coop_place_source(ch);
+                places.push((id, from, from == "none"));
                 for &a in &actors {
                     let infos: Vec<u32> = if rt.game.coop_in_reach(ch, a) {
                         rt.game
@@ -788,6 +816,19 @@ fn host(
                 }
             }
         });
+        for (id, from, lost) in places {
+            if st.place_from.insert(id, from) != Some(from) {
+                info!("co-op companions: guest {id}'s place is judged by its {from}");
+            }
+            if lost != st.lost.contains(&id) {
+                if lost {
+                    st.lost.insert(id);
+                } else {
+                    st.lost.remove(&id);
+                }
+                tables.send(u32::from(id), game::COMPANION, Msg::NoPlace { lost }.encode());
+            }
+        }
         for (id, a, infos) in sends {
             if infos.is_empty() {
                 st.offered.remove(&(id, a));
@@ -802,6 +843,8 @@ fn host(
         }
         let here: BTreeSet<u8> = connected.iter().map(|(id, _)| *id).collect();
         st.offered.retain(|(id, _), _| here.contains(id));
+        st.lost.retain(|id| here.contains(id));
+        st.place_from.retain(|id, _| here.contains(id));
     }
 }
 
@@ -885,6 +928,12 @@ fn guest(
                 } else {
                     rt.game.coop_view.offers.insert(FormId(actor), infos);
                 }
+            }
+            Msg::NoPlace { lost } => {
+                if rt.game.coop_view.lost != lost {
+                    info!("co-op companions: the host {} this player", if lost { "cannot find" } else { "found" });
+                }
+                rt.game.coop_view.lost = lost;
             }
             Msg::Answer { actor, answer, .. } => {
                 let words = answer_words(answer, &rt.game.data.name(FormId(actor)));
@@ -1117,6 +1166,13 @@ mod tests {
                 actor: 7,
                 infos: vec![],
             },
+            Msg::NoPlace { lost: true },
+            Msg::NoPlace { lost: false },
+            Msg::Answer {
+                actor: 9,
+                info: 0,
+                answer: Answer::Refused(Why::NoPlace),
+            },
             Msg::Answer {
                 actor: 9,
                 info: 10,
@@ -1248,6 +1304,7 @@ mod tests {
             infos: vec![]
         }
         .from_guest());
+        assert!(!Msg::NoPlace { lost: true }.from_guest());
         assert!(!Msg::Answer {
             actor: 1,
             info: 0,

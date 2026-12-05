@@ -265,6 +265,7 @@ pub(super) fn progress(
     // credits are addressed by. Without it every guest credit is dropped (no kill XP for a
     // guest) and no stage offer reaches a guest.
     p.peer_actors = stand_ins(role == Role::Host, coop.peers.iter().map(|(&id, q)| (id, q.actor)));
+    p.peer_spots = if role == Role::Host { coop.peers.iter().filter_map(|(&id, q)| q.newest().map(|s| (id, (space_of(s.place), s.feet)))).collect() } else { Default::default() };
     // Kept after a player leaves: its drop is told by its name, not "Player 2".
     let names: Vec<(u8, String)> = coop.peers.iter().map(|(id, q)| (*id, label(*id, &q.name))).collect();
     p.peer_names.extend(names);

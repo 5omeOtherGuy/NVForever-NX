@@ -148,6 +148,9 @@ pub struct CoopProgress {
     pub joint_env_taken: bool,
     /// The host: each other player's actor in this world, by id (nvforever `coop`).
     pub peer_actors: std::collections::BTreeMap<u8, FormId>,
+    /// The host: where each other player is by the pose heard of it (space, feet; nvforever
+    /// `coop`). A stand-in actor's place is stale while its player is away from this world.
+    pub peer_spots: std::collections::BTreeMap<u8, (u32, [f32; 3])>,
     /// The other players in the session now, connected or not, and those heard from
     /// now (not lost), by id (nvforever `coop`).
     pub present: std::collections::BTreeSet<u8>,

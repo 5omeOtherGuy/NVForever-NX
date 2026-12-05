@@ -239,6 +239,8 @@ pub enum Refusal {
     UnknownLeader,
     /// The guest's game says it holds no such item.
     NoItem,
+    /// The host knows no place for the guest (no pose heard, no stand-in placed).
+    NoPlace,
 }
 
 impl std::fmt::Display for Refusal {
@@ -254,6 +256,7 @@ impl std::fmt::Display for Refusal {
             Refusal::NoSuchCommand => "no such command for a guest",
             Refusal::UnknownLeader => "the leader is not known yet",
             Refusal::NoItem => "the player has no such item",
+            Refusal::NoPlace => "the host cannot find the player",
         })
     }
 }
@@ -280,6 +283,11 @@ pub struct Roster {
     /// A session was on at the last tick. Not saved.
     #[serde(skip)]
     in_session: bool,
+    /// Where each guest is by the pose the host heard of it (space, feet): judged before
+    /// its stand-in actor, whose place is stale while the guest is away from this world.
+    /// Not saved.
+    #[serde(skip)]
+    spots: BTreeMap<CharacterId, (FormId, [f32; 3])>,
     /// What each guest said of its character ([`Traits`]). Not saved.
     #[serde(skip)]
     traits: BTreeMap<CharacterId, Traits>,
@@ -292,6 +300,11 @@ impl Roster {
     /// The values standing for the player's while a guest's line or command runs.
     pub fn acting_stats(&self) -> Option<&BTreeMap<u16, f64>> {
         self.acting.as_ref()
+    }
+
+    /// The poses the host heard of the guests now (the engine's, each frame): the whole set.
+    pub fn set_spots(&mut self, spots: BTreeMap<CharacterId, (FormId, [f32; 3])>) {
+        self.spots = spots;
     }
 
     pub fn set_traits(&mut self, leader: CharacterId, t: Traits) {
@@ -391,6 +404,7 @@ impl Roster {
             l.away = None;
         }
         self.stand_ins.clear();
+        self.spots.clear();
         self.seen_in.clear();
         self.last_tick = None;
         self.in_session = false;
@@ -463,6 +477,18 @@ pub struct View {
     pub offers: BTreeMap<FormId, Vec<FormId>>,
     /// Requests for the engine to send to the host.
     pub out: Vec<Request>,
+    /// The host cannot find this guest (no pose heard, no stand-in placed), so it offers
+    /// nothing: a talk says so instead of "nothing to trade".
+    pub lost: bool,
+}
+
+/// Whether a guest is within reach of a companion ([`Game::coop_reach`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Near,
+    Far,
+    /// The host knows no place for the guest.
+    NoPlace,
 }
 
 /// A led companion's wheel switches as one byte, host to guest.
@@ -655,16 +681,61 @@ impl Game<'_> {
 
     // -- recruiting and commanding --
 
-    /// The stand-in of `leader` is near enough to `actor` to talk to it.
+    /// Where `leader` is, as the host knows it: the pose the host heard of the guest
+    /// ([`Roster::set_spots`]: the space and the feet), else where its stand-in actor
+    /// stands in this world, which is no place once the guest has left it (the actor is
+    /// taken away and keeps the position the AI last gave it).
+    pub fn coop_place(&self, leader: CharacterId) -> Option<(FormId, [f32; 3])> {
+        if let Some(&spot) = self.coop_party.spots.get(&leader) {
+            return Some(spot);
+        }
+        let stand = *self.coop_party.stand_ins.get(&leader)?;
+        self.space_of(stand).zip(self.world.peek(stand).map(|s| s.pos))
+    }
+
+    /// What [`Game::coop_place`] judges `leader` by: its heard pose, its stand-in actor, or
+    /// nothing (for the log).
+    pub fn coop_place_source(&self, leader: CharacterId) -> &'static str {
+        if self.coop_party.spots.contains_key(&leader) {
+            "pose"
+        } else if self.coop_place(leader).is_some() {
+            "stand-in"
+        } else {
+            "none"
+        }
+    }
+
+    /// Whether `leader` is within talking reach of `actor`: in the same space and near,
+    /// far, or nowhere the host knows of ([`Reach::NoPlace`]).
+    pub fn coop_reach(&self, leader: CharacterId, actor: FormId) -> Reach {
+        let Some((s1, p1)) = self.coop_place(leader) else {
+            return Reach::NoPlace;
+        };
+        let Some((s2, p2)) = self.space_of(actor).zip(self.world.peek(actor).map(|s| s.pos)) else {
+            return Reach::Far;
+        };
+        if s1 == s2 && (0..3).map(|i| (p1[i] - p2[i]).powi(2)).sum::<f32>().sqrt() <= TALK_REACH {
+            Reach::Near
+        } else {
+            Reach::Far
+        }
+    }
+
+    /// `actor` is here and `leader` is within reach of it: else why not.
+    fn coop_reach_check(&self, leader: CharacterId, actor: FormId) -> Result<(), Refusal> {
+        if !self.present(actor) {
+            return Err(Refusal::OutOfReach);
+        }
+        match self.coop_reach(leader, actor) {
+            Reach::Near => Ok(()),
+            Reach::Far => Err(Refusal::OutOfReach),
+            Reach::NoPlace => Err(Refusal::NoPlace),
+        }
+    }
+
+    /// `leader` is near enough to `actor` to talk to it (by [`Game::coop_place`]).
     pub fn coop_in_reach(&self, leader: CharacterId, actor: FormId) -> bool {
-        let Some(&stand) = self.coop_party.stand_ins.get(&leader) else {
-            return false;
-        };
-        let place = |r: FormId| self.space_of(r).zip(self.world.peek(r).map(|s| s.pos));
-        let (Some((s1, p1)), Some((s2, p2))) = (place(stand), place(actor)) else {
-            return false;
-        };
-        s1 == s2 && (0..3).map(|i| (p1[i] - p2[i]).powi(2)).sum::<f32>().sqrt() <= TALK_REACH
+        self.coop_reach(leader, actor) == Reach::Near
     }
 
     /// The lines of `actor` that `leader` may pick now: its hire lines when it is nobody's
@@ -718,9 +789,7 @@ impl Game<'_> {
             Some(_) if line.hires => return Err(Refusal::NotYours),
             _ => {}
         }
-        if !self.present(actor) || !self.coop_in_reach(leader, actor) {
-            return Err(Refusal::OutOfReach);
-        }
+        self.coop_reach_check(leader, actor)?;
         let ran = self.coop_with_leader(leader, |g| g.run_info(info, Some(actor), false));
         if let Err(why) = ran {
             return Err(Refusal::Conditions(why));
@@ -786,9 +855,7 @@ impl Game<'_> {
         if self.coop_party.leader_of(actor) != Some(leader) {
             return Err(Refusal::NotYours);
         }
-        if !self.present(actor) || !self.coop_in_reach(leader, actor) {
-            return Err(Refusal::OutOfReach);
-        }
+        self.coop_reach_check(leader, actor)?;
         Ok(())
     }
 

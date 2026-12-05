@@ -771,6 +771,9 @@ impl<'a> Game<'a> {
             }
             let choices = self.guest_opening(actor, topic);
             if !choices.iter().any(|c| Some(c.topic) != data.goodbye) {
+                if self.coop_view.lost {
+                    return Err("The host cannot find you yet.".to_string());
+                }
                 return Err(format!("{} has nothing to trade or play with a co-op guest", data.name(actor)));
             }
             let first = choices[0].info;

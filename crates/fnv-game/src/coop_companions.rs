@@ -123,6 +123,9 @@ pub struct Traits {
     pub perks: BTreeMap<FormId, u8>,
 }
 
+/// A guest's values (actor value, number) and perks (form, rank), as it tells them.
+pub type TraitsTold = (Vec<(u16, f32)>, Vec<(FormId, u8)>);
+
 /// The actor values a guest tells the host: S.P.E.C.I.A.L., karma and the skills.
 pub fn trait_codes() -> Vec<u16> {
     use crate::actor_values::{KARMA, SKILLS, SPECIALS};
@@ -594,7 +597,7 @@ impl Game<'_> {
         let r = f(self);
         self.coop_party.acting = None;
         if let (Some(mut host_perks), Some(t)) = (host_perks, traits) {
-            let after = std::mem::replace(&mut self.player.perks, BTreeMap::new());
+            let after = std::mem::take(&mut self.player.perks);
             carry_perk_changes(&mut host_perks, &t.perks, &after);
             self.player.perks = host_perks;
         }
@@ -611,7 +614,7 @@ impl Game<'_> {
     }
 
     /// A guest's: what this game's player is, for [`Game::coop_set_traits`] on the host.
-    pub fn coop_my_traits(&mut self) -> (Vec<(u16, f32)>, Vec<(FormId, u8)>) {
+    pub fn coop_my_traits(&mut self) -> TraitsTold {
         let stats = trait_codes()
             .into_iter()
             .filter_map(|c| crate::functions::actor::actor_value(self, FormId::PLAYER_REF, c).ok().map(|v| (c, v as f32)))

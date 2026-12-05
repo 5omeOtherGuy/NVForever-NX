@@ -73,9 +73,18 @@ as the retest's (the hidden drink: stayed hidden). The extender and the plugins 
 installed then were not checked at the time, so only the retest speaks for the original
 without mods.
 
-Not claimed from either run: the infamy amount; how long after a drink the shot comes;
-what a second unpaid drink adds; the Kings reputation; the prompt colour for a hidden
-player; what the payment's dialogue does to the valve's ownership (only the prompt turning
+**The corner box** [observed: the observer's own observation in the original game,
+2026-12-05; no screenshot, no game text copied]. Gaining Freeside infamy from
+the unpaid drink showed a box in the corner of the screen. Which of the runs above it was
+seen in, its wording and how long it stayed were not recorded. NVForever shows no such box
+for this drink. `docs/spec-notes/reputation.md` section 4 lists the corner messages for
+a reputation gain as not built, so this is most likely that item [hypothesis: whether the
+box is that message, and whether this gain changed the title, were not checked]. This
+change does not build it.
+
+Not claimed from either run: the corner box's wording and timing; the infamy amount;
+how long after a drink the shot comes; what a second unpaid drink adds; the Kings
+reputation; the prompt colour for a hidden player; what the payment's dialogue does to the valve's ownership (only the prompt turning
 red after one drink was seen); whether the retest's save carried any xNVSE state (it was
 made with xNVSE on).
 

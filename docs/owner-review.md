@@ -338,6 +338,16 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **Sound occlusion: off by default, on the Sound tab, and voices muffled too (#6028).**
+  [design] Physics rays muffle placed sounds behind walls, floors and closed doors: up to
+  10.5 dB quieter through a 1 kHz low-pass. It is a new Sound tab row, Sound occlusion,
+  off by default and in no preset. Choices: (a) keep it there, off; (b) turn it on by
+  default; (c) move it to NVF Features (recommended if you count it as a gameplay change:
+  it changes how well you hear enemies behind cover). Lines said at a place are muffled
+  as well (a talking actor in a closed room); say if voices should stay clear instead.
+  The strength (10.5 dB, 1 kHz) is a first guess to tune by ear
+  ([audio §14.8](spec-notes/audio.md)).
+
 - **Killing soldiers of a side you started a fight with costs karma (#3401).** [design:
   your earlier ask that killing innocents cost karma] A Neutral NPC killed in a fight the
   player started is a murder, −25 karma each (a quarter of `fKarmaModKillingEvilActor`).

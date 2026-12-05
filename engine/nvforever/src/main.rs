@@ -1034,6 +1034,10 @@ struct Args {
     /// settings page's Sound tab switch `reverb`, kept in the INI, wins).
     #[arg(long)]
     no_reverb: bool,
+    /// With --play: muffle placed sounds behind walls, floors and closed doors (the
+    /// settings page's Sound tab switch `sound-occlusion`, kept in the INI, wins).
+    #[arg(long)]
+    sound_occlusion: bool,
     /// With --play: dialogue voice volume, 1 = as recorded.
     #[arg(long, default_value_t = 1.0)]
     voice_volume: f32,
@@ -2603,7 +2607,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.insert_resource(nvf_play::script::NoMessages);
     }
     app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, ..Default::default() });
-    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, ..Default::default() });
+    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, occlusion: args.sound_occlusion, ..Default::default() });
     app.insert_resource(nvf_play::combat::HitMarks { show: args.hit_markers });
     if args.god {
         nvf_play::combat::set_god_mode(true);

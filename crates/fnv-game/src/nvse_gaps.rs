@@ -1601,10 +1601,18 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getloadedtypearray" => {
             let code = num(args, 0, -1.0) as i32;
             let plugin = args.get(1).map(|_| num(args, 1, 0.0)).filter(|&p| p >= 0.0).map(|p| p as u32);
-            let forms = match ref_sig_of_code(code) {
+            let mut forms = match ref_sig_of_code(code) {
                 Some(sig) => loaded_refs_of(g, sig),
                 None => g.data.forms_of_type(code),
             };
+            // Cells (57): the interiors and the exterior cells loaded now, not every
+            // exterior cell of every worldspace [documented: GetLoadedType, cells only
+            // interiors; hypothesis: the original holds an exterior cell only while it is
+            // loaded. Interior Fog Void Fix walks `GLTA 57` erasing from the front: with
+            // every exterior cell listed it took 15 s at each start].
+            if code == 57 {
+                forms.retain(|c| g.world.placed.world_of(*c).is_none() || g.loaded_cells.contains(c));
+            }
             let forms: Vec<FormId> = forms.into_iter().filter(|f| plugin.is_none_or(|p| f.0 >> 24 == p)).collect();
             let forms = forms.into_iter().map(|f| XVal::Ref(f.0)).collect();
             list(g, forms)

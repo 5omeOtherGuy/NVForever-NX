@@ -292,6 +292,8 @@ fn loaded_type_array_lists_actor_bases_and_loaded_references() {
     assert_eq!(size(&mut g, "GetLoadedTypeArray 42 -1"), 2.0);
     // The placed actors are not listed as records: they are references.
     assert!(g.data.forms_of_type(59).is_empty());
+    // Cells (57): exterior cells only while loaded (the fixture has no interiors).
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 57"), 0.0);
 
     // ACHR (59): the references of the loaded cells only.
     g.loaded_cells.insert(CELL_00);
@@ -308,4 +310,10 @@ fn loaded_type_array_lists_actor_bases_and_loaded_references() {
     assert_eq!(at(&mut g, "GetLoadedTypeArray 60 -1", 0), f64::from(CREATURE_30.0));
     // The creature is not an ACHR.
     assert_eq!(size(&mut g, "GetLoadedTypeArray 59 -1"), 2.0);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 57"), 3.0, "the three loaded exterior cells");
+    // GetBaseAVAlt on a base form reads its first placed reference (an index, not a
+    // walk of every reference per call); a base placed nowhere gives 0.
+    assert_eq!(g.world.placed.first_of_base(CREA_BASE), Some(CREATURE_30));
+    assert_eq!(g.world.placed.first_of_base(NPC_BASE), Some(ACTOR_00));
+    assert_eq!(g.world.placed.first_of_base(WEAP_A), None);
 }

@@ -14,9 +14,8 @@ struct PhysicalAerialUniform {
     unjittered_clip_from_world: mat4x4<f32>,
     // xyz: unit sun direction (Bevy world), w: weather clearness [0, 1].
     sun_dir: vec4<f32>,
-    // x: max_distance (game units), y: km_per_unit (the weather's times the preset's
-    // aerial_strength; used for each step's optical length and for the sampled position, so
-    // it also moves the altitudes sampled), z: phys_weight [0, 1], w: weather fog alpha.
+    // x: max_distance (game units), y: km_per_unit (used for each step's optical length and
+    // for the sampled altitude), z: phys_weight [0, 1], w: weather fog alpha.
     params: vec4<f32>,
     // rgb: weather fog linear colour, w: weather fog near (game units).
     weather_fog: vec4<f32>,

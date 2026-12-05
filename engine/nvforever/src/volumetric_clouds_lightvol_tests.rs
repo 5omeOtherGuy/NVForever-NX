@@ -280,9 +280,9 @@ fn the_light_volumes_pipelines_are_asked_for_once_across_activations() {
         assert!(gpu.is_empty());
     }
     assert_eq!(asked.into_inner(), [("tiles", false), ("reference", false), ("producer", false), ("tiles", true), ("reference", true)]);
-    // Nothing else of the module queues one.
+    // Nothing else of the module queues one (trace, aerial trace, producer).
     let here = include_str!("volumetric_clouds_lightvol.rs");
-    assert_eq!(here.matches("cache.queue_render_pipeline(").count(), 2);
+    assert_eq!(here.matches("cache.queue_render_pipeline(").count(), 3);
 }
 
 /// The uniform's block: the windows in field coordinates
@@ -398,11 +398,26 @@ fn lv_plain_trace(light_volume: bool, views: bool) -> String {
     let mut out = String::from("struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n");
     out.push_str(&lv::lv_resolve_variant(&crate::volumetric_clouds_light::plain_march_wgsl(), light_volume, views));
     out.push('\n');
-    for line in shader.lines() {
-        if !line.starts_with("import ") {
-            out.push_str(line);
-            out.push('\n');
+    let mut lines = shader.lines();
+    while let Some(line) = lines.next() {
+        if line.starts_with("import ") {
+            continue;
         }
+        if line.trim() == "@if(NVF_AERIAL_LUT)" {
+            if let Some(next_line) = lines.next() {
+                let mut depth = next_line.matches('{').count() as i32 - next_line.matches('}').count() as i32;
+                while depth > 0 {
+                    if let Some(body) = lines.next() {
+                        depth += body.matches('{').count() as i32 - body.matches('}').count() as i32;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
     }
     out
 }

@@ -76,13 +76,10 @@ pub struct PhysicalAerialUniform {
     pub world_from_clip: Mat4,
     pub unjittered_clip_from_world: Mat4,
     pub sun_dir: Vec4,
-    /// x: the march's farthest distance (game units); y: km per game unit, the weather's
-    /// ([`effective_km_per_unit`]) times the visual preset's `aerial_strength`
-    /// ([`preset_terms`]); z: physical weight [0, 1]; w: weather fog alpha. The LUT shader uses
-    /// y both for each step's optical length and for the sampled position along the ray
-    /// (`mid_km`, hence the altitude and density profile), so `aerial_strength` scales the
-    /// length of air integrated and also moves the altitudes sampled; the shader holds y at
-    /// least `1e-7`, so a strength of 0 leaves almost no air.
+    /// x: the march's farthest distance (game units); y: km per game unit
+    /// ([`effective_km_per_unit`]); z: physical weight [0, 1]; w: weather fog alpha. The LUT
+    /// shader uses y both for each step's optical length and for the sampled position along the
+    /// ray (`mid_km`, hence the altitude and density profile), holding y at least `1e-7`.
     pub params: Vec4,
     pub weather_fog: Vec4,
     pub weather_range: Vec4,
@@ -586,10 +583,10 @@ mod tests {
         }
     }
 
-    /// With NVWastelandClear's fog (near -10, far 200,000, power 0.6) and the Mojave Vista
-    /// preset's aerial_strength 0.88 the floor leaves the first ~35,000 units alone, hides
-    /// about a sixth at 60,000, about 0.4 at 120,000 and the whole share from the fog's far
-    /// distance on; it hides nothing up in the sky, without clear air or (almost) without air.
+    /// With NVWastelandClear's fog (near -10, far 200,000, power 0.6) and an aerial scale of
+    /// 0.88 the floor leaves the first ~35,000 units alone, hides about a sixth at 60,000,
+    /// about 0.4 at 120,000 and the whole share from the fog's far distance on; it hides
+    /// nothing up in the sky, without clear air or (almost) without air.
     #[test]
     fn far_air_floor_follows_the_weathers_fog_distance() {
         let level = |d: f32| far_air_hidden(d, 0.0, -10.0, 200_000.0, 0.6, 1.0, 0.88, 1.0);

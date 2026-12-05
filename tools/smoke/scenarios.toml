@@ -39427,8 +39427,8 @@ name = "coop-lobby-page"
 source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings, and the Extra co-op games row (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
 areas = ["coop", "menus"]
 paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
-note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off, then the host's \"Extra co-op games\" turned on (neither row is on the Settings page any more). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so the two rules it changes never touch a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
+note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the Lobby settings button (the host's rules live on their own page now, kept in coop-lobby.ini; neither is on the Settings page). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so a run never touches a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:lobby-settings,23:shot=lobby_page.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 26
 expect = [
@@ -39436,10 +39436,7 @@ expect = [
   { text = "lobby: Options screen", label = "the Lobby page opens" },
   { text = "lobby: Emotes", label = "its Emotes menu opens" },
   { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
-  { text = "lobby: KillTalk", label = "the host's rule is taken" },
-  { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
-  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
-  { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
+  { text = "lobby: LobbySettings", label = "the Lobby settings button opens the host's settings page" },
 ]
 
 [[scenario]]

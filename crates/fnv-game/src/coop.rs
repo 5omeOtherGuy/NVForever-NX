@@ -799,6 +799,31 @@ impl Game<'_> {
         let lines = self.guest_lines();
         let leaves = |c: &crate::dialogue::Choice| Some(c.topic) == goodbye || data.infos.get(&c.info).is_some_and(|d| only_takes_leave(data, d));
         out.retain(|c| lines.contains(&c.info) || leaves(c));
+        // The companion's own lines the host offers this guest (`crate::coop_companions`):
+        // its hire line where the host's world has it available, its fire line when this
+        // guest leads it. Said by the host, not here.
+        if let Some(infos) = self.coop_view.offers.get(&actor).cloned() {
+            let dv = self.dialogue_view();
+            for info in infos {
+                let Some(def) = dv
+                    .info(&info)
+                    .filter(|_| !out.iter().any(|c| c.info == info))
+                else {
+                    continue;
+                };
+                let Some(topic) = def.topic else { continue };
+                out.push(crate::dialogue::Choice {
+                    topic,
+                    info,
+                    chars: dv.choice_text(topic, info).chars().count(),
+                    prompt: def.prompt.is_some(),
+                    goodbye: self.ends_conversation(actor, topic, def),
+                    darkened: false,
+                    challenge: None,
+                    dumb: false,
+                });
+            }
+        }
         if let Some(bye) = goodbye.filter(|_| !out.iter().any(leaves)) {
             out.extend(self.offer_topic(actor, bye));
         }
@@ -1291,7 +1316,13 @@ mod tests {
     #[test]
     fn the_hosts_stages_done_are_read_from_what_came() {
         use super::{HostQuestState, HOST_STAGES_DONE};
-        let few = HostQuestState { stage: 20, running: true, ended: false, done: vec![10, 20], ..Default::default() };
+        let few = HostQuestState {
+            stage: 20,
+            running: true,
+            ended: false,
+            done: vec![10, 20],
+            ..Default::default()
+        };
         assert!(few.stage_done(10) && few.stage_done(20));
         assert!(!few.stage_done(5) && !few.stage_done(30));
         // A quest of more stages than came: the ones below the lowest carried were done.

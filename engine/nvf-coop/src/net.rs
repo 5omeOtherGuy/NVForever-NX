@@ -84,9 +84,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set).
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 171: the companions' action game (`nvf_play::coop_companions`, game 61 on the action
+/// item): a guest's requests to the host and the host's party, offers and answers; a 150
+/// host refuses it as an action of no known game.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
-pub const VERSION: u8 = 150;
+pub const VERSION: u8 = 171;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

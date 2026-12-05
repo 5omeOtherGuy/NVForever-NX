@@ -191,6 +191,9 @@ pub enum Outcome {
     BackUp,
     /// The command cannot be used now (its button is not enabled).
     Refused,
+    /// A co-op guest's command on its companion went to the host, which runs it
+    /// (`crate::coop_companions`).
+    Asked,
 }
 
 /// The companions' state of this module, not saved: the open wheel, the back-up orders and
@@ -223,7 +226,13 @@ impl Game<'_> {
         // SetWheelDisabled switches it off [documented: GetWheelDisabled, "whether the
         // companion command wheel is disabled"; hypothesis: activating such a teammate
         // talks to it] (`crate::nvse_jip12`).
-        self.is_teammate(actor) && !self.wheel_disabled(actor)
+        (self.is_teammate(actor) || self.coop_guest_leads(actor)) && !self.wheel_disabled(actor)
+    }
+
+    /// A co-op guest's: the host's world has this guest leading `actor`
+    /// (`crate::coop_companions`; the guest's own game has no teammates of the host's).
+    pub(crate) fn coop_guest_leads(&self, actor: FormId) -> bool {
+        self.coop_guest && self.coop_view.led.contains_key(&actor)
     }
 
     /// Open the wheel on `companion`: the open menu from now on. False when it has none or
@@ -318,6 +327,10 @@ impl Game<'_> {
     /// The wheel's buttons for `companion`, in the file's order.
     pub fn wheel_buttons(&mut self, companion: FormId) -> Vec<State> {
         let mut out = Vec::new();
+        // A guest's companion is the host's actor: the guest gives the commands that only set
+        // its variables (`crate::coop_companions::GUEST_COMMANDS`), and talks to it; its
+        // healing and trading use items the host's game cannot take from the guest.
+        let guest_led = self.coop_guest_leads(companion);
         for c in Command::ALL {
             let alt = match c {
                 Command::AggressivePassive => self.var_on(companion, var::AGGRESSIVE),
@@ -350,7 +363,18 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
                 }
                 _ => c.topic(alt).is_some_and(|t| self.can_say_topic(companion, t)),
             };
-            out.push(State { command: c, alt, enabled, label: c.label(alt), context });
+            let enabled = if guest_led {
+                c == Command::Talk || crate::coop_companions::GUEST_COMMANDS.contains(&c)
+            } else {
+                enabled
+            };
+            out.push(State {
+                command: c,
+                alt,
+                enabled,
+                label: c.label(alt),
+                context,
+            });
         }
         out
     }
@@ -407,6 +431,34 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
     pub fn wheel_command(&mut self, command: Command) -> Result<Outcome, String> {
         let c = self.wheel_companion().ok_or("the companion wheel is not open")?;
         let state = self.wheel_buttons(c).into_iter().find(|s| s.command == command).ok_or("no such button")?;
+        if !state.enabled {
+            return Ok(Outcome::Refused);
+        }
+        // A guest's command on its companion is the host's to run (`crate::coop_companions`).
+        if self.coop_guest_leads(c) && command != Command::Talk {
+            self.coop_view
+                .out
+                .push(crate::coop_companions::Request::Wheel {
+                    actor: c,
+                    command: command.id() as u8,
+                });
+            return Ok(Outcome::Asked);
+        }
+        self.wheel_command_on(c, command)
+    }
+
+    /// The command `command` on the companion `c`, whose wheel is not necessarily open
+    /// (the host runs a guest's: `Game::coop_wheel_command`).
+    pub(crate) fn wheel_command_on(
+        &mut self,
+        c: FormId,
+        command: Command,
+    ) -> Result<Outcome, String> {
+        let state = self
+            .wheel_buttons(c)
+            .into_iter()
+            .find(|s| s.command == command)
+            .ok_or("no such button")?;
         if !state.enabled {
             return Ok(Outcome::Refused);
         }

@@ -1098,7 +1098,12 @@ impl<'a> Game<'a> {
     /// (GetRandomPercent) may be rolled differently here and when it is offered: a line
     /// taken to lead on by a follow-up or a Link From then brings the ordinary topic list,
     /// as before.
-    fn ends_conversation(&mut self, actor: FormId, topic: FormId, def: &InfoDef) -> bool {
+    pub(crate) fn ends_conversation(
+        &mut self,
+        actor: FormId,
+        topic: FormId,
+        def: &InfoDef,
+    ) -> bool {
         if def.goodbye || self.data.goodbye != Some(topic) {
             return def.goodbye;
         }
@@ -1438,8 +1443,36 @@ impl<'a> Game<'a> {
             return Err("the actor is still speaking".into());
         }
         let (actor, lines) = (c.actor, c.lines);
-        let choice = c.choices.get(index).cloned().ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
-        self.emit(EventKind::ChoiceMade { actor, index, topic: choice.topic, info: choice.info });
+        let choice = c
+            .choices
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
+        self.emit(EventKind::ChoiceMade {
+            actor,
+            index,
+            topic: choice.topic,
+            info: choice.info,
+        });
+        // A co-op guest's pick of its companion's line is the host's to run: the host's world
+        // decides whether the companion joins, and with the guest as its leader
+        // (`crate::coop_companions`).
+        if self.coop_guest
+            && self
+                .coop_view
+                .offers
+                .get(&actor)
+                .is_some_and(|v| v.contains(&choice.info))
+        {
+            self.coop_view
+                .out
+                .push(crate::coop_companions::Request::Line {
+                    actor,
+                    info: choice.info,
+                });
+            self.end_dialogue_as(ended::GOODBYE);
+            return Ok(choice.info);
+        }
         // A Fallout 3 style speech challenge (the flag and a DNAM difficulty 1..=5) rolls
         // against the player's Speech, Charisma, Karma, weapon state and actor disposition
         // (`Game::speech_challenge_chance`) [documented: GECK wiki Speech Formula (Fallout 3)].

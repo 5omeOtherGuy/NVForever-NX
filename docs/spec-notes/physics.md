@@ -858,6 +858,33 @@ decides what the next query refresh costs.
   `PhysWorld::set_standalone_hit_volumes`, on by default. The startup log says which is
   in use (`actor hit volumes: standalone colliders` or `... attached to their bodies`).
   The `phys-refresh:` line ends with `hitvol_standalone=<0|1>`.
+- **What a query asks for decides what its refresh costs** (#4962, #5397). A `Filter`
+  that leaves every actor hit volume out (`no_actors`, or both `BIPED` and `DEAD_BIP`
+  excluded) is `Filter::skips_actor_volumes`; a query with it asks through
+  `PhysWorld::queries_no_hitvol`, which does not rebuild the broad and narrow phase for a
+  mark whose only cause is hit volumes. `PhysState::ray` and `ray_all` use it, so ground
+  probes and other actor-blind rays do not pay for actor poses written since the last
+  refresh. A filter that keeps actor volumes asks the full `queries()`, as before: the
+  may-hit test `queries_for_ray` also applies is a sweep of every actor's bounds per ray,
+  and sending all rays through it measured slower in `battle-25`.
+  `PhysState::add_npc` reads the drawn ground with the same vertical ray as before, but
+  before `add_character`: adding marks `DirtyBy::Bodies`, so the ray used to rebuild the
+  whole broad and narrow phase inside the add for a ground that leaves characters out.
+  [design: `engine/nvf-play/src/phys.rs`, `crates/fnv-phys/src/world.rs`; observed: test
+  `adding_an_actor_reads_the_drawn_ground_without_a_query_rebuild` counts the refreshes,
+  and the same ray after the add does rebuild the world.]
+- **Measured, and what it does not buy** [observed: profile builds, `battle-25`,
+  `battle-50`, `goodsprings-noon` and `strip-evening`, `tools/profile/campaign.py`, A B B A,
+  2026-12-04]: the change is timing-neutral on this machine. In both battles every refresh
+  also carried a transform or body mark, so `hitvol_only` was 0.000 a frame and no refresh
+  could be skipped (battle-50: 1.98 refreshes a frame, 2.0-2.5 ms in
+  `phys::refresh_detect`; battle-25: 1.20, most of it `by_player`). In `strip-evening` all
+  refreshes are hit-volume-only and `by_cast` (0.54-0.60 a frame), but they come from casts
+  that keep actor volumes (sight), not from the actor-blind ground probes, so the count
+  did not move (0.543/0.596 after against 0.589/0.595 before). In `goodsprings-noon` the
+  refresh is 0.16 ms a frame, with `dirty_transform` at 1.000 a frame from moved keyframed
+  collision. The real cost in battles is the number of full rebuilds the transform and body
+  marks demand (#5397's remaining part), not the rays.
 - **Measured** [observed: release builds, the same exe run with and without the switch,
   this project's towns route, settled frame means, attached then standalone, counterbalanced
   order, 2026-11-03]: 23.81 → 22.56 ms (−1.25), 23.69 → 20.95 ms (−2.74) and

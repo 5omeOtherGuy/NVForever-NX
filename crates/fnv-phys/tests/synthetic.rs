@@ -2046,6 +2046,23 @@ fn bit_identical_part_writes_are_skipped_and_dirty_nothing() {
 }
 
 #[test]
+fn a_hit_volume_only_mark_waits_for_a_query_that_can_see_it() {
+    let mut w = ground();
+    w.set_actor_parts(0x10, person([200.0, 0.0, 0.0], false), &three_parts(0.0));
+    w.update_queries();
+    let before = w.refresh_stats();
+    // The parts move: a mark whose only cause is the actor's hit volumes.
+    w.set_actor_parts(0x10, person([200.0, 0.0, 0.0], false), &three_parts(5.0));
+    let blind = Filter { no_actors: true, ..Default::default() };
+    assert!(w.queries_no_hitvol().ray([0.0, 0.0, 90.0], [1.0, 0.0, 0.0], 1000.0, &blind).is_none());
+    assert_eq!(w.refresh_stats().refreshes, before.refreshes, "no rebuild for volumes the ray cannot see (#4962, #5397)");
+    // The query that keeps them rebuilds once, and meets the part where it moved.
+    let hit = w.queries().ray([0.0, 0.0, 90.0], [1.0, 0.0, 0.0], 1000.0, &Filter::default()).unwrap();
+    assert_eq!(w.refresh_stats().refreshes, before.refreshes + 1);
+    assert_eq!(hit.owner, Owner::Actor { form_id: 0x10, layer: layers::BIPED, part: 0 });
+}
+
+#[test]
 fn standalone_hit_volumes_answer_as_attached_ones_to_the_bit() {
     // The same writes into a world with attached capsules and one with standalone ones
     // (both set explicitly, whatever the default): every query, aim point, body digest and

@@ -65,6 +65,8 @@ pub const ALWAYS_LOADED: &[&str] = &["HUDMainMenu", "InventoryMenu", "MapMenu", 
 /// Logging remembered until the tree is rebuilt after a load [design].
 #[derive(Default)]
 pub struct MenuLifetime {
+    // StartMenu is also opened by the engine's pause and main screens, outside Game::menu.
+    start_open: bool,
     /// `(menu_code, jip_text_input)` pairs that failed to load so a missing vanilla
     /// `TextEditMenu` does not suppress a present `NVSE\Plugins\textinput\texteditmenu.xml`
     /// (or vice versa) [design].
@@ -85,6 +87,26 @@ fn class_code(ui: &Ui, root: fnv_ui::TileId) -> Option<u16> {
     }
 }
 
+fn always_loaded(name: &str) -> bool {
+    ALWAYS_LOADED.iter().any(|menu| name.eq_ignore_ascii_case(menu))
+}
+
+/// A nonpersistent menu can still have tiles during its synchronous close callback.
+/// In that interval existing traits remain writable, but the numeric setters create none.
+pub(crate) fn accepts_new_user_traits(game: &Game<'_>, root: fnv_ui::TileId) -> bool {
+    let tile = game.ui_tree.tile(root);
+    if !tile.kind.eq_ignore_ascii_case("menu") {
+        return false;
+    }
+    let name = &tile.name;
+    always_loaded(name) || class_code(&game.ui_tree, root).or_else(|| menu_class_number(name)).is_none_or(|code| {
+        game.menu_open(code)
+            || game.ui_prompt == Some(code)
+            || (code == menus::START && game.ui_lifetime.start_open)
+            || (code == menus::VATS && game.ui_vats)
+    })
+}
+
 fn warning_key(warning: &str) -> String {
     let (file, message) = warning.split_once(": ").unwrap_or(("tree", warning));
     format!("{}: {message}", file.replace('/', "\\").to_ascii_lowercase())
@@ -98,7 +120,8 @@ pub fn sync(game: &mut Game<'_>, paused: bool, main_menu: bool) -> LifetimeRepor
     if game.dialogue.is_some() {
         open.insert(menus::DIALOGUE);
     }
-    if paused || main_menu {
+    game.ui_lifetime.start_open = paused || main_menu;
+    if game.ui_lifetime.start_open {
         open.insert(menus::START);
     }
     open.retain(|code| !matches!(*code, menus::PIPBOY | menus::LOADING | menus::VATS));
@@ -122,7 +145,7 @@ fn sync_open(game: &mut Game<'_>, open: BTreeSet<u16>, retire_closed: bool) -> L
         let roots: Vec<_> = game.ui_tree.menus().collect();
         for root in roots {
             let tile = game.ui_tree.tile(root);
-            if ALWAYS_LOADED.iter().any(|name| tile.name.eq_ignore_ascii_case(name)) {
+            if always_loaded(&tile.name) {
                 continue;
             }
             if let Some(code) = class_code(&game.ui_tree, root) {
@@ -354,6 +377,6 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
     game.ui_pointer = fnv_ui::input::Pointer::default();
     game.ui_menus = index;
     game.ui_files = Some(files);
-    game.ui_lifetime = MenuLifetime { unavailable: BTreeSet::new(), warnings: game.ui_tree.warnings.iter().map(|w| warning_key(w)).collect() };
+    game.ui_lifetime = MenuLifetime { warnings: game.ui_tree.warnings.iter().map(|w| warning_key(w)).collect(), ..MenuLifetime::default() };
     report
 }

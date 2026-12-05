@@ -247,7 +247,7 @@ impl Plugin for SimPlugin {
         // order every frame; which comes first in the game is [hypothesis]: the capture of
         // docs/spec-notes/layer5-captures.md §9 only shows a quest script's own clock
         // change reaching object scripts in the same frame).
-        app.add_systems(Update, advance_clock.run_if(in_state(PlayState::Playing)).before(PlaySet::Scripts));
+        app.init_resource::<crate::coop_hold::CoopHold>().add_systems(Update, advance_clock.run_if(in_state(PlayState::Playing).or_else(coop_world_runs)).before(PlaySet::Scripts));
     }
 }
 
@@ -257,6 +257,12 @@ impl Plugin for SimPlugin {
 /// console and Wait menus, docs/spec-notes/simulation.md §5b]. It stops in a conversation
 /// with the player as well (`PlayState::Dialogue`) [owner ruling 2026-10-10: a
 /// conversation with the player pauses the game; `crate::dialogue`].
+/// Another co-op player is in play: this player's menu does not stop game time (a loading
+/// screen still does).
+fn coop_world_runs(hold: Res<crate::coop_hold::CoopHold>, state: Res<State<PlayState>>) -> bool {
+    hold.world_runs() && *state.get() != PlayState::Loading
+}
+
 fn advance_clock(time: Res<Time>, mut sim: ResMut<SimState>) {
     if let Err(e) = sim.world.advance_real_seconds(time.delta_secs_f64()) {
         warn_once!("game clock: {e}");

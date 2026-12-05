@@ -581,10 +581,9 @@ impl Write for ConsoleWriter {
 /// the run log's writer thread (log_queue.rs).
 struct RunLogWriter(&'static RunLog);
 
-/// The last line written to the run log without its time stamp, and how many times it came
-/// again since (player-reports.md §4.1: a spammed line folded so it cannot push the useful
-/// lines out).
-static LAST_LINE: Mutex<(String, u64)> = Mutex::new((String::new(), 0));
+/// The run log's repeat folding (player-reports.md §4.1: a spammed line folded so it cannot
+/// push the useful lines out).
+static LAST_LINE: Mutex<Folding> = Mutex::new(Folding::new());
 
 /// A log line's text without its leading time stamp (`2026-11-10T23:44:31.588916Z  INFO …`).
 fn without_stamp(line: &str) -> &str {
@@ -594,25 +593,88 @@ fn without_stamp(line: &str) -> &str {
     }
 }
 
-/// What to write for `line` given the last one: nothing (a repeat, counted), or the line,
-/// after a note of how many times the one before it came again.
-fn fold<'a>(last: &mut (String, u64), line: &'a str) -> Option<std::borrow::Cow<'a, str>> {
-    let body = without_stamp(line);
-    if !body.trim().is_empty() && body == last.0 {
-        last.1 += 1;
-        return None;
+/// The longest cycle of lines folded: a script or an AI package that logs a few lines
+/// every frame in turn (three PlayGroup lines, two patrol points; #6055).
+const FOLD_CYCLE: usize = 8;
+
+/// The repeat folding's state: the last lines written (without their stamps) and, while a
+/// cycle of them is coming again, its length, where in it the next line should be and how
+/// many lines were held back.
+struct Folding {
+    recent: std::collections::VecDeque<String>,
+    period: usize,
+    pos: usize,
+    held: u64,
+}
+
+impl Folding {
+    const fn new() -> Self {
+        Folding { recent: std::collections::VecDeque::new(), period: 0, pos: 0, held: 0 }
     }
-    let out = if last.1 > 0 {
-        let mut s = format!("… the line above repeated {} more time{}\n", last.1, if last.1 == 1 { "" } else { "s" });
-        s.push_str(line);
-        std::borrow::Cow::Owned(s)
-    } else {
-        std::borrow::Cow::Borrowed(line)
-    };
-    last.0.clear();
-    last.0.push_str(body);
-    last.1 = 0;
-    Some(out)
+
+    /// The cycle's line that comes `i` places into it (0 = its first).
+    fn cycle_line(&self, i: usize) -> &str {
+        &self.recent[self.recent.len() - self.period + i]
+    }
+
+    /// The note for the lines held back, ending the cycle; nothing when none were.
+    fn note(&mut self) -> Option<String> {
+        let (p, held) = (self.period as u64, self.held);
+        self.period = 0;
+        self.pos = 0;
+        self.held = 0;
+        if held == 0 {
+            return None;
+        }
+        let times = |n: u64| if n == 1 { "" } else { "s" };
+        Some(match (p, held / p.max(1), held % p.max(1)) {
+            (1, n, _) => format!("… the line above repeated {n} more time{}", times(n)),
+            (_, 0, rest) => format!("… the first {rest} of the {p} lines above came once more"),
+            (_, n, 0) => format!("… the {p} lines above repeated {n} more time{}", times(n)),
+            (_, n, rest) => format!("… the {p} lines above repeated {n} more time{}, then the first {rest} of them once more", times(n)),
+        })
+    }
+
+    /// The shortest cycle that `body` would go on: one line again, or `p` lines that came
+    /// twice running and whose first is `body`.
+    fn cycle_of(&self, body: &str) -> Option<usize> {
+        let n = self.recent.len();
+        (1..=FOLD_CYCLE).find(|&p| {
+            if p == 1 {
+                return self.recent.back().is_some_and(|l| l == body);
+            }
+            n >= 2 * p && self.recent[n - p] == body && (0..p).all(|i| self.recent[n - 2 * p + i] == self.recent[n - p + i])
+        })
+    }
+
+    /// What to write for `line`: nothing (a repeat, held back), or the line, after a note
+    /// of what was held back before it.
+    fn fold<'a>(&mut self, line: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+        let body = without_stamp(line);
+        let blank = body.trim().is_empty();
+        if !blank && self.period > 0 && self.cycle_line(self.pos) == body {
+            self.pos = (self.pos + 1) % self.period;
+            self.held += 1;
+            return None;
+        }
+        let note = self.note();
+        if !blank {
+            if let Some(p) = self.cycle_of(body) {
+                self.period = p;
+                self.pos = 1 % p;
+                self.held = 1;
+                return note.map(|n| std::borrow::Cow::Owned(format!("{n}\n")));
+            }
+        }
+        self.recent.push_back(body.to_string());
+        if self.recent.len() > 2 * FOLD_CYCLE {
+            self.recent.pop_front();
+        }
+        Some(match note {
+            Some(n) => std::borrow::Cow::Owned(format!("{n}\n{line}")),
+            None => std::borrow::Cow::Borrowed(line),
+        })
+    }
 }
 
 impl Write for RunLogWriter {
@@ -621,7 +683,7 @@ impl Write for RunLogWriter {
         // Held while queueing, so lines are queued in the order they were folded. A panic
         // while the lock was held must not stop the log.
         let mut last = LAST_LINE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(out) = fold(&mut last, &text) {
+        if let Some(out) = last.fold(&text) {
             self.0.lines.push(out.as_bytes());
         }
         Ok(buf.len())
@@ -692,12 +754,11 @@ pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>
     let Some(log) = RUN_LOG.get() else { return };
     // After the lines still queued for the writer thread (log_queue.rs).
     let _ = log.lines.try_with_out(|f| {
-        // A line still being repeated when the crash came: its count, which `fold` writes
-        // only when a different line arrives. (A run killed from outside still loses it.)
+        // A line or cycle still being repeated when the crash came: its count, which `fold`
+        // writes only when a different line arrives. (A run killed from outside still loses it.)
         if let Ok(mut last) = LAST_LINE.try_lock() {
-            if last.1 > 0 {
-                let _ = writeln!(f, "… the line above repeated {} more time{}", last.1, if last.1 == 1 { "" } else { "s" });
-                last.1 = 0;
+            if let Some(note) = last.note() {
+                let _ = writeln!(f, "{note}");
             }
         }
         for line in &lines {
@@ -1121,21 +1182,72 @@ mod tests {
 
     #[test]
     fn repeated_lines_are_folded() {
-        let mut last = (String::new(), 0);
-        assert_eq!(fold(&mut last, "2026-11-10T23:44:31.1Z  WARN x: spam
-").as_deref(), Some("2026-11-10T23:44:31.1Z  WARN x: spam
-"));
-        assert_eq!(fold(&mut last, "2026-11-10T23:44:31.2Z  WARN x: spam
-"), None);
-        assert_eq!(fold(&mut last, "2026-11-10T23:44:31.3Z  WARN x: spam
-"), None);
+        let mut last = Folding::new();
+        assert_eq!(last.fold("2026-11-10T23:44:31.1Z  WARN x: spam\n").as_deref(), Some("2026-11-10T23:44:31.1Z  WARN x: spam\n"));
+        assert_eq!(last.fold("2026-11-10T23:44:31.2Z  WARN x: spam\n"), None);
+        assert_eq!(last.fold("2026-11-10T23:44:31.3Z  WARN x: spam\n"), None);
         assert_eq!(
-            fold(&mut last, "2026-11-10T23:44:32.0Z  INFO y: other
-").as_deref(),
-            Some("… the line above repeated 2 more times
-2026-11-10T23:44:32.0Z  INFO y: other
-")
+            last.fold("2026-11-10T23:44:32.0Z  INFO y: other\n").as_deref(),
+            Some("… the line above repeated 2 more times\n2026-11-10T23:44:32.0Z  INFO y: other\n")
         );
+    }
+
+    /// What `fold` writes for `bodies`, each given a stamp of its own, the stamps taken off
+    /// again: one line each.
+    fn folded(last: &mut Folding, bodies: &[&str]) -> Vec<String> {
+        let mut out = String::new();
+        for (i, b) in bodies.iter().enumerate() {
+            if let Some(o) = last.fold(&format!("2026-12-05T18:00:{:02}.{i:03}Z  INFO {b}\n", i % 60)) {
+                out.push_str(&o);
+            }
+        }
+        out.lines().map(|l| without_stamp(l).to_string()).collect()
+    }
+
+    #[test]
+    fn a_cycle_of_lines_logged_every_frame_is_folded() {
+        // #6055: a script plays three groups on the player every frame.
+        let (aim, idle, aim_is) = ("o: plays Aim", "o: plays Idle", "o: plays AimIS");
+        let mut last = Folding::new();
+        let mut lines = vec!["a: before"];
+        for _ in 0..600 {
+            lines.extend([aim, idle, aim_is]);
+        }
+        lines.push("a: after");
+        assert_eq!(
+            folded(&mut last, &lines),
+            [
+                "INFO a: before",
+                "INFO o: plays Aim",
+                "INFO o: plays Idle",
+                "INFO o: plays AimIS",
+                "INFO o: plays Aim",
+                "INFO o: plays Idle",
+                "INFO o: plays AimIS",
+                "… the 3 lines above repeated 598 more times",
+                "INFO a: after",
+            ]
+        );
+        // Two patrol points in turn, broken part way through a round.
+        let mut last = Folding::new();
+        let (a, b) = ("ai: walks to A", "ai: walks to B");
+        let pair = ["INFO ai: walks to A", "INFO ai: walks to B", "INFO ai: walks to A", "INFO ai: walks to B"];
+        assert_eq!(
+            folded(&mut last, &[a, b, a, b, a, b, a, "ai: stops"]),
+            [&pair[..], &["… the 2 lines above repeated 1 more time, then the first 1 of them once more", "INFO ai: stops"]].concat()
+        );
+        // A cycle that only begins again: nothing is lost.
+        let mut last = Folding::new();
+        assert_eq!(folded(&mut last, &[a, b, a, b, a, "ai: stops"]), [&pair[..], &["… the first 1 of the 2 lines above came once more", "INFO ai: stops"]].concat());
+        // Lines that only share a neighbour are not a cycle.
+        let mut last = Folding::new();
+        let plain = [a, "x: one", a, "x: two", a, "x: three"];
+        assert_eq!(folded(&mut last, &plain).len(), plain.len());
+        // A cycle still running when the log ends: its count from the note.
+        let mut last = Folding::new();
+        folded(&mut last, &[a, b, a, b, a, b]);
+        assert_eq!(last.note().as_deref(), Some("… the 2 lines above repeated 1 more time"));
+        assert_eq!(last.note(), None);
     }
 
     #[test]

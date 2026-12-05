@@ -459,10 +459,12 @@ pub struct PlayerIdles {
     pub under_menu: bool,
 }
 
-/// Movement camera overlays animate the view without owning position; other
-/// sections retain the scene hold (docs/spec-notes/movement-camera-holds.md).
-fn camera_idle_holds(section: u8) -> bool {
-    section != 1 // IDLE Animation Group Section: Movement (fnv_actor::idle::SECTIONS).
+/// A script-started first-person idle holds the player's position only while a
+/// script has movement locked; the Movement section never holds, so a moving
+/// camera overlay stays under physics [design]
+/// (docs/spec-notes/movement-camera-holds.md).
+fn camera_idle_holds(section: u8, movement_locked: bool) -> bool {
+    movement_locked && section != 1 // IDLE Animation Group Section: Movement (fnv_actor::idle::SECTIONS).
 }
 
 impl PlayerIdles {
@@ -1676,8 +1678,11 @@ pub fn drive(
                 // applies) [design, #2349: whether the original holds the player is
                 // observer check 131; documented: `_1stperson\skeleton.nif`]. A first-person
                 // arm-only idle (`ForcePlayIdle idle 2`) without `Camera1st` likewise keeps
-                // look and movement free [design].
-                let holds = first && drives_camera && source != IdleSource::Activate && camera_idle_holds(game.idle_def(idle).map_or(0, |d| d.section));
+                // look and movement free [design]. A script-started overlay (B42 Inject,
+                // B42 Loot) holds nothing either: a position hold needs movement locked
+                // in this same frame [design, #5506].
+                let movement_locked = game.controls_locked()[nvf_play::control::group::MOVEMENT];
+                let holds = first && drives_camera && source != IdleSource::Activate && camera_idle_holds(game.idle_def(idle).map_or(0, |d| d.section), movement_locked);
                 if holds && pi.held.is_none() {
                     pi.held = player.as_deref().map(|p| Held { feet: p.placed.unwrap_or(p.feet), free: p.feet, heading: p.heading, pitch: p.pitch });
                 }
@@ -2498,14 +2503,14 @@ mod tests {
         });
         let mut p = PlayerIdles::default();
         p.first.start(1, IdleSource::Script, None, clip.clone(), play(0.7, 0.0, None));
-        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1);
+        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1, true);
         p.first.advance(2.0);
         assert!(p.first.playing().is_some(), "the movement overlay keeps looping");
         assert!(!p.holds_camera(), "walking must remain under physics control");
         // A scene using the same track still holds position; repeated requests do
         // not turn its hold off, and fading it out eventually releases it.
         p.first.start(2, IdleSource::Script, None, clip.clone(), play(1.0, 0.3, None));
-        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(7);
+        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(7, true);
         assert!(p.holds_camera(), "a new cinematic holds even at zero fade-in weight");
         p.first.advance(0.1);
         assert!(p.holds_camera());
@@ -2514,17 +2519,26 @@ mod tests {
         p.first.advance(0.1);
         p.first.check_owner(|_| None); // The next frame clears the request's fresh flag.
         p.first.start(3, IdleSource::Script, None, clip, play(0.7, 0.3, None));
-        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1);
+        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1, true);
         assert!(p.holds_camera(), "the outgoing scene still contributes during its fade");
         p.first.advance(0.5);
         assert!(!p.holds_camera());
     }
 
     #[test]
-    fn only_the_movement_section_releases_a_camera_position_hold() {
-        assert!(!camera_idle_holds(1));
+    fn with_movement_locked_only_the_movement_section_releases_a_camera_position_hold() {
+        assert!(!camera_idle_holds(1, true));
         for section in [0, 2, 3, 4, 5, 6, 7, 20, 21, 63, 255] {
-            assert!(camera_idle_holds(section), "section {section} keeps its existing hold");
+            assert!(camera_idle_holds(section, true), "section {section} keeps its existing hold");
+        }
+    }
+
+    #[test]
+    fn a_script_idle_does_not_hold_the_player_without_a_movement_lock() {
+        // B42 Inject and B42 Loot start a first-person overlay from script without
+        // locking movement: the player keeps walking while the overlay plays [design, #5506].
+        for section in [0, 1, 2, 7, 255] {
+            assert!(!camera_idle_holds(section, false), "section {section} holds nothing unlocked");
         }
     }
 

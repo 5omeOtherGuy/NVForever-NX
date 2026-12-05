@@ -207,7 +207,7 @@ impl Posing<'_, '_> {
 pub fn pose(mut actors: Query<(Entity, &BlendPlayer, Option<&mut ActorMaterials>)>, mut posing: Posing) {
     let look_again = posing.tick();
     for (actor, player, am) in &mut actors {
-        if am.is_none() && player.layers.iter().flatten().all(|l| l.weight <= 0.0 || l.clip.clip.materials.is_empty()) {
+        if am.is_none() && !nvf_assets::material_anim::drives_materials(player) {
             continue;
         }
         let mut values = Vec::new();

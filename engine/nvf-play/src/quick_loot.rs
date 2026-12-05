@@ -13,8 +13,10 @@
 //! - **Keys** (the player's bindings): Activate (E) takes the selected stack, Ready Item (R)
 //!   takes everything (not from a pocket: each item is its own roll), Wait (T) opens the
 //!   full container or pickpocket menu as Activate would without Quick Loot, and the mouse
-//!   wheel moves the selection [design, #2933: fifth look, R and T swapped]. While the list shows, those keys do nothing else:
-//!   no reload, no Wait menu, no camera zoom ([`holds_input`]).
+//!   wheel moves the selection [design, #2933: fifth look, R and T swapped]. With a
+//!   controller, Hotkey 1 and Hotkey 3 (the D-pad's up and down) move it [design, #5904:
+//!   the wheel has no button there]. While the list shows, those keys do nothing else:
+//!   no reload, no Wait menu, no camera zoom, no hotkey ([`holds_input`], [`holds_hotkey`]).
 //! - **The rules are the container menu's** (`crate::menu::model::MenuModel`, opened on the
 //!   target as the menu opens it, its pickpocket rolls included): a take from someone
 //!   else's container is theft (`crate::crime::ItemsTaken`), a pocket's take rolls its
@@ -107,6 +109,23 @@ static FULL: AtomicBool = AtomicBool::new(false);
 /// the input systems before it see the last frame's).
 pub fn holds_input() -> bool {
     HOLDS.load(Ordering::Relaxed)
+}
+
+/// Whether the Quick Loot list has hotkey `c` this frame: with a controller, Hotkey 1 and
+/// Hotkey 3 (the D-pad's up and down) move its selection (#5904), so the hotkeys
+/// (`crate::weapon_wheel`) leave them alone.
+pub fn holds_hotkey(c: Control, controller: bool) -> bool {
+    controller && holds_input() && scroll_of(c).is_some()
+}
+
+/// The step of the selection a controller's hotkey control makes: Hotkey 1 (D-pad up) up,
+/// Hotkey 3 (D-pad down) down.
+fn scroll_of(c: Control) -> Option<i32> {
+    match c {
+        Control::Hotkey1 => Some(-1),
+        Control::Hotkey3 => Some(1),
+        _ => None,
+    }
 }
 
 /// The list took something since the last call (read once, by `crate::world_sounds`).
@@ -827,11 +846,17 @@ pub(crate) fn follow(
             warn!("quick loot: 0x{:08X} cannot be listed again: {e}", s.target);
         }
     }
-    // The wheel moves the selection, up moving it up.
+    // The wheel moves the selection, up moving it up; with a controller the D-pad's up and
+    // down (Hotkey 1, Hotkey 3) do (#5904).
     let notches = scroll.delta.y;
+    let controller = input.bindings.device == crate::bindings::InputDevice::Controller;
+    let pad_step = [Control::Hotkey1, Control::Hotkey3].into_iter().filter(|_| controller).find(|&c| input.just_pressed(c)).and_then(scroll_of);
     if notches != 0.0 && !input.suppressed() {
         let steps = if notches > 0.0 { -1 } else { 1 };
         s.model.apply(&mut sim.world, Command::Scroll(steps));
+    } else if let Some(steps) = pad_step {
+        s.model.apply(&mut sim.world, Command::Scroll(steps));
+        info!("quick loot: the controller moves the selection {} to row {}", if steps < 0 { "up" } else { "down" }, s.selected() + 1);
     }
     let cmd = if input.just_pressed(Control::Activate) {
         Some(Command::Stack)
@@ -1159,6 +1184,16 @@ impl Plugin for QuickLootPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dpad_up_and_down_move_the_selection() {
+        assert_eq!(scroll_of(Control::Hotkey1), Some(-1));
+        assert_eq!(scroll_of(Control::Hotkey3), Some(1));
+        assert_eq!(scroll_of(Control::AmmoSwap), None);
+        assert_eq!(scroll_of(Control::Activate), None);
+        // With no list showing, the hotkeys keep them.
+        assert!(!holds_hotkey(Control::Hotkey1, false));
+    }
 
     fn row(name: &str, count: i32, selected: bool) -> RowSpec {
         RowSpec { name: name.into(), count, weight: Some(3.0), value: Some(225), chance: None, selected }

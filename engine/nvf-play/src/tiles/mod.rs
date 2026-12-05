@@ -56,6 +56,8 @@ pub mod item_card;
 pub mod item_mod_menu;
 pub mod layout;
 #[cfg(test)]
+mod global_text_width_tests;
+#[cfg(test)]
 mod quick_loot_hud_alpha_tests;
 pub mod list;
 pub mod map_menu;
@@ -533,6 +535,22 @@ impl HudTiles<'_> {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn settle_hud_for_test(world: &mut World, eager: bool) -> bool {
+    let mut state = bevy::ecs::system::SystemState::<(HudTiles, MenuFiles, ResMut<ScriptState>)>::new(world);
+    let (hud, files, mut script) = state.get_mut(world).unwrap();
+    let game = &mut script.rt.as_mut().unwrap().game;
+    let shown = hud.shown(game, &files);
+    let texts = hud.texts(game, shown);
+    let writes_prompt = shown.info && texts.frame.prompt.is_some();
+    if eager {
+        fnv_game::ui_hud::write_game(game, shown, &texts);
+    } else {
+        fnv_game::ui_hud::defer(game, shown, texts, None);
+    }
+    writes_prompt
+}
+
 /// What the message box and the prompt drawn from tiles were last written from (T15a,
 /// `menus`): the menu's tile (a new one when it is built again) and what it showed, so a
 /// frame with nothing changed writes nothing [design: the maintainer's review of #902].
@@ -736,6 +754,10 @@ fn write(
     {
         let _span = info_span!("tiles::write::sync").entered();
         files.write(&mut rt.game);
+        // Menu expressions can read Globals even when the HUD writes are deferred.
+        if rt.game.ui_files.is_some() {
+            fonts.write_globals_widths(&mut rt.game.ui_tree);
+        }
     }
     let menus_span = info_span!("tiles::write::menus").entered();
     // T11: the pause column's Mods entry, while a mod's tiles are in the start menu.
@@ -782,10 +804,9 @@ fn write(
         tell_counts(before, &rt.game, &fonts, true);
         return;
     }
-    rt.game.ui_hud_pending = None;
     {
         let _span = info_span!("tiles::write::hud_write").entered();
-        fnv_game::ui_hud::write(&mut rt.game.ui_tree, shown, &texts);
+        fnv_game::ui_hud::write_game(&mut rt.game, shown, &texts);
     }
     // The text tiles' widths from the strings just written, before scripts read them
     // [design: ui-tile-tree.md §4.1; observed widths: hud.md §14.1].

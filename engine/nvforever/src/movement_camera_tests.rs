@@ -183,6 +183,13 @@ impl Fixture {
         w.run_schedule(Update);
     }
 
+    /// A script's `DisablePlayerControls` movement lock, as the opening's wake-up sets it
+    /// before its idle (VCG01 stage 0, docs/spec-notes/idles.md).
+    fn lock_movement(&mut self, on: bool) {
+        self.app.world_mut().resource_mut::<crate::residents::Residents>().own_game().unwrap()
+            .player.controls_disabled[nvf_play::control::group::MOVEMENT] = on;
+    }
+
     fn held(&self) -> bool { self.app.world().resource::<PlayerSeat>().hold.is_some() }
     fn feet(&self) -> [f32; 3] { self.app.world().resource::<PhysState>().player.as_ref().unwrap().feet }
     fn forward(&mut self) { self.app.world_mut().resource_mut::<MoveIntent>().forward = 1.0; }
@@ -250,6 +257,7 @@ fn movement_camera_ecs_keeps_a_looping_overlay_free_to_step() {
 fn movement_camera_ecs_preserves_then_releases_a_cinematic_fade() {
     let mut f = Fixture::new();
     f.forward();
+    f.lock_movement(true);
     f.ask(CINEMATIC);
     f.frame(0.0);
     assert!(f.held(), "a cinematic holds on its zero-weight first frame");
@@ -274,6 +282,29 @@ fn movement_camera_ecs_preserves_then_releases_a_cinematic_fade() {
     for _ in 0..6 { f.frame(0.05); }
     assert!(f.app.world().resource::<PlayerIdles>().first.is_empty());
     assert!(!f.held());
+}
+
+#[test]
+fn script_camera_overlay_without_a_movement_lock_keeps_the_player_free() {
+    // B42 Inject's stimpak idle: `ForcePlayIdle` with a `Camera1st` track, movement not
+    // locked. Look and movement stay with the player, and nothing is put back after it
+    // [design, #5506].
+    let mut f = Fixture::new();
+    f.forward();
+    f.ask(CINEMATIC);
+    f.frame(0.0);
+    {
+        let idles = f.app.world().resource::<PlayerIdles>();
+        let playing = idles.first.playing().expect("the Camera1st request reached the first-person slot");
+        assert_eq!(playing.source, fnv_game::idles::IdleSource::Script);
+        assert!(!playing.holds, "an unlocked script overlay does not hold");
+        assert!(idles.held.is_none(), "no player position is captured");
+    }
+    let before = f.feet();
+    for _ in 0..20 { f.frame(0.05); }
+    assert!(!f.held());
+    assert!(f.moves() > 0, "the real player character-controller path ran");
+    assert!(f.feet()[1] - before[1] > 40.0, "the player walks on during the overlay: {:?} -> {:?}", before, f.feet());
 }
 
 #[test]

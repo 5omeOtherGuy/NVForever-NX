@@ -1611,6 +1611,48 @@ impl Ui {
         true
     }
 
+    /// The live tile and missing user trait named by a path with exactly one complete
+    /// tile match under a menu root [design: menu-xml.md §5]. This does not check the menu's game lifetime.
+    pub fn missing_user_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        let mut stack = [""; 16];
+        let mut heap = Vec::new();
+        let (name, tiles) = split_slice(path, &mut stack, &mut heap).split_last()?;
+        if !name.starts_with('_') || name.len() < 2 {
+            return None;
+        }
+        let (root, children) = tiles.split_first()?;
+        let mut found = None;
+        let pseudo_roots = [self.screen, self.strings, self.globals];
+        for tile in self.roots.iter().copied().filter(|&t| {
+            let tile = self.tile(t);
+            self.is_live(t)
+                && !pseudo_roots.contains(&Some(t))
+                && tile.kind.eq_ignore_ascii_case("menu")
+                && tile.name.eq_ignore_ascii_case(root)
+        }) {
+            if !self.record_unique_match(tile, children, count, &mut found) {
+                return None;
+            }
+        }
+        found.filter(|&tile| self.tile(tile).trait_index(name).is_none()).map(|tile| (tile, *name))
+    }
+
+    /// Record the first complete path and stop searching as soon as there are two.
+    fn record_unique_match(&self, at: TileId, segs: &[&str], count: Count, found: &mut Option<TileId>) -> bool {
+        let Some((seg, rest)) = segs.split_first() else { return found.replace(at).is_none() };
+        let (name, index) = parse_seg(seg);
+        if let Some(index) = index {
+            return self.find_indexed_child(at, name, index, count)
+                .is_none_or(|child| self.record_unique_match(child, rest, count, found));
+        }
+        self.tile(at)
+            .children
+            .iter()
+            .copied()
+            .filter(|&child| name == "*" || self.tile(child).name.eq_ignore_ascii_case(name))
+            .all(|child| self.record_unique_match(child, rest, count, found))
+    }
+
     /// `ModUIFloat`: adds to a trait by path as [`Ui::mod_float`], the trait kept as a
     /// script's write ([`Ui::set_by_script`]).
     pub fn mod_float_by_script(&mut self, path: &str, by: f64) -> bool {

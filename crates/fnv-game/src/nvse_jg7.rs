@@ -454,8 +454,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // it cannot show (issue #5713: a mod's call left 1002 open with no screen and every
         // conversation after it waited behind it).
         "togglepipboy" => {
-            let open = if g.menu_open(menus::PIPBOY) {
-                g.close_menu();
+            let open = if g.engine_menu_closed(menus::INVENTORY) {
                 None
             } else {
                 let tab = match int(args, 0) {

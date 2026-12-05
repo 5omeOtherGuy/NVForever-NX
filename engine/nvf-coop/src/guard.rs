@@ -571,7 +571,7 @@ fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
         return Err(Reason::Bounds);
     }
     // The small enumerations and bit sets stay within what the protocol defines.
-    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL;
+    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU;
     if s.pipboy > 2 || s.attack_kind > attack::POWER_RIGHT || s.emote.phase > emote::ONCE || !(0.0..=EMOTE_T_MAX).contains(&s.emote.t) || s.more & !known_more != 0 {
         return Err(Reason::Bounds);
     }
@@ -810,7 +810,7 @@ mod tests {
             PlayerState { emote: EmoteState { phase: emote::ONCE + 1, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: -1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: EMOTE_T_MAX + 1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
-            PlayerState { more: 8, ..at(0.0, 0.0) },
+            PlayerState { more: 16, ..at(0.0, 0.0) },
             PlayerState { more: 0x80, ..at(0.0, 0.0) },
         ];
         for s in bad {

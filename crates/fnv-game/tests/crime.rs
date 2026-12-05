@@ -1271,3 +1271,56 @@ fn only_the_references_own_owner_is_judged_and_only_for_water() {
     assert!(g.player_drinks_owned_water(FormId(SWITCH_REF)).is_none());
     assert!(minor_crimes(&mut g).is_empty());
 }
+
+// ---- #5911: one crime per hold of Activate on the water [hypothesis] -----------------------
+
+/// Activate held on the water drinks again every sip: only the first sip of the hold is a
+/// crime. A new press is a new hold.
+#[test]
+fn a_held_drink_counts_one_crime_and_a_new_press_counts_another() {
+    let f = fixture();
+    let mut g = game(&f);
+    sees(&mut g, SHOPKEEPER_REF);
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_some());
+    // Held on: three more sips, none a crime.
+    for _ in 0..3 {
+        assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_none());
+    }
+    assert_eq!(minor_crimes(&mut g).len(), 1);
+    assert_eq!(g.player.reputation[&FormId(REP_TOWN)], [2.0, 0.0]);
+    // A new press (the engine ends the hold): the next drink counts again.
+    g.end_drink_hold();
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_some());
+    assert_eq!(minor_crimes(&mut g).len(), 1);
+}
+
+/// A hold that starts with a paid sip goes on into unpaid ones: the first unpaid sip counts,
+/// and the ones after it in the same hold do not.
+#[test]
+fn a_hold_that_starts_paid_counts_its_first_unpaid_sip() {
+    let f = fixture();
+    let mut g = game(&f);
+    sees(&mut g, SHOPKEEPER_REF);
+    g.world.get(FormId(VALVE_REF)).unwrap().extra.owner = Some(FormId(PLAYER_FACTION));
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_none());
+    assert!(minor_crimes(&mut g).is_empty());
+    // The valve's script gives it back; the same hold drinks again, unpaid.
+    g.world.get(FormId(VALVE_REF)).unwrap().extra.owner = Some(FormId(TOWN));
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_some());
+    assert_eq!(minor_crimes(&mut g).len(), 1);
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_none());
+    assert!(minor_crimes(&mut g).is_empty());
+}
+
+/// A paid sip in the middle of a hold does not use up or restart the hold's one crime.
+#[test]
+fn a_paid_sip_after_the_holds_crime_does_not_count_another() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_some());
+    g.world.get(FormId(VALVE_REF)).unwrap().extra.owner = Some(FormId(PLAYER_FACTION));
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_none());
+    g.world.get(FormId(VALVE_REF)).unwrap().extra.owner = Some(FormId(TOWN));
+    assert!(g.player_drinks_owned_water(FormId(VALVE_REF)).is_none());
+    assert_eq!(call(&mut g, GET_MINOR_CRIME_COUNT, Some(TOWN), &[]), 1.0);
+}

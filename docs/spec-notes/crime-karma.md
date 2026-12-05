@@ -358,12 +358,22 @@ is (the hidden run shows nothing either way); the infamy amount (the theft's); t
 number of witnesses that shoot; and that the same holds for other owned water, or for a
 cell-owned one (left out).
 
-The prompt (`activate::owned_by_other`): an owned activator, Activate or Drink, shows
-in the crime colour when its own owner is someone other than the player. Seen in the
-original for the valve only; for other owned activators [hypothesis]. Not marked: talk,
-doors (travel or open), furniture (beds, chairs, workbenches), terminals, bodies, and
-anything a cell's owner owns, as the engine does not treat them as theft or trespass
-[hypothesis, to be checked in the original].
+One crime per hold [hypothesis: the original's count for a held drink was not measured;
+chosen after review of #6022]. Activate held on the water drinks again every sip (#5896,
+activators.md §9), and every sip would be a separate theft. The crime is counted once per
+hold of Activate: the first sip that is a crime counts, the later sips of the same hold do
+not, and Activate coming up or a new press starts a new hold (`Game::end_drink_hold`, called
+by `activate.rs`). A sip that is no crime (paid for) does not use the hold's crime up, so a
+hold that starts with a paid sip and goes on into unpaid ones counts its first unpaid sip.
+
+The prompt (`activate::owned_by_other`): a water source to drink from (`Action::Drink`)
+shows in the crime colour when its own owner is someone other than the player. That is
+the case seen in the original (the valve) and the one the engine judges as a crime. Not
+marked: any other activator (Activate, talk, doors that travel or open, furniture,
+terminals, bodies) and anything a cell's owner owns, since the engine treats using them
+as no crime and a red prompt would claim a theft that does not happen [hypothesis that
+the original marks them or not; to be checked in the original, observer check
+5911-owned-water-valve, "Still open"].
 
 ## 4. Karma
 

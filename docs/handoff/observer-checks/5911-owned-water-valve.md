@@ -96,7 +96,10 @@ made with xNVSE on).
   owner when nobody saw it [hypothesis that the original does the same for a drink].
 - Which other owned activators the original shows red (doors, switches, beds, workbenches,
   talking activators), and whether a cell's owner makes its activators red. Only the
-  water valve was tested [hypothesis for the rest].
+  water valve was tested; NVForever marks only a drink's prompt until this is answered.
+- How many crimes a held drink counts in the original (Activate held on the owned valve
+  through several sips, and one that starts paid and goes on unpaid): NVForever counts one
+  per hold [hypothesis].
 - The Kings reputation before and after each seen drink, and the infamy amounts.
 - The prompt colour for the hidden drink.
 - Whether the shot comes from Tapper alone or from other Kings' people who see the drink.

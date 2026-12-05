@@ -388,6 +388,10 @@ pub struct Crimes {
     pub no_alarm_cell: Option<FormId>,
     /// The current crime victim (IsActorAVictim).
     pub victim: Option<FormId>,
+    /// A drink from owned water has been counted as a crime in the hold of Activate that
+    /// is going on (#5911, [`Game::player_drinks_owned_water`]); the engine clears it when
+    /// Activate comes up or a new press starts ([`Game::end_drink_hold`]).
+    pub drink_hold_counted: bool,
 }
 
 impl Crimes {
@@ -717,11 +721,27 @@ impl Game<'_> {
     /// the script because the valve's own script gives the valve back to the Kings after a
     /// paid drink. That it is a theft and not another kind, and that an unseen drink is
     /// counted against the owner, are [hypothesis]. Returns the owner when it was a crime.
+    ///
+    /// **One crime per hold of Activate** [hypothesis: how many crimes a held drink counts
+    /// in the original was not measured; chosen so that holding the button is not a crime
+    /// a second]: Activate held on the water drinks again every sip (#5896), and only the
+    /// first sip of a hold that is a crime counts. A sip that is no crime (paid for) does
+    /// not use the hold's crime up, so an unpaid sip later in the same hold still counts.
+    /// [`Game::end_drink_hold`] starts the next hold.
     pub fn player_drinks_owned_water(&mut self, reference: FormId) -> Option<Ownership> {
         self.drink_water(reference)?;
         let o = self.own_owner_in(&self.world, reference)?;
+        if std::mem::replace(&mut self.crimes.drink_hold_counted, true) {
+            return None;
+        }
         self.witnessed(Kind::Theft, &o);
         Some(o)
+    }
+
+    /// A hold of Activate on water ended, or a new press began: the next crime-worthy drink
+    /// counts again ([`Game::player_drinks_owned_water`]).
+    pub fn end_drink_hold(&mut self) {
+        self.crimes.drink_hold_counted = false;
     }
 
     /// A minor crime against `o`: every witness that speaks for the owner turns on the

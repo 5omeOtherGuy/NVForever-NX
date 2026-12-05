@@ -1005,6 +1005,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   (`StandardMaterial::depth_bias` would move it too, so the offset goes through the
   material's pipeline key instead).
 
+  Shapes in the plane of another without a decal bit [hypothesis, #5798]: an opaque or
+  alpha-tested shape with a triangle in the plane of an earlier shape of its model,
+  overlapping it, gets the same 64 steps as `StandardMaterial::depth_bias`
+  (`model::draw_over_earlier`; object LOD excepted), so it is drawn over that shape
+  every frame, as the file's order would draw it. Without it both pass the depth test
+  and whichever is drawn last wins, which changes from frame to frame: The Pitt's
+  market walls (`dlcpittmarketmidstr2way01.nif` in Fallout 3, the `scol\dlcpittscolmarketbld*`
+  pieces whose sub-meshes overlap), a bottle's label, a fridge's door. Blended shapes
+  are left out, as the material's bias would also move them in the draw order. The
+  model's log says which: `<path>: N shape(s) drawn over an earlier shape they lie on`.
+
   Effect [observed, `nvf-viewer --screenshot`, before and after]:
   - the lifted decals drew correctly before: the reversed 32-bit depth buffer resolves
     0.1 units at these distances. `utlhallsm1waypipe01.nif` differs in 8 pixels of

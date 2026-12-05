@@ -105,6 +105,29 @@ The mod index is the top two hex digits of a loaded form's ID [documented:
 GetFormFromMod, "without the mod index, i.e. the first two numbers"]. NVForever's load
 order already assigns these (fnv-esm); D5 maps these functions onto it.
 
+**GetLoadedTypeArray** `GetLoadedTypeArray type[, modIndex]` (LU): an array of the loaded
+forms of one form type code (Appendix) [documented: GetLoadedTypeArray]. What NVForever does:
+
+- [design] Every code in the Appendix is answered, not only inventory items. A base form's
+  code is `fnv_script::vm::form_type_code` of its record; `ARMA` and the reference
+  signatures are not base forms and list nothing as bases.
+- [design] `modIndex` limits the list to forms whose top byte is that index; a missing
+  index or `-1` lists every plugin's forms, in the order the loaded data holds them.
+- [design] Codes 58-60 (`REFR`, `ACHR`, `ACRE`) and 61-64 (projectile references) list
+  placed references: those in loaded cells plus the persistent ones not deleted, sorted
+  by FormID with no repeats. An actor's reference is `ACHR` for an `NPC_` base and `ACRE`
+  for a `CREA` base.
+- Code 57 (`CELL`): GetLoadedType lists cells only as interiors [documented:
+  GetLoadedTypeArray]; the original holds an exterior cell only while
+  it is loaded [hypothesis]. [design] The list is every interior cell plus the exterior
+  cells loaded now. Listing every exterior of every worldspace made a script that erases
+  from the front of the array take seconds at each start and load [observed: Script Runner
+  timings in the engine's own log, Nuclear Sunset load order].
+
+**GetBaseAVAlt** on a base form needs one reference of that base. [design]
+`RefTable::first_of_base` answers from an index built on first use and rebuilt when the
+table's size changes; it gives the lowest FormID, the same answer as the walk it replaces.
+
 ## 4. Catalogue
 
 | Function | Origin | In the catalogue | Core family |

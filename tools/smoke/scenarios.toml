@@ -7617,6 +7617,23 @@ expect = [
   { re = 'player body: .*first-person rig \d+ nodes from \S+, wearing \[[^\]]*00004347[^\]]*\] with the addons \["LeatherArmorGloveR", "LeatherArmorGloveL"\]', label = "switched to the power fist: the gauntlet is gone, the arms keep the glove under the rigid fist" },
 ]
 
+[[scenario]]
+name = "boxing-gloves-first-person"
+source = "issue #5859 (fnv_actor::first_person::model_is_own_addon, engine/nvforever/src/player_body.rs; docs/spec-notes/actors.md §9.2): the boxing gloves (WeapNVBoxingGloves 0x000E5391: MODL boxingglovelt.NIF, BIPL 0x000E5740 -> ARMABoxingGlovesRT Right Hand, ARMABoxingGloves Left Hand boxingglovelt.NIF) were drawn on the third-person body only; in first person the arms had bare hands and the left glove's model hung from the right forearm. The arms now wear both gloves and the weapon model is not drawn there"
+note = "the player wears PreordArmorLeather (0x001735E0, its gloves LeatherArmorGloveR/L), is given the boxing gloves at 2 s, equips them at 3 s, draws at 4 s and punches at 6 and 7 s"
+areas = ["actors", "weapons"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "001735E0", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVBoxingGloves:1,3:call:player:EquipItem:WeapNVBoxingGloves", NVF_PLAY_TEST_CONTROL = "4:weapon,6:fire,7:fire" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 12
+expect = [
+  { re = 'player body: armour drawn \[[^\]]*"ARMABoxingGlovesRT"[^\]]*"ARMABoxingGloves"', label = "the third-person body wears both gloves" },
+  { re = 'player body: .*first-person rig \d+ nodes from \S+, wearing \[[^\]]*000E5391[^\]]*\] with the addons \[[^\]]*"ARMABoxingGlovesRT"[^\]]*\]', label = "the first-person rig drew the right glove" },
+  { re = 'player body: .*first-person rig \d+ nodes from \S+, wearing \[[^\]]*000E5391[^\]]*\] with the addons \[[^\]]*"ARMABoxingGloves"[,\]]', label = "and the left glove" },
+  { text = "player weapon model (First person): not drawn, its model is one of its own addons the arms wear", label = "the left glove's model is not hung from the forearm a second time" },
+  { re = 'combat: WeapNVBoxingGloves swing ', label = "the gloves punch while worn" },
+]
+
 # ------------------------------------------------------------------ objects' and actors' animation groups
 
 [[scenario]]
@@ -9895,10 +9912,11 @@ expect = [
 [[scenario]]
 name = "aid-hardcore"
 source = "aid leftovers (docs/spec-notes/aid-items.md §11): Hardcore needs, their stage effects, water lowering dehydration and a sleep lowering sleep deprivation"
+note = "15:00, not 22:00 (#5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage, `fnvtool ai day`), and activating a bed someone lies in talks to them; from 14:00 to 22:00 he keeps to his chair, so the three hours' sleep (to 18:00) has the bed free. The script aid sets the needs, so the hour changes none of the figures"
 areas = ["aid", "wait", "hardcore"]
 paths = ["crates/fnv-game/src/needs.rs", "crates/fnv-game/src/aid.rs", "crates/fnv-game/src/data.rs", "engine/nvf-play/src/aid.rs", "engine/nvf-play/src/wait.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_GIVE = "000151A3:1", NVF_PLAY_TEST_SCRIPT = "3:hardcore:1,3.2:set_av:player:Dehydration:205,3.4:set_av:player:SleepDeprivation:250", NVF_PLAY_TEST_DROP = "8:000151A3:use", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=3,24.5:accept" }
-args = ["--cell", "GSHouseInterior03", "--play", "--hour", "22", "--no-voice"]
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15", "--no-voice"]
 run_seconds = 32
 expect = [
   "test aid: Hardcore mode on",
@@ -10699,6 +10717,23 @@ run_seconds = 40
 expect = [
   { re = 'attack anims: 000F5704 plays \S*2hhattackspin2?\.kf', label = "Cook-Cook fires with the 2hh spin clip" },
   { re = 'attack anims summary: .* (?P<n>\d+) shots went on with a looping clip', range = [3, 1000000], label = "shots go on with the looping clip instead of starting it again" },
+]
+
+[[scenario]]
+name = "npc-heavy-trooper-minigun-grip"
+source = "issue #5856 (player report, 0.9.0, Lonesome Road's Long 15: an NCR heavy trooper held its minigun up into its body): the trooper (NVDLC04NukeNCRHeavyTrooper) draws its combat knife when it sees the player and takes up its minigun a tenth of a second later (its combat style is Ranged Only); the aim's up and down forms were loaded once, with the knife drawn, so the knife's (`1hmaimup.kf`, `1hmaimdown.kf`) stayed over the minigun's 2hh clips. With that fixed its hands are still off the gun (right hand 24-29 units from the Weapon node, left hand 13-35 from its grip; the grip checks are marked known failing)"
+note = "the trooper is created at the player in Goodsprings (PlaceAtMe; the first created reference, 0xFF000000) at 3 s, its leveled heavy weapon (a minigun, Gatling laser, heavy incinerator or plasma caster: NVDLC04NukedNCRTier5PlusWeapons) taken and a minigun and its ammunition given, and put 400 units in front at 4 s, god mode; it detects the player and fires its minigun from about 5 s. The 'weapon grip' lines (attack_anims::grip_check) measure its hands on the gun as for Cook-Cook's flamer (cook-cook-flamer-hands): about 7.3 units for the right hand, under 4 for the left, when its aim is the minigun's"
+areas = ["combat", "animation"]
+paths = ["engine/nvforever/src/attack_anims.rs", "engine/nvforever/src/weapons.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:call:player:PlaceAtMe:NVDLC04NukeNCRHeavyTrooper:1,3.05:call:0xFF000000:RemoveItem:WeapHeavyIncinerator:1,3.1:call:0xFF000000:RemoveItem:WeapGatlingLaser:1,3.15:call:0xFF000000:RemoveItem:WeapNVPlasmaCaster:1,3.2:call:0xFF000000:AddItem:WeapMinigun:1,3.25:call:0xFF000000:AddItem:Ammo5mm:400,4:moveto:0xFF000000:player:0:400:0", NVF_PLAY_TEST_FACE = "5:FF000000,9:FF000000,14:FF000000" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 25
+expect = [
+  { re = 'style weapon: 0xFF000000 \S+ takes up WeapMinigun \S+ in place of WeapKnifeCombat', label = "the trooper takes up its minigun in place of its knife" },
+  { re = 'attack anims: FF000000 aims as its 2hh weapon now, not its 1hm one', label = "its aim takes the minigun's clips" },
+  { re = 'attack anims: FF000000 plays \S*2hhattackspin2?\.kf', label = "it fires with the 2hh spin clip" },
+  { re = 'weapon grip: FF000000 .*: right hand (?P<n>[\d.]+) units from the Weapon node', range = [0, 10], all = true, label = "its right hand stays on the minigun while it fires", known_failing = "#5856: still 24-34 units off with the aim forms fixed; the same minigun, clip and skeleton hold within range on Cook-Cook placed the same way (PlaceAtMe 1ECookCook), with or without power armour on the trooper: the cause is in this NPC (MarkedMenGhoul race, Model/Animation from NVDLC04MarkedMenTEMPLATE) and not found yet" },
+  { re = 'weapon grip: FF000000 .* left hand (?P<n>[\d.]+) units from its grip', range = [0, 6], all = true, label = "its left hand stays on the minigun's grip while it fires", known_failing = "#5856: still 24-34 units off with the aim forms fixed; the same minigun, clip and skeleton hold within range on Cook-Cook placed the same way (PlaceAtMe 1ECookCook), with or without power armour on the trooper: the cause is in this NPC (MarkedMenGhoul race, Model/Animation from NVDLC04MarkedMenTEMPLATE) and not found yet" },
 ]
 
 [[scenario]]
@@ -12601,7 +12636,8 @@ name = "d2-combat-write"
 source = "#1578: a nightkin (CrSuperMutant1NightkinGunA, CrNightkinGunScript with an OnStartCombat block) is placed by the player, fights, and the game is saved in the fight; d2-combat-load reads the save"
 areas = ["save", "scripts"]
 paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/game.rs"]
-env = { NVFOREVER_HOME = "d2-combat-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "14:call:player:PlaceAtMe:CrSuperMutant1NightkinGunA:1:400:0", NVF_PLAY_TEST_CONSOLE = "26:player.isincombat;save bh-d2;27:close" }
+env = { NVFOREVER_HOME = "d2-combat-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "14:call:player:PlaceAtMe:CrSuperMutant1NightkinGunA:1:400:0,14.5:combat:0xFF000000:player", NVF_PLAY_TEST_CONSOLE = "26:player.isincombat;save bh-d2;27:close" }
+note = "PlaceAtMe's distance and direction do nothing (functions/objects.rs), so the nightkin lands on the player with the player's heading; whether its first look finds the player in view depended on which way the two were pushed apart, and in 2 of 3 runs it only noticed the player 440 units later, after the save (#5949). The aid's StartCombat at 14.5 s makes the fight certain; OnStartCombat still runs once, when it first reaches Combat."
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 31
 expect = [
@@ -18843,6 +18879,24 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 14
 expect = [
   { re = 'test aid: the player drinks from 0x00103E58: water 0x[0-9A-F]{8}', label = "the player drinks from the sink" },
+]
+
+[[scenario]]
+name = "drink-pace"
+source = "#5896 (player report R-HWHRFS88; docs/spec-notes/activators.md §9): drinking from a water source is paced, one sip a second, and goes on while Activate is held; tapping faster drinks no faster, and no \"nothing happens\" line follows a drink [hypothesis: the pace; observer check 5896-drinking-pace]"
+note = "Doc Mitchell's sink (0x00103E58), the player stood facing it; E held 3.5 s from 8 s (a sip at the press and one each second: 4), then four taps 0.1 s apart from 14 s (one sip). Before the fix the hold drank once and every tap drank"
+areas = ["activation", "aid"]
+paths = ["engine/nvf-play/src/activate.rs", "engine/nvf-play/src/activate/outcome.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NEAR = "00103E58", NVF_PLAY_TEST_KEYS = "8:e:3.5,14:e,14.1:e,14.2:e,14.3:e" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 18
+expect = [
+  { re = 'activate 0x00103E58 .*: the player drinks from it', count = 5, label = "five sips: four held, one of the four taps" },
+  { re = 'activate 0x00103E58 .*: Activate held, the player drinks again', count = 3, label = "the hold drinks on, once a second" },
+]
+forbid = [
+  { re = 'message: .*: nothing happens', label = "no \"nothing happens\" after a drink" },
+  { text = "panicked", label = "no panic" },
 ]
 
 [[scenario]]
@@ -35278,6 +35332,18 @@ commands = [
 expect = [{ json = "summary.outcome", schema = "fnv.nav.walk/1", equals = "arrived", count = 7, label = "all seven walks arrived with the actor slope limit" }]
 
 [[scenario]]
+name = "lr-false-stair-player-walk"
+kind = "tool"
+source = "#6041 (player report): the player walks and runs up Lonesome Road's false stair 0x0400CA76, whose treads are 45.5 degrees, with its own slope limit (47, physics.md section 6.9.3); with 45 both walks stayed put (9 and 21 units)"
+areas = ["physics"]
+paths = ["crates/fnv-phys/", "crates/fnv-collide/", "crates/fnvtool/src/phys_cmd.rs"]
+commands = [
+  ["phys", "walk", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "--schema", "schemas/fnv", "--world", "NVDLC04Road02World", "--every", "1000", "--script", "crates/fnv-phys/scripts/lr_false_stair_walk.json"],
+  ["phys", "walk", "{data}", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "--schema", "schemas/fnv", "--world", "NVDLC04Road02World", "--every", "1000", "--script", "crates/fnv-phys/scripts/lr_false_stair_run.json"],
+]
+expect = [{ json = "summary.horizontal_path", schema = "fnv.phys.walk/1", range = [300, 2000], count = 2, label = "the walk and the run go on up the stair (about 500 units each)" }]
+
+[[scenario]]
 name = "mq-fort-gear-returned"
 kind = "tool"
 source = "[documented: #2534 owner brief, fnvtool decode/decompile and headless run, main session 2026-11-14] Entrance confiscation followed by Caesar's bunker task and the weather-station guard's GREETING 0015BCA2 / Topic000 INFO 0015BCA1. [design] Regression chain in crates/fnv-game/walkthrough/fort-gear-returned.actions.json."
@@ -38475,6 +38541,25 @@ expect = [
 ]
 
 [[scenario]]
+name = "emote-wheel-peer-sees-sit"
+source = "the emote wheel [design]: another player's emote on their puppet (engine/nvforever/src/emote_play.rs puppets, fed by engine/nvforever/src/coop.rs peer_emotes); before, nothing fed the puppets and no player ever saw another's emote"
+areas = ["coop", "animation"]
+paths = ["engine/nvforever/src/emote_play.rs", "engine/nvforever/src/coop.rs", "engine/nvforever/src/coop/test_service.rs", "engine/nvf-play/src/emotes.rs"]
+note = "Two players in Goodsprings: the host stands still; the test guest (NVF_COOP_TEST_GUEST, no window) stands 100 units away and sits (emote 3, its loop) from 6 s to 26 s after it is welcomed, sending its emote state as a second game would. The host's puppet for the guest plays the sit's loop once and holds it until the guest stops, then ends it. Single player is unchanged: the puppets only play what a joined player sends."
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27996", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_GUEST = "EmoteGuest", NVF_COOP_PASSWORD = "smoke", NVF_COOP_TEST_GUEST_EMOTE = "0xDA726,-68275,4800,8700,6,26,3,1,0", NVF_PLAY_TEST_LOBBY = "8:admit,10:admit,12:admit,14:admit,16:admit,18:admit" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 50
+expect = [
+  { re = 'co-op test guest: EmoteGuest welcomed as player 2', label = "the guest joins as player 2" },
+  { re = 'emotes: puppet [0-9A-F]{8} plays sit loop', label = "the host's puppet for the guest plays the sit's loop" },
+  { re = 'emotes: puppet [0-9A-F]{8} ended emote sit', label = "it ends when the guest stands up" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { text = "co-op test guest: EmoteGuest failed to join", label = "the guest is not refused" },
+]
+
+[[scenario]]
 name = "emote-wheel-single-player"
 source = "owner decision 2026-11-28 (#4875): nothing in the social layer works in single player; the emote wheel and pings are for co-op sessions only (engine/nvf-play/src/emotes.rs, world_marks.rs)"
 areas = ["coop", "animation"]
@@ -38633,6 +38718,26 @@ forbid = [
   { text = "panicked", label = "no panic" },
   { text = "co-op test guest: SmokeGuest failed to join", label = "the guest is not refused (the password matches)" },
   { text = "co-op: the lobby browser:", label = "the Browse request does not fail" },
+]
+[[scenario]]
+name = "coop-pause-only-when-all-in-menus"
+source = "#5225 co-op: one player's pause menu must not stop the shared world; it stops only when every player is in a menu, with a pause symbol top left, and runs again as soon as one leaves"
+note = "Hosts a lobby on UDP port 27996 with a test guest (NVF_COOP_TEST_GUEST) that says it is in a menu from 30 s to 60 s after it is let in (NVF_COOP_TEST_GUEST_MENU). The host opens the pause menu at 18 s (the guest is in play: the world runs, no symbol) and again at 46 s (the guest is in a menu: the world is paused for all, the symbol is up); leaving that menu at 52 s lets the world run again"
+areas = ["coop", "menus"]
+paths = ["engine/nvf-play/src/coop_hold.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/sim.rs", "engine/nvf-play/src/script.rs", "engine/nvforever/src/coop.rs", "engine/nvforever/src/coop/test_service.rs", "engine/nvf-coop/src/net.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27996", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_GUEST = "SmokeGuest", NVF_COOP_TEST_GUEST_MENU = "30:60", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Smoke lobby", NVF_COOP_PASSWORD = "smoke", NVF_PLAY_TEST_LOBBY = "10:admit,13:admit,16:admit", NVF_PLAY_TEST_PAUSE = "18:24,46:52" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice"]
+run_seconds = 58
+expect = [
+  { re = 'co-op test guest: SmokeGuest welcomed as player 2', label = "the guest joins" },
+  { re = 'co-op: pause state: 1 other player\(s\) present, 1 in play, this player in a menu: the world runs', label = "one player's pause menu leaves the world running" },
+  { re = 'co-op test guest: SmokeGuest is in a menu', label = "the guest says it is in a menu" },
+  { re = 'co-op: pause state: 1 other player\(s\) present, 0 in play, this player in a menu: the world is paused for all', label = "every player in a menu pauses the world" },
+  { text = "co-op: every player is in a menu: the world is paused, the symbol is up", label = "the pause symbol comes up" },
+  { text = "co-op: the world runs again (the symbol is down)", label = "it runs again when one leaves their menu" },
+]
+forbid = [
+  { text = "panicked", label = "no panic" },
 ]
 [[scenario]]
 name = "coop-browse-location-outdoors"
@@ -39473,3 +39578,18 @@ expect = [
 ]
 forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
+
+[[scenario]]
+name = "thatgun-reload-light"
+source = "issue #5822 (player report, 0.9.0: That Gun's light does not turn red while reloading): the first-person reload `1hpreloadq.kf` drives `##Lights:0`'s glow (NiMaterialColorController SELF_ILLUM, priority 65), but the aim and idle clips drive it green at full weight too and the first value found was kept (nvf_assets::material_anim::animator_material_values; the unit test a_reload_track_of_higher_priority_beats_the_aim_at_full_weight checks the blend)"
+note = "That Gun (WeapNVThatGun 00133058) equipped with 50 rounds of 5.56mm (Ammo556mm 00004240), no god mode (it keeps the magazine full); drawn at 2 s, two shots at 4 and 5 s, reloaded at 6.5 s. Frames thatgun_reload_00..04.png (6.2-8.6 s) show the light before and through the reload: green, then dark, then red [observed in NVForever on this fix]"
+areas = ["combat", "animation"]
+paths = ["engine/nvf-assets/src/material_anim.rs", "engine/nvforever/src/actor_materials.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_EQUIP = "00133058", NVF_PLAY_TEST_GIVE = "00004240:50", NVF_PLAY_TEST_CONTROL = "2:weapon,4:fire,5:fire,6.5:reload", NVF_PLAY_TEST_SHOTS = "6.2:thatgun_reload_00.png,7.1:thatgun_reload_01.png,7.6:thatgun_reload_02.png,8.1:thatgun_reload_03.png,8.6:thatgun_reload_04.png" }
+args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 12
+expect = [
+  "actor materials: reference 00000000 shape ##lights:0 driven by its clips",
+  { re = 'player First rig: \S+_1stperson\\1hpreloadq\.kf moves the weapon.s .* and drives the material of \[.*"##Lights:0"', label = "the first-person reload drives the light's material" },
+  "Screenshot saved to thatgun_reload_04.png",
+]

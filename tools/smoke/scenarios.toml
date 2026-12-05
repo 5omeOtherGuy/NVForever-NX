@@ -16855,7 +16855,7 @@ order = [[
   { re = 'fast travel: to Primm \(0x000CDF46\): arrive at its linked reference 0x00169225', label = "the destination is the marker's linked reference" },
   "pipboy: down",
   { re = 'fast travel: \d+\.\d\d hours passed', label = "the clock moved on by the travel time" },
-  { re = 'travel: memory before it: process private \d+ MB, system commit \d+ of \d+ MB, RAM \d+ of \d+ MB free', label = "the memory before the travel is in the log (#5687)" },
+  { re = 'travel: memory before it: process private (\d+ MB|unknown), system commit (\d+ of \d+ MB|unknown), RAM (\d+ of \d+ MB free|unknown)', label = "the memory before the travel is in the log, its figures or 'unknown' where the platform has none (#5687)" },
   { re = 'travel to worldspace 000DA726 \(WastelandNV\): feet \(-564\d\d, -531\d\d', label = "the player stands at Primm's arrival marker" },
 ]]
 

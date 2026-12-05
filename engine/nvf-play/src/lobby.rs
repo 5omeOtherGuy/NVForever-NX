@@ -2086,8 +2086,9 @@ fn window(pieces: Vec<Piece>, room: f32, measure: &dyn Fn(&[Piece]) -> f32, chos
         while l < n && measure(&build(f, l + 1)) <= room {
             l += 1;
         }
-        // The last piece needs no "more below" line, so it may fit when the one before did not.
-        if l + 1 == n && measure(&build(f, n)) <= room {
+        // Reaching the end needs no "more below" line (and a button grid's rows depend on where
+        // the window starts), so everything to the end may fit when one piece fewer did not.
+        if l < n && measure(&build(f, n)) <= room {
             l = n;
         }
         l

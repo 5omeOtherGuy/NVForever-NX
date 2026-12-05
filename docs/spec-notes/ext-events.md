@@ -353,6 +353,17 @@ acquiring a reference after that gap produces a new event. The callback sees the
 new reference through GetCrosshairRef. None of this per-transition behaviour has
 been observed in the original game; the page only says a new reference raises it.
 
+[design, #5901] Before OnCrosshairOn for an item, the activation ray's own
+reference supplies the formatted HUDMainMenu/Info value and weight strings.
+The pending HUD snapshot is applied first so a synchronous query sees the new
+figures. OnCrosshairOff runs before that preview and reads the outgoing HUD
+values. Visibility and ordinary prompt rendering stay with the HUD writer.
+If the settled HUD writes no prompt (including disabled interaction, scope or
+true-sights suppression, and rollover suppression), it restores the prior
+retained value and weight strings. An explicit intervening script write to
+either string survives suppression, even if it wrote the same text as the
+preview. When a prompt is written, it supplies the ordinary HUD strings.
+
 [design] The existing JohnnyGuitar callback remains before getter publication. The
 newly added event runs before the normal Scripts set. Plain then type-qualified
 delivery is a mapped engine ordering; native relative ordering and timing are not

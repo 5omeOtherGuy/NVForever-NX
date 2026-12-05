@@ -101,11 +101,6 @@ pub fn built(ui: &Ui) -> Tiled {
     let mut paths: Vec<String> = [CONTAINER_MENU, BACKGROUND, SUBTITLE, WEIGHT, ARROW, ICON, CARD, TAKE_ALL, EXIT].iter().map(|s| (*s).to_string()).collect();
     paths.extend([TAKE_ALL, EXIT].map(|b| format!("{b}/button_text")));
     paths.extend(TITLES.iter().map(|s| (*s).to_string()));
-    for side in ["CM_ContainerRect/CM_Container", "CM_ItemsRect/CM_Items"] {
-        for arrow in ["LeftFilterArrow", "RightFilterArrow"] {
-            paths.push(format!("ContainerMenu/NOGLOW_BRANCH/{side}_{arrow}"));
-        }
-    }
     for list_path in LISTS {
         paths.push(format!("{list_path}/{}", list::HIGHLIGHT));
         for piece in [list::MARKER, list::UP, list::DOWN, list::PAGE_UP, list::PAGE_DOWN] {
@@ -505,11 +500,123 @@ mod tests {
         assert_eq!(of(&ui, &st, EXIT), None);
     }
 
+    const FILTER_ARROWS: [(&str, Side, i32, (f64, f64)); 4] = [
+        ("ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_LeftFilterArrow", Side::Player, -1, (105.0, 55.0)),
+        ("ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_RightFilterArrow", Side::Player, 1, (335.0, 55.0)),
+        ("ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_LeftFilterArrow", Side::Container, -1, (505.0, 55.0)),
+        ("ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_RightFilterArrow", Side::Container, 1, (735.0, 55.0)),
+    ];
+
+    fn menu_with_arrow_targets() -> Ui {
+        menu_changed(|xml| {
+            FILTER_ARROWS.iter().fold(xml.to_owned(), |xml, (path, _, by, _)| {
+                let name = path.rsplit('/').next().unwrap();
+                let x = if *by < 0 { 0 } else { 230 };
+                xml.replace(
+                    &format!(r#"<image name="{name}"/>"#),
+                    &format!(r#"<image name="{name}"><target>1</target><x>{x}</x>
+                        <width>10</width><height>10</height>
+                        <brightness><copy>80</copy><add><copy>95</copy><onlyif src="me()" trait="mouseover"/></add></brightness>
+                    </image>"#),
+                )
+            })
+        })
+    }
+
+    #[test]
+    fn stock_and_partially_unloaded_filter_arrows_keep_their_live_hits() {
+        use fnv_ui::input::{no_measure, Input, Pointer};
+        for remove_one in [false, true] {
+            let mut ui = menu_with_arrow_targets();
+            if remove_one {
+                let first = ui.find_tile(FILTER_ARROWS[0].0).unwrap();
+                ui.unload_tile(first);
+            }
+            assert_eq!(built(&ui), Tiled::Yes);
+            let mut st = ContainerTiles::default();
+            frame(&mut ui, &snapshot(&[(1, "One")], &[(2, "Two")], Side::Player, 0), &mut st);
+            let menus = [st.menu.unwrap()];
+            let mut pointer = Pointer::default();
+            for (path, side, by, at) in FILTER_ARROWS.into_iter().skip(usize::from(remove_one)) {
+                let arrow = ui.find_tile(path).unwrap();
+                let click = Input { at: Some(at), press: true, ..Default::default() };
+                let report = pointer.step(&mut ui, &menus, &click, &no_measure);
+                ui.update();
+                assert_eq!(pointer.active(&ui), Some(arrow));
+                assert_eq!(ui.tile(arrow).get("mouseover"), Some(&Value::Num(1.0)));
+                assert_eq!(ui.tile(arrow).get("brightness"), Some(&Value::Num(175.0)));
+                assert_eq!(report.clicks.len(), 1);
+                assert_eq!(st.clicked(&ui, report.clicks[0].tile), Some(ContainerTile::Arrow(side, by)));
+            }
+        }
+    }
+
+    #[test]
+    fn unloading_all_filter_arrows_keeps_title_and_row_targets() {
+        use fnv_ui::input::{no_measure, Input, Pointer};
+        let mut ui = menu_with_arrow_targets();
+        for (path, ..) in FILTER_ARROWS {
+            let tile = ui.find_tile(path).unwrap();
+            ui.unload_tile(tile);
+            assert_eq!(ui.find_tile(path), None);
+        }
+        assert_eq!(built(&ui), Tiled::Yes);
+        let mut st = ContainerTiles::default();
+        frame(&mut ui, &snapshot(&[(1, "One")], &[(2, "Two")], Side::Player, 0), &mut st);
+        let mut pointer = Pointer::default();
+        for (side, title) in item_menu::SIDES.into_iter().zip(TITLES) {
+            let title = ui.find_tile(title).unwrap();
+            pointer.script_click(&mut ui, title);
+            let report = pointer.step(&mut ui, &[st.menu.unwrap()], &Input::default(), &no_measure);
+            assert_eq!(report.clicks.len(), 1);
+            assert_eq!(st.clicked(&ui, report.clicks[0].tile), Some(ContainerTile::Title(side)));
+            let row = st.rows[side as usize][0].tile;
+            assert_eq!(st.clicked(&ui, row), Some(ContainerTile::Row(side, 0)));
+        }
+    }
+
+    #[test]
+    fn unloading_hovered_arrow_with_queued_click_clears_stale_pointer_state() {
+        use fnv_ui::input::{no_measure, Input, Pointer};
+        let mut ui = menu_with_arrow_targets();
+        let mut st = ContainerTiles::default();
+        frame(&mut ui, &snapshot(&[], &[], Side::Player, 0), &mut st);
+        let (path, _, _, at) = FILTER_ARROWS[0];
+        let arrow = ui.find_tile(path).unwrap();
+        let menus = [st.menu.unwrap()];
+        let hover = Input { at: Some(at), ..Default::default() };
+        let mut pointer = Pointer::default();
+        pointer.step(&mut ui, &menus, &hover, &no_measure);
+        assert_eq!(pointer.active(&ui), Some(arrow));
+        pointer.script_click(&mut ui, arrow);
+        assert!(pointer.pending());
+
+        ui.unload_tile(arrow);
+        assert_eq!(built(&ui), Tiled::Yes);
+        let report = pointer.step(&mut ui, &menus, &hover, &no_measure);
+        assert_eq!(pointer.active(&ui), None);
+        assert!(!pointer.pending());
+        assert_eq!(report.clicks.len(), 1);
+        assert_eq!(st.clicked(&ui, report.clicks[0].tile), None);
+    }
+
+    #[test]
+    fn missing_barter_filter_arrow_still_rejects_tiled_barter() {
+        use super::super::barter_menu;
+        let mut ui = barter_menu::tests::fixture(|xml| xml);
+        let path = "BarterMenu/NOGLOW_BRANCH/BM_ItemsRect/BM_Items_LeftFilterArrow";
+        assert_eq!(barter_menu::built(&ui), Tiled::Yes);
+        let arrow = ui.find_tile(path).unwrap();
+        ui.unload_tile(arrow);
+        assert_eq!(barter_menu::built(&ui), Tiled::No(format!("{path} missing")));
+    }
+
     #[test]
     fn missing_template_child_falls_back() {
         assert_eq!(built(&menu()), Tiled::Yes);
         for (name, missing) in [
             ("CM_ExitButton", EXIT),
+            ("CM_TakeAllButton", TAKE_ALL),
             ("CM_Items_CapsLabel", WEIGHT),
             ("CM_ArrowIcon", ARROW),
             ("CM_ItemsTitle", TITLES[1]),

@@ -1157,11 +1157,14 @@ As built (`nvf_play::occlusion`, the decoders in `nvf_play::sfx`):
   are heard from the activator's speaker). Sounds at the listener, interface sounds,
   background loops, music and 2D lines have no place and are untouched.
 - **Rays**: from the eye of the nearer listener (the player, or split screen's second
-  one) to 4 points: the sound's place lifted 16 units (so the floor under a footstep
-  does not hide it), and that point moved 40 units to either side and up, across the
-  line from the eye. Each ray stops 48 units short of its point, so the sound's own door
-  or the wall a shot hit does not hide it. The share of the rays stopped (0, ¼ … 1) is
-  the sound's muffle. They meet walls, floors, terrain, doors and the other static and
+  one) to 3 points: the sound's place, and that place moved 40 units to either side,
+  level and across the line from the eye. Each ray stops 48 units short of its point, so
+  the sound's own door, the wall a shot hit, the floor under a footstep or the ceiling a
+  fan hangs from does not hide it. No point is moved up or down: a first build aimed 16
+  units above each sound and one ray higher still, and a ceiling fan in Doc Mitchell's
+  house read as wholly blocked from inside its own room, the rays grazing the ceiling
+  [observed: smoke run, 2026-12-05]. The share of the rays stopped (0, ⅓, ⅔, 1) is the
+  sound's muffle. They meet walls, floors, terrain, doors and the other static and
   animated-static layers, props and glass (Transparent); not actors, bodies physics
   moves, clutter, weapons, projectiles, debris, shell casings, trees, small transparent
   objects, water, triggers or invisible walls (`occlusion::sound_filter`).
@@ -1170,7 +1173,7 @@ As built (`nvf_play::occlusion`, the decoders in `nvf_play::sfx`):
   every sound of the frame has started and been panned, before the output takes them, so
   a shot behind a wall is muffled from its first sample.
 - **The sound**: the decoder eases its muffle `k` toward the target by at most a whole
-  unit in 150 ms (slower than the pan's 20 ms: the rays' quarter steps glide, a door
+  unit in 150 ms (slower than the pan's 20 ms: the rays' steps of a third glide, a door
   frame passing fades); its first frame takes the target as it is. The mono sample `x`,
   after the voice filter and before the pan gains, plays as
   `(x + k (low(x) − x)) (1 − 0.7 k)`, `low` a one-pole low-pass at 1 kHz: a wholly muffled

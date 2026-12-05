@@ -14,11 +14,14 @@
 //!   place and are not touched. Callers outside `SoundAt` hand their sounds in each frame
 //!   with [`Occlusion::track`].
 //! - **The rays** ([`blocked_share`]): from the eye of the nearer listener (the player, or
-//!   split screen's second one) to [`RAYS`] points around the sound: its place lifted by
-//!   [`LIFT`], and that point moved [`SPREAD`] to either side and up, across the line to it,
-//!   so a sound half behind a door frame is half muffled, not on or off. Each ray stops
-//!   [`END_GAP`] short of its point, so the sound's own object (a door, the wall a shot
-//!   hit) does not hide it. What they meet ([`sound_filter`]): walls, floors, terrain,
+//!   split screen's second one) to [`RAYS`] points: the sound's place, and that place
+//!   moved [`SPREAD`] to either side, level and across the line to it, so a sound half
+//!   behind a door frame is partly muffled, not on or off. Each ray stops [`END_GAP`]
+//!   short of its point, so the sound's own object (a door, the wall a shot hit, the
+//!   floor under a footstep, the ceiling a fan hangs from) does not hide it. No point is
+//!   moved up or down: one moved above a ceiling fan, or under a footstep, lies in the
+//!   ceiling or floor, and its ray grazes that surface from far off (seen in Doc Mitchell's
+//!   house, #6028). What they meet ([`sound_filter`]): walls, floors, terrain,
 //!   doors and other fixed or moved-by-script objects, and glass; not actors, loose
 //!   objects that physics moves, clutter, weapons, debris, trees, water, triggers or
 //!   invisible walls.
@@ -45,13 +48,11 @@ use crate::player::Player;
 use crate::sfx::{Pan, SecondListener, SfxSettings, SoundAt};
 
 /// Rays cast for a place [design].
-pub const RAYS: usize = 4;
-/// How far the outer rays' points lie from the middle one, game units (about 0.6 m)
-/// [design].
+pub const RAYS: usize = 3;
+/// How far the side rays' points lie from the sound's place, game units (about 0.6 m);
+/// less than [`END_GAP`], so a side point pushed into the wall beside a sound is not
+/// reached [design].
 pub const SPREAD: f32 = 40.0;
-/// How far above its place a sound is aimed at, game units, so a sound on the floor (a
-/// footstep, a dropped item) is not hidden by the floor it is on [design].
-pub const LIFT: f32 = 16.0;
 /// How far short of its point each ray stops, game units (about 0.7 m) [design].
 pub const END_GAP: f32 = 48.0;
 /// How old a place's check may be before it is cast again, seconds (10 a second) [design].
@@ -106,15 +107,13 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 /// The points the rays to a sound at `at` heard from `eye` aim at (see the module notes):
-/// the lifted place first, then to its sides and above it, across the line from the eye.
+/// the place first, then to either side of it, level and across the line from the eye.
 pub fn ray_points(eye: [f32; 3], at: [f32; 3]) -> [[f32; 3]; RAYS] {
-    let mid = [at[0], at[1], at[2] + LIFT];
-    let dir = unit(sub(mid, eye)).unwrap_or([1.0, 0.0, 0.0]);
+    let dir = unit(sub(at, eye)).unwrap_or([1.0, 0.0, 0.0]);
     // Across the line, level; straight up or down the line, east.
     let side = unit(cross(dir, [0.0, 0.0, 1.0])).unwrap_or([1.0, 0.0, 0.0]);
-    let up = unit(cross(side, dir)).unwrap_or([0.0, 0.0, 1.0]);
-    let at_off = |v: [f32; 3], k: f32| [mid[0] + v[0] * k, mid[1] + v[1] * k, mid[2] + v[2] * k];
-    [mid, at_off(side, SPREAD), at_off(side, -SPREAD), at_off(up, SPREAD)]
+    let at_off = |k: f32| [at[0] + side[0] * k, at[1] + side[1] * k, at[2] + side[2] * k];
+    [at, at_off(SPREAD), at_off(-SPREAD)]
 }
 
 /// The share of the rays from `eye` to a sound at `at` that something stops before
@@ -132,8 +131,9 @@ pub fn blocked_share(q: &Queries<'_>, filter: &Filter, eye: [f32; 3], at: [f32; 
             continue;
         }
         cast += 1;
-        if q.ray(eye, v, reach, filter).is_some() {
+        if let Some(h) = q.ray(eye, v, reach, filter) {
             blocked += 1;
+            debug!("occlusion: ray to {p:?} from {eye:?} stopped at {:.0} of {reach:.0} units by {:?}", h.distance, h.owner);
         }
     }
     (blocked as f32 / RAYS as f32, cast)
@@ -264,19 +264,54 @@ mod tests {
     use fnv_phys::{PhysParams, PhysWorld};
 
     #[test]
-    fn the_points_lie_around_the_lifted_place_across_the_line() {
-        let pts = ray_points([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]);
-        assert_eq!(pts[0], [1000.0, 0.0, LIFT]);
-        // Looking east: the sides are north and south, the last above.
-        for p in &pts[1..3] {
-            assert!((p[0] - 1000.0).abs() < 1e-3 && (p[1].abs() - SPREAD).abs() < 1e-3 && (p[2] - LIFT).abs() < 1e-3, "{p:?}");
+    fn the_points_lie_at_the_place_and_level_to_its_sides() {
+        // Looking east and up at a sound: the sides are north and south, at its height.
+        let pts = ray_points([0.0, 0.0, 0.0], [1000.0, 0.0, 300.0]);
+        assert_eq!(pts[0], [1000.0, 0.0, 300.0]);
+        for p in &pts[1..] {
+            assert!((p[0] - 1000.0).abs() < 1e-3 && (p[1].abs() - SPREAD).abs() < 1e-3 && (p[2] - 300.0).abs() < 1e-3, "{p:?}");
         }
         assert!(pts[1][1] * pts[2][1] < 0.0, "one to each side");
-        assert!((pts[3][2] - (LIFT + SPREAD)).abs() < 1e-2, "{:?}", pts[3]);
-        // Straight down onto the sound: still four distinct points.
+        // Straight down onto the sound: still distinct points.
         let down = ray_points([0.0, 0.0, 500.0], [0.0, 0.0, 0.0]);
         assert!(down.iter().all(|p| p.iter().all(|c| c.is_finite())));
         assert_ne!(down[1], down[2]);
+    }
+
+    /// A static slab: a floor or ceiling, x and y -1000 to 1000, z `top` - 20 to `top`.
+    fn slab(w: &mut PhysWorld, id: u32, top: f32) {
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        let o = CollisionObject {
+            node: None,
+            node_block: 0,
+            node_transform: Iso::IDENTITY,
+            body_transform: Iso::IDENTITY,
+            motion: Motion::Static,
+            layer: layers::STATIC,
+            mass: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            shape: Shape::Box { half_extents: [1000.0, 1000.0, 10.0] }.into(),
+            shell: 0.0,
+            material: None,
+            wind: false,
+        };
+        w.add_ref(&fnv_phys::RefPose { form_id: id, position: [0.0, 0.0, top - 10.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 }, &[o]);
+    }
+
+    #[test]
+    fn a_ceiling_fan_and_a_footstep_in_the_room_are_open() {
+        // A room: floor at 0, ceiling from 256 up; the eye at 150 at one end.
+        let mut w = PhysWorld::new(PhysParams::default());
+        slab(&mut w, 1, 0.0);
+        slab(&mut w, 2, 276.0);
+        let filter = sound_filter();
+        let q = w.queries_no_hitvol();
+        let eye = [0.0, 0.0, 150.0];
+        // A fan on the ceiling 750 units away (the case seen in Doc Mitchell's house).
+        assert_eq!(blocked_share(&q, &filter, eye, [0.0, 750.0, 255.0]).0, 0.0);
+        // A footstep on the floor.
+        assert_eq!(blocked_share(&q, &filter, eye, [400.0, 300.0, 0.0]).0, 0.0);
     }
 
     /// A static wall across the x axis: x 490 to 510, y -400 to 400, z -300 to 500.

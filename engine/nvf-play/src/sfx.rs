@@ -449,7 +449,7 @@ impl SoundAt {
 pub const PAN_EASE: Duration = Duration::from_millis(20);
 
 /// How long a sound's muffle ([`Pan::muffle`], [`crate::occlusion`]) takes to move a
-/// whole unit [design: slower than the pan, so the rays' steps of a quarter, ten times a
+/// whole unit [design: slower than the pan, so the rays' steps of a third, ten times a
 /// second, glide into one another and a sound passing a door frame fades].
 pub const MUFFLE_EASE: Duration = Duration::from_millis(150);
 /// The corner of the low-pass a wholly muffled sound plays through, Hz [design]: the

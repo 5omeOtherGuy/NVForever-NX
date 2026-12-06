@@ -58,7 +58,8 @@ pub const OFFERS_EVERY: f32 = 1.0;
 pub const MAX_LED: usize = 24;
 pub const MAX_PERKS: usize = 24;
 pub const MAX_OFFERS: usize = 16;
-/// The most values one [`Msg::Stats`] carries (S.P.E.C.I.A.L., karma and the skills: 23).
+/// The most values one [`Msg::Stats`] carries (S.P.E.C.I.A.L., karma and the skills: 23)
+/// [design: room beyond the 23 for a few more].
 pub const MAX_STATS: usize = 40;
 /// Seconds the host waits for a guest's game to say it spent the stimpak [design].
 pub const SPEND_WAIT: f32 = 5.0;

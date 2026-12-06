@@ -2323,8 +2323,70 @@ fn start_menu_frames(rt: &mut Runtime) {
         }
         rt.game.ui_tree.update();
     }
-    rt.game.came_through_start_menu(START_MENU_FRAMES, 1.0 / 60.0);
-    info!("scripts: the start menu's MenuMode 1013 blocks ran {START_MENU_FRAMES} frames before the game, as under the original's main menu");
+    let progress = std::sync::Arc::new(fnv_game::start_frames::StartFramesProgress::default());
+    let watchdog = start_menu_watchdog(progress.clone());
+    let report = rt.game.came_through_start_menu_within(START_MENU_FRAMES, 1.0 / 60.0, START_MENU_LIMIT, Some(progress));
+    // Ends the watchdog: its channel closes.
+    drop(watchdog);
+    let slowest = slowest_line(&report.slowest);
+    if report.cut_short {
+        warn!(
+            "scripts: the start menu's MenuMode 1013 blocks stopped after {} of {} frames before the game: they took {:.1} s, over the limit of {} s (a mod's menu timer may not have run out, so an MCM mod can be missing from MCM's list); slowest: {slowest}",
+            report.ran,
+            report.asked,
+            report.elapsed.as_secs_f64(),
+            START_MENU_LIMIT.as_secs()
+        );
+    } else {
+        info!("scripts: the start menu's MenuMode 1013 blocks ran {START_MENU_FRAMES} frames before the game, as under the original's main menu, in {:.2} s; slowest: {slowest}", report.elapsed.as_secs_f64());
+    }
+}
+
+/// How long the start menu's frames may run in all before the rest are skipped (#6102):
+/// a mod list's 60 frames ran far longer than any measured, and froze a load [observed: a
+/// player's 0.9.1 log, 2026-12-06] [design: 10 s, many times what the frames take].
+const START_MENU_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long one script of the start menu's frames runs before the watchdog names it, and
+/// how often it names it again while it still runs [design].
+const START_MENU_STUCK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A thread that names a script of the start menu's frames that has run longer than
+/// [`START_MENU_STUCK`] (#6102): a script that never returns stops the time limit from
+/// being checked, and the log then still says which it is. It ends when the returned
+/// sender is dropped.
+fn start_menu_watchdog(progress: std::sync::Arc<fnv_game::start_frames::StartFramesProgress>) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new().name("start-menu-watchdog".into()).spawn(move || {
+        let mut told: Option<(fnv_sim::FormId, u32, std::time::Instant)> = None;
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            let Some(r) = progress.running() else { continue };
+            let ran = r.since.elapsed();
+            if ran < START_MENU_STUCK {
+                continue;
+            }
+            let again = match told {
+                Some((s, f, at)) if s == r.script && f == r.frame => at.elapsed() >= START_MENU_STUCK * 2,
+                _ => true,
+            };
+            if again {
+                warn!("scripts: the start menu's frames before the game: {} has run for {:.0} s in frame {} and has not returned (a mod's script that never ends freezes the load; issue #6102)", r.label, ran.as_secs_f64(), r.frame);
+                told = Some((r.script, r.frame, std::time::Instant::now()));
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        warn!("scripts: no watchdog for the start menu's frames: {e}");
+    }
+    tx
+}
+
+/// The slowest scripts of the start menu's frames, for the log.
+fn slowest_line(slowest: &[(fnv_sim::FormId, std::sync::Arc<str>, std::time::Duration)]) -> String {
+    if slowest.is_empty() {
+        return "none ran".into();
+    }
+    slowest.iter().map(|(_, label, d)| format!("{label} {:.1} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
 }
 
 /// One frame of scripts, then their effects.
@@ -3641,3 +3703,19 @@ mod clearance_tests;
 
 #[cfg(test)]
 mod window_size_restore_tests;
+
+#[cfg(test)]
+mod start_menu_frames_tests {
+    use super::slowest_line;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn the_slowest_scripts_read_in_order_with_their_time() {
+        assert_eq!(slowest_line(&[]), "none ran");
+        let a: Arc<str> = Arc::from("McmQuest (01000ADA) in Mod.esp");
+        let b: Arc<str> = Arc::from("Other (02000800) in Other.esp");
+        let line = slowest_line(&[(fnv_sim::FormId(0x0100_0ADA), a, Duration::from_micros(12_500)), (fnv_sim::FormId(0x0200_0800), b, Duration::from_micros(300))]);
+        assert_eq!(line, "McmQuest (01000ADA) in Mod.esp 12.5 ms, Other (02000800) in Other.esp 0.3 ms");
+    }
+}

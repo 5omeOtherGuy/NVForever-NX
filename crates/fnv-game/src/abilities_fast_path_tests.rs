@@ -163,21 +163,16 @@ fn game(f: &Fixture) -> Game<'_> {
     Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() })
 }
 
-/// Reference oracle matching the pre-cache `effects_actors` definition verbatim.
+/// Scan all placements and created actors using the pre-cache inclusion rules.
 fn reference_effects_actors(g: &Game<'_>) -> BTreeSet<FormId> {
-    let placed = g.world.placed;
-    let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
-    let mut actors: BTreeSet<FormId> = g.loaded_cells.iter().filter_map(|c| placed.by_cell.get(c)).flatten().copied().filter(is_actor).collect();
-    actors.extend(g.moved.iter().filter(|r| is_actor(r)));
-    actors.extend(g.created_actors());
-    actors.extend(
-        g.extra
-            .iter()
-            .filter(|(r, e)| e.current_package.is_some() && is_actor(r))
-            .map(|(r, _)| *r)
-            .filter(|r| g.cell_of(*r).is_some_and(|c| g.loaded_cells.contains(&c))),
-    );
-    actors.retain(|r| g.effects_loaded(*r));
+    let mut actors: BTreeSet<FormId> = g.world.placed.refs.iter().filter_map(|(&r, p)| {
+        (matches!(&p.sig, b"ACHR" | b"ACRE")
+            && (p.cell.is_some_and(|c| g.loaded_cells.contains(&c))
+                || g.moved.contains(&r)
+                || g.extra.get(&r).is_some_and(|e| e.current_package.is_some()))
+            && g.effects_loaded(r)).then_some(r)
+    }).collect();
+    actors.extend(g.created_actors().into_iter().filter(|&r| g.effects_loaded(r)));
     actors.insert(FormId::PLAYER_REF);
     actors.extend(g.effects.iter().filter(|e| e.worn.is_some() || g.is_ability_effect(e)).map(|e| e.target));
     actors.extend(g.extra.iter().filter(|(_, x)| !x.dispelled.is_empty()).map(|(r, _)| *r));
@@ -310,4 +305,49 @@ fn effects_actors_incremental_cache_matches_oracle_across_relocation_creation_an
     let got = g.effects_actors();
     assert_eq!(got, reference_effects_actors(&g));
     assert!(got.contains(&ACTOR_A) && !got.contains(&ACTOR_B));
+}
+
+#[test]
+fn actor_cell_buckets_match_full_scan_as_cells_and_presence_change() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.loaded_cells.insert(CELL_A);
+    let spawned = g.world.place(NPC_BASE, Some(CELL_B), [0.0; 3], [0.0; 3], 1).unwrap();
+    let item = g.world.place(HAT_PLAIN, Some(CELL_A), [0.0; 3], [0.0; 3], 1).unwrap();
+    let check = |g: &mut Game<'_>, actor, included| {
+        let actual = g.effects_actors();
+        assert_eq!(actual, reference_effects_actors(g));
+        assert_eq!(actual.contains(&actor), included);
+    };
+
+    check(&mut g, item, false);
+    check(&mut g, spawned, false);
+    g.world.get(spawned).unwrap().cell = Some(CELL_A);
+    check(&mut g, spawned, true);
+    g.world.get(spawned).unwrap().cell = None;
+    check(&mut g, spawned, false);
+    g.world.get(spawned).unwrap().cell = Some(CELL_B);
+    check(&mut g, spawned, false);
+    g.loaded_cells = BTreeSet::from([CELL_B]);
+    check(&mut g, spawned, true);
+    g.world.set_enabled(spawned, false).unwrap();
+    check(&mut g, spawned, false);
+    g.world.set_enabled(spawned, true).unwrap();
+    check(&mut g, spawned, true);
+    g.world.set_deleted(spawned, true).unwrap();
+    check(&mut g, spawned, false);
+    g.world.set_deleted(spawned, false).unwrap();
+    check(&mut g, spawned, true);
+
+    g.loaded_cells = BTreeSet::from([CELL_A]);
+    g.world.get(ACTOR_B).unwrap().cell = Some(CELL_A);
+    check(&mut g, ACTOR_B, false);
+    g.extra.entry(ACTOR_B).or_default().current_package = Some(PKG);
+    check(&mut g, ACTOR_B, true);
+    g.world.get(ACTOR_B).unwrap().cell = Some(CELL_B);
+    check(&mut g, ACTOR_B, false);
+    g.loaded_cells = BTreeSet::from([CELL_B]);
+    check(&mut g, ACTOR_B, true);
+    g.extra.get_mut(&ACTOR_B).unwrap().current_package = None;
+    check(&mut g, ACTOR_B, true);
 }

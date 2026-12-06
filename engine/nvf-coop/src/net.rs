@@ -88,7 +88,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
 /// 188 adds the host's extra-games choice to the reliable effects
-/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack.
+/// ([`crate::repl::Effect::Games`], tag 12), which an older guest cannot unpack.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),

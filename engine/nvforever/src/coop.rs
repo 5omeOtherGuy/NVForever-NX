@@ -598,8 +598,10 @@ impl Plugin for CoopPlugin {
                     .after(nvf_play::PlaySet::Physics),
             )
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
+            .add_systems(Update, hold_from_peers.before(nvf_play::PlaySet::Input))
             .add_systems(Update, (track_place, hand_over_on_load))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)))
+            .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
             // On the slide marker before the camera is placed, so the frame shows its view.
@@ -608,7 +610,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
-            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
+            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
             .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
     }
 }
@@ -1063,6 +1065,9 @@ impl FormCheck for HostForms {
     fn item(&self, form: u32) -> bool {
         self.sig(form).is_some_and(|s| ITEM_SIGS.contains(&s))
     }
+    fn explosion(&self, form: u32) -> bool {
+        self.sig(form) == Some(*b"EXPL")
+    }
     fn actor(&self, reference: u32) -> bool {
         // By the placed reference's own signature: ACHR and ACRE, whatever the base is (an
         // NPC_ or CREA, or a leveled LVLN or LVLC, which is most generic NPCs and creatures).
@@ -1443,6 +1448,8 @@ struct Peer {
     /// Every body of this player in the world is taken away before it is drawn again
     /// ([`Peer::undraw`]).
     purge: bool,
+    /// Whether its stand-in was last drawn moving (for the log line when that changes).
+    was_moving: bool,
     /// Down: where its puppet's body lies here (pelvis, game space; [`revive`]).
     body: Option<[f32; 3]>,
     /// Revived: its puppet getting up from where the body lay ([`revive`]).
@@ -1477,11 +1484,12 @@ impl Peer {
         self.samples.back().map(|&(_, s)| s)
     }
 
-    /// The pose to draw at `t`: blended between the states either side of it.
+    /// The pose to draw at `t`: blended between the states either side of it. Moving: at
+    /// more than [`MOVING_SPEED`] between them.
     fn pose(&self, t: f32) -> Option<(Place, [f32; 3], f32, bool)> {
         let last = self.samples.back()?.1;
         let i = self.samples.iter().position(|(at, _)| *at > t);
-        let (a, b, f) = match i {
+        let (a, b, f, gap) = match i {
             None => return Some((last.place, last.feet, last.yaw, false)),
             Some(0) => {
                 let s = self.samples[0].1;
@@ -1490,7 +1498,7 @@ impl Peer {
             Some(i) => {
                 let (ta, a) = self.samples[i - 1];
                 let (tb, b) = self.samples[i];
-                (a, b, ((t - ta) / (tb - ta).max(1e-4)).clamp(0.0, 1.0))
+                (a, b, ((t - ta) / (tb - ta).max(1e-4)).clamp(0.0, 1.0), tb - ta)
             }
         };
         if a.place != b.place {
@@ -1498,10 +1506,23 @@ impl Peer {
         }
         let feet = std::array::from_fn(|k| a.feet[k] + (b.feet[k] - a.feet[k]) * f);
         let turn = (b.yaw - a.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        let moved = (0..3).map(|k| (b.feet[k] - a.feet[k]).powi(2)).sum::<f32>() > 0.25;
-        Some((b.place, feet, a.yaw + turn * f, moved && !self.lost))
+        // Moving is a speed, not a step: a player standing still shifts a unit or two
+        // between states (a slope, the body settling), which is no walking, and a
+        // stand-in that took it for one ran on the spot [design: a walk is over a hundred
+        // units a second; [`MOVING_SPEED`] is well under it].
+        let gap = gap.max(MIN_GAP);
+        let speed = (0..3).map(|k| (b.feet[k] - a.feet[k]).powi(2)).sum::<f32>().sqrt() / gap;
+        Some((b.place, feet, a.yaw + turn * f, speed > MOVING_SPEED && !self.lost))
     }
 }
+
+/// The speed (units a second) from which a player between two states counts as moving.
+const MOVING_SPEED: f32 = 45.0;
+
+/// The shortest gap between two states a speed is judged over: a hitch can land two
+/// states a frame apart, and a settle of a fraction of a unit over it would read as a run
+/// (about half a send interval).
+const MIN_GAP: f32 = 0.025;
 
 /// The other players for the crosshair's revive and the downed screen
 /// (`nvf_play::coop_mates`): empty outside co-op.
@@ -1547,10 +1568,40 @@ struct Doing<'w> {
     /// The furniture holding the player (`nvf_play::furniture`).
     seat: Option<Res<'w, nvf_play::furniture::PlayerSeat>>,
     knockdown: Option<Res<'w, crate::player_knockdown::PlayerKnockdown>>,
+    /// Whether the pause menu is open, and the views that are not menus.
+    paused: Option<Res<'w, nvf_play::pause::Paused>>,
+    free_cam: Option<Res<'w, nvf_play::free_cam::FreeCam>>,
+    photo: Option<Res<'w, nvf_play::photo_mode::PhotoMode>>,
     /// This player's Pip-Boy: up or not goes out in its state (the others raise its puppet's arm).
     pipboy: Option<Res<'w, nvf_play::pipboy::PipBoy>>,
     /// The emote this player plays (`emote_play`).
     emote: Option<Res<'w, crate::emote_play::LocalEmote>>,
+}
+
+/// This player is in a menu, the pause menu or a conversation (not photo mode or the free
+/// camera, which never stop the shared world): [`nvf_play::coop_hold::in_menu`].
+fn local_in_menu(doing: &Doing, state: Option<PlayState>) -> bool {
+    let view_only = doing.free_cam.as_deref().is_some_and(|f| f.holds_world()) || doing.photo.as_deref().is_some_and(|p| p.on);
+    nvf_play::coop_hold::in_menu(doing.paused.as_deref().is_some_and(|p| p.0), state.unwrap_or(PlayState::Playing), view_only)
+}
+
+/// What the other players are doing, for the shared world's pause (`nvf_play::coop_hold`):
+/// each present player's last state says whether it is in a menu. Before the scripts, so the
+/// frame's game time and clocks follow it.
+fn hold_from_peers(coop: Res<Coop>, state: Option<Res<State<PlayState>>>, doing: Doing, mut hold: ResMut<nvf_play::coop_hold::CoopHold>, mut last: Local<nvf_play::coop_hold::CoopHold>) {
+    let others: Vec<bool> = if coop.link.is_some() {
+        coop.peers.values().filter(|p| !p.lost).filter_map(|p| p.samples.back()).map(|(_, s)| s.more & net::more_flag::IN_MENU != 0).collect()
+    } else {
+        Vec::new()
+    };
+    let now = nvf_play::coop_hold::CoopHold::of(&others, local_in_menu(&doing, state.as_deref().map(|s| *s.get())));
+    if now != *hold {
+        *hold = now;
+    }
+    if now != *last {
+        info!("co-op: pause state: {} other player(s) present, {} in play, this player {} a menu: the world {}", others.len(), others.iter().filter(|m| !**m).count(), if now.me_in_menu { "in" } else { "not in" }, if now.all_paused() { "is paused for all" } else { "runs" });
+        *last = now;
+    }
 }
 
 /// This player's state, for the others: where it is, what it holds and wears, what it
@@ -1601,6 +1652,13 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     s.pipboy = if doing.pipboy.as_deref().is_some_and(|p| p.open()) { PIPBOY_UP } else { 0 };
     if doing.phys.as_ref().and_then(|p| p.player.as_ref()).is_some_and(|c| c.swimming) {
         s.more |= net::more_flag::SWIMMING;
+    }
+    if local_in_menu(&doing, state.as_deref().map(|s| *s.get())) {
+        s.more |= net::more_flag::IN_MENU;
+    }
+    // Whether this player has Meltdown: the host's stand-in for it holds no perks, so the host asks the state.
+    if doing.script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.holds_entry_point(FormId::PLAYER_REF, fnv_game::perks::HAS_MELTDOWN)) {
+        s.more |= net::more_flag::MELTDOWN;
     }
     let worn = match (doing.actor_world.as_deref(), doing.sim.as_deref()) {
         (Some(w), Some(sim)) => Equipment::of(w, Some(&sim.world), FormId::PLAYER_REF.0),
@@ -2173,7 +2231,7 @@ fn take_events(
                     if let (Some(h), Some(rt)) = (guest_hours_passed(ahead, steady), rt.as_deref_mut()) {
                         let p = nvf_play::script::with_world(rt, sim, |rt| rt.game.pass_hours(h, false));
                         let needs: Vec<String> = p.needs.iter().map(|&(c, a, b)| format!("{c}: {a:.0} -> {b:.0}")).collect();
-                        info!("co-op: the host's clock went {h:.2} h ahead (a wait, a sleep or a fast travel): they pass for this player too; needs {}", needs.join(", "));
+                        info!("co-op: the host's clock went {h:.2} h ahead (a wait or a sleep): they pass for this player too; needs {}", needs.join(", "));
                     }
                 }
             }
@@ -2372,6 +2430,10 @@ fn draw(
         let base = PLAYER_BASE;
         let who = Who { reference, base, creature: false, scale: 1.0, strafe: true, air: newest.has(flag::AIR), jumped: false, at_once: false };
         let sim_world = sim.as_deref().map(|s| &s.world);
+        if moving != p.was_moving {
+            p.was_moving = moving;
+            info!("co-op: {}'s stand-in {} at ({:.0}, {:.0}, {:.0})", label(id, &p.name), if moving { "moves" } else { "stands" }, feet[0], feet[1], feet[2]);
+        }
         if let Err(e) = show_actor(&mut commands, world_root, visible, actor_world.as_deref(), sim_world, &mut ahead, &mut stats, &mut parts, &mut models, &roots, &mut actors, who, (&mut p.spawned, &mut p.root), (feet, yaw), moving, dt) {
             warn!("co-op: {} cannot be drawn as {base:#010X}: {e}", label(id, &p.name));
             p.failed = true;
@@ -2467,7 +2529,7 @@ fn stand_ins(
     actor_world: Option<Res<ActorWorld>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
-    (mut stats, main_menu, mut peer_actors): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<ResMut<nvf_play::coop_downed::CoopPeerActors>>),
+    (mut stats, main_menu, mut peer_actors, mut meltdown): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<ResMut<nvf_play::coop_downed::CoopPeerActors>>, Option<ResMut<nvf_play::coop_downed::CoopMeltdown>>),
 ) {
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let coop = &mut *coop;
@@ -2486,6 +2548,13 @@ fn stand_ins(
         let want: BTreeMap<u8, FormId> = if host { coop.peers.iter().filter_map(|(&id, p)| Some((id, p.actor?))).collect() } else { BTreeMap::new() };
         if pa.0 != want {
             pa.0 = want;
+        }
+    }
+    // The guests with Meltdown, by their stand-ins (`nvf_play::combat`'s Meltdown asks).
+    if let Some(m) = meltdown.as_deref_mut() {
+        let want: std::collections::BTreeSet<FormId> = if host { coop.peers.values().filter_map(|p| Some((p.actor?, p.samples.back()?.1.more))).filter(|(_, more)| more & net::more_flag::MELTDOWN != 0).map(|(a, _)| a).collect() } else { Default::default() };
+        if m.0 != want {
+            m.0 = want;
         }
     }
     if !host {
@@ -3334,8 +3403,8 @@ fn shot_sound(sfx: Option<&Sfx>, listener: Option<&Player>, second: Option<&Seco
 /// A guest's hours passed with the host's clock: those it went `ahead` (from
 /// [`take_clock`]) once they are at least [`CLOCK_JUMP`] and the clock was heard steadily
 /// before (`steady`: not the first clock of a join, whose difference is the guest's own
-/// save's time), at most [`CLOCK_JUMP_MAX`]. The host's wait, sleep or fast travel moves
-/// the clock, and the hours count for every player's effects and Hardcore needs, each
+/// save's time), at most [`CLOCK_JUMP_MAX`]. The host's wait or sleep moves
+/// the clock (a fast travel does not in a co-op game, `nvf_play::pipboy::data::travel::trip_hours`), and the hours count for every player's effects and Hardcore needs, each
 /// on its own character: only the one who slept recovers from sleep (before, a guest's needs never saw the host's hours, and the host's 8 hours slept left a guest's needs where they were [observed: buckallobill, in game, FNV 1.4.0.525])
 /// [design: the original has one player; its waits raise the needs hour by hour,
 /// `fnv_game::needs`]. A guest's own wait is pulled back by the host's clock and counts
@@ -3856,6 +3925,26 @@ fn peer_pipboys(coop: Res<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<
         })
         .collect();
     want.sort_unstable();
+    if out.0 != want {
+        out.0 = want;
+    }
+}
+
+/// The emote each other player plays, for their puppet here (`emote_play::puppets`): the
+/// state their last sample carries, for the players in this place that are neither lost nor
+/// down. A player with no emote (`id` 0) is left out, which ends theirs.
+fn peer_emotes(coop: Res<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<crate::emote_play::PeerEmotes>>) {
+    let Some(mut out) = out else { return };
+    let here = loc.as_deref().map(place_of);
+    let mut want: Vec<(u32, net::EmoteState)> = coop
+        .peers
+        .iter()
+        .filter_map(|(&id, p)| {
+            let s = p.samples.back().map(|&(_, s)| s)?;
+            (Some(s.place) == here && !p.lost && !s.has(flag::DOWN) && s.emote.id != 0).then(|| (p.reference(id), s.emote))
+        })
+        .collect();
+    want.sort_unstable_by_key(|(r, _)| *r);
     if out.0 != want {
         out.0 = want;
     }
@@ -4483,6 +4572,32 @@ mod tests {
         PlayerState { flags: flag::LIGHT, light: look, ..PlayerState::at(Place::Exterior(0xA001), [0.0, 0.0, 0.0], 0.0) }
     }
 
+    /// A stand-in moves its legs only for a player who moves: a shift of a unit or two
+    /// between states (at the send rate) is the body settling, a walk or a run is over
+    /// [`MOVING_SPEED`].
+    #[test]
+    fn a_player_standing_still_is_not_moving_but_a_walk_and_a_run_are() {
+        let at = |x: f32| PlayerState::at(Place::Exterior(0xA001), [x, 0.0, 0.0], 0.0);
+        let moving = |from: f32, to: f32, gap: f32| {
+            let mut p = Peer::default();
+            p.samples.push_back((0.0, at(from)));
+            p.samples.push_back((gap, at(to)));
+            p.pose(gap / 2.0).unwrap().3
+        };
+        let tick = 1.0 / net::SEND_HZ as f32;
+        assert!(!moving(0.0, 0.0, tick), "still");
+        assert!(!moving(0.0, 1.5, tick), "30 units a second at the send rate: settling, not walking");
+        assert!(!moving(0.0, 0.2, 0.005), "a hitch puts two states a frame apart: still settling");
+        assert!(moving(0.0, 5.0, tick), "100 units a second: a walk");
+        assert!(moving(0.0, 2.5, tick), "50 units a second: a sneaking walk");
+        assert!(moving(0.0, 10.0, tick), "200 units a second: a run");
+        let mut lost = Peer::default();
+        lost.samples.push_back((0.0, at(0.0)));
+        lost.samples.push_back((0.1, at(40.0)));
+        lost.lost = true;
+        assert!(!lost.pose(0.05).unwrap().3, "a player the link lost does not run on");
+    }
+
     /// The puppets whose players have their Pip-Boy up are the ones whose arms are raised:
     /// not one that is away, down, lost or has it down.
     #[test]
@@ -4508,6 +4623,41 @@ mod tests {
             assert!(wants(&app).is_empty(), "{not:?}");
         }
         set_peer(&mut app, Some(up));
+        app.update();
+        app.world_mut().resource_mut::<Coop>().peers.get_mut(&1).unwrap().lost = true;
+        app.update();
+        assert!(wants(&app).is_empty(), "lost");
+    }
+
+    /// A player's emote reaches their puppet's side (`PeerEmotes`) while they are here and
+    /// up, with the state they sent (clip time included), and is gone when they stop.
+    #[test]
+    fn a_players_emote_goes_to_their_puppet_here_only() {
+        let mut app = App::new();
+        app.init_resource::<crate::emote_play::PeerEmotes>();
+        app.insert_resource(Location { world: 0xA001, interior: None });
+        app.insert_resource(Coop::new("A".into()));
+        app.add_systems(Update, peer_emotes);
+        let sit = net::EmoteState { id: 3, variant: 0, phase: net::emote::STAY, step: 1, t: 2.5 };
+        let doing = PlayerState { emote: sit, ..PlayerState::at(Place::Exterior(0xA001), [0.0; 3], 0.0) };
+        let wants = |app: &App| app.world().resource::<crate::emote_play::PeerEmotes>().0.clone();
+        set_peer(&mut app, Some(doing));
+        app.update();
+        assert_eq!(wants(&app), vec![(PUPPET_REF + 1, sit)], "here and emoting: sent as it is");
+        let later = PlayerState { emote: net::EmoteState { t: 4.0, ..sit }, ..doing };
+        set_peer(&mut app, Some(later));
+        app.update();
+        assert_eq!(wants(&app)[0].1.t, 4.0, "the clip time follows");
+        for not in [
+            PlayerState { emote: net::EmoteState::default(), ..doing },
+            PlayerState { place: Place::Exterior(0xB002), ..doing },
+            PlayerState { flags: flag::DOWN, ..doing },
+        ] {
+            set_peer(&mut app, Some(not));
+            app.update();
+            assert!(wants(&app).is_empty(), "{not:?}");
+        }
+        set_peer(&mut app, Some(doing));
         app.update();
         app.world_mut().resource_mut::<Coop>().peers.get_mut(&1).unwrap().lost = true;
         app.update();
@@ -4564,7 +4714,7 @@ mod tests {
         assert_eq!(state_line(1, &s), "player 2 at worldspace 00001234 feet (-68375, 4801, 8700) yaw 90");
     }
 
-    /// The host's wait, sleep or fast travel is time passed for a guest; drift, a clock
+    /// The host's wait or sleep is time passed for a guest; drift, a clock
     /// set back and the first clock of a join are not.
     #[test]
     fn the_hosts_hours_pass_for_a_guest_but_not_a_join() {

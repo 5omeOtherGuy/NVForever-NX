@@ -630,16 +630,37 @@ pub(crate) fn black_over(fade: [f32; 4], f: f32) -> [f32; 4] {
     [fade[0] * keep, fade[1] * keep, fade[2] * keep, covered]
 }
 
-/// Base cinematic grade used before applying active `IMAD` modifiers: under Physical
-/// lighting outdoors, set aside the weather's tint, contrast and brightness (made for the
-/// display values, not linear light) while keeping its HDR values and letting gameplay
-/// modifiers (`effect`) compose cleanly.
+/// Base cinematic grade used before applying active `IMAD` modifiers. Under Physical
+/// lighting outdoors the weather's brightness is set aside: the physical sun, sky and
+/// exposure already set how bright the scene is, and the clear weather's 1.30 on top of
+/// them overshot the original's noon. Its tint, saturation and contrast stay: the grade
+/// runs after the tonemapper on display values under either lighting (imagespace.wesl),
+/// and without them clear midday came out grey with a deep blue sky where the original
+/// is warm brown under a pale one (#5502) [observed: Goodsprings at 12:06,
+/// NVWastelandClear, the parity lab's frame `goodsprings_noon`: the ground's saturation
+/// 0.24 against the original's 0.53, 0.54 with them]. Its HDR values stay; gameplay
+/// modifiers (`effect`) compose on top as before.
 fn effective_grade_base(base: fnv_world::imagespace::Cinematic, physical: bool, indoors: bool) -> fnv_world::imagespace::Cinematic {
     if physical && !indoors {
-        fnv_world::imagespace::Cinematic { hdr: base.hdr, ..fnv_world::imagespace::Cinematic::default() }
+        fnv_world::imagespace::Cinematic { brightness: fnv_world::imagespace::Cinematic::default().brightness, ..base }
     } else {
         base
     }
+}
+
+/// Combine a visual preset's `[post]` finish (`[warmth, vignette, film_grain]`) with Photo
+/// Mode's finish (`[warmth, vignette, film_grain, letterbox]`) for `ImageSpaceGrade.photo`.
+/// Zero inputs stay exact zero so Default is bit-identical.
+fn combine_post_look(preset: [f32; 3], photo: [f32; 4]) -> Vec4 {
+    if preset == [0.0; 3] {
+        return Vec4::from_array(photo);
+    }
+    Vec4::new(
+        (preset[0] + photo[0]).clamp(-1.0, 1.0),
+        (preset[1] + photo[1]).clamp(0.0, 1.0),
+        (preset[2] + photo[2]).clamp(0.0, 1.0),
+        photo[3],
+    )
 }
 
 /// Copy the sky's grade, with the modifiers on the screen, onto every graded camera.
@@ -658,7 +679,15 @@ pub(crate) fn update_grade(
         Option<Res<crate::death_cam::DeathCam>>,
         Option<Res<nvf_play::vats_mode::VatsMode>>,
     ),
-    (sim, aim, wheel, talk, creator, photo): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::weapon_wheel::WeaponWheel>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>, Option<Res<nvf_play::creator::CreatorMenu>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
+    (sim, aim, wheel, talk, creator, photo, tone_presets): (
+        Option<Res<nvf_play::sim::SimState>>,
+        Option<Res<nvf_play::aim_zoom::AimZoom>>,
+        Option<Res<nvf_play::weapon_wheel::WeaponWheel>>,
+        Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>,
+        Option<Res<nvf_play::creator::CreatorMenu>>,
+        Option<Res<nvf_play::photo_mode::PhotoMode>>,
+        Option<Res<crate::tone_presets::TonePresets>>,
+    ),
     mut mods: ResMut<ScreenModifiers>,
     mut grades: Query<(&mut ImageSpaceGrade, Has<LensGrade>)>,
     sounds: Option<ResMut<Messages<nvf_play::sfx::PlaySound>>>,
@@ -785,7 +814,12 @@ pub(crate) fn update_grade(
         dof_mode: Vec4::new(if dof.use_target { 1.0 } else { 0.0 }, f32::from(dof.flags), near.unwrap_or(1.0), 0.0),
         motion: Vec4::new(motion, near.map_or(0.0, |n| n / MOTION_SHARP), MOTION_MAX_REACH, 0.0),
         reproject: Mat4::IDENTITY,
-        photo: Vec4::from_array(photo.as_deref().map_or([0.0; 4], |p| p.finish())),
+        photo: combine_post_look(
+            tone_presets.as_deref().map_or([0.0; 3], |t| {
+                t.effective_for_scene_ref(creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio)).post.finish()
+            }),
+            photo.as_deref().map_or([0.0; 4], |p| p.finish()),
+        ),
         bokeh,
     };
     // A 3D scope's lens: a neutral grade with only the lens's modifiers on it.
@@ -1174,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_grade_base_neutralizes_exterior_wash_but_keeps_hdr_and_interiors() {
+    fn effective_grade_base_sets_aside_only_exterior_brightness_under_physical() {
         let mut hdr = Hdr::default();
         hdr.v[fnv_world::imagespace::HDR_TARGET_LUM] = 2.4;
         let base = fnv_world::imagespace::Cinematic {
@@ -1186,11 +1220,15 @@ mod tests {
             tint_amount: 0.35,
             hdr,
         };
+        // Outdoors under Physical lighting: the physical exposure owns the brightness;
+        // the weather's colour (tint, saturation, contrast) stays (#5502).
         let ext = effective_grade_base(base, true, false);
-        assert_eq!(ext.saturation, 1.0);
-        assert_eq!(ext.contrast, 1.0);
         assert_eq!(ext.brightness, 1.0);
-        assert_eq!(ext.tint_amount, 0.0);
+        assert_eq!(ext.saturation, 0.72);
+        assert_eq!(ext.contrast, 0.85);
+        assert_eq!(ext.contrast_avg_lum, 0.48);
+        assert_eq!(ext.tint, [0.85, 0.62, 0.31]);
+        assert_eq!(ext.tint_amount, 0.35);
         assert_eq!(ext.hdr.v[fnv_world::imagespace::HDR_TARGET_LUM], 2.4);
 
         let intr = effective_grade_base(base, true, true);
@@ -1200,6 +1238,20 @@ mod tests {
         let vanilla = effective_grade_base(base, false, false);
         assert_eq!(vanilla.tint_amount, 0.35);
         assert_eq!(vanilla.brightness, 1.12);
+    }
+
+    #[test]
+    fn combine_post_look_keeps_default_exact_and_layers_with_photo_mode() {
+        use super::combine_post_look;
+        assert_eq!(combine_post_look([0.0; 3], [0.0; 4]), Vec4::ZERO);
+        assert_eq!(combine_post_look([0.0; 3], [0.2, 0.3, 0.1, 2.39]), Vec4::new(0.2, 0.3, 0.1, 2.39));
+        let out = combine_post_look([0.15, 0.12, 0.04], [0.2, 0.1, 0.05, 1.85]);
+        assert!((out.x - 0.35).abs() < 1e-6);
+        assert!((out.y - 0.22).abs() < 1e-6);
+        assert!((out.z - 0.09).abs() < 1e-6);
+        assert_eq!(out.w, 1.85);
+        // Clamps to valid shader bounds.
+        assert_eq!(combine_post_look([0.8, 0.8, 0.8], [0.8, 0.8, 0.8, 0.0]), Vec4::new(1.0, 1.0, 1.0, 0.0));
     }
 }
 

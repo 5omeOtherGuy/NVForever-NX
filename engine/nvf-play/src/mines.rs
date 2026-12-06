@@ -376,7 +376,7 @@ pub(crate) fn tick(
                 let weapon = p.default_weapon;
                 match p.explodes() {
                     Some(e) => {
-                        c.mine_explodes(e, [pos[0], pos[1], pos[2] + DESTRUCTION_BLAST_HEIGHT], owner.zip(weapon));
+                        c.mine_goes_off(e, [pos[0], pos[1], pos[2] + DESTRUCTION_BLAST_HEIGHT], owner.zip(weapon));
                         info!("mines: mine {id} goes off");
                         // The player's tweak: the blast is an explosion event the actors
                         // near measure as any other, its owner whoever put the mine down,

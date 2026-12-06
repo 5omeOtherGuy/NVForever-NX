@@ -26,13 +26,13 @@ pub struct Paths {
 pub const SIDES: [Side; 2] = [Side::Container, Side::Player];
 
 /// [design] Check the paths and row children each adapter writes or reads.
-pub fn built(ui: &Ui, layout: &Paths, paths: Vec<String>, children: &[(&str, &str)]) -> Tiled {
+pub fn built(ui: &Ui, paths: Vec<String>, check_row: impl FnOnce() -> Tiled) -> Tiled {
     for path in &paths {
         if ui.find_tile(path).is_none() {
             return Tiled::No(format!("{path} missing"));
         }
     }
-    list::template_has(ui, layout.menu, layout.template, layout.row, children)
+    check_row()
 }
 
 /// A row as shown.

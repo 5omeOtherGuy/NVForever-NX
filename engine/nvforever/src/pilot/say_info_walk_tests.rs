@@ -163,6 +163,7 @@ fn with_speaker_on_mesh(closed: bool, mesh: Option<NavMeshRecord>, test: impl fo
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
+        combat: None,
         object_hits: None,
         dt: 0.0,
     };

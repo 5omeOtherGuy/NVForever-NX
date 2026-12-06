@@ -190,7 +190,7 @@ impl<'a> Game<'a> {
     }
 
     /// Whether `package`'s own conditions pass for `actor`, regardless of its schedule.
-    fn package_conditions_pass(&mut self, actor: FormId, package: FormId) -> bool {
+    pub fn package_conditions_pass(&mut self, actor: FormId, package: FormId) -> bool {
         let Some(def) = self.package_def(&package) else { return false };
         let target = self.package_target(actor, def);
         self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"))
@@ -278,9 +278,18 @@ impl<'a> Game<'a> {
         let e = self.extra.entry(actor).or_default();
         let old = e.current_package;
         if old == package {
+            if e.package_invalidated && package.is_some_and(|p| self.package_conditions_pass(actor, p)) {
+                if let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == package && e.package_invalidated) {
+                    e.package_invalidated = false;
+                    e.package_goal_met = false;
+                    e.package_relocated = false;
+                    e.ai_reset = true;
+                }
+            }
             return;
         }
         e.current_package = package;
+        e.package_invalidated = false;
         e.package_goal_met = false;
         e.package_relocated = false;
         if let Some(p) = package.filter(|p| self.package_def(p).is_some_and(|d| d.has(flags::ONCE_PER_DAY))) {
@@ -401,16 +410,22 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Finish an invalidated errand and let a later evaluation restart it if selected again.
+    pub fn finish_invalidated_package(&mut self, actor: FormId, package: FormId) {
+        let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == Some(package)) else { return };
+        e.package_invalidated = true;
+        self.package_goal_met(actor);
+    }
+
     /// Whether `package`'s type has a done state (`PackageType::has_done_state`); a
     /// package with no record counts as having one.
     pub fn package_has_done_state(&self, package: FormId) -> bool {
         self.package_def(&package).is_none_or(|d| d.ty.has_done_state())
     }
 
-    /// For the layer that carries packages out: whether ResetAI asked for `actor`'s
-    /// package to be taken up afresh since it last asked (`RefExtra::ai_reset`), even when
-    /// the same package is current; the request is cleared. Repeated ResetAI calls before
-    /// that are one request [design].
+    /// For the layer that carries packages out: whether ResetAI or reevaluation of an
+    /// invalidated errand asked for `actor`'s package to be taken up afresh
+    /// (`RefExtra::ai_reset`). The request is cleared when read [design].
     pub fn take_ai_reset(&mut self, actor: FormId) -> bool {
         self.extra.get_mut(&actor).is_some_and(|e| std::mem::take(&mut e.ai_reset))
     }

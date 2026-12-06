@@ -57,41 +57,31 @@
 //! render pass for a full-map write. It runs in the render graph's `Begin` set (before any
 //! view draws), only on a frame with a new job.
 //!
-//! **The march** ("The march" in docs/design/terrain-shadows.md): from the receiver texel's
-//! centre along L, at most [`STEPS`] samples at distances `t_i = STEP_MIN·i + b·i²` texels,
-//! b chosen so the last sample lands on the ray's reach: the nearer of the map's edge and the
-//! distance `(max − min) / tan(elevation)` past which nothing can rise above the map's lowest
-//! valid height. Every sample is held [`EDGE_INSET`] (1e-3 texel) short of the reach, so the
-//! last one lies in the last texel the ray crosses before the edge, never on the edge (which
-//! would read outside the map and end the march). So at high sun the reach is a few texels
-//! and the march takes few samples (cheap, [hypothesis]: the pass's time is not measured),
-//! and at low sun the steps
-//! grow with distance (as the square root of it) to cover the whole map. Each sampled texel
-//! is scored exactly as the CPU reference scores it, `H − entry·tan(e)` with the ray's exact
-//! entry distance into that texel, and the march stops as soon as the ray, falling from the
-//! map's highest height, cannot beat the best so far. The receiver's own texel is left out.
-//! **Miss bound**: the march only visits texels the reference visits and scores them alike,
-//! so its raw S is never above the reference's, for S at or above the map's lowest valid
-//! height (the reach leaves out what falls below it: a constant-height map gives
-//! [`NO_SHADOW`] where the reference gives a finite S under that height; the tests compare
-//! above ground level). That ordering is of raw S only, not of the receivers' T: the soft
-//! band grows with the winning caster's distance G, so a march that misses a narrow, farther
-//! caster can keep a nearer one with a narrower band and come out darker after the filter
-//! (the review's example: (S, G) = (90, 1,000) against the reference's (100, 20,000), a
-//! receiver at 16 under tan(e) = 0.2 gives about 0.08 against 0.69), and the bilinear filter
-//! has no pointwise reference at all. It is lighter in raw S only where it steps over a
-//! texel. A caster at least as long along the ray as the local step (at most [`max_step`]:
-//! 0.5 texel until the reach exceeds `STEPS·STEP_MIN` = 48 texels, 14.5 texels = 3,700
-//! units at the full 724-texel diagonal) is always sampled, and for a flat-topped caster
-//! the result is within `tan(e)·step` of the reference; a narrower one can be missed. A
-//! caster the map's edge cuts shorter than the step is sampled too (by the last sample,
-//! within [`EDGE_INSET`] of the edge; only a sliver under that is missed): tests
+//! **The march** ("The march" in docs/design/terrain-shadows.md): a maximum-mipmap walk
+//! [documented: A. Tevs, I. Ihrke, H.-P. Seidel, "Maximum mipmaps for fast, accurate, and
+//! scalable dynamic height field rendering", I3D 2008] from the receiver texel's centre along
+//! L, up to the ray's reach: the nearer of the map's edge and the distance
+//! `(max − min) / tan(elevation)` past which nothing can rise above the map's lowest valid
+//! height. T0's image carries the max-height chain (`sun_heightfield::build_max_mip_pyramid`).
+//! At level m the cell under the ray is skipped to its exit, one level up, when it has no
+//! valid texel or its maximum minus the fall at its entry cannot beat the best so far; else
+//! the walk goes one level down, and at level 0 scores the texel exactly as the CPU reference
+//! scores it, `H − entry·tan(e)` with the ray's exact entry into that texel [design: at most
+//! 384 iterations, `CELL_EPS` 1e-4 texel past each exit]. It stops at the reach, the map's
+//! edge, or once the ray, falling from the map's highest height, cannot beat the best. The
+//! receiver's own texel is left out. A coarse cell's entry is never later than any of its
+//! texels' entries, so a skip never drops a texel that could win: tests
+//! `tevs_max_mip_catches_single_texel_far_ridge`, `march_matches_reference_on_ridge`,
 //! `march_reaches_casters_near_the_map_edge`, `march_matches_reference_at_low_sun_from_every_side`.
-//! A receiver on a caster can see the caster's rest as narrower than the step (its ray
-//! leaving it sideways right after its own texel). A
-//! max-height pyramid (one level per step size, a sample reads the level whose texel
-//! covers its step) would remove that miss: [`march_texel`] and the shader's `march` are
-//! one function each with the texel read in one place, so a pyramid read replaces it there.
+//! **Miss bound**: the walk only scores texels the reference visits and scores them alike, so
+//! its raw S is never above the reference's, for S at or above the map's lowest valid height
+//! (the reach leaves out what falls below it; the tests compare above ground level). Only the
+//! iteration cap can end a walk early and leave it lighter [hypothesis: not seen in a test].
+//! That ordering is of raw S only, not of the receivers' T: the soft band grows with the
+//! winning caster's distance G (the review of f8d532cca: (S, G) = (90, 1,000) against
+//! (100, 20,000), a receiver at 16 under tan(e) = 0.2 gives about 0.08 against 0.69), and the
+//! bilinear filter has no pointwise reference at all. [`STEPS`] and [`STEP_MIN`] stay in the
+//! uniform for its layout; the shader no longer reads them.
 //!
 //! **Cadence** ([`update_reason`]): a new map only when (a) T0's `version` changed, or
 //! (b) the light moved enough that the predicted shadow-edge displacement exceeds half a

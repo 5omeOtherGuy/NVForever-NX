@@ -105,6 +105,14 @@ list; §5).
 - Siblings (same parent) chain through `previous`: in 357 of 364 sibling groups the links
   form exactly one chain from a first sibling (previous null or outside the group)
   through all of them. `Idles::children` returns siblings in that chain order.
+  Where a group under a parent has several chain starts, the starts of a later plugin
+  (by their FormID's load-order byte) come first, each followed by its chain, then the
+  rest by FormID [hypothesis, #5796: an add-on's group added beside a master's chain,
+  such as The Pitt's DLCPittFurnitureMarkers beside WallLean under Sitting, narrows the
+  master's conditions and is reachable only before it]. Roots stay by FormID: an
+  add-on's own root is a tree for its own creatures (Mothership Zeta's
+  AliensFurnitureIdles asks only GetSitting or GetSleeping and names the aliens' clips),
+  so the master's trees go first.
 - Conditions sit on both levels: 331 of 363 inner nodes and 830 of 1,379 leaves have some.
 - 452 roots name a `.kf` and have no children; 244 of their Editor IDs start with `Loose`.
 
@@ -824,7 +832,9 @@ track) on `Fallout - Meshes.bsa` and `Update.bsa`.
   for where shots are drawn from, §9.9); placed NPCs'
   weapons, which are still drawn as one rigid model (`nvforever::weapons`; NPCs play no
   attack or reload clips yet). The spinning melee weapons (`1hm` and `2hm`
-  `attackspin`) keep combat's swing timing: no spin-up for them.
+  `attackspin`) keep combat's swing timing: no spin-up for them; held, their clip goes
+  round from `Fire` to `Loop` while combat holds the swing (`WeaponAnim::attack_held`,
+  combat-rules.md §10, #5805).
 - NPCs (`nvforever::attack_anims`, since 2026-10-16): a shot from a weapon whose attack
   clip has a `Fire` and a `Loop` key starts the clip at `Fire` (NPCs do not spin up
   [design]); the shots that follow while it plays do not start it again, and it goes
@@ -1090,9 +1100,20 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   out, keeps its count; a clip new to every slot counts from none); the player's body
   (`anim_blend::Animator`) counts them from a looping layer's time; clamped clips count
   none, which is all the saw blade needs.
-- Not handled [design]: `BSTreadTransfInterpolator` (the Ripper's chain in `1hmidle.kf` and
-  `sneak1hmidle.kf`, Liberty Prime's `1gtequip.kf`), whose formula is not known
-  (nif-engine-gap-audit.md §3.4).
+- **The Ripper's chain** (`BSTreadTransfInterpolator` under a `BSTreadTransfController`
+  on node `Ripper`, in `1hmidle.kf` of both rigs and `sneak1hmidle.kf`; Liberty Prime's
+  `1gtequip.kf` too). The interpolator lists links, each a name and two NiQuatTransforms,
+  and refers to an NiFloatData [documented: nif.xml, schemas/nif/anim.json]. In the
+  first-person `1hmidle.kf` [observed: fnvtool nif decode, Fallout - Meshes.bsa]: 36
+  links `##ripperTooth01`–`36` (nodes of `weaponshandmelee
+ipper.nif`), each link's
+  second transform the first of the link two on (tooth 01's second is tooth 03's first),
+  and the float 0 → 1, linear, over the Idle's 0.333 s, which loops (cycle type 0).
+  NVForever moves each link from its first transform to its second as the float goes
+  [hypothesis: from those places, which make each loop end where the next begins without
+  a seam], translation in a straight line and rotation by slerp: the sequence reader
+  gives one transform track per link (`fnv_nif::anim::tread_tracks`, #5805), played as
+  any other weapon part. Not compared with the original's chain speed.
 
 ### 9.5 The first-person rig [observed unless tagged]
 

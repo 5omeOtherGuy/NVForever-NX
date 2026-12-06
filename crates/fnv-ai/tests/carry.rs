@@ -1897,6 +1897,35 @@ fn a_patrol_walks_its_linked_references_in_order_once() {
     assert!(s.game.extra[&actor].package_goal_met);
 }
 
+/// #5912: a patrol that does not repeat and ends at furniture with no idle time sits there
+/// (Pvt. Morales and her bench at Camp McCarran) and stays; furniture at a point it walks
+/// on from without an idle time is passed by.
+#[test]
+fn a_patrol_ending_at_furniture_sits_there() {
+    let mut f = fixture();
+    for m in [M1, M3] {
+        f.refs.refs.get_mut(&FormId(m)).unwrap().base = FormId(CHAIR);
+    }
+    let mut s = sim(&f, &[R_PATROL]);
+    s.run(60.0);
+    let points: Vec<u32> = s.events(R_PATROL).iter().filter_map(|e| match e {
+        AiEvent::Arrived { patrol_point: Some(p), .. } => Some(p.0),
+        _ => None,
+    }).collect();
+    assert_eq!(points, vec![M1, M2, M3], "on past M1's chair");
+    let seats: Vec<Option<u32>> = s.events(R_PATROL).iter().filter_map(|e| match e {
+        AiEvent::Furniture { furniture } => Some(furniture.map(|f| f.0)),
+        _ => None,
+    }).collect();
+    assert_eq!(seats, vec![Some(M3)], "only the last point's chair");
+    let actor = FormId(R_PATROL);
+    assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
+    assert!(s.game.extra[&actor].package_goal_met);
+    // It stays seated.
+    s.run(60.0);
+    assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
+}
+
 #[test]
 fn a_patrol_without_allow_falls_takes_only_harmless_authored_drops() {
     use fnv_nav::record::{link_kind, EdgeLink};
@@ -2772,6 +2801,34 @@ fn a_sandboxer_sleeps_at_night_and_eats_at_mealtimes() {
     assert_eq!(s.ai.agents[&actor].using, Some(FormId(CHAIR_C)));
     // With the chair free, no choice was a meal window's without a seat.
     assert_eq!(s.ai.agents[&actor].sandbox.as_ref().unwrap().seatless_meal_choices(), 0);
+}
+
+#[test]
+fn scheduled_meals_keep_their_configured_duration_bounds() {
+    use fnv_ai::furniture::Eligibility;
+    use fnv_sim::settings::Setting;
+
+    let actor = FormId(R_SB_ALL);
+    for (hours, casual_scale) in [(0.51, 0.01), (1.99, 50.0)] {
+        let mut f = fixture();
+        for name in ["fsandboxmealdurationmin", "fsandboxmealdurationmax"] {
+            f.forms.settings.insert(name.into(), Setting::Float(hours));
+        }
+        let mut s = sim(&f, &[R_SB_ALL]);
+        s.game.world.change_setting("fSandboxDurationMultEating", Setting::Float(casual_scale)).unwrap();
+        set_clock(&mut s, 16.5, 5.7);
+        s.run(0.5);
+        let at = Place { space: C, pos: s.feet(R_SB_ALL) };
+        let mut sandbox = s.ai.agents.get_mut(&actor).unwrap().sandbox.take().unwrap();
+        let (start, rolled) = sandbox.times().1[1];
+        assert_eq!(rolled, hours);
+        let mut choose = |hour| {
+            set_clock(&mut s, hour, 5.7);
+            sandbox.next(&s.game, &s.nav, &BTreeMap::new(), actor, at, &mut Eligibility::default()).doing
+        };
+        assert_eq!(choose(start + hours - 0.01), Doing::Eating(Some(FormId(CHAIR_C))));
+        assert!(!matches!(choose(start + hours + 0.01), Doing::Eating(_)));
+    }
 }
 
 /// Run `seconds` of a meal window in which `actor` has no seat to eat on, checking each
@@ -6431,7 +6488,7 @@ fn lone_sandboxer(second_chair: bool) -> Fixture {
     }
     let cell = [record(b"CELL", CELL_C, &[sub(b"EDID", z("CellC"))]), group(CELL_C.to_le_bytes(), 6, &group(CELL_C.to_le_bytes(), 9, &refs))].concat();
     let top = |sig: &[u8; 4], body: &[u8]| group(*sig, 0, body);
-    fixture_of(
+    let mut fixture = fixture_of(
         [
             tes4(),
             top(b"GLOB", &globs),
@@ -6442,7 +6499,13 @@ fn lone_sandboxer(second_chair: bool) -> Fixture {
             top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
         ]
         .concat(),
-    )
+    );
+    // Keep rescan intervals fixed in the backoff tests so only object retries
+    // and their stages determine when another choice consumes randomness.
+    for name in ["iminsandboxrescanseconds", "imaxsandboxrescanseconds"] {
+        fixture.forms.settings.insert(name.into(), fnv_sim::settings::Setting::Int(10));
+    }
+    fixture
 }
 
 /// Cell C as squares of 100 with nothing between them.
@@ -6468,7 +6531,7 @@ fn way_to(s: &Sim, to: [f32; 3]) -> bool {
 }
 
 /// Run `seconds` and say when the sandbox's random numbers moved. In these fixtures the
-/// day never changes and a choice with nothing open draws none, so each time is one object
+/// day never changes and rescans use a fixed delay without a draw, so each time is one object
 /// chosen: a failed search for a way to it unless a walk or a use follows. This needs no
 /// count from the process-wide path probe.
 fn run_noting_choices(s: &mut Sim, seconds: f64) -> Vec<f64> {

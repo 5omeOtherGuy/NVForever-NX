@@ -44,10 +44,12 @@ mod native_crash;
 mod exit_watch;
 mod log_queue;
 mod run_end;
+mod stall_watch;
 #[cfg(target_os = "linux")]
 mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
+mod view_hold;
 mod nif_attachments;
 mod extra_camera;
 // Authored record builders are loaded once for the engine test binary.
@@ -127,6 +129,7 @@ mod aerial;
 mod fly;
 mod foot_ik;
 mod upright;
+mod foreign_modules;
 mod anti_lag;
 mod dlss;
 mod dlss_download;
@@ -336,6 +339,8 @@ const MASTERS: [&str; 10] = [
 /// read from `schemas/` beside the program when it is there (the release archive).
 #[derive(Parser, Clone, Resource)]
 #[command(name = "nvforever", version)]
+// What --benchmark-out goes with: a benchmark or a settings sweep.
+#[command(group(clap::ArgGroup::new("benchmark_runs").args(["benchmark", "benchmark_sweep"]).multiple(true)))]
 struct Args {
     /// On Windows, use the parent terminal or open a console for this game run.
     #[cfg(windows)]
@@ -713,7 +718,9 @@ struct Args {
     /// modes' layouts) and `shadow-thin=<ratio>` change them.
     #[arg(long, requires = "log_frame_times", allow_hyphen_values = true)]
     graphics_cycle: Option<String>,
-    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file.
+    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file; `custom`
+    /// runs every scene file in <engine home>/benchmark-scenes, and a scene of that folder
+    /// runs alone by its id.
     #[arg(long, value_name = "SUITE|SCENE|FILE", conflicts_with_all = [
         "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
         "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
@@ -727,8 +734,8 @@ struct Args {
     /// Benchmark with placed actors and their NPC packages active.
     #[arg(long, requires = "benchmark")]
     benchmark_actors: bool,
-    /// Write benchmark reports to this new directory.
-    #[arg(long, requires = "benchmark")]
+    /// Write benchmark reports (or a settings sweep's) to this new directory.
+    #[arg(long, requires = "benchmark_runs")]
     benchmark_out: Option<PathBuf>,
     /// Save one screenshot per scene and preset after the measured path.
     #[arg(long, requires = "benchmark")]
@@ -762,6 +769,32 @@ struct Args {
     /// Deck's first start also takes SMAA, which no switch here sets; --msaa sets multisampling).
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_quality: Option<benchmark::QualityArg>,
+    /// A settings sweep: a baseline, then each Graphics row (and Display's upscaling and
+    /// anti-aliasing rows) changed alone. short (the default): the list and slider ends at
+    /// one scene, measured, writing sweep.json and sweep.md (a stated ceiling of ten minutes);
+    /// long: every choice, restart rows in processes of their own, planned only so far
+    /// (--benchmark-sweep-plan).
+    /// It refuses what --benchmark refuses (its engine process is a benchmark job).
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "short", value_name = "short|long", conflicts_with_all = [
+        "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
+        "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
+        "npc_travel", "npc_sit", "follow_npc", "no_actors", "cell", "world", "pos", "heading",
+        "pitch", "eye_height", "hour", "weather", "weather_seed", "day", "time_scale", "benchmark_compare",
+    ])]
+    benchmark_sweep: Option<benchmark::SweepMode>,
+    /// With --benchmark-sweep: print the sweep's plan (the variants in order, the rows left
+    /// out and why, the number of measurements) and exit without measuring.
+    #[arg(long, requires = "benchmark_sweep")]
+    benchmark_sweep_plan: bool,
+    /// With --benchmark-sweep: the rows' values the variants change from. defaults (the
+    /// default): a fresh install's, comparable across machines; stored: NVForever.ini's
+    /// Graphics and Display rows (only read), as --benchmark-settings stored reads them.
+    #[arg(long, value_enum, requires = "benchmark_sweep")]
+    benchmark_sweep_baseline: Option<benchmark::SweepBaseline>,
+    /// With --benchmark-sweep: only these rows (settings keys, comma-separated), each with the
+    /// rows it needs; the others are listed as left out. For a quick check (the smoke test).
+    #[arg(long, value_delimiter = ',', value_name = "KEY,...", requires = "benchmark_sweep")]
+    benchmark_sweep_rows: Vec<String>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -1143,6 +1176,13 @@ struct Args {
 }
 
 impl Args {
+    fn dialogue_look_settings(&self) -> nvf_play::dialogue_look::LookSettings {
+        nvf_play::dialogue_look::LookSettings {
+            enabled: !self.no_dialogue_look,
+            recentre_on_choices: self.dialogue_recentre && !self.no_dialogue_recentre,
+        }
+    }
+
     /// The game's Data folder, settled at the start of `main` (setup.rs).
     fn data(&self) -> &std::path::Path {
         self.data.as_deref().expect("the game folder is settled before anything reads it")
@@ -1218,6 +1258,17 @@ fn damaged_archives(broken: &[(String, String)]) -> Option<(String, String)> {
 
 /// Which archives the game reads, lowest precedence first (mods' archives follow their
 /// plugins; loose files override them all).
+/// A weapon's mod-combination models that no archive or folder holds are forgotten, so
+/// that combination draws the weapon's plain model, held, holstered and in first person
+/// (`fnv_actor::records::Weapon::forget_missing_mod_models`, #6087); one warning each.
+/// A dropped weapon is checked where it is drawn (`nvf_play::dropped::drawn_mods`).
+fn forget_missing_mod_models(data: Res<GameData>, world: Option<ResMut<actors::ActorWorld>>) {
+    let Some(mut world) = world else { return };
+    for (id, path) in world.actors.forget_missing_mod_models(|p| data.vfs.exists(p)) {
+        warn!("weapon {id}: its mods' model {path} is in no archive or folder; that combination draws the plain model (#6087)");
+    }
+}
+
 fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
     info!("archives: {}", data.vfs.archives().collect::<Vec<_>>().join(", "));
     // Read before the log was up: said now. A broken mod's files are skipped, not fatal.
@@ -1231,10 +1282,11 @@ fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
 
 /// Arguments that choose a world or a mode. A command line with none of them is the game
 /// on its main menu (`with_default_mode`); with any of them it means what it did before.
-const MODE_ARGS: [&str; 25] = [
+const MODE_ARGS: [&str; 26] = [
     "--play", "--explore", "--menu", "--new-game", "--load", "--handoff", "--cell", "--pos", "--world", "--screenshot", "--frame-json",
     "--timelapse", "--time-scale", "--auto-fly", "--npc-travel", "--npc-sit", "--npc-packages", "--follow-npc", "--head-track-camera",
     "--actor-walk-test", "--actor-turn-test", "--actor-weapon-test", "--show-navmesh", "--benchmark", "--benchmark-compare",
+    "--benchmark-sweep",
 ];
 
 /// The command line (program name first) with `--play --menu` added when none of its
@@ -1371,6 +1423,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if !args.benchmark_compare.is_empty() {
         return benchmark::exit_status(benchmark::compare(&args.benchmark_compare));
     }
+    // The settings sweep's driver; its engine process is a benchmark job (`--benchmark-job`).
+    // Its options without it are refused here too: with no mode on the line the default mode's
+    // `--play` makes clap drop their `requires`.
+    if args.benchmark_sweep.is_none() && (args.benchmark_sweep_plan || args.benchmark_sweep_baseline.is_some() || !args.benchmark_sweep_rows.is_empty()) {
+        return benchmark::exit_status(Err("--benchmark-sweep-plan, --benchmark-sweep-baseline and --benchmark-sweep-rows need --benchmark-sweep".into()));
+    }
+    if args.benchmark_sweep.is_some() && !args.benchmark_job {
+        return benchmark::exit_status(benchmark::sweep::run(&args, &line));
+    }
     let mut benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
         (Some(selection), false) => return benchmark::exit_status(benchmark::run(&args, selection, &line)),
         (Some(_), true) => match benchmark::Job::receive(&mut args) {
@@ -1389,6 +1450,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // `--benchmark-quality`: the same rows with no INI, the quality preset over them
     // (settings.rs `register_for_benchmark_quality`, benchmark `apply_quality`).
     let quality_benchmark = benchmark.as_ref().is_some_and(|job| job.quality().is_some());
+    // Whether those rows take the INI's values: not for a settings sweep from a fresh
+    // install's (`--benchmark-sweep-baseline defaults`), which registers them only.
+    let benchmark_reads_ini = benchmark.as_ref().is_some_and(benchmark::Job::reads_ini);
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1423,7 +1487,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         eprintln!("warning: language file skipped: {problem}");
     }
     // The game's folder: `--data`, NVForever.ini or asked for; its files checked (setup.rs).
-    let install = match setup::game_install(args.data.as_deref()) {
+    let install = match setup::game_install(args.data.as_deref(), benchmarking) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1775,6 +1839,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let seed = args.weather_seed.unwrap_or(sky::DEFAULT_WEATHER_SEED);
     let mut world = match WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed)) {
         Ok(w) => w,
+        // A scene-folder scene whose worldspace the load order lacks is skipped, not a failed
+        // run (benchmark `Job::skip`, #5088).
+        Err(e) if e.starts_with("no worldspace ") && benchmark.as_ref().is_some_and(benchmark::Job::skips_data_errors) => {
+            return benchmark.as_ref().map_or_else(AppExit::error, |job| job.skip(&e));
+        }
         Err(e) => return fail(e),
     };
     pre_window.index = t0.elapsed().as_secs_f64();
@@ -1815,6 +1884,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let interior = world.index.cell_by_name(&args.cell).filter(|c| c.world.is_none()).map(|c| c.form_id);
     if let Some(job) = &benchmark {
         if let Err(e) = job.validate_world(&mut world) {
+            // A scene-folder scene the load order cannot run: skipped (#5088).
+            if job.skips_data_errors() {
+                return job.skip(&e);
+            }
             return fail(e);
         }
     }
@@ -2143,13 +2216,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The switches the renderer's start-time rows weigh against the INI: a --play run's, or a
     // benchmark's with stored settings (which then reads the INI as a --play run does); `None`:
     // no settings rows, the INI is not read.
-    if stored_benchmark {
+    if benchmark_reads_ini {
         settings::read_ini_in_benchmark();
     }
-    let start_given = if play.is_some() {
+    // The play mode's settings: a `--play` run's, never a benchmark's (a battle scene runs the
+    // play mode in a benchmark process, #5421: it registers and reads as the other benchmark
+    // processes do, and never writes the player's NVForever.ini).
+    let play_settings = play.is_some() && !benchmarking;
+    let start_given = if play_settings {
         Some(settings::given_switches(&args, &command_line()))
     } else {
-        stored_benchmark.then(|| settings::benchmark_given(&args, &command_line()))
+        benchmark_reads_ini.then(|| settings::benchmark_given(&args, &command_line()))
     };
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
@@ -2217,7 +2294,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // INI): DLSS Frame Generation stays loaded from the start only for a DLSS choice (dlss/). A
     // benchmark draws none, with stored settings too (`play` only).
     let start_frame_generation = {
-        let given = play.is_some().then(|| settings::given_switches(&args, &command_line()));
+        let given = play_settings.then(|| settings::given_switches(&args, &command_line()));
         let ini = given.as_ref().and_then(|_| settings::settings_text_at_start());
         settings::frame_generation_after_ini(args.frame_generation.unwrap_or_default(), ini.as_deref(), given.as_ref())
     };
@@ -2338,7 +2415,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(distant_lights::DistantLightsPlugin)
     // The switches the settings page weighs against the INI (`--play` only), for the
     // frame split's start-time decision (perf_overlay/split.rs).
-    .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
+    .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play_settings.then(|| settings::given_switches(&args, &command_line()))))
     // Vsync as Bevy's default, off while frame times are measured; no frame-rate cap unless
     // --frame-cap asks for one (a measuring run only: the page's row decides otherwise).
     .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() && !benchmarking { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: args.frame_cap.unwrap_or(0) }))
@@ -2348,7 +2425,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(blit_warm::BlitWarmPlugin)
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
-    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play.is_some() || stored_benchmark })
+    .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play_settings || benchmark_reads_ini })
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
     .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
@@ -2479,14 +2556,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         PostUpdate,
         nvf_assets::morph::play_vertex_morphs
             .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-            .before(bevy::asset::AssetEventSystems),
+            .before(bevy::asset::AssetEventSystems)
+            .run_if(nvf_play::photo_mode::view_live),
     )
     // [design, #2685] Manager morphs follow the active rig, including restored groups.
     .add_systems(Update, nvf_assets::morph::play_sequence_morphs.after(advance_animations))
     .init_resource::<activators::ActivatorStats>()
     .add_systems(
         Update,
-        (nvf_assets::material_anim::bind_rig_materials, activators::drive, nvf_assets::material_anim::animate_rig_materials)
+        (nvf_assets::material_anim::bind_rig_materials, activators::drive, nvf_assets::material_anim::animate_rig_materials.run_if(nvf_play::photo_mode::view_live))
             .chain()
             .after(advance_animations)
             .after(nvf_play::PlaySet::Scripts),
@@ -2494,6 +2572,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Last, activators::report)
     .add_plugins(nvf_play::doors::DoorsPlugin)
     .add_plugins(destroyed::DestroyedPlugin)
+    .add_plugins(view_hold::ViewHoldPlugin)
     // The full-detail scenery ring (#2701), off unless the settings or --graphics-only turn
     // it on: draw-only cells beyond the loaded ones (full_detail.rs).
     .add_plugins(full_detail::FullDetailPlugin)
@@ -2510,7 +2589,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
     // Clips that drive actors' part materials (the Securitron screens), once posed.
-    .add_systems(Update, actor_materials::pose.after(locomotion::drive))
+    .add_systems(Update, actor_materials::pose.after(locomotion::drive).run_if(nvf_play::photo_mode::view_live))
     .init_resource::<actor_materials::PlayerRigMaterials>()
     .add_systems(Update, actor_materials::pose_player.after(nvf_play::player::BodySet))
     .add_systems(Update, timelapse.after(sky::update_sky))
@@ -2521,14 +2600,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PostUpdate, shadow_rate::share_mirror_casters.after(sky::sun_casters_over_slice).after(player_body::near_shade_casters))
     // The sun's cascades' far bounds and texel sizes, logged when they change.
     .add_systems(PostUpdate, sky::log_sun_cascades.after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades).before(shadow_anchor::anchor_cascades))
-    .add_systems(Startup, (crash::report_start, report_archives))
+    .add_systems(Startup, (crash::report_start, report_archives, forget_missing_mod_models))
     .add_systems(Startup, move || cpu_placed.report())
     .add_plugins(start_times::StartTimesPlugin);
     // Android keeps local crash logs but exposes neither player-report collection nor its form.
     if !cfg!(target_os = "android") {
         app.add_plugins(reports::ReportsPlugin { plugins: args.plugins.clone(), data: args.data().to_path_buf(), mo2: fnv_install::mo2::usvfs_loaded(), mo2_folders: report_mo2_folders(&args), handoff: args.handoff.is_some(), start_kind: if args.load.is_some() { "save_load" } else { "new_game" } });
     }
-    app.add_systems(Last, (crash::note_place, crash::test_device_lost, events_log::note_context, stray_commands::report))
+    app.add_systems(Last, (crash::note_place, crash::test_device_lost, events_log::note_context, stray_commands::report, stall_watch::frame))
     // After Bevy's window-closed exit, which writes AppExit in Last too: before it, closing
     // the window left no clean-exit line and the run was reported as a native crash (#2203).
     .add_systems(Last, crash::report_exit.after(bevy::window::ExitSystems));
@@ -2554,7 +2633,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     app.insert_resource(nvf_play::music::MusicSettings { play: !args.no_music, volume: args.music_volume });
     app.insert_resource(if args.menu_pause == "original" { nvf_play::pause::MenuPause::Original } else { nvf_play::pause::MenuPause::Living });
-    app.insert_resource(nvf_play::dialogue_look::LookSettings { enabled: !args.no_dialogue_look, recentre_on_choices: args.dialogue_recentre && !args.no_dialogue_recentre });
+    app.insert_resource(args.dialogue_look_settings());
     app.insert_resource(nvf_play::dialogue_zoom::ZoomSettings { enabled: !args.no_dialogue_zoom });
     if let Some(hz) = args.physics_hz {
         app.insert_resource(nvf_play::phys_rate::ForcedRate(hz));
@@ -2578,6 +2657,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // `--mo2` does not replace `SaveConfig`: the profile's `saves` folder is read for
         // `--load` only (`start_from_save`), and every save NVForever makes goes to its own
         // home folder, never into MO2's (maintainer decision 2026-11-18; #1526 phase 2b).
+        // A benchmark's play mode (battle scenes, #5421) reads and writes nothing of the
+        // player's: no INI, no key bindings, no launcher page, no saves (`BenchmarkRun`).
+        if benchmarking {
+            app.insert_resource(nvf_play::BenchmarkRun);
+        }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             .add_plugins(pipeline_gate::PipelineGatePlugin)
@@ -2633,6 +2717,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Also with --no-foot-ik: the settings page can switch it on.
         app.add_plugins(foot_ik::FootIkPlugin { enabled: !args.no_foot_ik });
         app.add_plugins(upright::UprightPlugin);
+        // DLLs other programs put into the game from its folder, named in the log (#6058).
+        app.add_plugins(foreign_modules::ForeignModulesPlugin);
         // Actors jumping and falling: their jump and landing clips (actor_jumps.rs); the
         // --npc-travel walkers' too, without --play.
         app.add_plugins(actor_jumps::ActorJumpsPlugin { physics: play.is_some() });
@@ -2929,20 +3015,24 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Update, summary);
     }
     // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
-    if play.is_none() && !stored_benchmark && !quality_benchmark {
+    // A battle scene's play mode (#5421) does not fix it through the play mode's settings.
+    if (play.is_none() || benchmarking) && !stored_benchmark && !quality_benchmark {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {
-        settings::register_for_benchmark(&mut app);
+        settings::register_for_benchmark(&mut app, benchmark_reads_ini);
     }
     if quality_benchmark {
         settings::register_for_benchmark_quality(&mut app);
     }
     if play.is_some() {
+        // The console's render toggles (`tll` and the like): the game's own state.
+        console_toggles::register(&mut app);
+    }
+    if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
         quality_probe::register(&mut app);
-        console_toggles::register(&mut app);
         app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
         handoff::add_end_now(&mut app);
         // A load's new run lowers the old window's cover (handoff/cover.rs).

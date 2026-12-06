@@ -156,6 +156,18 @@ apart and the last row/column coincides with the neighbour's first.
   The mismatching pairs lie mostly outside the playable map area (e.g. y = −55..−64 and
   y = 63, where the map spans x −35..25, y −25..35 per WRLD MNAM); the few inside differ
   by one step (8 units).
+- **A LAND without VHGT** [observed: `fnvtool esm survey`, `world cells` / `heights`]: 407
+  of FalloutNV.esm's 29,363 LANDs have no `VHGT` (and no `VNML`), with DATA flag bit 0
+  clear and texture layers. Nearly all lie in the small worldspaces: FreesideWorld 65 of
+  108 LANDs, FreesideNorthWorld 62, FreesideFortWorld 65, GamorrahWorld 33,
+  BoulderCityWorld 13, GreenhouseWorld01 5 of 15, TestMap01 162; WastelandNV has 2, off
+  the map at (23, −65) and (24, −65). NVForever reads such a LAND as flat at its
+  worldspace's default land height (`DNAM`), normals straight up (`fnv_world::land::load_land`,
+  #5681) [hypothesis: GreenhouseWorld01's (−1, −2) and (−1, −3) lie under greenhouse rooms
+  whose every reference stands at z 1000, its default land height, and players of the
+  original walk on ground there; with no ground drawn or collided with, a player saw the
+  water plane far below]. Observer check 5681-ground-without-heights: the ground's height
+  in a greenhouse, and at a Freeside edge cell without VHGT.
 - **Normals (VNML)** [observed]: 33 × 33 × (x, y, z) **signed** bytes, same layout as the
   heights (the xEdit layout names them as unsigned). Against normals computed from the
   heights by central differences, the mean angle is 1.06° read as signed, 59.9° as
@@ -618,9 +630,15 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     transition is at most 30 s) while the game clock runs, and is at once at the start, on
     a worldspace change and without a clock.
   - A script's weather (SetWeather, ForceWeather) shows until the next roll; with the
-    override flag until ReleaseWeatherOverride and then until the next roll [documented:
-    GECK wiki SetWeather/ForceWeather "the weather will change back in the normal fashion
+    override flag until ReleaseWeatherOverride [documented: GECK wiki
+    SetWeather/ForceWeather "the weather will change back in the normal fashion
     according to the weather system"; hypothesis: that is the next roll].
+    ReleaseWeatherOverride ends a script's weather, held or not, and the list's last
+    pick fades in at once ("resume normal dynamic operation") [hypothesis, #6097:
+    Lonesome Road's finale forces NVDLC04WastelandClear without the flag and then
+    releases it, and with volatility 0 no roll would ever end it; observer check
+    6097-weather-release]. A script's weather not held does not go through a door into
+    a worldspace of another climate [hypothesis, #6097].
   - A held script weather survives a door into another worldspace, even when that
     world's lists do not include it [hypothesis, #1997; observer check 209 in
     `docs/handoff/observer-checks.md`]. The lifetime follows the wording of both
@@ -2452,3 +2470,33 @@ traits, worldspace clearing, first-frame water sky sync, classic-mode `WaterRema
 underwater fog, and auxiliary-camera fog handoff with HDR emissive restoration. The
 identical-fixture baseline comparisons, native behavior, original mod initialization and
 installed-profile/persistent-cyan/GPU/FPS outcomes are not established by those controls.
+
+## Edwards's route from Searchlight to Ranger Station Echo
+
+[observed: #5320] Record reads of `FalloutNV.esm` from Fallout: New Vegas
+1.4.0.525 Steam Ultimate Edition used `fnvtool esm decode`,
+`fnvtool world refs` and `fnvtool ai show`.
+
+- House-door REFR `0x0013FE87` is inside CELL `0x0013F41C`
+  (`CampSearchlightEdwards`), which has no exterior grid. Its `XTEL`
+  names exterior door REFR `0x0013FE95` and lands at world position
+  (25462, -100186), in WastelandNV grid (6, -25) with 4096 units per cell.
+  The exterior door is stored in WastelandNV's persistent CELL `0x000846EA`;
+  the destination grid comes from the teleport position.
+- Stage 17 uses REFR `0x00146671`, placed in CELL `0x000DEBF1` at
+  (6, -25). Its base ACTI `0x00146613` uses SCPT `0x0014660E`
+  (`CampSearchlightEdwardsLeavingScript`), which sets QUST `0x00144519`
+  (`VMS43a`) to 17 when Edwards enters on the Echo route.
+- Stage 30 uses REFR `0x001630A8` in CELL `0x000DEABA` at (13, -18).
+  Its base ACTI `0x0016307D` uses SCPT `0x0016307B`
+  (`ActivateEdwardsEchoSandbox`), which sets VMS43a to 30 when Edwards enters.
+  PACK `0x00145A56` (`GoToRSEcho`) runs at stage 17. Its non-looping
+  patrol ends at REFR `0x0016308D` (`EdwardsAtRSEcho`), next to the
+  trigger in the same cell.
+
+The two trigger cells differ by seven along each axis, so the stage-30 trigger is
+outside a 5x5 window centered on the house exit. [design] The walkthrough holds
+the player at Searchlight until stage 17, then uses the campaign pilot's package
+end escort for `GoToRSEcho`. The pilot follows Edwards while the package runs.
+The explicit marker step brings the headless player to Echo before the script
+runner stands in for the arrival trigger. Live routing still needs a pilot run.

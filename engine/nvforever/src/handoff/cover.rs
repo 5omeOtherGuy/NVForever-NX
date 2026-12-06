@@ -20,7 +20,6 @@
 //! - **What it leaves.** Before it goes, the new run's window is put at the top of the
 //!   windows that are not topmost ([`raise`]), where the old window was, so the cover never
 //!   goes to show another program.
-//!
 //! - **Physical pixels.** The cover reads the old window's place and copies the screen in
 //!   `before_gpu`, before winit makes the process DPI aware, so the program's manifest
 //!   declares per-monitor awareness (`build.rs`) and both are read in physical pixels: a
@@ -29,6 +28,7 @@
 //!   log line says whether the process was DPI aware. Only a display above 100 % shows the
 //!   difference, so it is checked by hand there: a load from a full-screen game logs the
 //!   cover at the window's full size, with no shrunken picture.
+//!
 //! The cover belongs to the new run's process: if that run dies, the cover goes with it.
 //! Elsewhere than Windows there is no cover (the gap shows as before).
 

@@ -4057,8 +4057,18 @@ impl<'a> Game<'a> {
 
     // ---- running scripts ---------------------------------------------------------
 
+    /// VM run options: one-shot Script Runner files (`gr_`/`gl_`/`gn_`/`ln_`/`gx_`) get
+    /// [`crate::script_runner::SCRIPT_RUNNER_MAX_STEPS`] so large finite init loops over
+    /// all loaded forms complete cleanly, while regular per-frame scripts, delayed calls,
+    /// queries, and console runs keep [`GameConfig::max_steps`] (`100_000` by default)
+    /// [design].
     fn opts(&self) -> RunOpts {
-        RunOpts { strict: self.cfg.strict, max_steps: self.cfg.max_steps }
+        let max_steps = if self.sr.is_running() {
+            self.cfg.max_steps.max(crate::script_runner::SCRIPT_RUNNER_MAX_STEPS)
+        } else {
+            self.cfg.max_steps
+        };
+        RunOpts { strict: self.cfg.strict, max_steps }
     }
 
     /// A script run starts: the outermost one (no run open) starts the shared step count

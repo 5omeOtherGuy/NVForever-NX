@@ -466,9 +466,10 @@ fn layer_normal_grad(k: u32, instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, 
     return depth;
 }
 
-// Blended height-map depth across a frozen set of Hex3 taps shifted by `shift` in surface
-// UV space: each tap rotates `shift` into its own lattice frame so relief aligns with the
-// rotated diffuse and normal maps without rehashing hex cells mid-march.
+// Blended height-map depth over a set of taps, each read at its place moved by `shift` (in
+// surface coordinates, turned into the tap's own frame), so the relief follows the turned
+// diffuse and normal reads; the cells are not looked up again while the coordinate moves
+// [design, #6075].
 @if(TERRAIN_PARALLAX) fn parallax_depth_at_taps(instance_index: u32, taps: TerrainTaps, shift: vec2<f32>, w: array<f32, 7>, n: u32, scale: array<f32, 7>, footprint: f32) -> f32 {
     var ts = taps;
     var depth = 0.0;
@@ -564,64 +565,11 @@ const PARALLAX_RELIEF_STEPS: u32 = 4u;
     return shift;
 }
 
-// Steep parallax with relief refinement over a frozen Hex3 tap set (anti-tiling + parallax):
-// the hex lattice and weights stay fixed at the unshifted fragment coordinate while each tap
-// marches along its rotated tangent-space shift, keeping boundaries C0 continuous.
-@if(TERRAIN_PARALLAX && TERRAIN_ANTI_TILING) fn parallax_shift_taps(instance_index: u32, taps: TerrainTaps, world: vec4<f32>, tbn: mat3x3<f32>, w: array<f32, 7>, n: u32, footprint: f32) -> vec2<f32> {
-    let values = parallax_values(instance_index);
-    let fade = 1.0 - smoothstep(values.z, values.w, length(view.world_position.xyz - world.xyz));
-    if values.x <= 0.0 || fade <= 0.0 {
-        return vec2(0.0);
-    }
-    let scale = parallax_scales(instance_index, values.x);
-    var relief = w[0] > 0.0 && scale[6] > 0.0;
-    for (var k = 0u; k < n; k += 1u) {
-        if w[k + 1u] > 0.0 && scale[k] > 0.0 {
-            relief = true;
-        }
-    }
-    if !relief {
-        return vec2(0.0);
-    }
-    let V = calculate_view(world, view.clip_from_view[3].w == 1.0);
-    let Vt = -vec3(dot(V, tbn[0]), dot(V, tbn[1]), dot(V, tbn[2]));
-    let steepness = abs(Vt.z);
-    let layer_count = mix(values.y, 1.0, steepness);
-    let layer_depth = 1.0 / layer_count;
-    var delta = values.x * fade * layer_depth * Vt.xy * vec2(1.0, -1.0) / max(steepness, PARALLAX_GRAZING);
-    var shift = vec2(0.0);
-    var current = 0.0;
-    var depth = parallax_depth_at_taps(instance_index, taps, shift, w, n, scale, footprint);
-    if depth <= 0.0 {
-        return vec2(0.0);
-    }
-    for (var i = 0; depth > current && i <= i32(layer_count); i += 1) {
-        current += layer_depth;
-        shift += delta;
-        depth = parallax_depth_at_taps(instance_index, taps, shift, w, n, scale, footprint);
-    }
-    delta *= 0.5;
-    var step_depth = 0.5 * layer_depth;
-    shift -= delta;
-    current -= step_depth;
-    for (var i = 0u; i < PARALLAX_RELIEF_STEPS; i += 1u) {
-        depth = parallax_depth_at_taps(instance_index, taps, shift, w, n, scale, footprint);
-        delta *= 0.5;
-        step_depth *= 0.5;
-        if depth > current {
-            shift += delta;
-            current += step_depth;
-        } else {
-            shift -= delta;
-            current -= step_depth;
-        }
-    }
-    return shift;
-}
-
 // 5-step Tatarchuk tangent-space POM self-shadowing toward the dominant directional light
 // under Physical lighting: darkens crevices and lee slopes of rocks, gravel, and ruts at low
-// grazing sun angles without affecting display-value mode.
+// grazing sun angles without affecting display-value mode. It runs only where the parallax
+// march runs, so never while Terrain anti-tiling is on (terrain.rs `TerrainLayersKey`); a
+// variant with both defs composes with the default single tap [design, #6075].
 @if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR) fn parallax_self_shadow(instance_index: u32, taps: TerrainTaps, world: vec4<f32>, tbn: mat3x3<f32>, w: array<f32, 7>, n: u32, footprint: f32) -> f32 {
     let values = parallax_values(instance_index);
     let fade = 1.0 - smoothstep(values.z, values.w, length(view.world_position.xyz - world.xyz));
@@ -810,7 +758,7 @@ fn fragment(
     @if(TERRAIN_PARALLAX && TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) var parallax_base_has_cached = false;
     @if(TERRAIN_PARALLAX && TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) var parallax_layer_cached = array<vec4<f32>, 6>(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
     @if(TERRAIN_PARALLAX && TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) var parallax_shifted = true;
-    @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING && VERTEX_UVS_A && VERTEX_TANGENTS) {
+    @if(TERRAIN_PARALLAX && VERTEX_UVS_A && VERTEX_TANGENTS) {
         let parallax_n = min(layer_counts(in.instance_index).x, 6u);
         var parallax_paint = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         for (var k = 0u; k < parallax_n; k += 1u) {
@@ -1046,32 +994,6 @@ fn fragment(
                 }
                 f = terrain_height_weights(w, height, anti_params.x);
             }
-            // Tap-frozen Hex3 parallax: march the relief using the unshifted taps and weights,
-            // shift each tap along its rotated frame, and re-fetch contributing diffuse texels
-            // only when the march produced a non-zero offset.
-            var sample_taps = taps;
-            @if(TERRAIN_PARALLAX && VERTEX_TANGENTS) {
-                let anti_footprint = 0.5 * log2(max(max(dot(fp.dx, fp.dx), dot(fp.dy, fp.dy)), 1e-12));
-                let anti_shift = parallax_shift_taps(in.instance_index, taps, in.world_position, tbn, f, n, anti_footprint);
-                if any(anti_shift != vec2(0.0)) {
-                    for (var j = 0u; j < sample_taps.count; j += 1u) {
-                        sample_taps.taps[j].uv += sample_taps.taps[j].rotation * anti_shift;
-                    }
-                    if f[0] != 0.0 {
-                        raw[0] = terrain_base_diffuse(in.instance_index, flags, sample_taps, fp);
-                    }
-                    for (var k = 0u; k < n; k += 1u) {
-                        if f[k + 1u] != 0.0 {
-                            raw[k + 1u] = layer_diffuse_antitiled(k, in.instance_index, sample_taps, fp);
-                        }
-                    }
-                }
-                @if(NVF_PHYSICAL_PBR) {
-                    pom_shadow_taps = sample_taps;
-                    pom_shadow_w = f;
-                    pom_shadow_footprint = anti_footprint;
-                }
-            }
             // Colour and normal with the same weights; a normal map read only where its
             // texture contributes. Layer normals in the frame the ordinary path uses.
             var colour_sum = vec3(0.0);
@@ -1080,7 +1002,7 @@ fn fragment(
                 colour_sum += f[0] * raw[0].rgb * tinted;
                 var base_n = plain;
                 @if(VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
-                    base_n = terrain_world_normal(tbn, terrain_base_normal(in.instance_index, flags, sample_taps, fp), terrain_back_face(pbr_input, is_front));
+                    base_n = terrain_world_normal(tbn, terrain_base_normal(in.instance_index, flags, taps, fp), terrain_back_face(pbr_input, is_front));
                 }
                 normal_sum += f[0] * base_n;
             }
@@ -1089,7 +1011,7 @@ fn fragment(
                     colour_sum += f[k + 1u] * raw[k + 1u].rgb * tinted;
                     var layer_n = plain;
                     @if(VERTEX_TANGENTS) if (counts.y & (1u << k)) != 0u {
-                        layer_n = terrain_world_normal(tbn, layer_normal_antitiled(k, in.instance_index, sample_taps, fp, terrain_two_component(flags), terrain_flip_y(flags)), false);
+                        layer_n = terrain_world_normal(tbn, layer_normal_antitiled(k, in.instance_index, taps, fp, terrain_two_component(flags), terrain_flip_y(flags)), false);
                     }
                     normal_sum += f[k + 1u] * layer_n;
                 }

@@ -840,6 +840,71 @@ mod tests {
         assert_eq!(fov, held);
     }
 
+    /// Where `point` shows in a view from `eye` along `view` (compass heading, pitch) that is
+    /// `vfov` tall: across, as the tangent off the centre line (0: centred), and from the top.
+    fn on_screen(eye: [f32; 3], point: [f32; 3], view: (f32, f32), vfov: f32) -> (f32, f32) {
+        let (h, p) = view;
+        let d = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
+        let dot = |a: [f32; 3]| d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
+        let ahead = dot([h.sin() * p.cos(), h.cos() * p.cos(), p.sin()]);
+        let right = dot([h.cos(), -h.sin(), 0.0]);
+        let up = dot([-h.sin() * p.sin(), -h.cos() * p.sin(), p.cos()]);
+        (right / ahead, 0.5 - 0.5 * (up / ahead) / (vfov * 0.5).tan())
+    }
+
+    #[test]
+    fn a_frozen_picture_lands_the_face_at_its_place_whichever_way_the_speaker_faces() {
+        use crate::dialogue_look::{aim, Ease, Step, FACE_SHARE_OF_HEIGHT, OPEN_SECONDS, SNAP_FRAMES};
+        // #6134: with `--menu-pause original` the turn and the zoom are done at once, frame
+        // by frame as `track`, `face_speaker` and `apply` run, with no time passing. The
+        // speaker stands side-on or with its back to the player: in a frozen picture its
+        // body does not turn (#5481) and its head turns at most 60°, so the point the
+        // renderer publishes (in front of the head bone and above it, nvforever
+        // `dialogue_look::face_point`) lies beside or behind the head as the player sees it.
+        let head = [60.0f32, 110.0, 122.0];
+        let feet = [60.0, 110.0, 0.0];
+        // The player's eye stands a little in front of its feet, along the view the body
+        // was posed for: the frame before (`Player::eye`, the body's eye).
+        let eye_for = |view: (f32, f32)| [8.0 * view.0.sin(), 8.0 * view.0.cos(), 120.0];
+        let to_player = (-head[0]).atan2(-head[1]);
+        for facing in [90.0f32, -90.0, 120.0, -150.0, 180.0] {
+            let a = to_player + facing.to_radians();
+            let face = [head[0] + 5.0 * a.sin(), head[1] + 5.0 * a.cos(), head[2] + 6.0];
+            let mut z = DialogueZoom::default();
+            let mut fov = BASE;
+            // Looking away from the speaker when the conversation starts.
+            let mut view = (200f32.to_radians(), -0.2);
+            let mut ease = Ease::new(view, OPEN_SECONDS);
+            for n in 0..8u8 {
+                // The conversation's first frame has no drawn head yet: the hit volume's point.
+                let (point, from) = if n == 0 { ([feet[0], feet[1], 128.0 * FACE_SHARE_OF_HEIGHT], FaceFrom::Volume) } else { (face, FaceFrom::Head) };
+                let eye = eye_for(view);
+                // `track`:
+                let followed = z.follow_distance(distance(eye, point), from, 0.0, true);
+                z.from_top = FACE_FROM_TOP;
+                let want = framed_vfov(followed, HUMAN_VIEW_HEIGHT).min(BASE);
+                z.step(Some(want), 0.0, true);
+                z.note_live(z.underlying(fov));
+                // `face_speaker`:
+                let target = aim(eye, point);
+                match ease.follow(view, (target.0, target.1 - z.face_drop()), 0.0, true, true) {
+                    Step::Turn(v) => view = v,
+                    s => panic!("the locked view keeps on the face, not {s:?}"),
+                }
+                // `apply`:
+                frame(&mut z, &mut fov);
+                assert!((fov - want).abs() < 1e-6, "zoomed at once: {fov} for {want}");
+                // The eye moves as the body turns with the view: the re-snaps of the
+                // following frames take it in (`SNAP_FRAMES`, and every frame after).
+                if n > SNAP_FRAMES {
+                    let (across, from_top) = on_screen(eye_for(view), point, view, fov);
+                    assert!(across.abs() < 1e-4, "facing {facing}°, frame {n}: {across} off centre");
+                    assert!((from_top - FACE_FROM_TOP).abs() < 1e-4, "facing {facing}°, frame {n}: {from_top} from the top");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_zoomed_value_is_never_a_base() {
         let mut z = DialogueZoom::default();

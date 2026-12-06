@@ -791,7 +791,7 @@ impl Runtime {
         let world = World::restore(sim.forms, sim.refs, &s.sim)?;
         // Moves the save caught during their fade are made as the game restores: those
         // references are redrawn too, changed by the save or not.
-        let changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
         let data = self.game.data;
         let cfg = self.game.cfg;
         // The game restores on the played world, so that what it does there stays (the
@@ -807,6 +807,13 @@ impl Runtime {
         // window bounds immediately before the next frame's refresh [design].
         restored.other.jip9.window = self.game.other.jip9.window;
         self.game = restored;
+        // Saves an earlier build left where the game's scripts would hold the player for
+        // good get their one repair (`fnv_game::save_repairs`, #6059).
+        for r in fnv_game::save_repairs::after_restore(&mut self.game) {
+            if !changed.contains(&r) {
+                changed.push(r);
+            }
+        }
         // The engine's seats are not saved, so a load stands the player and every NPC up
         // (docs/design/save-load.md §3.4): `Game::restore` clears each saved furniture use,
         // or GetSitting and its kin go on reading the seat (#1573, #2797).
@@ -2774,7 +2781,7 @@ pub(crate) fn run_scripts(
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
     let events = std::mem::take(&mut rt.game.events);
-    if let Some(active) = active.as_deref_mut() {
+    if let Some(active) = active.as_mut() {
         sync_closed_pipboy(&rt.game, &events, active);
     }
     let skip = std::mem::take(&mut rt.skip);
@@ -3012,8 +3019,10 @@ type EngineMenus<'w> = (
 );
 
 /// An explicit script close also lowers the rendered Pip-Boy. The script's
-/// remaining menu, if any, still holds play in `hold_player`.
-fn sync_closed_pipboy(game: &fnv_game::Game<'_>, events: &[Event], active: &mut ActiveMenu) {
+/// remaining menu, if any, still holds play in `hold_player`. `active` is written only
+/// when the Pip-Boy closes: a mutable look at a `ResMut` every frame marks the menu
+/// changed, and the ITEMS page then drew again every frame and lost its clicks (#6117).
+fn sync_closed_pipboy(game: &fnv_game::Game<'_>, events: &[Event], active: &mut impl std::ops::DerefMut<Target = ActiveMenu>) {
     if active.0.as_ref().is_some_and(|menu| menu.mode == Mode::Inventory)
         && !game.menu_open(menus::PIPBOY)
         && events.iter().any(|event| matches!(event.kind, EventKind::MenuClosed { menu } if menus::is_pipboy(menu)))

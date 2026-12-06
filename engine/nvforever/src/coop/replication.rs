@@ -140,7 +140,7 @@ pub(super) struct Repl {
     dismembered: Vec<Effect>,
     /// The host's: explosions to send on, with the guest each came from (None: this
     /// game's own) so it is not sent back; a guest's: none ([`blasts_out`] sends at once).
-    blasts: Vec<(Option<u8>, Blast)>,
+    blasts: Vec<(Option<u8>, Option<u8>, Blast)>,
     /// Explosions the other players' games sent, to show and sound here ([`blasts_in`]).
     blasts_in: Vec<Blast>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
@@ -824,7 +824,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     if from.zip(r.host_was).is_some_and(|(at, (here, feet))| at == here && near_blast(&b, feet)) {
                         r.blasts_in.push(b);
                     }
-                    r.blasts.push((Some(id), b));
+                    r.blasts.push((Some(id), None, b));
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // A guest behind its syncing screen: its whole area again,
                     // at a sweep now, and then the answer.
@@ -847,11 +847,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         }
     }
     // The explosions of this game and of the guests, to the other guests in sight of them.
-    for (from, b) in std::mem::take(&mut r.blasts) {
-        let at = match from {
-            Some(f) => guests.iter().find(|g| g.0 == f).map(|g| g.1),
-            None => r.host_was.map(|(p, _)| p),
-        };
+    for (from, by, b) in std::mem::take(&mut r.blasts) {
+        let at = blast_place(from, by, r.host_was.map(|(p, _)| p), &guests);
         let to = blast_audience(&b, from, at, &guests);
         if to.is_empty() {
             continue;
@@ -1580,16 +1577,22 @@ pub(super) fn blasts_out(mut coop: ResMut<Coop>, mut booms: MessageReader<nvf_pl
         return;
     };
     let host = link.is_host();
-    let sent: Vec<Blast> = booms.read().filter(|b| blast_goes(host, b.gore, b.remote, b.shared, b.own)).map(|b| Blast { explosion: b.explosion.0, pos: b.point, look: wire_look(b.look) }).collect();
+    // With the guest whose stand-in caused it, if one did (a guest's Meltdown): the blast
+    // follows that guest's place, and goes to it too.
+    let sent: Vec<(Option<u8>, Blast)> = booms
+        .read()
+        .filter(|b| blast_goes(host, b.gore, b.remote, b.shared, b.own))
+        .map(|b| (b.cause.and_then(|c| coop.peers.iter().find(|(_, p)| p.actor == Some(c)).map(|(&id, _)| id)), Blast { explosion: b.explosion.0, pos: b.point, look: wire_look(b.look) }))
+        .collect();
     if sent.is_empty() {
         return;
     }
     if host {
         if coop.peers.values().any(|p| !p.lost) {
-            coop.repl.blasts.extend(sent.into_iter().map(|b| (None, b)));
+            coop.repl.blasts.extend(sent.into_iter().map(|(by, b)| (None, by, b)));
         }
     } else if let Some(link) = coop.link.as_ref() {
-        for b in sent {
+        for (_, b) in sent {
             let _ = link.send_reliable(None, repl::pack_blast(&b));
         }
     }
@@ -1763,6 +1766,16 @@ fn near_blast(b: &Blast, feet: [f32; 3]) -> bool {
     (0..3).map(|i| (b.pos[i] - feet[i]).powi(2)).sum::<f32>() <= BLAST_SIGHT * BLAST_SIGHT
 }
 
+/// The place a blast went off in, for [`blast_audience`]: its sender's (`from`, a guest),
+/// else that of the guest whose stand-in caused it (`by`: a guest's Meltdown goes off at
+/// the guest's kill, wherever the host is), else the host's (`host_at`).
+fn blast_place(from: Option<u8>, by: Option<u8>, host_at: Option<Place>, guests: &[GuestAt]) -> Option<Place> {
+    match from.or(by) {
+        Some(g) => guests.iter().find(|x| x.0 == g).map(|x| x.1),
+        None => host_at,
+    }
+}
+
 /// The guests an explosion `b` that went off in `at` (the sender's place; None: not
 /// known, so to nobody: a flash missed beats one in the wrong cell) is sent to: not the
 /// one it came from (`from`), in that place and within sight of it. The place is the
@@ -1828,6 +1841,23 @@ mod tests {
         assert_eq!(blast_audience(&b, None, Some(here), &guests), vec![0, 3], "the host's: in place and in sight");
         assert_eq!(blast_audience(&b, Some(0), Some(here), &guests), vec![3], "a guest's: not itself");
         assert!(blast_audience(&b, None, None, &guests).is_empty(), "no place known: nobody");
+    }
+
+    #[test]
+    fn a_guests_meltdown_follows_the_guests_place_and_reaches_the_guest_itself() {
+        let b = Blast { explosion: 0x0001_540D, pos: [0.0, 0.0, 0.0], look: Blast::OWN };
+        let (hosts, elsewhere) = (Place::Exterior(0xDA726), Place::Interior(0x1555FD));
+        let guests: Vec<GuestAt> = vec![
+            (0, elsewhere, [100.0, 0.0, 0.0], 0.0), // the killer, away from the host
+            (1, hosts, [100.0, 0.0, 0.0], 0.0),     // in the host's cell: not in sight of the kill
+            (2, elsewhere, [200.0, 0.0, 0.0], 0.0), // with the killer
+        ];
+        let at = blast_place(None, Some(0), Some(hosts), &guests);
+        assert_eq!(at, Some(elsewhere), "the guest's place, not the host's");
+        assert_eq!(blast_audience(&b, None, at, &guests), vec![0, 2], "the killer gets it from the host, and the guest beside it; not the one in the host's cell");
+        assert_eq!(blast_place(None, None, Some(hosts), &guests), Some(hosts), "the host's own: the host's place");
+        assert_eq!(blast_place(Some(2), None, Some(hosts), &guests), Some(elsewhere), "a guest's own: its place");
+        assert_eq!(blast_place(None, Some(9), Some(hosts), &guests), None, "a guest gone: nobody");
     }
 
     #[test]

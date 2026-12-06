@@ -117,7 +117,16 @@ Three kinds. Kinds 1 and 2 are automatic once opted in; kind 3 is only by hand.
 
 [design] Written by the game to `<home>\reports\pending\session-<UTC time>-<pid>.json`
 as it runs (rewritten every 60 s and at exit, so a crash leaves the latest copy), and
-sent at the **next** start. One JSON document, `schema: "nvf-session/1"`, capped at 64 KiB:
+sent at the **next** start. One JSON document, `schema: "nvf-session/1"`, capped at 64 KiB (its files below).
+
+An earlier session's crash report, minidump, snapshot and recorder are found in the logs
+folder by its process ID **and** time: stamped from the session's start until the next run
+with that ID started (its summary or run log), and its run log stamped at most 10 minutes
+before the session's start. Windows reuses process IDs, so a stale file of another run with
+the same ID is neither attached nor turns the session's `end` into `panic` (#5897;
+`reports::SessionFiles`).
+
+The summary's fields:
 
 | Field | What | Why |
 |---|---|---|

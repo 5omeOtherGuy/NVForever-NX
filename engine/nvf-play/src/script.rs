@@ -3328,6 +3328,12 @@ impl ScriptState {
     /// [design, #2652] A runtime over authored plugins, without loading assets or
     /// running scripts; available to downstream engine tests through `test-support`.
     pub fn over_plugins(plugins: &[fnv_esm::Plugin]) -> ScriptState {
+        Self::over_plugins_with(plugins, |_| {})
+    }
+
+    /// [`ScriptState::over_plugins`], the game's data adjusted by `tweak` before it is
+    /// shared (tests that need records no plugin of theirs authors, such as casinos).
+    pub(crate) fn over_plugins_with(plugins: &[fnv_esm::Plugin], tweak: impl FnOnce(&mut GameData)) -> ScriptState {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
         let lo = fnv_esm::LoadOrder::new(plugins).unwrap();
         let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
@@ -3335,7 +3341,9 @@ impl ScriptState {
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
         let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(fnv_sim::FormStore::build(&lo, &schema)));
         let refs: &'static RefTable = Box::leak(Box::new(RefTable::build(&lo, &schema)));
-        let data: &'static GameData = Box::leak(Box::new(GameData::build(&lo, &schema, FunctionTable::load(&functions).unwrap(), &json, refs)));
+        let mut data = GameData::build(&lo, &schema, FunctionTable::load(&functions).unwrap(), &json, refs);
+        tweak(&mut data);
+        let data: &'static GameData = Box::leak(Box::new(data));
         let game = Game::new(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
         let rt = Runtime {
             game,

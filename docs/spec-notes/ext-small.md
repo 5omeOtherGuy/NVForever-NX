@@ -74,6 +74,11 @@ open in observer check `5483-climate-control-weather`.
 
 ### Live inventory settings
 
+[observed: w4h_08_stewie_get_value_whitespace] Padded queries with ASCII
+spaces at the start or end of the name or next to either side of the colon
+return 0. [hypothesis] The same rejection applies to Unicode whitespace
+in those positions.
+
 [documented: Stewie's Tweaks readme and generated `nvse_stewie_tweaks.ini` (see
 [tweaks](../design/tweaks.md#sources-and-clean-room)), `bHardcoreTweaks`, `bAmmoWeight`
 and `bIndividialItemStats`] Hardcore features can be chosen independently of the
@@ -83,7 +88,7 @@ Individual item figures show one item's weight and value for a stack.
 [design] After the engine hands its authoritative settings to the game,
 `StewieGetValue` and `StewVal` return the existing choices below as numeric 0 or 1.
 Both functions use the same read-only path; names take `Key:Section` and do NOT trim
-leading, trailing, or around-colon whitespace (`Section:Key` and bare keys also return 0)
+leading, trailing, or around-colon ASCII spaces (`Section:Key` and bare keys also return 0)
 [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + lStewieAl's Tweaks 1005 + JIP LN
 57.30, 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated
 clean-room staging copy (read-only `PrintToConsole` probe; zero writes to game install or

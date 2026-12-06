@@ -1,10 +1,11 @@
 # Spec note: the companion wheel and the companion behaviour it sets
 
-**NVForever's words** [design, #2984]: the buttons read Aggressive/Passive, Far/Near,
-Ranged/Melee, Wait/Follow, Heal, Talk, Step Back and Inventory
-(`fnv_game::companion_wheel::Command::label`); the lines under the wheel are "HP
-<now>/<full>" and "Stimpak <n>" for Heal and "Weight <carried>/<capacity>" for
-Inventory. Words of the original's screen quoted below only say what it shows.
+**The words** (`fnv_game::companion_wheel::Command::label`): the original's where its
+screen was seen showing them [observed: docs/spec-notes/screen-strings-observed.md, #5566]: Be Aggressive, Use Stimpak, Wait
+Here, Talk To, Back Up, Keep Distance, Open Inventory and Use Melee; the lines under the
+wheel "HP <now>/<full>" and "Stimpak <n>" for Use Stimpak, "Wg <carried>/<capacity>" for
+Open Inventory. The other states (Be Passive, Follow, Stay Close, Use Ranged) are
+NVForever's words by analogy until seen [design].
 
 Tags as in `nif.md`: `[documented]` cites a page or file, `[observed]` says what was looked
 at, `[hypothesis]` is a reading nothing has confirmed yet, `[design]` is NVForever's own
@@ -26,7 +27,9 @@ tests. Smoke scenario `companion-wheel-boone`. Follows `docs/design/followers.md
   scripts [observed: `fnvtool dialogue lines --quest VNPCFollowers --text` with
   `fnvtool script decompile`]; the combat styles FollowersCombatStyleRanged (0x000C80B6)
   and FollowersCombatStyleMelee (0x00033DE3) [observed: `fnvtool esm decode`]; the setting
-  sCWheelUseStimPack, "Use StimPak" [observed].
+  sCWheelUseStimPack, "Use StimPak" [observed]. The wheel does not read this setting, on
+  purpose and against #5560's rule that a load order's setting wins: the original's screen
+  shows "Use Stimpak" [observed: docs/spec-notes/screen-strings-observed.md, #5566].
 - GECK wiki (the owner's export `C:\fnv-private\geckwiki`): SetPlayerTeammate, "Enables
   the Companion Wheel (New Vegas)" and "The teammate will imitate the player's sneak
   state"; the Combat dialogue page, "Regenerating: Said by actor given a stimpak at the

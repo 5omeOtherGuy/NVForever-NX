@@ -921,7 +921,7 @@ pub struct CloudLab {
     pub night: f32,
     /// Overcast/storm deck billow relief & sun-break contrast gain (default 1.0).
     pub overcast: f32,
-    /// Optional synoptic clear-sky mood pin (0..3: 0 cumulus, 1 wispy humilis, 2 congestus, 3 altocumulus).
+    /// Optional clear-sky mood pin (0..3: 0 cumulus, 1 wispy humilis, 2 congestus, 3 altocumulus).
     pub mood: Option<f32>,
     /// LAB: synthetic lightning flash strength (`0.0` = disabled; uses live `SkyState::flash` only).
     pub flash: f32,
@@ -1468,8 +1468,9 @@ pub(crate) fn cloud_altitude_sun_transmittance(sun_y: f32, clearness: f32) -> Ve
     )
 }
 
-/// Slow synoptic clear-sky cloud personality (honoring WTHR cloud `amount` strictly; never turns
-/// clear weather into overcast or vice versa). Cycles smoothly across four Mojave desert regimes:
+/// A clear-sky cloud personality (honoring WTHR cloud `amount` strictly; never turns clear
+/// weather into overcast or vice versa). Nothing picks one over time: the sky is neutral unless
+/// a mood is asked for (`AtmosphereInput::mood_override`). The four Mojave desert regimes:
 /// 0 = classic New Austin cumulus, 1 = high-desert wispy humilis + mares'-tail cirrus,
 /// 2 = towering convective congestus, 3 = lifted translucent altocumulus sheets.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1555,41 +1556,17 @@ impl SkyMood {
     }
 }
 
-/// Deterministic slow synoptic sky-mood cycle (~16 in-game hours per full 4-mood cycle, or
-/// ~24 real minutes when driven from frozen/elapsed seconds). Gated by `fair_weight` so overcast
-/// and storm skies stay unaffected, and gently tapers Mood 2's convective boost on ultra-sparse
-/// clear weathers (`amount < 0.24`) so minimalist weather mods aren't bloated.
-#[cfg(test)]
-pub(crate) fn synoptic_sky_mood(
-    cloud_secs: f64,
-    fair_weight: f32,
-    mood_override: Option<f32>,
-) -> SkyMood {
-    synoptic_sky_mood_at(cloud_secs, None, fair_weight, 0.30, mood_override)
-}
-
-/// Evaluates the clear-sky synoptic mood from in-game calendar hours (`game_hours`, preferred in
-/// live gameplay so Wait/Sleep/Fast Travel shifts clear-sky moods naturally) or fallback
-/// `cloud_secs` (when `NVF_PLAY_DEBUG_CLOUD_PHASE` freezes the clock for reproducible stills).
-pub(crate) fn synoptic_sky_mood_at(
-    cloud_secs: f64,
-    game_hours: Option<f64>,
-    fair_weight: f32,
-    amount: f32,
-    mood_override: Option<f32>,
-) -> SkyMood {
+/// The clear-sky mood asked for (`mood`: 0..4 through the four presets, blended between
+/// neighbours); none asked for is the neutral sky. Gated by `fair_weight` so overcast and storm
+/// skies stay unaffected, and Mood 2's convective boost is tapered on ultra-sparse clear
+/// weathers (`amount < 0.24`) so minimalist weather mods aren't bloated.
+pub(crate) fn sky_mood_at(fair_weight: f32, amount: f32, mood: Option<f32>) -> SkyMood {
     let gate = smoothstep(0.20, 0.80, fair_weight.clamp(0.0, 1.0));
     if gate <= 1e-4 {
         return SkyMood::NEUTRAL;
     }
-    const CYCLE_SECS: f64 = 1_440.0;
-    const HOURS_PER_MOOD: f64 = 4.0;
-    let phase = match mood_override {
-        Some(m) if m.is_finite() => m.rem_euclid(4.0),
-        _ => match game_hours {
-            Some(gh) if gh.is_finite() => (((gh - 15.0) / HOURS_PER_MOOD).rem_euclid(4.0)) as f32,
-            _ => (((cloud_secs - 100.0) / (CYCLE_SECS * 0.25)).rem_euclid(4.0)) as f32,
-        },
+    let Some(phase) = mood.filter(|m| m.is_finite()).map(|m| m.rem_euclid(4.0)) else {
+        return SkyMood::NEUTRAL;
     };
     let i0 = (phase.floor() as usize) % 4;
     let i1 = (i0 + 1) % 4;
@@ -1633,7 +1610,7 @@ fn slew_toward(cur: f32, target: f32, dt: f32, tau: f32, max_rate: f32) -> f32 {
 ///
 /// Handles two player-facing continuity guarantees:
 /// 1. **Wait / Sleep / Fast Travel progression:** tracks continuous in-game calendar hours
-///    (`days_passed * 24 + hour`), advancing cloud drift and clear-sky synoptic moods when the
+///    (`days_passed * 24 + hour`), advancing cloud drift when the
 ///    player skips game time (while remaining 100% frozen under `NVF_PLAY_DEBUG_CLOUD_PHASE`).
 /// 2. **Organic rolling weather transitions:** rate-limits region/weather changes (e.g. walking
 ///    into Black Mountain or Searchlight) over ~20-25 s and reverses cleanly if a player straddles
@@ -1780,15 +1757,8 @@ impl CloudAtmosphereState {
             .clamp(0.0, 1.0);
         }
 
-        let live_game_hours = if inp.frozen_phase.is_some() { None } else { Some(inp.game_hours) };
         let fair_gate = self.weights[0] + self.weights[1] * 0.45;
-        let mood_target = synoptic_sky_mood_at(
-            cloud_secs,
-            live_game_hours,
-            fair_gate,
-            self.amount,
-            inp.mood_override,
-        );
+        let mood_target = sky_mood_at(fair_gate, self.amount, inp.mood_override);
         let lift_target = fair_altitude_lift(self.weights[0]) + mood_target.lift_delta;
         if snap {
             self.mood = mood_target;
@@ -1954,7 +1924,7 @@ fn update_cloud_archetype_uniform(
             Vec4::from_array(w_cur)
         };
         let cs = crate::cloud_shadows::cloud_seconds(&time);
-        let m = synoptic_sky_mood_at(cs, None, w.x + w.y * 0.45, mc, cloud_lab().mood);
+        let m = sky_mood_at(w.x + w.y * 0.45, mc, cloud_lab().mood);
         (w, mc, cs, m, fair_altitude_lift(w.x) + m.lift_delta)
     };
 
@@ -2794,16 +2764,18 @@ mod tests {
     }
 
     #[test]
-    fn synoptic_sky_mood_is_deterministic_periodic_and_fair_gated() {
-        let m0 = synoptic_sky_mood(100.0, 1.0, None);
-        assert_eq!(m0, SkyMood::NEUTRAL, "cloud_secs == 100.0 anchors to classic Mood 0");
-        assert_eq!(synoptic_sky_mood(100.0 + 1_440.0, 1.0, None), m0, "cycle wraps smoothly every 1440 s");
-        // Overcast / storm skies stay completely unaffected even when a mood override is active.
-        assert_eq!(synoptic_sky_mood(500.0, 0.0, Some(2.0)), SkyMood::NEUTRAL);
+    fn sky_mood_is_neutral_unless_asked_for_and_fair_gated() {
+        let m0 = sky_mood_at(1.0, 0.30, None);
+        assert_eq!(m0, SkyMood::NEUTRAL, "no mood asked for is the neutral sky");
+        assert_eq!(sky_mood_at(1.0, 0.30, Some(0.0)), m0, "mood 0 is the neutral preset");
+        assert_eq!(sky_mood_at(1.0, 0.30, Some(4.0)), m0, "the presets wrap at 4");
+        assert_eq!(sky_mood_at(1.0, 0.30, Some(f32::NAN)), m0);
+        // Overcast / storm skies stay completely unaffected even when a mood is asked for.
+        assert_eq!(sky_mood_at(0.0, 0.30, Some(2.0)), SkyMood::NEUTRAL);
         // Each mood preset produces a distinct cloud personality.
-        let m1 = synoptic_sky_mood(100.0, 1.0, Some(1.0));
-        let m2 = synoptic_sky_mood(100.0, 1.0, Some(2.0));
-        let m3 = synoptic_sky_mood(100.0, 1.0, Some(3.0));
+        let m1 = sky_mood_at(1.0, 0.30, Some(1.0));
+        let m2 = sky_mood_at(1.0, 0.30, Some(2.0));
+        let m3 = sky_mood_at(1.0, 0.30, Some(3.0));
         assert!(m1.cirrus_mult > m0.cirrus_mult && m1.top_scale < m0.top_scale);
         assert!(m2.top_scale > m0.top_scale && m2.yshape_mult < m0.yshape_mult);
         assert!(m3.lift_delta > m1.lift_delta && m3.stops_delta > 0.0);
@@ -2842,7 +2814,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_and_fast_travel_advance_cloud_drift_and_synoptic_mood() {
+    fn wait_and_fast_travel_advance_cloud_drift_and_leave_the_mood_alone() {
         let mut s = CloudAtmosphereState::default();
         let base = AtmosphereInput {
             real_secs: 10.0,
@@ -2862,7 +2834,7 @@ mod tests {
         let secs0 = s.cloud_secs;
         let uv0 = archetype_drift_uv([0.0, 0.0], secs0);
         let mood0 = s.mood;
-        assert_eq!(mood0, SkyMood::NEUTRAL, "15:00 anchors to Mood 0");
+        assert_eq!(mood0, SkyMood::NEUTRAL, "no mood asked for");
 
         // Simulate Wait / Fast Travel forward by 4 in-game hours (15:00 -> 19:00) in 1 frame.
         s.step(AtmosphereInput {
@@ -2881,11 +2853,11 @@ mod tests {
             (uv1 - uv0).length() > 0.05,
             "clouds must visibly move across sky after Wait/Fast Travel: {uv0:?} -> {uv1:?}"
         );
-        assert_ne!(s.mood, mood0, "4h Wait should shift clear-sky synoptic mood");
-        assert!(
-            s.mood.cirrus_mult > mood0.cirrus_mult,
-            "19:00 (+4h from 15:00) should reach Mood 1 (Humilis + Cirrus)"
-        );
+        assert_eq!(s.mood, mood0, "skipped time moves the clouds, it picks no mood");
+        // A mood asked for from outside is taken.
+        let mut asked = CloudAtmosphereState::default();
+        asked.step(AtmosphereInput { mood_override: Some(1.0), ..base });
+        assert!(asked.mood.cirrus_mult > mood0.cirrus_mult, "Mood 1 (Humilis + Cirrus) when asked for");
 
         // Frozen debug phase must stay completely immune to game-hour jumps.
         let mut frozen = CloudAtmosphereState::default();
@@ -2993,8 +2965,8 @@ mod tests {
         // 1. Cloudless / Clarity-style mod weather (amount == 0.0): valid weights, neutral mood boost.
         let w_clear0 = archetype_weights(0.0, 1);
         assert!((w_clear0.iter().sum::<f32>() - 1.0).abs() < 1e-5);
-        let sparse_m2 = synoptic_sky_mood_at(100.0, None, 1.0, 0.05, Some(2.0));
-        let normal_m2 = synoptic_sky_mood_at(100.0, None, 1.0, 0.30, Some(2.0));
+        let sparse_m2 = sky_mood_at(1.0, 0.05, Some(2.0));
+        let normal_m2 = sky_mood_at(1.0, 0.30, Some(2.0));
         assert!(
             sparse_m2.top_scale < normal_m2.top_scale && sparse_m2.top_scale <= 1.01,
             "ultra-sparse clear mod weather must not bloat into tall congestus: sparse={} normal={}",
@@ -3003,10 +2975,10 @@ mod tests {
         );
 
         // 2. Rainy / Storm / DLC Divide or Zion storm (classification = 4): Storm Anvil active,
-        // clear-sky synoptic moods completely disabled.
+        // clear-sky moods completely disabled.
         let w_storm = archetype_weights(0.82, 4);
         assert!(w_storm[3] > 0.45 && w_storm[0] < 0.10, "storm weights: {w_storm:?}");
-        let storm_mood = synoptic_sky_mood_at(100.0, Some(19.0), w_storm[0] + w_storm[1] * 0.45, 0.82, Some(2.0));
+        let storm_mood = sky_mood_at(w_storm[0] + w_storm[1] * 0.45, 0.82, Some(2.0));
         assert_eq!(storm_mood, SkyMood::NEUTRAL, "storm/rainy weathers must keep neutral mood");
 
         // 3. Forced instant weather (console fw / teleport) snaps immediately with zero lag.

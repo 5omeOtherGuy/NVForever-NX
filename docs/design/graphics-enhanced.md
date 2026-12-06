@@ -4884,7 +4884,11 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     colours come from the sky model (`physical_cloud_light`, the sun's transmittance taken at cloud height
     near the horizon so the clouds keep the sunset's light to about 4 degrees below it); the light turns
     from the sun to the moon at sun y -0.085, faded to nothing and back so the turn is never a jump; by
-    moonlight the direct light is the night's Sunlight colour scaled by the moon's lit share.
+    moonlight the direct light is the night's Sunlight colour scaled by the moon's lit share. A visual
+    preset's sky brightness and saturation (presets stage 2, #5593) grade the zenith and horizon colours
+    once, in the march (`arch_sky_grade`, the formula of sky.rs `apply_sky_color_preset`, the value
+    physical_aerial.rs passes in its uniform), as the plain volume grades its light from above; the
+    ground's bounce, the sun and moon and the uniform itself are not graded [design].
   - *The 8 km cirrus* [design] (`arch_eval_cirrus`; the code names it so): one shell hit 20,000 units
     above the top of the layer, out to 420,000 units, read from the archetype maps' A channel at 0.68 of
     their scale, bent by the curl map and broken into patches; its opacity is held to at most 0.40, its
@@ -4922,7 +4926,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     face); a GGX prefilter of specular levels 1 to 4. It runs every 12 frames (`CLOUD_IBL_REFRESH_INTERVAL`)
     and at once when the clear-sky cubes are rewritten, when the camera has moved over 2,500 units, when
     the cloud amount has moved by over 0.015, and during a flash; when the clouds go, the CPU's clear-sky
-    cubes are written back.
+    cubes are written back. A visual preset reaches it only through the environment map's intensity
+    (physical_ibl.rs `ibl_preset_scale`), as it reaches the clear-sky cubes: the march's sky grade is not
+    applied here, so the clouds in the map are not graded twice [design].
   - *The water mirror* [design; the code cites Bauer 2019, slides 71-72]: under Physical lighting the
     mirror's cloud trace (medium/reflection.rs) runs the same archetype march, with the aerial LUT bind
     group and the archetype bind group, after the shadow field; the main camera's aerial perspective does

@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 use ureq::http::Uri;
 
-const OFFICIAL: &str = "LootJunkieAzza/nvforever-codemods";
+const OFFICIAL: &str = "LootJunkieAzza/NVForever-Codemods";
 const INDEX: &str = "codemods-index.json";
 const SUMS: &str = "SHA256SUMS.txt";
 const MAX_METADATA: u64 = 1024 * 1024;

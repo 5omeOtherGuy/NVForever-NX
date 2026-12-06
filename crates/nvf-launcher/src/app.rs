@@ -671,7 +671,7 @@ impl App {
             Ok("mods") => Page::Mods,
             // The Mods page's work-in-progress notice, open over the page.
             Ok("mods-notice") => Page::Mods,
-            Ok("codemods") => Page::CodeMods,
+            Ok("codemods") if code_mods_tab_enabled() => Page::CodeMods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -772,9 +772,11 @@ impl App {
             Ok("mods-notice") => app.mods_notice = Some(true),
             _ => {}
         }
-        if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
-            app.code_mods = crate::codemods::view::Browser::from_cli(source);
-            app.page = Page::CodeMods;
+        if code_mods_tab_enabled() {
+            if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
+                app.code_mods = crate::codemods::view::Browser::from_cli(source);
+                app.page = Page::CodeMods;
+            }
         }
         app
     }
@@ -1558,7 +1560,7 @@ impl App {
         egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(12))).show(root, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::CodeMods, "CODE MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP"), (Page::Benchmark, "BENCHMARK")] {
+            for (page, name) in nav_pages(code_mods_tab_enabled()) {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
                     self.message = None;
@@ -7195,4 +7197,56 @@ fn backup_stamp() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     if m <= 2 { y += 1; }
     format!("{y:04}-{m:02}-{d:02}-{h:02}{min:02}{sec:02}")
+}
+
+/// Opt-in gate for the Code Mods launcher tab until M2 enables code-mod execution (#5957).
+const CODEMODS_UI_ENV: &str = "NVF_LAUNCHER_CODEMODS_UI";
+
+fn code_mods_tab_enabled_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim),
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true")
+    )
+}
+
+fn code_mods_tab_enabled() -> bool {
+    code_mods_tab_enabled_from(std::env::var(CODEMODS_UI_ENV).ok().as_deref())
+}
+
+fn nav_pages(show_code_mods: bool) -> Vec<(Page, &'static str)> {
+    let mut pages = vec![
+        (Page::Home, "HOME"),
+        (Page::Settings, "SETTINGS"),
+        (Page::Mods, "MODS"),
+    ];
+    if show_code_mods {
+        pages.push((Page::CodeMods, "CODE MODS"));
+    }
+    pages.extend([
+        (Page::Game, "GAME FOLDER"),
+        (Page::Coop, "CO-OP"),
+        (Page::Benchmark, "BENCHMARK"),
+    ]);
+    pages
+}
+
+#[cfg(test)]
+mod codemods_gate_tests {
+    use super::*;
+
+    #[test]
+    fn code_mods_tab_is_hidden_by_default_and_opt_in_gated() {
+        for off in [None, Some(""), Some("0"), Some("false"), Some("no")] {
+            assert!(!code_mods_tab_enabled_from(off), "expected off for {off:?}");
+        }
+        for on in [Some("1"), Some(" 1 "), Some("true"), Some("TRUE")] {
+            assert!(code_mods_tab_enabled_from(on), "expected on for {on:?}");
+        }
+        let default_nav = nav_pages(false);
+        assert!(!default_nav.iter().any(|(page, _)| *page == Page::CodeMods));
+        assert!(!default_nav.iter().any(|(_, label)| *label == "CODE MODS"));
+
+        let gated_nav = nav_pages(true);
+        assert!(gated_nav.contains(&(Page::CodeMods, "CODE MODS")));
+    }
 }

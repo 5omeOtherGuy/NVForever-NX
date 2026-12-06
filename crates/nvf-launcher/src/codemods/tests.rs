@@ -226,3 +226,14 @@ fn semver_order_and_m1_dependency_syntax() {
     assert!(version::Requirement::parse("1.0 || 2.0").is_none());
     assert!(version::Version::parse("1.00.9").is_none());
 }
+
+#[test]
+fn official_source_uses_canonical_case_and_matches_case_insensitively() {
+    assert_eq!(OFFICIAL, "LootJunkieAzza/NVForever-Codemods");
+    let canonical = Repo::try_from("LootJunkieAzza/NVForever-Codemods".to_string()).unwrap();
+    let lower = Repo::try_from("lootjunkieazza/nvforever-codemods".to_string()).unwrap();
+    let other = Repo::try_from("Community/NVForever-Codemods".to_string()).unwrap();
+    assert!(canonical.verified());
+    assert!(lower.verified());
+    assert!(!other.verified());
+}

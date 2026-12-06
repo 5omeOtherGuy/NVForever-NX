@@ -1614,7 +1614,8 @@ impl SkyState {
     /// SkyLower (94, 112, 174), Horizon (219, 192, 174), Fog (175, 163, 184); in a CPU
     /// simulation (AgX, preset sky 1.7, saturation 1.32) SkyUpper or SkyLower in the arch
     /// gives a blue upper sky (hue 226-242, saturation 0.26-0.39) and Fog a pale lilac one
-    /// (hue 262-272, saturation 0.09-0.13) [observed: that simulation].
+    /// (hue 262-272, saturation 0.09-0.13) [hypothesis: worked from that simulation of our
+    /// own shader].
     pub(crate) fn twilight_colours(&self) -> crate::atmo_luts::TwilightColours {
         let c = &self.climate;
         let key = if self.hour.rem_euclid(24.0) < 12.0 { (c.sunrise.0 + c.sunrise.1) * 0.5 } else { (c.sunset.0 + c.sunset.1) * 0.5 };

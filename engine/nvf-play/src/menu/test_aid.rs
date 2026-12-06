@@ -119,7 +119,7 @@ pub(super) fn run_barter(
         0 => match s.merchant {
             Some(merchant) => {
                 info!("test aid: barter with {merchant} (discount {})", s.discount);
-                open.write(OpenBarter { merchant: merchant.0, discount: s.discount });
+                open.write(OpenBarter { merchant: merchant.0, discount: s.discount, opened_in_game: false });
             }
             None if m.is_some_and(|m| matches!(m.mode, Mode::Barter(_))) => {
                 info!("test aid: a script opened the barter menu");

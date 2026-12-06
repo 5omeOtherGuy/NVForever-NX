@@ -77,6 +77,8 @@ pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 /// keeps the player's capsule out (or `world.queries()` after `world.update_queries()`).
 #[derive(Resource)]
 pub struct PhysState {
+    /// Increments after physics applies a player travel, including within one space.
+    pub travel_serial: u64,
     pub world: PhysWorld,
     pub stepper: Stepper,
     /// The player's character, once placed.
@@ -232,6 +234,7 @@ fn play_world() -> PhysWorld {
 impl Default for PhysState {
     fn default() -> Self {
         PhysState {
+            travel_serial: 0,
             world: play_world(),
             stepper: Stepper::default(),
             player: None,
@@ -1041,8 +1044,16 @@ impl PhysState {
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
-        self.world.update_queries();
-        self.world.queries().ray(origin, dir, max_distance, &filter)
+        // What the filter leaves out decides what the refresh costs: a ray that leaves
+        // actor hit volumes out skips a hit-volume-only rebuild (#4962); one that can hit
+        // them asks for the full query. `queries_for_ray` would also skip the rebuild for a
+        // ray its volumes say it cannot reach, at a sweep of every actor's bounds per ray,
+        // which measured slower here (#5397).
+        if filter.skips_actor_volumes() {
+            self.world.queries_no_hitvol().ray(origin, dir, max_distance, &filter)
+        } else {
+            self.world.queries().ray(origin, dir, max_distance, &filter)
+        }
     }
 
     /// Every hit of a ray (game space), nearest first, never the player's own capsule.
@@ -1050,8 +1061,11 @@ impl PhysState {
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
-        self.world.update_queries();
-        self.world.queries().ray_all(origin, dir, max_distance, &filter)
+        if filter.skips_actor_volumes() {
+            self.world.queries_no_hitvol().ray_all(origin, dir, max_distance, &filter)
+        } else {
+            self.world.queries().ray_all(origin, dir, max_distance, &filter)
+        }
     }
 
     /// What stands under `at`, from `up` above it to `down` below, ignoring the layers
@@ -1368,7 +1382,15 @@ impl PhysState {
                 debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
-            debug!("collision of {form_id:08X} restored");
+            // A cell's clutter is added asleep, staying where it was placed; a reference
+            // enabled while the game runs starts awake and falls or settles from there
+            // [hypothesis from the data, #5331: Calvert Mansion's four planks
+            // (DLC04WoodPlank02MSTT, dynamic bodies of mass 10) are placed in mid-air
+            // under the ceiling's hole with the falling-rocks effect and are enabled, by
+            // their enable parent, in the frame the collision marker over the hole is
+            // taken away: asleep they hung there and held up the tribal who drops in].
+            let woken = self.world.wake_ref(form_id);
+            debug!("collision of {form_id:08X} restored{}", if woken > 0 { format!(": {woken} dynamic bodies awake") } else { String::new() });
         }
     }
 
@@ -1847,6 +1869,12 @@ impl PhysState {
         }
         let params = npc_params(self.actor_heights.get(&id).copied());
         let start = [feet[0], feet[1], hit.point[2] + params.rest_gap(hit.shell)];
+        // The drawn ground is read before the character joins the world: adding it marks
+        // the bodies dirty, and a ray after would rebuild the whole broad/narrow phase for
+        // a ground the ray's filter leaves characters out of anyway (#5397).
+        let drawn = self
+            .ground_drawn([start[0], start[1], start[2] + 1.0], 1.0 + params.skin + DRAWN_FLOOR_WINDOW, Some(fnv_phys::Key::Character(id)))
+            .map(|(_, drawn)| drawn);
         let mut ch = self.world.add_character(id, params, start);
         ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
         // A stuck actor's move is not swept again every step (`fnv_phys` `Held`, issue #1797).
@@ -1854,7 +1882,7 @@ impl PhysState {
         ch.hold_when_idle_static = true;
         let standing_height = ch.params.height;
         let mut b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
-        b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
+        b.sink = drawn_sink(&b.ch, drawn);
         self.npcs.insert(id, b);
         true
     }
@@ -1907,6 +1935,23 @@ impl PhysState {
         b.jump = false;
         b.lift = Default::default();
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
+        self.npcs.insert(id, b);
+        true
+    }
+
+    /// Give actor `id` a character at `feet` itself, in the air: nothing is looked for
+    /// under it, and the physics steps drop it (an actor whose floor has gone,
+    /// nvforever `residents`: `Core::fall`). False when it has one already or the
+    /// collision around `feet` is not loaded.
+    pub fn add_npc_in_air(&mut self, id: u32, feet: [f32; 3]) -> bool {
+        if self.npcs.contains_key(&id) || !self.ready_at(feet) {
+            return false;
+        }
+        let params = npc_params(self.actor_heights.get(&id).copied());
+        let mut ch = self.world.add_character(id, params, feet);
+        ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+        let standing_height = ch.params.height;
+        let b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
         self.npcs.insert(id, b);
         true
     }
@@ -2251,6 +2296,7 @@ fn travel(
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     player.feet = feet;
     player.placed = Some(feet);
+    phys.travel_serial = phys.travel_serial.wrapping_add(1);
     player.heading = t.heading_deg.to_radians();
     if let Some(p) = t.pitch_deg {
         player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);

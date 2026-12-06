@@ -407,9 +407,12 @@ fn list_files(rel: &str, deep: bool) -> Vec<String> {
 /// The host's loose files under `rel` ([`Roots::list`]), relative to it, lower case.
 fn host_listing(r: &Roots, rel: &str) -> Vec<String> {
     let Some(list) = &r.list else { return Vec::new() };
+    // [design] A trailing separator names the same folder: the cut stops right after the
+    // folder, so each name keeps its first character (scripts list "meshes\...\").
     let pre = norm(rel);
+    let pre = pre.trim_end_matches('\\');
     let cut = if pre.is_empty() { 0 } else { pre.len() + 1 };
-    list(&pre).into_iter().filter_map(|p| p.get(cut..).map(str::to_string)).filter(|s| !s.is_empty()).collect()
+    list(pre).into_iter().filter_map(|p| p.get(cut..).map(str::to_string)).filter(|s| !s.is_empty()).collect()
 }
 
 /// A file under `base` by a Data-relative path, each part matched without regard to
@@ -1731,9 +1734,25 @@ fn glob(pat: &str, s: &str) -> bool {
 
 #[cfg(test)]
 mod hosted_roots_tests {
-    use super::Roots;
+    use super::{host_listing, Roots};
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    #[test]
+    fn a_host_listing_gives_the_same_names_with_or_without_a_trailing_separator() {
+        // [design] A folder written with a trailing separator lists the same, whole names.
+        let r = Roots {
+            list: Some(Arc::new(|pre: &str| {
+                assert_eq!(pre, "meshes");
+                vec!["meshes\\a.kf".to_string(), "meshes\\sub\\x.nif".to_string()]
+            })),
+            ..Roots::default()
+        };
+        let plain = vec!["a.kf".to_string(), "sub\\x.nif".to_string()];
+        assert_eq!(host_listing(&r, "meshes"), plain);
+        assert_eq!(host_listing(&r, "meshes\\"), plain);
+        assert_eq!(host_listing(&r, "meshes/"), plain);
+    }
 
     #[test]
     fn with_a_host_index_only_the_layer_and_data_are_walked_on_disk() {

@@ -48,6 +48,15 @@ pub const BASE_LOCAL_SIGMA: f32 = 0.032;
 /// lights so they do not wash out the night sky while real lamps keep tight localized halos.
 const MAX_VOLUMETRIC_RADIUS: f32 = 650.0;
 
+/// Volumetric halo radius cap indoors (game units), used in place of
+/// `MAX_VOLUMETRIC_RADIUS` when the camera is in an interior, so lamp halos do not bleed
+/// through thin walls [design: #6079].
+const INDOOR_VOLUMETRIC_RADIUS: f32 = 320.0;
+
+/// Gain on a light's volumetric radiance and selection score indoors, to curb thin-wall
+/// bleed (1.0 outdoors) [design: #6079].
+const INDOOR_VOLUMETRIC_GAIN: f32 = 0.55;
+
 /// Physical lighting clustered-light gain matching `lights/display_shader.rs:83`.
 const PHYSICAL_LOCAL_GAIN: f32 = 1.10;
 
@@ -222,10 +231,11 @@ fn consider_light(
         return None;
     }
     // Cap volumetric halo radius before culling so oversized FNV fill lights outside the
-    // effective volumetric sphere cannot claim top-32 slots; tighten radius (320 units) and
-    // gain (0.55x) indoors to curb thin-wall bleed [design: #6079]. Still damp using raw `range`.
-    let max_radius = if indoors { 320.0 } else { MAX_VOLUMETRIC_RADIUS };
-    let indoor_gain = if indoors { 0.55 } else { 1.0 };
+    // effective volumetric sphere cannot claim top-32 slots; tighten radius
+    // (`INDOOR_VOLUMETRIC_RADIUS`) and gain (`INDOOR_VOLUMETRIC_GAIN`) indoors to curb
+    // thin-wall bleed [design: #6079]. Still damp using raw `range`.
+    let max_radius = if indoors { INDOOR_VOLUMETRIC_RADIUS } else { MAX_VOLUMETRIC_RADIUS };
+    let indoor_gain = if indoors { INDOOR_VOLUMETRIC_GAIN } else { 1.0 };
     let vol_range = range.min(max_radius);
     let to = pos - cam_pos;
     let dist = to.length();
@@ -704,7 +714,7 @@ mod tests {
         assert!((pt.packed.pos_inv_r2.w - 1.0 / (500.0 * 500.0)).abs() < 1e-9);
         // Indoors tightens radius and gain to curb thin-wall bleed.
         let pt_in = consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 50.0, -300.0), Color::WHITE, intensity, 500.0, None, unit, true).expect("indoor point light kept");
-        assert_eq!(pt_in.packed.color_range.w, 320.0);
+        assert_eq!(pt_in.packed.color_range.w, INDOOR_VOLUMETRIC_RADIUS);
         assert!(pt_in.packed.color_range.x < pt.packed.color_range.x);
         // Spot light encodes outer and inner cosines cleanly with inner_cos > outer_cos.
         let sp = consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 100.0, -300.0), Color::WHITE, intensity, 500.0, Some((Vec3::NEG_Y, 0.6, 0.3)), unit, false).expect("spot light kept");

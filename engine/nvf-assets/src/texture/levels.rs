@@ -100,7 +100,8 @@ pub fn levels(bytes: &[u8], usage: TextureUsage, drawn: &Drawn, tested: bool) ->
 }
 
 fn levels_unguarded(bytes: &[u8], usage: TextureUsage, drawn: &Drawn, tested: bool) -> Result<Texture, Lost> {
-    let dds = Dds::parse(bytes).map_err(|e| Lost::Broken(e.to_string()))?;
+    let bytes = fnv_dds::normalize_dds(bytes).map_err(|e| Lost::Broken(e.to_string()))?;
+    let dds = Dds::parse(&bytes).map_err(|e| Lost::Broken(e.to_string()))?;
     let mips = dds.levels[0].len() as u32;
     colour_shape_ok(&dds, mips).map_err(Lost::Broken)?;
     let (width, height) = (dds.header.width, dds.header.height);

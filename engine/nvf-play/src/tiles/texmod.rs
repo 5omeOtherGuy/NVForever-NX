@@ -202,7 +202,8 @@ pub fn decode(bytes: &[u8], max: u64) -> Result<Texels, String> {
 /// UI sheet) can supply a small piece within the budget while a region past `max` still
 /// costs no more than its file [design]. The error says why, for the log.
 pub fn decode_rect(bytes: &[u8], rect: Option<[u32; 4]>, max: u64) -> Result<Texels, String> {
-    let dds = fnv_dds::Dds::parse(bytes).map_err(|e| e.to_string())?;
+    let bytes = fnv_dds::normalize_dds(bytes).map_err(|e| e.to_string())?;
+    let dds = fnv_dds::Dds::parse(&bytes).map_err(|e| e.to_string())?;
     let (w, h) = (dds.header.width, dds.header.height);
     if w == 0 || h == 0 {
         return Err("it has no texels".into());

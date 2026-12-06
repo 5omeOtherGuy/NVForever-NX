@@ -2438,6 +2438,16 @@ pub struct Game<'a> {
     /// Deaths during a script run (KillActor, a script's damage) whose OnDeath blocks wait
     /// for the outermost script to finish, with their killers ([`Game::kill`]).
     deferred_deaths: Vec<(FormId, Option<FormId>)>,
+    /// An NPC or creature leveled list changed during a script run, and the placed actors'
+    /// inventory sources have not been worked out again since
+    /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
+    /// so it runs once: when the outermost run ends, or before the next command that is
+    /// not a leveled-list function ([`Game::settle_actor_sources`]) [design: a mod that
+    /// edits every list in one loop took 25 s with a walk per edit].
+    pub(crate) actor_sources_stale: bool,
+    /// Tests: how many times every placed actor's inventory source was worked out again.
+    #[cfg(test)]
+    pub(crate) actor_source_walks: u32,
     /// The actors a hit is being applied to, from its effects until it has read their
     /// Health back after its script events ([`Game::health_lowered`]). Not part of the
     /// saved state.
@@ -3479,6 +3489,9 @@ impl<'a> Game<'a> {
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
+            actor_sources_stale: false,
+            #[cfg(test)]
+            actor_source_walks: 0,
             hits_running: Vec::new(),
             door_open_seen: BTreeMap::new(),
             events: Vec::new(),
@@ -4007,8 +4020,16 @@ impl<'a> Game<'a> {
         self.runs_open += 1;
     }
 
+    /// Script runs open now ([`Game::open_run`]); 0 outside any script.
+    pub(crate) fn runs_open(&self) -> u32 {
+        self.runs_open
+    }
+
     fn close_run(&mut self) {
         self.runs_open = self.runs_open.saturating_sub(1);
+        if self.runs_open == 0 {
+            self.settle_actor_sources();
+        }
     }
 
     /// Tests: the stack the nesting may use before a nested run moves to a thread of its
@@ -9211,6 +9232,13 @@ impl Host for Exec<'_, '_> {
             },
             None => None,
         };
+        if self.game.actor_sources_stale {
+            let game = &mut *self.game;
+            let lists_only = game.data.table.get(opcode).is_some_and(|f| crate::nvse_leveled::edits_lists_only(&f.name));
+            if !lists_only {
+                game.settle_actor_sources();
+            }
+        }
         let ctx = Ctx {
             // The unit's key, built once for the unit (#1389).
             unit: std::sync::Arc::clone(self.unit.shared_key()),
@@ -9567,6 +9595,9 @@ impl Host for Exec<'_, '_> {
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
+        if self.game.actor_sources_stale && !crate::nvse_leveled::edits_lists_only(name) {
+            self.game.settle_actor_sources();
+        }
         // JGLegacyWorldToScreen writes into locals of the calling script named by its
         // first three arguments. The extender chain sees only the game, so this runs
         // here where the running instance is known (#5151).

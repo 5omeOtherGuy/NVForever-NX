@@ -171,6 +171,7 @@ use std::sync::Arc;
 
 mod browse;
 mod connect;
+mod games;
 pub(crate) mod net_settings;
 mod test_service;
 mod areas;
@@ -185,6 +186,7 @@ mod scene;
 mod social;
 mod story;
 mod syncing;
+mod tables;
 
 pub use connect::set_load_order;
 pub use leave::HoldLeave;
@@ -360,6 +362,10 @@ pub(crate) struct Coop {
     /// (`replication`); off, players' hits on each other (and their companions') are
     /// dropped by the host.
     pub(crate) friendly_fire: bool,
+    /// The host's "Extra co-op games" row, to send the guests (`games`, `replication`).
+    pub(crate) extra_games: bool,
+    /// What a guest heard the host choose for the extra games.
+    pub(crate) host_extra: Option<bool>,
     /// The downed player this one was last told it can revive.
     revive_offer: Option<u8>,
     /// Revived by this player (name), shown on the black until it lifts.
@@ -487,6 +493,8 @@ impl Coop {
             told_respawn: false,
             alone_down: false,
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
+            extra_games: false,
+            host_extra: None,
             revive_offer: None,
             revived_by: None,
             strays: Vec::new(),
@@ -588,7 +596,7 @@ impl Plugin for CoopPlugin {
                     replication::replicate,
                     follow_looks,
                     follow_npcs,
-                    (leash, rejoin::rejoin_host, syncing::syncing).chain(),
+                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games).chain(),
                     scene::share_scene,
                     downed,
                     revive::bodies,

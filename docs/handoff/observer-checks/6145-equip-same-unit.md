@@ -14,3 +14,20 @@ In the original, with the player carrying a plain 9mm Pistol and a 9mm Pistol wi
 4. With nothing equipped (fists), run only `player.EquipItem WeapNV9mmPistol 0 1`. Which copy is in hand?
 
 Report for each: which copy ends up equipped (scope on the model or not, and the Pip-Boy's row).
+
+## Answer, 2026-12-06: NVForever differs
+
+[observed: captures o36c_equip_6145 and o36g_equip2_6145, save nvfstrip; the scoped copy
+made with JIP `SetEquippedWeaponModFlags 2`, copies equipped one by one with xNVSE
+`GetInvRefsForItem` + `EquipMe`, read with `GetEquippedWeaponModFlags`]
+
+1. Scoped in hand, then the two lines: the **plain** copy is in hand (flags 0).
+2. The other order (scoped made first, plain added after): plain again. `GetInvRefsForItem`
+   listed the plain copy first in every order tried, so this does not tell "plain first"
+   from "first listed".
+3. Plain in hand, the two lines: plain.
+4. From fists, `EquipItem` alone: plain.
+
+So the original does not give the scoped copy back. NVForever since #6145 does
+(`fnv_sim::World::equip_scripted`, `last_worn_mods`). The engine should follow; this file
+goes with that change.

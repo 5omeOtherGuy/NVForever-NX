@@ -5656,7 +5656,7 @@ mod tests {
         let (mut p, mut o) = (SwayPose::NONE, Vec3::ONE);
         for _ in 0..(1.5 * 60.0) as usize {
             p = sway.update(SwayInput { dt, on: false, ..walking(60) });
-            o = bob.first_person(crate::head_bob::BobInput { dt: dt, speed: 250.0, phase: 0.0, heading: 0.0, sights: false, sneaking: false, airborne: false, velocity: Vec2::new(0.0, 250.0), vertical: 0.0, out_of_breath: true, hard_landings: true, landing: false, on: false, breathing: false, kick: 0.0, punch: Vec3::ZERO, sprint: 0.0, winded: 0.0 });
+            o = bob.first_person(crate::head_bob::BobInput { dt, speed: 250.0, phase: 0.0, heading: 0.0, sights: false, sneaking: false, airborne: false, velocity: Vec2::new(0.0, 250.0), vertical: 0.0, out_of_breath: true, hard_landings: true, landing: false, on: false, breathing: false, kick: 0.0, punch: Vec3::ZERO, sprint: 0.0, winded: 0.0 });
         }
         assert_eq!(p, SwayPose::NONE);
         assert_eq!(o, Vec3::ZERO);

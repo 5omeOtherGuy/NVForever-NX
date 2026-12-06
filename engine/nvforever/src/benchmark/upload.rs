@@ -51,6 +51,10 @@ pub(super) fn payload(report: &Report, install_id: &str, official: bool) -> Valu
             "revision": report.engine_revision,
             "official": official,
         },
+        // No `suite_version` yet (#5421): whether the ingest server takes a field `nvf-benchmark/1`
+        // does not name is not known here (its validator, in NVForever-Data, was not readable),
+        // so it waits for that answer rather than risk a refused result. A stock run's scene
+        // ids say its version meanwhile (path.rs `STOCK_SUITES`).
         "run": {
             "report_schema": report.schema_version,
             "route": if report.builtin { "builtin" } else { "custom" },
@@ -94,6 +98,9 @@ fn scene(s: &SceneReport) -> Value {
     if let Some(w) = &s.workload {
         v["workload"] = json!(w);
     }
+    // No `battle` yet (#5421), for the reason `suite_version` waits (see `payload`): the
+    // battle scene is in the default suite, so every stock upload would carry a field
+    // `nvf-benchmark/1` does not name. The scene id says it was a battle meanwhile.
     v
 }
 
@@ -264,6 +271,7 @@ mod tests {
             frames: id_frames.iter().copied().map(frame).collect(),
             gpu_samples: vec![sample(5.0, 1.0), sample(7.0, 3.0), sample(6.0, 2.0)],
             workload: None,
+            battle: None,
         }
     }
 
@@ -276,7 +284,9 @@ mod tests {
             builtin: true,
             actors: false,
             weather_seed: 42,
+            suite_version: Some(super::super::path::STOCK_SUITE_VERSION),
             skipped: Vec::new(),
+            scene_files: Vec::new(),
             presets: vec![PresetReport::new("vanilla".into(), scenes)],
         }
     }
@@ -418,6 +428,28 @@ mod tests {
         assert_eq!((&c["process"], &c["ordinal"]), (&json!("fresh"), &json!(0)));
         assert_eq!(v["run"]["skipped"], json!([]));
         assert!(v["presets"][0]["scenes"][0].get("workload").is_none());
+        assert!(v["presets"][0]["scenes"][0].get("battle").is_none());
+    }
+
+    /// #5421: a battle scene's staging stays out of the upload until the server is known to
+    /// take a field `nvf-benchmark/1` does not name.
+    #[test]
+    fn a_battle_scene_holds_back_its_staging() {
+        let mut scene = scene_report(&FRAMES, Vec::new());
+        scene.battle = Some(super::super::report::BattleOutcome {
+            sides: vec![super::super::report::BattleSide {
+                base: "SideOneBase".into(),
+                form: "0x00000F01".into(),
+                asked: 25,
+                placed: 25,
+                standing_at_start: 25,
+                standing_at_end: 9,
+            }],
+            fighters_digest: "00000000000000ff".into(),
+            others_in_combat: 2,
+        });
+        let v = payload(&report(vec![scene]), "id-1", false);
+        assert!(v["presets"][0]["scenes"][0].get("battle").is_none());
     }
 
     #[test]

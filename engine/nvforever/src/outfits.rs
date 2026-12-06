@@ -642,12 +642,12 @@ pub(crate) mod tests {
         assert_eq!((a.weapon, a.weapon_mods), (Some(WEAPON), 5));
     }
 
-    fn words(out: &mut Vec<u8>, values: &[u32]) { out.extend(values.iter().flat_map(|v| v.to_le_bytes())); }
-    fn floats(out: &mut Vec<u8>, values: &[f32]) { out.extend(values.iter().flat_map(|v| v.to_le_bytes())); }
+    pub(crate) fn words(out: &mut Vec<u8>, values: &[u32]) { out.extend(values.iter().flat_map(|v| v.to_le_bytes())); }
+    pub(crate) fn floats(out: &mut Vec<u8>, values: &[f32]) { out.extend(values.iter().flat_map(|v| v.to_le_bytes())); }
 
     /// Synthetic NIF/KF containers using `schemas/nif` and the layout in
     /// `crates/fnv-nif/tests/synthetic.rs`; no game data or original binaries.
-    fn nif(blocks: &[(&str, Vec<u8>)], strings: &[&str]) -> Vec<u8> {
+    pub(crate) fn nif(blocks: &[(&str, Vec<u8>)], strings: &[&str]) -> Vec<u8> {
         fn string(out: &mut Vec<u8>, s: &str) { words(out, &[s.len() as u32]); out.extend(s.as_bytes()); }
         let mut out = b"Gamebryo File Format, Version 20.2.0.7\n".to_vec();
         words(&mut out, &[0x1402_0007]);
@@ -668,7 +668,7 @@ pub(crate) mod tests {
         out
     }
 
-    fn av_object(name: u32) -> Vec<u8> {
+    pub(crate) fn av_object(name: u32) -> Vec<u8> {
         let mut out = vec![];
         words(&mut out, &[name, 0, u32::MAX, 14]); // name, extras, controller, flags
         floats(&mut out, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
@@ -744,6 +744,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn asset_fixture() -> (App, TestFiles) {
+        asset_fixture_with(|_| {})
+    }
+
+    pub(crate) fn asset_fixture_with(add_files: impl FnOnce(&std::path::Path)) -> (App, TestFiles) {
         use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
         use nvf_assets::{GameData, NifMaterial};
         use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -757,6 +761,7 @@ pub(crate) mod tests {
         for name in ["mtidle", "1hpholster", "2hrholster", "h2hholster"] {
             std::fs::write(dir.0.join("meshes").join(format!("{name}.kf")), idle_kf()).unwrap();
         }
+        add_files(&dir.0);
         let data = GameData::new(
             Arc::new(fnv_vfs::Vfs::open(&dir.0, &[]).unwrap()),
             Arc::new(fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap()),

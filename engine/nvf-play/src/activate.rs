@@ -710,6 +710,13 @@ fn terminal_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, 
 /// Whether acting on the target is a crime: an item to take, a container to open or a
 /// lock to pick (a terminal to hack among them) that someone other than the player owns
 /// (`fnv_game::crime`). A dead actor's inventory is not [hypothesis].
+///
+/// A water source to drink from (`Action::Drink`) shows as owned when its own owner, not its
+/// cell's, is someone other than the player (#5911; `Game::own_owner_in`): the case seen in
+/// the original (the Kings' valve), and the one the engine judges as a theft
+/// (`Game::player_drinks_owned_water`). Every other activator (Activate, talk, doors,
+/// furniture, terminals, bodies) is not marked, as using it is no crime in the engine;
+/// whether the original shows them red is open [hypothesis, observer check 5911].
 pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form_id: u32, action: &Action) -> bool {
     // Picking a pocket is theft: the prompt shows as a crime's does [design: the
     // original's steal prompt is red].
@@ -717,6 +724,9 @@ pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form
         return true;
     }
     let Some(g) = game else { return false };
+    if *action == Action::Drink {
+        return g.own_owner_in(&sim.world, FormId(form_id)).is_some();
+    }
     let container = sim.base_of(form_id).and_then(|b| sim.forms.get(b)).is_some_and(|b| matches!(b.data, BaseData::Container(_)));
     let judged = match action {
         Action::Take { .. } | Action::Locked { .. } => true,
@@ -821,6 +831,14 @@ impl SipPace {
             // Keeps the time, so a fresh press waits out the sip in progress.
             self.last = Some((u32::MAX, at));
         }
+    }
+}
+
+/// Starts the next hold of Activate on water: the drink crime of the hold that ended counts
+/// no more (`Game::end_drink_hold`, #5911).
+fn end_drink_hold(script: &mut Option<bevy::prelude::ResMut<crate::script::ScriptState>>) {
+    if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+        rt.game.end_drink_hold();
     }
 }
 
@@ -946,11 +964,18 @@ pub(crate) fn activate(
             } else if pressed_now && !pressed {
                 info!("activate 0x{:08X} {}: Activate held, the player drinks again", t.form_id, t.name);
             }
+            // A new press, or Activate let go, ends the hold whose crime was counted.
+            if pressed || !down {
+                end_drink_hold(&mut script);
+            }
             if !down {
                 sips.release();
             }
         }
-        None => sips.release(),
+        None => {
+            end_drink_hold(&mut script);
+            sips.release();
+        }
     }
     // Quick Loot has Activate while its list shows (it takes); its Wait asks for the
     // full menu, activated here as Activate would (`crate::quick_loot`) [design,

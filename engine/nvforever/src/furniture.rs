@@ -53,6 +53,7 @@ use fnv_actor::furniture_facts::{missing_body_nodes, AssetFacts};
 use fnv_actor::furniture_retry::{worth_logging, Refusal};
 use fnv_actor::idle::Idles;
 use fnv_actor::locomotion::yaw_of;
+use fnv_game::Game;
 use fnv_sim::FormId;
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
 use nvf_assets::anim_play::{BoundClip, Clip};
@@ -60,6 +61,7 @@ use nvf_assets::data::GameData;
 use nvf_assets::model::ModelCtx;
 use nvf_play::furniture::{PlayerSeat, UseFurniture};
 use nvf_play::script::ScriptState;
+use nvf_play::sim::SimState;
 use nvf_play::RefVisual;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -155,6 +157,16 @@ struct Plan {
     travel: Vec3,
     /// The body's turn in a standing actor (the getting-on clip's first).
     standing_yaw: f32,
+}
+
+impl Plan {
+    fn seated_frame(&self) -> Frame {
+        if self.stay.is_some() {
+            self.frames.on
+        } else {
+            Frame { pos: self.frames.clip.point(self.travel.to_array()), heading: self.frames.clip.heading }
+        }
+    }
 }
 
 /// `--npc-sit`: a traveller to sit down when it arrives.
@@ -588,6 +600,23 @@ type Starting = (Entity, &'static ActorRig, &'static mut Transform, &'static Glo
 /// What [`drive_actors`] reads and writes of an actor on furniture.
 type Seated = (Entity, &'static ActorRig, &'static mut Transform, &'static mut OnFurniture, Option<&'static mut Locomotion>, Has<GetUp>, Has<LeaveNow>);
 
+/// Whether the furniture pose needs publishing in the active simulation world.
+fn actor_place_changed(game: &Game<'_>, world: &fnv_sim::World<'_>, actor: FormId, frame: Frame) -> bool {
+    // A guest's poses come from the host. Leave any pending scripted move for the AI.
+    if game.coop_guest || game.teleported.contains(&actor) {
+        return false;
+    }
+    let differs = |pos, heading| pos != frame.pos || heading != frame.heading;
+    match world.peek(actor) {
+        Some(s) => differs(s.pos, s.rot[2]),
+        None => world.placed.get(actor).is_some_and(|p| differs(p.pos, p.rot[2])),
+    }
+}
+
+fn set_actor_place(game: &mut Game<'_>, actor: FormId, frame: Frame) {
+    let _ = game.set_actor_place(actor, game.cell_of(actor), frame.pos, frame.heading);
+}
+
 /// Start, advance and end the actors' uses; place their roots.
 #[allow(clippy::too_many_arguments)]
 pub fn drive_actors(
@@ -602,8 +631,28 @@ pub fn drive_actors(
     mut using: Query<Seated>,
     mut script: Option<ResMut<ScriptState>>,
     mut nav: Option<ResMut<NavState>>,
+    (mut sim, mut residents): (Option<ResMut<SimState>>, Option<ResMut<crate::residents::Residents>>),
 ) {
     let dt = time.delta_secs().min(0.1);
+    let mut place_actor = |script: &mut Option<ResMut<ScriptState>>, residents: &mut Option<ResMut<crate::residents::Residents>>, reference, t: &mut Mut<Transform>, origin: Vec3, frame: Frame| {
+        let translation = Vec3::from_array(frame.pos) - origin;
+        let rotation = rotation(frame.heading);
+        if t.translation != translation || t.rotation != rotation {
+            t.translation = translation;
+            t.rotation = rotation;
+        }
+        let actor = FormId(reference);
+        if let Some(residents) = residents.as_mut().filter(|r| r.own_game_ref().is_some()) {
+            if residents.own_game_ref().is_some_and(|game| actor_place_changed(game, &game.world, actor, frame)) {
+                set_actor_place(residents.own_game().expect("resident game"), actor, frame);
+            }
+        } else if let (Some(script), Some(sim)) = (script.as_mut(), sim.as_mut()) {
+            if script.rt.as_ref().is_some_and(|rt| actor_place_changed(&rt.game, &sim.world, actor, frame)) {
+                let rt = script.rt.as_mut().expect("script runtime");
+                nvf_play::script::with_world(rt, sim, |rt| set_actor_place(&mut rt.game, actor, frame));
+            }
+        }
+    };
     // Actors no longer drawn leave their furniture free: drawn again, they are put back
     // on it (`SitOn::at_once`) or go elsewhere [fix of the owner's playtest 2026-10-11:
     // the stool stayed "in use" by its own sitter, who then stood in it].
@@ -658,9 +707,7 @@ pub fn drive_actors(
                 // update has the actor on, in the loop (scripts are told as for any use).
                 let (stage, pose) = if at_once {
                     tell_scripts(&mut script, rig.reference, Some((&plan, state::GETTING_ON)));
-                    let on = if plan.stay.is_some() { plan.frames.on } else { Frame { pos: plan.frames.clip.point(plan.travel.to_array()), heading: plan.frames.clip.heading } };
-                    t.translation = Vec3::from_array(on.pos) - origin;
-                    t.rotation = rotation(on.heading);
+                    place_actor(&mut script, &mut residents, rig.reference, &mut t, origin, plan.seated_frame());
                     (Stage::Using(Use::begin(FormId(plan.furniture), FormId(plan.base), plan.entry, 0.0)), Some((get_on.clone(), 0.999)))
                 } else {
                     (Stage::Approach(Approach::new(from, Frame { pos: plan.entry.pos, heading: plan.entry.heading })), None)
@@ -706,10 +753,8 @@ pub fn drive_actors(
             continue;
         }
         let scale = t.scale.x.max(1e-3);
-        let mut place = |frame: Frame| {
-            t.translation = Vec3::from_array(frame.pos) - on.origin;
-            t.rotation = rotation(frame.heading);
-        };
+        let mut placed = None;
+        let mut place = |frame: Frame| placed = Some(frame);
         let clip_frame = on.plan.frames.clip;
         match &mut on.stage {
             Stage::Approach(a) => {
@@ -783,18 +828,17 @@ pub fn drive_actors(
                         on.pose = Some((on.get_on.clone(), phase));
                         place(Frame { pos: clip_frame.point((on.plan.travel * phase).to_array()), heading: clip_frame.heading });
                     }
-                    Phase::On => match &on.stay {
-                        Some(stay) => {
-                            let len = stay.clip.length().max(1e-3);
-                            on.pose = Some((stay.clone(), (usage.t / len).fract()));
-                            place(on.plan.frames.on);
-                        }
-                        // No loop for this furniture: the getting-on clip's last pose.
-                        None => {
-                            on.pose = Some((on.get_on.clone(), 0.999));
-                            place(Frame { pos: clip_frame.point(on.plan.travel.to_array()), heading: clip_frame.heading });
-                        }
-                    },
+                    Phase::On => {
+                        on.pose = Some(match &on.stay {
+                            Some(stay) => {
+                                let len = stay.clip.length().max(1e-3);
+                                (stay.clone(), (usage.t / len).fract())
+                            }
+                            // No loop for this furniture: the getting-on clip's last pose.
+                            None => (on.get_on.clone(), 0.999),
+                        });
+                        place(on.plan.seated_frame());
+                    }
                     Phase::GettingOff if ev != Some(UseEvent::GotOff) => {
                         if let Some((clip, ends)) = &on.get_off {
                             let travel = Vec3::from_array(ends.stop.bip01) - Vec3::from_array(ends.start.bip01);
@@ -810,6 +854,11 @@ pub fn drive_actors(
                             None => Frame { pos: on.plan.entry.pos, heading: on.plan.entry.heading },
                         };
                         place(end);
+                        // The walker resumes here in game space; the visual below is
+                        // placed relative to its parent origin.
+                        if let Some(residents) = residents.as_deref_mut() {
+                            residents.put_walker(FormId(on.who.reference), end.pos, end.heading);
+                        }
                         if let Some(tr) = nav.as_deref_mut().and_then(|n| n.travellers.iter_mut().find(|tr| tr.reference == on.who.reference)) {
                             tr.walker.feet = end.pos;
                             tr.walker.heading = end.heading;
@@ -826,6 +875,9 @@ pub fn drive_actors(
                     }
                 }
             }
+        }
+        if let Some(frame) = placed {
+            place_actor(&mut script, &mut residents, on.who.reference, &mut t, on.origin, frame);
         }
     }
 }
@@ -1078,6 +1130,106 @@ pub fn report(mut exit: MessageReader<AppExit>, f: Res<Furnishings>) {
 mod tests {
     use super::*;
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+    mod actor_world_pose {
+        use super::*;
+        use bevy::ecs::system::RunSystemOnce;
+
+        const ACTOR: FormId = FormId(0x401);
+        const CELL: FormId = FormId(0x402);
+        const WORLDSPACE: FormId = FormId(0x403);
+        const START: [f32; 3] = [70.0, 180.0, 30.0];
+        const ENTRY: EntryPoint = EntryPoint { index: 0, marker_id: 14, pos: [100.0, 200.0, 30.0], heading: 0.5 };
+        const SEAT: Frame = Frame { pos: [150.0, 260.0, 60.0], heading: 1.0 };
+        const ORIGIN: Vec3 = Vec3::new(40.0, 100.0, 10.0);
+        const SKELETON: &str = "meshes/skeleton.nif";
+        const CLIP: &str = "meshes/mtidle.kf";
+
+        #[test]
+        fn the_seat_and_exit_frames_are_published_without_dirtying_a_stationary_sitter() {
+            let (mut app, _files) = crate::outfits::tests::asset_fixture();
+            let script = ScriptState::over_plugins(&[]);
+            let forms = script.rt.as_ref().unwrap().game.world.forms;
+            let mut refs = fnv_sim::RefTable::default();
+            let mut actor = crate::outfits::tests::placed_ref(ACTOR.0, *b"ACHR");
+            actor.cell = Some(CELL);
+            actor.pos = START;
+            refs.refs.insert(ACTOR, actor);
+            refs.cell_world.insert(CELL, WORLDSPACE);
+            let refs = Box::leak(Box::new(refs));
+            let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+            let world = crate::outfits::tests::empty_world_data();
+            let resident_game = crate::outfits::tests::game(fnv_sim::World::new(forms, refs, Default::default()));
+            let residents = crate::residents::tests::with_test_walker(&world, &resident_game, ACTOR);
+            assert_eq!(residents.walker_of(ACTOR.0).unwrap().1, START);
+            app.insert_resource(sim)
+                .insert_resource(script)
+                .insert_resource(residents)
+                .init_resource::<Time>()
+                .insert_resource(world)
+                .insert_resource(Furnishings {
+                    bases: HashMap::new(), tree: UseIdles::default(), markers: HashMap::new(), orders: Vec::new(),
+                    users: HashMap::new(), stats: Stats::default(), startup: Vec::new(),
+                });
+
+            let (rig, clip) = app.world_mut().run_system_once(|mut cache: ResMut<ActorParts>, mut models: ModelCtx| {
+                let mut ctx = ActorCtx { cache: &mut cache, models: &mut models };
+                let skel = ctx.skeleton(SKELETON).expect("authored furniture test skeleton");
+                let clip = ctx.clip(CLIP).expect("authored furniture test clip");
+                (ActorRig { reference: ACTOR.0, base: 0x404, body: 0x404, skeleton: SKELETON.into(), skel, nodes: Vec::new(), base_scale: 1.0 }, clip)
+            }).unwrap();
+            let bound = Arc::new(bind_clip(&rig.skel, clip.clone()));
+            let plan = Plan {
+                furniture: 0x405, base: 0x406, entry: ENTRY, get_on: clip.clone(), get_on_path: CLIP.into(),
+                stay: Some(clip), stay_path: Some(CLIP.into()),
+                frames: UseFrames { clip: Frame { pos: ENTRY.pos, heading: ENTRY.heading }, on: SEAT },
+                travel: Vec3::ZERO, standing_yaw: 0.0,
+            };
+            // The zero-length getting-on state used by at_once, before the next update.
+            let usage = Use::begin(FormId(plan.furniture), FormId(plan.base), ENTRY, 0.0);
+            let on = OnFurniture {
+                plan, who: Who { reference: ACTOR.0, base: rig.base, female: false }, stage: Stage::Using(usage),
+                pose: None, get_on: bound.clone(), stay: Some(bound), get_off: None, exit_frame: None, origin: ORIGIN, stay_left: None,
+            };
+            let parent = app.world_mut().spawn(Transform::from_translation(ORIGIN)).id();
+            let entity = app.world_mut().spawn((rig, Transform::default(), ChildOf(parent), on)).id();
+            app.world_mut().run_system_once(drive_actors).unwrap();
+            assert_pose(&app, entity, SEAT);
+            let touched = app.world_mut().resource_mut::<SimState>().world.take_touched_refs();
+            assert_eq!(touched, [ACTOR].into());
+
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(16));
+            app.world_mut().clear_trackers();
+            app.world_mut().run_system_once(drive_actors).unwrap();
+            assert_pose(&app, entity, SEAT);
+            let world = app.world();
+            assert!(!world.entity(entity).get_ref::<Transform>().unwrap().is_changed());
+            assert!(!world.get_resource_ref::<SimState>().unwrap().is_changed());
+            assert!(!world.get_resource_ref::<ScriptState>().unwrap().is_changed());
+            assert!(!world.get_resource_ref::<crate::residents::Residents>().unwrap().is_changed());
+            assert!(app.world_mut().resource_mut::<SimState>().world.take_touched_refs().is_empty());
+
+            // The no-clip exit ends in the same update path as a completed exit clip.
+            app.world_mut().entity_mut(entity).insert(GetUp);
+            app.world_mut().run_system_once(drive_actors).unwrap();
+            app.world_mut().run_system_once(drive_actors).unwrap();
+            assert!(app.world().get::<OnFurniture>(entity).is_none());
+            assert_pose(&app, entity, Frame { pos: ENTRY.pos, heading: ENTRY.heading });
+            let (_, feet, heading) = app.world().resource::<crate::residents::Residents>().walker_of(ACTOR.0).unwrap();
+            assert_eq!((feet, heading), (ENTRY.pos, ENTRY.heading));
+            assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.teleported.is_empty());
+        }
+
+        fn assert_pose(app: &App, entity: Entity, expected: Frame) {
+            let sim = app.world().resource::<SimState>();
+            let state = sim.world.peek(ACTOR).unwrap();
+            assert_eq!((state.pos, state.rot[2], state.cell), (expected.pos, expected.heading, Some(CELL)));
+            assert_eq!(sim.world.worldspace_of(ACTOR), Some(WORLDSPACE));
+            let visible = app.world().get::<Transform>(entity).unwrap();
+            assert_eq!(visible.translation + ORIGIN, Vec3::from_array(expected.pos));
+            assert!((heading_of(visible) - expected.heading).abs() < 1e-5);
+        }
+    }
 
     /// The numbers of `chair_forwardenter`, `chair_forwardexit` and Doc Mitchell's
     /// `SpecialIdle_NVDocChairFrontExit` (furniture.md §4; Bip01 from the KF's B-spline).

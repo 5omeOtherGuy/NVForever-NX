@@ -205,3 +205,30 @@ fn a_load_starts_the_start_game_quests_of_plugins_added_since_the_save() {
     assert!(back.quests[&FormId(0xC00)].running, "a running quest stays running");
     assert!(!back.quests[&FormId(0xC02)].running, "a quest the save holds stopped stays stopped");
 }
+
+#[test]
+fn start_menu_frames_stop_at_their_time_limit_and_name_the_slowest_scripts() {
+    // #6102: a limit of zero stops after the first frame, which still runs whole.
+    let f = fixture(); let mut g = game(&f);
+    let progress = std::sync::Arc::new(fnv_game::start_frames::StartFramesProgress::default());
+    let report = g.came_through_start_menu_within(5, 0.02, std::time::Duration::ZERO, Some(progress.clone()));
+    assert_eq!((report.ran, report.asked, report.cut_short), (1, 5, true));
+    assert_eq!(value(&g, LEGACY_VISITS), 1.0, "the frame the limit ran out in runs all its blocks");
+    assert!(progress.running().is_none(), "no script is left marked running once the frames end");
+    let named: Vec<FormId> = report.slowest.iter().map(|s| s.0).collect();
+    for script in [0xB00, 0xB01, 0xB02] {
+        assert!(named.contains(&FormId(script)), "{script:X} ran and is counted: {:?}", report.slowest);
+    }
+    let label = &report.slowest.iter().find(|s| s.0 == FormId(0xB01)).unwrap().1;
+    assert!(label.contains("OwnedLegacyBlocks") && label.contains("OwnedTitleStartup.esm"), "{label}");
+    // The UDF the title block registered runs outside the frames: not counted as theirs.
+    assert_eq!(g.dispatch_event("PostLoadGame", vec![XVal::Num(1.0)], None), 1);
+    clean(&g);
+
+    // Without a limit every frame runs, as `came_through_start_menu` does.
+    let mut g = game(&f);
+    let report = g.came_through_start_menu_within(4, 0.02, std::time::Duration::MAX, None);
+    assert_eq!((report.ran, report.cut_short), (4, false));
+    assert_eq!(value(&g, LEGACY_VISITS), 4.0);
+    clean(&g);
+}

@@ -618,7 +618,9 @@ impl Plugin for PipBoyPlugin {
             .add_systems(Startup, setup_screen)
             .add_systems(First, clear_keys_taken)
             // Before the menus open this frame's requests (`crate::menu::open_menus`).
-            .add_systems(Update, script_toggle::scripts_toggle.before(crate::menu::MenuSystems))
+            // The scripts' requests in the frame they were made, before the menus act on
+            // them: unordered, it could run before the scripts and act a frame late (#6113).
+            .add_systems(Update, script_toggle::scripts_toggle.after(crate::script::run_scripts).before(crate::menu::MenuSystems))
             .add_systems(Update, hotkey_panel::controller.before(crate::tiles::inventory_menu::feed).before(PlaySet::Activation))
             .add_systems(
                 Update,

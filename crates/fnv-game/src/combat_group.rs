@@ -430,8 +430,19 @@ impl Game<'_> {
     /// faction and reputation rules are unchanged [owner decision 2026-11-13, #2438:
     /// "Children never fight. They always run away"; whether the original does the same
     /// is observer-checks.md check 178].
+    ///
+    /// One exception: a child fights the target a script ordered it to fight with
+    /// StartCombat, while that is the actor it fights ([`Game::combat_target_of`]) and
+    /// until StopCombat ends the order [owner decision 2026-12-05, #6084: "scripted
+    /// fights only"]. Fallout 3's birthday party (`CG02`) is a fight between two children
+    /// that a script starts and Officer Gomez's lines stop [observed: Fallout3.esm INFO
+    /// 0x00031359 and 0x00031354, begin scripts with StartCombat player; INFO 0x00031633
+    /// and 0x00031634, StopCombat]. A child that turned hostile in another way (a hit, a
+    /// crime, its faction) still only flees.
     pub fn never_fights(&self, actor: FormId) -> bool {
-        actor != FormId::PLAYER_REF && self.actor_race(actor).is_some_and(|race| self.data.child_races.contains(&race))
+        actor != FormId::PLAYER_REF
+            && self.actor_race(actor).is_some_and(|race| self.data.child_races.contains(&race))
+            && !self.combat_target_of(actor).is_some_and(|t| self.awareness.forced.contains(&(actor, t)))
     }
 
     /// `actor` starts fleeing from `from`, at `at` (again, from its flee spot, when it

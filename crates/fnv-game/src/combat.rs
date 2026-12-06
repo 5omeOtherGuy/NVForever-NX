@@ -622,7 +622,7 @@ impl Game<'_> {
         }
         // The player's tweak: a frenzied actor's kill is the player's; Aggression 3 is
         // Frenzied [documented: GECK wiki Aggression; design: docs/design/tweaks.md].
-        self.tweaks.frenzy_kill_xp && actor::actor_value(self, killer, crate::actor_values::AGGRESSION).is_ok_and(|v| v >= 3.0)
+        self.tweaks.frenzy_kill_xp && self.is_frenzied(killer)
     }
 
     /// Health damage an effect does (a burn, a poison): as a hit's, kept at 1 for an

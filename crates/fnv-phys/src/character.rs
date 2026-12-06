@@ -99,6 +99,13 @@ pub const CROUCH_HEIGHT_SCALE: f32 = 0.62;
 /// `npc_params` and the synthetic controller tests; not a measured original-game limit.
 pub const ACTOR_MAX_SLOPE_DEG: f32 = 56.0;
 
+/// Steepest slope the player walks up, the default for [`CharacterParams`]
+/// [hypothesis, inside an observed range]: the original's player walked up banks of
+/// 45.1-45.4 degrees and stood below 49.3 and 58.3 (physics.md §6.6, leaving the water),
+/// so its limit lies between 45.4 and 49.3; 47 is the middle. 45 stopped the player on
+/// Lonesome Road's false stair, whose treads are 45.5 degrees (#6041, physics.md §6.9.3).
+pub const PLAYER_MAX_SLOPE_DEG: f32 = 47.0;
+
 /// A dynamic body heavier than this (its Havok mass, as the model stores it) is not
 /// pushed by a character walking into it: the character stops at it as at a wall
 /// [design: the cars (MSTT `Car01`–`Car03`, Havok mass 600–1000) and the motorcycles
@@ -123,7 +130,7 @@ impl Default for CharacterParams {
             bottom_flat: 3.2,
             step_height: 24.0,
             step_width: 22.0,
-            max_slope_deg: 45.0,
+            max_slope_deg: PLAYER_MAX_SLOPE_DEG,
             jump_height: 61.6,
             skin: 0.5,
             max_fall_speed: None,

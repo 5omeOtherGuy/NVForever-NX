@@ -756,9 +756,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // `form flag on`: as SetFlagsLow/High store them, read by the same getters.
         "setformflag" => {
             if let (Some(f), Some(bit)) = (form(args, 0), num(args, 1).map(|b| b as i64 as u32)) {
-                let now = crate::nvse_other::record_flags_of(g, f);
-                let new = if num(args, 2).unwrap_or(0.0) != 0.0 { now | bit } else { now & !bit };
-                g.other.flags.insert(f, new);
+                g.set_record_flag_bits(f, bit, num(args, 2).unwrap_or(0.0) != 0.0);
             }
             zero
         }

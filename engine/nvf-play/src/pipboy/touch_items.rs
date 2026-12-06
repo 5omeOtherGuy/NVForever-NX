@@ -390,7 +390,7 @@ impl TouchItems {
             self.message = "This item cannot be assigned to that slot.".into();
             return false;
         }
-        let candidate = Slot { item: row.item.0, mods: row.mods };
+        let candidate = Slot { item: row.item.0, mods: row.mods, condition: row.condition };
         if !binding::available(world, candidate) {
             self.message = "That item is no longer carried; drag again.".into();
             return false;

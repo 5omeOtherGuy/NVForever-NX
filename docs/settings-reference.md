@@ -1478,7 +1478,8 @@ below cover them all.
   (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
   Physical lighting), colour grading, bloom/halation scaling, post effects (sharpening,
   warmth, vignette, film grain), time-of-day and interior/exterior lighting multipliers,
-  eye-adaptation bias/speed, and atmosphere scaling live without a restart. Editing an
+  eye-adaptation bias/speed, atmosphere scaling, and an optional `.cube` 3D LUT live
+  without a restart. Editing an
   active preset file on disk reloads it live; Toggle Visual Preset (Controls > Additional
   Features) compares it against Default. Kept by name in `NVForever.ini`; a missing name
   falls back to Default. HDR calibration stays the display's own.
